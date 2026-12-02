@@ -466,6 +466,7 @@ fn ffi_status_boundary(
     }
 }
 
+/// Return the package version by value. Vtable and wire-schema versions are negotiated separately.
 #[no_mangle]
 pub extern "C" fn dagml_version() -> DagMlVersion {
     DagMlVersion {
