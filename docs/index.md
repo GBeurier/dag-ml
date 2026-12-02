@@ -103,6 +103,7 @@ TRAINING_REPLAY_CONTRACTS
 contracts/initial-full-refit-v1
 contracts/artifact-facets-v1/README
 contracts/contextual-replay-validation
+contracts/OPAQUE_NAMED_INPUTS
 contracts/shared_scoring_numerical.v1
 CRITERIA_CONTRACTS
 HPO_METHODS_ADAPTER

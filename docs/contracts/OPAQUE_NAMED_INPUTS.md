@@ -65,3 +65,5 @@ has separate source, estimator and artifact requirements.
 Run the standalone public Rust fixture with
 `cargo test --locked -p dag-ml-core --test opaque_named_inputs`. The owner-specific
 adapter gate belongs to the published IO/DMD integration.
+
+The schema describes port syntax. Compilation additionally requires a model node for opaque ports.

@@ -95,3 +95,4 @@ scores. Its presence in the display catalog does not enable native probability
 selection. Signed bias has no monotonic ranking direction. A custom metric
 requires its producer's MetricSpec. Compare scores within the same evaluation
 partition, units, target, reduction and averaging convention.
+The normalized error names `nmse`, `nmae` and `nrmse` describe positive-scale error magnitudes. Negated scorer outputs require a separate metric definition.

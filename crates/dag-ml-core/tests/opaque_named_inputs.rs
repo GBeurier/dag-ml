@@ -434,7 +434,7 @@ impl RuntimeController for InspectingController {
                 "target_names":["y"]
             }],
             "lineage":{
-                "record_id":"lineage:opaque", "run_id":task.run_id, "node_id":task.node_plan.node_id,
+                "record_id":format!("lineage:opaque:{}", task.fold_id.as_ref().map_or("terminal", |fold| fold.as_str())), "run_id":task.run_id, "node_id":task.node_plan.node_id,
                 "phase":task.phase,"controller_id":task.node_plan.controller_id,
                 "controller_version":task.node_plan.controller_version,
                 "variant_id":task.variant_id, "fold_id":task.fold_id,
