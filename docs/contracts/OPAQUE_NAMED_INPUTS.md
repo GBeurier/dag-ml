@@ -63,7 +63,8 @@ nor production qualification of the owner formats. The Methods U07 execution pro
 has separate source, estimator and artifact requirements.
 
 Run the standalone public Rust fixture with
-`cargo test --locked -p dag-ml-core --test opaque_named_inputs`. The owner-specific
-adapter gate belongs to the published IO/DMD integration.
+`cargo test --locked -p dag-ml-core --test opaque_named_inputs`. The [IO provider example](https://github.com/GBeurier/dag-ml/tree/v0.6.0/tools/io-provider-example) runs the six
+individual routes and the mixed route with published IO and DMD crates and their
+original data fixtures.
 
 The schema describes port syntax. Compilation additionally requires a model node for opaque ports.

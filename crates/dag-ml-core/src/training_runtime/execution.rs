@@ -1,0 +1,758 @@
+/// Consume only the request's ephemeral package transport before any native
+/// execution or durable plan/outcome is sealed. The parsed descriptor retains
+/// the original package for all replay-owned resume/provenance validations.
+#[cfg(feature = "methods-optimizer")]
+fn consume_methods_hpo_resume_transport(plan: &mut ExecutionPlan) -> Result<()> {
+    let operation = plan
+        .campaign
+        .metadata
+        .get_mut("methods_hpo_operation")
+        .ok_or_else(|| {
+            DagMlError::RuntimeValidation(
+                "native Methods HPO lacks its validated descriptor".into(),
+            )
+        })?;
+    let raw = operation.as_object_mut().ok_or_else(|| {
+        DagMlError::RuntimeValidation("native Methods HPO descriptor must be an object".into())
+    })?;
+    raw.remove("resume_package_json");
+    // Preserve the dynamic JSON contract when serde uses preserve_order:
+    // removing a member may otherwise swap the remaining member order.
+    operation.sort_all_objects();
+    plan.campaign_fingerprint = stable_json_fingerprint(&plan.campaign)?;
+    plan.validate()
+}
+
+/// Execute COMPILE/PLAN -> FIT_CV -> SELECT -> optional REFIT and return the
+/// complete portable W0 outcome.
+///
+/// Variant candidates are evaluated by the existing native selection helper.
+/// An ordinary singleton keeps its candidate execution; other winners are
+/// rerun once in a retained context. Their lineage, OOF caches, bound outputs,
+/// and optional refit artifacts all originate from one auditable execution.
+/// `SELECT` is called exactly once and `REFIT` at most once.
+pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOutcome> {
+    if !input.artifact_store.is_empty() {
+        return Err(DagMlError::RuntimeValidation(
+            "native training requires an empty artifact store for an isolated outcome".to_string(),
+        ));
+    }
+    RunId::new(input.outcome_id.clone()).map_err(|error| {
+        DagMlError::RuntimeValidation(format!(
+            "native training outcome_id is not a portable identifier: {error}"
+        ))
+    })?;
+    validate_sorted_unique_text("training execution warnings", &input.warnings)?;
+    if contains_runtime_handle(&serde_json::Value::Object(
+        input.diagnostics.clone().into_iter().collect(),
+    )) {
+        return Err(DagMlError::RuntimeValidation(
+            "native training diagnostics cannot contain runtime handles".to_string(),
+        ));
+    }
+
+    let mut projection = input.request.project()?;
+    projection.plan = materialize_request_parameter_patches(projection.plan, input.request)?;
+    projection.validate()?;
+    validate_native_training_options(input.request)?;
+    crate::python_torch_profile::validate_torch_outputs(&projection.plan, input.request)?;
+    if crate::python_torch_profile::has_torch_profile(&projection.plan)
+        && (input.request.options.resources.cpu_threads != 1
+            || !input.request.options.resources.gpu_devices.is_empty())
+    {
+        return Err(DagMlError::RuntimeValidation(
+            "Python Torch topology requires serial CPU training resources".into(),
+        ));
+    }
+    input.training_influence.validate_for_projection(
+        &projection,
+        input.request,
+        input.relations,
+    )?;
+    let runtime_training_influence = TrainingInfluenceManifest::derive_for_projection(
+        &projection,
+        input.request,
+        input.relations,
+    )?;
+    if input.training_influence != &runtime_training_influence {
+        return Err(DagMlError::RuntimeValidation(
+            "native training influence manifest does not match runtime-derived evidence"
+                .to_string(),
+        ));
+    }
+    // Native HPO is preflighted before provider attestation/materialization so
+    // unsupported model or tuning descriptors cannot incur any data cost.
+    let native_hpo_descriptor = HpoExecutionContext {
+        request: input.request,
+        projection: &projection,
+        controllers: input.controllers,
+        data_provider: input.data_provider,
+        relations: input.relations,
+        training_influence: &runtime_training_influence,
+        selection: &input.request.options.selection,
+    }
+    .preflight()?;
+    #[cfg(feature = "methods-optimizer")]
+    let methods_hpo_parent_package_fingerprint = native_hpo_descriptor
+        .as_ref()
+        .and_then(|descriptor| descriptor.resume_package_json.as_deref())
+        .map(PortablePredictorPackage::from_json)
+        .transpose()?
+        .map(|package| package.package_fingerprint);
+    #[cfg(feature = "methods-optimizer")]
+    if native_hpo_descriptor.is_some() {
+        consume_methods_hpo_resume_transport(&mut projection.plan)?;
+        projection.validate()?;
+        // Removing transport must never change which scientific rows can
+        // influence fitting, selection or refitting. Keep the original signed
+        // request fingerprint and all data/relation identities unchanged.
+        let normalized_influence = TrainingInfluenceManifest::derive_for_projection(
+            &projection,
+            input.request,
+            input.relations,
+        )?;
+        if normalized_influence != runtime_training_influence {
+            return Err(DagMlError::RuntimeValidation(
+                "native Methods HPO transport normalization changes training influence".into(),
+            ));
+        }
+    }
+    if input.request.options.selection.requested_rank.unwrap_or(1) > 1
+        && native_hpo_descriptor.is_some()
+    {
+        return Err(DagMlError::RuntimeValidation(
+            "ranked refit requires concrete campaign variants, not a dynamic HPO study".into(),
+        ));
+    }
+    validate_provider_attestations(
+        &projection,
+        input.request,
+        input.data_provider,
+        input.relations,
+    )?;
+    for node_plan in projection.plan.node_plans.values() {
+        if input.controllers.get(&node_plan.controller_id).is_none() {
+            return Err(DagMlError::RuntimeValidation(format!(
+                "native training controller `{}` for node `{}` is not registered",
+                node_plan.controller_id, node_plan.node_id
+            )));
+        }
+    }
+    let executable_nodes = projection
+        .plan
+        .node_plans
+        .values()
+        .filter(|node| !node.supported_phases.is_empty())
+        .map(|node| node.node_id.clone())
+        .collect::<BTreeSet<_>>();
+    if projection.predictor_node_ids != executable_nodes {
+        return Err(DagMlError::RuntimeValidation(
+            "native training currently requires the predictor closure to equal the executable plan; refusing to persist unrelated nodes"
+                .to_string(),
+        ));
+    }
+    if projection.plan.variants.iter().any(|variant| {
+        variant
+            .choices
+            .values()
+            .any(|choice| !choice.param_overrides.is_empty())
+    }) && !input
+        .training_influence
+        .entries
+        .iter()
+        .any(|entry| entry.kind == TrainingInfluenceKind::HpoSelection)
+    {
+        return Err(DagMlError::RuntimeValidation(
+            "selectable parameter overrides require predeclared hpo_selection influence"
+                .to_string(),
+        ));
+    }
+    let scheduler = NativeTrainingScheduler::from_request(input.request)?;
+    let selection_metric = parse_selection_metric(input.request)?;
+    let metric_level = effective_selection_metric_level(input.request)?;
+    let selection_output = projection
+        .outputs
+        .iter()
+        .find(|output| output.output_id == input.request.options.selection_output_id)
+        .ok_or_else(|| {
+            DagMlError::RuntimeValidation(
+                "training selection output was not resolved by projection".to_string(),
+            )
+        })?;
+    let selection_output_id = selection_output.output_id.clone();
+    let selection_producer = selection_output.node_id.clone();
+    let selection_producer_port = selection_output.port_name.clone();
+    validate_selection_prediction_kind(selection_metric, selection_output.prediction_kind)?;
+    let retain_singleton_cv =
+        native_hpo_descriptor.is_none() && projection.plan.variants.len() == 1;
+    let mut singleton_cv = None;
+    let mut run_candidate_fit_cv =
+        |candidate_plan: &ExecutionPlan, candidate_ctx: &mut RunContext| -> Result<()> {
+            candidate_ctx.resource_limits = Some(input.request.options.resources.clone());
+            candidate_ctx.training_score_kinds =
+                crate::runtime::training_score_kinds(&input.request.graph, &projection.outputs);
+            let results = scheduler.fit_cv(
+                candidate_plan,
+                input.controllers,
+                input.data_provider,
+                candidate_ctx,
+            )?;
+            if retain_singleton_cv {
+                // SELECT appends cross-fold scores after this callback. Capture
+                // the complete execution first so the retained context finalizes
+                // those scores exactly once below, retaining its opaque handles.
+                singleton_cv = Some((candidate_ctx.clone(), results));
+            }
+            Ok(())
+        };
+    #[cfg(feature = "methods-optimizer")]
+    let mut methods_hpo_resume_state = None;
+    #[cfg(feature = "methods-optimizer")]
+    let mut methods_hpo_fold_state = None;
+    #[cfg(not(feature = "methods-optimizer"))]
+    let methods_hpo_fold_state: Option<crate::methods_fold_hpo::MethodsFoldHpoState> = None;
+    #[cfg(feature = "methods-optimizer")]
+    #[cfg(feature = "methods-optimizer")]
+    let selection = if let Some(descriptor) = native_hpo_descriptor.as_ref() {
+        let hpo_execution = HpoExecutionContext {
+            request: input.request,
+            projection: &projection,
+            controllers: input.controllers,
+            data_provider: input.data_provider,
+            relations: input.relations,
+            training_influence: &runtime_training_influence,
+            selection: &input.request.options.selection,
+        };
+        if descriptor.schema_version == 3 {
+            let (plan, selection, state) = hpo_execution.execute_fold_studies(
+                descriptor,
+                selection_metric,
+                &selection_producer,
+                &selection_producer_port,
+                &input.run_id,
+            )?;
+            projection.plan = plan;
+            methods_hpo_fold_state = Some(state);
+            selection
+        } else {
+            let (context, previous_resume_state) = hpo_execution.runtime_context(
+                descriptor,
+                selection_metric,
+                &selection_producer,
+                &selection_producer_port,
+            )?;
+            let mut campaign_context =
+                RunContext::new(input.run_id.clone(), Some(input.request.options.seed));
+            campaign_context.resource_limits = Some(input.request.options.resources.clone());
+            campaign_context.training_score_kinds =
+                crate::runtime::training_score_kinds(&input.request.graph, &projection.outputs);
+            let campaign = SequentialScheduler.execute_hpo_campaign(
+                &projection.plan,
+                input.controllers,
+                input.data_provider,
+                &campaign_context,
+                &context,
+            )?;
+            let (plan, selection, resume_state) = hpo_execution.selection_from_campaign(
+                &context,
+                descriptor,
+                previous_resume_state,
+                campaign,
+            )?;
+            projection.plan = plan;
+            methods_hpo_resume_state = Some(resume_state);
+            selection
+        }
+    } else {
+        select_training_variants(&projection.plan, &input.run_id, input.request.options.seed,
+            selection_metric, &selection_producer, selection_producer_port.as_str(), metric_level,
+            &mut run_candidate_fit_cv)?
+        .ok_or_else(|| DagMlError::RuntimeValidation(
+            "native training SELECT received no scored candidate; controllers must emit targets".to_string(),
+        ))?
+    };
+    #[cfg(not(feature = "methods-optimizer"))]
+    let selection = {
+        let _ = native_hpo_descriptor;
+        select_training_variants(&projection.plan, &input.run_id, input.request.options.seed,
+            selection_metric, &selection_producer, selection_producer_port.as_str(), metric_level,
+            &mut run_candidate_fit_cv)?
+        .ok_or_else(|| DagMlError::RuntimeValidation(
+            "native training SELECT received no scored candidate; controllers must emit targets".to_string(),
+        ))?
+    };
+
+    if crate::training::training_operator_union_plan(&projection.plan)?.is_none() {
+        validate_selection_report_levels(
+            &selection.selection.validation_reports,
+            &selection_producer,
+            &Some(selection_producer_port.clone()),
+            metric_level,
+        )?;
+    }
+    let mut decision = selection.decision;
+    bind_selection_decision(&mut decision, input.request, metric_level)?;
+    // SELECT has already scored and ranked every concrete variant. Choose the
+    // signed one-based member without changing that evidence or its ordering.
+    let requested_rank = input.request.options.selection.requested_rank;
+    let rank = requested_rank.unwrap_or(1);
+    let member = decision.ranked_candidates.get(rank - 1).ok_or_else(|| {
+        DagMlError::RuntimeValidation(format!(
+            "selection requested_rank {rank} exceeds {} scored variants",
+            decision.ranked_candidates.len()
+        ))
+    })?;
+    decision.selected_candidate_id = member.candidate_id.clone();
+    decision.selected_score = member.score;
+    decision.requested_rank = requested_rank;
+    decision.validate()?;
+    let selected_variant_id = VariantId::new(decision.selected_candidate_id.clone())?;
+    let effective_plan = if let Some((union, models)) =
+        crate::training::training_operator_union_plan(&projection.plan)?
+    {
+        let selected = union
+            .variants
+            .iter()
+            .find(|variant| variant.variant_id == selected_variant_id)
+            .ok_or_else(|| {
+                DagMlError::RuntimeValidation(
+                    "selected operator variant is absent from compiler inventory".into(),
+                )
+            })?;
+        let mut pruned =
+            crate::runtime::pruned_plan_for_operator_models(&union, &models, selected)?;
+        // Full ranked IDs remain part of the signed replay identity, while the
+        // actual executable graph and artifacts contain only selected operators.
+        pruned.variants = union.variants;
+        for output in &mut projection.outputs {
+            let index = projection
+                .plan
+                .graph_plan
+                .graph
+                .nodes
+                .iter()
+                .find(|node| node.id == output.node_id)
+                .and_then(|node| node.metadata.get("source_index"))
+                .and_then(serde_json::Value::as_u64)
+                .ok_or_else(|| {
+                    DagMlError::RuntimeValidation("operator output source index is absent".into())
+                })?;
+            output.node_id = source_output_node(&pruned, index)?;
+        }
+        pruned.validate()?;
+        pruned
+    } else {
+        materialize_selected_variant(projection.plan, &selected_variant_id)?
+    };
+    // Keep the original union variants for replay/identity while pinning every
+    // retained execution through RunContext.variant_id.
+    let selected_variant = effective_plan
+        .variants
+        .iter()
+        .find(|variant| variant.variant_id == selected_variant_id)
+        .cloned()
+        .ok_or_else(|| {
+            DagMlError::RuntimeValidation(
+                "selected variant disappeared while materializing the plan".to_string(),
+            )
+        })?;
+    effective_plan.validate()?;
+
+    let (mut selected_ctx, fit_cv_results) = if let Some((ctx, results)) = singleton_cv {
+        if ctx.variant_id.as_ref() != Some(&selected_variant_id) {
+            return Err(DagMlError::RuntimeValidation(
+                "retained singleton CV does not match native SELECT".to_string(),
+            ));
+        }
+        (ctx, results)
+    } else {
+        let mut ctx = RunContext::new(input.run_id.clone(), Some(input.request.options.seed));
+        ctx.resource_limits = Some(input.request.options.resources.clone());
+        ctx.training_score_kinds =
+            crate::runtime::training_score_kinds(&input.request.graph, &projection.outputs);
+        ctx.variant_id = Some(selected_variant_id.clone());
+        let results = if let Some(state) = &methods_hpo_fold_state {
+            SequentialScheduler.execute_fold_hpo_fit_cv(
+                &effective_plan,
+                state,
+                input.controllers,
+                input.data_provider,
+                &mut ctx,
+            )?
+        } else {
+            scheduler.fit_cv(
+                &effective_plan,
+                input.controllers,
+                input.data_provider,
+                &mut ctx,
+            )?
+        };
+        (ctx, results)
+    };
+    selected_ctx.collect_cross_fold_validation_scores_for_target(
+        plan_oof_partition_mode(&effective_plan),
+        selection_metric,
+        Some(&selection_producer),
+    )?;
+    validate_selected_rerun_reports(
+        &selection.selection.validation_reports,
+        &selected_ctx.score_collector,
+        &selected_variant_id,
+        &selected_ctx.training_score_kinds,
+    )?;
+
+    let prediction_requirements = build_oof_prediction_requirements(
+        &effective_plan,
+        selected_ctx.prediction_store.blocks(),
+        selected_ctx.aggregated_prediction_store.blocks(),
+    )?;
+    let retain_caches =
+        input.request.options.artifacts.prediction_caches == PredictionCacheRetention::Retain;
+    let (prediction_caches, portable_prediction_caches) = if retain_caches {
+        let mut records = build_oof_prediction_cache_records(
+            &prediction_requirements,
+            selected_ctx.prediction_store.blocks(),
+            selected_ctx.aggregated_prediction_store.blocks(),
+        )?;
+        let mut payloads = build_oof_prediction_cache_payloads(
+            &prediction_requirements,
+            selected_ctx.prediction_store.blocks(),
+            selected_ctx.aggregated_prediction_store.blocks(),
+        )?;
+        attach_oof_prediction_cache_namespaces(
+            &effective_plan,
+            &input.request.data_identities,
+            &selected_variant_id,
+            input.request.options.seed,
+            &prediction_requirements,
+            (&mut records, &mut payloads),
+            methods_hpo_fold_state.as_ref(),
+        )?;
+        (
+            records,
+            Some(BundlePredictionCachePayloadSet {
+                bundle_id: input.bundle_id.clone(),
+                schema_version: PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION,
+                caches: payloads,
+            }),
+        )
+    } else {
+        (Vec::new(), None)
+    };
+
+    let mut staged_artifact_store = InMemoryArtifactStore::new();
+    let refit_results = if input.request.options.refit {
+        scheduler.refit(
+            &effective_plan,
+            input.controllers,
+            input.data_provider,
+            &mut staged_artifact_store,
+            &mut selected_ctx,
+        )?
+    } else {
+        Vec::new()
+    };
+    // SELECT owns the validation reports across all candidates. The selected
+    // run owns the actual REFIT final/test reports; attach those only after
+    // REFIT has executed so the outcome retains the same scored partitions as
+    // a normal native CV+refit campaign. Methods HPO has a strict terminal-OOF
+    // score contract and keeps its existing validation-only ScoreSet.
+    let mut reports = selection.selection.validation_reports;
+    if native_hpo_descriptor.is_none() {
+        selected_ctx.collect_cross_fold_train_scores(selection_metric)?;
+        selected_ctx.collect_cross_fold_test_scores(selection_metric)?;
+        reports.extend(
+            selected_ctx
+                .score_collector
+                .iter()
+                .filter(|report| report.partition != PredictionPartition::Validation)
+                .cloned()
+                .map(|mut report| {
+                    crate::runtime::retain_metric_families(
+                        &selected_ctx.training_score_kinds,
+                        std::slice::from_mut(&mut report),
+                    );
+                    report
+                }),
+        );
+    }
+    let score_set = ScoreSet {
+        schema_version: SCORE_SET_SCHEMA_VERSION,
+        plan_id: effective_plan.id.clone(),
+        selection_metric: Some(selection_metric.name().to_string()),
+        reports,
+    };
+    score_set.validate()?;
+
+    let mut execution_bundle = build_execution_bundle_with_prediction_contracts(
+        input.bundle_id.clone(),
+        &effective_plan,
+        Some(selected_variant_id.clone()),
+        BTreeMap::from([(input.request.options.selection.id.clone(), decision)]),
+        staged_artifact_store.refit_artifacts(),
+        prediction_requirements,
+        prediction_caches,
+    )?;
+    #[cfg(feature = "methods-optimizer")]
+    {
+        execution_bundle.methods_hpo_resume_state = methods_hpo_resume_state.clone();
+        // The final sealed bundle retains the exact validated parent's
+        // identity without nesting its bytes in the normalized campaign.
+        if let Some(parent) = methods_hpo_parent_package_fingerprint {
+            execution_bundle.metadata.insert(
+                "methods_hpo_resumed_from_package_fingerprint".into(),
+                serde_json::Value::String(parent),
+            );
+        }
+    }
+    execution_bundle.methods_hpo_fold_state = methods_hpo_fold_state.clone();
+    if !execution_bundle.prediction_caches.is_empty() {
+        execution_bundle.metadata.insert(
+            "oof_cache_namespace_seed".into(),
+            serde_json::json!(input.request.options.seed),
+        );
+    }
+    // RAW is a generic portable-artifact contract, not a Methods feature.
+    // Host controllers (including WASM) must transfer these payloads before
+    // the bundle's mandatory exact-coverage/hash validation.
+    for record in &execution_bundle.refit_artifacts {
+        if record.artifact.backend == Some(crate::runtime::ArtifactBackend::Raw) {
+            let controller = input
+                .controllers
+                .get(&record.controller_id)
+                .ok_or_else(|| {
+                    DagMlError::RuntimeValidation(format!(
+                        "missing controller `{}` for RAW artifact export",
+                        record.controller_id
+                    ))
+                })?;
+            let bytes = controller
+                .export_artifact_payload(&record.artifact.id)?
+                .ok_or_else(|| {
+                    DagMlError::RuntimeValidation(format!(
+                        "controller did not export durable RAW payload `{}`",
+                        record.artifact.id
+                    ))
+                })?;
+            execution_bundle
+                .raw_artifact_payloads
+                .insert(record.artifact.id.clone(), bytes);
+        }
+    }
+    execution_bundle.scores = Some(score_set.clone());
+    execution_bundle.validate_against_plan(&effective_plan)?;
+    if let Some(caches) = &portable_prediction_caches {
+        caches.validate_against_bundle(&execution_bundle)?;
+    }
+
+    let outputs = bind_training_outputs(
+        &projection.outputs,
+        input.request,
+        &effective_plan,
+        &fit_cv_results,
+        &refit_results,
+        &selected_ctx,
+        input.data_provider,
+    )?;
+    let mut lineage = selected_ctx
+        .lineage
+        .records()
+        .filter(|record| projection.predictor_node_ids.contains(&record.node_id))
+        .cloned()
+        .collect::<Vec<_>>();
+    for record in &mut lineage {
+        record.input_lineage.sort();
+        record
+            .artifact_refs
+            .sort_by(|left, right| left.id.cmp(&right.id));
+    }
+    lineage.sort_by(|left, right| left.record_id.cmp(&right.record_id));
+
+    let effective_plan_fingerprint =
+        tcv1_fingerprint(&effective_plan, "training outcome effective plan")?;
+    let parameter_patches =
+        merge_training_parameter_patches(&input.request.parameter_patches, &selected_variant)?;
+    // Derive the honest replayable phases from the *full effective predictor
+    // closure* and the artifacts/caches actually retained by this run, never
+    // from the refit flag alone. `derive_replayable_phases` is the single shared
+    // helper that standalone validation re-runs, so construction cannot advertise
+    // a capability the closure and retained state do not support.
+    let predictor_closure_nodes = predictor_closure(
+        &effective_plan,
+        outputs.iter().map(|output| output.binding.node_id.clone()),
+    )?;
+    let refit_outcome = TrainingRefitOutcome {
+        requested: input.request.options.refit,
+        status: if input.request.options.refit {
+            TrainingRefitStatus::Completed
+        } else {
+            TrainingRefitStatus::Skipped
+        },
+        strategy: input.request.options.refit_strategy,
+    };
+    let replayable_phases = derive_replayable_phases(
+        &effective_plan,
+        &predictor_closure_nodes,
+        &refit_outcome,
+        &execution_bundle,
+        portable_prediction_caches.as_ref(),
+    )?;
+    // Methods HPO persists only the terminal OOF report for each completed
+    // trial. The selected rerun may also compute weighted averages, but those
+    // are not part of that signed terminal score transcript. Expose only OOF
+    // blocks with an exact selected-variant score report in the outcome.
+    let oof_averages = selected_ctx
+        .oof_average_blocks
+        .iter()
+        .filter(|average| {
+            native_hpo_descriptor.is_none()
+                || score_set.reports.iter().any(|report| {
+                    report.variant_id.as_ref() == Some(&selected_variant_id)
+                        && report.producer_node == average.predictions.producer_node
+                        && report.producer_port == average.predictions.producer_port
+                        && report.partition == average.predictions.partition
+                        && report.fold_id == average.predictions.fold_id
+                        && report.level == average.predictions.level
+                })
+        })
+        .cloned()
+        .collect();
+    let variant_oof_averages = selection
+        .selection
+        .variant_validation_predictions
+        .iter()
+        .filter(|variant| variant.variant_id != selected_variant_id)
+        .filter_map(|variant| {
+            let oof_averages = variant
+                .oof_averages
+                .iter()
+                .filter(|average| {
+                    native_hpo_descriptor.is_none()
+                        || score_set.reports.iter().any(|report| {
+                            report.variant_id.as_ref() == Some(&variant.variant_id)
+                                && report.producer_node == average.predictions.producer_node
+                                && report.producer_port == average.predictions.producer_port
+                                && report.partition == average.predictions.partition
+                                && report.fold_id == average.predictions.fold_id
+                                && report.level == average.predictions.level
+                        })
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            (!oof_averages.is_empty()).then(|| VariantOofAverages {
+                variant_id: variant.variant_id.clone(),
+                oof_averages,
+            })
+        })
+        .collect();
+    let mut outcome = TrainingOutcome {
+        schema_version: TRAINING_OUTCOME_SCHEMA_VERSION,
+        outcome_id: input.outcome_id,
+        run_id: input.run_id,
+        training_request_fingerprint: projection.request_fingerprint,
+        data_identities: input
+            .request
+            .data_identities
+            .iter()
+            .filter(|identity| {
+                execution_bundle
+                    .data_requirements
+                    .iter()
+                    .any(|requirement| requirement.key() == identity.requirement_key)
+            })
+            .cloned()
+            .collect(),
+        selection_output_id,
+        effective_plan,
+        effective_plan_fingerprint,
+        selected_variant_id,
+        selected_variant_fingerprint: selected_variant.fingerprint,
+        parameter_patches,
+        refit: refit_outcome,
+        score_set,
+        oof_averages,
+        variant_oof_averages,
+        ensemble_averages: selected_ctx
+            .train_ensemble_blocks
+            .iter()
+            .chain(selected_ctx.test_ensemble_blocks.iter())
+            .cloned()
+            .collect(),
+        outputs,
+        lineage,
+        portable_prediction_caches,
+        training_influence: runtime_training_influence,
+        execution_bundle,
+        conformal_calibration: None,
+        conformal_calibration_replay: None,
+        #[cfg(feature = "methods-optimizer")]
+        methods_hpo_resume_state,
+        #[cfg(not(feature = "methods-optimizer"))]
+        methods_hpo_resume_state: None,
+        methods_hpo_fold_state,
+        replayable_phases,
+        warnings: input.warnings,
+        diagnostics: input.diagnostics,
+        outcome_fingerprint: zero_fingerprint(),
+    };
+    outcome = stabilize_training_outcome_for_tcv1(outcome)?;
+    outcome.validate()?;
+    *input.artifact_store = staged_artifact_store;
+    Ok(outcome)
+}
+
+fn stabilize_training_outcome_for_tcv1(mut outcome: TrainingOutcome) -> Result<TrainingOutcome> {
+    // TCV1 signs the lexical JSON number token, whereas serde first parses a
+    // metric into binary64 and may subsequently select a different shortest
+    // spelling for that same value. Sign only the fixed point that a strict
+    // reader will itself obtain after deserialize/serialize; otherwise a newly
+    // produced package can fail its own `TrainingOutcome::from_json` boundary.
+    outcome.outcome_fingerprint = zero_fingerprint();
+    for _ in 0..8 {
+        let json = serde_json::to_string(&outcome)?;
+        let before = parse_typed_json(&json).map_err(|error| {
+            DagMlError::CampaignValidation(format!(
+                "training outcome is not strict TCV1 JSON while normalizing: {error}"
+            ))
+        })?;
+        let mut normalized = serde_json::from_str::<TrainingOutcome>(&json)?;
+        normalized.outcome_fingerprint = zero_fingerprint();
+        if let Some(calibration) = normalized.conformal_calibration.as_mut() {
+            // A nested conformal record has its own TCV1 self-fingerprint.
+            // Outcome normalization can canonicalize its binary64 lexical
+            // representation, so re-sign it before emitting the enclosing
+            // outcome and refresh the matching bundle reference atomically.
+            calibration.calibration_fingerprint = calibration.compute_fingerprint()?;
+            normalized.execution_bundle.conformal_calibration = Some(calibration.reference()?);
+        }
+        let normalized_json = serde_json::to_string(&normalized)?;
+        let after = parse_typed_json(&normalized_json).map_err(|error| {
+            DagMlError::CampaignValidation(format!(
+                "training outcome is not strict TCV1 JSON after normalization: {error}"
+            ))
+        })?;
+        if before != after {
+            outcome = normalized;
+            continue;
+        }
+
+        normalized.outcome_fingerprint =
+            after
+                .fingerprint_without("outcome_fingerprint")
+                .map_err(|error| {
+                    DagMlError::CampaignValidation(format!(
+                        "training outcome TCV1 fingerprint failed after normalization: {error}"
+                    ))
+                })?;
+        let signed_json = serde_json::to_string(&normalized)?;
+        let signed = TrainingOutcome::from_json(&signed_json)?;
+        return Ok(signed);
+    }
+    Err(DagMlError::CampaignValidation(
+        "training outcome TCV1 JSON did not reach a serde canonical fixed point".to_string(),
+    ))
+}
+
+fn zero_fingerprint() -> String {
+    "0".repeat(64)
+}

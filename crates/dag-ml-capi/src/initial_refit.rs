@@ -312,3 +312,70 @@ unsafe fn initial_full_refit_predict_json_impl(
         Err(error) => validation_error(error_out, error),
     }
 }
+
+/// Validate the closed no-splitter REFIT package, including its TCV1 signature.
+///
+/// # Safety
+/// `package_ptr` addresses `package_len` bytes; errors use `dagml_string_free`.
+#[no_mangle]
+pub unsafe extern "C" fn dagml_initial_full_refit_package_validate_json(
+    package_ptr: *const u8,
+    package_len: usize,
+    error_out: *mut DagMlString,
+) -> DagMlStatusCode {
+    crate::ffi_status_boundary(error_out, || {
+        clear_error(error_out);
+        match parse_external_contract_ptr(
+            package_ptr,
+            package_len,
+            error_out,
+            "initial full-refit package",
+            InitialFullRefitPackage::from_json,
+        ) {
+            Ok(_) => DagMlStatusCode::OK,
+            Err(status) => status,
+        }
+    })
+}
+
+/// Attach a separately attested PREDICT cohort to the package's signed training envelope.
+///
+/// # Safety
+/// JSON pointers address their declared byte lengths. Release returned bytes with
+/// `dagml_owned_bytes_free` and errors with `dagml_string_free`.
+#[no_mangle]
+pub unsafe extern "C" fn dagml_initial_full_refit_predict_envelope_json(
+    package_ptr: *const u8,
+    package_len: usize,
+    cohort_ptr: *const u8,
+    cohort_len: usize,
+    out_json: *mut DagMlOwnedBytes,
+    error_out: *mut DagMlString,
+) -> DagMlStatusCode {
+    crate::ffi_status_boundary(error_out, || {
+        clear_error(error_out);
+        clear_owned_bytes(out_json);
+        let package = match parse_external_contract_ptr(
+            package_ptr,
+            package_len,
+            error_out,
+            "initial full-refit package",
+            InitialFullRefitPackage::from_json,
+        ) {
+            Ok(package) => package,
+            Err(status) => return status,
+        };
+        let request: PredictCohortConstructionRequest =
+            match parse_json_ptr(cohort_ptr, cohort_len, error_out, "predict cohort") {
+                Ok(request) => request,
+                Err(status) => return status,
+            };
+        match request
+            .derive()
+            .and_then(|cohort| package.predict_envelope(cohort))
+        {
+            Ok(envelope) => write_owned_json(out_json, error_out, &envelope),
+            Err(error) => validation_error(error_out, error),
+        }
+    })
+}

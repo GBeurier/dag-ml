@@ -44,6 +44,26 @@ CodeGraph, query that checkout's index first for implementation navigation.
    For shared DMD contracts, verify byte-identical peers with the paired gate.
    Put local plans and review records under `docs/_private/`.
 
+## Find the implementation and exercise it
+
+| Change | Start here | Focused check |
+| --- | --- | --- |
+| DSL admission and compilation | `crates/dag-ml-core/src/dsl/`, `plan.rs` and the matching contract schema | `cargo test --locked -p dag-ml-core --test opaque_named_inputs` exercises new named inputs through the public host interface. |
+| Fold scheduling, OOF and scoring | `crates/dag-ml-core/src/runtime/`, `policy.rs` and `metrics/` | `cargo test --locked -p dag-ml-core --lib runtime::tests` exercises the scheduler. `cargo run --locked -p dag-ml-cli -- score-metrics` prints score definitions. |
+| Training, artifact relations and replay | `crates/dag-ml-core/src/training_runtime/` and `crates/dag-ml-core/tests/` | `cargo test --locked -p dag-ml-core --test artifact_facets` checks owner evidence, references and operation admission. |
+| Language bindings | `crates/dag-ml-capi`, `crates/dag-ml-py`, `crates/dag-ml-wasm` and `bindings/` | Use the affected binding’s build and installed-package checks in the [installation guide](installation.md). Python has its own Cargo manifest. |
+
+For a shared data contract, use the matching DMD release checkout and run
+the drift validator from the DAG-ML repository root:
+
+```bash
+python scripts/validate_contracts.py --require-sibling --sibling-root ../dag-ml-data
+```
+
+The [IO provider example](https://github.com/GBeurier/dag-ml/tree/v0.6.0/tools/io-provider-example) shows how a
+host supplies six typed inputs through one runtime interface. The
+[research workflow](RESEARCH.md) exercises branch selection, export and replay.
+
 ## Completion criteria
 
 Stop once the requested path works through its public entry point, focused
