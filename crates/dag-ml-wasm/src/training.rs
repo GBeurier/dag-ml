@@ -388,7 +388,10 @@ mod replay_provider_tests {
     fn replay_provider_attests_current_target_free_relations_without_changing_package() {
         let (package, envelopes) = current_target_free_fixture();
         let original = serde_json::to_string(&package).unwrap();
-        let saved_provider = provider_for_plan(&package.effective_plan, envelopes.clone()).unwrap();
+        let stale_binding_error = provider_for_plan(&package.effective_plan, envelopes.clone())
+            .unwrap_err()
+            .to_string();
+        assert!(stale_binding_error.contains("relation fingerprint mismatch"));
         let provider = provider_for_replay(&package.effective_plan, envelopes.clone()).unwrap();
         for saved in package
             .effective_plan
@@ -400,11 +403,6 @@ mod replay_provider_tests {
             let mut current = saved.clone();
             current.relation_fingerprint = envelopes[&key].relation_fingerprint.clone();
             assert_ne!(current.relation_fingerprint, saved.relation_fingerprint);
-            let previous_error = saved_provider
-                .coordinator_relations(&current)
-                .unwrap_err()
-                .to_string();
-            assert!(previous_error.contains("does not exactly match"));
             assert_eq!(
                 provider.coordinator_relations(&current).unwrap(),
                 envelopes[&key].coordinator_relations

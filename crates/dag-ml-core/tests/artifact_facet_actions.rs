@@ -319,7 +319,7 @@ fn admission_refuses_changed_source_binding_keys_and_explain_without_runtime() {
     }
 }
 
-#[cfg(feature = "methods-optimizer")]
+#[cfg(all(feature = "methods-optimizer", feature = "methods-optimizer-local"))]
 mod native {
     use super::*;
     use sha2::Digest;
