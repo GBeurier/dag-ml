@@ -1696,7 +1696,7 @@ mod tests {
     #[test]
     fn finalize_variant_scores_preserves_loser_labels_and_missing_winner_behavior() {
         let fixture: ScoreSet =
-            serde_json::from_str(include_str!("../../../../examples/fixtures/score_set.json"))
+            serde_json::from_str(include_str!("../../tests/fixtures/package/score_set.json"))
                 .unwrap();
         let mut loser = fixture.reports[0].clone();
         loser.variant_id = Some(VariantId::new("variant:loser").unwrap());
