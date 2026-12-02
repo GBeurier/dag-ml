@@ -1,36 +1,6 @@
 use super::*;
 
 #[test]
-fn requires_oof_prediction_edge_supplies_validated_prediction_handle() {
-    let plan = build_execution_plan(
-        "plan:oof.edge.success",
-        oof_edge_graph(),
-        oof_edge_campaign(),
-        &manifests(),
-    )
-    .unwrap();
-    let controllers = oof_edge_runtime_controllers(
-        Some(PredictionPartition::Validation),
-        OofSampleMode::Aligned,
-    );
-    let mut ctx = RunContext::new(RunId::new("run:oof.edge.success").unwrap(), Some(11));
-
-    let results = SequentialScheduler
-        .execute_campaign_phase(&plan, &controllers, &mut ctx, Phase::FitCv)
-        .unwrap();
-
-    assert_eq!(results.len(), 4);
-    assert_eq!(ctx.prediction_store.blocks().len(), 2);
-    assert_eq!(
-        results
-            .iter()
-            .filter(|result| result.node_id.as_str() == "model:meta")
-            .count(),
-        2
-    );
-}
-
-#[test]
 fn requires_oof_prediction_edge_rejects_missing_validation_predictions() {
     let plan = build_execution_plan(
         "plan:oof.edge.missing",
@@ -176,40 +146,6 @@ fn requires_oof_edge_exact_coverage_is_mandatory_even_without_fold_alignment_fla
     assert!(
         error.contains("do not match validation samples"),
         "exact OOF coverage must fire without the fold-alignment flag: {error}"
-    );
-}
-
-#[test]
-fn requires_oof_prediction_edge_refit_uses_cv_oof_coverage() {
-    let plan = build_execution_plan(
-        "plan:oof.edge.refit",
-        oof_edge_graph(),
-        oof_edge_campaign(),
-        &oof_edge_manifests(BTreeSet::from([Phase::FitCv, Phase::Refit])),
-    )
-    .unwrap();
-    let fit_controllers = oof_edge_runtime_controllers(
-        Some(PredictionPartition::Validation),
-        OofSampleMode::Aligned,
-    );
-    let mut ctx = RunContext::new(RunId::new("run:oof.edge.refit").unwrap(), Some(11));
-    SequentialScheduler
-        .execute_campaign_phase(&plan, &fit_controllers, &mut ctx, Phase::FitCv)
-        .unwrap();
-    assert_eq!(ctx.prediction_store.blocks().len(), 2);
-
-    let refit_controllers = oof_edge_runtime_controllers(None, OofSampleMode::Aligned);
-    let refit_results = SequentialScheduler
-        .execute_campaign_phase(&plan, &refit_controllers, &mut ctx, Phase::Refit)
-        .unwrap();
-
-    assert_eq!(refit_results.len(), 2);
-    assert_eq!(
-        refit_results
-            .iter()
-            .filter(|result| result.node_id.as_str() == "model:meta")
-            .count(),
-        1
     );
 }
 

@@ -28,7 +28,7 @@ python3 scripts/check_so_freshness.py
 python3 scripts/validate_contracts.py
 ```
 
-- Freshness fails if tracked `_dag_ml.abi3.so` predates Rust sources. The stdlib contract validator checks local schemas/fixtures without a sibling; when the sibling exists, also run `DAG_ML_DATA_REPO=../dag-ml-data python3 scripts/validate_contracts.py`. CI uses that sibling for schema/conformance/header drift.
+- Source imports use an ignored native extension. Build it with `scripts/build_python_source_artifact.py --out target/source-wheel` and check its measured input hashes with `scripts/check_so_freshness.py`. Install `scripts/requirements-contracts.txt` for the local schema and fixture validator; when the sibling exists, also run `DAG_ML_DATA_REPO=../dag-ml-data python3 scripts/validate_contracts.py`. CI uses that sibling for schema/conformance/header drift.
 - Tests include inline modules, `crates/dag-ml-core/src/runtime/tests.rs` and `crates/dag-ml-capi/tests/`. Targeted invocations are:
 
 ```bash
