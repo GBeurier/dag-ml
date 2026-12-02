@@ -633,7 +633,7 @@ fn immutable_owner_capture_validates_without_original_process_or_container() {
     assert_eq!(fresh.graph, graph);
 }
 
-#[cfg(feature = "methods-optimizer")]
+#[cfg(all(feature = "methods-optimizer", feature = "methods-optimizer-local"))]
 #[test]
 fn actual_methods_inspector_reports_n4mm3_without_generic_dag_decoding() {
     let library = std::env::var("N4M_LIBRARY_PATH")
@@ -1598,7 +1598,7 @@ fn proof_for_package(package: &PortablePredictorPackage) -> ValidatedOwnerArtifa
     )
 }
 
-#[cfg(feature = "methods-optimizer")]
+#[cfg(all(feature = "methods-optimizer", feature = "methods-optimizer-local"))]
 struct FacetNativeProvider {
     identity: TrainingDataIdentity,
     relations: SampleRelationSet,
@@ -1606,7 +1606,7 @@ struct FacetNativeProvider {
     next: std::sync::atomic::AtomicU64,
 }
 
-#[cfg(feature = "methods-optimizer")]
+#[cfg(all(feature = "methods-optimizer", feature = "methods-optimizer-local"))]
 impl RuntimeDataProvider for FacetNativeProvider {
     fn materialize(&self, _: &DataMaterializationRequest) -> Result<HandleRef> {
         Ok(HandleRef {
@@ -1676,7 +1676,7 @@ impl RuntimeDataProvider for FacetNativeProvider {
     }
 }
 
-#[cfg(feature = "methods-optimizer")]
+#[cfg(all(feature = "methods-optimizer", feature = "methods-optimizer-local"))]
 fn current_facet_runtime() -> MethodsRuntime {
     let path = std::env::var("N4M_LIBRARY_PATH")
         .expect("native facet tests require an actual Methods owner library");
@@ -1689,7 +1689,7 @@ fn current_facet_runtime() -> MethodsRuntime {
     configure_facet_methods_runtime(path).unwrap()
 }
 
-#[cfg(feature = "methods-optimizer")]
+#[cfg(all(feature = "methods-optimizer", feature = "methods-optimizer-local"))]
 fn actual_n4mm3_package(runtime: &MethodsRuntime) -> PortablePredictorPackage {
     let mut request = TrainingRequest::from_json(include_str!(
         "fixtures/artifact_facets/native_role/source_training_request.json"
@@ -1774,7 +1774,7 @@ fn actual_n4mm3_package(runtime: &MethodsRuntime) -> PortablePredictorPackage {
         .unwrap()
 }
 
-#[cfg(feature = "methods-optimizer")]
+#[cfg(all(feature = "methods-optimizer", feature = "methods-optimizer-local"))]
 #[test]
 fn facet_inspector_reports_actual_n4mm3_and_refuses_structurally_valid_descriptor_mismatch() {
     let runtime = current_facet_runtime();
@@ -2911,3 +2911,6 @@ fn js_v2_role_facets_keep_state_inventory_opaque_and_bounded() {
         );
     }
 }
+
+#[path = "artifact_facets/workspace.rs"]
+mod workspace;

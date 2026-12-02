@@ -9,6 +9,13 @@ pub const PIPELINE_DSL_SCHEMA_ID: &str =
     "https://github.com/GBeurier/dag-ml/schemas/pipeline_dsl.v1.schema.json";
 /// Typed, externally bound model inputs preserved in compiled graph metadata.
 pub const DSL_MODEL_INPUT_METADATA_KEY: &str = "dsl_model_input";
+/// Detect opaque named inputs in validated compiled node metadata.
+pub(crate) fn has_opaque_named_inputs(metadata: &BTreeMap<String, serde_json::Value>) -> bool {
+    metadata
+        .get(DSL_MODEL_INPUT_METADATA_KEY)
+        .and_then(|declaration| declaration.pointer("/ports/0/metadata/opaque"))
+        .is_some()
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PipelineDslSpec {
     pub id: String,
@@ -130,7 +137,7 @@ pub enum PipelineDslStep {
 pub struct PipelineDslOperatorStep {
     pub id: NodeId,
     pub operator: serde_json::Value,
-    /// Optional dense named-input contract. Absence preserves the single-X DSL.
+    /// Optional named-input contract. Absence preserves the single-X DSL.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_input: Option<ModelInputSpec>,
     /// Additional prediction outputs of the same fitted operator. `oof` remains
@@ -166,22 +173,62 @@ pub struct PipelineDslOperatorStep {
     pub inner_cv: Option<NestedCvSpec>,
 }
 
-/// Validate the first named-input profile without inspecting host-owned buffers.
-/// Actual dtype, shape, finiteness and row materialization remain host duties.
+/// Validate an opaque descriptor declaration or the established fixed dense
+/// profile. The provider and controller own validation of the feature buffers.
 pub(crate) fn validate_named_model_input_spec(spec: &ModelInputSpec) -> Result<()> {
     spec.validate()
         .map_err(|error| DagMlError::GraphValidation(error.to_string()))?;
-    if !(2..=4).contains(&spec.ports.len())
-        || spec.default_fusion.is_some()
-        || spec.fit_influence_policy.is_some()
-    {
+    let opaque = spec
+        .ports
+        .iter()
+        .any(|port| port.metadata.contains_key("opaque"));
+    if spec.default_fusion.is_some() || spec.fit_influence_policy.is_some() {
         return Err(DagMlError::GraphValidation(
-            "named model_input requires 2–4 distinct dense ports without aggregate fusion or influence policy"
-                .to_string(),
+            "named model_input does not accept aggregate fusion or influence policy".to_string(),
+        ));
+    }
+    if !opaque && !(2..=4).contains(&spec.ports.len()) {
+        return Err(DagMlError::GraphValidation(
+            "fixed dense named model_input requires 2–4 distinct ports".to_string(),
         ));
     }
     let mut sources = BTreeSet::new();
     for port in &spec.ports {
+        let mut name = port.name.bytes();
+        let identifier = name
+            .next()
+            .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+            && name.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+        let valid_source = port
+            .metadata
+            .get("source_id")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|source| {
+                !source.is_empty() && source.trim() == source && sources.insert(source)
+            });
+        if port.name == "y" || !identifier || port.multi_source || port.optional || !valid_source {
+            return Err(DagMlError::GraphValidation(format!(
+                "named model_input port `{}` requires a valid name distinct from target y and a required, distinct source_id",
+                port.name
+            )));
+        }
+        if opaque {
+            if port.accepted_representations.len() != 1
+                || port.accepted_types.len() != 1
+                || port.metadata.len() != 2
+                || port
+                    .metadata
+                    .get("opaque")
+                    .and_then(serde_json::Value::as_bool)
+                    != Some(true)
+            {
+                return Err(DagMlError::GraphValidation(format!(
+                    "opaque named model_input port `{}` requires one representation, one type, and exactly source_id and opaque=true",
+                    port.name
+                )));
+            }
+            continue;
+        }
         let representation = (port.accepted_representations.len() == 1)
             .then(|| port.accepted_representations[0].as_str());
         let expected = match representation {
@@ -196,22 +243,12 @@ pub(crate) fn validate_named_model_input_spec(spec: &ModelInputSpec) -> Result<(
         let valid_port_type = expected.is_some_and(|(type_id, rank)| {
             port.accepted_types == [type_id] && port.rank == Some(rank)
         });
-        let mut name = port.name.bytes();
-        let identifier = name
-            .next()
-            .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
-            && name.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
-        if port.name == "y" || !identifier || !valid_port_type || port.multi_source || port.optional
-        {
+        if !valid_port_type {
             return Err(DagMlError::GraphValidation(format!(
-                "named model_input port `{}` must be a required fixed numeric table/signal/image/series input with its matching type and rank, distinct from target y",
+                "fixed dense named model_input port `{}` requires a numeric table/signal/image/series representation with its matching type and rank",
                 port.name
             )));
         }
-        let source = port
-            .metadata
-            .get("source_id")
-            .and_then(serde_json::Value::as_str);
         let dtype = port
             .metadata
             .get("dtype")
@@ -220,9 +257,6 @@ pub(crate) fn validate_named_model_input_spec(spec: &ModelInputSpec) -> Result<(
             .metadata
             .get("feature_shape")
             .and_then(serde_json::Value::as_array);
-        let valid_source = source.is_some_and(|source| {
-            !source.is_empty() && source.trim() == source && sources.insert(source)
-        });
         let valid_shape = shape.is_some_and(|shape| {
             port.rank
                 .is_some_and(|rank| shape.len() + 1 == rank as usize)
@@ -239,10 +273,7 @@ pub(crate) fn validate_named_model_input_spec(spec: &ModelInputSpec) -> Result<(
                 && (representation != Some("rgb_image")
                     || shape.last().and_then(serde_json::Value::as_u64) == Some(3))
         });
-        if port.metadata.len() != 3
-            || !valid_source
-            || !matches!(dtype, Some("float32" | "float64"))
-            || !valid_shape
+        if port.metadata.len() != 3 || !matches!(dtype, Some("float32" | "float64")) || !valid_shape
         {
             return Err(DagMlError::GraphValidation(format!(
                 "named model_input port `{}` requires exactly a distinct source_id, float32/float64 dtype and positive bounded fixed feature_shape matching its rank",

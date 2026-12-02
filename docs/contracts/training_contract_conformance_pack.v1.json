@@ -6,7 +6,7 @@
   "artifacts": [
     {
       "path": "docs/contracts/abi_snapshot.v1.json",
-      "sha256": "a0035016130e7b933dade4347e565172d7c674e86adbd6a835ca24d6001f944e",
+      "sha256": "6e69023d0549772bd206801d2da635ed128935a1b9300328c7751c7436393015",
       "kind": "c_abi_snapshot"
     },
     {
@@ -156,7 +156,7 @@
     },
     {
       "path": "docs/contracts/pipeline_dsl.schema.json",
-      "sha256": "aa5e6fe751e65972a977d19d276a4417e1a4da0778065713e791b6deddbebe34",
+      "sha256": "7deb98ea253694f376800ab14b47d0c14826c7e55fe2086081d6f9bf9dc10e48",
       "kind": "schema_dependency"
     },
     {
@@ -394,5 +394,5 @@
     "d2_no_refit_without_refit_support",
     "d2_no_refit_missing_portable_oof_payload"
   ],
-  "pack_checksum": "f3dfadfa6a8f3bfa4955687f43c9ccf57288cf77e0d3757156121bde8309d834"
+  "pack_checksum": "01f17427afb58acf38f386524d726b8497e152b7a377281def457a94ec75a2a4"
 }

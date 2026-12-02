@@ -1,0 +1,382 @@
+use super::*;
+
+#[test]
+fn stacking_probability_selector_reduces_inner_and_outer_inputs_by_identity() {
+    let mut plan = fixture_plan("plan:branch-proba");
+    let first = NodeId::new("model:base").unwrap();
+    let second = NodeId::new("model:second").unwrap();
+    let meta = NodeId::new("model:meta").unwrap();
+    let base_node = plan
+        .graph_plan
+        .graph
+        .nodes
+        .iter_mut()
+        .find(|node| node.id == first)
+        .unwrap();
+    base_node
+        .metadata
+        .insert("dsl_branch".to_string(), json!("branch_0"));
+    let mut second_node = base_node.clone();
+    second_node.id = second.clone();
+    let mut meta_node = base_node.clone();
+    meta_node.id = meta.clone();
+    meta_node.metadata.remove("dsl_branch");
+    meta_node
+        .metadata
+        .insert("merge_mode".to_string(), json!("predictions"));
+    meta_node.metadata.insert(
+        "selectors".to_string(),
+        json!([
+            {"branch": "branch_0", "select": "all", "aggregate": "proba_mean"}
+        ]),
+    );
+    plan.graph_plan.graph.nodes.extend([second_node, meta_node]);
+    let mut meta_plan = plan.node_plans[&first].clone();
+    meta_plan.node_id = meta.clone();
+
+    let input = |producer: NodeId, sample_ids: &[&str], values: &[[f64; 2]]| PredictionInputSpec {
+        producer_node: producer,
+        source_port: "oof".to_string(),
+        target_port: "oof".to_string(),
+        partition: PredictionPartition::Validation,
+        prediction_level: PredictionLevel::Sample,
+        fold_id: None,
+        fold_ids: vec![FoldId::new("fold:0").unwrap()],
+        unit_ids: sample_ids
+            .iter()
+            .map(|id| PredictionUnitId::Sample(SampleId::new(*id).unwrap()))
+            .collect(),
+        sample_ids: sample_ids
+            .iter()
+            .map(|id| SampleId::new(*id).unwrap())
+            .collect(),
+        values: values.iter().map(|row| row.to_vec()).collect(),
+        feature_validity_masks: None,
+        source_presence: None,
+        prediction_width: 2,
+        target_names: vec!["0".to_string(), "1".to_string()],
+    };
+    let mut inputs = BTreeMap::new();
+    for suffix in ["", ":outer"] {
+        inputs.insert(
+            format!("{first}.oof{suffix}"),
+            input(first.clone(), &["s1", "s2"], &[[0.2, 0.8], [0.7, 0.3]]),
+        );
+        inputs.insert(
+            format!("{second}.oof{suffix}"),
+            input(second.clone(), &["s2", "s1"], &[[0.5, 0.5], [0.6, 0.4]]),
+        );
+    }
+    apply_stacking_prediction_aggregations(&plan, &meta_plan, &mut inputs, &[], None, None)
+        .unwrap();
+    assert_eq!(inputs.len(), 2);
+    for suffix in ["", ":outer"] {
+        let spec = &inputs[&format!("model:meta.branch.branch_0.oof{suffix}")];
+        assert_eq!(
+            spec.sample_ids,
+            vec![SampleId::new("s1").unwrap(), SampleId::new("s2").unwrap()]
+        );
+        for (actual, expected) in spec.values.iter().zip([[0.4, 0.6], [0.6, 0.4]]) {
+            for (actual, expected) in actual.iter().zip(expected) {
+                assert!((actual - expected).abs() < 1e-12);
+            }
+        }
+    }
+}
+
+#[test]
+fn stacking_best_selector_uses_validation_score_before_meta_fit() {
+    let mut plan = fixture_plan("plan:stacking.best");
+    let first = NodeId::new("model:base").unwrap();
+    let second = NodeId::new("model:second").unwrap();
+    let meta = NodeId::new("model:meta").unwrap();
+    let base_node = plan
+        .graph_plan
+        .graph
+        .nodes
+        .iter_mut()
+        .find(|node| node.id == first)
+        .unwrap();
+    base_node
+        .metadata
+        .insert("dsl_branch".to_string(), json!("branch_0"));
+    let mut second_node = base_node.clone();
+    second_node.id = second.clone();
+    let mut meta_node = base_node.clone();
+    meta_node.id = meta.clone();
+    meta_node.metadata.remove("dsl_branch");
+    meta_node
+        .metadata
+        .insert("merge_mode".to_string(), json!("predictions"));
+    meta_node.metadata.insert(
+        "selectors".to_string(),
+        json!([{"branch": "branch_0", "select": "best", "metric": "rmse"}]),
+    );
+    plan.graph_plan.graph.nodes.extend([second_node, meta_node]);
+    let mut meta_plan = plan.node_plans[&first].clone();
+    meta_plan.node_id = meta;
+    let input = |producer: NodeId, value: f64| PredictionInputSpec {
+        producer_node: producer,
+        source_port: "oof".to_string(),
+        target_port: "oof".to_string(),
+        partition: PredictionPartition::Validation,
+        prediction_level: PredictionLevel::Sample,
+        fold_id: Some(FoldId::new("fold:0").unwrap()),
+        fold_ids: vec![FoldId::new("fold:0").unwrap()],
+        unit_ids: vec![PredictionUnitId::Sample(SampleId::new("s1").unwrap())],
+        sample_ids: vec![SampleId::new("s1").unwrap()],
+        values: vec![vec![value]],
+        feature_validity_masks: None,
+        source_presence: None,
+        prediction_width: 1,
+        target_names: vec!["y".to_string()],
+    };
+    let mut inputs = BTreeMap::from([
+        (format!("{first}.oof"), input(first.clone(), 1.0)),
+        (format!("{second}.oof"), input(second.clone(), 2.0)),
+    ]);
+    let report = |producer_node, rmse| crate::metrics::RegressionMetricReport {
+        metric_profile: None,
+        undefined_metrics: BTreeMap::new(),
+        target_domain: None,
+        grouping_key: None,
+        prediction_id: None,
+        producer_node,
+        producer_port: None,
+        variant_id: None,
+        variant_label: None,
+        partition: PredictionPartition::Validation,
+        fold_id: Some(FoldId::new("fold:0").unwrap()),
+        level: PredictionLevel::Sample,
+        row_count: 1,
+        target_width: 1,
+        target_names: vec!["y".to_string()],
+        metrics: BTreeMap::from([("rmse".to_string(), rmse)]),
+    };
+    apply_stacking_prediction_aggregations(
+        &plan,
+        &meta_plan,
+        &mut inputs,
+        &[report(first, 4.0), report(second.clone(), 2.0)],
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(inputs.len(), 1);
+    assert_eq!(inputs.values().next().unwrap().producer_node, second);
+}
+
+#[test]
+fn stacking_fold_candidate_top_k_uses_only_inner_validation_scores() {
+    let mut plan = fixture_plan("plan:stacking.fold-candidates");
+    let first = NodeId::new("model:base").unwrap();
+    let second = NodeId::new("model:second").unwrap();
+    let meta = NodeId::new("model:meta").unwrap();
+    let base_node = plan
+        .graph_plan
+        .graph
+        .nodes
+        .iter()
+        .find(|node| node.id == first)
+        .unwrap()
+        .clone();
+    let mut second_node = base_node.clone();
+    second_node.id = second.clone();
+    let mut meta_node = base_node;
+    meta_node.id = meta.clone();
+    meta_node
+        .metadata
+        .insert("merge_mode".to_string(), json!("predictions"));
+    meta_node.metadata.insert(
+        "selectors".to_string(),
+        json!([{
+            "select": {"fold_candidates_top_k": 1}, "metric": "rmse"
+        }]),
+    );
+    plan.graph_plan.graph.nodes.extend([second_node, meta_node]);
+    let mut meta_plan = plan.node_plans[&first].clone();
+    meta_plan.node_id = meta;
+    let input = |producer_node: NodeId| PredictionInputSpec {
+        producer_node,
+        source_port: "oof".to_string(),
+        target_port: "oof".to_string(),
+        partition: PredictionPartition::Validation,
+        prediction_level: PredictionLevel::Sample,
+        fold_id: None,
+        fold_ids: vec![FoldId::new("fold:inner").unwrap()],
+        unit_ids: vec![PredictionUnitId::Sample(SampleId::new("s1").unwrap())],
+        sample_ids: vec![SampleId::new("s1").unwrap()],
+        values: vec![vec![1.0]],
+        feature_validity_masks: None,
+        source_presence: None,
+        prediction_width: 1,
+        target_names: vec!["y".to_string()],
+    };
+    let report = |producer_node, fold, rmse| crate::metrics::RegressionMetricReport {
+        metric_profile: None,
+        undefined_metrics: BTreeMap::new(),
+        target_domain: None,
+        grouping_key: None,
+        prediction_id: None,
+        producer_node,
+        producer_port: None,
+        variant_id: None,
+        variant_label: None,
+        partition: PredictionPartition::Validation,
+        fold_id: Some(FoldId::new(fold).unwrap()),
+        level: PredictionLevel::Sample,
+        row_count: 1,
+        target_width: 1,
+        target_names: vec!["y".to_string()],
+        metrics: BTreeMap::from([("rmse".to_string(), rmse)]),
+    };
+    let reports = [
+        report(second.clone(), "fold:outer", 0.001),
+        report(first.clone(), "fold:inner", 0.2),
+        report(second.clone(), "fold:inner", 0.4),
+    ];
+    let allowed = BTreeSet::from([FoldId::new("fold:inner").unwrap()]);
+    let mut inputs = BTreeMap::from([
+        (format!("{first}.oof"), input(first.clone())),
+        (format!("{second}.oof"), input(second.clone())),
+    ]);
+    apply_stacking_prediction_aggregations(
+        &plan,
+        &meta_plan,
+        &mut inputs,
+        &reports,
+        Some(&allowed),
+        None,
+    )
+    .unwrap();
+    assert_eq!(inputs.len(), 1);
+    assert_eq!(inputs.values().next().unwrap().producer_node, first);
+}
+
+#[test]
+fn stacking_diverse_fold_candidates_are_ranked_per_operator_class() {
+    let report = |producer_node: &str, fold_id: &str, rmse: f64| {
+        json!({
+            "producer_node": producer_node,
+            "partition": "validation",
+            "fold_id": fold_id,
+            "level": "sample",
+            "row_count": 1,
+            "target_width": 1,
+            "metrics": {"rmse": rmse},
+        })
+    };
+    let mut request: StackingProducerSelectionRequest = serde_json::from_value(json!({
+        "producer_nodes": ["model:ridge1", "model:ridge2", "model:pls"],
+        "select": {"diverse_fold_candidates": {
+            "max_per_class": 1,
+            "preferred_classes": ["Ridge"],
+        }},
+        "metric": "rmse",
+        "fold_ids": ["fold:inner"],
+        "producer_classes": {
+            "model:ridge1": "Ridge",
+            "model:ridge2": "Ridge",
+            "model:pls": "PLSRegression",
+        },
+        "reports": [
+            report("model:ridge1", "fold:inner", 0.4),
+            report("model:ridge2", "fold:inner", 0.2),
+            report("model:pls", "fold:inner", 0.5),
+            report("model:ridge1", "fold:outer", 0.001),
+        ],
+    }))
+    .unwrap();
+    assert_eq!(
+        request.selected_producer_nodes().unwrap(),
+        vec![
+            NodeId::new("model:ridge2").unwrap(),
+            NodeId::new("model:pls").unwrap(),
+        ]
+    );
+    request.select["diverse_fold_candidates"]["ascending"] = json!(false);
+    assert_eq!(
+        request.selected_producer_nodes().unwrap(),
+        vec![
+            NodeId::new("model:ridge1").unwrap(),
+            NodeId::new("model:pls").unwrap()
+        ]
+    );
+}
+
+#[test]
+fn stacking_selection_ignores_test_scores_and_rejects_duplicate_producers() {
+    let mut request: StackingProducerSelectionRequest = serde_json::from_value(json!({
+        "producer_nodes": ["model:a", "model:b"], "select": "best", "metric": "rmse",
+        "reports": [{"producer_node": "model:b", "partition": "test", "fold_id": "fold:0",
+            "level": "sample", "row_count": 1, "target_width": 1, "metrics": {"rmse": 0.01}}]
+    }))
+    .unwrap();
+    assert_eq!(
+        request.selected_producer_nodes().unwrap(),
+        vec![NodeId::new("model:a").unwrap()]
+    );
+    request.producer_nodes.push(NodeId::new("model:a").unwrap());
+    assert!(request
+        .selected_producer_nodes()
+        .unwrap_err()
+        .to_string()
+        .contains("distinct producer"));
+}
+
+#[test]
+fn stacking_selection_accepts_only_explicit_producers_in_scope() {
+    let mut request: StackingProducerSelectionRequest = serde_json::from_value(json!({
+        "producer_nodes": ["model:a", "model:b", "model:c"],
+        "select": {"models": ["model:c", "model:a"]}, "metric": "rmse",
+        "reports": []
+    }))
+    .unwrap();
+    assert_eq!(
+        request.selected_producer_nodes().unwrap(),
+        vec![
+            NodeId::new("model:c").unwrap(),
+            NodeId::new("model:a").unwrap()
+        ]
+    );
+    request.select = json!({"models": ["model:other"]});
+    assert!(request.selected_producer_nodes().is_err());
+    request.select = json!({"models": ["model:a", "model:a"]});
+    assert!(request.selected_producer_nodes().is_err());
+}
+
+#[test]
+fn stacking_best_fold_uses_validation_score_only_and_stable_ties() {
+    let mut request: StackingFoldSelectionRequest = serde_json::from_value(json!({
+        "producer_node": "model:base", "fold_ids": ["fold:0", "fold:1", "fold:2"],
+        "metric": "rmse",
+        "reports": [
+            {"producer_node": "model:base", "partition": "test", "fold_id": "fold:0",
+             "level": "sample", "row_count": 1, "target_width": 1,
+             "metrics": {"rmse": 0.001}},
+            {"producer_node": "model:base", "partition": "validation", "fold_id": "fold:0",
+             "level": "sample", "row_count": 1, "target_width": 1,
+             "metrics": {"rmse": 4.0}},
+            {"producer_node": "model:base", "partition": "validation", "fold_id": "fold:1",
+             "level": "sample", "row_count": 1, "target_width": 1,
+             "metrics": {"rmse": 2.0}},
+            {"producer_node": "model:base", "partition": "validation", "fold_id": "fold:2",
+             "level": "sample", "row_count": 1, "target_width": 1,
+             "metrics": {"rmse": 2.0}}
+        ]
+    }))
+    .unwrap();
+    assert_eq!(request.selected_fold_id().unwrap().as_str(), "fold:1");
+    let weights = request.normalized_weights().unwrap();
+    assert!(weights[1] > weights[0]);
+    assert_eq!(weights[1], weights[2]);
+    assert!((weights.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+    request.metric = "r2".to_string();
+    assert_eq!(request.selected_fold_id().unwrap().as_str(), "fold:0");
+    request.fold_ids.push(FoldId::new("fold:0").unwrap());
+    assert!(request
+        .selected_fold_id()
+        .unwrap_err()
+        .to_string()
+        .contains("distinct fold ids"));
+}

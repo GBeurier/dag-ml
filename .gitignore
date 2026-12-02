@@ -40,3 +40,12 @@ docs/TOC.md
 # Local Octave bridge products are retained by qualification, never source.
 /bindings/matlab/+dagml/taskTrainingLossBindingNative.mex
 /bindings/matlab/+dagml/executeExecutionPlanPhaseNative.mex
+
+# Local copies of superseded development records
+/docs/design/
+/docs/migration-nirs4all/
+/docs/DAG-ML-BUGS*.md
+/docs/HOST_HPO_PARALLEL_DESIGN.md
+/docs/LOSS_AND_METRIC_ROADMAP.md
+/docs/MULTI_OUTPUT_CAPTURE_MIGRATION.md
+/qualification/historical-runs.partial.json

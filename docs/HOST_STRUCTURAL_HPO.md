@@ -75,3 +75,26 @@ The closed schemas are `host_hpo_search_request.schema.json`,
 The catalogue is bounded to 4096 recipes and one existing native cartesian
 operator generator with shared explicit folds. It does not add a new generator
 language, optimizer, numerical implementation or Methods ABI.
+
+## Trial windows and checkpoint recovery
+
+DAG-ML owns trial scheduling, FIT_CV, fold scores and terminal ordering.
+The optimizer proposes parameters, supplies prune decisions where supported
+and receives the native scores. Candidate workers use separate data provider,
+controller and run contexts. The window stays within a phase, and terminal
+outcomes are sent in trial order. The WASM parallel adapter requires separate
+worker instances and candidate-local handle namespaces.
+
+For resumable paths, the native coordinator prepares the terminal checkpoint
+before calling the optimizer's `tell`, `pruned` or `fail` transition. It then
+publishes the terminal checkpoint. The optimizer must durably keep its paired
+state. On resume the coordinator validates the prepared checkpoint and
+interrupted trials. Interrupted candidates can fail without a score.
+
+The `run-host-hpo` CLI accepts plan, envelope and request JSON, plus operator
+and optimizer executables. Use `--parallel-trials` for the worker bound,
+`--operator-persistent` when a candidate requires its operator process across
+folds and `--checkpoint` for durable native checkpoints. The JSONL examples
+in `examples/adapters/` show the optimizer handshake. A successful search
+returns CV evidence and selected parameters. Final model refit and prediction
+follow the [training contracts](TRAINING_CONTRACTS.md).

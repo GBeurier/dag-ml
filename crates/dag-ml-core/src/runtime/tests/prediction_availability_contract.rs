@@ -1,0 +1,562 @@
+use super::*;
+use crate::fold::KFoldSpec;
+
+fn sample_ids() -> Vec<SampleId> {
+    (1..=12)
+        .map(|index| SampleId::new(format!("s{index}")).unwrap())
+        .collect()
+}
+
+fn signed(classes: bool) -> PredictionAvailability {
+    let samples = sample_ids();
+    PredictionAvailability {
+        schema_version: 1,
+        sample_ids: samples.clone(),
+        source_presence: BTreeMap::from([
+            ("nir".into(), vec![true; samples.len()]),
+            ("image".into(), vec![true; samples.len()]),
+        ]),
+        target_names: if classes {
+            vec!["class".into()]
+        } else {
+            vec!["y".into(), "z".into()]
+        },
+        target_validity_masks: vec![vec![true; if classes { 1 } else { 2 }]; samples.len()],
+        class_labels: classes.then_some(vec![0.0, 1.0]),
+        sample_labels: classes.then(|| {
+            (0..samples.len())
+                .map(|index| Some((index % 2) as f64))
+                .collect()
+        }),
+    }
+}
+
+fn base_plan() -> ExecutionPlan {
+    let outer = KFoldSpec {
+        n_splits: 3,
+        shuffle: false,
+        seed: Some(7),
+    }
+    .split("availability.outer", &sample_ids())
+    .unwrap();
+    nested_stacking_test_plan(outer, true)
+}
+
+fn graph_with_availability(base: &ExecutionPlan, signed: &PredictionAvailability) -> GraphSpec {
+    let mut graph = base.graph_plan.graph.clone();
+    graph.metadata.insert(
+        "prediction_availability".into(),
+        serde_json::to_value(signed).unwrap(),
+    );
+    for node in &mut graph.nodes {
+        match node.id.as_str() {
+            "model:base.a" => {
+                node.metadata
+                    .insert("prediction_availability_source".into(), json!("nir"));
+            }
+            "model:base.b" => {
+                node.metadata
+                    .insert("prediction_availability_source".into(), json!("image"));
+            }
+            "model:meta" => {
+                node.metadata
+                    .insert("prediction_availability_meta".into(), json!(true));
+            }
+            _ => panic!("unexpected fixture node"),
+        }
+    }
+    graph
+}
+
+fn build_signed(base: &ExecutionPlan, signed: &PredictionAvailability) -> Result<ExecutionPlan> {
+    build_execution_plan(
+        "plan:availability",
+        graph_with_availability(base, signed),
+        base.campaign.clone(),
+        &manifests(),
+    )
+}
+
+fn sparse_input(
+    port: &str,
+    samples: &[SampleId],
+    values: Vec<Vec<f64>>,
+    names: Vec<String>,
+) -> PredictionInputSpec {
+    PredictionInputSpec {
+        producer_node: NodeId::new("model:base.a").unwrap(),
+        source_port: port.into(),
+        target_port: "a".into(),
+        partition: PredictionPartition::Validation,
+        prediction_level: PredictionLevel::Sample,
+        fold_id: None,
+        fold_ids: Vec::new(),
+        unit_ids: samples
+            .iter()
+            .cloned()
+            .map(PredictionUnitId::Sample)
+            .collect(),
+        sample_ids: samples.to_vec(),
+        values,
+        feature_validity_masks: None,
+        source_presence: None,
+        prediction_width: names.len(),
+        target_names: names,
+    }
+}
+
+#[test]
+fn full_class_distributions_expand_by_id_without_padding_prediction_blocks() {
+    let signed = signed(true);
+    let requested = vec![
+        signed.sample_ids[2].clone(),
+        signed.sample_ids[0].clone(),
+        signed.sample_ids[1].clone(),
+    ];
+    let genuine = sparse_input(
+        "proba",
+        &[requested[2].clone(), requested[0].clone()],
+        vec![vec![0.2, 0.8], vec![0.7, 0.3]],
+        vec!["0.0".into(), "1.0".into()],
+    );
+    let original = genuine.clone();
+    let input = expand_available_prediction_input(
+        &signed,
+        "nir",
+        genuine,
+        &requested,
+        &[true, false, true],
+    )
+    .unwrap();
+    assert_eq!(
+        input.prediction_width, 2,
+        "binary probabilities keep both classes"
+    );
+    assert_eq!(
+        input.values,
+        vec![vec![0.7, 0.3], vec![0.0, 0.0], vec![0.2, 0.8]]
+    );
+    assert_eq!(
+        input.feature_validity_masks,
+        Some(vec![vec![true, true], vec![false, false], vec![true, true]])
+    );
+    let matrix = join_prediction_feature_specs(
+        &NodeId::new("join:features").unwrap(),
+        &[&input],
+        &requested,
+    )
+    .unwrap();
+    assert_eq!(
+        matrix.values,
+        vec![
+            vec![0.7, 0.3, 1.0],
+            vec![0.0, 0.0, 0.0],
+            vec![0.2, 0.8, 1.0]
+        ]
+    );
+    assert_eq!(original.values, vec![vec![0.2, 0.8], vec![0.7, 0.3]]);
+    assert!(
+        expand_available_prediction_input(
+            &signed,
+            "nir",
+            original.clone(),
+            &requested,
+            &[true, true, true]
+        )
+        .is_err(),
+        "missing present prediction refuses"
+    );
+    let mut zero_distribution = original.clone();
+    zero_distribution.values[0] = vec![0.0, 0.0];
+    assert!(
+        expand_available_prediction_input(
+            &signed,
+            "nir",
+            zero_distribution,
+            &requested,
+            &[true, false, true]
+        )
+        .is_err(),
+        "a zero probability distribution never becomes authentic evidence"
+    );
+    let mut reordered = original;
+    reordered.target_names.reverse();
+    assert!(
+        expand_available_prediction_input(
+            &signed,
+            "nir",
+            reordered,
+            &requested,
+            &[true, false, true]
+        )
+        .is_err(),
+        "class columns cannot be permuted"
+    );
+}
+
+#[test]
+fn entirely_absent_source_has_features_only_and_requires_paired_masks() {
+    let signed = signed(true);
+    let requested = &signed.sample_ids[..2];
+    let input = expand_available_prediction_input(
+        &signed,
+        "nir",
+        sparse_input("proba", &[], Vec::new(), Vec::new()),
+        requested,
+        &[false, false],
+    )
+    .unwrap();
+    assert_eq!(input.values, vec![vec![0.0, 0.0]; 2]);
+    assert_eq!(input.target_names, vec!["0.0", "1.0"]);
+    let mut missing_presence = input.clone();
+    missing_presence.source_presence = None;
+    assert!(missing_presence.validate_feature_availability().is_err());
+    let mut invalid_placeholder = input.clone();
+    invalid_placeholder.values[0][0] = 1.0;
+    assert!(invalid_placeholder.validate_feature_availability().is_err());
+    let mut target_mask_instead_of_presence = input;
+    target_mask_instead_of_presence
+        .feature_validity_masks
+        .as_mut()
+        .unwrap()[0][1] = true;
+    assert!(target_mask_instead_of_presence
+        .validate_feature_availability()
+        .is_err());
+    let legacy = sparse_input("pred", requested, vec![vec![2.0]; 2], vec!["y".into()]);
+    let wire = serde_json::to_value(&legacy).unwrap();
+    assert!(wire.get("feature_validity_masks").is_none());
+    assert!(wire.get("source_presence").is_none());
+    assert_eq!(
+        serde_json::from_value::<PredictionInputSpec>(wire.clone()).unwrap(),
+        legacy
+    );
+    assert_eq!(
+        serde_json::to_value(serde_json::from_value::<PredictionInputSpec>(wire.clone()).unwrap())
+            .unwrap(),
+        wire,
+        "legacy wire roundtrip remains exact"
+    );
+}
+
+#[test]
+fn regression_predictions_do_not_use_heldout_label_validity_as_feature_presence() {
+    let mut signed = signed(false);
+    signed.target_validity_masks[0][1] = false;
+    let requested = &signed.sample_ids[..2];
+    let input = expand_available_prediction_input(
+        &signed,
+        "nir",
+        sparse_input(
+            "pred",
+            requested,
+            vec![vec![5.0, 11.0], vec![7.0, 13.0]],
+            signed.target_names.clone(),
+        ),
+        requested,
+        &[true, true],
+    )
+    .unwrap();
+    assert_eq!(input.values[0], vec![5.0, 11.0]);
+    assert_eq!(
+        input.feature_validity_masks,
+        Some(vec![vec![true, true]; 2])
+    );
+}
+
+#[test]
+fn sparse_oof_keeps_exact_native_fold_sample_identity_and_refuses_foreign_or_duplicate_evidence() {
+    let base = base_plan();
+    let mut signed = signed(false);
+    signed.source_presence.get_mut("nir").unwrap()[0] = false;
+    let plan = build_signed(&base, &signed).unwrap();
+    let nested = nested_stacking_campaign_plan(&plan).unwrap().unwrap();
+    let folds = nested.refit_fold_set.unwrap();
+    let edge = &plan.graph_plan.graph.edges[0];
+    let mut blocks = Vec::new();
+    for fold in &folds.folds {
+        let presence = signed.presence("nir", &fold.validation_sample_ids).unwrap();
+        let ids = fold
+            .validation_sample_ids
+            .iter()
+            .zip(presence)
+            .filter_map(|(sample, present)| present.then_some(sample.clone()))
+            .collect::<Vec<_>>();
+        if !ids.is_empty() {
+            blocks.push(PredictionBlock {
+                prediction_id: None,
+                producer_node: edge.source.node_id.clone(),
+                producer_port: Some(edge.source.port_name.clone()),
+                partition: PredictionPartition::Validation,
+                fold_id: Some(fold.fold_id.clone()),
+                values: vec![vec![9.0, 17.0]; ids.len()],
+                sample_ids: ids,
+                target_names: signed.target_names.clone(),
+            });
+        }
+    }
+    let scope = PhaseScope {
+        phase: Phase::Refit,
+        variant_id: None,
+        variant: None,
+        fold_id: None,
+        seed_root: Some(1),
+    };
+    let refs = blocks.iter().collect::<Vec<_>>();
+    let input = available_oof_input(&plan, edge, &scope, &refs, &folds, &folds.sample_ids)
+        .unwrap()
+        .unwrap();
+    assert_eq!(input.sample_ids, folds.sample_ids);
+    assert_eq!(input.values[0], vec![0.0, 0.0]);
+    assert_eq!(input.values[1], vec![9.0, 17.0]);
+    assert!(blocks
+        .iter()
+        .all(|block| !block.sample_ids.contains(&signed.sample_ids[0])));
+    let mut duplicate = refs.clone();
+    duplicate.push(&blocks[0]);
+    assert!(validate_available_oof_blocks(&signed, "nir", &folds, &duplicate).is_err());
+    let mut foreign = blocks[0].clone();
+    foreign.fold_id = Some(FoldId::new("foreign").unwrap());
+    assert!(validate_available_oof_blocks(&signed, "nir", &folds, &[&foreign]).is_err());
+    let mut leak = blocks[0].clone();
+    leak.partition = PredictionPartition::Train;
+    assert!(validate_available_oof_blocks(&signed, "nir", &folds, &[&leak]).is_err());
+    assert!(
+        validate_available_oof_blocks(&signed, "nir", &folds, &refs[1..]).is_err(),
+        "missing real validation rows refuse"
+    );
+}
+
+#[test]
+fn native_nested_scopes_preflight_targets_and_classes_before_any_controller() {
+    let base = base_plan();
+    let nested = nested_stacking_campaign_plan(&base).unwrap().unwrap();
+    let first_inner = &nested.outer_scopes[0].inner.inner_fold_set.folds[0];
+    let mut masked = signed(false);
+    for sample in &first_inner.train_sample_ids {
+        let index = masked
+            .sample_ids
+            .iter()
+            .position(|candidate| candidate == sample)
+            .unwrap();
+        masked.target_validity_masks[index][1] = false;
+    }
+    // The full Train and every outer scope still contain observations;
+    // rejection is caused by an actual scheduler-owned inner train scope.
+    let meta = NodeId::new("model:meta").unwrap();
+    masked
+        .validate_fit(&meta, None, &masked.sample_ids)
+        .unwrap();
+    for fold in &base.fold_set.as_ref().unwrap().folds {
+        masked
+            .validate_fit(&meta, None, &fold.train_sample_ids)
+            .unwrap();
+    }
+    let error = build_signed(&base, &masked).unwrap_err().to_string();
+    assert!(error.contains("empty native fit scope"), "{error}");
+    struct CallbackSentinel {
+        id: ControllerId,
+        calls: Arc<AtomicUsize>,
+    }
+    impl RuntimeController for CallbackSentinel {
+        fn controller_id(&self) -> &ControllerId {
+            &self.id
+        }
+        fn invoke(&self, _task: &NodeTask) -> Result<NodeResult> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Err(DagMlError::RuntimeValidation(
+                "numerical callback reached unexpectedly".into(),
+            ))
+        }
+    }
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut controllers = RuntimeControllerRegistry::new();
+    controllers
+        .register(Box::new(CallbackSentinel {
+            id: ControllerId::new("controller:model").unwrap(),
+            calls: calls.clone(),
+        }))
+        .unwrap();
+    // A fully re-signed external plan must still be refused by the native
+    // public scheduler before any controller; stale fingerprint refusal is
+    // not the scientific admission proof.
+    let mut inadmissible = base.clone();
+    inadmissible.graph_plan.graph = graph_with_availability(&base, &masked);
+    inadmissible.graph_fingerprint =
+        stable_json_fingerprint(&inadmissible.graph_plan.graph).unwrap();
+    let mut ctx = RunContext::new(RunId::new("run:availability.refused").unwrap(), Some(13));
+    let error = SequentialScheduler
+        .execute_campaign_phase(&inadmissible, &controllers, &mut ctx, Phase::FitCv)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("empty native fit scope"), "{error}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(ctx.lineage.records().next().is_none());
+
+    let valid_classification = signed(true);
+    build_signed(&base, &valid_classification).unwrap();
+    for refit_fold in &nested.refit_fold_set.unwrap().folds {
+        let mut missing_class = valid_classification.clone();
+        for sample in &refit_fold.train_sample_ids {
+            let index = missing_class
+                .sample_ids
+                .iter()
+                .position(|candidate| candidate == sample)
+                .unwrap();
+            if missing_class.sample_labels.as_ref().unwrap()[index] == Some(1.0) {
+                missing_class.source_presence.get_mut("nir").unwrap()[index] = false;
+            }
+        }
+        assert!(
+            missing_class
+                .validate_fit(
+                    &NodeId::new("model:base.a").unwrap(),
+                    Some("nir"),
+                    &refit_fold.train_sample_ids
+                )
+                .is_err(),
+            "native full-REFIT inner scopes require every class"
+        );
+        assert!(build_signed(&base, &missing_class).is_err());
+    }
+    let mut unknown_contract = serde_json::to_value(&valid_classification).unwrap();
+    unknown_contract["unattested_policy"] = json!(true);
+    assert!(serde_json::from_value::<PredictionAvailability>(unknown_contract).is_err());
+}
+#[test]
+fn off_fold_absence_uses_the_separately_attested_test_or_predict_cohort() {
+    struct CohortProvider {
+        cohort: PredictCohort,
+    }
+    impl RuntimeDataProvider for CohortProvider {
+        fn materialize(&self, _request: &DataMaterializationRequest) -> Result<HandleRef> {
+            Err(DagMlError::RuntimeValidation(
+                "unexpected data materialization".into(),
+            ))
+        }
+        fn make_view(&self, _request: &DataViewRequest) -> Result<HandleRef> {
+            Err(DagMlError::RuntimeValidation("unexpected data view".into()))
+        }
+        fn predict_cohort(
+            &self,
+            _binding: &crate::data::DataBinding,
+            phase: Phase,
+        ) -> Result<Option<PredictCohort>> {
+            assert_eq!(phase, Phase::Predict);
+            Ok(Some(self.cohort.clone()))
+        }
+        fn cv_test_cohort(
+            &self,
+            _binding: &crate::data::DataBinding,
+        ) -> Result<Option<PredictCohort>> {
+            Ok(Some(self.cohort.clone()))
+        }
+    }
+    let signed = signed(false);
+    let mut plan = build_signed(&base_plan(), &signed).unwrap();
+    let source = plan.graph_plan.graph.edges[0].source.node_id.clone();
+    plan.node_plans
+        .get_mut(&source)
+        .unwrap()
+        .data_bindings
+        .push(data_binding(&source));
+    let edge = &plan.graph_plan.graph.edges[0];
+    let ctx = RunContext::new(RunId::new("run:availability.cohort").unwrap(), Some(19));
+    for phase in [Phase::FitCv, Phase::Refit, Phase::Predict] {
+        let make_cohort = |present: bool, source_name: &str| {
+            let relations = SampleRelationSet {
+                records: ["p2", "p1"]
+                    .iter()
+                    .map(|id| {
+                        let mut relation = SampleRelation::new(
+                            ObservationId::new(format!("obs:{id}")).unwrap(),
+                            SampleId::new(*id).unwrap(),
+                        );
+                        relation.metadata.insert(
+                            "prediction_source_presence".into(),
+                            json!({(source_name):present,"image":true}),
+                        );
+                        relation
+                    })
+                    .collect(),
+            };
+            PredictCohort::from_relations(
+                if phase == Phase::Predict {
+                    PredictCohortRole::Inference
+                } else {
+                    PredictCohortRole::ExternalTest
+                },
+                relations,
+                signed.target_names.clone(),
+                "a".repeat(64),
+                (phase != Phase::Predict).then(|| "b".repeat(64)),
+            )
+            .unwrap()
+        };
+        let provider = CohortProvider {
+            cohort: make_cohort(false, "nir"),
+        };
+        let scope = PhaseScope {
+            phase,
+            variant_id: None,
+            variant: None,
+            fold_id: (phase == Phase::FitCv)
+                .then(|| plan.fold_set.as_ref().unwrap().folds[0].fold_id.clone()),
+            seed_root: Some(19),
+        };
+        let resources = PhaseScopeResources {
+            data_provider: Some(&provider),
+            ..Default::default()
+        };
+        let input =
+            collect_available_off_fold_prediction_input(&plan, edge, &ctx, &scope, &resources)
+                .unwrap()
+                .unwrap()
+                .spec;
+        assert_eq!(input.sample_ids, provider.cohort.physical_sample_ids);
+        assert!(
+            input
+                .sample_ids
+                .iter()
+                .all(|id| !signed.sample_ids.contains(id)),
+            "Train metadata cannot choose Test/PREDICT IDs"
+        );
+        assert_eq!(
+            input.partition,
+            if phase == Phase::Predict {
+                PredictionPartition::Final
+            } else {
+                PredictionPartition::Test
+            }
+        );
+        assert_eq!(input.fold_id, scope.fold_id);
+        assert_eq!(input.values, vec![vec![0.0, 0.0]; 2]);
+        assert_eq!(input.source_presence, Some(vec![false, false]));
+        assert!(
+            ctx.prediction_store.blocks().is_empty(),
+            "no padded PredictionBlock created"
+        );
+        let missing_real_predictions = CohortProvider {
+            cohort: make_cohort(true, "nir"),
+        };
+        let resources = PhaseScopeResources {
+            data_provider: Some(&missing_real_predictions),
+            ..Default::default()
+        };
+        assert!(
+            collect_available_off_fold_prediction_input(&plan, edge, &ctx, &scope, &resources)
+                .is_err()
+        );
+        let substituted_source = CohortProvider {
+            cohort: make_cohort(false, "foreign"),
+        };
+        let resources = PhaseScopeResources {
+            data_provider: Some(&substituted_source),
+            ..Default::default()
+        };
+        assert!(
+            collect_available_off_fold_prediction_input(&plan, edge, &ctx, &scope, &resources)
+                .is_err(),
+            "even a re-signed cohort cannot substitute source identity"
+        );
+    }
+}

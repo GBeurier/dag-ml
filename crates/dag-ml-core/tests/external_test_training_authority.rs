@@ -1218,7 +1218,7 @@ fn editing_b1_folds_is_not_a_valid_target_missing_owner_artifact() {
     assert_eq!(replay_error, owner_error);
 }
 
-#[cfg(feature = "methods-optimizer")]
+#[cfg(all(feature = "methods-optimizer", feature = "methods-optimizer-local"))]
 mod native_owner_replay {
     use super::*;
     use sha2::{Digest, Sha256};

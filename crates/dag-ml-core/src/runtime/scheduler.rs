@@ -5364,11 +5364,17 @@ pub(crate) fn collect_input_handles(
     // An explicitly marked FIT_CV consumer may also evaluate its already-fitted
     // learner on the current fold's external Test cohort. The `:test` inputs
     // remain separate from the unsuffixed Validation OOF fit inputs.
+    let node_metadata = plan
+        .graph_plan
+        .graph
+        .nodes
+        .iter()
+        .find(|node| node.id == node_plan.node_id)
+        .map(|node| &node.metadata);
+    let opaque_named_inputs = node_metadata.is_some_and(crate::dsl::has_opaque_named_inputs);
     let cv_test_capture = scope.phase == Phase::FitCv
-        && plan.graph_plan.graph.nodes.iter().any(|node| {
-            node.id == node_plan.node_id
-                && node.metadata.get("stacking_fold_test_capture")
-                    == Some(&serde_json::Value::Bool(true))
+        && node_metadata.is_some_and(|metadata| {
+            metadata.get("stacking_fold_test_capture") == Some(&serde_json::Value::Bool(true))
         });
     if cv_test_capture {
         for edge in incoming_oof_edges(plan, node_plan)? {
@@ -5429,6 +5435,14 @@ pub(crate) fn collect_input_handles(
     }
     if let Some(data_provider) = resources.data_provider {
         let generated_views_enabled = data_provider.generated_views_enabled();
+        let fitting_opaque =
+            opaque_named_inputs && matches!(scope.phase, Phase::FitCv | Phase::Refit);
+        if fitting_opaque && !generated_views_enabled {
+            return Err(DagMlError::RuntimeValidation(format!(
+                "node `{}` opaque named fitting requires a scoped view provider",
+                node_plan.node_id
+            )));
+        }
         // Samples excluded from training (sample-local) are relevant only to
         // fitting scopes. A top-level PREDICT must not even resolve the CV
         // relation authority: its separately attested cohort below owns the
@@ -5444,6 +5458,9 @@ pub(crate) fn collect_input_handles(
             .unwrap_or_default();
         let scope_fold_set = resources.fold_set_override.or(plan.fold_set.as_ref());
         if let (Some(relations), Some(folds)) = (&coordinator_relations, scope_fold_set) {
+            if fitting_opaque && resources.fold_set_override.is_none() {
+                relations.validate_against_fold_set(folds, &plan.campaign.leakage_policy)?;
+            }
             if resources.fold_set_override.is_some() {
                 validate_nested_relation_scope(relations, folds, &plan.campaign.leakage_policy)?;
             }
@@ -5457,6 +5474,36 @@ pub(crate) fn collect_input_handles(
                         &plan.campaign.leakage_policy,
                     )?;
                 }
+            }
+        }
+        if fitting_opaque {
+            let mut target_identity = None;
+            for binding in &node_plan.data_bindings {
+                let key = data_binding_requirement_key(&binding.node_id, &binding.input_name);
+                let identity = data_provider.training_data_identity(binding)?.ok_or_else(|| {
+                    DagMlError::RuntimeValidation(format!(
+                        "opaque named fitting requires a complete target-bound data identity for `{key}`"
+                    ))
+                })?;
+                identity.validate()?;
+                if identity.requirement_key != key
+                    || identity.schema_fingerprint != binding.schema_fingerprint
+                    || identity.plan_fingerprint != binding.plan_fingerprint
+                    || Some(&identity.relation_fingerprint) != binding.relation_fingerprint.as_ref()
+                {
+                    return Err(DagMlError::RuntimeValidation(format!(
+                        "opaque named fitting data identity for `{key}` does not match its binding"
+                    )));
+                }
+                if target_identity
+                    .as_ref()
+                    .is_some_and(|previous| previous != &identity.target_content_fingerprint)
+                {
+                    return Err(DagMlError::RuntimeValidation(format!(
+                        "opaque named fitting input `{key}` disagrees with the cohort target content fingerprint"
+                    )));
+                }
+                target_identity = Some(identity.target_content_fingerprint);
             }
         }
         for binding in &node_plan.data_bindings {
@@ -5724,6 +5771,21 @@ pub(crate) fn collect_input_handles(
                 }
             }
         }
+        if opaque_named_inputs {
+            if let Err(error) =
+                validate_opaque_named_views(node_plan, &data_views, &data_view_receipts)
+            {
+                for key in node_plan.data_bindings.iter().flat_map(|binding| {
+                    let key = data_view_key(&binding.input_name);
+                    [format!("{key}:validation"), format!("{key}:test"), key]
+                }) {
+                    if let Some(handle) = inputs.get(&key) {
+                        let _ = data_provider.discard_view(handle);
+                    }
+                }
+                return Err(error);
+            }
+        }
     }
     Ok(CollectedInputs {
         handles: inputs,
@@ -5733,6 +5795,49 @@ pub(crate) fn collect_input_handles(
         skip_node: false,
     })
 }
+fn validate_opaque_named_views(
+    node_plan: &NodePlan,
+    views: &BTreeMap<String, DataProviderViewSpec>,
+    receipts: &BTreeMap<String, DataViewReceipt>,
+) -> Result<()> {
+    for suffix in ["", ":validation", ":test"] {
+        let mut reference = None;
+        let mut present = 0;
+        for binding in &node_plan.data_bindings {
+            let key = format!("{}{suffix}", data_view_key(&binding.input_name));
+            let view = views.get(&key);
+            if let Some(view) = view {
+                present += 1;
+                if receipts
+                    .get(&key)
+                    .map(|receipt| receipt.schema_fingerprint.as_str())
+                    != Some(binding.schema_fingerprint.as_str())
+                {
+                    return Err(DagMlError::RuntimeValidation(format!(
+                        "node `{}` opaque named view `{key}` requires a receipt with its bound schema fingerprint",
+                        node_plan.node_id
+                    )));
+                }
+                // Compare scheduler-selected scope identity, independent of source layout.
+                let identity = (view.partition, &view.sample_ids);
+                if *reference.get_or_insert(identity) != identity {
+                    return Err(DagMlError::RuntimeValidation(format!(
+                        "node `{}` opaque named view `{key}` has a different ordered sample scope",
+                        node_plan.node_id
+                    )));
+                }
+            }
+        }
+        if (suffix.is_empty() || present > 0) && present != node_plan.data_bindings.len() {
+            return Err(DagMlError::RuntimeValidation(format!(
+                "node `{}` opaque named inputs must supply the same view roles",
+                node_plan.node_id
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn preload_replay_prediction_cache_store(
     bundle: &ExecutionBundle,
     prediction_cache_store: Option<&dyn RuntimePredictionCacheStore>,

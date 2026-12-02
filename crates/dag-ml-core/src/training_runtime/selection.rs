@@ -1,0 +1,425 @@
+fn parse_selection_metric(request: &TrainingRequest) -> Result<RegressionMetricKind> {
+    let metric = regression_metric_by_name(&request.options.selection.metric.name)?;
+    if request.options.selection.metric.objective != metric.objective() {
+        return Err(DagMlError::RuntimeValidation(format!(
+            "selection metric `{}` has objective {:?}, expected {:?}",
+            metric.name(),
+            request.options.selection.metric.objective,
+            metric.objective()
+        )));
+    }
+    Ok(metric)
+}
+
+fn regression_metric_by_name(name: &str) -> Result<RegressionMetricKind> {
+    RegressionMetricKind::from_name(name).ok_or_else(|| {
+        DagMlError::RuntimeValidation(format!(
+            "native training does not support selection metric `{name}`"
+        ))
+    })
+}
+
+fn validate_selection_prediction_kind(
+    metric: RegressionMetricKind,
+    prediction_kind: PredictionKind,
+) -> Result<()> {
+    RegressionMetricKind::resolve_for_prediction_kind(
+        metric.name(),
+        metric.objective(),
+        prediction_kind,
+    )
+    .map(|_| ())
+}
+
+fn effective_selection_metric_level(request: &TrainingRequest) -> Result<PredictionLevel> {
+    let campaign_level = request.campaign.aggregation_policy.selection_metric_level;
+    if request
+        .options
+        .selection
+        .required_metric_level
+        .is_some_and(|level| level != campaign_level)
+    {
+        return Err(DagMlError::RuntimeValidation(
+            "selection required_metric_level differs from campaign selection_metric_level"
+                .to_string(),
+        ));
+    }
+    if request.options.selection.evaluation_scope != Some(EvaluationScope::Oof) {
+        return Err(DagMlError::RuntimeValidation(
+            "native training V1 requires selection.evaluation_scope=oof".to_string(),
+        ));
+    }
+    if request.options.selection.reduction_id.is_some() {
+        return Err(DagMlError::RuntimeValidation(
+            "native training V1 does not execute selection reduction_id".to_string(),
+        ));
+    }
+    if request.options.selection.stacking_fit_contract.is_some() {
+        return Err(DagMlError::RuntimeValidation(
+            "native training V1 does not execute selection stacking_fit_contract".to_string(),
+        ));
+    }
+    if !request.options.selection.require_finite {
+        return Err(DagMlError::RuntimeValidation(
+            "native training V1 requires selection.require_finite=true".to_string(),
+        ));
+    }
+    if request.options.refit_strategy == Some(RefitStrategy::RefitEnsemble) {
+        return Err(DagMlError::RuntimeValidation(
+            "native training V1 does not implement refit_ensemble".to_string(),
+        ));
+    }
+    match (
+        request.options.refit,
+        request.options.selection.refit_slot_plan.as_ref(),
+    ) {
+        (false, Some(_)) => Err(DagMlError::RuntimeValidation(
+            "no-refit native training forbids selection.refit_slot_plan".to_string(),
+        )),
+        (true, Some(slot))
+            if slot.strategy != RefitStrategy::RefitOne
+                || slot.member_count != 1
+                || slot.selection_level != campaign_level
+                || slot.selection_metric != request.options.selection.metric
+                || slot.reduction_id.is_some() =>
+        {
+            Err(DagMlError::RuntimeValidation(
+                "selection.refit_slot_plan is not the exact native refit_one slot".to_string(),
+            ))
+        }
+        _ => Ok(campaign_level),
+    }
+}
+
+fn validate_selected_rerun_reports(
+    retained: &[crate::metrics::RegressionMetricReport],
+    rerun: &[crate::metrics::RegressionMetricReport],
+    selected_variant_id: &VariantId,
+    kinds: &crate::runtime::TrainingScoreKinds,
+) -> Result<()> {
+    let mut retained = retained
+        .iter()
+        .filter(|report| report.variant_id.as_ref() == Some(selected_variant_id))
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut rerun = rerun
+        .iter()
+        .filter(|report| report.partition == PredictionPartition::Validation)
+        .cloned()
+        .map(|mut report| {
+            report.variant_id = Some(selected_variant_id.clone());
+            report.variant_label = None;
+            report
+        })
+        .collect::<Vec<_>>();
+    // A durable Methods HPO resume state records the one sample-level OOF
+    // average that terminalized each native trial, rather than inventing a
+    // free per-fold score transcript.  In that explicit contract, compare the
+    // selected rerun against precisely those terminal report identities.  The
+    // ordinary path retains every validation report and therefore continues to
+    // require exact full-report coverage below.
+    let terminal_oof_only = retained.iter().all(|report| {
+        report.partition == PredictionPartition::Validation
+            && report
+                .fold_id
+                .as_ref()
+                .is_some_and(|fold| fold.as_str() == "avg")
+            && report.level == PredictionLevel::Sample
+    });
+    if terminal_oof_only {
+        rerun.retain(|actual| {
+            retained.iter().any(|expected| {
+                expected.producer_node == actual.producer_node
+                    && expected.producer_port == actual.producer_port
+                    && expected.fold_id == actual.fold_id
+                    && expected.prediction_id == actual.prediction_id
+                    && expected.level == actual.level
+            })
+        });
+    }
+    let sort = |reports: &mut Vec<crate::metrics::RegressionMetricReport>| {
+        reports.sort_by(|left, right| {
+            (
+                &left.producer_node,
+                &left.producer_port,
+                &left.fold_id,
+                &left.prediction_id,
+                &left.level,
+            )
+                .cmp(&(
+                    &right.producer_node,
+                    &right.producer_port,
+                    &right.fold_id,
+                    &right.prediction_id,
+                    &right.level,
+                ))
+        });
+    };
+    sort(&mut retained);
+    sort(&mut rerun);
+    if retained.is_empty()
+        || retained.len() != rerun.len()
+        || retained
+            .iter()
+            .zip(&rerun)
+            .any(|(left, right)| !reports_match_rerun_tolerance(left, right, kinds))
+    {
+        return Err(DagMlError::RuntimeValidation(
+            "selected variant FIT_CV rerun diverged from the reports that justified SELECT"
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Native numerical libraries may differ by one rounding unit across a fresh
+/// process/context.  Preserve report identity exactly, while comparing the
+/// numeric evidence with the same tight tolerance used for portable replay.
+fn reports_match_rerun_tolerance(
+    left: &crate::metrics::RegressionMetricReport,
+    right: &crate::metrics::RegressionMetricReport,
+    kinds: &crate::runtime::TrainingScoreKinds,
+) -> bool {
+    left.prediction_id == right.prediction_id
+        && left.producer_node == right.producer_node
+        && left.producer_port == right.producer_port
+        && left.variant_id == right.variant_id
+        && left.variant_label == right.variant_label
+        && left.partition == right.partition
+        && left.fold_id == right.fold_id
+        && left.level == right.level
+        && left.row_count == right.row_count
+        && left.target_width == right.target_width
+        && left.grouping_key == right.grouping_key
+        && left.target_names == right.target_names
+        && training_metric_maps_match(right, left, kinds)
+}
+
+fn metric_maps_match(left: &BTreeMap<String, f64>, right: &BTreeMap<String, f64>) -> bool {
+    left.len() == right.len()
+        && left.iter().all(|(name, value)| {
+            right.get(name).is_some_and(|other| {
+                value.is_finite()
+                    && other.is_finite()
+                    && (value - other).abs() <= 1.0e-12 + 1.0e-12 * value.abs().max(other.abs())
+            })
+        })
+}
+
+// The primitive rescore defines the available supported metric keys. A bound native
+// scalar output additionally requires its whole available family. Neither rule depends
+// on a report's age, version, metric count or a compatibility profile.
+fn training_metric_maps_match(
+    rescored: &RegressionMetricReport,
+    report: &RegressionMetricReport,
+    kinds: &crate::runtime::TrainingScoreKinds,
+) -> bool {
+    let kind = kinds
+        .get(&(report.producer_node.clone(), report.producer_port.clone()))
+        .copied();
+    if report.target_domain.is_some()
+        || !matches!(
+            kind,
+            Some(PredictionKind::RegressionPoint | PredictionKind::ClassLabel)
+        )
+    {
+        return metric_maps_match(&rescored.metrics, &report.metrics);
+    }
+    let supplied = rescored
+        .metrics
+        .iter()
+        .filter(|(name, _)| report.metrics.contains_key(*name))
+        .map(|(name, value)| (name.clone(), *value))
+        .collect::<BTreeMap<_, _>>();
+    if !metric_maps_match(&supplied, &report.metrics) {
+        return false;
+    }
+    let mut required = [rescored.clone()];
+    crate::runtime::retain_metric_families(kinds, &mut required);
+    let observed_required = report
+        .metrics
+        .iter()
+        .filter(|(name, _)| required[0].metrics.contains_key(*name))
+        .map(|(name, value)| (name.clone(), *value))
+        .collect::<BTreeMap<_, _>>();
+    metric_maps_match(&required[0].metrics, &observed_required)
+}
+
+fn validate_selection_report_levels(
+    reports: &[crate::metrics::RegressionMetricReport],
+    producer: &NodeId,
+    producer_port: &Option<String>,
+    expected: PredictionLevel,
+) -> Result<()> {
+    let target_reports = reports
+        .iter()
+        .filter(|report| {
+            &report.producer_node == producer
+                && &report.producer_port == producer_port
+                && report.level == expected
+        })
+        .collect::<Vec<_>>();
+    if target_reports.is_empty() {
+        return Err(DagMlError::RuntimeValidation(format!(
+            "native SELECT target `{producer}` port {producer_port:?} has no reports at required metric level {expected:?}"
+        )));
+    }
+    Ok(())
+}
+
+fn bind_selection_decision(
+    decision: &mut SelectionDecision,
+    request: &TrainingRequest,
+    metric_level: PredictionLevel,
+) -> Result<()> {
+    decision.policy_id = request.options.selection.id.clone();
+    decision.metric_level = Some(metric_level);
+    decision.evaluation_scope = Some(EvaluationScope::Oof);
+    decision.refit_slot_plan = request.options.selection.refit_slot_plan.clone();
+    decision.reduction_id = None;
+    decision.validate()
+}
+
+fn source_output_node(plan: &ExecutionPlan, source_index: u64) -> Result<NodeId> {
+    let nodes = plan
+        .graph_plan
+        .graph
+        .nodes
+        .iter()
+        .filter(|node| {
+            node.kind == NodeKind::Model
+                && node
+                    .metadata
+                    .get("source_index")
+                    .and_then(serde_json::Value::as_u64)
+                    == Some(source_index)
+        })
+        .map(|node| node.id.clone())
+        .collect::<Vec<_>>();
+    match nodes.as_slice() {
+        [node] => Ok(node.clone()),
+        _ => Err(DagMlError::RuntimeValidation(format!(
+            "selected source {source_index} must have exactly one terminal model"
+        ))),
+    }
+}
+
+/// Reuse the native OOF scorer for each compiler-pruned candidate. Selection
+/// remains a full native ranking of the one explicitly signed output source.
+// Keep the explicit native selection coordinates together at this boundary.
+#[allow(clippy::too_many_arguments)]
+fn select_training_variants<F>(
+    plan: &ExecutionPlan,
+    run_id: &RunId,
+    seed: u64,
+    metric: RegressionMetricKind,
+    producer: &NodeId,
+    port: &str,
+    level: PredictionLevel,
+    mut fit: F,
+) -> Result<Option<VariantSelectionOutcome>>
+where
+    F: FnMut(&ExecutionPlan, &mut RunContext) -> Result<()>,
+{
+    let Some((union, models)) = crate::training::training_operator_union_plan(plan)? else {
+        return select_best_variant_outcome_by_cv_for_target(
+            plan,
+            run_id,
+            Some(seed),
+            metric,
+            producer,
+            Some(port),
+            level,
+            fit,
+        );
+    };
+    let source_index = union
+        .graph_plan
+        .graph
+        .nodes
+        .iter()
+        .find(|node| &node.id == producer)
+        .and_then(|node| node.metadata.get("source_index"))
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| {
+            DagMlError::RuntimeValidation("operator selection producer has no source index".into())
+        })?;
+    let mut candidates = Vec::new();
+    let mut reports = Vec::new();
+    let mut predictions = Vec::new();
+    for variant in &union.variants {
+        let candidate = crate::runtime::pruned_plan_for_operator_models(&union, &models, variant)?;
+        let target = source_output_node(&candidate, source_index)?;
+        let Some(result) = select_best_variant_outcome_by_cv_for_target(
+            &candidate,
+            run_id,
+            Some(seed),
+            metric,
+            &target,
+            Some(port),
+            level,
+            &mut fit,
+        )?
+        else {
+            return Err(DagMlError::RuntimeValidation(
+                "operator source candidate has no complete native OOF score".into(),
+            ));
+        };
+        candidates.push(crate::selection::CandidateScore {
+            candidate_id: variant.variant_id.to_string(),
+            metrics: BTreeMap::from([(metric.name().to_string(), result.decision.selected_score)]),
+            metadata: BTreeMap::new(),
+        });
+        reports.extend(result.selection.validation_reports);
+        predictions.extend(result.selection.variant_validation_predictions);
+    }
+    let decision = select_candidate(
+        &SelectionPolicy {
+            id: "selection:operator_source".into(),
+            metric: SelectionMetric {
+                name: metric.name().into(),
+                objective: metric.objective(),
+            },
+            required_metric_level: None,
+            require_finite: true,
+            evaluation_scope: None,
+            refit_slot_plan: None,
+            requested_rank: None,
+            stacking_fit_contract: None,
+            reduction_id: None,
+        },
+        &candidates,
+    )?;
+    Ok(Some(VariantSelectionOutcome {
+        selection: VariantSelection {
+            selected_variant_id: VariantId::new(decision.selected_candidate_id.clone())?,
+            validation_reports: reports,
+            variant_validation_predictions: predictions,
+        },
+        decision,
+    }))
+}
+
+pub(crate) fn materialize_selected_variant(
+    mut plan: ExecutionPlan,
+    selected_variant_id: &VariantId,
+) -> Result<ExecutionPlan> {
+    let selected = plan
+        .variants
+        .iter()
+        .find(|variant| &variant.variant_id == selected_variant_id)
+        .cloned()
+        .ok_or_else(|| {
+            DagMlError::RuntimeValidation(format!(
+                "selected variant `{selected_variant_id}` is absent from plan"
+            ))
+        })?;
+    let variant = VariantExecutionSpec::from_plan(&selected);
+    variant.validate()?;
+    for (node_id, node_plan) in &mut plan.node_plans {
+        node_plan.params = variant.effective_params_for_node(node_id, &node_plan.params)?;
+        node_plan.params_fingerprint = stable_json_fingerprint(&node_plan.params)?;
+    }
+    plan.validate()?;
+    Ok(plan)
+}

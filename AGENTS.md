@@ -1,5 +1,8 @@
 # DAG-ML contributor instructions
 
+Start with the [coding agent guide](docs/AGENT_GUIDE.md) for entry points and
+completion criteria.
+
 ## Ownership and contracts
 
 - DAG owns generic Rust/C-ABI compile -> plan -> fit-CV -> select -> refit -> predict -> explain, variants, FoldSet scheduling, deterministic control RNG, OOF/leakage, search, selection, aggregation, prediction/score persistence, lineage/cache/replay.
@@ -25,7 +28,7 @@ python3 scripts/check_so_freshness.py
 python3 scripts/validate_contracts.py
 ```
 
-- Freshness fails if tracked `_dag_ml.abi3.so` predates Rust sources. The stdlib contract validator checks local schemas/fixtures without a sibling; when the sibling exists, also run `DAG_ML_DATA_REPO=../dag-ml-data python3 scripts/validate_contracts.py`. CI uses that sibling for schema/conformance/header drift.
+- Source imports use an ignored native extension. Build it with `scripts/build_python_source_artifact.py --out target/source-wheel` and check its measured input hashes with `scripts/check_so_freshness.py`. Install `scripts/requirements-contracts.txt` for the local schema and fixture validator; when the sibling exists, also run `DAG_ML_DATA_REPO=../dag-ml-data python3 scripts/validate_contracts.py`. CI uses that sibling for schema/conformance/header drift.
 - Tests include inline modules, `crates/dag-ml-core/src/runtime/tests.rs` and `crates/dag-ml-capi/tests/`. Targeted invocations are:
 
 ```bash
@@ -47,7 +50,7 @@ cargo run -p dag-ml-cli -- <subcommand> --help
 - Contract changes update schema, local fixture, Rust type, exposed C ABI version and shared conformance pack together with DMD. Preserve portable artifact/replay validation without serializing arbitrary host ML objects in core.
 - ABI implementation/header are `crates/dag-ml-capi/src/lib.rs` and `crates/dag-ml-capi/include/dag_ml.h`. Rust outputs use `dagml_string_free`, `dagml_owned_bytes_free`, `dagml_f64_tensor_free` or `dagml_f64_columnar_tensor_free`; host handles use their vtable release callback. Controller/artifact-store/prediction-cache v1/v2/v3 distinguish borrowed/owned user_data lifecycle; consult ABI.md before extending them.
 
-- Context: `docs/RATIONALE.md`, `docs/ARCHITECTURE.md`; `docs/design/README.md` is historical, not current contracts.
+- Context: `docs/RATIONALE.md`, `docs/ARCHITECTURE.md`.
 
 ## Working rules
 

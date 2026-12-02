@@ -1013,6 +1013,7 @@ impl<P> EnvelopeAttestedRuntimeDataProvider<P> {
                     )?,
                 )
             } else {
+                binding.validate_envelope(&envelope)?;
                 None
             };
             attestations.insert(

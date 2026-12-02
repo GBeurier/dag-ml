@@ -15,6 +15,110 @@
     }
   ],
   "$defs": {
+    "named_model_input": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/named_dense_model_input"
+        },
+        {
+          "$ref": "#/$defs/named_opaque_model_input"
+        }
+      ]
+    },
+    "named_opaque_model_input": {
+      "description": "Required named inputs supplied by a host provider and controller. The representation and type are owner identifiers. Bindings and runtime receipts supply the DMD schema fingerprints for the concrete data.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ports"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "ports": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "accepted_representations",
+              "accepted_types",
+              "metadata"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+                "not": {
+                  "const": "y"
+                }
+              },
+              "accepted_representations": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 1,
+                "items": {
+                  "type": "string",
+                  "pattern": "\\S"
+                }
+              },
+              "accepted_types": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 1,
+                "items": {
+                  "type": "string",
+                  "pattern": "\\S"
+                }
+              },
+              "rank": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0,
+                "maximum": 16
+              },
+              "multi_source": {
+                "const": false
+              },
+              "optional": {
+                "const": false
+              },
+              "metadata": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "source_id",
+                  "opaque"
+                ],
+                "properties": {
+                  "source_id": {
+                    "type": "string",
+                    "pattern": "^\\S(?:.*\\S)?$"
+                  },
+                  "opaque": {
+                    "const": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "default_fusion": {
+          "type": "null"
+        },
+        "fit_influence_policy": {
+          "type": "null"
+        },
+        "metadata": {
+          "$ref": "#/$defs/json_object"
+        }
+      }
+    },
     "named_dense_model_input": {
       "type": "object",
       "additionalProperties": false,
@@ -253,7 +357,7 @@
               "type": "null"
             },
             {
-              "$ref": "#/$defs/named_dense_model_input"
+              "$ref": "#/$defs/named_model_input"
             }
           ]
         },
@@ -536,7 +640,7 @@
               "type": "null"
             },
             {
-              "$ref": "#/$defs/named_dense_model_input"
+              "$ref": "#/$defs/named_model_input"
             }
           ]
         },

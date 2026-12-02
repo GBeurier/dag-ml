@@ -97,7 +97,7 @@ impl PredictionAvailability {
         }
     }
 
-    fn positions(&self) -> BTreeMap<&SampleId, usize> {
+    pub(crate) fn positions(&self) -> BTreeMap<&SampleId, usize> {
         self.sample_ids
             .iter()
             .enumerate()
@@ -105,25 +105,47 @@ impl PredictionAvailability {
             .collect()
     }
 
+    fn source_mask(&self, source: &str) -> Result<&[bool]> {
+        self.source_presence
+            .get(source)
+            .map(Vec::as_slice)
+            .ok_or_else(|| {
+                DagMlError::RuntimeValidation(format!(
+                    "undeclared prediction availability source `{source}`"
+                ))
+            })
+    }
+
+    fn presence_at(
+        mask: &[bool],
+        sample: &SampleId,
+        positions: &BTreeMap<&SampleId, usize>,
+    ) -> Result<bool> {
+        positions
+            .get(sample)
+            .map(|index| mask[*index])
+            .ok_or_else(|| {
+                DagMlError::RuntimeValidation(format!(
+                    "availability has no signed training sample `{sample}`"
+                ))
+            })
+    }
+
+    pub(crate) fn present_with_positions(
+        &self,
+        source: &str,
+        sample: &SampleId,
+        positions: &BTreeMap<&SampleId, usize>,
+    ) -> Result<bool> {
+        Self::presence_at(self.source_mask(source)?, sample, positions)
+    }
+
     pub(crate) fn presence(&self, source: &str, samples: &[SampleId]) -> Result<Vec<bool>> {
-        let mask = self.source_presence.get(source).ok_or_else(|| {
-            DagMlError::RuntimeValidation(format!(
-                "undeclared prediction availability source `{source}`"
-            ))
-        })?;
+        let mask = self.source_mask(source)?;
         let positions = self.positions();
         samples
             .iter()
-            .map(|sample| {
-                positions
-                    .get(sample)
-                    .map(|index| mask[*index])
-                    .ok_or_else(|| {
-                        DagMlError::RuntimeValidation(format!(
-                            "availability has no signed training sample `{sample}`"
-                        ))
-                    })
-            })
+            .map(|sample| Self::presence_at(mask, sample, &positions))
             .collect()
     }
 

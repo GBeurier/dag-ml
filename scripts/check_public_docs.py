@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 PUBLIC_ITEM = re.compile(
-    r"^\s*pub(?:\([^)]*\))?\s+"
+    r"^\s*pub\s+"
     r"(?:async\s+)?(?:unsafe\s+)?(?:extern\s+\"[^\"]+\"\s+)?"
     r"(?:fn|struct|enum|trait|type|const|static|mod)\b"
 )
@@ -58,6 +58,8 @@ def scan_file(path: Path, repo: Path) -> list[PublicItem]:
 def scan_repo(repo: Path) -> list[PublicItem]:
     items: list[PublicItem] = []
     for path in sorted((repo / "crates").glob("*/src/**/*.rs")):
+        if "tests" in path.relative_to(repo).parts or path.stem == "tests" or path.stem.endswith("_tests"):
+            continue
         items.extend(scan_file(path, repo))
     return items
 
@@ -67,7 +69,7 @@ def main() -> None:
     parser.add_argument(
         "--min-percent",
         type=float,
-        default=11.0,
+        default=35.4,
         help="minimum documented public-item percentage",
     )
     parser.add_argument(
@@ -89,6 +91,14 @@ def main() -> None:
         f"public Rust docs: {len(documented)}/{len(items)} "
         f"({coverage:.1f}%, floor {args.min_percent:.1f}%)"
     )
+    missing_abi = [
+        item for item in items
+        if not item.documented and 'extern "C" fn dagml_' in item.line
+    ]
+    if missing_abi:
+        for item in missing_abi:
+            print(f"missing C ABI documentation at {item.path}:{item.line_number}: {item.line}")
+        raise SystemExit("document each exported C ABI function at its definition")
     if coverage + 1e-9 < args.min_percent:
         missing = [item for item in items if not item.documented]
         for item in missing[: args.show_missing]:

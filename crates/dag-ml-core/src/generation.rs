@@ -478,13 +478,13 @@ impl VariantPlan {
         node_id: &NodeId,
         base_params: &BTreeMap<String, serde_json::Value>,
     ) -> Result<BTreeMap<String, serde_json::Value>> {
-        let overrides_by_node = self.param_overrides_by_node()?;
-        let Some(overrides) = overrides_by_node.get(node_id) else {
-            return Ok(base_params.clone());
-        };
-        let mut params = base_params.clone();
-        params.extend(overrides.clone());
-        Ok(params)
+        crate::generation::effective_generation_params(
+            &self.variant_id,
+            &self.choices,
+            DagMlError::CampaignValidation,
+            node_id,
+            base_params,
+        )
     }
 
     pub fn param_override_targets(&self) -> Result<BTreeSet<NodeId>> {
@@ -494,33 +494,60 @@ impl VariantPlan {
     fn param_overrides_by_node(
         &self,
     ) -> Result<BTreeMap<NodeId, BTreeMap<String, serde_json::Value>>> {
-        let mut overrides = BTreeMap::<NodeId, BTreeMap<String, serde_json::Value>>::new();
-        let mut owners = BTreeMap::<(NodeId, String), String>::new();
-        for (dimension_name, choice) in &self.choices {
-            for override_spec in &choice.param_overrides {
-                for (param_key, value) in &override_spec.params {
-                    let owner_key = (override_spec.node_id.clone(), param_key.clone());
-                    if let Some(previous) =
-                        owners.insert(owner_key, format!("{dimension_name}:{}", choice.label))
-                    {
-                        return Err(DagMlError::CampaignValidation(format!(
-                            "variant `{}` has conflicting generation overrides for `{}.{}` from `{previous}` and `{}:{}`",
-                            self.variant_id,
-                            override_spec.node_id,
-                            param_key,
-                            dimension_name,
-                            choice.label
-                        )));
-                    }
-                    overrides
-                        .entry(override_spec.node_id.clone())
-                        .or_default()
-                        .insert(param_key.clone(), value.clone());
+        crate::generation::generation_param_overrides(
+            &self.variant_id,
+            &self.choices,
+            DagMlError::CampaignValidation,
+        )
+    }
+}
+
+pub(crate) fn effective_generation_params(
+    variant_id: &VariantId,
+    choices: &BTreeMap<String, GenerationChoice>,
+    conflict: fn(String) -> DagMlError,
+    node_id: &NodeId,
+    base_params: &BTreeMap<String, serde_json::Value>,
+) -> Result<BTreeMap<String, serde_json::Value>> {
+    let mut overrides = generation_param_overrides(variant_id, choices, conflict)?;
+    let mut params = base_params.clone();
+    if let Some(node_overrides) = overrides.remove(node_id) {
+        params.extend(node_overrides);
+    }
+    Ok(params)
+}
+
+pub(crate) fn generation_param_overrides(
+    variant_id: &VariantId,
+    choices: &BTreeMap<String, GenerationChoice>,
+    conflict: fn(String) -> DagMlError,
+) -> Result<BTreeMap<NodeId, BTreeMap<String, serde_json::Value>>> {
+    let mut overrides = BTreeMap::<NodeId, BTreeMap<String, serde_json::Value>>::new();
+    let mut owners = BTreeMap::<(NodeId, String), String>::new();
+    for (dimension_name, choice) in choices {
+        for override_spec in &choice.param_overrides {
+            for (param_key, value) in &override_spec.params {
+                let owner_key = (override_spec.node_id.clone(), param_key.clone());
+                if let Some(previous) =
+                    owners.insert(owner_key, format!("{dimension_name}:{}", choice.label))
+                {
+                    return Err(conflict(format!(
+                        "variant `{}` has conflicting generation overrides for `{}.{}` from `{previous}` and `{}:{}`",
+                        variant_id,
+                        override_spec.node_id,
+                        param_key,
+                        dimension_name,
+                        choice.label
+                    )));
                 }
+                overrides
+                    .entry(override_spec.node_id.clone())
+                    .or_default()
+                    .insert(param_key.clone(), value.clone());
             }
         }
-        Ok(overrides)
     }
+    Ok(overrides)
 }
 
 pub fn enumerate_variants(

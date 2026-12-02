@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.0 - 2026-12-02
+
+- Extend named input admission for opaque, provider-attested modalities. Keep the existing dense profile and its refusals. Data providers supply views and controllers implement the operators.
+- Publish native score ranking descriptors with explicit report-only metrics and aliases, available from the Rust facade and the `score-metrics` CLI command.
+- Share variant score labeling across hosts and index experimental-unit and source-availability lookups. Preserve scientific result identity and existing C vtables.
+- Ship the passive JavaScript artifact inspector as `dag-ml-wasm/artifact-inspector`. It projects stored DAG content and preserves wide integer tokens for display.
+- Qualify shared contracts against DMD 0.3.0 and retain the Methods 1.5 series. Update contributor, binding, workspace and research documentation.
+- Include Windows Rscript launch, portable provenance filenames, explicit Windows fit-deadline diagnostics, and the patched Parquet 60.2 results writer from post-0.5.0 main.
+
 ## 0.5.0 - 2026-11-19
 
 - Qualify the Methods 1.5 series: Rust consumers use the published `n4m` 0.5
