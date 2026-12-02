@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import tarfile
+import tempfile
 import time
 import tomllib
 import urllib.error
@@ -95,12 +96,28 @@ def _strict_json_object(payload: bytes, label: str) -> dict[str, Any]:
     return parsed
 
 
+def clean_package_checksum(repo: Path, name: str, version: str, head: str) -> str:
+    """Reproduce Cargo's archive at the expected checkout without allowing dirty files."""
+    require(repository_head(repo) == head, "package reproduction requires the release HEAD")
+    with tempfile.TemporaryDirectory(prefix="dag-ml-crate-") as directory:
+        subprocess.run(
+            ["cargo", "package", "--locked", "--no-verify", "--target-dir", directory,
+             "-p", f"{name}@{version}"],
+            cwd=repo,
+            check=True,
+        )
+        with (Path(directory) / "package" / f"{name}-{version}.crate").open("rb") as archive:
+            return hashlib.file_digest(archive, "sha256").hexdigest()
+
+
 def verify_crate_archive(
     name: str,
     version: str,
     expected_head: str,
     registry_checksum: str,
     crate_bytes: bytes,
+    *,
+    source_root: Path | None = None,
 ) -> None:
     """Fail closed unless a registry crate is exact and clean at ``expected_head``."""
 
@@ -169,10 +186,6 @@ def verify_crate_archive(
     git = vcs.get("git")
     if not isinstance(git, dict):
         fail(f"{name} {version} VCS record has no git object")
-    require(
-        git.get("dirty") is False,
-        f"{name} {version} registry crate is not explicitly attested clean",
-    )
     sha1 = git.get("sha1")
     if not isinstance(sha1, str) or SHA1.fullmatch(sha1) is None:
         fail(f"{name} {version} VCS record has no full lowercase git sha1")
@@ -180,6 +193,18 @@ def verify_crate_archive(
         sha1 == expected_head,
         f"{name} {version} registry crate commit {sha1} does not match HEAD {expected_head}",
     )
+    if "dirty" not in git and source_root is not None:
+        # Cargo can omit the clean marker. Independently reproduce the entire
+        # archive before admitting a previously published version for recovery.
+        require(
+            clean_package_checksum(source_root, name, version, expected_head) == registry_checksum,
+            f"{name} {version} registry bytes differ from the clean release package",
+        )
+    else:
+        require(
+            git.get("dirty") is False,
+            f"{name} {version} registry crate is not explicitly attested clean",
+        )
 
 
 def dependency_names(table: dict[str, Any]) -> set[str]:
@@ -375,7 +400,10 @@ def crate_version_exists(name: str, version: str, expected_head: str) -> bool:
         crate_bytes = _read_bounded(
             response, MAX_CRATE_BYTES, f"downloaded {name} {version} crate"
         )
-    verify_crate_archive(name, version, expected_head, checksum, crate_bytes)
+    verify_crate_archive(
+        name, version, expected_head, checksum, crate_bytes,
+        source_root=Path(__file__).resolve().parents[2],
+    )
     return True
 
 

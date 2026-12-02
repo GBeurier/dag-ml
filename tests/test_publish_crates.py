@@ -293,6 +293,22 @@ def test_vcs_record_attacks_are_rejected(kwargs: dict[str, Any], message: str) -
         _verify(payload)
 
 
+def test_missing_clean_marker_requires_identical_repack(monkeypatch, tmp_path) -> None:
+    name, version, head = "dag-ml-core", "0.3.23", "1" * 40
+    payload = _crate_bytes(head=head, vcs_path=f"{name}-{version}/.cargo_vcs_info.json", dirty=None)
+    checksum = hashlib.sha256(payload).hexdigest()
+
+    def reproduce(repo: Path, crate: str, package_version: str, commit: str) -> str:
+        assert (repo, crate, package_version, commit) == (tmp_path, name, version, head)
+        return checksum
+
+    monkeypatch.setattr(publish_crates, "clean_package_checksum", reproduce)
+    publish_crates.verify_crate_archive(name, version, head, checksum, payload, source_root=tmp_path)
+    monkeypatch.setattr(publish_crates, "clean_package_checksum", lambda *args: "0" * 64)
+    with pytest.raises(SystemExit, match="differ from the clean release package"):
+        publish_crates.verify_crate_archive(name, version, head, checksum, payload, source_root=tmp_path)
+
+
 def test_registry_vcs_commit_substitution_is_fatal() -> None:
     payload = _crate_bytes(
         head="2" * 40,
