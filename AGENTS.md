@@ -1,6 +1,6 @@
 # DAG-ML contributor instructions
 
-Start with the [coding agent guide](docs/AGENT_GUIDE.md) for entry points and
+Start with the [Coding agent instructions](AGENT_OPERATIONS.md) for entry points and
 completion criteria.
 
 ## Ownership and contracts

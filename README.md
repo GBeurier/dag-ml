@@ -32,7 +32,7 @@ out-of-fold predictions, selection, refit and replay.
 ## Documentation
 
 - [Installation and local checks](docs/installation.md)
-- [Contributor guide](CONTRIBUTING.md) and [coding agent guide](docs/AGENT_GUIDE.md)
+- [Contributor guide](CONTRIBUTING.md) and [Coding agent instructions](AGENT_OPERATIONS.md)
 - [Coordinator specification](docs/COORDINATOR_SPEC.md), [C ABI](docs/ABI.md)
   and [error handling](docs/ERRORS.md)
 - [Artifact and workspace boundaries](docs/WORKSPACE_ARTIFACTS.md)

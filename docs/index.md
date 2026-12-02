@@ -9,7 +9,7 @@ storage and feature-buffer ownership live in the companion `dag-ml-data` repo.
 
 | Need | Page |
 |---|---|
-| Code in DAG-ML | [Coding agent guide](AGENT_GUIDE.md) |
+| Code in DAG-ML | [Coding agent instructions](https://github.com/GBeurier/dag-ml/blob/main/AGENT_OPERATIONS.md) |
 | Reproduce and cite a run | [Research and reproducibility](RESEARCH.md) |
 | Diagnose a public API error | [Error handling](ERRORS.md) |
 | Inspect or exchange run artifacts | [Artifact and workspace boundaries](WORKSPACE_ARTIFACTS.md) |
@@ -137,7 +137,6 @@ contracts/archive-v3/README
 :hidden:
 
 SUPPORTED
-AGENT_GUIDE
 DEVELOPMENT
 RESEARCH
 ERRORS

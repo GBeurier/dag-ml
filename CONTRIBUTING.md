@@ -18,7 +18,7 @@ cargo test --locked -p dag-ml-capi
 cargo test --locked -p dag-ml-cli --test cli_contracts
 ```
 
-Coding agents should also read the [coding agent guide](docs/AGENT_GUIDE.md).
+Coding agents should also read the [Coding agent instructions](AGENT_OPERATIONS.md).
 
 ## Repository layout
 
