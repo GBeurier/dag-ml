@@ -1,3 +1,6 @@
+mod discovery;
+pub use discovery::*;
+
 mod population_report;
 pub use population_report::*;
 

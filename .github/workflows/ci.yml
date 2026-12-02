@@ -41,8 +41,8 @@ jobs:
           set -euo pipefail
           peer_repo="GBeurier/dag-ml-data"
           branch="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
-          # Qualified dag-ml-data v0.2.17, pinned to its immutable release commit.
-          ref="854d5bebd88e1de761283139189735c349a6226c"
+          # Qualified dag-ml-data v0.3.0, pinned to its immutable release commit.
+          ref="56a3b92136cebf559b3b829fb977622c6674133e"
           paired="false"
 
           if [ "$branch" != "main" ] && git ls-remote --exit-code --heads "https://github.com/${peer_repo}.git" "$branch" >/dev/null 2>&1; then
@@ -470,6 +470,7 @@ jobs:
           node tests/test_hpo_callback_ingress.mjs
           node tests/test_contextual_replay.mjs
           node tests/test_external_test_authority_wasm.mjs
+          node --test bindings/js/artifact_inspector.test.mjs
           node tests/test_n4m_hpo_optimizer_tokens.mjs
           node tests/test_wasm_input_boundary.mjs
       - name: Build WASM web package

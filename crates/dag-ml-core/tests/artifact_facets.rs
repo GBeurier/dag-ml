@@ -2911,3 +2911,6 @@ fn js_v2_role_facets_keep_state_inventory_opaque_and_bounded() {
         );
     }
 }
+
+#[path = "artifact_facets/workspace.rs"]
+mod workspace;

@@ -1,6 +1,33 @@
 // Auto-split from the former monolithic `runtime.rs` (pure refactor).
 use super::*;
 
+/// Close variant-scoring evidence after a winner's refit. Only its reports
+/// receive the winner label. Non-selected validation reports retain their
+/// original identities, and can supply the entire score set if the winner
+/// has no reports.
+pub fn finalize_variant_scores(
+    scores: &mut Option<ScoreSet>,
+    plan_id: &str,
+    winner_label: Option<&str>,
+    non_selected_validation_reports: Vec<RegressionMetricReport>,
+) {
+    if let Some(score_set) = scores {
+        if let Some(label) = winner_label {
+            for report in &mut score_set.reports {
+                report.variant_label = Some(label.to_owned());
+            }
+        }
+        score_set.reports.extend(non_selected_validation_reports);
+    } else if !non_selected_validation_reports.is_empty() {
+        *scores = Some(ScoreSet {
+            schema_version: SCORE_SET_SCHEMA_VERSION,
+            plan_id: plan_id.to_owned(),
+            selection_metric: None,
+            reports: non_selected_validation_reports,
+        });
+    }
+}
+
 pub(crate) const SCORE_METRICS: &[RegressionMetricKind] = &[
     RegressionMetricKind::Mse,
     RegressionMetricKind::Rmse,
@@ -1660,4 +1687,50 @@ pub(super) fn unseen_classes(
             sample_ids,
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finalize_variant_scores_preserves_loser_labels_and_missing_winner_behavior() {
+        let fixture: ScoreSet =
+            serde_json::from_str(include_str!("../../../../examples/fixtures/score_set.json"))
+                .unwrap();
+        let mut loser = fixture.reports[0].clone();
+        loser.variant_id = Some(VariantId::new("variant:loser").unwrap());
+        loser.variant_label = Some("loser-fingerprint".into());
+
+        let mut scores = None;
+        finalize_variant_scores(&mut scores, "plan:test", Some("winner"), Vec::new());
+        assert!(scores.is_none());
+        finalize_variant_scores(
+            &mut scores,
+            "plan:test",
+            Some("winner"),
+            vec![loser.clone()],
+        );
+        let scores = scores.unwrap();
+        assert_eq!(scores.plan_id, "plan:test");
+        assert_eq!(scores.schema_version, SCORE_SET_SCHEMA_VERSION);
+        assert!(scores.selection_metric.is_none());
+        assert_eq!(scores.reports, vec![loser.clone()]);
+
+        let mut scores = Some(fixture.clone());
+        finalize_variant_scores(
+            &mut scores,
+            "plan:test",
+            Some("winner"),
+            vec![loser.clone()],
+        );
+        let scores = scores.unwrap();
+        assert_eq!(scores.plan_id, fixture.plan_id);
+        assert_eq!(scores.selection_metric, fixture.selection_metric);
+        assert_eq!(scores.reports.last(), Some(&loser));
+        for (report, mut expected) in scores.reports.iter().zip(fixture.reports) {
+            expected.variant_label = Some("winner".into());
+            assert_eq!(report, &expected);
+        }
+    }
 }

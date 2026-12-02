@@ -18,16 +18,18 @@ source_suffix = {
 }
 root_doc = "index"
 
-# Pages kept out of the published navigation: build scratch space, the bulky
-# source design corpus (kept for traceability, not user-facing), the contract
-# leaf schemas (browsed from contracts/README), and narrow internal backlogs
-# that would only add orphan pages to the public site.
+# Exclude generated documentation and local working records.
 exclude_patterns = [
     "_build",
     "_private/**",
     "Thumbs.db",
     ".DS_Store",
-    "design/source/*",
+    "design/**",
+    "migration-nirs4all/**",
+    "DAG-ML-BUGS*.md",
+    "HOST_HPO_PARALLEL_DESIGN.md",
+    "LOSS_AND_METRIC_ROADMAP.md",
+    "MULTI_OUTPUT_CAPTURE_MIGRATION.md",
     "HOST_ADAPTER_BACKLOG.md",
     "STUDIO_LITE_WASM_GAPS.md",
     "HETEROGENEOUS_MULTISOURCE_REPETITIONS_ROADMAP.md",

@@ -1054,6 +1054,12 @@ impl PipelineCompiler {
                 )));
             }
             metadata.insert(DSL_MODEL_INPUT_METADATA_KEY.to_string(), declaration);
+            if kind != NodeKind::Model && has_opaque_named_inputs(&metadata) {
+                return Err(DagMlError::GraphValidation(format!(
+                    "opaque named model_input on `{}` requires a model node",
+                    step.id
+                )));
+            }
             let mut ports = Vec::with_capacity(model_input.ports.len() + 1);
             for requirement in &model_input.ports {
                 let port = data_port(

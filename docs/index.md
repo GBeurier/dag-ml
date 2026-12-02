@@ -5,14 +5,14 @@ pipelines. It owns graph compilation, phases, folds, OOF joins, controller
 dispatch, lineage, artifact/cache contracts and deterministic scheduling. Data
 storage and feature-buffer ownership live in the companion `dag-ml-data` repo.
 
-This site is the contributor and integration entry point for the producer-side
-contracts used by future nirs4all and nirs4all-core integrations. It does not
-wire nirs4all directly.
-
 ## Start Here
 
 | Need | Page |
 |---|---|
+| Code in DAG-ML | [Coding agent guide](AGENT_GUIDE.md) |
+| Reproduce and cite a run | [Research and reproducibility](RESEARCH.md) |
+| Diagnose a public API error | [Error handling](ERRORS.md) |
+| Inspect or exchange run artifacts | [Artifact and workspace boundaries](WORKSPACE_ARTIFACTS.md) |
 | Build and validate locally | [Installation](installation.md) |
 | Understand runtime boundaries | [Architecture](ARCHITECTURE.md) |
 | Integrate over C ABI | [C ABI](ABI.md) |
@@ -107,7 +107,6 @@ contracts/shared_scoring_numerical.v1
 CRITERIA_CONTRACTS
 HPO_METHODS_ADAPTER
 NATIVE_PLS_PHASE_CONTROLS
-HOST_HPO_PARALLEL_DESIGN
 HOST_STRUCTURAL_HPO
 HOST_HPO_TOPOLOGIES
 METHODS_STRUCTURAL_CLASSIFICATION
@@ -120,7 +119,6 @@ OCTAVE_METHODS_ROLE_ADAPTER
 MULTIMODAL_METHODS_CONTRACT
 INNER_CV_CAPACITY_CONTRACT
 MULTI_OUTPUT_PREDICTOR_CONTRACT
-MULTI_OUTPUT_CAPTURE_MIGRATION
 PREDICTION_FEATURE_RESIDUAL_CONTRACT
 adr/README
 OOF_FIXTURES
@@ -138,22 +136,11 @@ contracts/archive-v3/README
 :hidden:
 
 SUPPORTED
+AGENT_GUIDE
+DEVELOPMENT
+RESEARCH
+ERRORS
+WORKSPACE_ARTIFACTS
 AGGREGATION_INTEROP
 PERFORMANCE
-DAG-ML-BUGS
-DAG-ML-BUGS-RESOLUTION
-design/README
-design/DSL_NIRS4ALL_PARITY
-```
-
-```{toctree}
-:maxdepth: 1
-:caption: nirs4all Migration
-:hidden:
-
-migration-nirs4all/README
-migration-nirs4all/WORKING_STRATEGY
-migration-nirs4all/PARITY_AND_PERF_HARNESS
-migration-nirs4all/TARGET_RESPONSIBILITY_SPLIT
-migration-nirs4all/NATIVE_PERSISTENCE_LAYER_REPORT
 ```

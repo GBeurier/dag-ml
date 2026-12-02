@@ -657,11 +657,16 @@ fn canonical_operator_variant_value_json(steps_json: &str) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn fold_local_target_domains_schema_version() -> u32 { 1 }
+fn fold_local_target_domains_schema_version() -> u32 {
+    1
+}
 
 #[pymodule]
 fn _dag_ml(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add_function(wrap_pyfunction!(fold_local_target_domains_schema_version, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        fold_local_target_domains_schema_version,
+        module
+    )?)?;
     module.add("DagMlError", py.get_type::<DagMlError>())?;
     module.add(
         "DagMlValidationError",

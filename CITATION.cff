@@ -1,0 +1,13 @@
+cff-version: 1.2.0
+message: "If you use DAG-ML, cite the tagged version and record the source commit."
+type: software
+title: "DAG-ML"
+authors:
+  - family-names: Beurier
+    given-names: Gregory
+version: "0.6.0"
+repository-code: "https://github.com/GBeurier/dag-ml"
+url: "https://github.com/GBeurier/dag-ml/releases"
+license:
+  - CECILL-2.1
+  - AGPL-3.0-or-later

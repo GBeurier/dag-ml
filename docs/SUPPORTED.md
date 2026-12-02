@@ -1,51 +1,35 @@
-# Supported Surface
+# Supported operations
 
-This page is the 0.3.x RC support contract for `dag-ml` (current package
-version: 0.3.30). It separates
-production-facing surfaces from conformance fixtures and backlog work. It does
-not change existing C ABI, JSON schema, or WASM signatures. The explicitly
-scoped V2 terminal PREDICT Rust/Python surface is documented below.
+Read this matrix by operation and binding. A supported entry covers the
+named route with its declared versions, profiles and controller capabilities.
+Conformance entries exercise contracts with reference adapters or fixtures.
+Experimental entries require the exact profiles described below. An em dash
+indicates no standalone route documented here.
 
-## Support Levels
+| Operation | Rust facade | C ABI | CLI | Python | JS/WASM | R | MATLAB/Octave |
+|---|---|---|---|---|---|---|---|
+| Validate graph, campaign and controller contracts | Supported | Supported | Supported | Supported | Supported | — | — |
+| Compile serialized DSL and build a plan | Supported | Supported | Supported | Supported | Supported | Via CLI wrappers for named profiles | Via CLI for named profiles |
+| Execute a validated plan with host controllers | Supported | Supported, vtables | Supported, JSONL | Supported, in-process | Supported, callbacks | Conformance, local phase callback | Conformance, MEX phase callback |
+| Join OOF, score and select | Supported, typed evidence | Supported, typed helpers/runtime | Supported, named commands | Supported, native runtime | Supported, native runtime | Via named CLI campaign wrappers | Conformance, named adapter profiles |
+| Export or inspect lineage and provenance | Supported | See shipped header | Supported, RO-Crate/PROV/OpenLineage export | See shipped facade | See shipped declarations | Via CLI | Via CLI |
+| Execute CV → REFIT → PREDICT | Supported for admitted host/controller profiles | Supported for admitted profiles | Supported for admitted adapters | Supported for admitted profiles | Supported for admitted profiles | Via named CLI wrapper | Conformance, named adapter profiles |
+| Cold replay | Supported for admitted native/host profiles | Supported for admitted contracts | Supported with exact host sidecars/handles | Supported for admitted native/host profiles | Supported for admitted profiles | Via CLI with host sidecars | Conformance, named adapter profiles |
+| Native Results Parquet read/write | Supported, `dag-ml-results` | — | See CLI commands | Supported | — | — | — |
+| EXPLAIN through host adapters | Experimental | Experimental | Experimental | Experimental | Experimental | — | — |
 
-| Level | Meaning |
-|---|---|
-| Supported | Included in the release scope and covered by CI gates. |
-| Conformance | Stable enough for binding authors and integration tests, but not a complete production adapter. |
-| Experimental | Public shape may exist, but release notes must call out limitations. |
-| Backlog | Not part of the release promise. |
-
-## dag-ml Surface
-
-| Area | Level | Notes |
-|---|---|---|
-| Graph, campaign and execution-plan contracts | Supported | Rust validation, JSON Schemas, C ABI discovery and CLI validation are gated. |
-| Fold identity, OOF joins and leakage refusal | Supported | Sample-id joins, validation-only OOF, group/origin/repetition guards and D9 multisource negative cases are tested. |
-| Deterministic selection and replay bundle validation | Supported | Plan/controller/data/artifact fingerprints and selection metric levels are validated. |
-| Research provenance export | Supported | RO-Crate, PROV and OpenLineage exports are generated from validated internal contracts. |
-| C ABI JSON contract helpers | Supported | Header snapshot, C conformance and non-mock replay paths are gated. |
-| Runtime process adapter protocol | Supported | JSONL frames, describe handshake, timeouts, retries and worker pools are covered by CLI tests. Task execution has no timeout by default so long model fits are allowed; `--process-timeout-ms` opts into a finite limit (0 disables it). It is not an HPO protocol: process controllers cannot attest native optimizer state, trial history, checkpoints or terminalization and therefore refuse tuner-session creation. |
-| Native Methods HPO session (R1) | Experimental | Only the native Methods controller may create a `RuntimeHpoExecutionContext`-bound HPO session. Plugin/process controllers, including Optuna adapters, are not release-promised for HPO. |
-| Native Methods HPO resume | Experimental | DAG-ML validates and merges the completed-trial prefix before continuation; Methods alone restores and advances the opaque `N4MOPT` bytes. Resumed evidence cannot duplicate a terminal transition. |
-| Archive V2 Methods replay | Experimental | N4MM format 1 raw PLS and format 2 `SNV(ddof=0) -> Savitzky-Golay(mode=interp) -> PLS` are accepted through the native Methods controller. Format 2 requires its ABI 2.5 typed descriptor; mismatches fail closed without a Python fallback. |
-| Archive-bound conformal presentation V2 | Experimental | The identity-bound projection supports multiple named targets and self-validates point/interval evidence. It presents already calibrated blocks; DAG-ML does not recalculate calibration or join rows positionally. |
-| Callback-free Methods Package V2 PREDICT replay | Experimental | `dag_ml_core::execute_loaded_methods_predictor_replay` accepts only signed replay contracts, explicitly attested numeric input views and an exact `MethodsRuntime`; it registers and releases the native controller per invocation. This is the Rust bridge for Core/Studio, not a generic host-callback route. |
-| Closed V2 terminal PREDICT replay | Experimental | `dag_ml::execute_terminal_prediction` and Python `run_cv_refit_predict_in_process` execute CV → REFIT → one direct sample-level PREDICT against an identity-attested V2 cohort, returning a sealed receipt. They reject V1/targetless cohorts, OOF-dependent graphs, and observation/aggregation output paths before controller callbacks run. |
-| Strict callback-free Methods terminal PREDICT | Experimental | Python `execute_methods_cv_refit_terminal_predict` accepts only raw numeric arrays, explicit IDs, one numeric target, no-shuffle KFold PLS, and a separate X-only cohort. It performs native CV/REFIT/PREDICT without a host callback, rejects transforms, generators, HPO, calibration, groups, metadata and externally consumed/retained OOF, and returns frozen native result/receipt objects. Internal CV OOF remains required and ephemeral for scoring only. |
-| Python and WASM JSON-contract bindings | Supported | Wheel/package metadata and smoke tests are CI-gated; object-native Python DSL frontend is not included. |
-| Pipeline DSL JSON compiler | Supported | Canonical JSON plus nirs4all-compatible serialized JSON descriptors are covered. |
-| Direct Python/YAML object DSL frontend | Backlog | Host object resolution remains binding-owned. |
-| sklearn production process adapter | Conformance | The reference adapter is tested and useful for integration, but release notes must list supported estimator families and persistence limits. |
-| prospectr and mdatools process adapters | Conformance | Tested reference adapters for selected R operators; stateful `msc`, `simca` and `mcrals` remain backlog. |
-| SpectroChemPy and Orange-Spectroscopy adapters | Backlog | Tracked in `docs/HOST_ADAPTER_BACKLOG.md`. |
-| EXPLAIN phase execution through host adapters | Experimental | Contracts and mock replay exist; production adapter dispatch is not a final-release promise. |
-| Controller-side task batching | Backlog | Parallel scalar scheduling is supported; batch requests/static subgraphs remain future hardening. |
+The source references are the [C ABI](ABI.md), [training contracts](TRAINING_CONTRACTS.md),
+[replay contracts](TRAINING_REPLAY_CONTRACTS.md), [R guide](R_BINDING_PARITY_AND_INTEROP.md)
+and [Octave role adapter](OCTAVE_METHODS_ROLE_ADAPTER.md). A binding that can
+parse a contract or invoke a phase requires its own compatible data provider,
+controller and artifact implementation to run an estimator.
 
 ## dag-ml-data Dependency
 
-`dag-ml` 0.3.30 consumes the sibling `dag-ml-data` 0.2.12 contracts through
-JSON-identical schemas and fixtures. The supported cross-repo contract for this
-release is:
+The current source integration targets the DAG-ML Data (DMD) 0.3 series.
+CI resolves the exact peer in its contract-lockstep job, with a matching
+branch when a paired contract change needs one. The paired validator checks
+shared schemas and fixture bytes. The base integration includes:
 
 - `CoordinatorDataPlanEnvelope` v1;
 - `CoordinatorDataPlanEnvelope` v2 only for closed terminal PREDICT replay
@@ -64,29 +48,33 @@ remain provider-specific at runtime:
   signal type through replay;
 - production provider arenas beyond the in-memory conformance provider.
 
-## Public-Signature Policy
+## Narrow profiles
 
-For the 0.3.x RC release window:
+- The JSONL process adapter supports capability negotiation, timeouts, retries
+  and worker pools. Task execution has no timeout by default.
+  `--process-timeout-ms` sets a limit, with 0 disabling it. The sklearn and
+  selected R operator adapters are conformance profiles.
+- Native Methods HPO sessions and checkpoint continuation are experimental.
+  Methods restores the opaque `N4MOPT` state. DAG-ML validates the trial
+  prefix and prevents duplicate terminal transitions.
+- Archive V2 Methods replay is scoped to N4MM format 1 raw PLS and format 2
+  SNV → Savitzky–Golay → PLS with a matching typed descriptor. Closed
+  terminal PREDICT and callback-free Methods routes have narrower graph and
+  cohort requirements. Consult the [replay contracts](TRAINING_REPLAY_CONTRACTS.md)
+  before choosing a profile.
+- Provenance export and archive inspection validate evidence independently of
+  execution. A fresh replay must also resolve controllers, feature views and
+  fitted state for the requested operation.
 
-- no C ABI symbol, struct layout, JSON schema id/version, Rust public function,
-  Python facade function or WASM export changes without an explicit contract
-  entry and ABI/schema snapshot update;
-- if such a change is accepted, downstream chains such as `nirs4all-core`,
-  `nirs4all-web` and browser/Python smoke packages must be rebuilt before tag;
-- documentation, CI jobs, tests and private benchmark helpers are allowed when
-  they do not alter exported signatures.
+## Version and signature changes
 
-## Post-0.3.x Backlog
+Package releases, C ABI layouts, recipe languages and persisted schemas have
+independent versions. Update the corresponding signature snapshot and
+contract evidence for public changes. Test affected consumers and retain the
+documented readers and refusals for older payloads. An unsupported replay
+schema version is refused before executing the replay.
 
-1. Keep the `dag-ml-capi` AddressSanitizer lane green and extend it beyond
-   library unit tests when C ABI lifecycle coverage expands.
-2. Extend the initial performance probes to replay cache export and process
-   worker pools.
-3. Raise public Rust documentation coverage toward the ADR target in follow-up
-   hardening.
-
-
-## Rust support and compression security (local candidate)
+## Rust compiler support
 
 The pure control runtime, C ABI, Arrow IPC, WASM and validation CLI support Rust
 1.85. Results storage/reading and its Python binding require Rust 1.88 to use
@@ -96,3 +84,14 @@ Parquet columns, prediction identities and public binding signatures are unchang
 The exact historical Core 0.4.3 archive conformance oracle is non-publishable and
 runs through `tools/historical-core-oracle` with trusted generated fixtures only.
 Its legacy security audit is separate from, and does not qualify, the runtime graph.
+
+## Ranking stored scores
+
+Use `dag-ml-cli score-metrics` for JSON discovery or
+`dag_ml::describe_score_metric(name)` in a Rust host. The descriptor identifies
+the canonical name, recognized aliases, ranking objective and optional native
+selection kind. For example, `log_loss` is minimized when ranking stored
+scores. Its presence in the display catalog does not enable native probability
+selection. Signed bias has no monotonic ranking direction. A custom metric
+requires its producer's MetricSpec. Compare scores within the same evaluation
+partition, units, target, reduction and averaging convention.

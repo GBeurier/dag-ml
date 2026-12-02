@@ -920,6 +920,9 @@ fn validate_named_model_binding_contract(
     if !matches!(node.kind, NodeKind::Model | NodeKind::Tuner) {
         return Err(refuse("only model/tuner nodes may declare named inputs"));
     }
+    if node.kind != NodeKind::Model && crate::dsl::has_opaque_named_inputs(&node.metadata) {
+        return Err(refuse("opaque named inputs require a model node"));
+    }
     let declared: ModelInputSpec = serde_json::from_value(value.clone())
         .map_err(|error| refuse(&format!("invalid declaration: {error}")))?;
     crate::dsl::validate_named_model_input_spec(&declared)

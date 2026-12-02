@@ -31,7 +31,7 @@
 //! The phase sequence mirrors the CLI's `build_bundle_from_cv_then_captured_refit`
 //! exactly: native variant SELECT (when the plan is multi-variant and unpinned)
 //! -> FIT_CV -> REFIT in ONE [`RunContext`] -> cross-fold OOF scoring -> the
-//! native [`ScoreSet`]. That is what the host maps into a `RunResult`, so the
+//! native [`dag_ml_core::ScoreSet`]. That is what the host maps into a `RunResult`, so the
 //! returned `scores` is byte-identical to the bundle's `scores` the subprocess
 //! path reads back.
 
@@ -56,10 +56,9 @@ use dag_ml_core::{
     ExternalDataPlanEnvelope, HandleKind, HandleRef, InMemoryArtifactStore, InMemoryDataProvider,
     NodeResult, NodeTask, OperatorVariantModel, Phase, PredictCohort, RegressionMetricKind,
     RegressionMetricReport, RunContext, RunId, RuntimeController, RuntimeControllerRegistry,
-    RuntimeDataProvider, SampleId, SampleRelationSet, ScoreSet, SequentialScheduler,
+    RuntimeDataProvider, SampleId, SampleRelationSet, SequentialScheduler,
     TerminalPredictionReplay, TerminalPredictionSelector, TrainingDataIdentity,
     TrainingLossRoleReference, TrainingResourceLimits, VariantId, VariantValidationPredictions,
-    SCORE_SET_SCHEMA_VERSION,
 };
 
 use crate::{py_core_error, py_serde_error};
@@ -2134,49 +2133,6 @@ fn resolve_refit_variant(
     })
 }
 
-/// Merge the non-selected variants' VALIDATION (OOF) reports into the run's `ScoreSet` so the bundle
-/// carries every variant's CV score, not just the winner's. ADDITIVE only: each loser report is
-/// already tagged with its own `variant_id`, so it cannot collide with the winner's reports on the
-/// `(node, variant, partition, fold, level)` key. A no-op when there are no losers (single-variant
-/// runs, or native scoring off). If scoring produced no winner `ScoreSet` but losers exist, a new
-/// `ScoreSet` is created to hold them.
-fn merge_loser_validation_reports(
-    scores: &mut Option<ScoreSet>,
-    plan_id: &str,
-    loser_validation_reports: Vec<RegressionMetricReport>,
-) {
-    if loser_validation_reports.is_empty() {
-        return;
-    }
-    match scores {
-        Some(score_set) => score_set.reports.extend(loser_validation_reports),
-        None => {
-            *scores = Some(ScoreSet {
-                schema_version: SCORE_SET_SCHEMA_VERSION,
-                plan_id: plan_id.to_string(),
-                selection_metric: None,
-                reports: loser_validation_reports,
-            });
-        }
-    }
-}
-
-/// Stamp the operator-SELECT winner's content fingerprint (Phase 5 `variant_label`) onto EVERY report
-/// in the winner's freshly-scored `ScoreSet`. Called BEFORE the loser reports (which already carry
-/// their own labels) are merged, so it only touches the winner's reports. A no-op for param-variant /
-/// pinned / single-variant refit (`label` is `None`), keeping those paths byte-identical. Mirrors the
-/// CLI's `stamp_winner_variant_label`.
-fn stamp_winner_variant_label(scores: &mut Option<ScoreSet>, label: Option<String>) {
-    let Some(label) = label else {
-        return;
-    };
-    if let Some(score_set) = scores {
-        for report in &mut score_set.reports {
-            report.variant_label = Some(label.clone());
-        }
-    }
-}
-
 /// Build the additive synthetic frames that surface one LOSER variant's captured VALIDATION (OOF)
 /// predictions, each TAGGED with the loser's `variant_id` + `variant_label` so the host routes them
 /// to ITS OWN variant (no cross-variant mixing). One frame per per-fold prediction block (paired
@@ -2445,8 +2401,12 @@ pub fn run_cv_refit_predict_in_process(
     ctx.collect_cross_fold_test_scores(metric)
         .map_err(py_core_error)?;
     let mut scores = ctx.build_score_set(refit_plan.id.clone(), None);
-    stamp_winner_variant_label(&mut scores, winner_variant_label);
-    merge_loser_validation_reports(&mut scores, &refit_plan.id, loser_validation_reports);
+    dag_ml_core::finalize_variant_scores(
+        &mut scores,
+        &refit_plan.id,
+        winner_variant_label.as_deref(),
+        loser_validation_reports,
+    );
     let mut bundle = build_execution_bundle(
         BundleId::new(format!("bundle:{}:in-process-terminal", dsl_spec.id))
             .map_err(py_core_error)?,
@@ -2604,12 +2564,33 @@ fn execute_cv_refit(
     root_seed: u64,
 ) -> Result<CvRefitRun, CoreDagMlError> {
     let plan = &campaign.plan;
-    if let Some(policy) = dag_ml_core::target_domain::TargetDomainPolicy::from_metadata(&plan.graph_plan.graph.metadata)? {
-        if !refit || refit_top_k != 1 || !matches!(metric, RegressionMetricKind::Accuracy | RegressionMetricKind::BalancedAccuracy | RegressionMetricKind::F1) {
-            return Err(CoreDagMlError::RuntimeValidation("fold-local target domains require one final refit and a classification metric".into()));
+    if let Some(policy) = dag_ml_core::target_domain::TargetDomainPolicy::from_metadata(
+        &plan.graph_plan.graph.metadata,
+    )? {
+        if !refit
+            || refit_top_k != 1
+            || !matches!(
+                metric,
+                RegressionMetricKind::Accuracy
+                    | RegressionMetricKind::BalancedAccuracy
+                    | RegressionMetricKind::F1
+            )
+        {
+            return Err(CoreDagMlError::RuntimeValidation(
+                "fold-local target domains require one final refit and a classification metric"
+                    .into(),
+            ));
         }
-        if !plan.graph_plan.graph.nodes.iter().any(|node| node.id == policy.node_id) {
-            return Err(CoreDagMlError::RuntimeValidation("fold-local domain producer is absent".into()));
+        if !plan
+            .graph_plan
+            .graph
+            .nodes
+            .iter()
+            .any(|node| node.id == policy.node_id)
+        {
+            return Err(CoreDagMlError::RuntimeValidation(
+                "fold-local domain producer is absent".into(),
+            ));
         }
     }
 
@@ -2689,8 +2670,12 @@ fn execute_cv_refit(
     // transient selection loop), so stamp the winner's operator-variant content fingerprint on them
     // BEFORE merging the (already-labeled) loser reports — so the WINNER report carries
     // `variant_label`, not just the losers.
-    stamp_winner_variant_label(&mut scores, winner_variant_label);
-    merge_loser_validation_reports(&mut scores, &refit_plan.id, loser_validation_reports);
+    dag_ml_core::finalize_variant_scores(
+        &mut scores,
+        &refit_plan.id,
+        winner_variant_label.as_deref(),
+        loser_validation_reports,
+    );
 
     let mut node_results = fit_cv_results;
     node_results.extend(refit_results);
@@ -3430,7 +3415,7 @@ mod tests {
                     metrics: BTreeMap::new(),
                     loss_attestations: Vec::new(),
                     early_stopping_records: Vec::new(),
-            target_domain: None,
+                    target_domain: None,
                 },
             })
         }
@@ -3833,7 +3818,12 @@ mod tests {
         ctx.collect_cross_fold_validation_scores(plan_oof_partition_mode(refit_plan))
             .unwrap();
         let mut scores = ctx.build_score_set(refit_plan.id.clone(), None);
-        stamp_winner_variant_label(&mut scores, resolved.winner_variant_label.clone());
+        dag_ml_core::finalize_variant_scores(
+            &mut scores,
+            &refit_plan.id,
+            resolved.winner_variant_label.as_deref(),
+            Vec::new(),
+        );
 
         let score_set = scores.expect("the winner must produce a cross-fold OOF score");
         assert!(
@@ -4104,7 +4094,7 @@ mod tests {
                     metrics: BTreeMap::new(),
                     loss_attestations: Vec::new(),
                     early_stopping_records: Vec::new(),
-            target_domain: None,
+                    target_domain: None,
                 },
             };
             pythonize(py, &result)

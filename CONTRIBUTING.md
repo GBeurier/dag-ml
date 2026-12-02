@@ -4,38 +4,21 @@
 
 Read [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) for the navigation map and [`docs/COORDINATOR_SPEC.md`](docs/COORDINATOR_SPEC.md) for the normative product contract before changing any contract.
 
-## Development environment
+## First contribution
+
+Start with the clean checkout and minimal commands in
+[Installation and local checks](docs/installation.md). Use a focused test
+for the behavior you change. A documentation-only PR can run the strict
+Sphinx build and check the affected examples. Use the paired contract,
+platform, binding or packaging checks when those surfaces change.
 
 ```bash
-# Rust toolchain (edition 2021, MSRV 1.83)
-rustup toolchain install stable 1.83.0
-rustup component add rustfmt clippy
-
-# Optional: Python/R adapter dependencies for the host-controller smokes
-python3 -m pip install numpy scikit-learn
+cargo test --locked -p dag-ml-core
+cargo test --locked -p dag-ml-capi
+cargo test --locked -p dag-ml-cli --test cli_contracts
 ```
 
-## The green gate
-
-Every change must pass the full gate (it mirrors `.github/workflows/ci.yml`):
-
-```bash
-cargo fmt --all --check
-cargo +1.83.0 check --workspace --all-targets
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo run -p dag-ml-cli -- validate-graph examples/minimal_graph.json
-DAG_ML_DATA_REPO=../dag-ml-data python3 scripts/validate_contracts.py
-python3 scripts/release/check_publish_plan.py --dry-run
-```
-
-Targeted iteration:
-
-```bash
-cargo test -p dag-ml-core <substring_of_test_name>
-cargo test -p dag-ml-core runtime::tests::<name> -- --exact --nocapture
-cargo run -p dag-ml-cli -- <subcommand> --help    # CLI smoke surface
-```
+Coding agents should also read the [coding agent guide](docs/AGENT_GUIDE.md).
 
 ## Repository layout
 
@@ -60,16 +43,30 @@ examples/
 
 ## Adding a new controller / operator
 
-1. Define the operator's `ControllerManifest` (capabilities, operator selectors, supported phases, data requirements). See `examples/controller_manifests.json` for the shape and `examples/adapters/sklearn_process_controller.py` for a production adapter.
-2. Wire the operator selector so the planner routes the operator to your controller.
-3. Add a fixture-driven test under the relevant crate's `tests/` and, if it exercises OOF, an entry in `docs/OOF_FIXTURES.md`.
-4. Never weaken OOF, fold, group, repetition, augmentation-origin, or refit leakage checks for convenience (see [ADR-05](docs/adr/ADR-05-repetition-cv-invariant.md)).
+1. Start with `examples/controller_manifests.json` and
+   `examples/adapters/python_process_controller.py`. Declare the operator
+   selector, implementation identity, phases and required data views in the
+   manifest. Implement `--describe` for JSONL capability negotiation.
+2. Run the `run-process-campaign` example documented in
+   [the generated examples guide](examples/generated/README.md). Extend that
+   path with your operator and a small view in reordered sample-ID order.
+   Assert that the identified predictions match the known inputs, and that
+   every fitted object is released by its owning controller.
+3. Exercise a refused view by supplying an envelope from a different cohort or
+   a view with missing required identity. Assert the error identifies the
+   failed contract before your controller receives the task. Exercise an
+   invalid callback result separately with an incorrect result identity.
+4. Use `cargo test --locked -p dag-ml-cli --test cli_contracts` for the
+   campaign path and
+   `cargo test --locked -p dag-ml-cli --test process_description_ingress --test node_result_ingress`
+   for ingress. Preserve fold, group, repetition, augmentation-origin and
+   refit leakage checks. See [ADR-05](docs/adr/ADR-05-repetition-cv-invariant.md).
 
 ## Changing a contract (schema / C header / conformance pack)
 
 These are **cross-repo contracts**. A contract change is a coordinated, dual-PR operation:
 
-1. Update the JSON Schema in `docs/contracts/`, the Rust type, the C ABI version macro in `crates/dag-ml-capi/include/dag_ml.h` (only if the wire shape changes), and the conformance pack.
+1. Update the JSON Schema in `docs/contracts/`, the Rust type and the conformance pack. Update the C ABI version macro and snapshot when the exposed ABI changes.
 2. Mirror the change in the sibling `dag-ml-data` repo so the shared artifacts stay **JSON-identical**.
 3. Run `DAG_ML_DATA_REPO=../dag-ml-data python3 scripts/validate_contracts.py` — it fails on drift.
 4. Update `docs/SUPPORTED.md`, `CHANGELOG.md` and the relevant ADR when their contracts change.
@@ -106,7 +103,7 @@ Host controllers run over the JSONL process-adapter protocol or the C ABI vtable
 
 ## Pull-request rules
 
-- Run the green gate locally before pushing.
+- Record the affected checks you ran, their exit status and any skips.
 - If you changed a contract, confirm the paired `dag-ml-data` PR and that `validate_contracts.py` is green.
 - If you changed `Cargo.toml`, run `python3 scripts/release/check_publish_plan.py --dry-run`.
 - Update `CHANGELOG.md` under `[Unreleased]`.
@@ -118,7 +115,7 @@ Host controllers run over the JSONL process-adapter protocol or the C ABI vtable
 
 ## Architecture Decision Records
 
-Significant decisions are recorded in [`docs/adr/`](docs/adr/README.md). Eighteen Phase-0 ADRs fix the contract for the nirs4all integration. To change a decision, write a new ADR that explicitly supersedes the old one — never edit an accepted ADR silently.
+Significant decisions are recorded in [`docs/adr/`](docs/adr/README.md). To change a decision, write a new ADR that explicitly supersedes the old one — never edit an accepted ADR silently.
 
 ## Releases
 
