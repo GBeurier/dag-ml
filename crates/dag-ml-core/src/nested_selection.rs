@@ -44,6 +44,65 @@ fn invalid(message: impl Into<String>) -> DagMlError {
     DagMlError::RuntimeValidation(format!("nested selection: {}", message.into()))
 }
 
+/// A caller-ordered source of candidates ranked by a completed scoring pass.
+#[derive(Clone, Copy, Debug)]
+pub struct CandidateRetentionGroup<'a> {
+    /// Canonical candidate IDs in rank order. An ID may appear in several groups.
+    pub ranked_ids: &'a [&'a str],
+    /// Count of ranked entries to consider before deduplication.
+    pub limit: usize,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CandidateRetentionCount {
+    pub considered: usize,
+    pub added: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CandidateRetention<'a> {
+    /// Candidate IDs in first-retained order across the supplied groups.
+    pub candidate_ids: Vec<&'a str>,
+    /// Retention counts in the same order as the supplied groups.
+    pub groups: Vec<CandidateRetentionCount>,
+}
+
+/// Retain an ordered union of ranked prefixes for a later scoring pass.
+///
+/// Inputs are completed, policy-ranked candidate IDs. The caller decides which
+/// scores produce each ranking and supplies IDs that describe the same
+/// candidate across groups. Overlapping entries consume the group's quota
+/// without inserting the candidate twice. A short group contributes its
+/// available prefix.
+pub fn retain_ranked_candidate_ids<'a>(
+    groups: &[CandidateRetentionGroup<'a>],
+) -> Result<CandidateRetention<'a>> {
+    let mut retained = CandidateRetention {
+        candidate_ids: Vec::new(),
+        groups: Vec::with_capacity(groups.len()),
+    };
+    let mut seen = BTreeSet::new();
+    for group in groups {
+        let start = retained.candidate_ids.len();
+        let considered = group.limit.min(group.ranked_ids.len());
+        for &id in &group.ranked_ids[..considered] {
+            if id.trim().is_empty() {
+                return Err(DagMlError::CampaignValidation(
+                    "retained candidate id is empty".to_string(),
+                ));
+            }
+            if seen.insert(id) {
+                retained.candidate_ids.push(id);
+            }
+        }
+        retained.groups.push(CandidateRetentionCount {
+            considered,
+            added: retained.candidate_ids.len() - start,
+        });
+    }
+    Ok(retained)
+}
+
 /// One declared candidate: parameters patched onto the target node.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NestedSelectionCandidate {
@@ -988,5 +1047,140 @@ mod tests {
             .scopes
             .iter()
             .all(|s| s.decision.selected_candidate_id != "n_components:001"));
+    }
+}
+
+#[cfg(test)]
+mod retention_tests {
+    use super::*;
+    use crate::selection::{select_candidate_groups, MetricObjective};
+
+    fn rmse_policy() -> SelectionPolicy {
+        SelectionPolicy {
+            id: "select:rmse".into(),
+            metric: SelectionMetric {
+                name: "rmse".into(),
+                objective: MetricObjective::Minimize,
+            },
+            required_metric_level: None,
+            require_finite: true,
+            evaluation_scope: None,
+            refit_slot_plan: None,
+            requested_rank: None,
+            stacking_fit_contract: None,
+            reduction_id: None,
+        }
+    }
+
+    fn candidate(id: &str, rmse: f64) -> CandidateScore {
+        CandidateScore {
+            candidate_id: id.into(),
+            metrics: BTreeMap::from([("rmse".into(), rmse)]),
+            metadata: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn ordered_ranked_retention_counts_overlap_before_deduplication() {
+        let retained = retain_ranked_candidate_ids(&[
+            CandidateRetentionGroup {
+                ranked_ids: &["ridge:a", "pls:b", "ridge:c"],
+                limit: 2,
+            },
+            CandidateRetentionGroup {
+                ranked_ids: &["pls:b", "pls:d"],
+                limit: 1,
+            },
+            CandidateRetentionGroup {
+                ranked_ids: &["ridge:a", "ridge:a", "ridge:c"],
+                limit: 5,
+            },
+            CandidateRetentionGroup {
+                ranked_ids: &["audit:e"],
+                limit: 0,
+            },
+        ])
+        .unwrap();
+        assert_eq!(retained.candidate_ids, ["ridge:a", "pls:b", "ridge:c"]);
+        assert_eq!(
+            retained.groups,
+            [
+                CandidateRetentionCount {
+                    considered: 2,
+                    added: 2
+                },
+                CandidateRetentionCount {
+                    considered: 1,
+                    added: 0
+                },
+                CandidateRetentionCount {
+                    considered: 3,
+                    added: 1
+                },
+                CandidateRetentionCount {
+                    considered: 0,
+                    added: 0
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn retains_the_overlapping_prefixes_of_grouped_selection() {
+        let candidates = [
+            candidate("ridge:a", 0.9),
+            candidate("ridge:b", 1.0),
+            candidate("pls:a", 1.0),
+            candidate("pls:b", 1.1),
+        ];
+        let policy = rmse_policy();
+        let global = select_candidate(&policy, &candidates).unwrap();
+        let by_head = select_candidate_groups(
+            &policy,
+            &candidates,
+            &BTreeMap::from([
+                (
+                    "pls".to_string(),
+                    vec!["pls:a".to_string(), "pls:b".to_string()],
+                ),
+                (
+                    "ridge".to_string(),
+                    vec!["ridge:a".to_string(), "ridge:b".to_string()],
+                ),
+            ]),
+        )
+        .unwrap();
+        let ranks = [&global, &by_head["pls"], &by_head["ridge"]].map(|decision| {
+            decision
+                .ranked_candidates
+                .iter()
+                .map(|row| row.candidate_id.as_str())
+                .collect::<Vec<_>>()
+        });
+        let retained = retain_ranked_candidate_ids(&[
+            CandidateRetentionGroup {
+                ranked_ids: &ranks[0],
+                limit: 2,
+            },
+            CandidateRetentionGroup {
+                ranked_ids: &ranks[1],
+                limit: 2,
+            },
+            CandidateRetentionGroup {
+                ranked_ids: &ranks[2],
+                limit: 1,
+            },
+        ])
+        .unwrap();
+        assert_eq!(retained.candidate_ids, ["ridge:a", "pls:a", "pls:b"]);
+    }
+
+    #[test]
+    fn ordered_ranked_retention_refuses_empty_selected_candidate_identity() {
+        assert!(retain_ranked_candidate_ids(&[CandidateRetentionGroup {
+            ranked_ids: &["  "],
+            limit: 1,
+        }])
+        .is_err());
     }
 }
