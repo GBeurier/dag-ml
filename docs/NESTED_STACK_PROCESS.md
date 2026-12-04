@@ -24,6 +24,13 @@ estimator's parameters. The outcome records this selection and the fit-only
 meta calibration. The caller fits the final bases on the full calibration
 cohort and the meta estimator on the returned OOF matrix.
 
+When a recipe defines a fold-local grid or split policy, `scope_overrides`
+can supply an inner `NestedFoldSet` for every outer fold and candidate
+overrides keyed by branch node ID. Each inner set must partition its parent
+training cohort and preserve its declared groups. Branches without a
+candidate override use their declared grid. The full-cohort selection always
+uses the branch grid declared outside `scope_overrides`.
+
 The example [Methods process adapter](../examples/adapters/methods_stack_process_controller.py)
 uses public native RolePipeline fits in Python, R, or Octave. Set
 `DAGML_STACK_BACKEND` to `python`, `r`, or `octave` and

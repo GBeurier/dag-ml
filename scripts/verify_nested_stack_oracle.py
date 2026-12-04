@@ -74,7 +74,10 @@ def verify(report: dict, reference: dict | None = None) -> dict[str, float]:
             fold = outer[scope["outer_fold_id"]]
             inner = scope["inner_fold_set"]["inner_fold_set"]
             assert set(inner["sample_ids"]) == set(fold["train_sample_ids"])
-            parameter = choose(scope["decision"], inner["folds"], make, candidates, view)
+            overrides = report.get(f"{method}_scope_candidates", {}).get(scope["outer_fold_id"])
+            grid = (candidates if overrides is None else
+                    {candidate["candidate_id"]: candidate["params"]["alpha"] for candidate in overrides})
+            parameter = choose(scope["decision"], inner["folds"], make, grid, view)
             fit = [by_id[sample] for sample in fold["train_sample_ids"]]
             eval_ids = [by_id[sample] for sample in fold["validation_sample_ids"]]
             oof[eval_ids, col] = make(parameter).fit(view[fit], y[fit]).predict(view[eval_ids]).ravel()

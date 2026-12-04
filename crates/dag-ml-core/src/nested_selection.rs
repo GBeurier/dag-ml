@@ -314,6 +314,14 @@ pub fn join_nested_selection_branches(
     Ok(NestedStackCalibration { features, targets })
 }
 
+/// Fit-only inputs derived from one outer training scope.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NestedStackScope {
+    pub folds: NestedFoldSet,
+    pub candidates: BTreeMap<NodeId, Vec<NestedSelectionCandidate>>,
+}
+
 /// Configuration for tuning independent stack branches on the same fit
 /// cohort. Each branch owns its candidate set and final estimator parameters.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -323,6 +331,11 @@ pub struct NestedStackSelectionRequest {
     pub target_name: String,
     pub outer_folds: FoldSet,
     pub branches: Vec<NestedSelectionRequest>,
+    /// A complete optional partition of the inner search policy by outer fold.
+    /// Each branch with an override supplies a candidate set derived from the
+    /// corresponding outer training rows. Full-fit candidates stay separate.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub scope_overrides: BTreeMap<FoldId, NestedStackScope>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -361,11 +374,41 @@ pub fn execute_nested_stack_selection(
         branch.validate()?;
         validate_selection_fold_set(branch, &request.outer_folds)?;
     }
+    if !request.scope_overrides.is_empty() {
+        if request.scope_overrides.len() != request.outer_folds.folds.len() {
+            return Err(invalid("scoped selection must declare every outer fold"));
+        }
+        for fold in &request.outer_folds.folds {
+            let scope = request
+                .scope_overrides
+                .get(&fold.fold_id)
+                .ok_or_else(|| invalid("scoped selection must declare every outer fold"))?;
+            scope.folds.validate_for_outer(fold)?;
+            let inner = &scope.folds.inner_fold_set;
+            if inner.partition_mode != FoldPartitionMode::Partition
+                || inner.folds.len() < 2
+                || inner.sample_ids.len() != fold.train_sample_ids.len()
+                || inner.sample_ids.iter().any(|id| {
+                    inner.sample_groups.get(id) != request.outer_folds.sample_groups.get(id)
+                })
+            {
+                return Err(invalid("scoped inner folds must partition the complete outer training cohort with its declared groups"));
+            }
+
+            for (id, candidates) in &scope.candidates {
+                if !ids.contains(id) {
+                    return Err(invalid("scoped candidates must name a stack branch"));
+                }
+                validate_candidates(candidates)?;
+            }
+        }
+    }
     let mut branches = BTreeMap::new();
     for branch in &request.branches {
-        let outer = execute_nested_selection_on_folds(
+        let outer = execute_nested_selection_with_scopes(
             branch,
             request.outer_folds.clone(),
+            &request.scope_overrides,
             registry,
             controllers,
             provider,
@@ -400,6 +443,19 @@ pub fn execute_nested_stack_selection(
     })
 }
 
+fn validate_candidates(candidates: &[NestedSelectionCandidate]) -> Result<()> {
+    if candidates.is_empty() {
+        return Err(invalid("at least one candidate is required"));
+    }
+    let mut ids = BTreeSet::new();
+    for candidate in candidates {
+        if candidate.candidate_id.trim().is_empty() || !ids.insert(&candidate.candidate_id) {
+            return Err(invalid("candidate ids must be nonempty and unique"));
+        }
+    }
+    Ok(())
+}
+
 impl NestedSelectionRequest {
     pub fn validate(&self) -> Result<()> {
         RunId::new(format!("run:{}", self.id))?;
@@ -408,15 +464,7 @@ impl NestedSelectionRequest {
                 "the campaign template must not declare its own split",
             ));
         }
-        if self.candidates.is_empty() {
-            return Err(invalid("at least one candidate is required"));
-        }
-        let mut ids = BTreeSet::new();
-        for candidate in &self.candidates {
-            if candidate.candidate_id.trim().is_empty() || !ids.insert(&candidate.candidate_id) {
-                return Err(invalid("candidate ids must be nonempty and unique"));
-            }
-        }
+        validate_candidates(&self.candidates)?;
         if !self
             .graph
             .nodes
@@ -837,6 +885,26 @@ pub fn execute_nested_selection_on_folds(
     provider: &dyn RuntimeDataProvider,
     metrics: &dyn NestedSelectionMetrics,
 ) -> Result<NestedSelectionOutcome> {
+    execute_nested_selection_with_scopes(
+        request,
+        outer,
+        &BTreeMap::new(),
+        registry,
+        controllers,
+        provider,
+        metrics,
+    )
+}
+
+fn execute_nested_selection_with_scopes(
+    request: &NestedSelectionRequest,
+    outer: FoldSet,
+    scope_overrides: &BTreeMap<FoldId, NestedStackScope>,
+    registry: &ControllerRegistry,
+    controllers: &RuntimeControllerRegistry,
+    provider: &dyn RuntimeDataProvider,
+    metrics: &dyn NestedSelectionMetrics,
+) -> Result<NestedSelectionOutcome> {
     request.validate()?;
     validate_selection_fold_set(request, &outer)?;
     let inner_spec = NestedCvSpec::GroupKFold(request.inner.clone());
@@ -844,13 +912,24 @@ pub fn execute_nested_selection_on_folds(
     let nested = outer
         .folds
         .iter()
-        .map(|fold| outer.nested_fold_set(&inner_spec, fold))
+        .map(|fold| match scope_overrides.get(&fold.fold_id) {
+            Some(scope) => Ok(scope.folds.clone()),
+            None => outer.nested_fold_set(&inner_spec, fold),
+        })
         .collect::<Result<Vec<_>>>()?;
     let mut scopes = Vec::new();
     let mut oof = Vec::new();
     let mut n_fits = 0;
     for (fold, nested) in outer.folds.iter().zip(nested) {
         nested.validate_for_outer(fold)?;
+        let scoped_request = scope_overrides
+            .get(&fold.fold_id)
+            .and_then(|scope| scope.candidates.get(&request.target_node))
+            .map(|candidates| NestedSelectionRequest {
+                candidates: candidates.clone(),
+                ..request.clone()
+            });
+        let request = scoped_request.as_ref().unwrap_or(request);
         let selection = select_on_folds(
             request,
             &nested.inner_fold_set,
@@ -1284,11 +1363,45 @@ mod tests {
             .campaign
             .data_bindings
             .insert(ridge_id.clone(), bindings);
+        let scope_overrides: BTreeMap<_, _> = if linear_ridge {
+            folds
+                .folds
+                .iter()
+                .enumerate()
+                .map(|(index, fold)| {
+                    let folds = folds
+                        .nested_fold_set(&NestedCvSpec::GroupKFold(request.inner.clone()), fold)
+                        .unwrap();
+                    let candidates = ridge_request
+                        .candidates
+                        .iter()
+                        .map(|candidate| {
+                            let mut candidate = candidate.clone();
+                            let alpha = candidate.params["alpha"].as_f64().unwrap();
+                            candidate
+                                .params
+                                .insert("alpha".into(), json!(alpha * (index + 1) as f64));
+                            candidate
+                        })
+                        .collect();
+                    (
+                        fold.fold_id.clone(),
+                        NestedStackScope {
+                            folds,
+                            candidates: BTreeMap::from([(ridge_id.clone(), candidates)]),
+                        },
+                    )
+                })
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
         let meta = NodeId::new("meta:ridge").unwrap();
         let result = execute_nested_stack_selection(
             &NestedStackSelectionRequest {
                 meta_node: meta.clone(),
                 target_name: "y".into(),
+                scope_overrides: scope_overrides.clone(),
                 outer_folds: folds.clone(),
                 branches: vec![ridge_request.clone(), request.clone()],
             },
@@ -1521,6 +1634,10 @@ mod tests {
             evidence["detrend_scopes"] = scope;
             evidence["detrend_final"] = decision;
             evidence["meta_selection"] = json!(meta_selection);
+            evidence["ridge_scope_candidates"] = json!(scope_overrides
+                .iter()
+                .map(|(id, scope)| { (id, &scope.candidates[&ridge_id]) })
+                .collect::<BTreeMap<_, _>>());
         }
         println!("STACK_PORTABLE_NATIVE {evidence}");
         let mut unrelated = folds.clone();
