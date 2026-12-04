@@ -46,9 +46,14 @@ function maxError(got, expected) {
 }
 try {
   const runtime = [JSON.stringify([controller.manifest(dagMl)]), JSON.stringify(envelope), controller.callback, undefined];
+  let refusal;
   if (isJoint) {
     assert.throws(() => dagMl.execute_nested_response_stack_selection_json(JSON.stringify(request),
-      JSON.stringify([...responseNames].reverse()), ...runtime), /differ from the declared responses/);
+      JSON.stringify([...responseNames].reverse()), ...runtime), error => {
+      const message = String(error);
+      refusal = { operation: "fit", case: "reordered response names", message };
+      return /differ from the declared responses/.test(message);
+    });
   }
   const selection = JSON.parse(isJoint
     ? dagMl.execute_nested_response_stack_selection_json(JSON.stringify(request), JSON.stringify(responseNames), ...runtime)
@@ -75,7 +80,7 @@ try {
     const actualChoice = selection.branches[plsId].full_fit.decision.selected_candidate_id;
     assert.equal(actualChoice, receipt.selection.branches[plsId].full_fit.decision.selected_candidate_id);
     writeFileSync(outputPath, JSON.stringify({ ...receipt, route: "node_wasm", request, selection,
-      base_heldout: baseHeldout, q_prediction: prediction, errors }, null, 2) + "\n");
+      base_heldout: baseHeldout, q_prediction: prediction, errors, expected_refusal: refusal }, null, 2) + "\n");
     console.log("WASM full MomentStack", errors);
   } finally { fitted.close(); }
 } finally { controller.close(); }
