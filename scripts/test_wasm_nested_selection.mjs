@@ -160,3 +160,135 @@ try {
 } finally { refusal.close(); }
 assert.equal(calls, 0);
 fs.writeSync(1, "WASM nested selection: 5 outer x 3 inner folds, real Methods fits, parity with direct fits\n");
+
+// Two independently tuned branches of a stack share the declared partition.
+const ridgeId = "base:ridge";
+const ridgeMethod = "n4m:models.regularized.ridge";
+const ridgeParams = { center_x: true, center_y: true, scale_x: false };
+const ridgeRequest = structuredClone(request);
+ridgeRequest.id = "nested-ridge";
+ridgeRequest.target_node = ridgeId;
+Object.assign(ridgeRequest.graph.nodes[0], {
+  id: ridgeId, operator: { type: ridgeMethod }, params: ridgeParams,
+});
+ridgeRequest.campaign.data_bindings = {
+  [ridgeId]: [{ ...campaign.data_bindings[nodeId][0], node_id: ridgeId }],
+};
+ridgeRequest.candidates = [0.03, 0.3, 3].map((alpha, i) => ({
+  candidate_id: `ridge:${i}`, params: { alpha },
+}));
+
+const stackController = new N4mWasmRegressionController({
+  methods, operators: { [nodeId]: { type: method }, [ridgeId]: { type: ridgeMethod } },
+  resolveFeatures: ({ view }) => ({
+    sampleIds: [...view.sample_ids], matrix: dense(view.sample_ids.map(id => x.get(id))),
+  }),
+  resolveTargets: ({ sampleIds }) => ({
+    sampleIds: [...sampleIds], matrix: dense(sampleIds.map(id => [y0.get(id)])),
+  }),
+});
+const stackRequest = {
+  meta_node: "meta:ridge", target_name: "y", outer_folds: structuredClone(outcome.outer_fold_set),
+  branches: [request, ridgeRequest],
+};
+stackRequest.outer_folds.sample_ids.reverse();
+try {
+  const result = JSON.parse(dagMl.execute_nested_stack_selection_json(
+    JSON.stringify(stackRequest), JSON.stringify([stackController.manifest(dagMl)]),
+    JSON.stringify(envelope), stackController.callback, undefined,
+  ));
+  const { features, targets } = result.calibration;
+  assert.deepEqual(features.sample_ids, stackRequest.outer_folds.sample_ids);
+  assert.deepEqual(features.columns, ["base:ridge__y", "model:probe__y"]);
+  for (const [i, id] of features.sample_ids.entries()) {
+    assert.deepEqual(features.values[i], [ridgeId, nodeId].map(producer =>
+      result.branches[producer].outer.oof.find(row => row.sample_id === id).prediction));
+    assert.deepEqual(targets.values[i], [y0.get(id)]);
+  }
+  const picked = branch => branch.candidates.find(candidate => candidate.candidate_id ===
+    result.branches[branch.target_node].full_fit.decision.selected_candidate_id).params;
+  const models = [
+    new methods.Ridge({ ...ridgeParams, ...picked(ridgeRequest) }),
+    new methods.PLSRegression({ ...params, ...picked(request) }),
+  ];
+  const meta = new methods.Ridge({ alpha: 0.01, scale_x: false });
+  try {
+    const train = dense(features.sample_ids.map(id => x.get(id)));
+    const y = Float64Array.from(targets.values.flat());
+    models.forEach(model => model.fit(train, y));
+    meta.fit(dense(features.values), y);
+    const raw = [[0.2, 0.1, 0.3, 0.5, 0.9, 1.2], [-0.5, 0.4, 0.8, 1.1, 1.2, 1.6]];
+    const base = models.map(model => model.predict(dense(raw)).data);
+    const heldout = Array.from(meta.predict(dense(raw.map((_, i) => base.map(column => column[i])))).data);
+    assert.ok(heldout.every(Number.isFinite));
+    fs.writeSync(1, `STACK_PORTABLE_WASM ${JSON.stringify({
+      calibration: result.calibration, folds: stackRequest.outer_folds,
+      pls_scopes: result.branches[nodeId].outer.scopes,
+      ridge_scopes: result.branches[ridgeId].outer.scopes,
+      pls_final: result.branches[nodeId].full_fit.decision,
+      ridge_final: result.branches[ridgeId].full_fit.decision,
+      q_raw: raw.flat(), q_prediction: heldout, x_train: features.sample_ids.map(id => x.get(id)),
+    })}\n`);
+  } finally { meta.dispose(); models.forEach(model => model.dispose()); }
+} finally { stackController.close(); }
+
+// Linear Ridge stack: tune two strict affine views, with a fixed meta strength.
+const detrendRequest = structuredClone(ridgeRequest);
+const detrendId = "base:ridge_detrend";
+detrendRequest.id = "nested-ridge-detrend";
+detrendRequest.target_node = detrendId;
+const detrendStep = {
+  class: "n4m:preprocessing.baselines.detrend", params: { polyorder: 1 },
+};
+const detrendOperator = {
+  type: "N4mRolePipeline",
+  steps: [detrendStep, { class: ridgeMethod }],
+};
+detrendRequest.graph.nodes[0].id = detrendId;
+detrendRequest.graph.nodes[0].operator = detrendOperator;
+detrendRequest.campaign.data_bindings = {
+  [detrendId]: [{ ...campaign.data_bindings[nodeId][0], node_id: detrendId }],
+};
+const ridgeStackController = new N4mWasmRegressionController({
+  methods, operators: { [ridgeId]: { type: ridgeMethod }, [detrendId]: detrendOperator },
+  resolveFeatures: ({ view }) => ({
+    sampleIds: [...view.sample_ids], matrix: dense(view.sample_ids.map(id => x.get(id))),
+  }),
+  resolveTargets: ({ sampleIds }) => ({
+    sampleIds: [...sampleIds], matrix: dense(sampleIds.map(id => [y0.get(id)])),
+  }),
+});
+try {
+  const result = JSON.parse(dagMl.execute_nested_stack_selection_json(
+    JSON.stringify({ ...stackRequest, branches: [detrendRequest, ridgeRequest] }),
+    JSON.stringify([ridgeStackController.manifest(dagMl)]),
+    JSON.stringify(envelope), ridgeStackController.callback, undefined,
+  ));
+  const { features, targets } = result.calibration;
+  assert.deepEqual(features.columns, ["base:ridge__y", "base:ridge_detrend__y"]);
+  const selection = branch => branch.candidates.find(candidate => candidate.candidate_id ===
+    result.branches[branch.target_node].full_fit.decision.selected_candidate_id).params;
+  const models = [
+    methods.RolePipeline.fromSteps([{ class: ridgeMethod, params: { ...ridgeParams, ...selection(ridgeRequest) } }]),
+    methods.RolePipeline.fromSteps([detrendStep, { class: ridgeMethod, params: { ...ridgeParams, ...selection(detrendRequest) } }]),
+  ];
+  const meta = new methods.Ridge({ alpha: 0.01, scale_x: false });
+  try {
+    const train = dense(features.sample_ids.map(id => x.get(id)));
+    const y = Float64Array.from(targets.values.flat());
+    models.forEach(model => model.fit(train, y));
+    meta.fit(dense(features.values), y);
+    const raw = [[0.2, 0.1, 0.3, 0.5, 0.9, 1.2], [-0.5, 0.4, 0.8, 1.1, 1.2, 1.6]];
+    const base = models.map(model => model.predict(dense(raw)).data);
+    const heldout = Array.from(meta.predict(dense(raw.map((_, i) => base.map(column => column[i])))).data);
+    assert.ok(heldout.every(Number.isFinite));
+    fs.writeSync(1, `STACK_PORTABLE_WASM ${JSON.stringify({
+      model: "linear_ridge_stack", calibration: result.calibration, folds: stackRequest.outer_folds,
+      detrend_scopes: result.branches[detrendId].outer.scopes,
+      ridge_scopes: result.branches[ridgeId].outer.scopes,
+      detrend_final: result.branches[detrendId].full_fit.decision,
+      ridge_final: result.branches[ridgeId].full_fit.decision,
+      q_raw: raw.flat(), q_prediction: heldout, x_train: features.sample_ids.map(id => x.get(id)),
+    })}\n`);
+  } finally { meta.dispose(); models.forEach(model => model.dispose()); }
+} finally { ridgeStackController.close(); }

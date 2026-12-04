@@ -90,6 +90,69 @@ fn execute_nested_selection_json_impl(
         CoreDagMlError::CampaignValidation,
     )
     .map_err(js_core_error)?;
+    with_nested_selection_host(
+        trusted_controller_manifests_json,
+        data_envelope_json,
+        js_invoke,
+        js_metrics,
+        |registry, controllers, provider, metrics| {
+            execute_nested_selection_with_metrics(
+                &request,
+                registry,
+                controllers,
+                provider,
+                metrics,
+            )
+        },
+    )
+}
+
+/// Select each stack branch in nested CV, assemble aligned OOF calibration,
+/// and select the full-training branch parameters. Uses an explicit outer
+/// partition shared by every branch.
+#[wasm_bindgen]
+pub fn execute_nested_stack_selection_json(
+    request_json: &str,
+    trusted_controller_manifests_json: &str,
+    data_envelope_json: &str,
+    js_invoke: &js_sys::Function,
+    js_metrics: Option<js_sys::Function>,
+) -> Result<String, JsValue> {
+    let request: dag_ml_core::NestedStackSelectionRequest = deserialize_external_contract(
+        request_json,
+        "nested stack selection request",
+        CoreDagMlError::CampaignValidation,
+    )
+    .map_err(js_core_error)?;
+    with_nested_selection_host(
+        trusted_controller_manifests_json,
+        data_envelope_json,
+        js_invoke,
+        js_metrics,
+        |registry, controllers, provider, metrics| {
+            dag_ml_core::execute_nested_stack_selection(
+                &request,
+                registry,
+                controllers,
+                provider,
+                metrics,
+            )
+        },
+    )
+}
+
+fn with_nested_selection_host<T: serde::Serialize>(
+    trusted_controller_manifests_json: &str,
+    data_envelope_json: &str,
+    js_invoke: &js_sys::Function,
+    js_metrics: Option<js_sys::Function>,
+    execute: impl FnOnce(
+        &dag_ml_core::ControllerRegistry,
+        &RuntimeControllerRegistry,
+        &InMemoryDataProvider,
+        &dyn NestedSelectionMetrics,
+    ) -> CoreResult<T>,
+) -> Result<String, JsValue> {
     let registry = controller_registry_from_json(trusted_controller_manifests_json)?;
     let envelope: ExternalDataPlanEnvelope = deserialize_external_contract(
         data_envelope_json,
@@ -115,15 +178,8 @@ fn execute_nested_selection_json_impl(
             .map_err(js_core_error)?;
     }
     let outcome = match js_metrics {
-        Some(callback) => execute_nested_selection_with_metrics(
-            &request,
-            &registry,
-            &controllers,
-            &provider,
-            &JsMetrics(callback),
-        ),
-        None => execute_nested_selection_with_metrics(
-            &request,
+        Some(callback) => execute(&registry, &controllers, &provider, &JsMetrics(callback)),
+        None => execute(
             &registry,
             &controllers,
             &provider,

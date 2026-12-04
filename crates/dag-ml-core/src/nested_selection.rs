@@ -27,7 +27,10 @@ use crate::ids::{FoldId, GroupId, NodeId, RunId, SampleId};
 use crate::metrics::{
     score_regression_prediction_block, RegressionMetricKind, RegressionTargetBlock,
 };
-use crate::oof::{PredictionBlock, PredictionPartition};
+use crate::oof::{
+    join_oof_campaign_features, OofMatrix, PredictionBlock, PredictionJoinKey,
+    PredictionJoinPolicy, PredictionPartition,
+};
 use crate::phase::Phase;
 use crate::plan::{build_execution_plan, CampaignSpec, SplitInvocation};
 use crate::policy::PredictionLevel;
@@ -172,6 +175,229 @@ pub struct NestedSelectionOutcome {
     pub model_metrics: BTreeMap<String, f64>,
     /// Controller FIT_CV invocations of the target node.
     pub n_fits: usize,
+}
+
+impl NestedSelectionOutcome {
+    /// Project the selected branch's outer predictions into the existing OOF
+    /// join contract. All held-out rows remain bound to their actual fold IDs.
+    pub fn validation_blocks(
+        &self,
+        producer: &NodeId,
+        target_name: &str,
+    ) -> Result<Vec<PredictionBlock>> {
+        self.outer_fold_set.validate()?;
+        if self.outer_fold_set.partition_mode != FoldPartitionMode::Partition
+            || target_name.trim().is_empty()
+        {
+            return Err(invalid(
+                "branch predictions require a complete partition and target name",
+            ));
+        }
+        let mut by_sample = BTreeMap::new();
+        for row in &self.oof {
+            if by_sample.insert(&row.sample_id, row).is_some() {
+                return Err(invalid("branch OOF contains duplicate sample IDs"));
+            }
+        }
+        let samples = self
+            .outer_fold_set
+            .sample_ids
+            .iter()
+            .collect::<BTreeSet<_>>();
+        if by_sample.keys().copied().collect::<BTreeSet<_>>() != samples {
+            return Err(invalid(
+                "branch OOF samples differ from its declared partition",
+            ));
+        }
+        self.outer_fold_set
+            .folds
+            .iter()
+            .map(|fold| {
+                let values = fold
+                    .validation_sample_ids
+                    .iter()
+                    .map(|id| {
+                        let row = by_sample[id];
+                        if row.outer_fold_id != fold.fold_id {
+                            return Err(invalid(format!(
+                                "branch OOF sample `{id}` belongs to the wrong validation fold"
+                            )));
+                        }
+                        Ok(vec![row.prediction])
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let block = PredictionBlock {
+                    prediction_id: None,
+                    producer_node: producer.clone(),
+                    producer_port: None,
+                    partition: PredictionPartition::Validation,
+                    fold_id: Some(fold.fold_id.clone()),
+                    sample_ids: fold.validation_sample_ids.clone(),
+                    values,
+                    target_names: vec![target_name.to_string()],
+                };
+                block.validate_content()?;
+                Ok(block)
+            })
+            .collect()
+    }
+}
+
+/// Meta-level calibration inputs in the requested sample order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NestedStackCalibration {
+    pub features: OofMatrix,
+    pub targets: RegressionTargetBlock,
+}
+
+/// Combine tuned branch predictions from a shared outer partition using
+/// DAG-ML's ordinary sample-keyed OOF join. Every branch must predict the
+/// same target in the same outer fold; query data are absent from this API.
+pub fn join_nested_selection_branches(
+    meta_node: NodeId,
+    target_name: &str,
+    branches: &[(&NodeId, &NestedSelectionOutcome)],
+    sample_order: &[SampleId],
+) -> Result<NestedStackCalibration> {
+    let (_, first) = branches
+        .first()
+        .ok_or_else(|| invalid("a stack needs at least one branch"))?;
+    let partition = &first.outer_fold_set;
+    let targets: BTreeMap<_, _> = first
+        .oof
+        .iter()
+        .map(|row| (&row.sample_id, row.y_true))
+        .collect();
+    let mut producer_ids = BTreeSet::new();
+    let mut blocks = Vec::new();
+    for &(producer, outcome) in branches {
+        if !producer_ids.insert(producer) || producer == &meta_node {
+            return Err(invalid(
+                "stacking branch IDs must be distinct from each other and the meta node",
+            ));
+        }
+        if &outcome.outer_fold_set != partition {
+            return Err(invalid(
+                "stacking branches do not share the declared outer partition",
+            ));
+        }
+        if outcome
+            .oof
+            .iter()
+            .any(|row| !row.y_true.is_finite() || targets.get(&row.sample_id) != Some(&row.y_true))
+        {
+            return Err(invalid("stacking branches disagree on calibration targets"));
+        }
+        blocks.extend(outcome.validation_blocks(producer, target_name)?);
+    }
+    let features = join_oof_campaign_features(
+        &PredictionJoinPolicy {
+            node_id: meta_node,
+            join_on: PredictionJoinKey::SampleId,
+            allow_train_predictions_as_features: false,
+            include_partitions: vec![PredictionPartition::Validation],
+        },
+        &blocks,
+        sample_order,
+    )?;
+    let targets = RegressionTargetBlock {
+        level: PredictionLevel::Sample,
+        unit_ids: sample_order
+            .iter()
+            .cloned()
+            .map(PredictionUnitId::Sample)
+            .collect(),
+        values: sample_order.iter().map(|id| vec![targets[id]]).collect(),
+        validity_masks: None,
+        target_names: vec![target_name.to_string()],
+    };
+    Ok(NestedStackCalibration { features, targets })
+}
+
+/// Configuration for tuning independent stack branches on the same fit
+/// cohort. Each branch owns its candidate set and final estimator parameters.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NestedStackSelectionRequest {
+    pub meta_node: NodeId,
+    pub target_name: String,
+    pub outer_folds: FoldSet,
+    pub branches: Vec<NestedSelectionRequest>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NestedStackBranchSelection {
+    pub outer: NestedSelectionOutcome,
+    pub full_fit: FitOnlySelectionOutcome,
+}
+
+/// A CPU or host-neutral training receipt. The host can fit each selected
+/// full-cohort branch and a meta estimator on the returned OOF calibration.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NestedStackSelectionOutcome {
+    pub branches: BTreeMap<NodeId, NestedStackBranchSelection>,
+    pub calibration: NestedStackCalibration,
+}
+
+pub fn execute_nested_stack_selection(
+    request: &NestedStackSelectionRequest,
+    registry: &ControllerRegistry,
+    controllers: &RuntimeControllerRegistry,
+    provider: &dyn RuntimeDataProvider,
+    metrics: &dyn NestedSelectionMetrics,
+) -> Result<NestedStackSelectionOutcome> {
+    let mut ids = BTreeSet::new();
+    if request.branches.is_empty() || request.target_name.trim().is_empty() {
+        return Err(invalid(
+            "nested stack needs at least one branch and a target",
+        ));
+    }
+    for branch in &request.branches {
+        if !ids.insert(&branch.target_node) || branch.target_node == request.meta_node {
+            return Err(invalid(
+                "stacking branch IDs must be distinct from each other and the meta node",
+            ));
+        }
+        branch.validate()?;
+        validate_selection_fold_set(branch, &request.outer_folds)?;
+    }
+    let mut branches = BTreeMap::new();
+    for branch in &request.branches {
+        let outer = execute_nested_selection_on_folds(
+            branch,
+            request.outer_folds.clone(),
+            registry,
+            controllers,
+            provider,
+            metrics,
+        )?;
+        let full_fit = select_parameters_for_full_fit(
+            branch,
+            &request.outer_folds,
+            registry,
+            controllers,
+            provider,
+            metrics,
+        )?;
+        branches.insert(
+            branch.target_node.clone(),
+            NestedStackBranchSelection { outer, full_fit },
+        );
+    }
+    let branch_oof = branches
+        .iter()
+        .map(|(id, selection)| (id, &selection.outer))
+        .collect::<Vec<_>>();
+    let calibration = join_nested_selection_branches(
+        request.meta_node.clone(),
+        &request.target_name,
+        &branch_oof,
+        &request.outer_folds.sample_ids,
+    )?;
+    Ok(NestedStackSelectionOutcome {
+        branches,
+        calibration,
+    })
 }
 
 impl NestedSelectionRequest {
@@ -402,6 +628,169 @@ fn score(
     Ok(value)
 }
 
+/// Selection evidence over a declared fit cohort, before fitting its winner.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FitOnlySelectionOutcome {
+    pub candidates: Vec<NestedCandidateEvaluation>,
+    pub decision: SelectionDecision,
+    pub n_fits: usize,
+}
+
+/// Select a candidate from OOF scores over exactly the declared calibration
+/// cohort. This is the selection step before fitting an entire stack branch
+/// for deployment. No query or external labels are part of the call.
+pub fn select_parameters_for_full_fit(
+    request: &NestedSelectionRequest,
+    folds: &FoldSet,
+    registry: &ControllerRegistry,
+    controllers: &RuntimeControllerRegistry,
+    provider: &dyn RuntimeDataProvider,
+    metrics: &dyn NestedSelectionMetrics,
+) -> Result<FitOnlySelectionOutcome> {
+    request.validate()?;
+    validate_selection_fold_set(request, folds)?;
+    select_on_folds(
+        request,
+        folds,
+        &FoldId::new("full_fit")?,
+        registry,
+        controllers,
+        provider,
+        metrics,
+    )
+}
+
+fn validate_selection_fold_set(request: &NestedSelectionRequest, folds: &FoldSet) -> Result<()> {
+    folds.validate()?;
+    let expected_groups = request
+        .sample_groups
+        .iter()
+        .filter(|(id, _)| !request.target_missing_sample_ids.contains(*id))
+        .map(|(id, group)| (id.clone(), group.clone()))
+        .collect::<BTreeMap<_, _>>();
+    if folds.partition_mode != FoldPartitionMode::Partition
+        || folds.folds.len() < 2
+        || folds
+            .folds
+            .iter()
+            .any(|fold| fold.train_sample_ids.is_empty())
+        || folds.sample_ids.iter().collect::<BTreeSet<_>>() != expected_groups.keys().collect()
+        || folds.sample_groups != expected_groups
+        || folds
+            .target_missing_sample_ids
+            .iter()
+            .collect::<BTreeSet<_>>()
+            != request.target_missing_sample_ids.iter().collect()
+    {
+        return Err(invalid(
+            "selection requires a complete partition of the declared calibration cohort and groups",
+        ));
+    }
+    Ok(())
+}
+
+fn select_on_folds(
+    request: &NestedSelectionRequest,
+    folds: &FoldSet,
+    scope_id: &FoldId,
+    registry: &ControllerRegistry,
+    controllers: &RuntimeControllerRegistry,
+    provider: &dyn RuntimeDataProvider,
+    metrics: &dyn NestedSelectionMetrics,
+) -> Result<FitOnlySelectionOutcome> {
+    let metric_name = request.selection_metric.name().to_string();
+    let policy = SelectionPolicy {
+        id: format!("selection:{}", request.id),
+        metric: SelectionMetric {
+            name: metric_name.clone(),
+            objective: request.selection_metric.objective(),
+        },
+        required_metric_level: None,
+        require_finite: true,
+        evaluation_scope: None,
+        refit_slot_plan: None,
+        requested_rank: None,
+        stacking_fit_contract: None,
+        reduction_id: None,
+    };
+    let mut candidates = Vec::new();
+    let mut n_fits = 0;
+    let expected_folds: BTreeMap<_, _> = folds
+        .folds
+        .iter()
+        .flat_map(|fold| {
+            fold.validation_sample_ids
+                .iter()
+                .map(|id| (id, &fold.fold_id))
+        })
+        .collect();
+    let mut fit_targets = None;
+    let mut scores = Vec::new();
+    for candidate in &request.candidates {
+        let scope = format!(
+            "outer fold `{}` candidate `{}`",
+            scope_id, candidate.candidate_id
+        );
+        let rows = request
+            .plan(candidate, folds.clone(), registry)
+            .and_then(|plan| {
+                fit_cv(
+                    request,
+                    &plan,
+                    controllers,
+                    provider,
+                    &format!("run:{}:{}:{}", request.id, scope_id, candidate.candidate_id),
+                )
+            })
+            .map_err(|e| in_scope(e, &scope))?;
+        n_fits += rows.n_fits;
+        if rows.predictions.len() != expected_folds.len()
+            || rows
+                .predictions
+                .iter()
+                .any(|(id, (fold, _))| expected_folds.get(id) != Some(&fold))
+            || rows.targets.keys().ne(expected_folds.keys().copied())
+        {
+            return Err(invalid(format!(
+                "fit-only OOF of `{scope_id}` must cover its training pool with the declared folds"
+            )));
+        }
+        if fit_targets
+            .as_ref()
+            .is_some_and(|targets| targets != &rows.targets)
+        {
+            return Err(invalid(format!(
+                "fit-only candidates in `{scope_id}` returned different calibration targets"
+            )));
+        }
+        fit_targets.get_or_insert_with(|| rows.targets.clone());
+        let value = score(
+            metrics,
+            request.selection_metric,
+            rows.predictions
+                .iter()
+                .map(|(id, (_, prediction))| (rows.targets[id], *prediction)),
+        )
+        .map_err(|e| in_scope(e, &scope))?;
+        candidates.push(NestedCandidateEvaluation {
+            candidate_id: candidate.candidate_id.clone(),
+            score: value,
+            n_samples: rows.predictions.len(),
+        });
+        scores.push(CandidateScore {
+            candidate_id: candidate.candidate_id.clone(),
+            metrics: BTreeMap::from([(metric_name.clone(), value)]),
+            metadata: BTreeMap::new(),
+        });
+    }
+    let decision = select_candidate(&policy, &scores)?;
+    Ok(FitOnlySelectionOutcome {
+        candidates,
+        decision,
+        n_fits,
+    })
+}
+
 /// Execute a nested grouped selection with the DAG-ML metric registry.
 pub fn execute_nested_selection(
     request: &NestedSelectionRequest,
@@ -435,22 +824,22 @@ pub fn execute_nested_selection_with_metrics(
         &request.sample_groups,
         &request.target_missing_sample_ids,
     )?;
+    execute_nested_selection_on_folds(request, outer, registry, controllers, provider, metrics)
+}
+
+/// Run the nested search on an externally declared outer partition. Stack
+/// branches can share this partition and align their OOF rows by sample ID.
+pub fn execute_nested_selection_on_folds(
+    request: &NestedSelectionRequest,
+    outer: FoldSet,
+    registry: &ControllerRegistry,
+    controllers: &RuntimeControllerRegistry,
+    provider: &dyn RuntimeDataProvider,
+    metrics: &dyn NestedSelectionMetrics,
+) -> Result<NestedSelectionOutcome> {
+    request.validate()?;
+    validate_selection_fold_set(request, &outer)?;
     let inner_spec = NestedCvSpec::GroupKFold(request.inner.clone());
-    let metric_name = request.selection_metric.name().to_string();
-    let policy = SelectionPolicy {
-        id: format!("selection:{}", request.id),
-        metric: SelectionMetric {
-            name: metric_name.clone(),
-            objective: request.selection_metric.objective(),
-        },
-        required_metric_level: None,
-        require_finite: true,
-        evaluation_scope: None,
-        refit_slot_plan: None,
-        requested_rank: None,
-        stacking_fit_contract: None,
-        reduction_id: None,
-    };
     // Every inner fold set is built and validated before any controller call.
     let nested = outer
         .folds
@@ -462,58 +851,21 @@ pub fn execute_nested_selection_with_metrics(
     let mut n_fits = 0;
     for (fold, nested) in outer.folds.iter().zip(nested) {
         nested.validate_for_outer(fold)?;
-        let mut candidates = Vec::new();
-        let mut scores = Vec::new();
-        for candidate in &request.candidates {
-            let scope = format!(
-                "outer fold `{}` candidate `{}`",
-                fold.fold_id, candidate.candidate_id
-            );
-            let rows = request
-                .plan(candidate, nested.inner_fold_set.clone(), registry)
-                .and_then(|plan| {
-                    fit_cv(
-                        request,
-                        &plan,
-                        controllers,
-                        provider,
-                        &format!(
-                            "run:{}:{}:{}",
-                            request.id, fold.fold_id, candidate.candidate_id
-                        ),
-                    )
-                })
-                .map_err(|e| in_scope(e, &scope))?;
-            n_fits += rows.n_fits;
-            let train = fold.train_sample_ids.iter().collect::<BTreeSet<_>>();
-            if rows.predictions.keys().collect::<BTreeSet<_>>() != train
-                || rows.targets.keys().collect::<BTreeSet<_>>() != train
-            {
-                return Err(invalid(format!(
-                    "inner OOF of `{}` must cover exactly the outer training pool",
-                    fold.fold_id
-                )));
-            }
-            let value = score(
-                metrics,
-                request.selection_metric,
-                rows.predictions
-                    .iter()
-                    .map(|(id, (_, prediction))| (rows.targets[id], *prediction)),
-            )
-            .map_err(|e| in_scope(e, &scope))?;
-            candidates.push(NestedCandidateEvaluation {
-                candidate_id: candidate.candidate_id.clone(),
-                score: value,
-                n_samples: rows.predictions.len(),
-            });
-            scores.push(CandidateScore {
-                candidate_id: candidate.candidate_id.clone(),
-                metrics: BTreeMap::from([(metric_name.clone(), value)]),
-                metadata: BTreeMap::new(),
-            });
-        }
-        let decision = select_candidate(&policy, &scores)?;
+        let selection = select_on_folds(
+            request,
+            &nested.inner_fold_set,
+            &fold.fold_id,
+            registry,
+            controllers,
+            provider,
+            metrics,
+        )?;
+        let FitOnlySelectionOutcome {
+            candidates,
+            decision,
+            n_fits: inner_fits,
+        } = selection;
+        n_fits += inner_fits;
         let winner = request
             .candidates
             .iter()
@@ -582,8 +934,9 @@ pub fn execute_nested_selection_with_metrics(
         });
     }
     oof.sort_by(|a, b| a.sample_id.cmp(&b.sample_id));
-    if oof.iter().map(|r| &r.sample_id).collect::<Vec<_>>()
-        != outer.sample_ids.iter().collect::<Vec<_>>()
+    if oof.len() != outer.sample_ids.len()
+        || oof.iter().map(|r| &r.sample_id).collect::<BTreeSet<_>>()
+            != outer.sample_ids.iter().collect()
     {
         return Err(invalid("outer OOF must validate every sample exactly once"));
     }
@@ -841,6 +1194,239 @@ mod tests {
         let mut controllers = RuntimeControllerRegistry::new();
         register_methods_estimator_controllers(&mut controllers, runtime).unwrap();
         execute_nested_selection(&request(), &registry, &controllers, provider).unwrap()
+    }
+
+    #[test]
+    fn explicit_stack_branch_partition_and_full_fit_select_multiple_native_pls_parameters() {
+        let request = request();
+        let data = provider(&[]);
+        let runtime = runtime();
+        let registry = derive_host_controller_registry(
+            &methods_estimator_host_controller_specs(&runtime).unwrap(),
+        )
+        .unwrap();
+        let mut controllers = RuntimeControllerRegistry::new();
+        register_methods_estimator_controllers(&mut controllers, runtime).unwrap();
+        let mut folds = request
+            .outer
+            .split_with_target_missing(
+                "declared-stack-folds",
+                &request.sample_groups,
+                &request.target_missing_sample_ids,
+            )
+            .unwrap();
+        // This is a declared partition, not a row-order convention.
+        folds.sample_ids.reverse();
+        let mut ridge_request = request.clone();
+        ridge_request.id = "probe-ridge".into();
+        ridge_request.graph.nodes[0].operator =
+            serde_json::from_value(json!("n4m:models.regularized.ridge")).unwrap();
+        ridge_request.graph.nodes[0].params = BTreeMap::from([
+            ("method_id".into(), json!("models.regularized.ridge")),
+            ("center_x".into(), json!(true)),
+            ("scale_x".into(), json!(false)),
+            ("center_y".into(), json!(true)),
+        ]);
+        ridge_request.candidates = [0.03, 0.3, 3.0]
+            .into_iter()
+            .enumerate()
+            .map(|(i, alpha)| NestedSelectionCandidate {
+                candidate_id: format!("ridge:{i}"),
+                params: BTreeMap::from([("alpha".into(), json!(alpha))]),
+            })
+            .collect();
+        let pls_id = request.target_node.clone();
+        let ridge_id = NodeId::new("base:ridge").unwrap();
+        ridge_request.target_node = ridge_id.clone();
+        ridge_request.graph.nodes[0].id = ridge_id.clone();
+        let mut bindings = ridge_request
+            .campaign
+            .data_bindings
+            .remove(&pls_id)
+            .unwrap();
+        bindings[0].node_id = ridge_id.clone();
+        ridge_request
+            .campaign
+            .data_bindings
+            .insert(ridge_id.clone(), bindings);
+        let meta = NodeId::new("meta:ridge").unwrap();
+        let result = execute_nested_stack_selection(
+            &NestedStackSelectionRequest {
+                meta_node: meta.clone(),
+                target_name: "y".into(),
+                outer_folds: folds.clone(),
+                branches: vec![ridge_request.clone(), request.clone()],
+            },
+            &registry,
+            &controllers,
+            &data,
+            &BuiltinNestedSelectionMetrics,
+        )
+        .unwrap();
+        let outcome = &result.branches[&pls_id].outer;
+        let ridge_outcome = &result.branches[&ridge_id].outer;
+        let expected = &result.calibration;
+        assert_eq!(outcome.outer_fold_set, folds);
+        assert!(outcome
+            .oof
+            .windows(2)
+            .all(|rows| rows[0].sample_id < rows[1].sample_id));
+        for scope in &outcome.scopes {
+            let outer = folds
+                .folds
+                .iter()
+                .find(|f| f.fold_id == scope.outer_fold_id)
+                .unwrap();
+            scope.inner_fold_set.validate_for_outer(outer).unwrap();
+            assert_eq!(scope.candidates.len(), request.candidates.len());
+        }
+        assert_eq!(expected.features.sample_ids, folds.sample_ids);
+        assert_eq!(
+            expected.features.columns,
+            ["base:ridge__y", "model:probe__y"]
+        );
+        for (i, id) in folds.sample_ids.iter().enumerate() {
+            let pls_row = outcome.oof.iter().find(|row| row.sample_id == *id).unwrap();
+            let ridge_row = ridge_outcome
+                .oof
+                .iter()
+                .find(|row| row.sample_id == *id)
+                .unwrap();
+            assert_eq!(
+                expected.features.values[i],
+                [ridge_row.prediction, pls_row.prediction]
+            );
+            assert_eq!(expected.targets.values[i], [pls_row.y_true]);
+        }
+        let mut wrong = ridge_outcome.clone();
+        wrong.oof[0].outer_fold_id = FoldId::new("wrong_fold").unwrap();
+        assert!(join_nested_selection_branches(
+            meta,
+            "y",
+            &[(&ridge_id, &wrong), (&pls_id, outcome)],
+            &folds.sample_ids,
+        )
+        .is_err());
+        let full = &result.branches[&pls_id].full_fit;
+        let ridge_full = &result.branches[&ridge_id].full_fit;
+        assert_eq!(full.n_fits, folds.folds.len() * request.candidates.len());
+        assert_eq!(
+            ridge_full.n_fits,
+            folds.folds.len() * ridge_request.candidates.len()
+        );
+        assert_eq!(full.decision.selected_candidate_id, "n_components:003");
+        let context = n4m::Context::new().unwrap();
+        let fit_native = |selection: &NestedSelectionRequest,
+                          selected: &FitOnlySelectionOutcome| {
+            let model_id = selection.graph.nodes[0].params["method_id"]
+                .as_str()
+                .unwrap();
+            let candidate = selection
+                .candidates
+                .iter()
+                .find(|candidate| candidate.candidate_id == selected.decision.selected_candidate_id)
+                .unwrap();
+            let mut params = n4m::roles::Params::new(&context, model_id).unwrap();
+            for (name, value) in selection.graph.nodes[0]
+                .params
+                .iter()
+                .filter(|(name, _)| name.as_str() != "method_id")
+                .chain(candidate.params.iter())
+            {
+                let value = if let Some(value) = value.as_bool() {
+                    n4m::roles::ParamValue::Bool(value)
+                } else if let Some(value) = value.as_i64() {
+                    n4m::roles::ParamValue::Int(value)
+                } else {
+                    n4m::roles::ParamValue::Double(value.as_f64().unwrap())
+                };
+                params.set(name, &value).unwrap();
+            }
+            let mut model = n4m::roles::Estimator::new(&context, model_id, Some(&params)).unwrap();
+            let n_rows = folds.sample_ids.len();
+            let spectra = folds
+                .sample_ids
+                .iter()
+                .flat_map(|id| data.rows[id].0.iter().copied())
+                .collect::<Vec<_>>();
+            let targets = folds
+                .sample_ids
+                .iter()
+                .map(|id| data.rows[id].1)
+                .collect::<Vec<_>>();
+            let x = n4m::MatrixRef::row_major(&spectra, n_rows, 6).unwrap();
+            let y = n4m::MatrixRef::row_major(&targets, n_rows, 1).unwrap();
+            model
+                .fit(&context, &n4m::roles::FitInputs::new(x).y(y))
+                .unwrap();
+            model
+        };
+        let pls = fit_native(&request, full);
+        let ridge = fit_native(&ridge_request, ridge_full);
+        let mut meta_params =
+            n4m::roles::Params::new(&context, "models.regularized.ridge").unwrap();
+        meta_params
+            .set("alpha", &n4m::roles::ParamValue::Double(0.01))
+            .unwrap();
+        meta_params
+            .set("scale_x", &n4m::roles::ParamValue::Bool(false))
+            .unwrap();
+        let mut meta =
+            n4m::roles::Estimator::new(&context, "models.regularized.ridge", Some(&meta_params))
+                .unwrap();
+        let oof = expected
+            .features
+            .values
+            .iter()
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>();
+        let target = expected
+            .targets
+            .values
+            .iter()
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>();
+        let oof = n4m::MatrixRef::row_major(&oof, folds.sample_ids.len(), 2).unwrap();
+        let target = n4m::MatrixRef::row_major(&target, folds.sample_ids.len(), 1).unwrap();
+        meta.fit(&context, &n4m::roles::FitInputs::new(oof).y(target))
+            .unwrap();
+        let raw_query = [0.2, 0.1, 0.3, 0.5, 0.9, 1.2, -0.5, 0.4, 0.8, 1.1, 1.2, 1.6];
+        let query = n4m::MatrixRef::row_major(&raw_query, 2, 6).unwrap();
+        let left = pls.predict(&context, query).unwrap();
+        let right = ridge.predict(&context, query).unwrap();
+        let meta_query = [right.data[0], left.data[0], right.data[1], left.data[1]];
+        let meta_query = n4m::MatrixRef::row_major(&meta_query, 2, 2).unwrap();
+        let prediction = meta.predict(&context, meta_query).unwrap();
+        assert_eq!((prediction.rows, prediction.cols), (2, 1));
+        assert!(prediction.data.iter().all(|value| value.is_finite()));
+        println!(
+            "STACK_PORTABLE_NATIVE {}",
+            serde_json::json!({
+                "calibration": expected,
+                "folds": folds,
+                "pls_scopes": outcome.scopes,
+                "ridge_scopes": ridge_outcome.scopes,
+                "pls_final": full.decision,
+                "ridge_final": ridge_full.decision,
+                "q_raw": raw_query,
+                "q_prediction": prediction.data,
+                "x_train": folds.sample_ids.iter().map(|id| &data.rows[id].0).collect::<Vec<_>>(),
+            })
+        );
+
+        let mut unrelated = folds.clone();
+        unrelated.sample_groups = BTreeMap::new();
+        assert!(select_parameters_for_full_fit(
+            &request,
+            &unrelated,
+            &registry,
+            &controllers,
+            &data,
+            &BuiltinNestedSelectionMetrics,
+        )
+        .is_err());
     }
 
     #[test]
