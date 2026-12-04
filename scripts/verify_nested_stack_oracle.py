@@ -199,7 +199,8 @@ def verify_full_default_bank(report: dict) -> dict:
     np.testing.assert_array_equal([assignment[sample] for sample in samples], np.arange(len(x)) * 3 // len(x))
     np.testing.assert_allclose(fit["features"]["values"], legacy.oof_predictions_, atol=ATOL, rtol=0)
     np.testing.assert_allclose(report["q_prediction"], legacy_q, atol=ATOL, rtol=0)
-    np.testing.assert_allclose(report["compressed_q_prediction"], legacy_q, atol=ATOL, rtol=0)
+    if "compressed_q_prediction" in report:
+        np.testing.assert_allclose(report["compressed_q_prediction"], legacy_q, atol=ATOL, rtol=0)
     meta_id = report["metaSelection"]["decision"]["selected_candidate_id"]
     meta_index = assert_same_default_meta_grid_point(legacy.selected_meta_alpha_, legacy.oof_predictions_, meta_id)
     by_id = {sample: index for index, sample in enumerate(fit["features"]["sample_ids"])}
@@ -323,10 +324,11 @@ def main():
                 observed = json.loads(payload)
                 reference = verify_full_default_bank(observed)
                 print(route, reference["max_abs_errors"])
-                records.append({"route": "node_wasm", "method": "aom_pop.linear_ridge_stack",
-                    "profile": "default_strict10_bank", "dag_revision": route_revisions.get("node_wasm", args.dag_revision),
+                host = observed.get("route", "node_wasm")
+                records.append({"route": host, "method": "aom_pop.linear_ridge_stack",
+                    "profile": "default_strict10_bank", "dag_revision": route_revisions.get(host, args.dag_revision),
                     "methods_revision": args.methods_revision, "input_file": str(path),
-                    "runtime_artifacts": artifacts.get("node_wasm", {}),
+                    "runtime_artifacts": artifacts.get(host, {}),
                     "input_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                     "observed": observed, "independent": reference,
                     "max_abs_errors": reference["max_abs_errors"]})

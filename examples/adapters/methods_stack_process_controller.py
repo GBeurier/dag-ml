@@ -9,15 +9,116 @@ that the scheduler supplies.
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import json
 import os
+import select
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
+from functools import lru_cache
 from pathlib import Path
 
-from python_process_controller import adapter_description, build_result, first_view_sample_ids, run_jsonl
+from python_process_controller import (
+    adapter_description,
+    build_result,
+    first_view_sample_ids,
+    run_jsonl,
+)
+
+
+def _host_command(backend, folder, jsonl=False):
+    env = os.environ.copy()
+    if backend == "r":
+        command = ["Rscript", "--vanilla", str(folder / "methods_stack_fit.R")]
+        if jsonl:
+            command.append("--jsonl")
+    elif backend == "octave":
+        env["DAGML_STACK_ADAPTERS"] = str(folder)
+        invocation = "methods_stack_fit(getenv('DAGML_STACK_SPOOL'));" if jsonl else "methods_stack_fit();"
+        command = ["octave-cli", "--no-gui", "--quiet", "--norc", "--eval",
+                   "addpath(getenv('DAGML_STACK_ADAPTERS')); " + invocation]
+    elif backend in {"rust_linked", "rust_dynamic"}:
+        command = [env["DAGML_STACK_RUST_FIT"]]
+    else:
+        raise ValueError(f"Unknown Methods stack backend {backend!r}")
+    return command, env
+
+
+_host_cleanups = []
+
+
+def _close_hosts():
+    while _host_cleanups:
+        _host_cleanups.pop()()
+    _persistent_host.cache_clear()
+
+
+atexit.register(_close_hosts)
+
+
+@lru_cache(maxsize=2)
+def _persistent_host(backend):
+    folder = Path(__file__).resolve().parent
+    command, env = _host_command(backend, folder, jsonl=True)
+    spool = Path(tempfile.mkdtemp(prefix="dagml-octave-stack-")) if backend == "octave" else None
+    if spool is not None:
+        env["DAGML_STACK_SPOOL"] = str(spool)
+        env["DAGML_STACK_HOST_PID"] = str(os.getpid())
+    process = subprocess.Popen(command, env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+    def close():
+        if spool is not None:
+            (spool / "close").touch()
+        if process.stdin and not process.stdin.closed:
+            process.stdin.close()
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        if process.stdout:
+            process.stdout.close()
+        if spool is not None:
+            shutil.rmtree(spool)
+
+    _host_cleanups.append(close)
+    return process, spool
+
+
+def _call_host(backend, payload):
+    process, spool = _persistent_host(backend)
+    raw = json.dumps(payload, allow_nan=False)
+    if spool is not None:
+        request = spool / "request.tmp"
+        response = spool / "response.json"
+        request.write_text(raw, encoding="utf-8")
+        request.replace(spool / "request.json")
+        deadline = time.monotonic() + 45
+        while not response.exists():
+            if process.poll() is not None:
+                raise RuntimeError(f"{backend} worker closed before producing a fit")
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"{backend} fit timed out")
+            time.sleep(0.01)
+        line = response.read_text(encoding="utf-8")
+        response.unlink()
+    else:
+        process.stdin.write(raw + "\n")
+        process.stdin.flush()
+        ready, _, _ = select.select([process.stdout], [], [], 45)
+        if not ready:
+            raise TimeoutError(f"{backend} fit timed out")
+        line = process.stdout.readline()
+        if not line:
+            raise RuntimeError(f"{backend} worker closed before producing a fit")
+    result = json.loads(line)
+    if "error" in result:
+        raise RuntimeError(result["error"])
+    return result
 
 
 
@@ -34,20 +135,15 @@ def fit_query(steps: list, x: list, y: list, query: list) -> list:
             return model.predict(np.asarray(query)).reshape(len(query), -1).tolist()
         finally:
             model.close()
+    payload = {"steps": steps, "x": x, "y": y, "query": query}
+    if os.environ.get("DAGML_STACK_PERSIST_HOST") == "1" or backend in {"rust_linked", "rust_dynamic"}:
+        return [[value] for value in _call_host(backend, payload)["prediction"]]
     folder = Path(__file__).resolve().parent
+    command, env = _host_command(backend, folder)
     with tempfile.TemporaryDirectory(prefix="dagml-stack-fit-") as work:
-        payload = Path(work) / "fit.json"
-        payload.write_text(json.dumps({"steps": steps, "x": x, "y": y, "query": query}), encoding="utf-8")
-        env = os.environ.copy()
-        env["DAGML_STACK_FIT"] = str(payload)
-        if backend == "r":
-            command = ["Rscript", "--vanilla", str(folder / "methods_stack_fit.R")]
-        elif backend == "octave":
-            env["DAGML_STACK_ADAPTERS"] = str(folder)
-            command = ["octave-cli", "--no-gui", "--quiet", "--norc", "--eval",
-                       "addpath(getenv('DAGML_STACK_ADAPTERS')); methods_stack_fit();"]
-        else:
-            raise ValueError(f"Unknown Methods stack backend {backend!r}")
+        path = Path(work) / "fit.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        env["DAGML_STACK_FIT"] = str(path)
         result = subprocess.run(command, env=env, text=True, capture_output=True,
                                 timeout=45, check=False)
         if result.returncode:
@@ -93,7 +189,8 @@ if __name__ == "__main__":
                                        if capability not in {"stateful_refit_artifacts", "parallel_invocation_v1"}]
         print(json.dumps(description))
     elif sys.argv[1:] == ["--jsonl"]:
-        run_jsonl(invoke)
+        os.environ["DAGML_STACK_PERSIST_HOST"] = "1"
+        run_jsonl(invoke, _close_hosts)
     elif not sys.argv[1:]:
         print(json.dumps(invoke(json.load(sys.stdin)), allow_nan=False))
     else:

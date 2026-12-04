@@ -103,3 +103,22 @@ with `run-process-nested-stack-selection --persistent`. Prepare the meta
 strengths from the returned OOF rows with `prepare_linear_ridge_candidates`.
 The Python example exercises this route with `--python-refit
 --legacy-linear-alias --default-grid`, optionally `--wide`.
+
+`scripts/test_process_full_default_stack.py <dag-ml-cli> <wasm-receipt>`
+re-executes the full ten-view default bank in a selected native process
+host using the compiled-WASM receipt as a source of inputs. It compares all
+fold-local and full-fit choices, OOF columns, held-out base predictions, and
+the final stack against the public legacy alias and independent SciPy and
+scikit-learn operators. Set `DAGML_STACK_BACKEND=rust_linked` or
+`rust_dynamic` and `DAGML_STACK_RUST_FIT` to the corresponding build of the
+Methods `qualify_stack_role_fit` example for Rust. `r` and `octave` use their
+installed public Methods roles, and `python` uses the compiled `dag-ml`
+package's refit interface.
+
+`scripts/test_process_full_moment_stack.py <dag-ml-cli> --out result.json`
+qualifies all six default MomentStack bases with a single target. MomentStack
+uses modulo outer folds and ordered inner PLS folds. Its final PLS selection
+uses the separately declared `full_fit_folds` for that branch. The engine
+validates the separate folds against the same full training cohort. The
+WASM witness `scripts/test_wasm_full_moment_stack.mjs` accepts the emitted
+Python receipt and compares all six browser fits against that public alias.

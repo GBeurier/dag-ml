@@ -446,6 +446,9 @@ pub struct NestedStackSelectionRequest {
     /// corresponding outer training rows. Full-fit candidates stay separate.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub scope_overrides: BTreeMap<FoldId, NestedStackScope>,
+    /// Per-branch full-cohort selection partitions, when different from the outer OOF split.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub full_fit_folds: BTreeMap<NodeId, FoldSet>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -513,6 +516,14 @@ pub fn execute_nested_stack_selection(
             }
         }
     }
+    for (node, folds) in &request.full_fit_folds {
+        let branch = request
+            .branches
+            .iter()
+            .find(|branch| &branch.target_node == node)
+            .ok_or_else(|| invalid("full-cohort folds must name a stack branch"))?;
+        validate_selection_fold_set(branch, folds)?;
+    }
     let mut branches = BTreeMap::new();
     for branch in &request.branches {
         let outer = execute_nested_selection_with_scopes(
@@ -526,7 +537,10 @@ pub fn execute_nested_stack_selection(
         )?;
         let full_fit = select_parameters_for_full_fit(
             branch,
-            &request.outer_folds,
+            request
+                .full_fit_folds
+                .get(&branch.target_node)
+                .unwrap_or(&request.outer_folds),
             registry,
             controllers,
             provider,
@@ -1511,6 +1525,7 @@ mod tests {
             meta_node: meta.clone(),
             target_name: "y".into(),
             scope_overrides: scope_overrides.clone(),
+            full_fit_folds: BTreeMap::new(),
             outer_folds: folds.clone(),
             branches: vec![ridge_request.clone(), request.clone()],
         };

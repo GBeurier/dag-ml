@@ -354,8 +354,8 @@ def main():
     parser.add_argument("--python-refit", action="store_true")
     parser.add_argument("--default-grid", action="store_true")
     args = parser.parse_args()
-    if args.default_grid and not (args.legacy_linear_alias and args.python_refit):
-        parser.error("--default-grid requires --legacy-linear-alias and --python-refit")
+    if args.default_grid and not args.legacy_linear_alias:
+        parser.error("--default-grid requires --legacy-linear-alias")
     if args.wide and not args.legacy_linear_alias:
         parser.error("--wide requires --legacy-linear-alias")
     reports = []
