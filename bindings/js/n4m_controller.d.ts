@@ -1,4 +1,4 @@
-import type { RolePipeline } from "@nirs4all/methods";
+import type { LinearStackCompress, RolePipeline } from "@nirs4all/methods";
 
 export declare const N4M_PIPELINE_STEPS_PARAM: "pipeline_steps_v1";
 export declare const N4M_PIPELINE_STEPS_CONTROLLER_VERSION: "1.1.0";
@@ -66,7 +66,7 @@ export declare class N4mWasmRegressionController {
 }
 
 export interface MethodsNestedStackRefitOptions {
-  methods: MethodsRegressionControllerOptions["methods"];
+  methods: MethodsRegressionControllerOptions["methods"] & { LinearStackCompress?: typeof LinearStackCompress };
   request: {
     target_name: string;
     outer_folds: { sample_ids: string[] };
@@ -90,5 +90,6 @@ export interface MethodsNestedStackRefitOptions {
 }
 export declare function refitMethodsNestedStack(options: MethodsNestedStackRefitOptions): {
   predict(queryIds: string[], resolveFeatures: MethodsNestedStackRefitOptions["resolveTrainingFeatures"]): HostMatrix;
+  exportAffine(): { coefficients: HostMatrix; intercept: HostMatrix };
   close(): void;
 };

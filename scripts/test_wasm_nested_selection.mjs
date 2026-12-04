@@ -272,12 +272,6 @@ try {
   ));
   const { features, targets } = result.calibration;
   assert.deepEqual(features.columns, ["base:ridge__y", "base:ridge_detrend__y"]);
-  const selection = branch => branch.candidates.find(candidate => candidate.candidate_id ===
-    result.branches[branch.target_node].full_fit.decision.selected_candidate_id).params;
-  const models = [
-    methods.RolePipeline.fromSteps([{ class: ridgeMethod, params: { ...ridgeParams, ...selection(ridgeRequest) } }]),
-    methods.RolePipeline.fromSteps([detrendStep, { class: ridgeMethod, params: { ...ridgeParams, ...selection(detrendRequest) } }]),
-  ];
   const metaId = "meta:ridge";
   const metaRequest = structuredClone(ridgeRequest);
   metaRequest.id = "tune-meta";
@@ -309,26 +303,13 @@ try {
   } finally { metaController.close(); }
   const selectedMeta = { ...ridgeParams,
     ...metaRequest.candidates.find(c => c.candidate_id === metaSelection.decision.selected_candidate_id).params };
-  const meta = new methods.Ridge(selectedMeta);
   const fitted = refitMethodsNestedStack({ methods, request: linearRequest, selection: result,
     resolveTrainingFeatures: trainFeatures, metaSteps: [{ class: ridgeMethod, params: selectedMeta }],
   });
   try {
-    const train = dense(features.sample_ids.map(id => x.get(id)));
-    const y = Float64Array.from(targets.values.flat());
-    models.forEach(model => model.fit(train, y));
-    meta.fit(dense(features.values), y);
     const heldout = Array.from(fitted.predict(queryIds, queryFeatures).data);
     assert.ok(heldout.every(Number.isFinite));
-    const affine = models.map(model => model.inputAffineCoefficients());
-    const metaAffine = meta.affineCoefficients();
-    const compressor = new methods.LinearStackCompress({
-      base_intercepts: affine.map(model => model.intercept[0]),
-      meta_weights: Array.from(metaAffine.coefficients.data),
-      meta_intercept: Array.from(metaAffine.intercept),
-    });
-    const compressed = compressor.run(dense(raw[0].map((_, i) =>
-      affine.map(model => model.coefficients.data[i]))));
+    const compressed = fitted.exportAffine();
     const compact = raw.map(row => row.reduce((sum, value, i) => sum + value * compressed.coefficients.data[i],
       compressed.intercept.data[0]));
     assert.ok(compact.every((value, i) => Math.abs(value - heldout[i]) <= 1e-10));
@@ -341,5 +322,5 @@ try {
       compressed_q_prediction: compact,
       q_raw: raw.flat(), q_prediction: heldout, x_train: features.sample_ids.map(id => x.get(id)),
     })}\n`);
-  } finally { fitted.close(); meta.dispose(); models.forEach(model => model.dispose()); }
+  } finally { fitted.close(); }
 } finally { ridgeStackController.close(); }

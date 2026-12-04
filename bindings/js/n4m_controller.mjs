@@ -436,6 +436,7 @@ export function refitMethodsNestedStack({ methods, request, selection, resolveTr
     new Set(features.columns).size === branches.size && features.columns.every(column => branches.has(column)),
   "Calibration columns must identify every declared branch exactly once");
   const models = new Map();
+  const featureAxes = new Map();
   let meta;
   let closed = false;
   const close = () => {
@@ -460,6 +461,7 @@ export function refitMethodsNestedStack({ methods, request, selection, resolveTr
       const model = methods.RolePipeline.fromSteps(recipe({ params: { ...node.params, ...picked.params } }, node.operator));
       models.set(id, model);
       model.fit(matrix(rows.matrix, sampleIds, "Base calibration"), y, rows.featureNames);
+      featureAxes.set(id, rows.featureNames ? [...rows.featureNames] : null);
     }
     meta = methods.RolePipeline.fromSteps(metaSteps);
     meta.fit(x, y);
@@ -479,6 +481,30 @@ export function refitMethodsNestedStack({ methods, request, selection, resolveTr
         const data = Float64Array.from({ length: sampleIds.length * columns.length }, (_, index) =>
           columns[index % columns.length][Math.floor(index / columns.length)]);
         return matrix(meta.predict({ data, rows: sampleIds.length, cols: columns.length }), sampleIds, "Stack prediction");
+      },
+      exportAffine() {
+        requireCondition(!closed, "Nested stack refit is closed");
+        requireCondition(methods.LinearStackCompress, "Methods native stack compression is required");
+        const axes = [...featureAxes.values()];
+        requireCondition(axes.every(axis => JSON.stringify(axis) === JSON.stringify(axes[0])),
+          "Affine stack export requires the same raw feature axis for every branch");
+        const base = [...models.values()].map(model => model.inputAffineCoefficients());
+        const width = base[0].nFeaturesIn;
+        requireCondition(base.every(model => model.nFeaturesIn === width && model.coefficients.cols === 1),
+          "Affine stack export requires a common raw feature width and one target");
+        const head = meta.inputAffineCoefficients();
+        requireCondition(head.nFeaturesIn === base.length && head.coefficients.cols === 1,
+          "Affine stack meta coefficients disagree with the declared branches");
+        const compressor = new methods.LinearStackCompress({
+          base_intercepts: base.map(model => model.intercept[0]),
+          meta_weights: Array.from(head.coefficients.data),
+          meta_intercept: Array.from(head.intercept),
+        });
+        return compressor.run({
+          data: Float64Array.from({ length: width * base.length }, (_, index) =>
+            base[index % base.length].coefficients.data[Math.floor(index / base.length)]),
+          rows: width, cols: base.length,
+        });
       },
       close,
     };

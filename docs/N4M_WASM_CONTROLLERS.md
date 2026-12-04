@@ -276,6 +276,11 @@ one Methods role pipeline node and predict one target. The resolver must
 return matrices in the supplied identity order. The returned model owns its
 Methods pipelines until closed.
 
+For an affine stack with one common raw feature axis, `exportAffine()`
+returns the coefficients and intercept from Methods' native stack
+compression procedure. Each stage must expose an affine map. Staged
+prediction remains available when a branch consumes a distinct raw view.
+
 The optimizer snapshot uses `dagml.n4m.wasm-hpo.v2` with `committed_json` and `prepared_json` raw checkpoint strings. Persist these strings unchanged and pass `committedJson` to resume. The `committed` and `prepared` getters are inspection views; do not reserialize them for persistence or recovery. Version 1 snapshots are not accepted.
 Pruning dispatchers receive `{kind, task, fold_index}` and must pass the raw `task` member text to the worker exports, for example `strictJson(payload, "task")`, because parsing and re-stringifying changes float tokens and fails candidate validation.
 
