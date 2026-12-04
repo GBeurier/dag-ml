@@ -439,6 +439,25 @@ pub(super) enum Command {
         #[arg(long, default_value_t = 1)]
         scheduler_workers: usize,
     },
+    /// Tune independent stack branches using an existing one-shot process adapter.
+    RunProcessNestedStackSelection {
+        #[arg(long)]
+        request: PathBuf,
+        #[arg(long)]
+        controllers: PathBuf,
+        #[arg(long)]
+        envelope: PathBuf,
+        #[arg(long)]
+        adapter: PathBuf,
+        #[arg(long, default_value_t = DEFAULT_PROCESS_TIMEOUT_MS)]
+        process_timeout_ms: u64,
+        /// Select a single estimator on these explicit fit folds. In this mode
+        /// request is a nested selection declaration for that estimator.
+        #[arg(long)]
+        fit_only_folds: Option<PathBuf>,
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
     RunProcessDslCvRefitBundle {
         #[arg(long)]
         dsl: PathBuf,
@@ -834,7 +853,12 @@ pub(super) fn run(command: Command) -> Result<()> {
             adapter,
             output,
             process_timeout_ms,
-        } => process_adapter::execute_staged_selection_process(&request, &adapter, &output, process_timeout_ms)?,
+        } => process_adapter::execute_staged_selection_process(
+            &request,
+            &adapter,
+            &output,
+            process_timeout_ms,
+        )?,
         Command::RunHostHpo {
             plan,
             envelope,
@@ -1679,6 +1703,78 @@ pub(super) fn run(command: Command) -> Result<()> {
                 captured.observed_process_worker_count,
                 observed_process_worker_count(&replay_ctx)
             );
+        }
+        Command::RunProcessNestedStackSelection {
+            request,
+            controllers,
+            envelope,
+            adapter,
+            process_timeout_ms,
+            fit_only_folds,
+            output,
+        } => {
+            let manifests: Vec<dag_ml_core::ControllerManifest> =
+                read_json(&controllers, "trusted controller manifests")?;
+            let mut registry = ControllerRegistry::new();
+            for manifest in manifests {
+                registry.register(manifest)?;
+            }
+            let envelope: ExternalDataPlanEnvelope = read_json(&envelope, "data envelope")?;
+            let provider = InMemoryDataProvider::with_envelope(
+                ControllerId::new("controller:process.nested_stack_selection.provider")?,
+                envelope,
+            )?;
+            let config = process_adapter_runtime_config(1, process_timeout_ms, 0)?;
+            let scheduler = SchedulerConfig::new(CliScheduler::Sequential, 1)?;
+            let controllers = process_adapter::process_runtime_controllers_for_ids(
+                registry.manifests().map(|manifest| &manifest.controller_id),
+                adapter,
+                config,
+                scheduler,
+            )?;
+            if let Some(folds) = fit_only_folds {
+                let request =
+                    read_external_contract(&request, "fit-only selection request", |text| {
+                        dag_ml_core::canonical::deserialize_external_contract(
+                            text,
+                            "fit-only selection request",
+                            DagMlError::CampaignValidation,
+                        )
+                    })?;
+                let folds = read_external_contract(&folds, "fit-only folds", |text| {
+                    dag_ml_core::canonical::deserialize_external_contract(
+                        text,
+                        "fit-only folds",
+                        DagMlError::CampaignValidation,
+                    )
+                })?;
+                let result = dag_ml_core::select_parameters_for_full_fit(
+                    &request,
+                    &folds,
+                    &registry,
+                    &controllers,
+                    &provider,
+                    &dag_ml_core::BuiltinNestedSelectionMetrics,
+                )?;
+                emit_json(output.as_ref(), &result, "fit-only selection")?;
+            } else {
+                let request: dag_ml_core::NestedStackSelectionRequest =
+                    read_external_contract(&request, "nested stack selection request", |text| {
+                        dag_ml_core::canonical::deserialize_external_contract(
+                            text,
+                            "nested stack selection request",
+                            DagMlError::CampaignValidation,
+                        )
+                    })?;
+                let result = dag_ml_core::execute_nested_stack_selection(
+                    &request,
+                    &registry,
+                    &controllers,
+                    &provider,
+                    &dag_ml_core::BuiltinNestedSelectionMetrics,
+                )?;
+                emit_json(output.as_ref(), &result, "nested stack selection")?;
+            }
         }
         Command::RunProcessDslCvRefitBundle {
             dsl,

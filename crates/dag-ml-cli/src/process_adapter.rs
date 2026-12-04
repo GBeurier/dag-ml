@@ -1030,10 +1030,24 @@ fn process_runtime_controllers(
     config: ProcessAdapterRuntimeConfig,
     scheduler: SchedulerConfig,
 ) -> Result<RuntimeControllerRegistry> {
+    process_runtime_controllers_for_ids(
+        plan.controller_manifests.keys(),
+        adapter,
+        config,
+        scheduler,
+    )
+}
+
+pub(super) fn process_runtime_controllers_for_ids<'a>(
+    controller_ids: impl Iterator<Item = &'a ControllerId>,
+    adapter: PathBuf,
+    config: ProcessAdapterRuntimeConfig,
+    scheduler: SchedulerConfig,
+) -> Result<RuntimeControllerRegistry> {
     let description = validate_process_adapter_description(&adapter, ProcessAdapterMode::OneShot)?;
     validate_process_adapter_execution_capabilities(&adapter, &description, false, scheduler)?;
     let mut registry = RuntimeControllerRegistry::new();
-    for controller_id in plan.controller_manifests.keys() {
+    for controller_id in controller_ids {
         registry.register(Box::new(ProcessRuntimeController {
             id: controller_id.clone(),
             adapter: adapter.clone(),

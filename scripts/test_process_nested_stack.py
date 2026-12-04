@@ -1,0 +1,211 @@
+"""Run tuned stacks through the CLI process bridge using genuine Methods host fits."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from verify_nested_stack_oracle import verify
+
+ROOT = Path(__file__).resolve().parents[1]
+ADAPTERS = ROOT / "examples" / "adapters"
+sys.path.insert(0, str(ADAPTERS))
+from methods_stack_process_controller import fit_query  # noqa: E402
+
+RIDGE = "models.regularized.ridge"
+PLS = "models.pls.pls_regression"
+BASE = {"center_x": True, "center_y": True, "scale_x": False}
+DETREND = {"method_id": "preprocessing.baselines.detrend", "params": {"polyorder": 1}}
+QUERY = [[0.2, 0.1, 0.3, 0.5, 0.9, 1.2], [-0.5, 0.4, 0.8, 1.1, 1.2, 1.6]]
+
+
+def data_and_folds():
+    state = 0x2545F4914F6CDD1D
+
+    def draw():
+        nonlocal state
+        state = (state * 6364136223846793005 + 1442695040888963407) % (1 << 64)
+        return (state >> 11) / 2**53 - 0.5
+
+    data = {}
+    groups = {}
+    for i in range(30):
+        sample = f"sample:{i:02}"
+        left, right = draw(), draw()
+        row = [left * (j + 1) + right * (6 - j) + 0.01 * draw() for j in range(6)]
+        data[sample] = {"x": row, "y": 2 * left - right + 0.01 * draw()}
+        groups[sample] = f"group:{i // 3}"
+    partition = []
+    for fold in range(5):
+        val = [sample for i, sample in enumerate(data) if (i // 3) % 5 == fold]
+        partition.append({
+            "fold_id": f"fold:{fold}", "validation_sample_ids": val,
+            "train_sample_ids": [sample for sample in data if sample not in val],
+        })
+    return data, {"id": "declared-stack", "sample_ids": list(reversed(data)),
+                  "sample_groups": groups, "folds": partition}
+
+
+def branch(node, method, parameters, folds, envelope):
+    return {
+        "id": f"branch:{node}",
+        "graph": {
+            "id": f"graph:{node}", "interface": {"inputs": [], "outputs": []}, "edges": [],
+            "nodes": [{
+                "id": node, "kind": "model", "operator": {"type": f"n4m:{method}"},
+                "params": {"method_id": method, **BASE, **({"scale_y": False} if method == PLS else {})},
+                "ports": {
+                    "inputs": [{"name": "x", "kind": "data", "representation": "tabular_numeric",
+                                "cardinality": "one", "description": ""}],
+                    "outputs": [{"name": "y_hat", "kind": "prediction", "representation": None,
+                                 "cardinality": "one", "description": ""}],
+                },
+            }],
+        },
+        "campaign": {
+            "id": f"campaign:{node}", "root_seed": 7,
+            "data_bindings": {node: [{
+                "node_id": node, "input_name": "x", "request_id": "x", "feature_set_id": "x",
+                "output_representation": "tabular_numeric", "source_ids": ["nir"],
+                "require_relations": False, **{key: envelope[key] for key in
+                                              ("schema_fingerprint", "plan_fingerprint", "relation_fingerprint")},
+            }]},
+        },
+        "target_node": node, "candidates": parameters, "sample_groups": folds["sample_groups"],
+        "outer": {"n_splits": 5}, "inner": {"n_splits": 3}, "selection_metric": "rmse",
+    }
+
+
+def run(cli: Path, folder: Path, detrend: bool):
+    data, folds = data_and_folds()
+    envelope = {
+        "schema_version": 1,
+        "schema_fingerprint": hashlib.sha256(b"schema").hexdigest(),
+        "plan_fingerprint": hashlib.sha256(b"plan").hexdigest(),
+        "relation_fingerprint": None,
+        "coordinator_relations": None,
+    }
+    ridge_parameters = [
+        {"candidate_id": f"ridge:{i}", "params": {"alpha": alpha}}
+        for i, alpha in enumerate((0.03, 0.3, 3.0))
+    ]
+    method = "detrend" if detrend else "pls"
+    second = branch(
+        f"base:{'ridge_detrend' if detrend else 'zz_pls'}", RIDGE if detrend else PLS,
+        ridge_parameters if detrend else [
+            {"candidate_id": f"n_components:{k:03}", "params": {"n_components": k}}
+            for k in (1, 2, 3)
+        ],
+        folds, envelope,
+    )
+    branches = [branch("base:ridge", RIDGE, ridge_parameters, folds, envelope), second]
+    raw_data = json.dumps(data).encode("utf-8")
+    (folder / "data.json").write_bytes(raw_data)
+    for branch_spec in branches:
+        params = branch_spec["graph"]["nodes"][0]["params"]
+        params["stack_data_sha256"] = hashlib.sha256(raw_data).hexdigest()
+    if detrend:
+        second["graph"]["nodes"][0]["params"]["stack_role_prefix"] = [DETREND]
+    request = {
+        "meta_node": "meta:ridge", "target_name": "y", "outer_folds": folds, "branches": branches,
+    }
+    for name, value in (("envelope", envelope), ("request", request)):
+        (folder / f"{name}.json").write_text(json.dumps(value), encoding="utf-8")
+    env = {
+        **os.environ,
+        "DAGML_STACK_DATA": str(folder / "data.json"),
+    }
+    command = [
+        str(cli), "run-process-nested-stack-selection", "--request", str(folder / "request.json"),
+        "--controllers", str(ROOT / "examples/controllers/methods_stack_process.json"),
+        "--envelope", str(folder / "envelope.json"),
+        "--adapter", str(ADAPTERS / "methods_stack_process_controller.py"),
+        "--process-timeout-ms", "60000",
+    ]
+    outcome = json.loads(subprocess.check_output(command, env=env, text=True, timeout=600))
+    calibration = outcome["calibration"]
+    samples = calibration["features"]["sample_ids"]
+    train = [data[id]["x"] for id in samples]
+    y = [data[id]["y"] for id in samples]
+    base = []
+    report = {
+        "model": "linear_ridge_stack" if detrend else "moment_stack",
+        "calibration": calibration, "folds": folds, "q_raw": QUERY, "x_train": train,
+    }
+    for name, branch_spec in zip(("ridge", method), branches, strict=True):
+        node = branch_spec["target_node"]
+        result = outcome["branches"][node]
+        selected = result["full_fit"]["decision"]["selected_candidate_id"]
+        params = dict(branch_spec["graph"]["nodes"][0]["params"])
+        model_id = params.pop("method_id")
+        params.update(next(candidate["params"] for candidate in branch_spec["candidates"]
+                           if candidate["candidate_id"] == selected))
+        params.pop("stack_data_sha256")
+        prefix = params.pop("stack_role_prefix", [])
+        steps = [*prefix, {"method_id": model_id, "params": params}]
+        base.append(fit_query(steps, train, y, QUERY))
+        report[f"{name}_scopes"] = result["outer"]["scopes"]
+        report[f"{name}_final"] = result["full_fit"]["decision"]
+    meta_alpha = 0.01
+    if detrend:
+        meta_grid = (0.001, 0.01, 0.1)
+        meta_request = branch(
+            "meta:ridge", RIDGE,
+            [{"candidate_id": f"meta:{i}", "params": {"alpha": alpha}}
+             for i, alpha in enumerate(meta_grid)],
+            folds, envelope,
+        )
+        meta_data = {
+            sample: {"x": row, "y": target}
+            for sample, row, target in zip(samples, calibration["features"]["values"], y, strict=True)
+        }
+        raw_meta = json.dumps(meta_data).encode("utf-8")
+        meta_data_file = folder / "meta-data.json"
+        meta_data_file.write_bytes(raw_meta)
+        meta_request["graph"]["nodes"][0]["params"]["stack_data_sha256"] = hashlib.sha256(raw_meta).hexdigest()
+        meta_request_file = folder / "meta-request.json"
+        meta_request_file.write_text(json.dumps(meta_request), encoding="utf-8")
+        fold_file = folder / "folds.json"
+        fold_file.write_text(json.dumps(folds), encoding="utf-8")
+        meta_command = command.copy()
+        meta_command[meta_command.index("--request") + 1] = str(meta_request_file)
+        meta_command.extend(("--fit-only-folds", str(fold_file)))
+        meta_selection = json.loads(subprocess.check_output(
+            meta_command, env={**env, "DAGML_STACK_DATA": str(meta_data_file)}, text=True, timeout=600,
+        ))
+        meta_alpha = next(candidate["params"]["alpha"] for candidate in meta_request["candidates"]
+                          if candidate["candidate_id"] == meta_selection["decision"]["selected_candidate_id"])
+        report["meta_selection"] = meta_selection["decision"]
+    report["q_prediction"] = [
+        row[0] for row in fit_query(
+            [{"method_id": RIDGE, "params": {"alpha": meta_alpha, "scale_x": False}}],
+            calibration["features"]["values"], y, [[a[0], b[0]] for a, b in zip(*base, strict=True)],
+        )
+    ]
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--out", type=Path)
+    args = parser.parse_args()
+    reports = []
+    with tempfile.TemporaryDirectory(prefix="dagml-nested-stack-") as work:
+        for detrend in (False, True):
+            report = run(args.binary.resolve(), Path(work), detrend)
+            errors = verify(report)
+            print(os.environ.get("DAGML_STACK_BACKEND", "python"), report["model"], errors)
+            reports.append({"observed": report, "errors": errors})
+    if args.out:
+        args.out.write_text(json.dumps(reports, indent=2) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

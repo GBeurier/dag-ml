@@ -76,13 +76,24 @@ def verify(report: dict) -> dict[str, float]:
         parameter = choose(report[f"{method}_final"], list(outer.values()), make, candidates, view)
         predictions[:, col] = make(parameter).fit(view, y).predict(query_view).ravel()
     np.testing.assert_allclose(calibration["features"]["values"], oof, atol=ATOL, rtol=0)
-    expected = Ridge(alpha=0.01, solver="svd").fit(oof, y).predict(predictions)
+    meta_alpha = 0.01
+    if "meta_selection" in report:
+        meta_grid = {f"meta:{i}": alpha for i, alpha in enumerate((0.001, 0.01, 0.1))}
+        meta_alpha = choose(
+            report["meta_selection"], report["folds"]["folds"],
+            lambda alpha: Ridge(alpha=alpha, solver="svd"), meta_grid, oof,
+        )
+    expected = Ridge(alpha=meta_alpha, solver="svd").fit(oof, y).predict(predictions)
     np.testing.assert_allclose(report["q_prediction"], expected, atol=ATOL, rtol=0)
-    return {
+    output = {
         "selection_score": score_error,
         "oof": float(np.max(np.abs(calibration["features"]["values"] - oof))),
         "heldout": float(np.max(np.abs(report["q_prediction"] - expected))),
     }
+    if "compressed_q_prediction" in report:
+        np.testing.assert_allclose(report["compressed_q_prediction"], expected, atol=ATOL, rtol=0)
+        output["compressed_heldout"] = float(np.max(np.abs(report["compressed_q_prediction"] - expected)))
+    return output
 
 
 def main():

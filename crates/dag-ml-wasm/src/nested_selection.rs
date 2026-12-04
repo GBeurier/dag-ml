@@ -141,6 +141,47 @@ pub fn execute_nested_stack_selection_json(
     )
 }
 
+/// Tune a single estimator on declared calibration folds. This can select
+/// stack meta parameters on the already assembled OOF calibration table.
+#[wasm_bindgen]
+pub fn select_parameters_for_full_fit_json(
+    request_json: &str,
+    folds_json: &str,
+    trusted_controller_manifests_json: &str,
+    data_envelope_json: &str,
+    js_invoke: &js_sys::Function,
+    js_metrics: Option<js_sys::Function>,
+) -> Result<String, JsValue> {
+    let request = deserialize_external_contract(
+        request_json,
+        "fit-only selection request",
+        CoreDagMlError::CampaignValidation,
+    )
+    .map_err(js_core_error)?;
+    let folds = deserialize_external_contract(
+        folds_json,
+        "fit-only folds",
+        CoreDagMlError::CampaignValidation,
+    )
+    .map_err(js_core_error)?;
+    with_nested_selection_host(
+        trusted_controller_manifests_json,
+        data_envelope_json,
+        js_invoke,
+        js_metrics,
+        |registry, controllers, provider, metrics| {
+            dag_ml_core::select_parameters_for_full_fit(
+                &request,
+                &folds,
+                registry,
+                controllers,
+                provider,
+                metrics,
+            )
+        },
+    )
+}
+
 fn with_nested_selection_host<T: serde::Serialize>(
     trusted_controller_manifests_json: &str,
     data_envelope_json: &str,

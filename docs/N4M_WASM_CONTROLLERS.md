@@ -258,6 +258,13 @@ the full calibration rows and fit the meta model on this OOF matrix. At
 prediction time assemble final base outputs in the order reported by
 `calibration.features.columns`.
 
+
+`select_parameters_for_full_fit_json(requestJson, foldsJson, manifestsJson,
+envelopeJson, controller.callback, metrics?)` tunes one estimator under a
+declared fit-scope partition. To tune the meta model, resolve its features
+against `calibration.features` by sample ID and use the same calibration
+targets. This selection uses only the supplied OOF table and fit folds.
+
 The optimizer snapshot uses `dagml.n4m.wasm-hpo.v2` with `committed_json` and `prepared_json` raw checkpoint strings. Persist these strings unchanged and pass `committedJson` to resume. The `committed` and `prepared` getters are inspection views; do not reserialize them for persistence or recovery. Version 1 snapshots are not accepted.
 Pruning dispatchers receive `{kind, task, fold_index}` and must pass the raw `task` member text to the worker exports, for example `strictJson(payload, "task")`, because parsing and re-stringifying changes float tokens and fails candidate validation.
 
