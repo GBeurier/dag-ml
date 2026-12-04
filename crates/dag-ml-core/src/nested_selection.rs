@@ -1198,7 +1198,16 @@ mod tests {
 
     #[test]
     fn explicit_stack_branch_partition_and_full_fit_select_multiple_native_pls_parameters() {
-        let request = request();
+        native_stack(false);
+    }
+
+    #[test]
+    fn native_linear_stack_selects_two_affine_views_and_meta_strength() {
+        native_stack(true);
+    }
+
+    fn native_stack(linear_ridge: bool) {
+        let mut request = request();
         let data = provider(&[]);
         let runtime = runtime();
         let registry = derive_host_controller_registry(
@@ -1235,6 +1244,32 @@ mod tests {
                 params: BTreeMap::from([("alpha".into(), json!(alpha))]),
             })
             .collect();
+        if linear_ridge {
+            request.graph.nodes[0] = ridge_request.graph.nodes[0].clone();
+            request.candidates = ridge_request.candidates.clone();
+            let detrend_id = NodeId::new("transform:detrend").unwrap();
+            request.graph.nodes.push(serde_json::from_value(json!({
+                "id": detrend_id, "kind": "transform", "operator": "n4m:preprocessing.baselines.detrend",
+                "params": {"method_id": "preprocessing.baselines.detrend", "polyorder": 1},
+                "ports": {
+                    "inputs": [{"name": "x", "kind": "data", "representation": "tabular_numeric", "cardinality": "one"}],
+                    "outputs": [{"name": "x_out", "kind": "data", "representation": "tabular_numeric", "cardinality": "one"}]
+                }
+            })).unwrap());
+            request.graph.edges.push(serde_json::from_value(json!({
+                "source": {"node_id": detrend_id, "port_name": "x_out"},
+                "target": {"node_id": request.target_node, "port_name": "x"},
+                "contract": {"kind": "data", "representation": "tabular_numeric", "requires_oof": false,
+                    "requires_fold_alignment": true, "propagates_lineage": true}
+            })).unwrap());
+            let mut bindings = request
+                .campaign
+                .data_bindings
+                .remove(&request.target_node)
+                .unwrap();
+            bindings[0].node_id = detrend_id.clone();
+            request.campaign.data_bindings.insert(detrend_id, bindings);
+        }
         let pls_id = request.target_node.clone();
         let ridge_id = NodeId::new("base:ridge").unwrap();
         ridge_request.target_node = ridge_id.clone();
@@ -1314,7 +1349,9 @@ mod tests {
             ridge_full.n_fits,
             folds.folds.len() * ridge_request.candidates.len()
         );
-        assert_eq!(full.decision.selected_candidate_id, "n_components:003");
+        if !linear_ridge {
+            assert_eq!(full.decision.selected_candidate_id, "n_components:003");
+        }
         let context = n4m::Context::new().unwrap();
         let fit_native = |selection: &NestedSelectionRequest,
                           selected: &FitOnlySelectionOutcome| {
@@ -1342,7 +1379,12 @@ mod tests {
                 };
                 params.set(name, &value).unwrap();
             }
-            let mut model = n4m::roles::Estimator::new(&context, model_id, Some(&params)).unwrap();
+            let mut steps = Vec::new();
+            if selection.graph.nodes.len() > 1 {
+                steps.push(("preprocessing.baselines.detrend", None));
+            }
+            steps.push((model_id, Some(&params)));
+            let mut model = n4m::roles::RolePipeline::new(&context, &steps).unwrap();
             let n_rows = folds.sample_ids.len();
             let spectra = folds
                 .sample_ids
@@ -1363,10 +1405,62 @@ mod tests {
         };
         let pls = fit_native(&request, full);
         let ridge = fit_native(&ridge_request, ridge_full);
+        let mut meta_alpha = 0.01;
+        let mut meta_selection = None;
+        if linear_ridge {
+            let mut meta_request = ridge_request.clone();
+            meta_request.id = "probe-meta".into();
+            meta_request.candidates = [0.001, 0.01, 0.1]
+                .into_iter()
+                .enumerate()
+                .map(|(i, alpha)| NestedSelectionCandidate {
+                    candidate_id: format!("meta:{i}"),
+                    params: BTreeMap::from([("alpha".into(), json!(alpha))]),
+                })
+                .collect();
+            let meta_data = Provider {
+                rows: expected
+                    .features
+                    .sample_ids
+                    .iter()
+                    .enumerate()
+                    .map(|(i, id)| {
+                        (
+                            id.clone(),
+                            (
+                                expected.features.values[i].clone(),
+                                expected.targets.values[i][0],
+                            ),
+                        )
+                    })
+                    .collect(),
+                masked: None,
+                views: Mutex::default(),
+                next: AtomicU64::new(0),
+            };
+            let selected = select_parameters_for_full_fit(
+                &meta_request,
+                &folds,
+                &registry,
+                &controllers,
+                &meta_data,
+                &BuiltinNestedSelectionMetrics,
+            )
+            .unwrap();
+            meta_alpha = meta_request
+                .candidates
+                .iter()
+                .find(|candidate| candidate.candidate_id == selected.decision.selected_candidate_id)
+                .unwrap()
+                .params["alpha"]
+                .as_f64()
+                .unwrap();
+            meta_selection = Some(selected.decision);
+        }
         let mut meta_params =
             n4m::roles::Params::new(&context, "models.regularized.ridge").unwrap();
         meta_params
-            .set("alpha", &n4m::roles::ParamValue::Double(0.01))
+            .set("alpha", &n4m::roles::ParamValue::Double(meta_alpha))
             .unwrap();
         meta_params
             .set("scale_x", &n4m::roles::ParamValue::Bool(false))
@@ -1394,28 +1488,41 @@ mod tests {
             .unwrap();
         let raw_query = [0.2, 0.1, 0.3, 0.5, 0.9, 1.2, -0.5, 0.4, 0.8, 1.1, 1.2, 1.6];
         let query = n4m::MatrixRef::row_major(&raw_query, 2, 6).unwrap();
-        let left = pls.predict(&context, query).unwrap();
-        let right = ridge.predict(&context, query).unwrap();
+        let left = pls.predict(&context, query, None).unwrap();
+        let right = ridge.predict(&context, query, None).unwrap();
         let meta_query = [right.data[0], left.data[0], right.data[1], left.data[1]];
         let meta_query = n4m::MatrixRef::row_major(&meta_query, 2, 2).unwrap();
         let prediction = meta.predict(&context, meta_query).unwrap();
         assert_eq!((prediction.rows, prediction.cols), (2, 1));
         assert!(prediction.data.iter().all(|value| value.is_finite()));
-        println!(
-            "STACK_PORTABLE_NATIVE {}",
-            serde_json::json!({
-                "calibration": expected,
-                "folds": folds,
-                "pls_scopes": outcome.scopes,
-                "ridge_scopes": ridge_outcome.scopes,
-                "pls_final": full.decision,
-                "ridge_final": ridge_full.decision,
-                "q_raw": raw_query,
-                "q_prediction": prediction.data,
-                "x_train": folds.sample_ids.iter().map(|id| &data.rows[id].0).collect::<Vec<_>>(),
-            })
-        );
-
+        let mut evidence = serde_json::json!({
+            "calibration": expected,
+            "folds": folds,
+            "pls_scopes": outcome.scopes,
+            "ridge_scopes": ridge_outcome.scopes,
+            "pls_final": full.decision,
+            "ridge_final": ridge_full.decision,
+            "q_raw": raw_query,
+            "q_prediction": prediction.data,
+            "x_train": folds.sample_ids.iter().map(|id| &data.rows[id].0).collect::<Vec<_>>(),
+        });
+        if linear_ridge {
+            evidence["model"] = json!("linear_ridge_stack");
+            let scope = evidence
+                .as_object_mut()
+                .unwrap()
+                .remove("pls_scopes")
+                .unwrap();
+            let decision = evidence
+                .as_object_mut()
+                .unwrap()
+                .remove("pls_final")
+                .unwrap();
+            evidence["detrend_scopes"] = scope;
+            evidence["detrend_final"] = decision;
+            evidence["meta_selection"] = json!(meta_selection);
+        }
+        println!("STACK_PORTABLE_NATIVE {evidence}");
         let mut unrelated = folds.clone();
         unrelated.sample_groups = BTreeMap::new();
         assert!(select_parameters_for_full_fit(
