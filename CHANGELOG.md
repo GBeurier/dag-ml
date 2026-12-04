@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.1 - 2026-12-04
+
+- Preserve the Methods 1.5 peer for ordinary WASM controller imports and use the explicit Ridge grid capability when supplied by the host.
+- Validate text at the new WASM selection entry points before parsing recipes or calling a host.
+- Include the nested stack guide in the documentation and correct the optional Methods test setup.
+
 ## 0.7.0 - 2026-12-04
 
 - Add typed staged candidate selection with fold-set identity, per-category quotas, exact rescoring, and a final refit. The explicit Methods AOM recipes use this coordinator across C, Rust, Python, processes and WASM.

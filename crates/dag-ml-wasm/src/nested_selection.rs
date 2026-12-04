@@ -110,11 +110,12 @@ fn execute_nested_selection_json_impl(
 /// Build the default ordered outer CV partition for individual samples.
 #[wasm_bindgen]
 pub fn contiguous_stack_folds_json(
-    sample_ids_json: &str,
+    sample_ids_json: &js_sys::JsString,
     splits: usize,
 ) -> Result<String, JsValue> {
+    let sample_ids_json = crate::js_text::text_argument(sample_ids_json, "sample_ids_json")?;
     let ids = deserialize_external_contract(
-        sample_ids_json,
+        &sample_ids_json,
         "ordered stack sample IDs",
         CoreDagMlError::CampaignValidation,
     )
@@ -127,11 +128,12 @@ pub fn contiguous_stack_folds_json(
 /// Build the ordered inner CV scopes of a declared outer stack partition.
 #[wasm_bindgen]
 pub fn contiguous_stack_training_scopes_json(
-    outer_folds_json: &str,
+    outer_folds_json: &js_sys::JsString,
     inner_splits: usize,
 ) -> Result<String, JsValue> {
+    let outer_folds_json = crate::js_text::text_argument(outer_folds_json, "outer_folds_json")?;
     let outer = deserialize_external_contract(
-        outer_folds_json,
+        &outer_folds_json,
         "ordered stack outer folds",
         CoreDagMlError::CampaignValidation,
     )
@@ -145,28 +147,37 @@ pub fn contiguous_stack_training_scopes_json(
 /// Select and join base models that emit a jointly fitted response vector.
 #[wasm_bindgen]
 pub fn execute_nested_response_stack_selection_json(
-    request_json: &str,
-    response_names_json: &str,
-    trusted_controller_manifests_json: &str,
-    data_envelope_json: &str,
+    request_json: &js_sys::JsString,
+    response_names_json: &js_sys::JsString,
+    trusted_controller_manifests_json: &js_sys::JsString,
+    data_envelope_json: &js_sys::JsString,
     js_invoke: &js_sys::Function,
     js_metrics: Option<js_sys::Function>,
 ) -> Result<String, JsValue> {
+    let request_json = crate::js_text::text_argument(request_json, "request_json")?;
+    let response_names_json =
+        crate::js_text::text_argument(response_names_json, "response_names_json")?;
+    let trusted_controller_manifests_json = crate::js_text::text_argument(
+        trusted_controller_manifests_json,
+        "trusted_controller_manifests_json",
+    )?;
+    let data_envelope_json =
+        crate::js_text::text_argument(data_envelope_json, "data_envelope_json")?;
     let request = deserialize_external_contract(
-        request_json,
+        &request_json,
         "nested response stack request",
         CoreDagMlError::CampaignValidation,
     )
     .map_err(js_core_error)?;
     let response_names: Vec<String> = deserialize_external_contract(
-        response_names_json,
+        &response_names_json,
         "joint response names",
         CoreDagMlError::CampaignValidation,
     )
     .map_err(js_core_error)?;
     with_nested_selection_host(
-        trusted_controller_manifests_json,
-        data_envelope_json,
+        &trusted_controller_manifests_json,
+        &data_envelope_json,
         js_invoke,
         js_metrics,
         |registry, controllers, provider, metrics| {
@@ -187,21 +198,28 @@ pub fn execute_nested_response_stack_selection_json(
 /// partition shared by every branch.
 #[wasm_bindgen]
 pub fn execute_nested_stack_selection_json(
-    request_json: &str,
-    trusted_controller_manifests_json: &str,
-    data_envelope_json: &str,
+    request_json: &js_sys::JsString,
+    trusted_controller_manifests_json: &js_sys::JsString,
+    data_envelope_json: &js_sys::JsString,
     js_invoke: &js_sys::Function,
     js_metrics: Option<js_sys::Function>,
 ) -> Result<String, JsValue> {
+    let request_json = crate::js_text::text_argument(request_json, "request_json")?;
+    let trusted_controller_manifests_json = crate::js_text::text_argument(
+        trusted_controller_manifests_json,
+        "trusted_controller_manifests_json",
+    )?;
+    let data_envelope_json =
+        crate::js_text::text_argument(data_envelope_json, "data_envelope_json")?;
     let request: dag_ml_core::NestedStackSelectionRequest = deserialize_external_contract(
-        request_json,
+        &request_json,
         "nested stack selection request",
         CoreDagMlError::CampaignValidation,
     )
     .map_err(js_core_error)?;
     with_nested_selection_host(
-        trusted_controller_manifests_json,
-        data_envelope_json,
+        &trusted_controller_manifests_json,
+        &data_envelope_json,
         js_invoke,
         js_metrics,
         |registry, controllers, provider, metrics| {
@@ -220,28 +238,36 @@ pub fn execute_nested_stack_selection_json(
 /// stack meta parameters on the already assembled OOF calibration table.
 #[wasm_bindgen]
 pub fn select_parameters_for_full_fit_json(
-    request_json: &str,
-    folds_json: &str,
-    trusted_controller_manifests_json: &str,
-    data_envelope_json: &str,
+    request_json: &js_sys::JsString,
+    folds_json: &js_sys::JsString,
+    trusted_controller_manifests_json: &js_sys::JsString,
+    data_envelope_json: &js_sys::JsString,
     js_invoke: &js_sys::Function,
     js_metrics: Option<js_sys::Function>,
 ) -> Result<String, JsValue> {
+    let request_json = crate::js_text::text_argument(request_json, "request_json")?;
+    let trusted_controller_manifests_json = crate::js_text::text_argument(
+        trusted_controller_manifests_json,
+        "trusted_controller_manifests_json",
+    )?;
+    let data_envelope_json =
+        crate::js_text::text_argument(data_envelope_json, "data_envelope_json")?;
+    let folds_json = crate::js_text::text_argument(folds_json, "folds_json")?;
     let request = deserialize_external_contract(
-        request_json,
+        &request_json,
         "fit-only selection request",
         CoreDagMlError::CampaignValidation,
     )
     .map_err(js_core_error)?;
     let folds = deserialize_external_contract(
-        folds_json,
+        &folds_json,
         "fit-only folds",
         CoreDagMlError::CampaignValidation,
     )
     .map_err(js_core_error)?;
     with_nested_selection_host(
-        trusted_controller_manifests_json,
-        data_envelope_json,
+        &trusted_controller_manifests_json,
+        &data_envelope_json,
         js_invoke,
         js_metrics,
         |registry, controllers, provider, metrics| {
