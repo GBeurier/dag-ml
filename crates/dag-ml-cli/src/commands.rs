@@ -439,6 +439,15 @@ pub(super) enum Command {
         #[arg(long, default_value_t = 1)]
         scheduler_workers: usize,
     },
+    /// Partition an ordered cohort by the default linear-stack fold policy.
+    ContiguousStackFolds {
+        #[arg(long)]
+        sample_ids: PathBuf,
+        #[arg(long, default_value_t = 3)]
+        splits: usize,
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
     /// Partition each outer training pool using ordered contiguous inner folds.
     ContiguousStackTrainingScopes {
         #[arg(long)]
@@ -1714,6 +1723,21 @@ pub(super) fn run(command: Command) -> Result<()> {
                 captured.observed_process_worker_count,
                 observed_process_worker_count(&replay_ctx)
             );
+        }
+        Command::ContiguousStackFolds {
+            sample_ids,
+            splits,
+            output,
+        } => {
+            let ids = read_external_contract(&sample_ids, "ordered stack sample IDs", |text| {
+                dag_ml_core::canonical::deserialize_external_contract(
+                    text,
+                    "ordered stack sample IDs",
+                    DagMlError::CampaignValidation,
+                )
+            })?;
+            let folds = dag_ml_core::contiguous_stack_folds(ids, splits)?;
+            emit_json(output.as_ref(), &folds, "ordered stack folds")?;
         }
         Command::ContiguousStackTrainingScopes {
             outer_folds,

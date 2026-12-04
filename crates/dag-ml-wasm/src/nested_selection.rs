@@ -107,6 +107,23 @@ fn execute_nested_selection_json_impl(
     )
 }
 
+/// Build the default ordered outer CV partition for individual samples.
+#[wasm_bindgen]
+pub fn contiguous_stack_folds_json(
+    sample_ids_json: &str,
+    splits: usize,
+) -> Result<String, JsValue> {
+    let ids = deserialize_external_contract(
+        sample_ids_json,
+        "ordered stack sample IDs",
+        CoreDagMlError::CampaignValidation,
+    )
+    .map_err(js_core_error)?;
+    let folds = dag_ml_core::contiguous_stack_folds(ids, splits).map_err(js_core_error)?;
+    serde_json::to_string(&folds)
+        .map_err(|error| js_core_error(CoreDagMlError::Serialization(error)))
+}
+
 /// Build the ordered inner CV scopes of a declared outer stack partition.
 #[wasm_bindgen]
 pub fn contiguous_stack_training_scopes_json(

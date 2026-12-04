@@ -314,6 +314,64 @@ pub fn join_nested_selection_branches(
     Ok(NestedStackCalibration { features, targets })
 }
 
+fn contiguous_stack_fold_set(
+    id: String,
+    sample_ids: Vec<SampleId>,
+    sample_groups: BTreeMap<SampleId, GroupId>,
+    splits: usize,
+    train_exclusion: crate::fold::FoldTrainExclusion,
+) -> Result<FoldSet> {
+    let n = sample_ids.len();
+    if !(2..=n).contains(&splits) {
+        return Err(invalid(format!(
+            "ordered selection requires between two and {n} splits in `{id}`"
+        )));
+    }
+    let end = |index: usize| ((index as u128 * n as u128).div_ceil(splits as u128)) as usize;
+    let folds = (0..splits)
+        .map(|index| {
+            let start = end(index);
+            let stop = end(index + 1);
+            Ok(FoldAssignment {
+                fold_id: FoldId::new(format!("{id}.{index}"))?,
+                train_sample_ids: sample_ids[..start]
+                    .iter()
+                    .chain(&sample_ids[stop..])
+                    .cloned()
+                    .collect(),
+                validation_sample_ids: sample_ids[start..stop].to_vec(),
+                metadata: BTreeMap::new(),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let fold_set = FoldSet {
+        id,
+        sample_ids,
+        folds,
+        sample_groups,
+        partition_mode: FoldPartitionMode::Partition,
+        train_exclusion,
+        target_missing_sample_ids: Vec::new(),
+    };
+    fold_set.validate()?;
+    Ok(fold_set)
+}
+
+/// Default outer partition for a single ordered cohort of individual samples.
+pub fn contiguous_stack_folds(sample_ids: Vec<SampleId>, splits: usize) -> Result<FoldSet> {
+    let sample_groups = sample_ids
+        .iter()
+        .map(|id| Ok((id.clone(), GroupId::new(id.as_str())?)))
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    contiguous_stack_fold_set(
+        "ordered-stack".into(),
+        sample_ids,
+        sample_groups,
+        splits,
+        Default::default(),
+    )
+}
+
 /// Retain the declared sample order and partition each outer training pool
 /// into contiguous folds using floor(index * splits / rows).
 ///
@@ -341,31 +399,6 @@ pub fn contiguous_stack_training_scopes(
                 .filter(|id| fit.contains(id))
                 .cloned()
                 .collect::<Vec<_>>();
-            let n = sample_ids.len();
-            if splits > n {
-                return Err(invalid(format!(
-                    "ordered inner selection exceeds the outer training rows of `{}`",
-                    fold.fold_id
-                )));
-            }
-            let end =
-                |index: usize| ((index as u128 * n as u128).div_ceil(splits as u128)) as usize;
-            let folds = (0..splits)
-                .map(|index| {
-                    let start = end(index);
-                    let stop = end(index + 1);
-                    Ok(FoldAssignment {
-                        fold_id: FoldId::new(format!("{}.inner.{index}", fold.fold_id))?,
-                        train_sample_ids: sample_ids[..start]
-                            .iter()
-                            .chain(&sample_ids[stop..])
-                            .cloned()
-                            .collect(),
-                        validation_sample_ids: sample_ids[start..stop].to_vec(),
-                        metadata: BTreeMap::new(),
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?;
             let sample_groups = sample_ids
                 .iter()
                 .filter_map(|id| {
@@ -377,15 +410,13 @@ pub fn contiguous_stack_training_scopes(
                 .collect();
             let nested = NestedFoldSet {
                 parent_outer_fold_id: fold.fold_id.clone(),
-                inner_fold_set: FoldSet {
-                    id: format!("{}.inner", fold.fold_id),
+                inner_fold_set: contiguous_stack_fold_set(
+                    format!("{}.inner", fold.fold_id),
                     sample_ids,
-                    folds,
                     sample_groups,
-                    partition_mode: FoldPartitionMode::Partition,
-                    train_exclusion: outer.train_exclusion,
-                    target_missing_sample_ids: Vec::new(),
-                },
+                    splits,
+                    outer.train_exclusion,
+                )?,
             };
             nested.validate_for_outer(fold)?;
             Ok((fold.fold_id.clone(), nested))

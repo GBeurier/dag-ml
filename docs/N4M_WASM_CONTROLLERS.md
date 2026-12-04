@@ -287,6 +287,15 @@ Methods' 50-point centered-trace procedure. Use `prepareLinearRidgeCandidates`
 on the resulting OOF design for the meta strengths. The Node witness accepts
 `--default-grid` and, additionally, `--wide` for near-square or wide fits.
 
+With strict AOM views, declare `aom_pop.aom_chain_fixed_fit` for every
+branch and its descriptor arrays. The default grid lowers to that native
+estimator's `param`, preserving its zero-padded Savitzky–Golay operators and
+Gaussian density normalization. `contiguous_stack_folds_json` supplies the
+alias's default outer partition for individual samples when no folds were
+declared. Run the Node witness with `--full-default-bank` for all ten default
+views and `LinearRidgeStackRegressor()` defaults. `predictBase` returns
+held-out columns in the same order used for meta training.
+
 The optimizer snapshot uses `dagml.n4m.wasm-hpo.v2` with `committed_json` and `prepared_json` raw checkpoint strings. Persist these strings unchanged and pass `committedJson` to resume. The `committed` and `prepared` getters are inspection views; do not reserialize them for persistence or recovery. Version 1 snapshots are not accepted.
 Pruning dispatchers receive `{kind, task, fold_index}` and must pass the raw `task` member text to the worker exports, for example `strictJson(payload, "task")`, because parsing and re-stringifying changes float tokens and fails candidate validation.
 

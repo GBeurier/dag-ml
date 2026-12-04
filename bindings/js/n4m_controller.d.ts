@@ -89,6 +89,7 @@ export interface MethodsNestedStackRefitOptions {
   metaSteps: NonNullable<MethodsRegressionControllerOptions["operators"][string]["steps"]>;
 }
 export declare function refitMethodsNestedStack(options: MethodsNestedStackRefitOptions): {
+  predictBase(queryIds: string[], resolveFeatures: MethodsNestedStackRefitOptions["resolveTrainingFeatures"]): HostMatrix;
   predict(queryIds: string[], resolveFeatures: MethodsNestedStackRefitOptions["resolveTrainingFeatures"]): HostMatrix;
   exportAffine(): { coefficients: HostMatrix; intercept: HostMatrix };
   close(): void;

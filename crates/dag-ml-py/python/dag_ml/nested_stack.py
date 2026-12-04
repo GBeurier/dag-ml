@@ -35,21 +35,7 @@ def _features(
     return _matrix(values, len(samples))
 
 
-def _stack_recipe(branch: Mapping[str, Any], selection: Mapping[str, Any]) -> list:
-    graph = branch["graph"]
-    if len(graph["nodes"]) != 1 or graph.get("edges"):
-        raise ValueError("Each stack branch requires one Methods role pipeline node")
-    node = graph["nodes"][0]
-    if node["id"] != branch["target_node"]:
-        raise ValueError("Branch node must be the selected target node")
-    winner = selection["full_fit"]["decision"]["selected_candidate_id"]
-    for candidate in branch["candidates"]:
-        if candidate["candidate_id"] == winner:
-            break
-    else:
-        raise ValueError(
-            "Selected stack candidate does not exist in the branch request"
-        )
+def _node_recipe(node: Mapping[str, Any]) -> list:
     operator = node["operator"]
     kind = operator if isinstance(operator, str) else operator["type"]
     if kind == "N4mRolePipeline":
@@ -67,6 +53,25 @@ def _stack_recipe(branch: Mapping[str, Any], selection: Mapping[str, Any]) -> li
     if not steps:
         raise ValueError("Stack branch has an empty pipeline")
     steps[-1][1].update(node["params"])
+    return steps
+
+
+def _stack_recipe(branch: Mapping[str, Any], selection: Mapping[str, Any]) -> list:
+    graph = branch["graph"]
+    if len(graph["nodes"]) != 1 or graph.get("edges"):
+        raise ValueError("Each stack branch requires one Methods role pipeline node")
+    node = graph["nodes"][0]
+    if node["id"] != branch["target_node"]:
+        raise ValueError("Branch node must be the selected target node")
+    winner = selection["full_fit"]["decision"]["selected_candidate_id"]
+    for candidate in branch["candidates"]:
+        if candidate["candidate_id"] == winner:
+            break
+    else:
+        raise ValueError(
+            "Selected stack candidate does not exist in the branch request"
+        )
+    steps = _node_recipe(node)
     steps[-1][1].update(candidate["params"])
     return steps
 
@@ -135,19 +140,44 @@ def prepare_linear_ridge_stack_request(
                 timeout=60,
             )
         )
+    parameters = {}
+    for branch in lowered["branches"]:
+        graph = branch["graph"]
+        if len(graph["nodes"]) != 1 or graph.get("edges"):
+            raise ValueError(
+                "Linear Ridge grid needs one Methods role pipeline node per branch"
+            )
+        method, params = _node_recipe(graph["nodes"][0])[-1]
+        if method == "models.regularized.ridge":
+            parameter = "alpha"
+        elif (
+            method == "aom_pop.aom_chain_fixed_fit"
+            and params.get("head", "ridge") == "ridge"
+        ):
+            parameter = "param"
+        else:
+            raise ValueError("Linear Ridge grid requires a Ridge estimator")
+        parameters[branch["target_node"]] = parameter
+
+    def for_branch(grid, node):
+        return [
+            {
+                "candidate_id": candidate["candidate_id"],
+                "params": {parameters[node]: candidate["params"]["alpha"]},
+            }
+            for candidate in grid
+        ]
+
     full_candidates = candidates(outer["sample_ids"])
     for branch in lowered["branches"]:
-        branch["candidates"] = deepcopy(full_candidates)
-    lowered["scope_overrides"] = {
-        fold_id: {
+        branch["candidates"] = for_branch(full_candidates, branch["target_node"])
+    lowered["scope_overrides"] = {}
+    for fold_id, scope in scopes.items():
+        grid = candidates(scope["inner_fold_set"]["sample_ids"])
+        lowered["scope_overrides"][fold_id] = {
             "folds": scope,
-            "candidates": dict.fromkeys(
-                (branch["target_node"] for branch in lowered["branches"]),
-                candidates(scope["inner_fold_set"]["sample_ids"]),
-            ),
+            "candidates": {node: for_branch(grid, node) for node in parameters},
         }
-        for fold_id, scope in scopes.items()
-    }
     return lowered
 
 

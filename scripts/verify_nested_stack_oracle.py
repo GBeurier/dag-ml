@@ -181,6 +181,93 @@ def verify_default_methods_alias(report: dict) -> dict:
     }
 
 
+def verify_full_default_bank(report: dict) -> dict:
+    """Check every default operator and selected grid ordinal against the public alias."""
+    from n4m.ensemble import LinearRidgeStackRegressor
+    from scipy.ndimage import correlate1d
+    from scipy.signal import savgol_coeffs
+
+    request, selection = report["request"], report["selection"]
+    fit = selection["calibration"]
+    x, y = np.asarray(report["x_train"]), np.asarray(fit["targets"]["values"]).ravel()
+    query = np.asarray(report["q_raw"])
+    legacy = LinearRidgeStackRegressor().fit(x, y)
+    legacy_q = legacy.predict(query).ravel()
+    samples = fit["features"]["sample_ids"]
+    ordered_outer = request["outer_folds"]["folds"]
+    assignment = {sample: index for index, fold in enumerate(ordered_outer) for sample in fold["validation_sample_ids"]}
+    np.testing.assert_array_equal([assignment[sample] for sample in samples], np.arange(len(x)) * 3 // len(x))
+    np.testing.assert_allclose(fit["features"]["values"], legacy.oof_predictions_, atol=ATOL, rtol=0)
+    np.testing.assert_allclose(report["q_prediction"], legacy_q, atol=ATOL, rtol=0)
+    np.testing.assert_allclose(report["compressed_q_prediction"], legacy_q, atol=ATOL, rtol=0)
+    meta_id = report["metaSelection"]["decision"]["selected_candidate_id"]
+    meta_index = assert_same_default_meta_grid_point(legacy.selected_meta_alpha_, legacy.oof_predictions_, meta_id)
+    by_id = {sample: index for index, sample in enumerate(fit["features"]["sample_ids"])}
+    outer = request["outer_folds"]["folds"]
+    oof = np.empty_like(legacy.oof_predictions_)
+    heldout = np.empty((len(query), oof.shape[1]))
+
+    def transform(rows, params):
+        kind = params["op_kinds"][0]
+        if kind == 0:
+            return rows
+        values = params["chain_params"]
+        if kind == 7:
+            axis = np.linspace(-1, 1, rows.shape[1])
+            vandermonde = np.vander(axis, int(values[0]) + 1)
+            trend = vandermonde @ np.linalg.lstsq(vandermonde, rows.T, rcond=None)[0]
+            return rows - trend.T
+        if kind == 18:
+            sigma, truncate, normalization = values
+            assert normalization == 2
+            radius = int(truncate * sigma + 0.5)
+            axis = np.arange(-radius, radius + 1)
+            kernel = np.exp(-0.5 * (axis / sigma)**2) / (sigma * np.sqrt(2 * np.pi))
+        else:
+            assert kind in (8, 9)
+            width, degree, *derivative = values
+            kernel = savgol_coeffs(width, degree, deriv=derivative[0] if derivative else 0, use="dot")
+        return correlate1d(rows, kernel, axis=1, mode="constant", cval=0)
+
+    def alpha(candidates, decision):
+        return next(c["params"]["param"] for c in candidates if c["candidate_id"] == decision["selected_candidate_id"])
+
+    for index, branch in enumerate(request["branches"]):
+        node = branch["target_node"]
+        descriptor = branch["graph"]["nodes"][0]["params"]
+        view, query_view = transform(x, descriptor), transform(query, descriptor)
+        branch_result = selection["branches"][node]
+        selected = alpha(branch["candidates"], branch_result["full_fit"]["decision"])
+        np.testing.assert_allclose(legacy.selected_base_alphas_[index], selected, rtol=1e-13, atol=0)
+        heldout[:, index] = Ridge(alpha=selected, solver="svd").fit(view, y).predict(query_view)
+        for fold_index, (outer_fold, scope) in enumerate(zip(outer, branch_result["outer"]["scopes"], strict=True)):
+            fold_id = outer_fold["fold_id"]
+            assert scope["outer_fold_id"] == fold_id
+            grid = request["scope_overrides"][fold_id]["candidates"][node]
+            selected = alpha(grid, scope["decision"])
+            np.testing.assert_allclose(legacy.inner_base_alphas_[index][fold_index], selected, rtol=1e-13, atol=0)
+            training = [by_id[sample] for sample in outer_fold["train_sample_ids"]]
+            validation = [by_id[sample] for sample in outer_fold["validation_sample_ids"]]
+            oof[validation, index] = Ridge(alpha=selected, solver="svd").fit(view[training], y[training]).predict(view[validation])
+    meta_alpha = report["metaCandidates"][meta_index]["params"]["alpha"]
+    sklearn_q = Ridge(alpha=meta_alpha, solver="svd").fit(oof, y).predict(heldout)
+    np.testing.assert_allclose(fit["features"]["values"], oof, atol=ATOL, rtol=0)
+    np.testing.assert_allclose(report["q_prediction"], sklearn_q, atol=ATOL, rtol=0)
+    if "base_heldout" in report:
+        np.testing.assert_allclose(report["base_heldout"], heldout, atol=ATOL, rtol=0)
+    return {
+        "legacy_alpha": {"base": legacy.selected_base_alphas_, "inner": legacy.inner_base_alphas_,
+                         "meta": legacy.selected_meta_alpha_, "meta_index": meta_index},
+        "legacy_oof": legacy.oof_predictions_.tolist(), "legacy_heldout": legacy_q.tolist(),
+        "sklearn_oof": oof.tolist(), "sklearn_heldout": sklearn_q.tolist(),
+        "sklearn_base_heldout": heldout.tolist(),
+        "max_abs_errors": {"legacy_oof": float(np.max(np.abs(fit["features"]["values"] - legacy.oof_predictions_))),
+                           "legacy_heldout": float(np.max(np.abs(report["q_prediction"] - legacy_q))),
+                           "sklearn_oof": float(np.max(np.abs(fit["features"]["values"] - oof))),
+                           "sklearn_heldout": float(np.max(np.abs(report["q_prediction"] - sklearn_q)))},
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", nargs="+", type=Path)
@@ -188,12 +275,21 @@ def main():
     parser.add_argument("--dag-revision")
     parser.add_argument("--route-revision", action="append", default=[], metavar="ROUTE=REVISION")
     parser.add_argument("--methods-revision")
+    parser.add_argument("--artifact", action="append", default=[], metavar="ROUTE:NAME=FILE")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--verify-methods-alias", action="store_true")
     args = parser.parse_args()
     if args.out and not (args.dag_revision and args.methods_revision):
         parser.error("--out requires --dag-revision and --methods-revision")
     route_revisions = dict(item.split("=", 1) for item in args.route_revision)
+    artifacts = {}
+    for spec in args.artifact:
+        route_name, separator, filename = spec.partition("=")
+        route, colon, name = route_name.partition(":")
+        if not (separator and colon and route and name and filename):
+            parser.error("--artifact requires ROUTE:NAME=FILE")
+        path = Path(filename)
+        artifacts.setdefault(route, {})[name] = {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
     records = []
 
     def compare(route, report, path):
@@ -208,6 +304,7 @@ def main():
             "route": route,
             "dag_revision": route_revisions.get(route, args.dag_revision),
             "methods_revision": args.methods_revision,
+            "runtime_artifacts": artifacts.get(route, {}),
             "method": ("aom_pop.linear_ridge_stack" if report.get("model") == "linear_ridge_stack"
                        else "models.ensembles.moment_stack"),
             "input_file": str(path),
@@ -220,8 +317,20 @@ def main():
 
     for path in args.logs:
         matches = [line.split(" ", 1) for line in path.read_text().splitlines()
-                   if line.startswith(("STACK_PORTABLE_NATIVE ", "STACK_PORTABLE_WASM "))]
+                   if line.startswith(("STACK_PORTABLE_NATIVE ", "STACK_PORTABLE_WASM ", "STACK_LINEAR_DEFAULT_BANK "))]
         for route, payload in matches:
+            if route == "STACK_LINEAR_DEFAULT_BANK":
+                observed = json.loads(payload)
+                reference = verify_full_default_bank(observed)
+                print(route, reference["max_abs_errors"])
+                records.append({"route": "node_wasm", "method": "aom_pop.linear_ridge_stack",
+                    "profile": "default_strict10_bank", "dag_revision": route_revisions.get("node_wasm", args.dag_revision),
+                    "methods_revision": args.methods_revision, "input_file": str(path),
+                    "runtime_artifacts": artifacts.get("node_wasm", {}),
+                    "input_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                    "observed": observed, "independent": reference,
+                    "max_abs_errors": reference["max_abs_errors"]})
+                continue
             compare({"STACK_PORTABLE_NATIVE": "rust_native", "STACK_PORTABLE_WASM": "node_wasm"}[route],
                     json.loads(payload), path)
         if not matches:

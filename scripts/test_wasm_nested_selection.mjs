@@ -290,6 +290,82 @@ if (useDefaultGrid) {
       .map(branch => ({ ...branch, sample_groups: defaultGroups })) },
   });
 }
+if (process.argv.includes("--full-default-bank")) {
+  const bank = [
+    [0, []], [8, [11, 2]], [8, [21, 3]], [9, [11, 2, 1]], [9, [21, 3, 1]],
+    [9, [11, 2, 2]], [7, [1]], [7, [2]], [18, [1, 4, 2]], [18, [2, 4, 2]],
+  ];
+  const wide = row => [...row, ...Array.from({ length: 18 }, (_, j) =>
+    Math.sin(row[j % row.length] * (j + 1)) + Math.cos(row[(j + 3) % row.length] * (j + 2)))];
+  for (const [id, row] of x) x.set(id, wide(row));
+  for (const [id, row] of query) query.set(id, wide(row));
+  const full = JSON.parse(dagMl.contiguous_stack_folds_json(JSON.stringify(ids), 3));
+  const fixedMethod = "n4m:aom_pop.aom_chain_fixed_fit";
+  const branches = bank.map(([kind, params], index) => {
+    const branch = structuredClone(ridgeRequest);
+    const nodeId = `base:aom${String(index).padStart(2, "0")}`;
+    branch.id = `strict-ridge-${index}`;
+    branch.target_node = nodeId;
+    branch.sample_groups = full.sample_groups;
+    Object.assign(branch.graph.nodes[0], { id: nodeId, operator: { type: fixedMethod },
+      params: { ...ridgeParams, scale_y: false, head: "ridge", op_kinds: [kind],
+        param_offsets: [0, params.length], chain_params: params } });
+    branch.campaign.data_bindings = { [nodeId]: [{ ...campaign.data_bindings[request.target_node][0], node_id: nodeId }] };
+    return branch;
+  });
+  const bankRequest = prepareLinearRidgeStackRequest({ methods, dagMl, resolveRawFeatures: trainFeatures,
+    request: { ...stackRequest, outer_folds: full, branches },
+  });
+  const operators = Object.fromEntries(branches.map(branch => [branch.target_node, { type: fixedMethod }]));
+  const controller = new N4mWasmRegressionController({ methods, operators,
+    resolveFeatures: ({ view }) => trainFeatures({ sampleIds: view.sample_ids }),
+    resolveTargets: ({ sampleIds }) => ({ sampleIds, matrix: dense(sampleIds.map(id => [y0.get(id)])) }),
+  });
+  try {
+    const selection = JSON.parse(dagMl.execute_nested_stack_selection_json(JSON.stringify(bankRequest),
+      JSON.stringify([controller.manifest(dagMl)]), JSON.stringify(envelope), controller.callback, undefined));
+    const { features, targets } = selection.calibration;
+    const metaId = bankRequest.meta_node;
+    const metaRequest = structuredClone(ridgeRequest);
+    metaRequest.id = "default-bank-meta";
+    metaRequest.target_node = metaId;
+    metaRequest.graph.nodes[0].id = metaId;
+    metaRequest.sample_groups = full.sample_groups;
+    metaRequest.candidates = prepareLinearRidgeCandidates(methods, dense(features.values));
+    metaRequest.campaign.data_bindings = { [metaId]: [{ ...campaign.data_bindings[nodeId][0], node_id: metaId }] };
+    const byId = new Map(features.sample_ids.map((id, index) => [id, index]));
+    const metaController = new N4mWasmRegressionController({ methods, operators: { [metaId]: { type: ridgeMethod } },
+      resolveFeatures: ({ view }) => ({ sampleIds: view.sample_ids,
+        matrix: dense(view.sample_ids.map(id => features.values[byId.get(id)])) }),
+      resolveTargets: ({ sampleIds }) => ({ sampleIds,
+        matrix: dense(sampleIds.map(id => targets.values[byId.get(id)])) }),
+    });
+    let metaSelection;
+    try {
+      metaSelection = JSON.parse(dagMl.select_parameters_for_full_fit_json(JSON.stringify(metaRequest), JSON.stringify(full),
+        JSON.stringify([metaController.manifest(dagMl)]), JSON.stringify(envelope), metaController.callback, undefined));
+    } finally { metaController.close(); }
+    const metaAlpha = metaRequest.candidates.find(c => c.candidate_id === metaSelection.decision.selected_candidate_id).params.alpha;
+    const fitted = refitMethodsNestedStack({ methods, request: bankRequest, selection, resolveTrainingFeatures: trainFeatures,
+      metaSteps: [{ class: ridgeMethod, params: { ...ridgeParams, alpha: metaAlpha } }],
+    });
+    try {
+      const heldout = Array.from(fitted.predict(queryIds, queryFeatures).data);
+      const compressed = fitted.exportAffine();
+      const queryRows = queryIds.map(id => query.get(id));
+      const compact = queryRows.map(row => row.reduce((sum, value, i) => sum + value * compressed.coefficients.data[i],
+        compressed.intercept.data[0]));
+      assert.ok(compact.every((value, i) => Math.abs(value - heldout[i]) <= 1e-10));
+      const base = fitted.predictBase(queryIds, queryFeatures);
+      const basePredictions = Array.from({ length: base.rows }, (_, index) =>
+        Array.from(base.data.subarray(index * base.cols, (index + 1) * base.cols)));
+      fs.writeSync(1, `STACK_LINEAR_DEFAULT_BANK ${JSON.stringify({ request: bankRequest, selection, metaSelection,
+        metaCandidates: metaRequest.candidates, x_train: features.sample_ids.map(id => x.get(id)),
+        q_raw: queryRows, base_heldout: basePredictions, q_prediction: heldout, compressed_q_prediction: compact })}\n`);
+    } finally { fitted.close(); }
+  } finally { controller.close(); ridgeStackController.close(); }
+  process.exit(0);
+}
 try {
   const result = JSON.parse(dagMl.execute_nested_stack_selection_json(
     JSON.stringify(linearRequest),
