@@ -1040,7 +1040,8 @@ C exposes `dagml_execute_staged_selection_json` with a caller-thread callback
 and borrowed reply bytes. The MATLAB/Octave MEX bridge passes the same JSON
 requests to an in-process function handle. The CLI
 `execute-staged-selection --request REQUEST --adapter EXECUTABLE --output RESULT`
-uses a persistent `--jsonl` subprocess. The process receives one task per line
+uses a persistent `--jsonl` subprocess with DAG worker initialization and close
+frames. After initialization, the process receives one task per line
 and replies with one JSON result per line, with diagnostics on standard error.
 Fitted handle lifetime follows the host controller. Process-local objects end
 with the process unless its controller exports an owner artifact.

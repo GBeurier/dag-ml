@@ -23,6 +23,17 @@ repeat {
   line <- readLines(input, n = 1L, warn = FALSE)
   if (!length(line)) break
   task <- jsonlite::fromJSON(line, simplifyVector = FALSE)
+  if (!is.null(task$type)) {
+    stopifnot(task$schema_version == 1L)
+    if (task$type == "init") {
+      stopifnot(task$controller_id == "controller:staged.selection")
+      cat('{"type":"ack","schema_version":1,"status":"initialized"}\n')
+      flush(stdout())
+      next
+    }
+    stopifnot(task$type == "close")
+    break
+  }
   reply <- list(fold_set_fingerprint = task$fold_set_fingerprint)
   if (task$operation == "plan") {
     scope <- task$fold_set_fingerprint
