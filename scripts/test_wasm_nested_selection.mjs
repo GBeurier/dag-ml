@@ -20,7 +20,7 @@ const dagMl = dagPackage.type === "module"
 if (dagPackage.type === "module") {
   dagMl.initSync({ module: fs.readFileSync(path.join(dagPkg, "dag_ml_wasm_bg.wasm")) });
 }
-const { N4mWasmRegressionController } = await import(pathToFileURL(path.join(dagPkg, "n4m_controller.mjs")).href);
+const { N4mWasmRegressionController, refitMethodsNestedStack } = await import(pathToFileURL(path.join(dagPkg, "n4m_controller.mjs")).href);
 
 const sha = text => createHash("sha256").update(text).digest("hex");
 const nodeId = "model:probe";
@@ -68,6 +68,12 @@ const request = {
   sample_groups: groups, outer: { n_splits: 5 }, inner: { n_splits: 3 }, selection_metric: "rmse",
 };
 const dense = rows => ({ data: Float64Array.from(rows.flat()), rows: rows.length, cols: rows[0].length });
+
+const raw = [[0.2, 0.1, 0.3, 0.5, 0.9, 1.2], [-0.5, 0.4, 0.8, 1.1, 1.2, 1.6]];
+const queryIds = raw.map((_, i) => `heldout:${i}`);
+const query = new Map(queryIds.map((id, i) => [id, raw[i]]));
+const trainFeatures = ({ sampleIds }) => ({ sampleIds, matrix: dense(sampleIds.map(id => x.get(id))) });
+const queryFeatures = ({ sampleIds }) => ({ sampleIds, matrix: dense(sampleIds.map(id => query.get(id))) });
 
 function run(y, metrics) {
   const views = [];
@@ -205,21 +211,19 @@ try {
       result.branches[producer].outer.oof.find(row => row.sample_id === id).prediction));
     assert.deepEqual(targets.values[i], [y0.get(id)]);
   }
-  const picked = branch => branch.candidates.find(candidate => candidate.candidate_id ===
-    result.branches[branch.target_node].full_fit.decision.selected_candidate_id).params;
-  const models = [
-    new methods.Ridge({ ...ridgeParams, ...picked(ridgeRequest) }),
-    new methods.PLSRegression({ ...params, ...picked(request) }),
-  ];
-  const meta = new methods.Ridge({ alpha: 0.01, scale_x: false });
+  const invalidStack = structuredClone(stackRequest);
+  invalidStack.branches[0].graph.nodes.push(invalidStack.branches[0].graph.nodes[0]);
+  assert.throws(() => refitMethodsNestedStack({ methods, request: invalidStack, selection: result,
+    resolveTrainingFeatures: trainFeatures, metaSteps: [{ class: ridgeMethod, params: { alpha: 0.01 } }],
+  }), /one Methods role pipeline node per branch/);
+  const fitted = refitMethodsNestedStack({ methods, request: stackRequest, selection: result,
+    resolveTrainingFeatures: trainFeatures, metaSteps: [{ class: ridgeMethod, params: { alpha: 0.01, scale_x: false } }],
+  });
   try {
-    const train = dense(features.sample_ids.map(id => x.get(id)));
-    const y = Float64Array.from(targets.values.flat());
-    models.forEach(model => model.fit(train, y));
-    meta.fit(dense(features.values), y);
-    const raw = [[0.2, 0.1, 0.3, 0.5, 0.9, 1.2], [-0.5, 0.4, 0.8, 1.1, 1.2, 1.6]];
-    const base = models.map(model => model.predict(dense(raw)).data);
-    const heldout = Array.from(meta.predict(dense(raw.map((_, i) => base.map(column => column[i])))).data);
+    const heldout = Array.from(fitted.predict(queryIds, queryFeatures).data);
+    assert.throws(() => fitted.predict(queryIds, request => ({ ...queryFeatures(request),
+      sampleIds: [...request.sampleIds].reverse(),
+    })), /sample IDs disagree/);
     assert.ok(heldout.every(Number.isFinite));
     fs.writeSync(1, `STACK_PORTABLE_WASM ${JSON.stringify({
       calibration: result.calibration, folds: stackRequest.outer_folds,
@@ -229,7 +233,8 @@ try {
       ridge_final: result.branches[ridgeId].full_fit.decision,
       q_raw: raw.flat(), q_prediction: heldout, x_train: features.sample_ids.map(id => x.get(id)),
     })}\n`);
-  } finally { meta.dispose(); models.forEach(model => model.dispose()); }
+  } finally { fitted.close(); }
+  assert.throws(() => fitted.predict(queryIds, queryFeatures), /closed/);
 } finally { stackController.close(); }
 
 // Linear Ridge stack: tune two strict affine views, with a fixed meta strength.
@@ -258,9 +263,10 @@ const ridgeStackController = new N4mWasmRegressionController({
     sampleIds: [...sampleIds], matrix: dense(sampleIds.map(id => [y0.get(id)])),
   }),
 });
+const linearRequest = { ...stackRequest, branches: [detrendRequest, ridgeRequest] };
 try {
   const result = JSON.parse(dagMl.execute_nested_stack_selection_json(
-    JSON.stringify({ ...stackRequest, branches: [detrendRequest, ridgeRequest] }),
+    JSON.stringify(linearRequest),
     JSON.stringify([ridgeStackController.manifest(dagMl)]),
     JSON.stringify(envelope), ridgeStackController.callback, undefined,
   ));
@@ -301,18 +307,18 @@ try {
       metaController.callback, undefined,
     ));
   } finally { metaController.close(); }
-  const meta = new methods.Ridge({
-    ...ridgeParams,
-    ...metaRequest.candidates.find(c => c.candidate_id === metaSelection.decision.selected_candidate_id).params,
+  const selectedMeta = { ...ridgeParams,
+    ...metaRequest.candidates.find(c => c.candidate_id === metaSelection.decision.selected_candidate_id).params };
+  const meta = new methods.Ridge(selectedMeta);
+  const fitted = refitMethodsNestedStack({ methods, request: linearRequest, selection: result,
+    resolveTrainingFeatures: trainFeatures, metaSteps: [{ class: ridgeMethod, params: selectedMeta }],
   });
   try {
     const train = dense(features.sample_ids.map(id => x.get(id)));
     const y = Float64Array.from(targets.values.flat());
     models.forEach(model => model.fit(train, y));
     meta.fit(dense(features.values), y);
-    const raw = [[0.2, 0.1, 0.3, 0.5, 0.9, 1.2], [-0.5, 0.4, 0.8, 1.1, 1.2, 1.6]];
-    const base = models.map(model => model.predict(dense(raw)).data);
-    const heldout = Array.from(meta.predict(dense(raw.map((_, i) => base.map(column => column[i])))).data);
+    const heldout = Array.from(fitted.predict(queryIds, queryFeatures).data);
     assert.ok(heldout.every(Number.isFinite));
     const affine = models.map(model => model.inputAffineCoefficients());
     const metaAffine = meta.affineCoefficients();
@@ -335,5 +341,5 @@ try {
       compressed_q_prediction: compact,
       q_raw: raw.flat(), q_prediction: heldout, x_train: features.sample_ids.map(id => x.get(id)),
     })}\n`);
-  } finally { meta.dispose(); models.forEach(model => model.dispose()); }
+  } finally { fitted.close(); meta.dispose(); models.forEach(model => model.dispose()); }
 } finally { ridgeStackController.close(); }

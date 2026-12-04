@@ -413,3 +413,77 @@ export class N4mWasmRegressionController {
     this.closed = true;
   }
 }
+
+/** Fit the selected base recipes and the meta recipe on DAG-ML's OOF design. */
+export function refitMethodsNestedStack({ methods, request, selection, resolveTrainingFeatures, metaSteps }) {
+  const { features, targets } = selection.calibration;
+  const sampleIds = ids(features.sample_ids, "Calibration");
+  sameIds(sampleIds, request.outer_folds.sample_ids, "Calibration partition");
+  requireCondition(targets.level === "sample" && targets.unit_ids.every(unit => unit.level === "sample") &&
+    targets.target_names.length === 1 && targets.target_names[0] === request.target_name &&
+    (targets.validity_masks == null || targets.validity_masks.every(row => row.every(Boolean))),
+  "Nested stack refit requires the selected, complete single target");
+  sameIds(targets.unit_ids.map(unit => unit.id), sampleIds, "Calibration targets");
+  const stackRows = (rows, cols) => matrix({
+    data: Float64Array.from(rows.flat()), rows: rows.length, cols,
+  }, sampleIds, "Calibration");
+  const y = stackRows(targets.values, 1);
+  const x = stackRows(features.values, features.columns.length);
+  const branches = new Map(request.branches.map(branch => [
+    `${branch.target_node}__${request.target_name}`, branch,
+  ]));
+  requireCondition(branches.size === request.branches.length && x.cols === branches.size &&
+    new Set(features.columns).size === branches.size && features.columns.every(column => branches.has(column)),
+  "Calibration columns must identify every declared branch exactly once");
+  const models = new Map();
+  let meta;
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    meta?.dispose();
+    for (const model of models.values()) model.dispose();
+    models.clear();
+  };
+  try {
+    for (const column of features.columns) {
+      const branch = branches.get(column);
+      const id = branch.target_node;
+      requireCondition(branch.graph.nodes.length === 1 && (branch.graph.edges?.length ?? 0) === 0,
+        "Nested stack refit requires one Methods role pipeline node per branch");
+      const node = branch.graph.nodes[0];
+      const winner = selection.branches[id].full_fit.decision.selected_candidate_id;
+      const picked = branch.candidates.find(candidate => candidate.candidate_id === winner);
+      requireCondition(node.id === id && picked, "Selected stack branch must name a declared node and candidate");
+      const rows = resolveTrainingFeatures({ nodeId: id, sampleIds: [...sampleIds] });
+      sameIds(rows.sampleIds, sampleIds, "Base calibration");
+      const model = methods.RolePipeline.fromSteps(recipe({ params: { ...node.params, ...picked.params } }, node.operator));
+      models.set(id, model);
+      model.fit(matrix(rows.matrix, sampleIds, "Base calibration"), y, rows.featureNames);
+    }
+    meta = methods.RolePipeline.fromSteps(metaSteps);
+    meta.fit(x, y);
+    return {
+      predict(queryIds, resolveFeatures) {
+        requireCondition(!closed, "Nested stack refit is closed");
+        const sampleIds = ids(queryIds, "Nested stack query");
+        const columns = [];
+        for (const [nodeId, model] of models) {
+          const rows = resolveFeatures({ nodeId, sampleIds: [...sampleIds] });
+          sameIds(rows.sampleIds, sampleIds, "Base query");
+          const output = matrix(model.predict(matrix(rows.matrix, sampleIds, "Base query"), rows.featureNames),
+            sampleIds, "Base prediction");
+          requireCondition(output.cols === 1, "Nested stack branches must predict one target");
+          columns.push(output.data);
+        }
+        const data = Float64Array.from({ length: sampleIds.length * columns.length }, (_, index) =>
+          columns[index % columns.length][Math.floor(index / columns.length)]);
+        return matrix(meta.predict({ data, rows: sampleIds.length, cols: columns.length }), sampleIds, "Stack prediction");
+      },
+      close,
+    };
+  } catch (error) {
+    close();
+    throw error;
+  }
+}

@@ -64,3 +64,31 @@ export declare class N4mWasmRegressionController {
   hydrate(request: ControllerArtifactRequest, payload: Uint8Array): ControllerModelHandle;
   close(): void;
 }
+
+export interface MethodsNestedStackRefitOptions {
+  methods: MethodsRegressionControllerOptions["methods"];
+  request: {
+    target_name: string;
+    outer_folds: { sample_ids: string[] };
+    branches: Array<{
+      target_node: string;
+      graph: { nodes: Array<{ id: string; params: Record<string, unknown>;
+        operator: MethodsRegressionControllerOptions["operators"][string] }>; edges?: unknown[] };
+      candidates: Array<{ candidate_id: string; params: Record<string, unknown> }>;
+    }>;
+  };
+  selection: {
+    branches: Record<string, { full_fit: { decision: { selected_candidate_id: string } } }>;
+    calibration: {
+      features: { sample_ids: string[]; columns: string[]; values: number[][] };
+      targets: { level: string; target_names: string[]; unit_ids: Array<{ id: string; level: string }>;
+        values: number[][]; validity_masks?: boolean[][] | null };
+    };
+  };
+  resolveTrainingFeatures(request: { nodeId: string; sampleIds: string[] }): HostRows;
+  metaSteps: NonNullable<MethodsRegressionControllerOptions["operators"][string]["steps"]>;
+}
+export declare function refitMethodsNestedStack(options: MethodsNestedStackRefitOptions): {
+  predict(queryIds: string[], resolveFeatures: MethodsNestedStackRefitOptions["resolveTrainingFeatures"]): HostMatrix;
+  close(): void;
+};

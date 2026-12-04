@@ -265,6 +265,17 @@ declared fit-scope partition. To tune the meta model, resolve its features
 against `calibration.features` by sample ID and use the same calibration
 targets. This selection uses only the supplied OOF table and fit folds.
 
+To fit the selected deployable stack in a browser or Node worker, import
+`refitMethodsNestedStack` from the package's `n4m-controller` export. Pass the
+request and outcome of `execute_nested_stack_selection_json`, a synchronous
+resolver for full-cohort raw features by branch and sample ID, and the final
+meta Methods steps. The helper refits each selected base on its full cohort,
+fits the meta pipeline on the OOF calibration columns, and returns a model
+with `predict(queryIds, resolveFeatures)` and `close()`. Each branch must be
+one Methods role pipeline node and predict one target. The resolver must
+return matrices in the supplied identity order. The returned model owns its
+Methods pipelines until closed.
+
 The optimizer snapshot uses `dagml.n4m.wasm-hpo.v2` with `committed_json` and `prepared_json` raw checkpoint strings. Persist these strings unchanged and pass `committedJson` to resume. The `committed` and `prepared` getters are inspection views; do not reserialize them for persistence or recovery. Version 1 snapshots are not accepted.
 Pruning dispatchers receive `{kind, task, fold_index}` and must pass the raw `task` member text to the worker exports, for example `strictJson(payload, "task")`, because parsing and re-stringifying changes float tokens and fails candidate validation.
 
