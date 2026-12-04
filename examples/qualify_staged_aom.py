@@ -90,12 +90,22 @@ def identity(row: dict) -> tuple:
 
 
 def qualify(
-    seed: int, shape: tuple[int, int], staged: bool, score_mode: str, fixtures: list
+    seed: int,
+    shape: tuple[int, int],
+    staged: bool,
+    score_mode: str,
+    fixtures: list,
+    *,
+    sdk_storage: bool = False,
 ) -> dict:
     rng = np.random.default_rng(seed)
     x = rng.normal(size=shape)
     y = 0.8 * x[:, 2] - 0.6 * x[:, 3] + 0.2 * rng.normal(size=len(x))
     holdout = rng.normal(size=(7, shape[1]))
+    if sdk_storage:
+        x = x.astype(np.float32).astype(np.float64)
+        y = y.astype(np.float32).astype(np.float64)
+        holdout = holdout.astype(np.float32).astype(np.float64)
     ids = [f"sample:calibration-{index}" for index in range(len(x))]
     folds = np.arange(len(x), dtype=np.int32) % 3
     stage_chains = (
@@ -222,10 +232,13 @@ def qualify(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wasm-fixtures", type=Path)
+    parser.add_argument("--sdk-storage", action="store_true")
     options = parser.parse_args()
     fixtures: list[dict] = []
     reports = [
-        qualify(seed, shape, staged, score_mode, fixtures)
+        qualify(
+            seed, shape, staged, score_mode, fixtures, sdk_storage=options.sdk_storage
+        )
         for (seed, shape, score_mode), staged in product(
             [
                 (511, (39, 12), "cv"),
