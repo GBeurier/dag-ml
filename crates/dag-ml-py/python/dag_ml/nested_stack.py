@@ -1,0 +1,183 @@
+"""Refit a selected single-target DAG stack with native Methods pipelines."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Self
+
+if TYPE_CHECKING:
+    import numpy as np
+    from n4m.roles import RolePipeline
+
+FeatureResolver = Callable[[str, tuple[str, ...]], tuple[Sequence[str], Any]]
+
+
+def _matrix(value: Any, rows: int) -> np.ndarray:
+    import numpy as np
+
+    array = np.asarray(value, dtype=np.float64)
+    if array.ndim != 2 or array.shape[0] != rows or not array.shape[1]:
+        raise ValueError(
+            "Expected a dense feature or prediction matrix in sample order"
+        )
+    if not np.isfinite(array).all():
+        raise ValueError("Stack features, targets and predictions must be finite")
+    return array
+
+
+def _features(
+    resolve: FeatureResolver, node: str, samples: tuple[str, ...]
+) -> np.ndarray:
+    returned, values = resolve(node, samples)
+    if tuple(returned) != samples:
+        raise ValueError("Methods stack resolver returned a different sample order")
+    return _matrix(values, len(samples))
+
+
+def _stack_recipe(branch: Mapping[str, Any], selection: Mapping[str, Any]) -> list:
+    graph = branch["graph"]
+    if len(graph["nodes"]) != 1 or graph.get("edges"):
+        raise ValueError("Each stack branch requires one Methods role pipeline node")
+    node = graph["nodes"][0]
+    if node["id"] != branch["target_node"]:
+        raise ValueError("Branch node must be the selected target node")
+    winner = selection["full_fit"]["decision"]["selected_candidate_id"]
+    for candidate in branch["candidates"]:
+        if candidate["candidate_id"] == winner:
+            break
+    else:
+        raise ValueError(
+            "Selected stack candidate does not exist in the branch request"
+        )
+    operator = node["operator"]
+    kind = operator if isinstance(operator, str) else operator["type"]
+    if kind == "N4mRolePipeline":
+        steps = [
+            (
+                step.get("methodId", step.get("class")).removeprefix("n4m:"),
+                dict(step.get("params", {})),
+            )
+            for step in operator["steps"]
+        ]
+    elif kind.startswith("n4m:"):
+        steps = [(kind.removeprefix("n4m:"), {})]
+    else:
+        raise ValueError("Stack branch must declare a Methods operator")
+    if not steps:
+        raise ValueError("Stack branch has an empty pipeline")
+    steps[-1][1].update(node["params"])
+    steps[-1][1].update(candidate["params"])
+    return steps
+
+
+class FittedMethodsNestedStack:
+    """Own the stage models of a selected stack until closed."""
+
+    def __init__(self) -> None:
+        self._models: dict[str, RolePipeline] = {}
+        self._meta: RolePipeline | None = None
+
+    def predict(
+        self, sample_ids: Sequence[str], resolve_features: FeatureResolver
+    ) -> np.ndarray:
+        """Predict one target in the supplied query sample order."""
+        import numpy as np
+
+        if self._meta is None:
+            raise RuntimeError("Methods stack refit is closed")
+        samples = tuple(sample_ids)
+        if not samples or len(set(samples)) != len(samples):
+            raise ValueError("Queries require unique nonempty sample IDs")
+        predictions = [
+            _matrix(
+                model.predict(_features(resolve_features, node, samples)), len(samples)
+            )
+            for node, model in self._models.items()
+        ]
+        if any(column.shape[1] != 1 for column in predictions):
+            raise ValueError("Each stack branch must return one target")
+        return self._meta.predict(np.column_stack(predictions))
+
+    def close(self) -> None:
+        """Close each fitted native Methods pipeline."""
+        if self._meta is not None:
+            self._meta.close()
+            self._meta = None
+        for model in self._models.values():
+            model.close()
+        self._models.clear()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+
+def refit_methods_nested_stack(
+    request: Mapping[str, Any],
+    selection: Mapping[str, Any],
+    resolve_training_features: FeatureResolver,
+    meta_steps: Sequence[tuple[str, Mapping[str, Any]]],
+) -> FittedMethodsNestedStack:
+    """Refit final base pipelines and train the meta pipeline on the OOF design.
+
+    Use a DAG nested-stack selection receipt and the corresponding request.
+    The resolver receives a branch node and its declared full-fit sample IDs.
+    The meta recipe is the fixed recipe or the elected fit-only meta candidate.
+    """
+    from n4m.roles import RolePipeline
+
+    calibration = selection["calibration"]
+    features, targets = calibration["features"], calibration["targets"]
+    samples = tuple(features["sample_ids"])
+    target = request["target_name"]
+    if (
+        not samples
+        or len(set(samples)) != len(samples)
+        or samples != tuple(request["outer_folds"]["sample_ids"])
+        or targets["level"] != "sample"
+        or targets["target_names"] != [target]
+        or [(unit["level"], unit["id"]) for unit in targets["unit_ids"]]
+        != [("sample", sample) for sample in samples]
+        or not all(all(row) for row in (targets.get("validity_masks") or []))
+    ):
+        raise ValueError(
+            "Expected complete, identity-aligned single-target OOF calibration"
+        )
+    columns = features["columns"]
+    branches = {
+        f"{branch['target_node']}__{target}": branch for branch in request["branches"]
+    }
+    if (
+        len(branches) != len(request["branches"])
+        or len(set(columns)) != len(columns)
+        or set(columns) != set(branches)
+    ):
+        raise ValueError(
+            "Calibration columns must identify every declared branch exactly once"
+        )
+    x, y = (
+        _matrix(features["values"], len(samples)),
+        _matrix(targets["values"], len(samples)),
+    )
+    if x.shape[1] != len(columns) or y.shape[1] != 1:
+        raise ValueError(
+            "Calibration matrix dimensions disagree with the declared stack"
+        )
+    fitted = FittedMethodsNestedStack()
+    try:
+        for column in columns:
+            branch = branches[column]
+            node = branch["target_node"]
+            model = RolePipeline.from_steps(
+                _stack_recipe(branch, selection["branches"][node])
+            )
+            fitted._models[node] = model
+            model.fit(_features(resolve_training_features, node, samples), y)
+        fitted._meta = RolePipeline.from_steps(meta_steps)
+        fitted._meta.fit(x, y)
+        return fitted
+    except BaseException:
+        fitted.close()
+        raise

@@ -16,7 +16,7 @@ from verify_nested_stack_oracle import verify
 ROOT = Path(__file__).resolve().parents[1]
 ADAPTERS = ROOT / "examples" / "adapters"
 sys.path.insert(0, str(ADAPTERS))
-from methods_stack_process_controller import fit_query  # noqa: E402
+from methods_stack_process_controller import fit_query
 
 RIDGE = "models.regularized.ridge"
 PLS = "models.pls.pls_regression"
@@ -105,7 +105,46 @@ def branch(node, method, parameters, folds, envelope):
     }
 
 
-def run(cli: Path, folder: Path, detrend: bool, legacy_linear_alias: bool = False, wide: bool = False):
+def refit_python(request, outcome, data, query, meta_alpha):
+    import copy
+
+    from dag_ml.nested_stack import refit_methods_nested_stack
+
+    native_request = copy.deepcopy(request)
+    for branch in native_request["branches"]:
+        node = branch["graph"]["nodes"][0]
+        node["params"].pop("stack_data_sha256")
+        method = node["params"].pop("method_id")
+        prefix = node["params"].pop("stack_role_prefix", [])
+        node["operator"] = {
+            "type": "N4mRolePipeline",
+            "steps": [{"methodId": step["method_id"], "params": step["params"]}
+                      for step in [*prefix, {"method_id": method, "params": {}}]],
+        }
+    query_ids = tuple(f"query:{index}" for index in range(len(query)))
+    with refit_methods_nested_stack(
+        native_request, outcome,
+        lambda _node, ids: (ids, [data[sample]["x"] for sample in ids]),
+        [(RIDGE, {"alpha": meta_alpha, "scale_x": False})],
+    ) as model:
+        prediction = model.predict(query_ids, lambda _node, ids: (ids, query))
+        try:
+            model.predict(query_ids, lambda _node, ids: (tuple(reversed(ids)), query))
+        except ValueError as error:
+            assert "sample order" in str(error)
+        else:
+            raise AssertionError("Stack accepted a mismatched query sample order")
+    try:
+        model.predict(query_ids, lambda _node, ids: (ids, query))
+    except RuntimeError as error:
+        assert "closed" in str(error)
+    else:
+        raise AssertionError("Closed stack accepted a prediction")
+    return prediction.ravel().tolist()
+
+
+def run(cli: Path, folder: Path, detrend: bool, legacy_linear_alias: bool = False,
+        wide: bool = False, python_refit: bool = False):
     data, folds = data_and_folds()
     query = QUERY
     if wide:
@@ -184,7 +223,8 @@ def run(cli: Path, folder: Path, detrend: bool, legacy_linear_alias: bool = Fals
         params.pop("stack_data_sha256")
         prefix = params.pop("stack_role_prefix", [])
         steps = [*prefix, {"method_id": model_id, "params": params}]
-        base.append(fit_query(steps, train, y, query))
+        if not python_refit:
+            base.append(fit_query(steps, train, y, query))
         report[f"{name}_scopes"] = result["outer"]["scopes"]
         report[f"{name}_final"] = result["full_fit"]["decision"]
     meta_alpha = 0.01
@@ -217,12 +257,15 @@ def run(cli: Path, folder: Path, detrend: bool, legacy_linear_alias: bool = Fals
         meta_alpha = next(candidate["params"]["alpha"] for candidate in meta_request["candidates"]
                           if candidate["candidate_id"] == meta_selection["decision"]["selected_candidate_id"])
         report["meta_selection"] = meta_selection["decision"]
-    report["q_prediction"] = [
-        row[0] for row in fit_query(
-            [{"method_id": RIDGE, "params": {"alpha": meta_alpha, "scale_x": False}}],
-            calibration["features"]["values"], y, [[a[0], b[0]] for a, b in zip(*base, strict=True)],
-        )
-    ]
+    if python_refit:
+        report["q_prediction"] = refit_python(request, outcome, data, query, meta_alpha)
+    else:
+        report["q_prediction"] = [
+            row[0] for row in fit_query(
+                [{"method_id": RIDGE, "params": {"alpha": meta_alpha, "scale_x": False}}],
+                calibration["features"]["values"], y, [[a[0], b[0]] for a, b in zip(*base, strict=True)],
+            )
+        ]
     if legacy_linear_alias:
         import numpy as np
         from n4m.ensemble import LinearRidgeStackRegressor
@@ -266,13 +309,14 @@ def main():
     parser.add_argument("--out", type=Path)
     parser.add_argument("--legacy-linear-alias", action="store_true")
     parser.add_argument("--wide", action="store_true")
+    parser.add_argument("--python-refit", action="store_true")
     args = parser.parse_args()
     if args.wide and not args.legacy_linear_alias:
         parser.error("--wide requires --legacy-linear-alias")
     reports = []
     with tempfile.TemporaryDirectory(prefix="dagml-nested-stack-") as work:
         for detrend in ((True,) if args.legacy_linear_alias else (False, True)):
-            report = run(args.binary.resolve(), Path(work), detrend, args.legacy_linear_alias, args.wide)
+            report = run(args.binary.resolve(), Path(work), detrend, args.legacy_linear_alias, args.wide, args.python_refit)
             errors = verify(report)
             print(os.environ.get("DAGML_STACK_BACKEND", "python"), report["model"], errors)
             reports.append({"observed": report, "errors": errors})

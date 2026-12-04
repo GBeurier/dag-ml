@@ -80,3 +80,12 @@ three-value grids, and the alias's ordered contiguous inner partitions.
 Add `--wide` to exercise the alias's smaller-Gram base fit route. The
 receipt includes the public alias's selected strengths, OOF matrix and
 held-out predictions alongside the DAG fit witness.
+
+In Python, `dag_ml.nested_stack.refit_methods_nested_stack` consumes the
+selected outcome and its Methods graph. The feature resolver receives a
+branch node and immutable, ordered sample IDs and returns those IDs with
+its matrix. The result is a context manager with `predict` and `close`.
+The graph branch must contain one Methods pipeline node. Transport-only
+fields used by the process example belong to the adapter, so its witness
+first projects each node to its effective native recipe. Run that witness
+with `--python-refit` and the built `dag-ml` and Methods Python wheels.
