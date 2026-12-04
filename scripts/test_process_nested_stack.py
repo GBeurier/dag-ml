@@ -52,6 +52,29 @@ def data_and_folds():
                   "sample_groups": groups, "folds": partition}
 
 
+def contiguous_inner_scopes(folds):
+    scopes = {}
+    for outer in folds["folds"]:
+        samples = outer["train_sample_ids"]
+        by_fold = {sample: index * 3 // len(samples) for index, sample in enumerate(samples)}
+        parent = outer["fold_id"]
+        scopes[parent] = {
+            "folds": {"parent_outer_fold_id": parent, "inner_fold_set": {
+                "id": f"{parent}.inner",
+                "sample_ids": samples,
+                "sample_groups": {sample: folds["sample_groups"][sample] for sample in samples},
+                "folds": [
+                    {"fold_id": f"{parent}.fit:{fold}",
+                     "train_sample_ids": [sample for sample in samples if by_fold[sample] != fold],
+                     "validation_sample_ids": [sample for sample in samples if by_fold[sample] == fold]}
+                    for fold in range(3)
+                ],
+            }},
+            "candidates": {},
+        }
+    return scopes
+
+
 def branch(node, method, parameters, folds, envelope):
     return {
         "id": f"branch:{node}",
@@ -82,8 +105,18 @@ def branch(node, method, parameters, folds, envelope):
     }
 
 
-def run(cli: Path, folder: Path, detrend: bool):
+def run(cli: Path, folder: Path, detrend: bool, legacy_linear_alias: bool = False, wide: bool = False):
     data, folds = data_and_folds()
+    query = QUERY
+    if wide:
+        def extend(row):
+            return [*row, *[value**2 for value in row], *[value**3 for value in row]]
+        for entry in data.values():
+            entry["x"] = extend(entry["x"])
+        query = [extend(row) for row in QUERY]
+    if legacy_linear_alias:
+        folds["sample_ids"] = list(data)
+        folds["sample_groups"] = {sample: sample for sample in data}
     envelope = {
         "schema_version": 1,
         "schema_fingerprint": hashlib.sha256(b"schema").hexdigest(),
@@ -115,6 +148,8 @@ def run(cli: Path, folder: Path, detrend: bool):
     request = {
         "meta_node": "meta:ridge", "target_name": "y", "outer_folds": folds, "branches": branches,
     }
+    if legacy_linear_alias:
+        request["scope_overrides"] = contiguous_inner_scopes(folds)
     for name, value in (("envelope", envelope), ("request", request)):
         (folder / f"{name}.json").write_text(json.dumps(value), encoding="utf-8")
     env = {
@@ -136,7 +171,7 @@ def run(cli: Path, folder: Path, detrend: bool):
     base = []
     report = {
         "model": "linear_ridge_stack" if detrend else "moment_stack",
-        "calibration": calibration, "folds": folds, "q_raw": QUERY, "x_train": train,
+        "calibration": calibration, "folds": folds, "q_raw": query, "x_train": train,
     }
     for name, branch_spec in zip(("ridge", method), branches, strict=True):
         node = branch_spec["target_node"]
@@ -149,7 +184,7 @@ def run(cli: Path, folder: Path, detrend: bool):
         params.pop("stack_data_sha256")
         prefix = params.pop("stack_role_prefix", [])
         steps = [*prefix, {"method_id": model_id, "params": params}]
-        base.append(fit_query(steps, train, y, QUERY))
+        base.append(fit_query(steps, train, y, query))
         report[f"{name}_scopes"] = result["outer"]["scopes"]
         report[f"{name}_final"] = result["full_fit"]["decision"]
     meta_alpha = 0.01
@@ -188,6 +223,40 @@ def run(cli: Path, folder: Path, detrend: bool):
             calibration["features"]["values"], y, [[a[0], b[0]] for a, b in zip(*base, strict=True)],
         )
     ]
+    if legacy_linear_alias:
+        import numpy as np
+        from n4m.ensemble import LinearRidgeStackRegressor
+
+        by_id = {sample: index for index, sample in enumerate(samples)}
+        alias_fold_ids = np.empty(len(samples), dtype=np.int32)
+        for index, fold in enumerate(folds["folds"]):
+            alias_fold_ids[[by_id[sample] for sample in fold["validation_sample_ids"]]] = index
+        model = LinearRidgeStackRegressor(
+            operators=["identity", ("detrend_poly", (1,))],
+            alphas=[0.03, 0.3, 3.0], meta_alphas=meta_grid,
+            cv=5, inner_cv=3, fold_ids=alias_fold_ids,
+        ).fit(train, y)
+        reference = {"heldout": model.predict(query).ravel().tolist(),
+                     "oof": model.oof_predictions_.tolist(),
+                     "base_alphas": model.selected_base_alphas_,
+                     "inner_base_alphas": model.inner_base_alphas_,
+                     "meta_alpha": model.selected_meta_alpha_}
+        np.testing.assert_allclose(reference["oof"], calibration["features"]["values"], atol=1e-10, rtol=0)
+        np.testing.assert_allclose(reference["heldout"], report["q_prediction"], atol=1e-10, rtol=0)
+        assert reference["meta_alpha"] == meta_alpha
+        candidate_values = {candidate["candidate_id"]: candidate["params"]["alpha"]
+                            for candidate in ridge_parameters}
+        assert reference["base_alphas"] == [
+            candidate_values[report[f"{name}_final"]["selected_candidate_id"]]
+            for name in ("ridge", "detrend")
+        ]
+        assert reference["inner_base_alphas"] == [
+            [candidate_values[scope["decision"]["selected_candidate_id"]]
+             for scope in report[f"{name}_scopes"]]
+            for name in ("ridge", "detrend")
+        ]
+        report["methods_alias_reference"] = reference
+        report["fit_dimensions"] = {"samples": len(train), "features": len(train[0])}
     return report
 
 
@@ -195,11 +264,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--legacy-linear-alias", action="store_true")
+    parser.add_argument("--wide", action="store_true")
     args = parser.parse_args()
+    if args.wide and not args.legacy_linear_alias:
+        parser.error("--wide requires --legacy-linear-alias")
     reports = []
     with tempfile.TemporaryDirectory(prefix="dagml-nested-stack-") as work:
-        for detrend in (False, True):
-            report = run(args.binary.resolve(), Path(work), detrend)
+        for detrend in ((True,) if args.legacy_linear_alias else (False, True)):
+            report = run(args.binary.resolve(), Path(work), detrend, args.legacy_linear_alias, args.wide)
             errors = verify(report)
             print(os.environ.get("DAGML_STACK_BACKEND", "python"), report["model"], errors)
             reports.append({"observed": report, "errors": errors})

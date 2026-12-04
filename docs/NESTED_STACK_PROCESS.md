@@ -72,3 +72,11 @@ python scripts/verify_nested_stack_oracle.py native.log wasm.log \
 
 The `nested_selection::tests` suite covers refusals for invalid fold scopes,
 masked reference targets, and OOF rows that declare the wrong outer fold.
+
+Use `--legacy-linear-alias` with the Python backend to compare the DAG
+recipe directly with Methods' public `LinearRidgeStackRegressor` on identical
+fold assignments. This uses identity and degree-one detrend, explicit
+three-value grids, and the alias's ordered contiguous inner partitions.
+Add `--wide` to exercise the alias's smaller-Gram base fit route. The
+receipt includes the public alias's selected strengths, OOF matrix and
+held-out predictions alongside the DAG fit witness.
