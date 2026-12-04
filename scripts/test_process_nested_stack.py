@@ -219,7 +219,7 @@ def run(cli: Path, folder: Path, detrend: bool, legacy_linear_alias: bool = Fals
         "--adapter", str(ADAPTERS / "methods_stack_process_controller.py"),
         "--process-timeout-ms", "60000",
     ]
-    if default_grid:
+    if default_grid or os.environ.get("DAGML_STACK_PERSIST_HOST") == "1":
         command.append("--persistent")
     outcome = json.loads(subprocess.check_output(command, env=env, text=True, timeout=900))
     calibration = outcome["calibration"]

@@ -2,7 +2,7 @@
 """DAG-ML FIT_CV transport to the public Python, R or Octave Methods roles.
 
 DAGML_STACK_DATA names a JSON object keyed by sample ID with `x` and `y`.
-DAGML_STACK_BACKEND selects python, r or octave. The Octave backend reads its
+DAGML_STACK_BACKEND selects the Methods role-fit worker. The Octave backend reads its
 package from OCTAVE_PATH. The host resolves only the fit and validation rows
 that the scheduler supplies.
 """
@@ -41,6 +41,8 @@ def _host_command(backend, folder, jsonl=False):
         invocation = "methods_stack_fit(getenv('DAGML_STACK_SPOOL'));" if jsonl else "methods_stack_fit();"
         command = ["octave-cli", "--no-gui", "--quiet", "--norc", "--eval",
                    "addpath(getenv('DAGML_STACK_ADAPTERS')); " + invocation]
+    elif backend == "cpp":
+        command = [env["DAGML_STACK_CPP_FIT"]]
     elif backend in {"rust_linked", "rust_dynamic"}:
         command = [env["DAGML_STACK_RUST_FIT"]]
     else:
@@ -140,7 +142,7 @@ def fit_query(steps: list, x: list, y: list, query: list) -> list:
         finally:
             model.close()
     payload = {"steps": steps, "x": x, "y": y, "query": query}
-    if os.environ.get("DAGML_STACK_PERSIST_HOST") == "1" or backend in {"rust_linked", "rust_dynamic"}:
+    if os.environ.get("DAGML_STACK_PERSIST_HOST") == "1" or backend in {"cpp", "rust_linked", "rust_dynamic"}:
         return _prediction_rows(_call_host(backend, payload)["prediction"])
     folder = Path(__file__).resolve().parent
     command, env = _host_command(backend, folder)
