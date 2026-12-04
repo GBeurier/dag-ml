@@ -105,7 +105,7 @@ def branch(node, method, parameters, folds, envelope):
     }
 
 
-def refit_python(request, outcome, data, query, meta_alpha, affine):
+def refit_python(request, outcome, data, query, meta_alpha, affine, response_names=None):
     import copy
 
     import numpy as np
@@ -131,6 +131,7 @@ def refit_python(request, outcome, data, query, meta_alpha, affine):
         lambda _node, ids: (ids, [data[sample]["x"] for sample in ids]),
         [(RIDGE, {"alpha": meta_alpha, "scale_x": False})],
         feature_axes=feature_axes,
+        response_names=response_names,
     ) as model:
         prediction = model.predict(query_ids, lambda _node, ids: (ids, query))
         if affine:
@@ -148,7 +149,7 @@ def refit_python(request, outcome, data, query, meta_alpha, affine):
         assert "closed" in str(error)
     else:
         raise AssertionError("Closed stack accepted a prediction")
-    return prediction.ravel().tolist(), compressed
+    return (prediction.ravel() if response_names is None else prediction).tolist(), compressed
 
 
 def run(cli: Path, folder: Path, detrend: bool, legacy_linear_alias: bool = False,

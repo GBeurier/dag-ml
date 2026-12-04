@@ -16,6 +16,8 @@ const { N4mWasmRegressionController, refitMethodsNestedStack } =
   await import(pathToFileURL(filename(dagPackage, "n4m_controller.mjs")).href);
 const receipt = JSON.parse(readFileSync(receiptPath, "utf8"));
 const { request } = receipt;
+const responseNames = receipt.responses ?? ["y"];
+const isJoint = responseNames.length > 1;
 const samples = request.outer_folds.sample_ids;
 const x = new Map(samples.map((id, i) => [id, receipt.x_train[i]]));
 const y = new Map(samples.map((id, i) => [id, receipt.selection.calibration.targets.values[i]]));
@@ -34,7 +36,7 @@ const { schema_fingerprint, plan_fingerprint, relation_fingerprint } =
   Object.values(request.branches[0].campaign.data_bindings)[0][0];
 const envelope = { schema_version: 1, schema_fingerprint, plan_fingerprint, relation_fingerprint,
   coordinator_relations: null };
-const controller = new N4mWasmRegressionController({ methods, operators,
+const controller = new N4mWasmRegressionController({ methods, operators, targetNames: responseNames,
   resolveFeatures: ({ view }) => rowsFrom(x, view.sample_ids),
   resolveTargets: ({ sampleIds }) => rowsFrom(y, sampleIds),
 });
@@ -43,22 +45,30 @@ function maxError(got, expected) {
   return Math.max(...got.map((value, i) => Math.abs(value - expected[i])));
 }
 try {
-  const selection = JSON.parse(dagMl.execute_nested_stack_selection_json(JSON.stringify(request),
-    JSON.stringify([controller.manifest(dagMl)]), JSON.stringify(envelope), controller.callback, undefined));
-  const fitted = refitMethodsNestedStack({ methods, request, selection,
+  const runtime = [JSON.stringify([controller.manifest(dagMl)]), JSON.stringify(envelope), controller.callback, undefined];
+  if (isJoint) {
+    assert.throws(() => dagMl.execute_nested_response_stack_selection_json(JSON.stringify(request),
+      JSON.stringify([...responseNames].reverse()), ...runtime), /differ from the declared responses/);
+  }
+  const selection = JSON.parse(isJoint
+    ? dagMl.execute_nested_response_stack_selection_json(JSON.stringify(request), JSON.stringify(responseNames), ...runtime)
+    : dagMl.execute_nested_stack_selection_json(JSON.stringify(request), ...runtime));
+  const fitted = refitMethodsNestedStack({ methods, request, selection, responseNames,
     resolveTrainingFeatures: ({ sampleIds }) => rowsFrom(x, sampleIds),
     metaSteps: [{ class: "n4m:models.regularized.ridge", params: { alpha: 1e-6, scale_x: false } }],
   });
   try {
     const resolveQuery = ({ sampleIds }) => rowsFrom(query, sampleIds);
-    const prediction = Array.from(fitted.predict(queryIds, resolveQuery).data);
+    const final = fitted.predict(queryIds, resolveQuery);
+    const prediction = isJoint ? Array.from({ length: final.rows }, (_, index) =>
+      Array.from(final.data.subarray(index * final.cols, (index + 1) * final.cols))) : Array.from(final.data);
     const base = fitted.predictBase(queryIds, resolveQuery);
     const baseHeldout = Array.from({ length: base.rows }, (_, index) =>
       Array.from(base.data.subarray(index * base.cols, (index + 1) * base.cols)));
     const errors = {
       oof: maxError(selection.calibration.features.values.flat(), receipt.legacy_oof.flat()),
       base_heldout: maxError(baseHeldout.flat(), receipt.legacy_base_heldout.flat()),
-      heldout: maxError(prediction, receipt.legacy_q_prediction),
+      heldout: maxError(prediction.flat(), receipt.legacy_q_prediction.flat()),
     };
     for (const [key, error] of Object.entries(errors)) assert.ok(error <= 1e-8, `${key}: ${error}`);
     const plsId = request.branches[1].target_node;

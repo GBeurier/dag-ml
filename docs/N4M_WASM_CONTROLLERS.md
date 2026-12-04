@@ -296,6 +296,12 @@ declared. Run the Node witness with `--full-default-bank` for all ten default
 views and `LinearRidgeStackRegressor()` defaults. `predictBase` returns
 held-out columns in the same order used for meta training.
 
+`execute_nested_response_stack_selection_json` takes explicit response
+names for jointly fitted regressors. Pass those names as `responseNames`
+to `refitMethodsNestedStack` so branch and meta output columns retain that
+order. The full MomentStack WASM witness uses the same script for joint and
+single responses, according to the supplied receipt.
+
 The optimizer snapshot uses `dagml.n4m.wasm-hpo.v2` with `committed_json` and `prepared_json` raw checkpoint strings. Persist these strings unchanged and pass `committedJson` to resume. The `committed` and `prepared` getters are inspection views; do not reserialize them for persistence or recovery. Version 1 snapshots are not accepted.
 Pruning dispatchers receive `{kind, task, fold_index}` and must pass the raw `task` member text to the worker exports, for example `strictJson(payload, "task")`, because parsing and re-stringifying changes float tokens and fails candidate validation.
 

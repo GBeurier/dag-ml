@@ -122,3 +122,12 @@ uses the separately declared `full_fit_folds` for that branch. The engine
 validates the separate folds against the same full training cohort. The
 WASM witness `scripts/test_wasm_full_moment_stack.mjs` accepts the emitted
 Python receipt and compares all six browser fits against that public alias.
+
+Use `--responses` with an ordered JSON vector of response names for joint
+multi-response fitting. The coordinator compares pooled response errors,
+keeps each response attached to its original sample and branch, and refuses
+a different response order from a controller. MomentStack's two-target
+witness is enabled with `--multi-response`; it uses one joint fit for each
+of the six bases, including PLS2, and fits the meta estimator on the joint
+OOF matrix. The historical single-target request and receipt use their
+existing wire shape.

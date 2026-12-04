@@ -188,6 +188,8 @@ class FittedMethodsNestedStack:
         self._models: dict[str, RolePipeline] = {}
         self._meta: RolePipeline | None = None
         self._feature_axes: dict[str, tuple[str, ...]] = {}
+        self._columns: list[tuple[str, int]] = []
+        self._response_width = 1
 
     def predict(
         self, sample_ids: Sequence[str], resolve_features: FeatureResolver
@@ -200,15 +202,23 @@ class FittedMethodsNestedStack:
         samples = tuple(sample_ids)
         if not samples or len(set(samples)) != len(samples):
             raise ValueError("Queries require unique nonempty sample IDs")
-        predictions = [
-            _matrix(
+        predictions = {
+            node: _matrix(
                 model.predict(_features(resolve_features, node, samples)), len(samples)
             )
             for node, model in self._models.items()
-        ]
-        if any(column.shape[1] != 1 for column in predictions):
-            raise ValueError("Each stack branch must return one target")
-        return self._meta.predict(np.column_stack(predictions))
+        }
+        if any(
+            values.shape[1] != self._response_width for values in predictions.values()
+        ):
+            raise ValueError(
+                "Stack branch output width differs from the declared responses"
+            )
+        return self._meta.predict(
+            np.column_stack(
+                [predictions[node][:, column] for node, column in self._columns]
+            )
+        )
 
     def export_affine(self) -> tuple[np.ndarray, np.ndarray]:
         """Export coefficients and intercept for one declared shared raw axis."""
@@ -224,7 +234,11 @@ class FittedMethodsNestedStack:
             raise ValueError(
                 "Affine stack export requires the same declared raw feature axis for every branch"
             )
-        base = [model.input_affine_coefficients() for model in self._models.values()]
+        if self._response_width != 1:
+            raise ValueError("Affine stack export requires one target")
+        base = [
+            self._models[node].input_affine_coefficients() for node, _ in self._columns
+        ]
         head, intercept = self._meta.input_affine_coefficients()
         if any(
             coefficients.shape[1] != 1 for coefficients, _ in base
@@ -263,6 +277,7 @@ def refit_methods_nested_stack(
     meta_steps: Sequence[tuple[str, Mapping[str, Any]]],
     *,
     feature_axes: Mapping[str, Sequence[str]] | None = None,
+    response_names: Sequence[str] | None = None,
 ) -> FittedMethodsNestedStack:
     """Refit final base pipelines and train the meta pipeline on the OOF design.
 
@@ -277,49 +292,51 @@ def refit_methods_nested_stack(
     calibration = selection["calibration"]
     features, targets = calibration["features"], calibration["targets"]
     samples = tuple(features["sample_ids"])
-    target = request["target_name"]
+    names = [request["target_name"]] if response_names is None else list(response_names)
     if (
         not samples
         or len(set(samples)) != len(samples)
         or samples != tuple(request["outer_folds"]["sample_ids"])
         or targets["level"] != "sample"
-        or targets["target_names"] != [target]
+        or not names
+        or len(set(names)) != len(names)
+        or not all(names)
+        or targets["target_names"] != names
         or [(unit["level"], unit["id"]) for unit in targets["unit_ids"]]
         != [("sample", sample) for sample in samples]
         or not all(all(row) for row in (targets.get("validity_masks") or []))
     ):
-        raise ValueError(
-            "Expected complete, identity-aligned single-target OOF calibration"
-        )
+        raise ValueError("Expected complete, identity-aligned OOF calibration")
     columns = features["columns"]
-    branches = {
-        f"{branch['target_node']}__{target}": branch for branch in request["branches"]
+    branches = {branch["target_node"]: branch for branch in request["branches"]}
+    by_column = {
+        f"{node}__{target}": (node, column)
+        for node in branches
+        for column, target in enumerate(names)
     }
     if (
         len(branches) != len(request["branches"])
         or len(set(columns)) != len(columns)
-        or set(columns) != set(branches)
+        or set(columns) != set(by_column)
     ):
         raise ValueError(
-            "Calibration columns must identify every declared branch exactly once"
+            "Calibration columns must identify every branch response exactly once"
         )
     x, y = (
         _matrix(features["values"], len(samples)),
         _matrix(targets["values"], len(samples)),
     )
-    if x.shape[1] != len(columns) or y.shape[1] != 1:
+    if x.shape[1] != len(columns) or y.shape[1] != len(names):
         raise ValueError(
             "Calibration matrix dimensions disagree with the declared stack"
         )
-    if feature_axes is not None and set(feature_axes) != {
-        branch["target_node"] for branch in branches.values()
-    }:
+    if feature_axes is not None and set(feature_axes) != set(branches):
         raise ValueError("Declare one raw feature axis for each branch")
     fitted = FittedMethodsNestedStack()
+    fitted._columns = [by_column[column] for column in columns]
+    fitted._response_width = len(names)
     try:
-        for column in columns:
-            branch = branches[column]
-            node = branch["target_node"]
+        for node, branch in branches.items():
             model = RolePipeline.from_steps(
                 _stack_recipe(branch, selection["branches"][node])
             )

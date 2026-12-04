@@ -122,6 +122,10 @@ def _call_host(backend, payload):
 
 
 
+def _prediction_rows(values):
+    return [value if isinstance(value, list) else [value] for value in values]
+
+
 def fit_query(steps: list, x: list, y: list, query: list) -> list:
     """Fit one concrete role pipeline and predict its query on the selected host."""
     backend = os.environ.get("DAGML_STACK_BACKEND", "python")
@@ -137,7 +141,7 @@ def fit_query(steps: list, x: list, y: list, query: list) -> list:
             model.close()
     payload = {"steps": steps, "x": x, "y": y, "query": query}
     if os.environ.get("DAGML_STACK_PERSIST_HOST") == "1" or backend in {"rust_linked", "rust_dynamic"}:
-        return [[value] for value in _call_host(backend, payload)["prediction"]]
+        return _prediction_rows(_call_host(backend, payload)["prediction"])
     folder = Path(__file__).resolve().parent
     command, env = _host_command(backend, folder)
     with tempfile.TemporaryDirectory(prefix="dagml-stack-fit-") as work:
@@ -148,7 +152,7 @@ def fit_query(steps: list, x: list, y: list, query: list) -> list:
                                 timeout=45, check=False)
         if result.returncode:
             raise RuntimeError(result.stderr.strip() or f"{backend} fit failed")
-        return [[value] for value in json.loads(result.stdout)]
+        return _prediction_rows(json.loads(result.stdout))
 
 
 def invoke(task: dict) -> dict:
@@ -171,12 +175,13 @@ def invoke(task: dict) -> dict:
     predictions = fit_query(steps, [data[id]["x"] for id in fit], [data[id]["y"] for id in fit],
                             [data[id]["x"] for id in validation])
     result = build_result(task)
-    if len(predictions) != len(validation) or any(len(row) != 1 for row in predictions):
-        raise ValueError("Methods stack fit must return one prediction per validation sample")
-    result["predictions"][0]["values"] = predictions
+    target_names = json.loads(os.environ.get("DAGML_STACK_TARGET_NAMES", '["y"]'))
+    if len(predictions) != len(validation) or any(len(row) != len(target_names) for row in predictions):
+        raise ValueError("Methods stack fit must return every response for each validation sample")
+    result["predictions"][0].update(values=predictions, target_names=target_names)
     result["regression_targets"] = [{
         "level": "sample", "unit_ids": [{"level": "sample", "id": id} for id in validation],
-        "values": [[data[id]["y"]] for id in validation], "target_names": ["y"],
+        "values": _prediction_rows([data[id]["y"] for id in validation]), "target_names": target_names,
     }]
     return result
 

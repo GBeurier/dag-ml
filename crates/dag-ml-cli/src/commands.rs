@@ -475,6 +475,9 @@ pub(super) enum Command {
         /// request is a nested selection declaration for that estimator.
         #[arg(long)]
         fit_only_folds: Option<PathBuf>,
+        /// Use a JSON list of the declared joint responses.
+        #[arg(long, conflicts_with = "fit_only_folds")]
+        responses: Option<PathBuf>,
         #[arg(long)]
         output: Option<PathBuf>,
     },
@@ -1763,6 +1766,7 @@ pub(super) fn run(command: Command) -> Result<()> {
             persistent,
             process_timeout_ms,
             fit_only_folds,
+            responses,
             output,
         } => {
             let manifests: Vec<dag_ml_core::ControllerManifest> =
@@ -1822,14 +1826,27 @@ pub(super) fn run(command: Command) -> Result<()> {
                             DagMlError::CampaignValidation,
                         )
                     })?;
-                let result = dag_ml_core::execute_nested_stack_selection(
-                    &request,
-                    &registry,
-                    &controllers,
-                    &provider,
-                    &dag_ml_core::BuiltinNestedSelectionMetrics,
-                )?;
-                emit_json(output.as_ref(), &result, "nested stack selection")?;
+                if let Some(responses) = responses {
+                    let names: Vec<String> = read_json(&responses, "joint response names")?;
+                    let result = dag_ml_core::execute_nested_response_stack_selection(
+                        &request,
+                        &names,
+                        &registry,
+                        &controllers,
+                        &provider,
+                        &dag_ml_core::BuiltinNestedSelectionMetrics,
+                    )?;
+                    emit_json(output.as_ref(), &result, "nested response stack selection")?;
+                } else {
+                    let result = dag_ml_core::execute_nested_stack_selection(
+                        &request,
+                        &registry,
+                        &controllers,
+                        &provider,
+                        &dag_ml_core::BuiltinNestedSelectionMetrics,
+                    )?;
+                    emit_json(output.as_ref(), &result, "nested stack selection")?;
+                }
             }
         }
         Command::RunProcessDslCvRefitBundle {

@@ -3,7 +3,7 @@ library(n4m)
 
 fit_payload <- function(payload) {
   fit <- n4m_estimator_fit(n4m_role_pipeline(payload$steps), payload$x, payload$y)
-  as.double(predict(fit, payload$query))
+  as.matrix(predict(fit, payload$query))
 }
 
 if ("--jsonl" %in% commandArgs(trailingOnly = TRUE)) {

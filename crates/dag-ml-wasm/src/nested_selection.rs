@@ -142,6 +142,46 @@ pub fn contiguous_stack_training_scopes_json(
         .map_err(|error| js_core_error(CoreDagMlError::Serialization(error)))
 }
 
+/// Select and join base models that emit a jointly fitted response vector.
+#[wasm_bindgen]
+pub fn execute_nested_response_stack_selection_json(
+    request_json: &str,
+    response_names_json: &str,
+    trusted_controller_manifests_json: &str,
+    data_envelope_json: &str,
+    js_invoke: &js_sys::Function,
+    js_metrics: Option<js_sys::Function>,
+) -> Result<String, JsValue> {
+    let request = deserialize_external_contract(
+        request_json,
+        "nested response stack request",
+        CoreDagMlError::CampaignValidation,
+    )
+    .map_err(js_core_error)?;
+    let response_names: Vec<String> = deserialize_external_contract(
+        response_names_json,
+        "joint response names",
+        CoreDagMlError::CampaignValidation,
+    )
+    .map_err(js_core_error)?;
+    with_nested_selection_host(
+        trusted_controller_manifests_json,
+        data_envelope_json,
+        js_invoke,
+        js_metrics,
+        |registry, controllers, provider, metrics| {
+            dag_ml_core::execute_nested_response_stack_selection(
+                &request,
+                &response_names,
+                registry,
+                controllers,
+                provider,
+                metrics,
+            )
+        },
+    )
+}
+
 /// Select each stack branch in nested CV, assemble aligned OOF calibration,
 /// and select the full-training branch parameters. Uses an explicit outer
 /// partition shared by every branch.

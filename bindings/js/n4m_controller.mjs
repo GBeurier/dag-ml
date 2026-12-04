@@ -415,26 +415,28 @@ export class N4mWasmRegressionController {
 }
 
 /** Fit the selected base recipes and the meta recipe on DAG-ML's OOF design. */
-export function refitMethodsNestedStack({ methods, request, selection, resolveTrainingFeatures, metaSteps }) {
+export function refitMethodsNestedStack({ methods, request, selection, resolveTrainingFeatures, metaSteps,
+  responseNames = [request.target_name] }) {
   const { features, targets } = selection.calibration;
   const sampleIds = ids(features.sample_ids, "Calibration");
   sameIds(sampleIds, request.outer_folds.sample_ids, "Calibration partition");
+  ids(responseNames, "Responses");
   requireCondition(targets.level === "sample" && targets.unit_ids.every(unit => unit.level === "sample") &&
-    targets.target_names.length === 1 && targets.target_names[0] === request.target_name &&
+    targets.target_names.length === responseNames.length && targets.target_names.every((name, i) => name === responseNames[i]) &&
     (targets.validity_masks == null || targets.validity_masks.every(row => row.every(Boolean))),
-  "Nested stack refit requires the selected, complete single target");
+  "Nested stack refit requires complete declared responses");
   sameIds(targets.unit_ids.map(unit => unit.id), sampleIds, "Calibration targets");
   const stackRows = (rows, cols) => matrix({
     data: Float64Array.from(rows.flat()), rows: rows.length, cols,
   }, sampleIds, "Calibration");
-  const y = stackRows(targets.values, 1);
+  const y = stackRows(targets.values, responseNames.length);
   const x = stackRows(features.values, features.columns.length);
-  const branches = new Map(request.branches.map(branch => [
-    `${branch.target_node}__${request.target_name}`, branch,
-  ]));
-  requireCondition(branches.size === request.branches.length && x.cols === branches.size &&
-    new Set(features.columns).size === branches.size && features.columns.every(column => branches.has(column)),
-  "Calibration columns must identify every declared branch exactly once");
+  const branches = new Map(request.branches.map(branch => [branch.target_node, branch]));
+  const byColumn = new Map([...branches.keys()].flatMap(id => responseNames.map((name, index) =>
+    [`${id}__${name}`, { id, index }])));
+  requireCondition(branches.size === request.branches.length && x.cols === byColumn.size &&
+    new Set(features.columns).size === byColumn.size && features.columns.every(column => byColumn.has(column)),
+  "Calibration columns must identify every branch response exactly once");
   const models = new Map();
   const featureAxes = new Map();
   let meta;
@@ -447,9 +449,7 @@ export function refitMethodsNestedStack({ methods, request, selection, resolveTr
     models.clear();
   };
   try {
-    for (const column of features.columns) {
-      const branch = branches.get(column);
-      const id = branch.target_node;
+    for (const [id, branch] of branches) {
       requireCondition(branch.graph.nodes.length === 1 && (branch.graph.edges?.length ?? 0) === 0,
         "Nested stack refit requires one Methods role pipeline node per branch");
       const node = branch.graph.nodes[0];
@@ -468,17 +468,20 @@ export function refitMethodsNestedStack({ methods, request, selection, resolveTr
     function predictBase(queryIds, resolveFeatures) {
       requireCondition(!closed, "Nested stack refit is closed");
       const sampleIds = ids(queryIds, "Nested stack query");
-      const columns = [];
+      const predictions = new Map();
       for (const [nodeId, model] of models) {
         const rows = resolveFeatures({ nodeId, sampleIds: [...sampleIds] });
         sameIds(rows.sampleIds, sampleIds, "Base query");
         const output = matrix(model.predict(matrix(rows.matrix, sampleIds, "Base query"), rows.featureNames),
           sampleIds, "Base prediction");
-        requireCondition(output.cols === 1, "Nested stack branches must predict one target");
-        columns.push(output.data);
+        requireCondition(output.cols === responseNames.length, "Stack branch width differs from the declared responses");
+        predictions.set(nodeId, output.data);
       }
-      const data = Float64Array.from({ length: sampleIds.length * columns.length }, (_, index) =>
-        columns[index % columns.length][Math.floor(index / columns.length)]);
+      const columns = features.columns.map(column => byColumn.get(column));
+      const data = Float64Array.from({ length: sampleIds.length * columns.length }, (_, index) => {
+        const column = columns[index % columns.length];
+        return predictions.get(column.id)[Math.floor(index / columns.length) * responseNames.length + column.index];
+      });
       return { data, rows: sampleIds.length, cols: columns.length };
     }
     return {
@@ -492,7 +495,9 @@ export function refitMethodsNestedStack({ methods, request, selection, resolveTr
         const axes = [...featureAxes.values()];
         requireCondition(axes.every(axis => JSON.stringify(axis) === JSON.stringify(axes[0])),
           "Affine stack export requires the same raw feature axis for every branch");
-        const base = [...models.values()].map(model => model.inputAffineCoefficients());
+        const columnOrder = features.columns.map(column => byColumn.get(column).id);
+        requireCondition(responseNames.length === 1, "Affine stack export requires one target");
+        const base = columnOrder.map(id => models.get(id).inputAffineCoefficients());
         const width = base[0].nFeaturesIn;
         requireCondition(base.every(model => model.nFeaturesIn === width && model.coefficients.cols === 1),
           "Affine stack export requires a common raw feature width and one target");

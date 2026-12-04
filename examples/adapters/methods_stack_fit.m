@@ -34,5 +34,5 @@ model = n4m.RolePipeline(payload.steps);
 cleanup = onCleanup(@() model.close());
 model.fit(payload.x, payload.y);
 values = model.predict(payload.query);
-predicted = num2cell(values(:));
+predicted = num2cell(values, 2);
 end
