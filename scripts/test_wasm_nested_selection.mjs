@@ -265,6 +265,7 @@ const ridgeStackController = new N4mWasmRegressionController({
 });
 const useDefaultGrid = process.argv.includes("--default-grid");
 const wideProfile = process.argv.includes("--wide");
+const explicitAlias = process.argv.includes("--explicit-alias");
 let linearRequest = {
   ...stackRequest,
   branches: [detrendRequest, ridgeRequest],
@@ -275,7 +276,7 @@ let linearRequest = {
     })) },
   }])),
 };
-if (useDefaultGrid) {
+if (useDefaultGrid || explicitAlias) {
   const defaultGroups = Object.fromEntries(ids.map(id => [id, id]));
   const outer = structuredClone(stackRequest.outer_folds);
   outer.sample_ids = [...ids];
@@ -285,10 +286,15 @@ if (useDefaultGrid) {
     for (const [id, row] of x) x.set(id, wider(row));
     for (const [id, row] of query) query.set(id, wider(row));
   }
-  linearRequest = prepareLinearRidgeStackRequest({ methods, dagMl, resolveRawFeatures: trainFeatures,
-    request: { ...stackRequest, outer_folds: outer, branches: [detrendRequest, ridgeRequest]
-      .map(branch => ({ ...branch, sample_groups: defaultGroups })) },
-  });
+  const template = { ...stackRequest, outer_folds: outer, branches: [detrendRequest, ridgeRequest]
+    .map(branch => ({ ...branch, sample_groups: defaultGroups })) };
+  if (useDefaultGrid) {
+    linearRequest = prepareLinearRidgeStackRequest({ methods, dagMl, resolveRawFeatures: trainFeatures, request: template });
+  } else {
+    const scopes = JSON.parse(dagMl.contiguous_stack_training_scopes_json(JSON.stringify(outer), 3));
+    linearRequest = { ...template, scope_overrides: Object.fromEntries(Object.entries(scopes)
+      .map(([fold, folds]) => [fold, { folds, candidates: {} }])) };
+  }
 }
 if (process.argv.includes("--full-default-bank")) {
   const bank = [

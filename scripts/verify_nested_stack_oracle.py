@@ -269,6 +269,36 @@ def verify_full_default_bank(report: dict) -> dict:
     }
 
 
+def verify_full_moment(report: dict) -> dict:
+    """Verify the complete default Moment comparison from its raw host receipt."""
+    request, selection = report["request"], report["selection"]
+    names = report.get("responses", ["y"])
+    calibration = selection["calibration"]
+    assert calibration["targets"]["target_names"] == names
+    assert calibration["features"]["sample_ids"] == request["outer_folds"]["sample_ids"]
+    branches = request["branches"]
+    assert [branch["target_node"].rsplit(":", 1)[-1] for branch in branches] == [
+        "ridge", "pls", "pcr", "continuum", "ecr", "cppls",
+    ]
+    assert calibration["features"]["columns"] == [
+        f"{branch['target_node']}__{name}" for branch in branches for name in names
+    ]
+    pls = selection["branches"][branches[1]["target_node"]]["full_fit"]["decision"]
+    assert pls["selected_candidate_id"] == report["legacy_full_fit_pls_choice"]
+    arrays = {
+        "oof": (calibration["features"]["values"], report["legacy_oof"]),
+        "base_heldout": (report["base_heldout"], report["legacy_base_heldout"]),
+        "heldout": (report["q_prediction"], report["legacy_q_prediction"]),
+    }
+    errors = {}
+    for key, (actual, expected) in arrays.items():
+        np.testing.assert_allclose(actual, expected, atol=1e-8, rtol=0)
+        errors[key] = float(np.max(np.abs(np.asarray(actual) - expected)))
+    if len(names) > 1:
+        assert "differ from the declared responses" in report["expected_refusal"]["message"]
+    return {"alias": "n4m.ensemble.MomentStack", "max_abs_errors": errors}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", nargs="+", type=Path)

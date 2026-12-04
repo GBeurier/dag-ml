@@ -139,6 +139,7 @@ def run(cli, folder, multi_response):
            if multi_response else {}),
         "base_heldout": base_heldout, "q_prediction": prediction,
         "legacy_base_heldout": base_reference.tolist(), "legacy_q_prediction": expected.tolist(),
+        "legacy_full_fit_pls_choice": f"components:{legacy.base_models_[1].get_diagnostics()['n_components']}",
         "legacy_oof": legacy.base_oof_predictions_.tolist(), "errors": errors,
     }
 
