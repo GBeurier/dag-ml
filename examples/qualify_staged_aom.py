@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 from itertools import product
+from pathlib import Path
 
 import numpy as np
 from adapters.methods_staged_selection import MethodsStagedSelection
@@ -87,7 +89,9 @@ def identity(row: dict) -> tuple:
     return chain, row["head"], float(row["param"])
 
 
-def qualify(seed: int, shape: tuple[int, int], staged: bool) -> dict:
+def qualify(
+    seed: int, shape: tuple[int, int], staged: bool, score_mode: str, fixtures: list
+) -> dict:
     rng = np.random.default_rng(seed)
     x = rng.normal(size=shape)
     y = 0.8 * x[:, 2] - 0.6 * x[:, 3] + 0.2 * rng.normal(size=len(x))
@@ -100,6 +104,8 @@ def qualify(seed: int, shape: tuple[int, int], staged: bool) -> dict:
         else {"only": ["identity", "difference", "detrend"]}
     )
     request = plan(stage_chains, ids, folds)
+    for screen in request["screens"]:
+        screen["policy"]["pls_score_mode"] = score_mode
     shuffled = rng.permutation(len(ids))
     controller = MethodsStagedSelection(
         [ids[index] for index in shuffled], x[shuffled], y[shuffled]
@@ -109,6 +115,7 @@ def qualify(seed: int, shape: tuple[int, int], staged: bool) -> dict:
     )
     expected_params = dict(
         cv=3,
+        pls_score_mode=score_mode,
         fold_ids=folds,
         ridge_lambdas=GRIDS["ridge"],
         pls_components=GRIDS["pls"],
@@ -185,8 +192,20 @@ def qualify(seed: int, shape: tuple[int, int], staged: bool) -> dict:
     prediction = controller.models[outcome["model"]["handle"]].predict(holdout)
     expected_prediction = expected_model.predict(holdout)
     np.testing.assert_array_equal(prediction, expected_prediction)
+    fixtures.append(
+        {
+            "request": request,
+            "calibration_ids": [ids[index] for index in shuffled],
+            "x": x[shuffled].tolist(),
+            "y": y[shuffled].tolist(),
+            "holdout": holdout.tolist(),
+            "outcome": outcome,
+            "predictions": prediction.reshape(-1).tolist(),
+        }
+    )
     return {
         "staged": staged,
+        "screening": score_mode,
         "shape": shape,
         "seed": seed,
         "scope": outcome["fold_set_fingerprint"],
@@ -201,10 +220,21 @@ def qualify(seed: int, shape: tuple[int, int], staged: bool) -> dict:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--wasm-fixtures", type=Path)
+    options = parser.parse_args()
+    fixtures: list[dict] = []
     reports = [
-        qualify(seed, shape, staged)
-        for (seed, shape), staged in product(
-            [(511, (39, 12)), (709, (24, 35))], (False, True)
+        qualify(seed, shape, staged, score_mode, fixtures)
+        for (seed, shape, score_mode), staged in product(
+            [
+                (511, (39, 12), "cv"),
+                (511, (39, 12), "gcv_proxy"),
+                (709, (24, 35), "cv"),
+            ],
+            (False, True),
         )
     ]
+    if options.wasm_fixtures:
+        options.wasm_fixtures.write_text(json.dumps(fixtures), encoding="utf-8")
     print(json.dumps(reports, indent=2))
