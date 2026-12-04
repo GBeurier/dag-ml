@@ -171,11 +171,7 @@ pub(super) fn execute_staged_selection_process(
     process_timeout_ms: u64,
 ) -> Result<()> {
     let request_json = std::fs::read_to_string(request).context("read staged selection request")?;
-    let request: dag_ml_core::StagedSelectionRequest = dag_ml_core::deserialize_external_contract(
-        &request_json,
-        "staged selection request",
-        DagMlError::CampaignValidation,
-    )?;
+    let request = dag_ml_core::parse_staged_selection_request(&request_json)?;
     let controller = ControllerId::new("controller:staged.selection")?;
     let timeout = Duration::from_millis(process_timeout_ms);
     let mut session = None;

@@ -1044,3 +1044,47 @@ uses a persistent `--jsonl` subprocess. The process receives one task per line
 and replies with one JSON result per line, with diagnostics on standard error.
 Fitted handle lifetime follows the host controller. Process-local objects end
 with the process unless its controller exports an owner artifact.
+
+## Portable explicit AOM campaign recipes
+
+The staged-selection entry points in Python, WASM, C and the CLI also accept
+`AomCampaignRecipe` V1. Rust callers can lower it with
+`AomCampaignRecipe::lower()` or use `parse_staged_selection_request` to admit
+either shape. The `method_id` is one of these Methods operations.
+
+- `aom_pop.aom_chain_screen_refit` requires one declared stage.
+- `aom_pop.aom_staged_chain_campaign` accepts one or more declared stages.
+
+Recipes carry a calibration `FoldSet`, a `chains` object keyed by stable
+chain IDs, an ordered `stages` list, and a `fit` object with explicit
+`center_x`, `scale_x`, `center_y`, `scale_y` and optional refit
+`moment_policy`. Each chain is an ordered list of pairs
+`[operator_kind, [parameters]]` from the Methods strict-chain ABI. Each stage
+names its chain IDs in execution order and sets its Ridge and PLS grids,
+batch size, global and optional per-head quota, and optional CV or GCV-proxy
+screening and moment policies. Candidate IDs stay stable across overlapping
+stages. The complete campaign sets `refit_top_k`, optional
+`refit_per_head_top_k` and `exact_batch_size`.
+
+The same staged coordinator passes ordered candidates to the existing host
+callbacks. Candidate `params.chain` carries the numeric chain descriptor.
+Candidate `params.fit` sets the shared Methods center/scale flags and the
+moment policy for exact scoring and the final fixed fit. During screening,
+the stage moment policy overrides that value. Screening policy is applied
+only there. Methods validates numerical operator descriptors and supported
+proxy/backend combinations. Companion examples use Methods' score-only
+procedure and fixed-candidate fit. They align calibration rows by ID and
+supply no query rows or targets while scoring.
+
+This profile uses explicitly enumerated chains and a complementary
+calibration partition. The original Python APIs also expose profile/template
+expansion, scale grids, chunk checkpoint and resume with partial reports,
+backend scheduling flags, rank and preprocessing diagnostics, and offline
+audit. Those options are outside this closed recipe shape and its result
+contract. The portable operation fits the exact winner after completing all
+declared screens. Fitted model handles remain callback-local.
+
+Run `examples/qualify_staged_aom.py --public-recipe --wasm-fixtures <path>`
+to generate the named-recipe fixtures and compare with the original Python
+Methods methods. The same fixtures feed the C, WASM, R and Octave
+qualification hosts.

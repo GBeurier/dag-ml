@@ -30,7 +30,7 @@ function response = invoke(payload)
     case 'refit'
       assert(strcmp(scope, task.fold_set_fingerprint));
       candidate = task.candidate;
-      params = describe_chain(candidate.params.chain);
+      params = describe_candidate(candidate);
       params.head = candidate.group;
       params.param = candidate.params.parameter;
       model = n4m.RolePipeline({struct('method_id', 'aom_pop.aom_chain_fixed_fit', ...
@@ -49,7 +49,7 @@ function response = invoke(payload)
       reply.scores = cell(numel(task.candidates), 1);
       for j = 1:numel(task.candidates)
         candidate = task.candidates(j);
-        params = describe_chain(candidate.params.chain);
+        params = describe_candidate(candidate);
         params.chain_offsets = [0, numel(params.op_kinds)];
         params.cv = cv;
         params.heads = candidate.group;
@@ -60,8 +60,8 @@ function response = invoke(payload)
         else
           params.pls_components = candidate.params.parameter;
         endif
-        if isfield(task, 'policy') && isfield(task.policy, 'pls_score_mode')
-          params.pls_score_mode = task.policy.pls_score_mode;
+        if isfield(task, 'policy')
+          params = overlay(params, task.policy);
         endif
         result = n4m.procedure('aom_pop.aom_chain_scores', x, params, [], y, ...
                                struct('fold_ids', fold_ids));
@@ -79,17 +79,31 @@ function response = invoke(payload)
 endfunction
 endfunction
 
-function params = describe_chain(chain)
+function params = describe_candidate(candidate)
+  chain = candidate.params.chain;
   operators = struct('identity', 0, 'finite_difference', 15, 'detrend_poly', 7);
   kinds = [];
   offsets = 0;
   parameters = [];
   for j = 1:rows(chain)
     entry = chain{j};
-    kinds(end+1) = operators.(entry{1});
+    kind = entry{1};
+    if ischar(kind), kind = operators.(kind); endif
+    kinds(end+1) = kind;
     parameters = [parameters, entry{2}(:).'];
     offsets(end+1) = numel(parameters);
   endfor
   params = struct('op_kinds', kinds, 'param_offsets', offsets, 'chain_params', parameters, ...
                   'scale_x', false, 'scale_y', false);
+  if isfield(candidate.params, 'fit')
+    params = overlay(params, candidate.params.fit);
+  endif
+endfunction
+
+function params = overlay(params, settings)
+  names = fieldnames(settings);
+  for j = 1:numel(names)
+    name = names{j};
+    params.(name) = settings.(name);
+  endfor
 endfunction

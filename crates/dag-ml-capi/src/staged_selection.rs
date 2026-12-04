@@ -1,6 +1,6 @@
 use super::*;
 use dag_ml_core::{
-    deserialize_external_contract, execute_staged_selection, StagedSelectionRequest,
+    deserialize_external_contract, execute_staged_selection, parse_staged_selection_request,
     StagedSelectionResult,
 };
 
@@ -31,11 +31,12 @@ pub unsafe extern "C" fn dagml_execute_staged_selection_json(
         return DagMlStatusCode::INVALID_ARGUMENT;
     };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let request: StagedSelectionRequest = match parse_json_ptr(
+        let request = match parse_external_contract_ptr(
             request_json.ptr,
             request_json.len,
             error_out,
             "staged selection request",
+            parse_staged_selection_request,
         ) {
             Ok(request) => request,
             Err(status) => return status,

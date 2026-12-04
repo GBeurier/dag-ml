@@ -84,6 +84,37 @@ def plan(
     }
 
 
+def public_request(request: dict, stage_chains: dict, staged: bool) -> dict:
+    operator_ids = {"identity": 0, "finite_difference": 15, "detrend_poly": 7}
+    alias = "aom_staged_chain_campaign" if staged else "aom_chain_screen_refit"
+    return {
+        "schema_version": 1,
+        "method_id": "aom_pop." + alias,
+        "fold_set": request["fold_set"],
+        "chains": {
+            name: [[operator_ids[operator], params] for operator, params in operators]
+            for name, operators in CHAIN_OPERATORS.items()
+        },
+        "stages": [
+            {
+                "id": screen["id"],
+                "chain_ids": stage_chains[screen["id"]],
+                "ridge_lambdas": GRIDS["ridge"],
+                "pls_components": GRIDS["pls"],
+                "batch_size": screen["batch_size"],
+                "top_k": screen["top_k"],
+                "per_head_top_k": screen["per_group_top_k"],
+                **screen["policy"],
+            }
+            for screen in request["screens"]
+        ],
+        "fit": {"center_x": True, "scale_x": False, "center_y": True, "scale_y": False},
+        "refit_top_k": request["refit_top_k"],
+        "refit_per_head_top_k": request["refit_per_group_top_k"],
+        "exact_batch_size": request["exact_batch_size"],
+    }
+
+
 def identity(row: dict) -> tuple:
     chain = tuple((name, tuple(params)) for name, params in row["chain"])
     return chain, row["head"], float(row["param"])
@@ -97,6 +128,7 @@ def qualify(
     fixtures: list,
     *,
     sdk_storage: bool = False,
+    named_recipe: bool = False,
 ) -> dict:
     rng = np.random.default_rng(seed)
     x = rng.normal(size=shape)
@@ -120,8 +152,9 @@ def qualify(
     controller = MethodsStagedSelection(
         [ids[index] for index in shuffled], x[shuffled], y[shuffled]
     )
+    recipe = public_request(request, stage_chains, staged) if named_recipe else request
     outcome = json.loads(
-        execute_staged_selection_json(json.dumps(request), controller.invoke)
+        execute_staged_selection_json(json.dumps(recipe), controller.invoke)
     )
     expected_params = dict(
         cv=3,
@@ -204,7 +237,7 @@ def qualify(
     np.testing.assert_array_equal(prediction, expected_prediction)
     fixtures.append(
         {
-            "request": request,
+            "request": recipe,
             "calibration_ids": [ids[index] for index in shuffled],
             "x": x[shuffled].tolist(),
             "y": y[shuffled].tolist(),
@@ -215,6 +248,7 @@ def qualify(
     )
     return {
         "staged": staged,
+        "method_id": recipe.get("method_id"),
         "screening": score_mode,
         "shape": shape,
         "seed": seed,
@@ -233,11 +267,18 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wasm-fixtures", type=Path)
     parser.add_argument("--sdk-storage", action="store_true")
+    parser.add_argument("--public-recipe", action="store_true")
     options = parser.parse_args()
     fixtures: list[dict] = []
     reports = [
         qualify(
-            seed, shape, staged, score_mode, fixtures, sdk_storage=options.sdk_storage
+            seed,
+            shape,
+            staged,
+            score_mode,
+            fixtures,
+            sdk_storage=options.sdk_storage,
+            named_recipe=options.public_recipe,
         )
         for (seed, shape, score_mode), staged in product(
             [

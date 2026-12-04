@@ -35,6 +35,17 @@ class MethodsStagedSelection:
         self.scale_x = scale_x
         self.models: dict[int, AOMFixedCandidateRegressor] = {}
 
+    def fit_settings(self, params: dict) -> dict:
+        return params.get(
+            "fit",
+            {
+                "center_x": True,
+                "scale_x": self.scale_x,
+                "center_y": True,
+                "scale_y": False,
+            },
+        )
+
     def invoke(self, payload: str) -> str:
         task = json.loads(payload)
         operation = task["operation"]
@@ -67,11 +78,8 @@ class MethodsStagedSelection:
                 chain=params["chain"],
                 head=candidate["group"],
                 param=params["parameter"],
-                center_x=True,
-                scale_x=self.scale_x,
-                center_y=True,
-                scale_y=False,
                 fit_mode="final_only",
+                **self.fit_settings(params),
             ).fit(*self.fit)
             handle = len(self.models) + 1
             self.models[handle] = model
@@ -106,11 +114,12 @@ class MethodsStagedSelection:
         chains_by_head = defaultdict(lambda: defaultdict(dict))
         for candidate in candidates:
             params = candidate["params"]
-            chains_by_head[candidate["group"]][json.dumps(params["chain"])][
+            settings = json.dumps(self.fit_settings(params), sort_keys=True)
+            chains_by_head[candidate["group"], settings][json.dumps(params["chain"])][
                 params["parameter"]
             ] = candidate["id"]
         scores = []
-        for head, chains in chains_by_head.items():
+        for (head, settings), chains in chains_by_head.items():
             grids = defaultdict(list)
             for chain, by_parameter in chains.items():
                 grids[tuple(sorted(by_parameter))].append(chain)
@@ -124,11 +133,7 @@ class MethodsStagedSelection:
                     ridge_lambdas=parameters if head == "ridge" else (),
                     pls_components=parameters if head == "pls" else (),
                     score_only=True,
-                    center_x=True,
-                    scale_x=self.scale_x,
-                    center_y=True,
-                    scale_y=False,
-                    **policy,
+                    **{**json.loads(settings), **policy},
                 )
                 for row in aom_candidate_table(result):
                     key = batch[row["chain_id"]]

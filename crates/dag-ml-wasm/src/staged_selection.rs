@@ -1,5 +1,7 @@
 use super::*;
-use dag_ml_core::{execute_staged_selection, StagedSelectionRequest, StagedSelectionResult};
+use dag_ml_core::{
+    execute_staged_selection, parse_staged_selection_request, StagedSelectionResult,
+};
 
 /// Execute ranked stage screening and exact candidate selection in DAG-ML.
 /// The synchronous controller receives one JSON task and returns one JSON result.
@@ -8,12 +10,7 @@ pub fn execute_staged_selection_json(
     request_json: &str,
     js_invoke: &js_sys::Function,
 ) -> Result<String, JsValue> {
-    let request: StagedSelectionRequest = deserialize_external_contract(
-        request_json,
-        "staged selection request",
-        CoreDagMlError::CampaignValidation,
-    )
-    .map_err(js_core_error)?;
+    let request = parse_staged_selection_request(request_json).map_err(js_core_error)?;
     let result = execute_staged_selection(&request, |task| {
         let payload = serde_json::to_string(&task)?;
         let value = js_invoke

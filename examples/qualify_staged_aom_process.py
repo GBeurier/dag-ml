@@ -64,12 +64,15 @@ def run(fixture: dict, command: list[str], directory: Path) -> dict:
     tolerance = 1e-10
     assert score_delta <= tolerance
     assert prediction_delta <= tolerance
+    request = fixture["request"]
+    screening = (
+        [stage["pls_score_mode"] for stage in request["stages"]]
+        if "stages" in request
+        else [screen["policy"]["pls_score_mode"] for screen in request["screens"]]
+    )
     return {
         "stages": [stage["stage_id"] for stage in actual["screens"]],
-        "screening": [
-            screen["policy"]["pls_score_mode"]
-            for screen in fixture["request"]["screens"]
-        ],
+        "screening": screening,
         "shape": [len(fixture["x"]), len(fixture["x"][0])],
         "winner": actual["winner"]["candidate_id"],
         "retained": [row["candidate_id"] for row in actual["exact_scores"]],

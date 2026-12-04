@@ -5,12 +5,18 @@ library(n4m)
 calibration <- jsonlite::fromJSON(Sys.getenv("AOM_CALIBRATION"))
 input <- file("stdin", open = "r")
 operators <- c(identity = 0L, finite_difference = 15L, detrend_poly = 7L)
-describe_chain <- function(chain) {
+describe_candidate <- function(candidate) {
+  chain <- candidate$params$chain
   parameters <- lapply(chain, function(op) as.numeric(op[[2]]))
-  list(op_kinds = as.integer(operators[vapply(chain, `[[`, "", 1)]),
-       param_offsets = c(0L, cumsum(lengths(parameters))),
-       chain_params = as.numeric(unlist(parameters)),
-       scale_x = FALSE, scale_y = FALSE)
+  kinds <- vapply(chain, function(op) {
+    kind <- op[[1]]
+    if (is.character(kind)) as.integer(operators[kind]) else as.integer(kind)
+  }, integer(1))
+  defaults <- list(op_kinds = kinds,
+                   param_offsets = c(0L, cumsum(lengths(parameters))),
+                   chain_params = as.numeric(unlist(parameters)),
+                   scale_x = FALSE, scale_y = FALSE)
+  if (is.null(candidate$params$fit)) defaults else modifyList(defaults, candidate$params$fit)
 }
 
 repeat {
@@ -32,7 +38,7 @@ repeat {
     stopifnot(identical(scope, task$fold_set_fingerprint))
     candidate <- task$candidate
     model <- do.call(n4m_aom_chain_fixed_fit,
-      c(describe_chain(candidate$params$chain),
+      c(describe_candidate(candidate),
         list(head = candidate$group, param = candidate$params$parameter)))
     model <- n4m_estimator_fit(model, x, y)
     holdout <- jsonlite::fromJSON(Sys.getenv("AOM_HOLDOUT"))
@@ -46,9 +52,10 @@ repeat {
               task$operation %in% c("screen", "exact_score"))
     reply$operation <- "scores"
     reply$scores <- lapply(task$candidates, function(candidate) {
-      params <- describe_chain(candidate$params$chain)
+      params <- describe_candidate(candidate)
       ridge <- candidate$group == "ridge"
-      role <- do.call(n4m_aom_chain_scores, c(params, task$policy, list(
+      if (!is.null(task$policy)) params <- modifyList(params, task$policy)
+      role <- do.call(n4m_aom_chain_scores, c(params, list(
         chain_offsets = c(0L, length(params$op_kinds)), cv = length(each),
         heads = candidate$group,
         ridge_lambdas = if (ridge) candidate$params$parameter else numeric(),

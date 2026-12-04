@@ -1,6 +1,6 @@
 use super::*;
 use dag_ml_core::{
-    deserialize_external_contract, execute_staged_selection, StagedSelectionRequest,
+    deserialize_external_contract, execute_staged_selection, parse_staged_selection_request,
     StagedSelectionResult,
 };
 
@@ -11,12 +11,7 @@ pub fn execute_staged_selection_json(
     request_json: &str,
     invoke: &Bound<'_, PyAny>,
 ) -> PyResult<String> {
-    let request: StagedSelectionRequest = deserialize_external_contract(
-        request_json,
-        "staged selection request",
-        CoreDagMlError::CampaignValidation,
-    )
-    .map_err(py_core_error)?;
+    let request = parse_staged_selection_request(request_json).map_err(py_core_error)?;
     let mut callback_error = None;
     let result = execute_staged_selection(&request, |task| {
         let payload = serde_json::to_string(&task)?;

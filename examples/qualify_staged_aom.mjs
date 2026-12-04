@@ -23,7 +23,7 @@ const describeChain = (chain) => {
     const op_kinds = chain.map(([name, parameters]) => {
         chain_params.push(...parameters);
         param_offsets.push(chain_params.length);
-        const kind = operators.get(name);
+        const kind = Number.isInteger(name) ? name : operators.get(name);
         assert.notEqual(kind, undefined, name);
         return kind;
     });
@@ -62,7 +62,7 @@ function run(fixture) {
         if (task.operation === "refit") {
             const { id, group, params } = task.candidate;
             model = new methods.AOMFixedCandidate({
-                ...describeChain(params.chain), ...scale,
+                ...describeChain(params.chain), ...scale, ...params.fit,
                 head: group, param: params.parameter,
             }).fit(x, y);
             return reply("fitted", {
@@ -74,7 +74,7 @@ function run(fixture) {
         const scores = task.candidates.map(({ id, group, params }) => {
             const chain = describeChain(params.chain);
             const result = new methods.AomChainScores({
-                ...chain, ...scale, ...task.policy,
+                ...chain, ...scale, ...params.fit, ...task.policy,
                 chain_offsets: [0, chain.op_kinds.length],
                 cv: new Set(foldIds).size,
                 heads: group,
@@ -120,7 +120,9 @@ function run(fixture) {
     model.dispose();
     return {
         stages: actual.screens.map(s => s.stage_id),
-        screening: fixture.request.screens.map(screen => screen.policy.pls_score_mode),
+        screening: fixture.request.stages
+            ? fixture.request.stages.map(stage => stage.pls_score_mode)
+            : fixture.request.screens.map(screen => screen.policy.pls_score_mode),
         shape: [x.rows, x.cols],
         winner: actual.winner.candidate_id,
         retained: actual.exact_scores.map(row => row.candidate_id),

@@ -106,15 +106,24 @@ struct Controller {
         std::vector<int64_t> kinds, offsets{0};
         std::vector<double> values;
         for (const auto& op : candidate["params"]["chain"].GetArray()) {
-            kinds.push_back(operators.at(op[0].GetString()));
+            kinds.push_back(op[0].IsInt() ? op[0].GetInt() : operators.at(op[0].GetString()));
             for (const auto& value : op[1].GetArray()) values.push_back(value.GetDouble());
             offsets.push_back(values.size());
         }
         check(n4m_params_set_int_array(raw, "op_kinds", kinds.data(), kinds.size()), ctx);
         check(n4m_params_set_int_array(raw, "param_offsets", offsets.data(), offsets.size()), ctx);
         check(n4m_params_set_double_array(raw, "chain_params", values.data(), values.size()), ctx);
-        check(n4m_params_set_bool(raw, "scale_x", 0), ctx);
-        check(n4m_params_set_bool(raw, "scale_y", 0), ctx);
+        const auto& declared = candidate["params"];
+        if (declared.HasMember("fit")) {
+            const auto& fit = declared["fit"];
+            for (const auto* key : {"center_x", "scale_x", "center_y", "scale_y"}) {
+                check(n4m_params_set_bool(raw, key, fit[key].GetBool()), ctx);
+            }
+            check(n4m_params_set_enum(raw, "moment_policy", fit["moment_policy"].GetString()), ctx);
+        } else {
+            check(n4m_params_set_bool(raw, "scale_x", 0), ctx);
+            check(n4m_params_set_bool(raw, "scale_y", 0), ctx);
+        }
         return params;
     }
 
@@ -130,6 +139,10 @@ struct Controller {
         if (policy && policy->HasMember("pls_score_mode")) {
             check(n4m_params_set_enum(params.get(), "pls_score_mode",
                                       (*policy)["pls_score_mode"].GetString()), ctx);
+        }
+        if (policy && policy->HasMember("moment_policy")) {
+            check(n4m_params_set_enum(params.get(), "moment_policy",
+                                      (*policy)["moment_policy"].GetString()), ctx);
         }
         const double parameter = candidate["params"]["parameter"].GetDouble();
         const int64_t components = static_cast<int64_t>(parameter);
