@@ -76,6 +76,7 @@ class FittedMethodsNestedStack:
     def __init__(self) -> None:
         self._models: dict[str, RolePipeline] = {}
         self._meta: RolePipeline | None = None
+        self._feature_axes: dict[str, tuple[str, ...]] = {}
 
     def predict(
         self, sample_ids: Sequence[str], resolve_features: FeatureResolver
@@ -98,6 +99,36 @@ class FittedMethodsNestedStack:
             raise ValueError("Each stack branch must return one target")
         return self._meta.predict(np.column_stack(predictions))
 
+    def export_affine(self) -> tuple[np.ndarray, np.ndarray]:
+        """Export coefficients and intercept for one declared shared raw axis."""
+        import numpy as np
+        from n4m.roles import LinearStackCompress
+
+        if self._meta is None:
+            raise RuntimeError("Methods stack refit is closed")
+        if (
+            set(self._models) != set(self._feature_axes)
+            or len(set(self._feature_axes.values())) != 1
+        ):
+            raise ValueError(
+                "Affine stack export requires the same declared raw feature axis for every branch"
+            )
+        base = [model.input_affine_coefficients() for model in self._models.values()]
+        head, intercept = self._meta.input_affine_coefficients()
+        if any(
+            coefficients.shape[1] != 1 for coefficients, _ in base
+        ) or head.shape != (len(base), 1):
+            raise ValueError("Affine stack export requires one target")
+        compressor = LinearStackCompress(
+            base_intercepts=[intercept[0] for _, intercept in base],
+            meta_weights=head.ravel(),
+            meta_intercept=intercept,
+        )
+        output = compressor.run(
+            np.column_stack([coefficients for coefficients, _ in base])
+        )
+        return output["coefficients"], output["intercept"].ravel()
+
     def close(self) -> None:
         """Close each fitted native Methods pipeline."""
         if self._meta is not None:
@@ -119,12 +150,16 @@ def refit_methods_nested_stack(
     selection: Mapping[str, Any],
     resolve_training_features: FeatureResolver,
     meta_steps: Sequence[tuple[str, Mapping[str, Any]]],
+    *,
+    feature_axes: Mapping[str, Sequence[str]] | None = None,
 ) -> FittedMethodsNestedStack:
     """Refit final base pipelines and train the meta pipeline on the OOF design.
 
     Use a DAG nested-stack selection receipt and the corresponding request.
     The resolver receives a branch node and its declared full-fit sample IDs.
     The meta recipe is the fixed recipe or the elected fit-only meta candidate.
+    Feature identities in ``feature_axes`` are in native input column order;
+    an affine export requires them to identify a common raw axis.
     """
     from n4m.roles import RolePipeline
 
@@ -165,6 +200,10 @@ def refit_methods_nested_stack(
         raise ValueError(
             "Calibration matrix dimensions disagree with the declared stack"
         )
+    if feature_axes is not None and set(feature_axes) != {
+        branch["target_node"] for branch in branches.values()
+    }:
+        raise ValueError("Declare one raw feature axis for each branch")
     fitted = FittedMethodsNestedStack()
     try:
         for column in columns:
@@ -174,7 +213,19 @@ def refit_methods_nested_stack(
                 _stack_recipe(branch, selection["branches"][node])
             )
             fitted._models[node] = model
-            model.fit(_features(resolve_training_features, node, samples), y)
+            training = _features(resolve_training_features, node, samples)
+            if feature_axes is not None:
+                axis = tuple(feature_axes[node])
+                if (
+                    len(axis) != training.shape[1]
+                    or len(set(axis)) != len(axis)
+                    or not all(axis)
+                ):
+                    raise ValueError(
+                        "Raw feature identities must be unique and match the training matrix width"
+                    )
+                fitted._feature_axes[node] = axis
+            model.fit(training, y)
         fitted._meta = RolePipeline.from_steps(meta_steps)
         fitted._meta.fit(x, y)
         return fitted

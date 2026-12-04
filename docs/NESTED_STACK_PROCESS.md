@@ -89,3 +89,7 @@ The graph branch must contain one Methods pipeline node. Transport-only
 fields used by the process example belong to the adapter, so its witness
 first projects each node to its effective native recipe. Run that witness
 with `--python-refit` and the built `dag-ml` and Methods Python wheels.
+Pass the declared `feature_axes` for affine recipes to make
+`export_affine()` available on the fitted stack. It delegates stage maps
+and compression to Methods, and requires identical axis identities and
+ordering across the raw inputs of every branch.

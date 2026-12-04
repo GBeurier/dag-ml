@@ -105,9 +105,10 @@ def branch(node, method, parameters, folds, envelope):
     }
 
 
-def refit_python(request, outcome, data, query, meta_alpha):
+def refit_python(request, outcome, data, query, meta_alpha, affine):
     import copy
 
+    import numpy as np
     from dag_ml.nested_stack import refit_methods_nested_stack
 
     native_request = copy.deepcopy(request)
@@ -122,12 +123,19 @@ def refit_python(request, outcome, data, query, meta_alpha):
                       for step in [*prefix, {"method_id": method, "params": {}}]],
         }
     query_ids = tuple(f"query:{index}" for index in range(len(query)))
+    feature_ids = [f"column:{index}" for index in range(len(query[0]))]
+    feature_axes = {branch["target_node"]: feature_ids for branch in request["branches"]} if affine else None
+    compressed = None
     with refit_methods_nested_stack(
         native_request, outcome,
         lambda _node, ids: (ids, [data[sample]["x"] for sample in ids]),
         [(RIDGE, {"alpha": meta_alpha, "scale_x": False})],
+        feature_axes=feature_axes,
     ) as model:
         prediction = model.predict(query_ids, lambda _node, ids: (ids, query))
+        if affine:
+            coefficients, intercept = model.export_affine()
+            compressed = (np.asarray(query) @ coefficients + intercept).ravel().tolist()
         try:
             model.predict(query_ids, lambda _node, ids: (tuple(reversed(ids)), query))
         except ValueError as error:
@@ -140,7 +148,7 @@ def refit_python(request, outcome, data, query, meta_alpha):
         assert "closed" in str(error)
     else:
         raise AssertionError("Closed stack accepted a prediction")
-    return prediction.ravel().tolist()
+    return prediction.ravel().tolist(), compressed
 
 
 def run(cli: Path, folder: Path, detrend: bool, legacy_linear_alias: bool = False,
@@ -258,7 +266,9 @@ def run(cli: Path, folder: Path, detrend: bool, legacy_linear_alias: bool = Fals
                           if candidate["candidate_id"] == meta_selection["decision"]["selected_candidate_id"])
         report["meta_selection"] = meta_selection["decision"]
     if python_refit:
-        report["q_prediction"] = refit_python(request, outcome, data, query, meta_alpha)
+        report["q_prediction"], compressed = refit_python(request, outcome, data, query, meta_alpha, detrend)
+        if compressed is not None:
+            report["compressed_q_prediction"] = compressed
     else:
         report["q_prediction"] = [
             row[0] for row in fit_query(
