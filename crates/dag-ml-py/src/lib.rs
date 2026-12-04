@@ -13,6 +13,7 @@ use serde::de::DeserializeOwned;
 mod in_process;
 mod local_implementation;
 mod methods_role_pipeline;
+mod staged_selection;
 mod training;
 
 use dag_ml_core::{
@@ -860,6 +861,10 @@ fn _dag_ml(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<training::MethodsTerminalPredictionReceipt>()?;
     module.add_class::<training::MethodsTerminalPredictionResult>()?;
     module.add_function(wrap_pyfunction!(training::execute_training_json, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        staged_selection::execute_staged_selection_json,
+        module
+    )?)?;
     module.add_function(wrap_pyfunction!(
         training::execute_methods_training_json,
         module

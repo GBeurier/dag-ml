@@ -1007,3 +1007,31 @@ profile fixture must be mirrored byte-for-byte in DMD; both owners' existing dri
 checks compare these exact artifacts when a sibling exists. See
 [the single holdout bank](../SINGLE_HOLDOUT_BANK.md) for the native reporting
 contract and its bounded, still-unmeasured integration requirements.
+
+## Staged Candidate Selection V1
+
+[`StagedSelectionRequest`](../../crates/dag-ml-core/src/staged_selection.rs)
+orders a bank of candidate IDs into one or more screens with positive batch and
+retention budgets. Candidates carry an opaque parameter object and a quota
+category. `FoldSet` declares the complete calibration population and a validation
+partition with complementary training folds. Request `schema_version` is `1`.
+
+The controller first acknowledges the declared `FoldSet` and its fingerprint in
+a `ready` response to `plan`. A `screen` task carries stage policy and a batch of
+candidates. `exact_score` uses the full declared CV partition and receives no
+screen policy. Both return `scores` with the same fingerprint and one finite,
+nonnegative loss per requested candidate ID. Lower loss ranks first. Stages
+resolve ties in candidate declaration order. Merging stage lists keeps each
+candidate's lowest loss and resolves ties in first-retained order. The exact
+pass compares the union of the global and per-category retained lists and
+resolves ties in that union's order.
+
+`refit` fits the exact winner on all declared calibration rows. The controller
+returns `fitted` with the same scope, candidate ID and opaque `model` handle.
+The outcome contains that handle, the winner, each screen's retained scores and
+the union's exact scores. Model ownership, prediction and storage remain with
+the controller. The protocol carries no held-out rows or targets.
+
+Python and WASM expose `execute_staged_selection_json(request_json, callback)`.
+The [Methods adapter and comparison](../../examples/qualify_staged_aom.py) use
+explicit chains and grids with Methods calibration and fixed-fit operations.

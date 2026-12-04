@@ -38,6 +38,7 @@ mod js_text;
 mod local_implementation;
 mod nested_selection;
 mod observation_scoring;
+mod staged_selection;
 mod training;
 
 pub use host_hpo::{
@@ -52,11 +53,7 @@ pub use observation_scoring::{
     execute_single_holdout_bank_json, score_regression_prediction_block_json,
     score_regression_prediction_block_with_profile_json,
 };
-pub use training::{
-    attach_predict_cohort_to_envelope_json, execute_training_json, replay_training_package_json,
-    sample_relation_set_fingerprint_json, sign_training_replay_request_json,
-    sign_training_request_json, training_data_identity_json,
-};
+pub use staged_selection::execute_staged_selection_json;
 
 // The fast path avoids scanning the original JS string unless conversion may
 // have replaced an unpaired surrogate. A literal U+FFFD remains valid.

@@ -1,4 +1,4 @@
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from os import PathLike
 from typing import Any, Self
 
@@ -488,3 +488,5 @@ def inspect_methods_role_pipeline_params(payload_bytes: bytes, methods_library_p
 
 
 def validate_host_hpo_snapshot(plan: Any, envelope: Any, request: Any, checkpoint: Any) -> dict[str, Any]: ...
+
+def execute_staged_selection_json(request_json: str, invoke: Callable[[str], str]) -> str: ...
