@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from sklearn.linear_model import Ridge
 ATOL = 1e-10
 
 
-def verify(report: dict) -> dict[str, float]:
+def verify(report: dict, reference: dict | None = None) -> dict[str, float]:
     calibration = report["calibration"]
     ids = calibration["features"]["sample_ids"]
     by_id = {sample_id: index for index, sample_id in enumerate(ids)}
@@ -24,6 +25,7 @@ def verify(report: dict) -> dict[str, float]:
     oof = np.empty((len(x), 2))
     predictions = np.empty((len(query), 2))
     score_error = 0.0
+    selection_reference = []
 
     def detrend(rows):
         axis = np.arange(rows.shape[1], dtype=float)
@@ -50,6 +52,9 @@ def verify(report: dict) -> dict[str, float]:
             error = abs(row["score"] - scores[row["candidate_id"]])
             assert error <= ATOL, (error, row)
             score_error = max(score_error, error)
+        selection_reference.append({
+            "folds": folds, "candidates": candidates, "scores": scores, "winner": order[0],
+        })
         return candidates[order[0]]
 
     second = "detrend" if report.get("model") == "linear_ridge_stack" else "pls"
@@ -93,20 +98,67 @@ def verify(report: dict) -> dict[str, float]:
     if "compressed_q_prediction" in report:
         np.testing.assert_allclose(report["compressed_q_prediction"], expected, atol=ATOL, rtol=0)
         output["compressed_heldout"] = float(np.max(np.abs(report["compressed_q_prediction"] - expected)))
+    if reference is not None:
+        reference.update(
+            sample_ids=ids, oof=oof.tolist(), heldout=expected.tolist(),
+            selection=selection_reference, meta_alpha=meta_alpha,
+        )
     return output
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", nargs="+", type=Path)
+    parser.add_argument("--process", action="append", default=[], metavar="HOST=FILE")
+    parser.add_argument("--dag-revision")
+    parser.add_argument("--route-revision", action="append", default=[], metavar="ROUTE=REVISION")
+    parser.add_argument("--methods-revision")
+    parser.add_argument("--out", type=Path)
     args = parser.parse_args()
+    if args.out and not (args.dag_revision and args.methods_revision):
+        parser.error("--out requires --dag-revision and --methods-revision")
+    route_revisions = dict(item.split("=", 1) for item in args.route_revision)
+    records = []
+
+    def compare(route, report, path):
+        independent = {}
+        errors = verify(report, independent)
+        print(route, sklearn_version, report.get("model", "moment_stack"), errors)
+        records.append({
+            "route": route,
+            "dag_revision": route_revisions.get(route, args.dag_revision),
+            "methods_revision": args.methods_revision,
+            "method": ("aom_pop.linear_ridge_stack" if report.get("model") == "linear_ridge_stack"
+                       else "models.ensembles.moment_stack"),
+            "input_file": str(path),
+            "input_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            "observed": report,
+            "independent": independent,
+            "max_abs_errors": errors,
+        })
+
     for path in args.logs:
         matches = [line.split(" ", 1) for line in path.read_text().splitlines()
                    if line.startswith(("STACK_PORTABLE_NATIVE ", "STACK_PORTABLE_WASM "))]
         for route, payload in matches:
-            print(route, sklearn_version, verify(json.loads(payload)))
+            compare({"STACK_PORTABLE_NATIVE": "rust_native", "STACK_PORTABLE_WASM": "node_wasm"}[route],
+                    json.loads(payload), path)
         if not matches:
             raise ValueError(f"{path} lacks emitted stack evidence")
+    for spec in args.process:
+        host, sep, filename = spec.partition("=")
+        if sep != "=" or host not in {"python", "r", "octave"}:
+            parser.error("--process requires python=FILE, r=FILE or octave=FILE")
+        path = Path(filename)
+        for item in json.loads(path.read_text()):
+            compare(f"{host}_process", item["observed"], path)
+    if args.out:
+        args.out.write_text(json.dumps({
+            "dag_revision": args.dag_revision,
+            "methods_revision": args.methods_revision,
+            "oracle": {"name": "scikit-learn", "version": sklearn_version, "atol": ATOL},
+            "profiles": records,
+        }, indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

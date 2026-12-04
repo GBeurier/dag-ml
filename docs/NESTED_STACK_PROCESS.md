@@ -33,8 +33,35 @@ and targets. Example branches carry the Methods `method_id`, optional
 parameters. Only the regression parameters remaining after that transport
 metadata reach the final estimator's Methods manifest.
 
-`scripts/test_process_nested_stack.py <dag-ml-cli-binary>` runs two independent
-reference checks with each selected backend. It tunes either Ridge and PLS or
-two strict-linear Ridge views on explicit three-value grids, fits the meta
-Ridge with a fixed strength, and checks nested rankings, OOF predictions and
-held-out stack predictions against scikit-learn.
+Run the independent scikit-learn checks for Python, R, and Octave with the
+Methods bindings and their owner library on the appropriate loader paths.
+
+```sh
+for backend in python r octave; do
+  DAGML_STACK_BACKEND="$backend" python scripts/test_process_nested_stack.py \
+    target/debug/dag-ml-cli --out "$backend-process.json"
+done
+```
+
+The `moment_stack` profile uses Ridge and PLS bases with three candidate
+values each and a fixed meta Ridge strength. The `linear_ridge_stack`
+profile uses a raw view and a degree-one detrended view, with three Ridge
+strengths for each base and three for the meta estimator. Both are
+single-target, grouped, explicitly partitioned recipes. The process
+adapter is an example of a public DAG transport using public Methods role
+calls. The Methods catalog aliases retain their own execution contracts.
+
+Aggregate the observed arrays and the independent predictions and scores
+into a reproducible receipt. Supply the actual source revisions of the
+built owner artifacts, using `--route-revision` for any per-route DAG
+revision that differs from the default.
+
+```sh
+python scripts/verify_nested_stack_oracle.py native.log wasm.log \
+  --process python=python-process.json --process r=r-process.json \
+  --process octave=octave-process.json --dag-revision "$DAG_REVISION" \
+  --methods-revision "$METHODS_REVISION" --out stack-profiles.json
+```
+
+The `nested_selection::tests` suite covers refusals for invalid fold scopes,
+masked reference targets, and OOF rows that declare the wrong outer fold.
