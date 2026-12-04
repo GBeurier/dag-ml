@@ -263,7 +263,16 @@ const ridgeStackController = new N4mWasmRegressionController({
     sampleIds: [...sampleIds], matrix: dense(sampleIds.map(id => [y0.get(id)])),
   }),
 });
-const linearRequest = { ...stackRequest, branches: [detrendRequest, ridgeRequest] };
+const linearRequest = {
+  ...stackRequest,
+  branches: [detrendRequest, ridgeRequest],
+  scope_overrides: Object.fromEntries(outcome.scopes.map((scope, index) => [scope.outer_fold_id, {
+    folds: scope.inner_fold_set,
+    candidates: { [ridgeId]: ridgeRequest.candidates.map(candidate => ({
+      ...candidate, params: { alpha: candidate.params.alpha * (index + 1) },
+    })) },
+  }])),
+};
 try {
   const result = JSON.parse(dagMl.execute_nested_stack_selection_json(
     JSON.stringify(linearRequest),
@@ -317,6 +326,8 @@ try {
       model: "linear_ridge_stack", calibration: result.calibration, folds: stackRequest.outer_folds,
       detrend_scopes: result.branches[detrendId].outer.scopes,
       ridge_scopes: result.branches[ridgeId].outer.scopes,
+      ridge_scope_candidates: Object.fromEntries(Object.entries(linearRequest.scope_overrides)
+        .map(([fold, scope]) => [fold, scope.candidates[ridgeId]])),
       detrend_final: result.branches[detrendId].full_fit.decision,
       ridge_final: result.branches[ridgeId].full_fit.decision, meta_selection: metaSelection.decision,
       compressed_q_prediction: compact,
