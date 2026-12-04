@@ -124,7 +124,11 @@ function run(fixture) {
             ? fixture.request.stages.map(stage => stage.pls_score_mode)
             : fixture.request.screens.map(screen => screen.policy.pls_score_mode),
         shape: [x.rows, x.cols],
+        fold_set_fingerprint: actual.fold_set_fingerprint,
+        screen_retention: actual.screens,
+        exact_scores: actual.exact_scores,
         winner: actual.winner.candidate_id,
+        predictions: Array.from(predicted),
         retained: actual.exact_scores.map(row => row.candidate_id),
         max_score_delta: maxScoreDelta,
         max_prediction_delta: Math.max(...deltas),
