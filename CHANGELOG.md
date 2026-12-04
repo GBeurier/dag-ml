@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.1 - 2026-12-04
+
+- Add typed staged candidate selection with fold-set identity, per-category quotas, exact rescoring, and a final refit. The explicit Methods AOM recipes use this coordinator across C, Rust, Python, processes and WASM.
+- Add nested stack selection with fit-scoped candidate grids, separate out-of-fold and final refits, and ordered joint-response output. Methods continues to own each estimator and affine export.
+- Add executable host examples for the new profiles, including native Methods 1.6 supplied explicitly to the qualification bridge. The existing packaged Methods integration keeps its declared compatibility series.
+
 ## 0.6.0 - 2026-12-02
 
 - Extend named input admission for opaque, provider-attested modalities. Keep the existing dense profile and its refusals. Data providers supply views and controllers implement the operators.
