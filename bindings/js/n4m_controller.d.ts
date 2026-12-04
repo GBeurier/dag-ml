@@ -1,4 +1,4 @@
-import type { LinearStackCompress, RolePipeline } from "@nirs4all/methods";
+import type { LinearRidgeGrid, LinearStackCompress, RolePipeline } from "@nirs4all/methods";
 
 export declare const N4M_PIPELINE_STEPS_PARAM: "pipeline_steps_v1";
 export declare const N4M_PIPELINE_STEPS_CONTROLLER_VERSION: "1.1.0";
@@ -93,3 +93,16 @@ export declare function refitMethodsNestedStack(options: MethodsNestedStackRefit
   exportAffine(): { coefficients: HostMatrix; intercept: HostMatrix };
   close(): void;
 };
+
+export declare function prepareLinearRidgeCandidates(
+  methods: { LinearRidgeGrid: typeof LinearRidgeGrid },
+  matrix: HostMatrix,
+): Array<{ candidate_id: string; params: { alpha: number } }>;
+
+export declare function prepareLinearRidgeStackRequest<Request extends MethodsNestedStackRefitOptions["request"]>(options: {
+  methods: { LinearRidgeGrid: typeof LinearRidgeGrid };
+  dagMl: { contiguous_stack_training_scopes_json(json: string, splits: number): string };
+  request: Request;
+  resolveRawFeatures(request: { sampleIds: string[] }): HostRows;
+  innerSplits?: number;
+}): Request & { scope_overrides: Record<string, unknown> };

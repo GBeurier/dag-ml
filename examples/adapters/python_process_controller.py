@@ -382,7 +382,7 @@ def main() -> None:
     emit_result(task)
 
 
-def run_jsonl() -> None:
+def run_jsonl(on_task=None) -> None:
     for line in sys.stdin:
         if not line.strip():
             continue
@@ -391,7 +391,7 @@ def run_jsonl() -> None:
         except json.JSONDecodeError as exc:
             fail(f"invalid NodeTask JSON line: {exc}")
         if is_control_frame(payload):
-            if not handle_control_frame(payload):
+            if not handle_control_frame(payload, on_task):
                 break
         else:
             emit_error("unsupported_frame", "expected a control frame")
@@ -412,7 +412,7 @@ def validate_frame_schema(frame: dict[str, Any]) -> bool:
     return True
 
 
-def handle_control_frame(frame: dict[str, Any]) -> bool:
+def handle_control_frame(frame: dict[str, Any], on_task=None) -> bool:
     if not validate_frame_schema(frame):
         return True
     frame_type = frame["type"]
@@ -425,7 +425,15 @@ def handle_control_frame(frame: dict[str, Any]) -> bool:
         if not isinstance(task, dict):
             emit_error("invalid_task_frame", "task frame is missing object field `task`")
             return True
-        emit_result_frame(task)
+        if on_task is None:
+            emit_result_frame(task)
+        else:
+            try:
+                result = on_task(task)
+                emit_json({"type": "result", "schema_version": PROCESS_ADAPTER_FRAME_SCHEMA_VERSION,
+                           "result": result})
+            except Exception as error:
+                emit_error("fit_failed", str(error), retryable=False)
         return True
     if frame_type == "close":
         write_lifecycle_marker("close", frame)

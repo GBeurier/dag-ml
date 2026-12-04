@@ -107,6 +107,24 @@ fn execute_nested_selection_json_impl(
     )
 }
 
+/// Build the ordered inner CV scopes of a declared outer stack partition.
+#[wasm_bindgen]
+pub fn contiguous_stack_training_scopes_json(
+    outer_folds_json: &str,
+    inner_splits: usize,
+) -> Result<String, JsValue> {
+    let outer = deserialize_external_contract(
+        outer_folds_json,
+        "ordered stack outer folds",
+        CoreDagMlError::CampaignValidation,
+    )
+    .map_err(js_core_error)?;
+    let scopes = dag_ml_core::contiguous_stack_training_scopes(&outer, inner_splits)
+        .map_err(js_core_error)?;
+    serde_json::to_string(&scopes)
+        .map_err(|error| js_core_error(CoreDagMlError::Serialization(error)))
+}
+
 /// Select each stack branch in nested CV, assemble aligned OOF calibration,
 /// and select the full-training branch parameters. Uses an explicit outer
 /// partition shared by every branch.

@@ -11,7 +11,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from verify_nested_stack_oracle import verify
+from verify_nested_stack_oracle import assert_same_default_meta_grid_point, verify
 
 ROOT = Path(__file__).resolve().parents[1]
 ADAPTERS = ROOT / "examples" / "adapters"
@@ -152,7 +152,7 @@ def refit_python(request, outcome, data, query, meta_alpha, affine):
 
 
 def run(cli: Path, folder: Path, detrend: bool, legacy_linear_alias: bool = False,
-        wide: bool = False, python_refit: bool = False):
+        wide: bool = False, python_refit: bool = False, default_grid: bool = False):
     data, folds = data_and_folds()
     query = QUERY
     if wide:
@@ -195,7 +195,15 @@ def run(cli: Path, folder: Path, detrend: bool, legacy_linear_alias: bool = Fals
     request = {
         "meta_node": "meta:ridge", "target_name": "y", "outer_folds": folds, "branches": branches,
     }
-    if legacy_linear_alias:
+    if default_grid:
+        from dag_ml.nested_stack import prepare_linear_ridge_stack_request
+
+        request = prepare_linear_ridge_stack_request(
+            request, lambda ids: (ids, [data[sample]["x"] for sample in ids]), dag_cli=cli,
+        )
+        branches = request["branches"]
+        ridge_parameters = branches[0]["candidates"]
+    elif legacy_linear_alias:
         request["scope_overrides"] = contiguous_inner_scopes(folds)
     for name, value in (("envelope", envelope), ("request", request)):
         (folder / f"{name}.json").write_text(json.dumps(value), encoding="utf-8")
@@ -210,7 +218,9 @@ def run(cli: Path, folder: Path, detrend: bool, legacy_linear_alias: bool = Fals
         "--adapter", str(ADAPTERS / "methods_stack_process_controller.py"),
         "--process-timeout-ms", "60000",
     ]
-    outcome = json.loads(subprocess.check_output(command, env=env, text=True, timeout=600))
+    if default_grid:
+        command.append("--persistent")
+    outcome = json.loads(subprocess.check_output(command, env=env, text=True, timeout=900))
     calibration = outcome["calibration"]
     samples = calibration["features"]["sample_ids"]
     train = [data[id]["x"] for id in samples]
@@ -238,10 +248,22 @@ def run(cli: Path, folder: Path, detrend: bool, legacy_linear_alias: bool = Fals
     meta_alpha = 0.01
     if detrend:
         meta_grid = (0.001, 0.01, 0.1)
+        meta_candidates = [{"candidate_id": f"meta:{i}", "params": {"alpha": alpha}}
+                           for i, alpha in enumerate(meta_grid)]
+        if default_grid:
+            from dag_ml.nested_stack import prepare_linear_ridge_candidates
+
+            meta_candidates = prepare_linear_ridge_candidates(calibration["features"]["values"])
+            report["grid_policy"] = "raw_centered_trace"
+            report["meta_candidates"] = meta_candidates
+            for name, branch_spec in zip(("ridge", "detrend"), branches, strict=True):
+                report[f"{name}_full_candidates"] = branch_spec["candidates"]
+                report[f"{name}_scope_candidates"] = {
+                    fold: scope["candidates"][branch_spec["target_node"]]
+                    for fold, scope in request["scope_overrides"].items()
+                }
         meta_request = branch(
-            "meta:ridge", RIDGE,
-            [{"candidate_id": f"meta:{i}", "params": {"alpha": alpha}}
-             for i, alpha in enumerate(meta_grid)],
+            "meta:ridge", RIDGE, meta_candidates,
             folds, envelope,
         )
         meta_data = {
@@ -286,7 +308,8 @@ def run(cli: Path, folder: Path, detrend: bool, legacy_linear_alias: bool = Fals
             alias_fold_ids[[by_id[sample] for sample in fold["validation_sample_ids"]]] = index
         model = LinearRidgeStackRegressor(
             operators=["identity", ("detrend_poly", (1,))],
-            alphas=[0.03, 0.3, 3.0], meta_alphas=meta_grid,
+            alphas=None if default_grid else [0.03, 0.3, 3.0],
+            meta_alphas=None if default_grid else meta_grid,
             cv=5, inner_cv=3, fold_ids=alias_fold_ids,
         ).fit(train, y)
         reference = {"heldout": model.predict(query).ravel().tolist(),
@@ -296,18 +319,27 @@ def run(cli: Path, folder: Path, detrend: bool, legacy_linear_alias: bool = Fals
                      "meta_alpha": model.selected_meta_alpha_}
         np.testing.assert_allclose(reference["oof"], calibration["features"]["values"], atol=1e-10, rtol=0)
         np.testing.assert_allclose(reference["heldout"], report["q_prediction"], atol=1e-10, rtol=0)
-        assert reference["meta_alpha"] == meta_alpha
+        if default_grid:
+            reference["meta_grid_index"] = assert_same_default_meta_grid_point(
+                reference["meta_alpha"], reference["oof"], report["meta_selection"]["selected_candidate_id"],
+            )
+        else:
+            np.testing.assert_allclose(reference["meta_alpha"], meta_alpha, rtol=1e-13, atol=0)
         candidate_values = {candidate["candidate_id"]: candidate["params"]["alpha"]
                             for candidate in ridge_parameters}
-        assert reference["base_alphas"] == [
+        np.testing.assert_allclose(reference["base_alphas"], [
             candidate_values[report[f"{name}_final"]["selected_candidate_id"]]
             for name in ("ridge", "detrend")
-        ]
-        assert reference["inner_base_alphas"] == [
-            [candidate_values[scope["decision"]["selected_candidate_id"]]
-             for scope in report[f"{name}_scopes"]]
-            for name in ("ridge", "detrend")
-        ]
+        ], rtol=1e-13, atol=0)
+        for name, expected in zip(("ridge", "detrend"), reference["inner_base_alphas"], strict=True):
+            actual = []
+            for scope in report[f"{name}_scopes"]:
+                grid = (report[f"{name}_scope_candidates"][scope["outer_fold_id"]]
+                        if default_grid else ridge_parameters)
+                candidate = next(candidate for candidate in grid
+                                 if candidate["candidate_id"] == scope["decision"]["selected_candidate_id"])
+                actual.append(candidate["params"]["alpha"])
+            np.testing.assert_allclose(expected, actual, rtol=1e-13, atol=0)
         report["methods_alias_reference"] = reference
         report["fit_dimensions"] = {"samples": len(train), "features": len(train[0])}
     return report
@@ -320,13 +352,16 @@ def main():
     parser.add_argument("--legacy-linear-alias", action="store_true")
     parser.add_argument("--wide", action="store_true")
     parser.add_argument("--python-refit", action="store_true")
+    parser.add_argument("--default-grid", action="store_true")
     args = parser.parse_args()
+    if args.default_grid and not (args.legacy_linear_alias and args.python_refit):
+        parser.error("--default-grid requires --legacy-linear-alias and --python-refit")
     if args.wide and not args.legacy_linear_alias:
         parser.error("--wide requires --legacy-linear-alias")
     reports = []
     with tempfile.TemporaryDirectory(prefix="dagml-nested-stack-") as work:
         for detrend in ((True,) if args.legacy_linear_alias else (False, True)):
-            report = run(args.binary.resolve(), Path(work), detrend, args.legacy_linear_alias, args.wide, args.python_refit)
+            report = run(args.binary.resolve(), Path(work), detrend, args.legacy_linear_alias, args.wide, args.python_refit, args.default_grid)
             errors = verify(report)
             print(os.environ.get("DAGML_STACK_BACKEND", "python"), report["model"], errors)
             reports.append({"observed": report, "errors": errors})

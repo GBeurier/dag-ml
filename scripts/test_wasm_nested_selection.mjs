@@ -20,7 +20,7 @@ const dagMl = dagPackage.type === "module"
 if (dagPackage.type === "module") {
   dagMl.initSync({ module: fs.readFileSync(path.join(dagPkg, "dag_ml_wasm_bg.wasm")) });
 }
-const { N4mWasmRegressionController, refitMethodsNestedStack } = await import(pathToFileURL(path.join(dagPkg, "n4m_controller.mjs")).href);
+const { N4mWasmRegressionController, prepareLinearRidgeCandidates, prepareLinearRidgeStackRequest, refitMethodsNestedStack } = await import(pathToFileURL(path.join(dagPkg, "n4m_controller.mjs")).href);
 
 const sha = text => createHash("sha256").update(text).digest("hex");
 const nodeId = "model:probe";
@@ -263,7 +263,9 @@ const ridgeStackController = new N4mWasmRegressionController({
     sampleIds: [...sampleIds], matrix: dense(sampleIds.map(id => [y0.get(id)])),
   }),
 });
-const linearRequest = {
+const useDefaultGrid = process.argv.includes("--default-grid");
+const wideProfile = process.argv.includes("--wide");
+let linearRequest = {
   ...stackRequest,
   branches: [detrendRequest, ridgeRequest],
   scope_overrides: Object.fromEntries(outcome.scopes.map((scope, index) => [scope.outer_fold_id, {
@@ -273,6 +275,21 @@ const linearRequest = {
     })) },
   }])),
 };
+if (useDefaultGrid) {
+  const defaultGroups = Object.fromEntries(ids.map(id => [id, id]));
+  const outer = structuredClone(stackRequest.outer_folds);
+  outer.sample_ids = [...ids];
+  outer.sample_groups = defaultGroups;
+  if (wideProfile) {
+    const wider = row => [...row, ...row.map(value => value ** 2), ...row.map(value => value ** 3)];
+    for (const [id, row] of x) x.set(id, wider(row));
+    for (const [id, row] of query) query.set(id, wider(row));
+  }
+  linearRequest = prepareLinearRidgeStackRequest({ methods, dagMl, resolveRawFeatures: trainFeatures,
+    request: { ...stackRequest, outer_folds: outer, branches: [detrendRequest, ridgeRequest]
+      .map(branch => ({ ...branch, sample_groups: defaultGroups })) },
+  });
+}
 try {
   const result = JSON.parse(dagMl.execute_nested_stack_selection_json(
     JSON.stringify(linearRequest),
@@ -292,6 +309,8 @@ try {
   metaRequest.candidates = [0.001, 0.01, 0.1].map((alpha, i) => ({
     candidate_id: `meta:${i}`, params: { alpha },
   }));
+  if (useDefaultGrid) metaRequest.candidates = prepareLinearRidgeCandidates(methods, dense(features.values));
+  metaRequest.sample_groups = linearRequest.outer_folds.sample_groups;
   const metaIndex = new Map(features.sample_ids.map((id, i) => [id, i]));
   const metaController = new N4mWasmRegressionController({
     methods, operators: { [metaId]: { type: ridgeMethod } },
@@ -305,7 +324,7 @@ try {
   let metaSelection;
   try {
     metaSelection = JSON.parse(dagMl.select_parameters_for_full_fit_json(
-      JSON.stringify(metaRequest), JSON.stringify(stackRequest.outer_folds),
+      JSON.stringify(metaRequest), JSON.stringify(linearRequest.outer_folds),
       JSON.stringify([metaController.manifest(dagMl)]), JSON.stringify(envelope),
       metaController.callback, undefined,
     ));
@@ -319,19 +338,25 @@ try {
     const heldout = Array.from(fitted.predict(queryIds, queryFeatures).data);
     assert.ok(heldout.every(Number.isFinite));
     const compressed = fitted.exportAffine();
-    const compact = raw.map(row => row.reduce((sum, value, i) => sum + value * compressed.coefficients.data[i],
+    const queryRows = queryIds.map(id => query.get(id));
+    const compact = queryRows.map(row => row.reduce((sum, value, i) => sum + value * compressed.coefficients.data[i],
       compressed.intercept.data[0]));
     assert.ok(compact.every((value, i) => Math.abs(value - heldout[i]) <= 1e-10));
+    const grids = Object.fromEntries([['ridge', ridgeId], ['detrend', detrendId]].flatMap(([name, node]) => {
+      const scopeCandidates = Object.fromEntries(Object.entries(linearRequest.scope_overrides)
+        .filter(([, scope]) => scope.candidates[node]).map(([fold, scope]) => [fold, scope.candidates[node]]));
+      const branch = linearRequest.branches.find(branch => branch.target_node === node);
+      return [[`${name}_scope_candidates`, scopeCandidates], [`${name}_full_candidates`, branch.candidates]];
+    }));
     fs.writeSync(1, `STACK_PORTABLE_WASM ${JSON.stringify({
-      model: "linear_ridge_stack", calibration: result.calibration, folds: stackRequest.outer_folds,
+      model: "linear_ridge_stack", calibration: result.calibration, folds: linearRequest.outer_folds,
+      ...grids, ...(useDefaultGrid ? { grid_policy: "raw_centered_trace", meta_candidates: metaRequest.candidates } : {}),
       detrend_scopes: result.branches[detrendId].outer.scopes,
       ridge_scopes: result.branches[ridgeId].outer.scopes,
-      ridge_scope_candidates: Object.fromEntries(Object.entries(linearRequest.scope_overrides)
-        .map(([fold, scope]) => [fold, scope.candidates[ridgeId]])),
       detrend_final: result.branches[detrendId].full_fit.decision,
       ridge_final: result.branches[ridgeId].full_fit.decision, meta_selection: metaSelection.decision,
       compressed_q_prediction: compact,
-      q_raw: raw.flat(), q_prediction: heldout, x_train: features.sample_ids.map(id => x.get(id)),
+      q_raw: queryRows.flat(), q_prediction: heldout, x_train: features.sample_ids.map(id => x.get(id)),
     })}\n`);
   } finally { fitted.close(); }
 } finally { ridgeStackController.close(); }

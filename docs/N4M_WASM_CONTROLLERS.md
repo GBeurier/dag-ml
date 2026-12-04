@@ -281,6 +281,12 @@ returns the coefficients and intercept from Methods' native stack
 compression procedure. Each stage must expose an affine map. Staged
 prediction remains available when a branch consumes a distinct raw view.
 
+`prepareLinearRidgeStackRequest` prepares the default base strengths for the
+shared raw feature source using DAG-ML's ordered inner fold planner and
+Methods' 50-point centered-trace procedure. Use `prepareLinearRidgeCandidates`
+on the resulting OOF design for the meta strengths. The Node witness accepts
+`--default-grid` and, additionally, `--wide` for near-square or wide fits.
+
 The optimizer snapshot uses `dagml.n4m.wasm-hpo.v2` with `committed_json` and `prepared_json` raw checkpoint strings. Persist these strings unchanged and pass `committedJson` to resume. The `committed` and `prepared` getters are inspection views; do not reserialize them for persistence or recovery. Version 1 snapshots are not accepted.
 Pruning dispatchers receive `{kind, task, fold_index}` and must pass the raw `task` member text to the worker exports, for example `strictJson(payload, "task")`, because parsing and re-stringifying changes float tokens and fails candidate validation.
 

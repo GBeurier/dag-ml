@@ -513,3 +513,33 @@ export function refitMethodsNestedStack({ methods, request, selection, resolveTr
     throw error;
   }
 }
+
+/** Derive the default ordered Ridge strengths for one exact training matrix. */
+export function prepareLinearRidgeCandidates(methods, matrix) {
+  requireCondition(methods.LinearRidgeGrid, "Methods native Ridge grid preparation is required");
+  const { alphas } = new methods.LinearRidgeGrid().run(matrix);
+  return Array.from(alphas.data, (alpha, index) => ({
+    candidate_id: `alpha:${String(index).padStart(3, "0")}`, params: { alpha },
+  }));
+}
+
+/** Lower the default Linear Ridge Stack policy for one shared raw feature source. */
+export function prepareLinearRidgeStackRequest({ methods, dagMl, request, resolveRawFeatures, innerSplits = 3 }) {
+  requireCondition(!request.scope_overrides || Object.keys(request.scope_overrides).length === 0,
+    "Linear Ridge default lowering owns the ordered inner search scopes");
+  const lowered = structuredClone(request);
+  const outer = lowered.outer_folds;
+  const scopes = JSON.parse(dagMl.contiguous_stack_training_scopes_json(JSON.stringify(outer), innerSplits));
+  const candidates = sampleIds => {
+    const rows = resolveRawFeatures({ sampleIds: [...sampleIds] });
+    sameIds(rows.sampleIds, sampleIds, "Raw Ridge grid features");
+    return prepareLinearRidgeCandidates(methods, matrix(rows.matrix, sampleIds, "Raw Ridge grid features"));
+  };
+  const full = candidates(outer.sample_ids);
+  for (const branch of lowered.branches) branch.candidates = full;
+  lowered.scope_overrides = Object.fromEntries(Object.entries(scopes).map(([id, folds]) => {
+    const grid = candidates(folds.inner_fold_set.sample_ids);
+    return [id, { folds, candidates: Object.fromEntries(lowered.branches.map(branch => [branch.target_node, grid])) }];
+  }));
+  return lowered;
+}

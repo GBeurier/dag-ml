@@ -93,3 +93,13 @@ Pass the declared `feature_axes` for affine recipes to make
 `export_affine()` available on the fitted stack. It delegates stage maps
 and compression to Methods, and requires identical axis identities and
 ordering across the raw inputs of every branch.
+
+`prepare_linear_ridge_stack_request` prepares the default Linear Ridge Stack
+base strengths on the common raw source. It asks DAG-ML for the ordered
+inner folds of each exact outer fit cohort and Methods for 50 absolute
+strengths for each cohort and the full calibration rows. The caller passes
+`dag_cli` for the native fold planner and uses the resulting scoped request
+with `run-process-nested-stack-selection --persistent`. Prepare the meta
+strengths from the returned OOF rows with `prepare_linear_ridge_candidates`.
+The Python example exercises this route with `--python-refit
+--legacy-linear-alias --default-grid`, optionally `--wide`.

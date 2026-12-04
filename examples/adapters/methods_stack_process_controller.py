@@ -17,7 +17,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from python_process_controller import adapter_description, build_result, first_view_sample_ids
+from python_process_controller import adapter_description, build_result, first_view_sample_ids, run_jsonl
 
 
 
@@ -88,8 +88,12 @@ def invoke(task: dict) -> dict:
 if __name__ == "__main__":
     if sys.argv[1:] == ["--describe"]:
         description = adapter_description("dag-ml-methods-stack-process")
-        description["supported_modes"] = ["one_shot"]
+        description["supported_modes"] = ["one_shot", "jsonl"]
+        description["capabilities"] = [capability for capability in description["capabilities"]
+                                       if capability not in {"stateful_refit_artifacts", "parallel_invocation_v1"}]
         print(json.dumps(description))
+    elif sys.argv[1:] == ["--jsonl"]:
+        run_jsonl(invoke)
     elif not sys.argv[1:]:
         print(json.dumps(invoke(json.load(sys.stdin)), allow_nan=False))
     else:

@@ -314,6 +314,85 @@ pub fn join_nested_selection_branches(
     Ok(NestedStackCalibration { features, targets })
 }
 
+/// Retain the declared sample order and partition each outer training pool
+/// into contiguous folds using floor(index * splits / rows).
+///
+/// This is the ordered split used by Linear Ridge Stack's default inner CV.
+/// If a group crosses one of those boundaries, the ordinary FoldSet contract
+/// refuses it before any estimator fit.
+pub fn contiguous_stack_training_scopes(
+    outer: &FoldSet,
+    splits: usize,
+) -> Result<BTreeMap<FoldId, NestedFoldSet>> {
+    outer.validate()?;
+    if splits < 2 {
+        return Err(invalid(
+            "ordered inner selection requires at least two splits",
+        ));
+    }
+    outer
+        .folds
+        .iter()
+        .map(|fold| {
+            let fit = fold.train_sample_ids.iter().collect::<BTreeSet<_>>();
+            let sample_ids = outer
+                .sample_ids
+                .iter()
+                .filter(|id| fit.contains(id))
+                .cloned()
+                .collect::<Vec<_>>();
+            let n = sample_ids.len();
+            if splits > n {
+                return Err(invalid(format!(
+                    "ordered inner selection exceeds the outer training rows of `{}`",
+                    fold.fold_id
+                )));
+            }
+            let end =
+                |index: usize| ((index as u128 * n as u128).div_ceil(splits as u128)) as usize;
+            let folds = (0..splits)
+                .map(|index| {
+                    let start = end(index);
+                    let stop = end(index + 1);
+                    Ok(FoldAssignment {
+                        fold_id: FoldId::new(format!("{}.inner.{index}", fold.fold_id))?,
+                        train_sample_ids: sample_ids[..start]
+                            .iter()
+                            .chain(&sample_ids[stop..])
+                            .cloned()
+                            .collect(),
+                        validation_sample_ids: sample_ids[start..stop].to_vec(),
+                        metadata: BTreeMap::new(),
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let sample_groups = sample_ids
+                .iter()
+                .filter_map(|id| {
+                    outer
+                        .sample_groups
+                        .get(id)
+                        .map(|group| (id.clone(), group.clone()))
+                })
+                .collect();
+            let nested = NestedFoldSet {
+                parent_outer_fold_id: fold.fold_id.clone(),
+                inner_fold_set: FoldSet {
+                    id: format!("{}.inner", fold.fold_id),
+                    sample_ids,
+                    folds,
+                    sample_groups,
+                    partition_mode: FoldPartitionMode::Partition,
+                    train_exclusion: outer.train_exclusion,
+                    target_missing_sample_ids: Vec::new(),
+                },
+            };
+            nested.validate_for_outer(fold)?;
+            Ok((fold.fold_id.clone(), nested))
+        })
+        .collect()
+}
+
 /// Fit-only inputs derived from one outer training scope.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

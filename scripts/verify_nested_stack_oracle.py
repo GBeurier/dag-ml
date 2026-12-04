@@ -34,6 +34,15 @@ def verify(report: dict, reference: dict | None = None) -> dict[str, float]:
             (rows @ axis)[:, None] @ axis[None, :] / (axis @ axis)
         )
 
+    def ridge_grid(declared, fit_rows):
+        grid = {candidate["candidate_id"]: candidate["params"]["alpha"] for candidate in declared}
+        if report.get("grid_policy") == "raw_centered_trace":
+            centered = fit_rows - fit_rows.mean(axis=0)
+            scale = max(float(np.sum(centered**2)) / len(fit_rows), 1e-12)
+            np.testing.assert_allclose(list(grid.values()), scale * np.logspace(-6, 6, 50),
+                                       atol=0, rtol=1e-13)
+        return grid
+
     def choose(witness, folds, make, candidates, view):
         nonlocal score_error
         scores = {}
@@ -75,18 +84,22 @@ def verify(report: dict, reference: dict | None = None) -> dict[str, float]:
             inner = scope["inner_fold_set"]["inner_fold_set"]
             assert set(inner["sample_ids"]) == set(fold["train_sample_ids"])
             overrides = report.get(f"{method}_scope_candidates", {}).get(scope["outer_fold_id"])
-            grid = (candidates if overrides is None else
-                    {candidate["candidate_id"]: candidate["params"]["alpha"] for candidate in overrides})
+            training = [by_id[sample] for sample in fold["train_sample_ids"]]
+            grid = candidates if overrides is None else ridge_grid(overrides, x[training])
             parameter = choose(scope["decision"], inner["folds"], make, grid, view)
             fit = [by_id[sample] for sample in fold["train_sample_ids"]]
             eval_ids = [by_id[sample] for sample in fold["validation_sample_ids"]]
             oof[eval_ids, col] = make(parameter).fit(view[fit], y[fit]).predict(view[eval_ids]).ravel()
-        parameter = choose(report[f"{method}_final"], list(outer.values()), make, candidates, view)
+        full = report.get(f"{method}_full_candidates")
+        grid = candidates if full is None else ridge_grid(full, x)
+        parameter = choose(report[f"{method}_final"], list(outer.values()), make, grid, view)
         predictions[:, col] = make(parameter).fit(view, y).predict(query_view).ravel()
     np.testing.assert_allclose(calibration["features"]["values"], oof, atol=ATOL, rtol=0)
     meta_alpha = 0.01
     if "meta_selection" in report:
         meta_grid = {f"meta:{i}": alpha for i, alpha in enumerate((0.001, 0.01, 0.1))}
+        if "meta_candidates" in report:
+            meta_grid = ridge_grid(report["meta_candidates"], oof)
         meta_alpha = choose(
             report["meta_selection"], report["folds"]["folds"],
             lambda alpha: Ridge(alpha=alpha, solver="svd"), meta_grid, oof,
@@ -109,6 +122,65 @@ def verify(report: dict, reference: dict | None = None) -> dict[str, float]:
     return output
 
 
+def assert_same_default_meta_grid_point(reference_alpha, reference_oof, candidate_id):
+    """Check one grid ordinal on each route's own fitted OOF matrix."""
+    oof = np.asarray(reference_oof)
+    centered = oof - oof.mean(axis=0)
+    scale = max(float(np.sum(centered**2)) / len(oof), 1e-12)
+    index = int(candidate_id.removeprefix("alpha:"))
+    np.testing.assert_allclose(reference_alpha, scale * np.logspace(-6, 6, 50)[index],
+                               rtol=1e-13, atol=0)
+    return index
+
+
+def verify_default_methods_alias(report: dict) -> dict:
+    """Replay the public legacy stack on the same fit and held-out rows."""
+    from n4m.ensemble import LinearRidgeStackRegressor
+
+    calibration = report["calibration"]
+    sample_ids = calibration["features"]["sample_ids"]
+    by_id = {sample: index for index, sample in enumerate(sample_ids)}
+    partitions = report["folds"]["folds"]
+    folds = np.empty(len(sample_ids), dtype=np.int32)
+    for index, fold in enumerate(partitions):
+        folds[[by_id[sample] for sample in fold["validation_sample_ids"]]] = index
+    x = np.asarray(report["x_train"])
+    y = np.asarray(calibration["targets"]["values"]).ravel()
+    query = np.asarray(report["q_raw"]).reshape(-1, x.shape[1])
+    legacy = LinearRidgeStackRegressor(
+        operators=["identity", ("detrend_poly", (1,))], cv=len(partitions),
+        fold_ids=folds, inner_cv=3,
+    ).fit(x, y)
+
+    def alpha(candidates, selection):
+        return next(candidate["params"]["alpha"] for candidate in candidates
+                    if candidate["candidate_id"] == selection["selected_candidate_id"])
+
+    for index, branch in enumerate(("ridge", "detrend")):
+        np.testing.assert_allclose(legacy.selected_base_alphas_[index],
+                                   alpha(report[f"{branch}_full_candidates"], report[f"{branch}_final"]),
+                                   rtol=1e-13, atol=0)
+        actual = [alpha(report[f"{branch}_scope_candidates"][scope["outer_fold_id"]], scope["decision"])
+                  for scope in report[f"{branch}_scopes"]]
+        np.testing.assert_allclose(legacy.inner_base_alphas_[index], actual, rtol=1e-13, atol=0)
+    meta_grid_index = assert_same_default_meta_grid_point(
+        legacy.selected_meta_alpha_, legacy.oof_predictions_, report["meta_selection"]["selected_candidate_id"],
+    )
+    expected = legacy.predict(query).ravel()
+    np.testing.assert_allclose(calibration["features"]["values"], legacy.oof_predictions_, atol=ATOL, rtol=0)
+    np.testing.assert_allclose(report["q_prediction"], expected, atol=ATOL, rtol=0)
+    return {
+        "base_alphas": legacy.selected_base_alphas_, "inner_base_alphas": legacy.inner_base_alphas_,
+        "meta_alpha": legacy.selected_meta_alpha_, "meta_grid_index": meta_grid_index,
+        "oof": legacy.oof_predictions_.tolist(),
+        "heldout": expected.tolist(),
+        "max_abs_errors": {
+            "oof": float(np.max(np.abs(calibration["features"]["values"] - legacy.oof_predictions_))),
+            "heldout": float(np.max(np.abs(report["q_prediction"] - expected))),
+        },
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", nargs="+", type=Path)
@@ -117,6 +189,7 @@ def main():
     parser.add_argument("--route-revision", action="append", default=[], metavar="ROUTE=REVISION")
     parser.add_argument("--methods-revision")
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--verify-methods-alias", action="store_true")
     args = parser.parse_args()
     if args.out and not (args.dag_revision and args.methods_revision):
         parser.error("--out requires --dag-revision and --methods-revision")
@@ -127,6 +200,10 @@ def main():
         independent = {}
         errors = verify(report, independent)
         print(route, sklearn_version, report.get("model", "moment_stack"), errors)
+        alias = None
+        if args.verify_methods_alias and report.get("grid_policy") == "raw_centered_trace":
+            alias = verify_default_methods_alias(report)
+            print(route, "public LinearRidgeStackRegressor", alias["max_abs_errors"])
         records.append({
             "route": route,
             "dag_revision": route_revisions.get(route, args.dag_revision),
@@ -138,6 +215,7 @@ def main():
             "observed": report,
             "independent": independent,
             "max_abs_errors": errors,
+            **({"methods_alias": alias} if alias is not None else {}),
         })
 
     for path in args.logs:

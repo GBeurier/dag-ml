@@ -439,7 +439,16 @@ pub(super) enum Command {
         #[arg(long, default_value_t = 1)]
         scheduler_workers: usize,
     },
-    /// Tune independent stack branches using an existing one-shot process adapter.
+    /// Partition each outer training pool using ordered contiguous inner folds.
+    ContiguousStackTrainingScopes {
+        #[arg(long)]
+        outer_folds: PathBuf,
+        #[arg(long)]
+        inner_splits: usize,
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// Tune independent stack branches using an existing process adapter.
     RunProcessNestedStackSelection {
         #[arg(long)]
         request: PathBuf,
@@ -449,6 +458,8 @@ pub(super) enum Command {
         envelope: PathBuf,
         #[arg(long)]
         adapter: PathBuf,
+        #[arg(long)]
+        persistent: bool,
         #[arg(long, default_value_t = DEFAULT_PROCESS_TIMEOUT_MS)]
         process_timeout_ms: u64,
         /// Select a single estimator on these explicit fit folds. In this mode
@@ -1704,11 +1715,28 @@ pub(super) fn run(command: Command) -> Result<()> {
                 observed_process_worker_count(&replay_ctx)
             );
         }
+        Command::ContiguousStackTrainingScopes {
+            outer_folds,
+            inner_splits,
+            output,
+        } => {
+            let folds =
+                read_external_contract(&outer_folds, "ordered stack outer folds", |text| {
+                    dag_ml_core::canonical::deserialize_external_contract(
+                        text,
+                        "ordered stack outer folds",
+                        DagMlError::CampaignValidation,
+                    )
+                })?;
+            let scopes = dag_ml_core::contiguous_stack_training_scopes(&folds, inner_splits)?;
+            emit_json(output.as_ref(), &scopes, "ordered stack training scopes")?;
+        }
         Command::RunProcessNestedStackSelection {
             request,
             controllers,
             envelope,
             adapter,
+            persistent,
             process_timeout_ms,
             fit_only_folds,
             output,
@@ -1726,12 +1754,16 @@ pub(super) fn run(command: Command) -> Result<()> {
             )?;
             let config = process_adapter_runtime_config(1, process_timeout_ms, 0)?;
             let scheduler = SchedulerConfig::new(CliScheduler::Sequential, 1)?;
-            let controllers = process_adapter::process_runtime_controllers_for_ids(
-                registry.manifests().map(|manifest| &manifest.controller_id),
-                adapter,
-                config,
-                scheduler,
-            )?;
+            let ids = registry.manifests().map(|manifest| &manifest.controller_id);
+            let controllers = if persistent {
+                process_adapter::persistent_process_runtime_controllers_for_ids(
+                    ids, adapter, config, scheduler,
+                )?
+            } else {
+                process_adapter::process_runtime_controllers_for_ids(
+                    ids, adapter, config, scheduler,
+                )?
+            };
             if let Some(folds) = fit_only_folds {
                 let request =
                     read_external_contract(&request, "fit-only selection request", |text| {

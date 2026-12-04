@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from os import PathLike
 from typing import TYPE_CHECKING, Any, Self
 
 if TYPE_CHECKING:
@@ -68,6 +69,86 @@ def _stack_recipe(branch: Mapping[str, Any], selection: Mapping[str, Any]) -> li
     steps[-1][1].update(node["params"])
     steps[-1][1].update(candidate["params"])
     return steps
+
+
+def prepare_linear_ridge_candidates(raw_rows: Any) -> list[dict[str, Any]]:
+    """Ask Methods to derive the 50 ordered strengths for one exact fit cohort."""
+    from n4m.roles import LinearRidgeGrid
+
+    grid = LinearRidgeGrid().run(raw_rows)["alphas"].ravel()
+    return [
+        {"candidate_id": f"alpha:{index:03}", "params": {"alpha": float(alpha)}}
+        for index, alpha in enumerate(grid)
+    ]
+
+
+def prepare_linear_ridge_stack_request(
+    request: Mapping[str, Any],
+    resolve_raw_features: Callable[[tuple[str, ...]], tuple[Sequence[str], Any]],
+    *,
+    dag_cli: str | PathLike[str],
+    inner_splits: int = 3,
+) -> dict[str, Any]:
+    """Lower Linear Ridge Stack's default grids and ordered inner partitions.
+
+    ``request`` declares the outer partition and one strict-linear Methods
+    Ridge pipeline per branch. Every branch consumes the same raw feature
+    source. The resolver is called once for full training and once for each
+    outer training pool. Prepare the separate meta grid from the assembled
+    OOF matrix using :func:`prepare_linear_ridge_candidates`.
+    """
+    import json
+    import subprocess
+    from copy import deepcopy
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    def candidates(sample_ids: Sequence[str]) -> list[dict[str, Any]]:
+        samples = tuple(sample_ids)
+        resolved_ids, rows = resolve_raw_features(samples)
+        if tuple(resolved_ids) != samples:
+            raise ValueError(
+                "Raw Ridge grid features disagree with the declared fit samples"
+            )
+        return prepare_linear_ridge_candidates(_matrix(rows, len(samples)))
+
+    lowered = deepcopy(dict(request))
+    if lowered.get("scope_overrides"):
+        raise ValueError(
+            "Linear Ridge default lowering owns the ordered inner search scopes"
+        )
+    outer = lowered["outer_folds"]
+    with TemporaryDirectory(prefix="dagml-linear-ridge-scopes-") as temporary:
+        folds = Path(temporary) / "folds.json"
+        folds.write_text(json.dumps(outer, allow_nan=False), encoding="utf-8")
+        scopes = json.loads(
+            subprocess.check_output(
+                [
+                    str(dag_cli),
+                    "contiguous-stack-training-scopes",
+                    "--outer-folds",
+                    str(folds),
+                    "--inner-splits",
+                    str(inner_splits),
+                ],
+                text=True,
+                timeout=60,
+            )
+        )
+    full_candidates = candidates(outer["sample_ids"])
+    for branch in lowered["branches"]:
+        branch["candidates"] = deepcopy(full_candidates)
+    lowered["scope_overrides"] = {
+        fold_id: {
+            "folds": scope,
+            "candidates": dict.fromkeys(
+                (branch["target_node"] for branch in lowered["branches"]),
+                candidates(scope["inner_fold_set"]["sample_ids"]),
+            ),
+        }
+        for fold_id, scope in scopes.items()
+    }
+    return lowered
 
 
 class FittedMethodsNestedStack:
