@@ -1397,14 +1397,32 @@ mod tests {
             BTreeMap::new()
         };
         let meta = NodeId::new("meta:ridge").unwrap();
+        let stack_request = NestedStackSelectionRequest {
+            meta_node: meta.clone(),
+            target_name: "y".into(),
+            scope_overrides: scope_overrides.clone(),
+            outer_folds: folds.clone(),
+            branches: vec![ridge_request.clone(), request.clone()],
+        };
+        if linear_ridge {
+            let mut invalid = stack_request.clone();
+            let scope = invalid.scope_overrides.values_mut().next().unwrap();
+            scope.folds.parent_outer_fold_id = FoldId::new("unrelated-parent").unwrap();
+            let error = execute_nested_stack_selection(
+                &invalid,
+                &registry,
+                &controllers,
+                &data,
+                &BuiltinNestedSelectionMetrics,
+            )
+            .unwrap_err();
+            assert!(
+                error.to_string().contains("does not match outer fold"),
+                "{error}"
+            );
+        }
         let result = execute_nested_stack_selection(
-            &NestedStackSelectionRequest {
-                meta_node: meta.clone(),
-                target_name: "y".into(),
-                scope_overrides: scope_overrides.clone(),
-                outer_folds: folds.clone(),
-                branches: vec![ridge_request.clone(), request.clone()],
-            },
+            &stack_request,
             &registry,
             &controllers,
             &data,
