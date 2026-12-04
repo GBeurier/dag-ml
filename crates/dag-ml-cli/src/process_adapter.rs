@@ -187,7 +187,6 @@ pub(super) fn execute_staged_selection_process(
                 adapter,
                 0,
                 1,
-                false,
                 timeout,
             )?),
         };
