@@ -129,6 +129,7 @@ def qualify(
     *,
     sdk_storage: bool = False,
     named_recipe: bool = False,
+    references: list | None = None,
 ) -> dict:
     rng = np.random.default_rng(seed)
     x = rng.normal(size=shape)
@@ -181,6 +182,7 @@ def qualify(
                 }
                 for label, names in stage_chains.items()
             ],
+            return_stage_screens=references is not None,
             **expected_params,
         )
     else:
@@ -235,17 +237,62 @@ def qualify(
     prediction = controller.models[outcome["model"]["handle"]].predict(holdout)
     expected_prediction = expected_model.predict(holdout)
     np.testing.assert_array_equal(prediction, expected_prediction)
-    fixtures.append(
-        {
-            "request": recipe,
-            "calibration_ids": [ids[index] for index in shuffled],
-            "x": x[shuffled].tolist(),
-            "y": y[shuffled].tolist(),
-            "holdout": holdout.tolist(),
-            "outcome": outcome,
-            "predictions": prediction.reshape(-1).tolist(),
+    fixture = {
+        "request": recipe,
+        "calibration_ids": [ids[index] for index in shuffled],
+        "x": x[shuffled].tolist(),
+        "y": y[shuffled].tolist(),
+        "holdout": holdout.tolist(),
+        "outcome": outcome,
+        "predictions": prediction.reshape(-1).tolist(),
+    }
+    fixtures.append(fixture)
+    if references is not None:
+        id_by_identity = {
+            identity(
+                {
+                    "chain": params["chain"],
+                    "head": row["group"],
+                    "param": params["parameter"],
+                }
+            ): row["id"]
+            for row in candidates.values()
+            for params in [row["params"]]
         }
-    )
+
+        def candidate_scores(source, field):
+            return [
+                {"candidate_id": id_by_identity[identity(row)], "loss": row[field]}
+                for row in source
+            ]
+
+        original_screens = expected["stage_screens"] if staged else [expected["screen"]]
+        original_result = {
+            "schema_version": 1,
+            "fold_set_fingerprint": outcome["fold_set_fingerprint"],
+            "screens": [
+                {
+                    "stage_id": stage_id,
+                    "global": candidate_scores(stage["top_candidates"], "cv_rmse"),
+                    "groups": {
+                        head: candidate_scores(rows, "cv_rmse")
+                        for head, rows in stage["top_candidates_by_head"].items()
+                    },
+                }
+                for stage_id, stage in zip(stage_chains, original_screens, strict=True)
+            ],
+            "exact_scores": candidate_scores(
+                expected["refit"]["rows"], "refit_cv_rmse"
+            ),
+            "winner": candidate_scores([expected_winner], "refit_cv_rmse")[0],
+        }
+        references.append(
+            {
+                **fixture,
+                "outcome": original_result,
+                "predictions": expected_prediction.reshape(-1).tolist(),
+            }
+        )
     return {
         "staged": staged,
         "method_id": recipe.get("method_id"),
@@ -268,8 +315,10 @@ if __name__ == "__main__":
     parser.add_argument("--wasm-fixtures", type=Path)
     parser.add_argument("--sdk-storage", action="store_true")
     parser.add_argument("--public-recipe", action="store_true")
+    parser.add_argument("--reference-fixtures", type=Path)
     options = parser.parse_args()
     fixtures: list[dict] = []
+    references = [] if options.reference_fixtures else None
     reports = [
         qualify(
             seed,
@@ -279,6 +328,7 @@ if __name__ == "__main__":
             fixtures,
             sdk_storage=options.sdk_storage,
             named_recipe=options.public_recipe,
+            references=references,
         )
         for (seed, shape, score_mode), staged in product(
             [
@@ -291,4 +341,6 @@ if __name__ == "__main__":
     ]
     if options.wasm_fixtures:
         options.wasm_fixtures.write_text(json.dumps(fixtures), encoding="utf-8")
+    if options.reference_fixtures:
+        options.reference_fixtures.write_text(json.dumps(references), encoding="utf-8")
     print(json.dumps(reports, indent=2))
