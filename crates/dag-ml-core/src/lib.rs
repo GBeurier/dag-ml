@@ -4,8 +4,8 @@
 //! data buffers. It validates control structures and leakage-sensitive
 //! prediction flows that every binding must preserve.
 
-pub mod aom_campaign_recipe;
 pub mod aggregation;
+pub mod aom_campaign_recipe;
 pub mod artifact_facets;
 pub mod bundle;
 pub mod campaign;
@@ -64,6 +64,7 @@ pub mod training;
 pub mod training_runtime;
 
 pub use aggregation::*;
+pub use aom_campaign_recipe::*;
 pub use artifact_facets::*;
 pub use bundle::*;
 pub use campaign::*;
@@ -107,7 +108,6 @@ pub use rng::*;
 pub use runtime::*;
 pub use selection::*;
 pub use source_alignment::*;
-pub use aom_campaign_recipe::*;
 pub use staged_selection::*;
 pub use target_domain::*;
 pub use terminal_prediction::*;
