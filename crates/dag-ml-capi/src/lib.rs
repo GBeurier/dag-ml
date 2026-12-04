@@ -68,10 +68,12 @@ use training::parse_run_id_view;
 mod host_hpo;
 mod initial_refit;
 mod local_implementation;
+mod staged_selection;
 
 pub use host_hpo::*;
 pub use initial_refit::*;
 pub use local_implementation::*;
+pub use staged_selection::*;
 
 pub type DagMlHandle = u64;
 pub const DAG_ML_CONTROLLER_VTABLE_BORROWED_ABI_VERSION: u32 = 2;

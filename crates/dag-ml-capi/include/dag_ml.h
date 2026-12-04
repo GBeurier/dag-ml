@@ -237,6 +237,17 @@ typedef struct DagMlControllerVTable {
     void (*destroy)(void *user_data);
 } DagMlControllerVTable;
 
+/* Staged selection V1 invokes this callback synchronously on the caller thread.
+ * task_json is borrowed during the callback. A successful out_result_json view
+ * remains caller-owned and must remain valid until the next callback or until
+ * dagml_execute_staged_selection_json returns. Do not unwind across this boundary.
+ * Free out_json with dagml_owned_bytes_free and errors with dagml_string_free. */
+typedef DagMlStatusCode (*DagMlStagedSelectionInvoke)(
+    void *user_data, DagMlBytesView task_json, DagMlBytesView *out_result_json);
+DagMlStatusCode dagml_execute_staged_selection_json(
+    DagMlBytesView request_json, DagMlStagedSelectionInvoke invoke, void *user_data,
+    DagMlOwnedBytes *out_json, DagMlString *error_out);
+
 /* Native non-durable host HPO. Proposal callbacks run on the caller thread;
  * each FIT_CV candidate receives independent candidate state. The host owns
  * user_data until dagml_host_hpo_search_json returns. create_candidate must
@@ -658,7 +669,7 @@ DagMlStatusCode dagml_prediction_cache_payload_f32_tensor_json(const uint8_t *bu
 DagMlStatusCode dagml_prediction_cache_payload_f32_columnar_tensor_json(const uint8_t *bundle_ptr, size_t bundle_len, const uint8_t *payload_ptr, size_t payload_len, DagMlBytesView requirement_key, DagMlF32ColumnarTensor *out_tensor, DagMlOwnedBytes *out_metadata_json, DagMlString *error_out);
 DagMlStatusCode dagml_replay_request_validate_for_bundle_with_prediction_cache_payload_json(const uint8_t *bundle_ptr, size_t bundle_len, const uint8_t *request_ptr, size_t request_len, const uint8_t *payload_ptr, size_t payload_len, DagMlString *error_out);
 DagMlStatusCode dagml_research_provenance_export_json(const uint8_t *plan_ptr, size_t plan_len, const uint8_t *bundle_ptr, size_t bundle_len, const uint8_t *lineage_ptr, size_t lineage_len, const uint8_t *envelopes_ptr, size_t envelopes_len, const uint8_t *prediction_cache_manifest_ptr, size_t prediction_cache_manifest_len, const uint8_t *artifact_manifest_ptr, size_t artifact_manifest_len, DagMlOwnedBytes *out_json, DagMlString *error_out);
-DagMlStatusCode dagml_openlineage_run_event_json(const uint8_t *plan_ptr, size_t plan_len, const uint8_t *bundle_ptr, size_t bundle_len, const uint8_t *lineage_ptr, size_t lineage_len, const uint8_t *envelopes_ptr, size_t envelopes_len, const uint8_t *prediction_cache_manifest_ptr, size_t prediction_cache_manifest_len, const uint8_t *artifact_manifest_ptr, size_t artifact_manifest_len, DagMlBytesView namespace, DagMlBytesView event_time, DagMlOwnedBytes *out_json, DagMlString *error_out);
+DagMlStatusCode dagml_openlineage_run_event_json(const uint8_t *plan_ptr, size_t plan_len, const uint8_t *bundle_ptr, size_t bundle_len, const uint8_t *lineage_ptr, size_t lineage_len, const uint8_t *envelopes_ptr, size_t envelopes_len, const uint8_t *prediction_cache_manifest_ptr, size_t prediction_cache_manifest_len, const uint8_t *artifact_manifest_ptr, size_t artifact_manifest_len, DagMlBytesView namespace_value, DagMlBytesView event_time, DagMlOwnedBytes *out_json, DagMlString *error_out);
 DagMlStatusCode dagml_mock_replay_execute_json(const uint8_t *plan_ptr, size_t plan_len, const uint8_t *bundle_ptr, size_t bundle_len, const uint8_t *request_ptr, size_t request_len, const uint8_t *envelopes_ptr, size_t envelopes_len, DagMlOwnedBytes *out_json, DagMlString *error_out);
 /* Execution borrows every vtable and rejects owned controller/artifact/cache
  * tables before consuming them. The caller retains every owner on all returns.

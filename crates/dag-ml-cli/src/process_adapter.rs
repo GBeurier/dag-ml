@@ -164,6 +164,47 @@ fn decode_process_adapter_json<T: serde::de::DeserializeOwned + Serialize>(
     )
 }
 
+pub(super) fn execute_staged_selection_process(
+    request: &Path,
+    adapter: &Path,
+    output: &Path,
+    process_timeout_ms: u64,
+) -> Result<()> {
+    let request_json = std::fs::read_to_string(request).context("read staged selection request")?;
+    let request: dag_ml_core::StagedSelectionRequest = dag_ml_core::deserialize_external_contract(
+        &request_json,
+        "staged selection request",
+        DagMlError::CampaignValidation,
+    )?;
+    let controller = ControllerId::new("controller:staged.selection")?;
+    let timeout = Duration::from_millis(process_timeout_ms);
+    let mut session = None;
+    let outcome = dag_ml_core::execute_staged_selection(&request, |task| {
+        let session = match &mut session {
+            Some(session) => session,
+            slot => slot.insert(PersistentProcessSession::spawn(
+                &controller,
+                adapter,
+                0,
+                1,
+                false,
+                timeout,
+            )?),
+        };
+        let line = session
+            .write_json_line(&controller, task)
+            .and_then(|_| session.read_response_line(&controller, adapter, timeout))
+            .map_err(|error| DagMlError::RuntimeValidation(error.message))?;
+        dag_ml_core::deserialize_external_contract(
+            &line,
+            "staged selection result",
+            DagMlError::RuntimeValidation,
+        )
+    })?;
+    std::fs::write(output, serde_json::to_vec_pretty(&outcome)?)
+        .context("write staged selection outcome")
+}
+
 impl PersistentProcessSession {
     pub(super) fn spawn(
         controller_id: &ControllerId,

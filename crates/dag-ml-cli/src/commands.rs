@@ -36,6 +36,17 @@ pub(super) enum Command {
         #[arg(long)]
         package_id: String,
     },
+    /// Run staged candidate selection with a persistent staged-task JSONL adapter.
+    ExecuteStagedSelection {
+        #[arg(long)]
+        request: PathBuf,
+        #[arg(long)]
+        adapter: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long, default_value_t = DEFAULT_PROCESS_TIMEOUT_MS)]
+        process_timeout_ms: u64,
+    },
     /// Run scheduler-owned HPO with host optimizer and operator JSONL adapters.
     RunHostHpo {
         #[arg(long)]
@@ -818,6 +829,12 @@ pub(super) enum Command {
 
 pub(super) fn run(command: Command) -> Result<()> {
     match command {
+        Command::ExecuteStagedSelection {
+            request,
+            adapter,
+            output,
+            process_timeout_ms,
+        } => process_adapter::execute_staged_selection_process(&request, &adapter, &output, process_timeout_ms)?,
         Command::RunHostHpo {
             plan,
             envelope,

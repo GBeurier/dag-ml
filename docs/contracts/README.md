@@ -1035,3 +1035,12 @@ the controller. The protocol carries no held-out rows or targets.
 Python and WASM expose `execute_staged_selection_json(request_json, callback)`.
 The [Methods adapter and comparison](../../examples/qualify_staged_aom.py) use
 explicit chains and grids with Methods calibration and fixed-fit operations.
+
+C exposes `dagml_execute_staged_selection_json` with a caller-thread callback
+and borrowed reply bytes. The MATLAB/Octave MEX bridge passes the same JSON
+requests to an in-process function handle. The CLI
+`execute-staged-selection --request REQUEST --adapter EXECUTABLE --output RESULT`
+uses a persistent `--jsonl` subprocess. The process receives one task per line
+and replies with one JSON result per line, with diagnostics on standard error.
+Fitted handle lifetime follows the host controller. Process-local objects end
+with the process unless its controller exports an owner artifact.
