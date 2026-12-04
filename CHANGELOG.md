@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.1 - 2026-12-04
+## 0.7.0 - 2026-12-04
 
 - Add typed staged candidate selection with fold-set identity, per-category quotas, exact rescoring, and a final refit. The explicit Methods AOM recipes use this coordinator across C, Rust, Python, processes and WASM.
 - Add nested stack selection with fit-scoped candidate grids, separate out-of-fold and final refits, and ordered joint-response output. Methods continues to own each estimator and affine export.
