@@ -455,6 +455,8 @@ pub(super) fn fit_influence_validation_task(fit_influence: FitInfluenceTask) -> 
         artifact_inputs: BTreeMap::new(),
         required_loss_attestations: Vec::new(),
         fit_influence,
+        terminal_data_outputs: Vec::new(),
+        terminal_procedures: Vec::new(),
         seed: Some(7),
     }
 }
@@ -697,6 +699,7 @@ fn node_result_consumption_binds_a_successful_read_to_its_native_receipt() {
         )]),
         fit_influence_diagnostics: Vec::new(),
         regression_targets: Vec::new(),
+        procedure_results: Vec::new(),
         lineage: LineageRecord {
             record_id: LineageId::new("lineage:consumed.view").unwrap(),
             run_id: task.run_id.clone(),
@@ -1347,6 +1350,8 @@ fn node_result_validation_rejects_external_conformance_mismatches() {
         required_loss_attestations: Vec::new(),
         fit_influence: FitInfluenceTask::default(),
         seed: Some(99),
+        terminal_data_outputs: Vec::new(),
+        terminal_procedures: Vec::new(),
     };
     let controller = MockController {
         id: node_plan.controller_id.clone(),
@@ -1818,6 +1823,8 @@ fn node_result_validation_checks_shape_fingerprints_and_feature_deltas() {
         required_loss_attestations: Vec::new(),
         fit_influence: FitInfluenceTask::default(),
         seed: Some(99),
+        terminal_data_outputs: Vec::new(),
+        terminal_procedures: Vec::new(),
     };
     let controller = MockController {
         id: node_plan.controller_id.clone(),
@@ -1913,6 +1920,8 @@ fn node_result_validation_rejects_bad_artifact_handles() {
         required_loss_attestations: Vec::new(),
         fit_influence: FitInfluenceTask::default(),
         seed: Some(99),
+        terminal_data_outputs: Vec::new(),
+        terminal_procedures: Vec::new(),
     };
     let controller = MockController {
         id: node_plan.controller_id.clone(),
@@ -2163,6 +2172,8 @@ fn node_result_validation_rejects_predictions_outside_validation_view() {
         required_loss_attestations: Vec::new(),
         fit_influence: FitInfluenceTask::default(),
         seed: Some(99),
+        terminal_data_outputs: Vec::new(),
+        terminal_procedures: Vec::new(),
     };
     let result = NodeResult {
         schema_version: None,
@@ -2195,6 +2206,7 @@ fn node_result_validation_rejects_predictions_outside_validation_view() {
         artifact_handles: BTreeMap::new(),
         fit_influence_diagnostics: Vec::new(),
         regression_targets: Vec::new(),
+        procedure_results: Vec::new(),
         lineage: LineageRecord {
             record_id: LineageId::new("lineage:bad.sample").unwrap(),
             run_id: task.run_id.clone(),
@@ -2288,6 +2300,8 @@ fn node_result_validation_rejects_aggregated_units_outside_validation_view() {
         required_loss_attestations: Vec::new(),
         fit_influence: FitInfluenceTask::default(),
         seed: Some(99),
+        terminal_data_outputs: Vec::new(),
+        terminal_procedures: Vec::new(),
     };
     let aggregated_block = |sample: &str| AggregatedPredictionBlock {
         prediction_id: Some("pred:agg".to_string()),
@@ -2322,6 +2336,7 @@ fn node_result_validation_rejects_aggregated_units_outside_validation_view() {
         artifact_handles: BTreeMap::new(),
         fit_influence_diagnostics: Vec::new(),
         regression_targets: Vec::new(),
+        procedure_results: Vec::new(),
         lineage: LineageRecord {
             record_id: LineageId::new("lineage:agg.scope").unwrap(),
             run_id: task.run_id.clone(),
@@ -2433,6 +2448,8 @@ fn controller_emitted_aggregated_block_must_match_policy_level() {
         required_loss_attestations: Vec::new(),
         fit_influence: FitInfluenceTask::default(),
         seed: Some(99),
+        terminal_data_outputs: Vec::new(),
+        terminal_procedures: Vec::new(),
     };
     let controllers = RuntimeControllerRegistry::new();
     let resources = PhaseScopeResources {
@@ -2509,6 +2526,7 @@ fn controller_emitted_aggregated_block_must_match_policy_level() {
         artifact_handles: BTreeMap::new(),
         fit_influence_diagnostics: Vec::new(),
         regression_targets: Vec::new(),
+        procedure_results: Vec::new(),
         lineage: lineage.clone(),
     };
 

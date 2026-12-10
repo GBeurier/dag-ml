@@ -33,6 +33,8 @@ mod methods_classification_state;
 #[cfg(feature = "methods-optimizer")]
 pub mod methods_estimator;
 pub mod methods_fold_hpo;
+#[cfg(feature = "methods-runtime-linked")]
+mod methods_linkage;
 pub mod methods_multimodal;
 pub mod methods_phase_controls;
 #[cfg(feature = "methods-optimizer")]
@@ -60,6 +62,7 @@ pub mod source_alignment;
 pub mod staged_selection;
 pub mod target_domain;
 pub mod terminal_prediction;
+pub mod terminal_procedure;
 pub mod training;
 pub mod training_runtime;
 
@@ -111,6 +114,7 @@ pub use source_alignment::*;
 pub use staged_selection::*;
 pub use target_domain::*;
 pub use terminal_prediction::*;
+pub use terminal_procedure::*;
 pub use training::*;
 pub use training_runtime::*;
 

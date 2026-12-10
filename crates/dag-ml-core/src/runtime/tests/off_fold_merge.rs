@@ -241,6 +241,7 @@ impl RuntimeController for OffFoldScoringController {
             artifact_handles: BTreeMap::new(),
             fit_influence_diagnostics: Vec::new(),
             regression_targets,
+            procedure_results: Vec::new(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{}:{variant_label}:{}:{fold_label}",
@@ -699,6 +700,7 @@ impl RuntimeController for OffFoldDuplicationController {
             artifact_handles: BTreeMap::new(),
             fit_influence_diagnostics: Vec::new(),
             regression_targets,
+            procedure_results: Vec::new(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{node_id}:{}:{fold_label}",
@@ -1190,6 +1192,7 @@ impl RuntimeController for DuplicateSampleBranchController {
             artifact_handles: BTreeMap::new(),
             fit_influence_diagnostics: Vec::new(),
             regression_targets: Vec::new(),
+            procedure_results: Vec::new(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!("lineage:dup:{node_id}:{}", task.phase.as_str()))
                     .unwrap(),

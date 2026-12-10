@@ -51,12 +51,24 @@ def test_ci_and_local_selector_use_the_published_dynamic_binding() -> None:
         (ROOT / "crates" / "dag-ml-core" / "Cargo.toml").read_text(encoding="utf-8")
     )
     dependency = primary["dependencies"]["n4m"]
-    assert dependency["version"] == "0.5"
+    assert dependency["version"] == "0.6"
     assert dependency["default-features"] is False
-    assert dependency["features"] == ["dynamic"]
+    # The runtime is chosen only through the exclusive features below.
+    assert "features" not in dependency
     assert "git" not in dependency
     assert "path" not in dependency
-    assert "methods-optimizer-local" not in primary["features"]
+    features = primary["features"]
+    assert features["default"] == []
+    assert features["methods-optimizer"] == ["dep:n4m"]
+    assert features["methods-runtime-dynamic"] == ["methods-optimizer", "n4m/dynamic"]
+    assert features["methods-runtime-linked"] == ["methods-optimizer", "n4m/linked"]
+    assert "methods-optimizer-local" not in features
+    python_manifest = tomllib.loads(
+        (ROOT / "crates" / "dag-ml-py" / "Cargo.toml").read_text(encoding="utf-8")
+    )
+    assert python_manifest["features"]["methods-optimizer"] == [
+        "dag-ml-core/methods-runtime-dynamic"
+    ]
     assert not (ROOT / "crates" / "dag-ml-core" / "Cargo.toml.methods-local").exists()
 
     assert "nirs4all_archive_core" not in primary.get("dev-dependencies", {})
@@ -70,30 +82,36 @@ def test_ci_and_local_selector_use_the_published_dynamic_binding() -> None:
         }
 
     helper = SCRIPT.read_text(encoding="utf-8")
-    assert "--features methods-optimizer" in helper
+    assert "dynamic) runtime_feature=methods-runtime-dynamic" in helper
+    assert "runtime_feature=methods-runtime-linked" in helper
+    assert '--features "$runtime_feature" --all-targets' in helper
     assert 'feature=\\"methods-optimizer-local\\"' in helper
 
-    python_lock = tomllib.loads(
-        (ROOT / "crates" / "dag-ml-py" / "Cargo.lock").read_text(encoding="utf-8")
-    )
-    locked_n4m = [
-        package for package in python_lock["package"] if package["name"] == "n4m"
-    ]
-    assert len(locked_n4m) == 1
-    assert locked_n4m[0]["version"].startswith(f"{dependency['version']}.")
-    assert locked_n4m[0]["source"] == (
-        "registry+https://github.com/rust-lang/crates.io-index"
-    )
-    assert locked_n4m[0]["checksum"] == (
-        "9ef0776a28102b3593a3bb5468aa96910bc6e1e10a0ef488ff174157794c3f5a"
-    )
+    # Tracked lockfiles record only the crates.io package, never a local owner
+    # source. They move to the 0.6 series with `cargo update -p n4m` once
+    # n4m 0.6.0 is published.
+    for lock_path in [ROOT / "Cargo.lock", ROOT / "crates" / "dag-ml-py" / "Cargo.lock"]:
+        lock = tomllib.loads(lock_path.read_text(encoding="utf-8"))
+        locked_n4m = [package for package in lock["package"] if package["name"] == "n4m"]
+        assert len(locked_n4m) == 1
+        assert locked_n4m[0]["source"] == (
+            "registry+https://github.com/rust-lang/crates.io-index"
+        )
+        assert len(locked_n4m[0]["checksum"]) == 64
 
     workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     methods_job = workflow.split("  methods-build:", maxsplit=1)[1].split(
         "\n  sanitizer:", maxsplit=1
     )[0]
     assert "cargo clippy --locked" in methods_job
-    assert "--features methods-optimizer --all-targets" in methods_job
+    assert (
+        "--manifest-path crates/dag-ml-core/Cargo.toml --features methods-runtime-dynamic"
+        in methods_job
+    )
+    assert (
+        "--manifest-path crates/dag-ml-py/Cargo.toml --features methods-optimizer"
+        in methods_job
+    )
     assert "N4M_LIBRARY_PATH:" not in methods_job
     assert "N4M_METHODS_REPO" not in methods_job
     assert "N4M_BINDING_SHA" not in methods_job
@@ -117,7 +135,9 @@ def test_hpo_docs_match_the_published_fail_closed_feature_contract() -> None:
     normalized_docs = " ".join(docs.split())
 
     assert "opt-in public `methods-optimizer` Cargo feature" in normalized_docs
-    assert f"published dynamic `n4m` {binding_version} binding" in normalized_docs
+    assert f"through the `n4m` {binding_version} binding" in normalized_docs
+    assert "That feature is runtime-neutral" in normalized_docs
+    assert "n4m 0.6.0 is not yet on crates.io" in normalized_docs
     assert (
         "Default builds leave that feature disabled and refuse HPO" in normalized_docs
     )

@@ -20,4 +20,7 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 sha2.workspace = true
-n4m = { version = "0.5", default-features = false, features = ["dynamic"] }
+# The fresh-process replay test configures libn4m explicitly, so CLI test
+# targets use the dynamic runtime. A linked CLI binary is built without
+# dev-dependencies: `--features dag-ml-core/methods-runtime-linked`.
+n4m = { version = "0.6", default-features = false, features = ["dynamic"] }

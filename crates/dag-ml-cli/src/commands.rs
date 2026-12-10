@@ -102,6 +102,15 @@ pub(super) enum Command {
     ValidateInitialFullRefitPackage {
         path: PathBuf,
     },
+    /// Validate a results-only terminal-procedure record on its own, then
+    /// against its package and a cold re-fit record when given.
+    ValidateProcedureRecord {
+        path: PathBuf,
+        #[arg(long)]
+        package: Option<PathBuf>,
+        #[arg(long)]
+        reproduction: Option<PathBuf>,
+    },
     /// Strictly validate a FIT_CV-only W1 cache namespace.
     ValidateCacheNamespace {
         path: PathBuf,
@@ -606,6 +615,35 @@ pub(super) enum Command {
         #[arg(long, default_value_t = 0)]
         process_retries: usize,
     },
+    /// Run FIT_CV only on one concrete DSL pipeline whose split invocation carries a
+    /// precomputed FoldSet (for example a single resampled holdout from a host splitter).
+    /// DAG-ML validates and schedules the folds and scores each validation fold; nothing is
+    /// selected, refitted or averaged, so one fixed candidate is evaluated, never ranked.
+    RunProcessDslFitCv {
+        #[arg(long)]
+        dsl: PathBuf,
+        #[arg(long)]
+        controllers: PathBuf,
+        #[arg(long)]
+        envelope: PathBuf,
+        #[arg(long)]
+        adapter: PathBuf,
+        /// Write the effective plan, node results, validation prediction blocks and scores.
+        #[arg(long)]
+        output: Option<PathBuf>,
+        #[arg(long, default_value_t = 1)]
+        process_workers: usize,
+        #[arg(long, default_value_t = DEFAULT_PROCESS_TIMEOUT_MS)]
+        process_timeout_ms: u64,
+        #[arg(long, default_value_t = 0)]
+        process_retries: usize,
+        #[arg(long, default_value = "plan:cli.process.dsl.fit.cv")]
+        plan_id: String,
+        #[arg(long, default_value = "run:cli.process.dsl.fit.cv")]
+        run_id: String,
+        #[arg(long, default_value_t = 12345)]
+        root_seed: u64,
+    },
     RunProcessDslCvRefitReplay {
         #[arg(long)]
         dsl: PathBuf,
@@ -1036,6 +1074,40 @@ pub(super) fn run(command: Command) -> Result<()> {
                     format!("invalid initial full-refit package at {}", path.display())
                 })?;
             println!("valid initial full-refit package: {}", package.package_id);
+        }
+        Command::ValidateProcedureRecord {
+            path,
+            package,
+            reproduction,
+        } => {
+            let read = |path: &PathBuf| {
+                std::fs::read_to_string(path)
+                    .with_context(|| format!("failed to read {}", path.display()))
+            };
+            let record = read(&path)?;
+            let package = package.as_ref().map(read).transpose()?;
+            let reproduction = reproduction.as_ref().map(read).transpose()?;
+            let parsed = dag_ml_core::validate_initial_refit_procedure_record_json(
+                &record,
+                package.as_deref(),
+                reproduction.as_deref(),
+            )
+            .with_context(|| format!("invalid procedure record at {}", path.display()))?;
+            println!(
+                "valid procedure record: {} ({} result(s){}{})",
+                parsed.package_id,
+                parsed.procedure_results.len(),
+                if package.is_some() {
+                    ", bound to package"
+                } else {
+                    ""
+                },
+                if reproduction.is_some() {
+                    ", reproduced by re-fit"
+                } else {
+                    ""
+                }
+            );
         }
         Command::ValidateCacheNamespace { path } => {
             let json = std::fs::read_to_string(&path).with_context(|| {
@@ -2061,11 +2133,17 @@ pub(super) fn run(command: Command) -> Result<()> {
                 emit_json(Some(path), &execution.package, "initial full-refit package")?;
                 emit_json(
                     output.as_ref(),
-                    &serde_json::json!({
-                        "node_results": execution.results, "phase": Phase::Refit,
-                        "effective_plan": plan, "initial_full_refit_package": execution.package,
-                        "scores": execution.scores,
-                    }),
+                    &dag_ml_core::attach_initial_refit_procedure_record(
+                        dag_ml_core::attach_initial_refit_data_outputs(
+                            serde_json::json!({
+                                "node_results": execution.results, "phase": Phase::Refit,
+                                "effective_plan": plan, "initial_full_refit_package": execution.package,
+                                "scores": execution.scores,
+                            }),
+                            &execution.data_outputs,
+                        )?,
+                        execution.procedure_record.as_ref(),
+                    )?,
                     "explicit phase outcome",
                 )?;
                 return Ok(());
@@ -2163,10 +2241,69 @@ pub(super) fn run(command: Command) -> Result<()> {
             )?;
             emit_json(
                 output.as_ref(),
-                &serde_json::json!({
-                    "replay_outcome": replay.outcome, "node_results": replay.results,
-                }),
+                &dag_ml_core::attach_initial_refit_data_outputs(
+                    serde_json::json!({
+                        "replay_outcome": replay.outcome, "node_results": replay.results,
+                    }),
+                    &replay.data_outputs,
+                )?,
                 "initial full-refit PREDICT outcome",
+            )?;
+        }
+        Command::RunProcessDslFitCv {
+            dsl,
+            controllers,
+            envelope,
+            adapter,
+            output,
+            process_workers,
+            process_timeout_ms,
+            process_retries,
+            plan_id,
+            run_id,
+            root_seed,
+        } => {
+            let (plan, operator_models) =
+                build_plan_and_operator_models_from_dsl_path(&dsl, &controllers, plan_id)?;
+            if !operator_models.is_empty() || plan.variants.len() != 1 {
+                bail!("explicit FIT_CV evaluates one concrete pipeline variant; it never selects");
+            }
+            if plan.fold_set.is_none() {
+                bail!("explicit FIT_CV requires a split invocation with a FoldSet");
+            }
+            let envelope: ExternalDataPlanEnvelope =
+                read_json(&envelope, "external data-plan envelope")?;
+            let data_provider = data_provider_for_training_envelope(&plan, envelope)?;
+            let scheduler = SchedulerConfig::new(CliScheduler::Sequential, 1)?;
+            let runtime_controllers = persistent_process_runtime_controllers(
+                &plan,
+                adapter,
+                process_adapter_runtime_config(
+                    process_workers,
+                    process_timeout_ms,
+                    process_retries,
+                )?,
+                scheduler,
+            )?;
+            let mut ctx = RunContext::new(RunId::new(run_id)?, Some(root_seed));
+            ctx.variant_id = Some(plan.variants[0].variant_id.clone());
+            let results = execute_campaign_phase_with_scheduler(
+                scheduler,
+                &plan,
+                &runtime_controllers,
+                &data_provider,
+                &mut ctx,
+                Phase::FitCv,
+            )
+            .with_context(|| "explicit process DSL FIT_CV phase failed")?;
+            let scores = ctx.build_score_set(plan.id.clone(), None);
+            emit_json(
+                output.as_ref(),
+                &serde_json::json!({
+                    "phase": Phase::FitCv, "effective_plan": plan, "node_results": results,
+                    "prediction_blocks": ctx.prediction_store.blocks(), "scores": scores,
+                }),
+                "explicit FIT_CV outcome",
             )?;
         }
         Command::RunProcessDslCvRefitReplay {

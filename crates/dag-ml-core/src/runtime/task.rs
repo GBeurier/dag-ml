@@ -196,6 +196,16 @@ pub struct NodeTask {
     pub inner_fold_set: Option<FoldSet>,
     #[serde(default, skip_serializing_if = "FitInfluenceTask::is_default")]
     pub fit_influence: FitInfluenceTask,
+    /// Terminal Data output ports this model task must return in `outputs` as
+    /// opaque, controller-owned handles whose rows follow the task's primary
+    /// data view. Requested only in REFIT and PREDICT; empty elsewhere.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terminal_data_outputs: Vec<String>,
+    /// Terminal generic procedures this model task must run on the rows of
+    /// their Data input port and return in `NodeResult.procedure_results`.
+    /// Requested only in REFIT and PREDICT; empty elsewhere.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terminal_procedures: Vec<crate::terminal_procedure::TerminalProcedureRequest>,
     pub seed: Option<u64>,
 }
 
@@ -1251,6 +1261,10 @@ pub struct NodeResult {
     /// cross the ABI per the ownership table). Each block is identity-keyed by `unit_ids`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub regression_targets: Vec<RegressionTargetBlock>,
+    /// Typed results of the task's requested terminal procedures, in any
+    /// order; each result keeps its outputs in their native order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub procedure_results: Vec<crate::terminal_procedure::TerminalProcedureResult>,
     pub lineage: LineageRecord,
 }
 
@@ -1699,6 +1713,21 @@ impl NodeResult {
                 )));
             }
         }
+        for port in &task.terminal_data_outputs {
+            if !self.outputs.get(port).is_some_and(|handle| {
+                matches!(handle.kind, HandleKind::Data | HandleKind::DataView)
+            }) {
+                return Err(DagMlError::RuntimeValidation(format!(
+                    "node `{}` did not return requested terminal data output `{port}` as a data handle",
+                    task.node_plan.node_id
+                )));
+            }
+        }
+        crate::terminal_procedure::validate_terminal_procedure_results(
+            &task.node_plan.node_id,
+            &task.terminal_procedures,
+            &self.procedure_results,
+        )?;
         let mut artifact_ids = BTreeSet::new();
         for artifact in &self.artifacts {
             artifact.validate()?;

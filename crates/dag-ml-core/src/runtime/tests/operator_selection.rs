@@ -90,6 +90,7 @@ impl RuntimeController for OperatorScoringController {
             artifact_handles: BTreeMap::new(),
             fit_influence_diagnostics: Vec::new(),
             regression_targets,
+            procedure_results: Vec::new(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{}:{:?}:{variant_label}:{fold_label}",

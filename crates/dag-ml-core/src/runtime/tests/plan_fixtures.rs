@@ -61,6 +61,8 @@ pub(super) fn controller_manifest(id: &str, kind: NodeKind) -> ControllerManifes
         data_requirements: None,
         capabilities,
         operator_selectors: Vec::new(),
+        terminal_procedures: Default::default(),
+        terminal_procedure_roles: Default::default(),
         fit_scope: ControllerFitScope::FoldTrain,
         rng_policy: RngPolicy::UsesCoreSeed,
         artifact_policy: ArtifactPolicy::Serializable,

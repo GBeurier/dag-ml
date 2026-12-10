@@ -39,6 +39,14 @@ const checked = fn => { fn(); tests++; };
 const controller = new N4mWasmRegressionController(options);
 try {
   checked(() => assert.equal(call(controller, task).predictions[0].values.length, 2));
+  checked(() => {
+    const nested = { ...task, run_id: `run:branch:${"candidate-".repeat(10)}` };
+    const first = call(controller, nested).lineage;
+    assert.match(first.record_id, /^lineage:methods-wasm:[0-9a-f]{64}$/);
+    assert.equal(first.run_id, nested.run_id);
+    assert.equal(call(controller, nested).lineage.record_id, first.record_id);
+    assert.notEqual(call(controller, { ...nested, variant_id: "variant:1" }).lineage.record_id, first.record_id);
+  });
   const before = fitCalls;
   const bad = () => structuredClone(task);
   checked(() => { const value = bad(); value.data_views["data:x:validation"].sample_ids = ["s0"]; assert.throws(() => call(controller, value), /overlap/); });

@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "crate": "dag-ml",
-  "package_version": "0.7.1",
+  "package_version": "0.8.0",
   "headers": [
     {
       "path": "crates/dag-ml-capi/include/dag_ml.h",
-      "sha256": "3c175b5507ca3b19c85438750a720d2c338f02c9288e404b8bdcee827446805f"
+      "sha256": "56d85b9b3095b5a4d5eb29fb89e5c33222375f1558d9f1a40a24508e1fcabf47"
     }
   ]
 }

@@ -1008,6 +1008,12 @@ checks compare these exact artifacts when a sibling exists. See
 [the single holdout bank](../SINGLE_HOLDOUT_BANK.md) for the native reporting
 contract and its bounded, still-unmeasured integration requirements.
 
+The holdout request schema `single_holdout_bank_request.v1.schema.json` also
+accepts `regression_report.population_rmse_ratios.per_target.v1` for one fixed
+multi-target candidate. That request profile emits one ordinary v1 report per
+named target, so the ScoreSet schemas, `metric_profile` values and the DMD mirror
+are unchanged; see the per-target section of the holdout bank guide.
+
 ## Staged Candidate Selection V1
 
 [`StagedSelectionRequest`](../../crates/dag-ml-core/src/staged_selection.rs)

@@ -12,10 +12,17 @@ readme = "README.md"
 
 [features]
 default = []
-# Published, dynamically loaded Methods runtime.  Callers must configure an
-# exact libn4m file before constructing its controllers; no link-time sibling
-# or worktree dependency is used.
+# Methods-backed controllers, independent of how libn4m is reached. Enable it
+# through exactly one runtime feature below. Alone, or with both (Cargo unifies
+# features across the graph), n4m 0.6 stops the build with a compile error.
 methods-optimizer = ["dep:n4m"]
+# Maintained route: callers configure one exact absolute libn4m file at run
+# time through `MethodsRuntime::configure`.
+methods-runtime-dynamic = ["methods-optimizer", "n4m/dynamic"]
+# Link-time route: n4m links libn4m from `N4M_LIB_DIR` at build time and the
+# system loader maps it. `MethodsRuntime` never opens or configures a file; it
+# attests the mapped image and accepts only a path naming that same file.
+methods-runtime-linked = ["methods-optimizer", "n4m/linked"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("methods-optimizer", "methods-optimizer-local"))', 'cfg(dag_ml_workspace_contract_fixtures)'] }
@@ -30,7 +37,8 @@ sha2.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 unicode-normalization.workspace = true
-n4m = { version = "0.5", default-features = false, features = ["dynamic"], optional = true }
+# Runtime features are exclusive in n4m 0.6; select one through the features above.
+n4m = { version = "0.6", default-features = false, optional = true }
 
 # The exact historical Core 0.4.3 archive oracle runs through the bounded
 # tools/historical-core-oracle subprocess, never linked into this workspace.

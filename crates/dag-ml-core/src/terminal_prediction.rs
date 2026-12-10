@@ -1168,6 +1168,7 @@ mod tests {
                 artifact_handles: BTreeMap::new(),
                 fit_influence_diagnostics: Vec::new(),
                 regression_targets: Vec::new(),
+                procedure_results: Vec::new(),
                 lineage: LineageRecord {
                     record_id: LineageId::new(format!(
                         "lineage:terminal:observation:{}",

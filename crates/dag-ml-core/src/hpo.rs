@@ -199,7 +199,7 @@ impl std::fmt::Display for HpoError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::MethodsOptimizerFeatureDisabled => f.write_str(
-                "Methods optimizer support is disabled; enable the published `methods-optimizer` feature",
+                "Methods optimizer support is disabled; enable the `methods-runtime-dynamic` or `methods-runtime-linked` feature",
             ),
             Self::RuntimeConfiguration { reason } => {
                 write!(f, "invalid Methods runtime configuration: {reason}")
@@ -1172,11 +1172,63 @@ pub fn inspect_methods_native_predictor_descriptor_v1(
     Ok(descriptor)
 }
 
+/// How the Methods runtime reaches libn4m, fixed at build time by exactly one
+/// of the `methods-runtime-dynamic` and `methods-runtime-linked` features.
+#[cfg(feature = "methods-optimizer")]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MethodsRuntimeLinkage {
+    /// One explicitly selected libn4m file is opened at run time.
+    Dynamic,
+    /// The system loader maps libn4m at process start; nothing is opened later.
+    Linked,
+}
+
+#[cfg(feature = "methods-optimizer")]
+impl MethodsRuntimeLinkage {
+    /// Stable lowercase name, equal to the `methods-runtime-*` feature suffix.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Dynamic => "dynamic",
+            Self::Linked => "linked",
+        }
+    }
+}
+
+#[cfg(feature = "methods-optimizer")]
+impl std::fmt::Display for MethodsRuntimeLinkage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Identity of the libn4m image executing this process's Methods calls.
+#[cfg(feature = "methods-optimizer")]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[non_exhaustive]
+pub struct MethodsRuntimeIdentity {
+    pub linkage: MethodsRuntimeLinkage,
+    /// Canonical configured file (dynamic) or attested mapped file (linked).
+    pub library_path: std::path::PathBuf,
+    /// SHA-256 of `library_path`. For a linked build it is computed once, when
+    /// the mapped image is first attested.
+    pub library_sha256: String,
+    pub abi_version: (u32, u32, u32),
+    pub version: String,
+    pub git_revision: String,
+    pub build_info: String,
+}
+
 /// Process-scoped binding to the exact Methods shared library used by native
 /// controllers. The official `n4m` binding refuses a second, different
 /// library, so a caller must configure this before constructing any Methods
 /// controller. Relative paths, PATH lookup, and a sibling/worktree fallback
 /// are deliberately not supported.
+///
+/// With `methods-runtime-linked`, the system loader has already mapped libn4m.
+/// Nothing is opened or configured: [`MethodsRuntime::linked`] attests the
+/// mapped file, and [`MethodsRuntime::configure`] accepts only a path naming
+/// that same file.
 #[cfg(feature = "methods-optimizer")]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MethodsRuntime {
@@ -1187,6 +1239,13 @@ pub struct MethodsRuntime {
 
 #[cfg(feature = "methods-optimizer")]
 impl MethodsRuntime {
+    /// Linkage this build was compiled with.
+    pub const LINKAGE: MethodsRuntimeLinkage = if cfg!(feature = "methods-runtime-linked") {
+        MethodsRuntimeLinkage::Linked
+    } else {
+        MethodsRuntimeLinkage::Dynamic
+    };
+
     pub fn configure(library_path: impl AsRef<std::path::Path>) -> HpoResult<Self> {
         let library_path = library_path.as_ref();
         if !library_path.is_absolute() {
@@ -1217,9 +1276,40 @@ impl MethodsRuntime {
                 ),
             });
         }
+        #[cfg(feature = "methods-runtime-linked")]
+        let canonical = {
+            let image = crate::methods_linkage::linked_methods_image()
+                .map_err(|reason| HpoError::RuntimeConfiguration { reason })?;
+            crate::methods_linkage::require_same_file(&image, &canonical)
+                .map_err(|reason| HpoError::RuntimeConfiguration { reason })?;
+            image.path
+        };
+        #[cfg(not(feature = "methods-runtime-linked"))]
         n4m::configure_library(&canonical).map_err(|error| HpoError::RuntimeConfiguration {
             reason: format!("cannot load libn4m `{}`: {error}", canonical.display()),
         })?;
+        Self::negotiated(canonical)
+    }
+
+    /// Attest the libn4m image mapped by the system loader in a
+    /// `methods-runtime-linked` build. A dynamic build has no implicit image
+    /// and refuses; it must use [`MethodsRuntime::configure`].
+    pub fn linked() -> HpoResult<Self> {
+        #[cfg(feature = "methods-runtime-linked")]
+        {
+            let image = crate::methods_linkage::linked_methods_image()
+                .map_err(|reason| HpoError::RuntimeConfiguration { reason })?;
+            Self::negotiated(image.path)
+        }
+        #[cfg(not(feature = "methods-runtime-linked"))]
+        Err(HpoError::RuntimeConfiguration {
+            reason: "this build uses the dynamic Methods runtime; configure an explicit \
+                     absolute libn4m path"
+                .to_string(),
+        })
+    }
+
+    fn negotiated(canonical: std::path::PathBuf) -> HpoResult<Self> {
         // The binding owns library negotiation; artifact compatibility must use
         // the actual selected library, rather than the compilation floor.
         n4m::Context::new().map_err(|error| HpoError::RuntimeConfiguration {
@@ -1241,6 +1331,62 @@ impl MethodsRuntime {
         })
     }
 
+    /// Re-establish that this runtime's library is the process image before a
+    /// native call. Dynamic builds repeat the idempotent one-shot
+    /// configuration; linked builds re-verify the attested mapping and never
+    /// open a file.
+    pub fn ensure_process_binding(&self) -> HpoResult<()> {
+        #[cfg(feature = "methods-runtime-linked")]
+        {
+            let image = crate::methods_linkage::linked_methods_image()
+                .map_err(|reason| HpoError::RuntimeConfiguration { reason })?;
+            crate::methods_linkage::require_same_file(&image, &self.library_path)
+                .map_err(|reason| HpoError::RuntimeConfiguration { reason })
+        }
+        #[cfg(not(feature = "methods-runtime-linked"))]
+        n4m::configure_library(&self.library_path).map_err(|error| HpoError::RuntimeConfiguration {
+            reason: format!(
+                "cannot load libn4m `{}`: {error}",
+                self.library_path.display()
+            ),
+        })
+    }
+
+    /// Linkage, file, digest, version, revision and build information of the
+    /// executing libn4m image, read through its public C ABI.
+    pub fn identity(&self) -> HpoResult<MethodsRuntimeIdentity> {
+        self.ensure_process_binding()?;
+        let build = n4m::build_identity().map_err(|error| HpoError::RuntimeConfiguration {
+            reason: format!("cannot read libn4m build identity: {error}"),
+        })?;
+        #[cfg(feature = "methods-runtime-linked")]
+        let library_sha256 = crate::methods_linkage::linked_methods_image()
+            .map_err(|reason| HpoError::RuntimeConfiguration { reason })?
+            .sha256;
+        #[cfg(not(feature = "methods-runtime-linked"))]
+        let library_sha256 = {
+            let bytes = std::fs::read(&self.library_path).map_err(|error| {
+                HpoError::RuntimeConfiguration {
+                    reason: format!(
+                        "cannot read libn4m `{}`: {error}",
+                        self.library_path.display()
+                    ),
+                }
+            })?;
+            format!("{:x}", Sha256::digest(&bytes))
+        };
+        Ok(MethodsRuntimeIdentity {
+            linkage: Self::LINKAGE,
+            library_path: self.library_path.clone(),
+            library_sha256,
+            abi_version: build.abi_version,
+            version: build.version,
+            git_revision: build.git_revision,
+            build_info: build.build_info,
+        })
+    }
+
+    /// Canonical configured file (dynamic) or attested mapped file (linked).
     pub fn library_path(&self) -> &std::path::Path {
         &self.library_path
     }
@@ -1992,6 +2138,7 @@ mod pls_controller {
                 artifact_handles,
                 fit_influence_diagnostics: Vec::new(),
                 regression_targets,
+                procedure_results: Vec::new(),
                 lineage: LineageRecord {
                     record_id: LineageId::new(format!(
                         "lineage:methods-pls:{}:{}:{}:{}",
@@ -2549,6 +2696,7 @@ mod pls_controller {
                 artifact_handles,
                 fit_influence_diagnostics: Vec::new(),
                 regression_targets,
+                procedure_results: Vec::new(),
                 lineage: LineageRecord {
                     record_id: LineageId::new(format!(
                         "lineage:methods-ridge:{}:{}:{}:{}",
@@ -3731,6 +3879,66 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "methods-runtime-dynamic")]
+    #[test]
+    fn dynamic_runtime_has_no_implicit_linked_image() {
+        assert_eq!(MethodsRuntime::LINKAGE, MethodsRuntimeLinkage::Dynamic);
+        assert!(matches!(
+            MethodsRuntime::linked(),
+            Err(HpoError::RuntimeConfiguration { reason })
+                if reason.contains("dynamic Methods runtime")
+        ));
+    }
+
+    #[cfg(feature = "methods-runtime-linked")]
+    #[test]
+    fn linked_runtime_attests_the_single_mapped_image() {
+        let runtime = MethodsRuntime::linked().unwrap();
+        let identity = runtime.identity().unwrap();
+        assert_eq!(identity.linkage, MethodsRuntimeLinkage::Linked);
+        assert_eq!(identity.library_path, runtime.library_path());
+        assert!(identity
+            .library_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("libn4m.so")));
+        assert_eq!(identity.library_sha256.len(), 64);
+        let bytes = std::fs::read(runtime.library_path()).unwrap();
+        assert_eq!(
+            identity.library_sha256,
+            format!("{:x}", Sha256::digest(&bytes))
+        );
+        assert_eq!(identity.abi_version.0, METHODS_ABI_MAJOR);
+        assert!(!identity.version.is_empty());
+        // A path naming the mapped file, here its canonical spelling, is the
+        // same runtime; nothing is loaded.
+        assert_eq!(
+            MethodsRuntime::configure(runtime.library_path()).unwrap(),
+            runtime
+        );
+        runtime.ensure_process_binding().unwrap();
+    }
+
+    #[cfg(feature = "methods-runtime-linked")]
+    #[test]
+    fn linked_runtime_refuses_a_byte_identical_copy_without_loading_it() {
+        let runtime = MethodsRuntime::linked().unwrap();
+        let directory =
+            std::env::temp_dir().join(format!("dag_ml_linked_copy_{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let copy = directory.join("libn4m.so.copy");
+        std::fs::copy(runtime.library_path(), &copy).unwrap();
+        let refused = MethodsRuntime::configure(&copy);
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert!(matches!(
+            refused,
+            Err(HpoError::RuntimeConfiguration { reason })
+                if reason.contains("is not the image linked into this process")
+        ));
+        // Still exactly one mapped image: the copy was never opened.
+        assert_eq!(MethodsRuntime::linked().unwrap(), runtime);
+    }
+
     #[cfg(feature = "methods-optimizer")]
     #[test]
     fn methods_pls_refuses_noncanonical_historical_sklearn_defaults() {
@@ -4217,6 +4425,8 @@ mod tests {
             data_requirements: None,
             capabilities: BTreeSet::from([ControllerCapability::Deterministic]),
             operator_selectors: Vec::new(),
+            terminal_procedures: Default::default(),
+            terminal_procedure_roles: Default::default(),
             fit_scope: ControllerFitScope::FoldTrain,
             rng_policy: RngPolicy::UsesCoreSeed,
             artifact_policy: ArtifactPolicy::Serializable,

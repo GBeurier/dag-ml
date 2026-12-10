@@ -140,6 +140,7 @@ impl RuntimeController for FusionBranchController {
             artifact_handles: BTreeMap::new(),
             fit_influence_diagnostics: Vec::new(),
             regression_targets,
+            procedure_results: Vec::new(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!("lineage:{node_id}:{fold_label}")).unwrap(),
                 run_id: task.run_id.clone(),
@@ -598,6 +599,7 @@ impl RuntimeController for ProbaBranchController {
             artifact_handles: BTreeMap::new(),
             fit_influence_diagnostics: Vec::new(),
             regression_targets: Vec::new(),
+            procedure_results: Vec::new(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!("lineage:{node_id}:{fold_label}")).unwrap(),
                 run_id: task.run_id.clone(),
@@ -711,6 +713,7 @@ impl RuntimeController for LabelProbaBranchController {
             artifact_handles: BTreeMap::new(),
             fit_influence_diagnostics: Vec::new(),
             regression_targets,
+            procedure_results: Vec::new(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{node_id}:{}",

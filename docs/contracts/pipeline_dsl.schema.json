@@ -393,6 +393,36 @@
         },
         "inner_cv": {
           "$ref": "#/$defs/nested_cv_spec"
+        },
+        "data_output_ports": {
+          "description": "Model steps only: terminal Data observations of the fitted operator (for example its transformer-chain output), requested in REFIT and PREDICT as opaque controller-owned handles.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "representation"],
+            "properties": {
+              "name": { "$ref": "#/$defs/non_empty_string" },
+              "representation": { "$ref": "#/$defs/non_empty_string" }
+            }
+          }
+        },
+        "terminal_procedures": {
+          "description": "Model and chart steps only: named generic Methods procedures (`n4m:<method_id>`) run once in REFIT and PREDICT on the rows of one declared data_output_ports entry of a model, or of the raw Data input of a chart, which must be the direct target of a data binding and of no edge (a model-free capture with no fitted state). Each becomes a `metric` output port with representation `n4m_procedure_result`; it has no fitted state.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "operator", "input_port"],
+            "properties": {
+              "name": { "$ref": "#/$defs/non_empty_string" },
+              "operator": { "type": "string", "maxLength": 132, "pattern": "^n4m:[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$", "description": "`n4m:` and a portable ASCII method ID of at least two dot-separated `[a-z][a-z0-9_]*` segments." },
+              "input_port": { "$ref": "#/$defs/non_empty_string" },
+              "params": { "$ref": "#/$defs/json_object" },
+              "role_inputs": { "type": "object", "description": "Input roles of the procedure (chart steps only): Methods manifest role -> Data input port. The reference role `target_domain` names a distinct raw Data input port of the chart that is the direct target of a data binding and of no edge; the reference population is bound explicitly, never pooled with the procedure rows, and recorded by identity. The target role `y` names input_port itself: the targets of the procedure rows, proven by the attested target content of that input (REFIT) or of an external_test predict cohort (PREDICT). The row-paired roles `labels`, `groups`, and `fold_ids` each name a distinct raw Data input port (compiled with representation `sample_metadata`) bound explicitly with its own envelope and holding one signed int64 value for exactly each procedure row, in order; they are recorded by identity, and a PREDICT replay on another cohort is refused. The `paired_target_domain` role follows the same row contract on a `tabular_numeric` port containing one binary64 feature row per procedure row; Methods receives it as X_target. The feature axis `axis` names input_port itself. The host reads the column coordinates from the input metadata and the input's content identity covers them. Omitted when empty.", "propertyNames": { "enum": ["axis", "fold_ids", "groups", "labels", "paired_target_domain", "target_domain", "y"] }, "additionalProperties": { "type": "string", "minLength": 1 } }
+            }
+          }
         }
       }
     },

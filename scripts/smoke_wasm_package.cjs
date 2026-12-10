@@ -11,6 +11,7 @@ const pkgDir = path.resolve(process.argv[2]);
 const dagMl = require(path.join(pkgDir, "dag_ml_wasm.js"));
 const REQUIRED_DTS_EXPORTS = [
   "build_execution_plan_json",
+  "build_explicit_phase_plan_json",
   "build_execution_plan_with_training_losses_json",
   "compile_pipeline_dsl_artifact_json",
   "compile_pipeline_dsl_graph_json",

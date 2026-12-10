@@ -312,6 +312,14 @@ pub struct RunContext {
     /// Opaque data-edge results retained by exact scheduler scope for nested
     /// learners whose OOF producer runs in a separate invocation.
     pub(crate) data_output_cache: BTreeMap<DataOutputScopeKey, CachedDataOutput>,
+    /// Explicitly selected terminal Data ports per model node. Only an initial
+    /// full-refit capture or replay selects them; every other run requests none,
+    /// so an unselected port is never computed or retained by a controller.
+    pub(crate) terminal_data_outputs: BTreeMap<NodeId, Vec<String>>,
+    /// Explicitly selected terminal procedures per model node, with the same
+    /// selection rule as `terminal_data_outputs`.
+    pub(crate) terminal_procedures:
+        BTreeMap<NodeId, Vec<crate::terminal_procedure::TerminalProcedureRequest>>,
 }
 
 pub(crate) type DataOutputScopeKey = (NodeId, Phase, Option<VariantId>, Option<FoldId>, String);
@@ -438,6 +446,8 @@ impl RunContext {
             validation_scoring_fold_ids: None,
             residual_gates: BTreeMap::new(),
             data_output_cache: BTreeMap::new(),
+            terminal_data_outputs: BTreeMap::new(),
+            terminal_procedures: BTreeMap::new(),
         }
     }
 

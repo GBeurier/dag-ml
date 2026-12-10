@@ -125,3 +125,15 @@ artifact/library identities, unknown/schema refusals and released no-fit
 lifecycles. Source-only checks or missing-runtime skips do not qualify Octave
 or browser execution. Fresh installed Python replay with initial workspace
 removed and FIT/HPO forbidden belongs to the SDK integration gate.
+
+
+### Numeric input files for the R worker
+
+The R process adapter takes dense tensors and training targets from
+`binary64-le-row-major` files next to its configuration. The descriptor
+contains `encoding`, `file`, `shape` and `sha256`. For a tensor, the matrix
+shape is the sample count by the product of the remaining dimensions. The
+source retains its full tensor dimensions and ordered sample IDs. The adapter
+checks shape, size and digest before constructing the R array. Target-free
+replay supplies no target file. The configuration carries recipe descriptors and
+mixed text metadata, and the worker keeps its JSONL control protocol.

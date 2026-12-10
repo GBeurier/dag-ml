@@ -33,8 +33,26 @@ fi
 
 export N4M_LIBRARY_PATH="$library_path"
 
+# One Methods runtime per build: `dynamic` (default) configures the file above;
+# `linked` links libn4m from N4M_LIB_DIR, and the tests then accept
+# N4M_LIBRARY_PATH only when it names the image the loader mapped.
+case "${DAG_ML_METHODS_RUNTIME:-dynamic}" in
+  dynamic) runtime_feature=methods-runtime-dynamic ;;
+  linked)
+    if [[ -z "${N4M_LIB_DIR:-}" ]]; then
+      echo "DAG_ML_METHODS_RUNTIME=linked requires N4M_LIB_DIR" >&2
+      exit 2
+    fi
+    runtime_feature=methods-runtime-linked
+    ;;
+  *)
+    echo "DAG_ML_METHODS_RUNTIME must be dynamic or linked" >&2
+    exit 2
+    ;;
+esac
+
 # Keep the native runtime tests out of ordinary/all-feature package builds
-# without copying a second manifest. The published feature selects only n4m;
+# without copying a second manifest. The runtime feature selects only n4m;
 # this compiler cfg selects the runtime-dependent tests in this checkout.
 export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--cfg feature=\"methods-optimizer-local\""
 
@@ -48,5 +66,5 @@ fi
 # Archive readers are separate bounded processes. Format 3 additionally needs
 # DAG_ML_CURRENT_CORE_ORACLE built as tools/current-core-oracle/README.md says;
 # the exact historical 0.4.3 process is never substituted for that reader.
-cargo "${cargo_args[@]}" clippy --manifest-path "$core_manifest" --features methods-optimizer --all-targets -- -D warnings
-cargo "${cargo_args[@]}" test --manifest-path "$core_manifest" --features methods-optimizer "$@"
+cargo "${cargo_args[@]}" clippy --manifest-path "$core_manifest" --features "$runtime_feature" --all-targets -- -D warnings
+cargo "${cargo_args[@]}" test --manifest-path "$core_manifest" --features "$runtime_feature" "$@"

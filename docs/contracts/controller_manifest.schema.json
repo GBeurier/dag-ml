@@ -67,6 +67,27 @@
         "$ref": "#/$defs/operator_selector"
       }
     },
+    "terminal_procedures": {
+      "description": "`n4m:<method_id>` references of the X-only generic Methods procedures this controller runs on a model's terminal data ports or a chart's raw data input; a node declaring any other terminal procedure is refused at plan validation. Omitted when empty.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "maxLength": 132,
+        "pattern": "^n4m:[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$"
+      }
+    },
+    "terminal_procedure_roles": {
+      "description": "Chart procedures this controller runs with explicitly bound input roles: `n4m:<method_id>` -> routable role (reference `target_domain`, target `y`, row-paired signed int64 `labels`, `groups`, and `fold_ids`) -> `required` or `optional`. The feature axis `axis` reads its input port's column coordinates. A procedure declaring `role_inputs` must be listed here with each bound role; every `required` role must be bound. Omitted when empty.",
+      "type": "object",
+      "propertyNames": { "maxLength": 132, "pattern": "^n4m:[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$" },
+      "additionalProperties": {
+        "type": "object",
+        "minProperties": 1,
+        "propertyNames": { "enum": ["axis", "fold_ids", "groups", "labels", "paired_target_domain", "target_domain", "y"] },
+        "additionalProperties": { "enum": ["required", "optional"] }
+      }
+    },
     "fit_scope": {
       "$ref": "#/$defs/controller_fit_scope"
     },

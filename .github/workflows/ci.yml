@@ -307,7 +307,7 @@ jobs:
         env:
           RUSTFLAGS: '--cfg feature="methods-optimizer-local"'
         run: |
-          cargo clippy --locked --manifest-path crates/dag-ml-core/Cargo.toml --features methods-optimizer --all-targets -- -D warnings
+          cargo clippy --locked --manifest-path crates/dag-ml-core/Cargo.toml --features methods-runtime-dynamic --all-targets -- -D warnings
           cargo check --locked --manifest-path crates/dag-ml-py/Cargo.toml --features methods-optimizer --all-targets
 
   sanitizer:
@@ -470,7 +470,7 @@ jobs:
           node tests/test_hpo_callback_ingress.mjs
           node tests/test_contextual_replay.mjs
           node tests/test_external_test_authority_wasm.mjs
-          node --test bindings/js/artifact_inspector.test.mjs
+          node --test bindings/js/artifact_inspector.test.mjs bindings/js/procedure_results.test.mjs
           node tests/test_n4m_hpo_optimizer_tokens.mjs
           node tests/test_wasm_input_boundary.mjs
       - name: Build WASM web package

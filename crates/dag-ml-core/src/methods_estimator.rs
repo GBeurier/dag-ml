@@ -1082,6 +1082,7 @@ impl MethodsEstimatorController {
             artifact_handles,
             fit_influence_diagnostics: Vec::new(),
             regression_targets: scores.regression_targets,
+            procedure_results: Vec::new(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:n4m:{}:{}:{}:{}",

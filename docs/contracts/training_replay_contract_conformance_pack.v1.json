@@ -3,15 +3,15 @@
   "pack_id": "dag-ml.training-replay-contracts.v1",
   "mode": "current",
   "base_pack_id": "dag-ml.training-contracts.v1",
-  "base_pack_sha256": "ab11dd89343728bd8e23be210a909c585fea12db524526acde6d57dc227ee1ea",
-  "base_pack_checksum": "4e07b0dcf0e04d1337271b6479be00363efaed74f203e8ad832def40a07a30fa",
+  "base_pack_sha256": "fb933159ce47125305e8e8513433cd9e0159565e25222daf9b039c74bf05de37",
+  "base_pack_checksum": "e058899f0a365ea24bdc2a8e8f433cd58563d51f2978a387b2acb3671ff0ea16",
   "base_pack_mode": "current",
   "hash_algorithm": "sha256-file-bytes",
   "canonical_profile": "DAG-ML TCV1",
   "artifacts": [
     {
       "path": "docs/contracts/abi_snapshot.v1.json",
-      "sha256": "0fd73d91f8211bbd051931cc0cc42f211ef3b8aa8e1bb619baae1292868be6c0",
+      "sha256": "1e22a218ae2554520f26300aa6d1814ed00dd56e13566849932a9e42048aedbe",
       "kind": "base_c_abi_snapshot"
     },
     {
@@ -61,7 +61,7 @@
     },
     {
       "path": "docs/contracts/controller_manifest.schema.json",
-      "sha256": "c63895118a7676b874a646d46558eceba456180194b05ab8089d250fef6e067f",
+      "sha256": "39799c556f0edde1e04953eb371d8524a37cf250d6efb05ae6c96ea7b0342b92",
       "kind": "base_schema_dependency"
     },
     {
@@ -176,17 +176,17 @@
     },
     {
       "path": "docs/contracts/node_result.schema.json",
-      "sha256": "57060231219ceca92c796777171d094355d2db3b2cb9c3a15c38481830414634",
+      "sha256": "3cbdc13a4753666aa063a3b2e637cecf2c45e5cebc27863c9b93c8e417bc2a5d",
       "kind": "base_schema_dependency"
     },
     {
       "path": "docs/contracts/node_result.v2.schema.json",
-      "sha256": "04fabf9bfcc6052b5171fbc4e29c626499e8dcee2ff44db176a9f55bf5edabee",
+      "sha256": "ba0011585b9de449ba5db6fa2e8aa24faf533104c72bcabfe790b4c1d253d999",
       "kind": "schema"
     },
     {
       "path": "docs/contracts/node_task.schema.json",
-      "sha256": "5395123cb27b7b3d0ff053289023ca4ac7eecac7a14f121d0619d95e88bf80cb",
+      "sha256": "43015b6aa5405659d6b09d586389776accfd95ab077b62f779bc03e5787fcfaf",
       "kind": "base_schema_dependency"
     },
     {
@@ -206,7 +206,7 @@
     },
     {
       "path": "docs/contracts/pipeline_dsl.schema.json",
-      "sha256": "7deb98ea253694f376800ab14b47d0c14826c7e55fe2086081d6f9bf9dc10e48",
+      "sha256": "315f29ec85f71d3913d8d945ae4f25d91f2bea69aefb88d3a671c571a2503995",
       "kind": "base_schema_dependency"
     },
     {
@@ -281,7 +281,7 @@
     },
     {
       "path": "docs/contracts/training_contract_conformance_pack.v1.json",
-      "sha256": "ab11dd89343728bd8e23be210a909c585fea12db524526acde6d57dc227ee1ea",
+      "sha256": "fb933159ce47125305e8e8513433cd9e0159565e25222daf9b039c74bf05de37",
       "kind": "base_conformance_pack"
     },
     {
@@ -506,7 +506,7 @@
     },
     {
       "path": "parity/training/generate_training_replay_fixtures.py",
-      "sha256": "2c8e2db527ae8f6f6ceba95a64636f09cc219437f25487c51a0cfef6beb96019",
+      "sha256": "5fe5546e4f6fd34bd83811002ef0a4017c5b2cbbf5db3dc158fdfd8d4c9c2e60",
       "kind": "generator"
     },
     {
@@ -521,7 +521,7 @@
     },
     {
       "path": "parity/training/tests/test_training_replay_contracts.py",
-      "sha256": "8fb8e2f96b0d72a36f218f5fff965090566e844c69515bce4d87d29e8f31b73a",
+      "sha256": "119deb1e70035db239a717ad48096f71eb1be852764b7843167ee188c979f92f",
       "kind": "test"
     },
     {
@@ -606,5 +606,5 @@
     "d4_replay_legacy_wrapper_rejects_explicit_port",
     "d4_score_set_v2_duplicate_port_aware_key"
   ],
-  "pack_checksum": "6986e0165c9398006d0ae7b0d8617ee4f4ea4e3d932b2b37d9a185285d6a719a"
+  "pack_checksum": "f5005adf142dcfd4a993d9e6882ff2902d82c04f8883bd7806e664e45cfb8473"
 }

@@ -11,6 +11,7 @@ const SHARED_FOLD_SET_FINGERPRINT =
   "54d3185d6c628ef0df848828a8d8ae650222a283a78bbd3ab3bc2256f222c05c";
 const REQUIRED_DTS_EXPORTS = [
   "build_execution_plan_json",
+  "build_explicit_phase_plan_json",
   "build_execution_plan_with_training_losses_json",
   "compile_pipeline_dsl_artifact_json",
   "compile_pipeline_dsl_graph_json",

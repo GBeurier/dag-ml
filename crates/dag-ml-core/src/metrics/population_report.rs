@@ -2,18 +2,28 @@
 use super::*;
 
 pub const POPULATION_RMSE_RATIOS_PROFILE: &str = "regression_report.population_rmse_ratios.v1";
+/// Report-set profile: one unchanged `population_rmse_ratios.v1` report per
+/// declared target. It defines no pooled bias, R² or ratio across targets.
+pub const POPULATION_RMSE_RATIOS_PER_TARGET_PROFILE: &str =
+    "regression_report.population_rmse_ratios.per_target.v1";
 
 /// Report-only profile. Undefined diagnostics carry reasons instead of numbers.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum RegressionReportProfile {
     #[serde(rename = "regression_report.population_rmse_ratios.v1")]
     PopulationRmseRatiosV1,
+    /// Explicit multi-target holdout reporting. Each produced report is a
+    /// `PopulationRmseRatiosV1` report on one named target column; this ID is
+    /// never stored as a report's `metric_profile`.
+    #[serde(rename = "regression_report.population_rmse_ratios.per_target.v1")]
+    PopulationRmseRatiosPerTargetV1,
 }
 
 impl RegressionReportProfile {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::PopulationRmseRatiosV1 => POPULATION_RMSE_RATIOS_PROFILE,
+            Self::PopulationRmseRatiosPerTargetV1 => POPULATION_RMSE_RATIOS_PER_TARGET_PROFILE,
         }
     }
 }
@@ -30,6 +40,11 @@ pub fn score_regression_prediction_block_with_profile(
     targets: &RegressionTargetBlock,
     profile: RegressionReportProfile,
 ) -> Result<PopulationRmseRatiosReport> {
+    if profile != RegressionReportProfile::PopulationRmseRatiosV1 {
+        return Err(DagMlError::OofValidation(
+            "the per-target profile produces one report per target; use score_regression_prediction_block_per_target".into(),
+        ));
+    }
     let width = predictions.validate_content()?;
     let target_width = targets.validate_shape()?;
     targets.require_complete_targets("population RMSE ratio report")?;
@@ -139,6 +154,69 @@ pub fn score_regression_prediction_block_with_profile(
     };
     report.validate()?;
     Ok(report)
+}
+
+/// Apply the unchanged `population_rmse_ratios.v1` definition to every
+/// declared target column, in declared target order. Target columns are
+/// identified by explicit, unique names that must be equal, in order, on the
+/// predictions and the targets; there is no positional fallback. Samples join
+/// by identity as in v1. Each report has `target_width` 1, its own target name
+/// and the v1 `metric_profile`, so bias, R², RPD and RPIQ are only defined
+/// within one target's unit. No pooled cross-target value is produced.
+pub fn score_regression_prediction_block_per_target(
+    predictions: &PredictionBlock,
+    targets: &RegressionTargetBlock,
+) -> Result<Vec<PopulationRmseRatiosReport>> {
+    let width = predictions.validate_content()?;
+    let target_width = targets.validate_shape()?;
+    targets.require_complete_targets("per-target population RMSE ratio report")?;
+    if width != target_width || targets.level != PredictionLevel::Sample {
+        return Err(DagMlError::OofValidation(
+            "per-target report requires sample-level targets of the prediction width".into(),
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    if predictions.target_names.len() != width
+        || targets.target_names.len() != width
+        || predictions
+            .target_names
+            .iter()
+            .any(|name| name.trim().is_empty() || !seen.insert(name.as_str()))
+    {
+        return Err(DagMlError::OofValidation(
+            "per-target report requires explicit unique target names on predictions and targets"
+                .into(),
+        ));
+    }
+    if predictions.target_names != targets.target_names {
+        return Err(DagMlError::OofValidation(
+            "per-target report target names differ".into(),
+        ));
+    }
+    (0..width)
+        .map(|column| {
+            let name = vec![predictions.target_names[column].clone()];
+            let mut prediction = predictions.clone();
+            prediction.values = predictions
+                .values
+                .iter()
+                .map(|row| vec![row[column]])
+                .collect();
+            prediction.target_names = name.clone();
+            let target = RegressionTargetBlock {
+                level: targets.level,
+                unit_ids: targets.unit_ids.clone(),
+                values: targets.values.iter().map(|row| vec![row[column]]).collect(),
+                validity_masks: None,
+                target_names: name,
+            };
+            score_regression_prediction_block_with_profile(
+                &prediction,
+                &target,
+                RegressionReportProfile::PopulationRmseRatiosV1,
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -400,5 +478,213 @@ mod tests {
                 .selected_score,
             0.0
         );
+    }
+
+    /// Two targets in unequal units (percent and g/kg), validation rows in a
+    /// non-sorted identity order and targets supplied in another order.
+    fn two_target_blocks() -> (PredictionBlock, RegressionTargetBlock) {
+        let sample = |id: &str| crate::ids::SampleId::new(id).unwrap();
+        let order = ["s4", "s2", "s3", "s5"];
+        let truth_order = ["s5", "s3", "s2", "s4"];
+        let actual = BTreeMap::from([
+            ("s4", vec![10.0, 100.0]),
+            ("s2", vec![12.0, 300.0]),
+            ("s3", vec![14.0, 200.0]),
+            ("s5", vec![16.0, 400.0]),
+        ]);
+        (
+            PredictionBlock {
+                prediction_id: None,
+                producer_node: NodeId::new("model:report").unwrap(),
+                producer_port: None,
+                partition: PredictionPartition::Validation,
+                fold_id: Some(FoldId::new("holdout").unwrap()),
+                sample_ids: order.iter().map(|id| sample(id)).collect(),
+                values: vec![
+                    vec![11.0, 110.0],
+                    vec![11.0, 290.0],
+                    vec![15.0, 230.0],
+                    vec![15.0, 370.0],
+                ],
+                target_names: vec!["protein".into(), "moisture".into()],
+            },
+            RegressionTargetBlock {
+                level: PredictionLevel::Sample,
+                unit_ids: truth_order
+                    .iter()
+                    .map(|id| PredictionUnitId::Sample(sample(id)))
+                    .collect(),
+                values: truth_order.iter().map(|id| actual[id].clone()).collect(),
+                validity_masks: None,
+                target_names: vec!["protein".into(), "moisture".into()],
+            },
+        )
+    }
+
+    fn column(
+        block: &PredictionBlock,
+        truth: &RegressionTargetBlock,
+        index: usize,
+    ) -> (PredictionBlock, RegressionTargetBlock) {
+        let mut scalar = block.clone();
+        scalar.values = block.values.iter().map(|row| vec![row[index]]).collect();
+        scalar.target_names = vec![block.target_names[index].clone()];
+        let mut target = truth.clone();
+        target.values = truth.values.iter().map(|row| vec![row[index]]).collect();
+        target.target_names = vec![truth.target_names[index].clone()];
+        (scalar, target)
+    }
+
+    #[test]
+    fn per_target_reports_apply_v1_to_each_named_target_without_pooling() {
+        let (block, truth) = two_target_blocks();
+        let reports = score_regression_prediction_block_per_target(&block, &truth).unwrap();
+        assert_eq!(reports.len(), 2);
+        // Literal population values, each in its own unit.
+        let protein = serde_json::json!({
+            "rmse": 1.0, "bias": 0.0, "r2": 1.0 - 4.0 / 20.0,
+            "rpd": (20.0f64 / 4.0).sqrt() / 1.0, "rpiq": 3.0
+        });
+        let moisture_rmse = (2000.0f64 / 4.0).sqrt();
+        let moisture = serde_json::json!({
+            "rmse": moisture_rmse, "bias": 0.0, "r2": 1.0 - 2000.0 / 50000.0,
+            "rpd": (50000.0f64 / 4.0).sqrt() / moisture_rmse, "rpiq": 150.0 / moisture_rmse
+        });
+        for (index, (report, expected)) in reports.iter().zip([protein, moisture]).enumerate() {
+            assert_eq!(serde_json::to_value(&report.metrics).unwrap(), expected);
+            assert!(report.undefined_metrics.is_empty());
+            assert_eq!(report.target_width, 1);
+            assert_eq!(report.target_names, vec![block.target_names[index].clone()]);
+            assert_eq!(report.row_count, 4);
+            assert_eq!(
+                report.metric_profile.as_deref(),
+                Some(POPULATION_RMSE_RATIOS_PROFILE)
+            );
+            // Exactly the unchanged v1 report of that scalar target column.
+            let (scalar, target) = column(&block, &truth, index);
+            assert_eq!(
+                *report,
+                score_regression_prediction_block_with_profile(
+                    &scalar,
+                    &target,
+                    RegressionReportProfile::PopulationRmseRatiosV1
+                )
+                .unwrap()
+            );
+            // And the generic native per-output RMSE component, bit for bit.
+            let native =
+                score_regression_prediction_block(&block, &truth, &[RegressionMetricKind::Rmse])
+                    .unwrap();
+            assert_eq!(
+                native.metrics[&format!("rmse:{}", block.target_names[index])].to_bits(),
+                report.metrics["rmse"].to_bits()
+            );
+        }
+        // The native aggregate is the catalog's per-output mean, not a pooled cell RMSE.
+        let native =
+            score_regression_prediction_block(&block, &truth, &[RegressionMetricKind::Rmse])
+                .unwrap();
+        assert_eq!(
+            native.metrics["rmse"].to_bits(),
+            ((1.0 + moisture_rmse) / 2.0).to_bits()
+        );
+        assert_ne!(native.metrics["rmse"], ((4.0 + 2000.0) / 8.0f64).sqrt());
+        // A rescaled target (g/kg -> mg/kg) never changes another target's report.
+        let mut rescaled = (block.clone(), truth.clone());
+        for row in &mut rescaled.0.values {
+            row[1] *= 1000.0;
+        }
+        for row in &mut rescaled.1.values {
+            row[1] *= 1000.0;
+        }
+        let rescaled_reports =
+            score_regression_prediction_block_per_target(&rescaled.0, &rescaled.1).unwrap();
+        assert_eq!(rescaled_reports[0], reports[0]);
+        assert_eq!(
+            rescaled_reports[1].metrics["rmse"].to_bits(),
+            (2_000_000_000.0f64 / 4.0).sqrt().to_bits()
+        );
+        // One named target: identical to the v1 profile report.
+        let (scalar, target) = column(&block, &truth, 1);
+        assert_eq!(
+            score_regression_prediction_block_per_target(&scalar, &target).unwrap(),
+            vec![score_regression_prediction_block_with_profile(
+                &scalar,
+                &target,
+                RegressionReportProfile::PopulationRmseRatiosV1
+            )
+            .unwrap()]
+        );
+        // The v1 profile still refuses several targets with its exact message.
+        assert_eq!(
+            score_regression_prediction_block_with_profile(
+                &block,
+                &truth,
+                RegressionReportProfile::PopulationRmseRatiosV1
+            )
+            .unwrap_err()
+            .to_string(),
+            DagMlError::OofValidation(
+                "population RMSE ratio report requires one sample-level scalar target".into()
+            )
+            .to_string()
+        );
+        // The report-set ID never becomes a single report profile.
+        assert!(score_regression_prediction_block_with_profile(
+            &block,
+            &truth,
+            RegressionReportProfile::PopulationRmseRatiosPerTargetV1
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("one report per target"));
+        assert_eq!(
+            serde_json::to_value(RegressionReportProfile::PopulationRmseRatiosPerTargetV1).unwrap(),
+            serde_json::json!(POPULATION_RMSE_RATIOS_PER_TARGET_PROFILE)
+        );
+    }
+
+    #[test]
+    fn per_target_reports_refuse_positional_incomplete_or_ambiguous_targets() {
+        let (block, truth) = two_target_blocks();
+        let refused = |block: &PredictionBlock, truth: &RegressionTargetBlock, text: &str| {
+            let error = score_regression_prediction_block_per_target(block, truth)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(text), "{error}");
+        };
+        let names = "explicit unique target names";
+        let mut unnamed = block.clone();
+        unnamed.target_names.clear();
+        refused(&unnamed, &truth, names);
+        let mut unnamed_truth = truth.clone();
+        unnamed_truth.target_names.clear();
+        refused(&block, &unnamed_truth, names);
+        let mut duplicate = (block.clone(), truth.clone());
+        duplicate.0.target_names[1] = "protein".into();
+        duplicate.1.target_names[1] = "protein".into();
+        refused(&duplicate.0, &duplicate.1, names);
+        let mut blank = (block.clone(), truth.clone());
+        blank.0.target_names[0] = " ".into();
+        blank.1.target_names[0] = " ".into();
+        refused(&blank.0, &blank.1, names);
+        // Target identity is the name, never the column position.
+        let mut swapped = truth.clone();
+        swapped.target_names.reverse();
+        refused(&block, &swapped, "target names differ");
+        let mut narrow = truth.clone();
+        narrow.values.iter_mut().for_each(|row| row.truncate(1));
+        narrow.target_names.truncate(1);
+        refused(&block, &narrow, "prediction width");
+        let mut masked = truth.clone();
+        masked.validity_masks = Some(vec![vec![true, true]; 4]);
+        masked.validity_masks.as_mut().unwrap()[2][1] = false;
+        refused(&block, &masked, "masked regression targets are unsupported");
+        let mut foreign = truth.clone();
+        foreign.unit_ids[0] = PredictionUnitId::Sample(crate::ids::SampleId::new("s9").unwrap());
+        refused(&block, &foreign, "report target");
+        let mut nonfinite = block.clone();
+        nonfinite.values[3][1] = f64::NAN;
+        refused(&nonfinite, &truth, "non-finite");
     }
 }

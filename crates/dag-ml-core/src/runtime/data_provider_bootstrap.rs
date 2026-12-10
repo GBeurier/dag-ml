@@ -173,6 +173,7 @@ impl RuntimeController for SourceController {
             artifact_handles: BTreeMap::new(),
             fit_influence_diagnostics: Vec::new(),
             regression_targets: Vec::new(),
+            procedure_results: Vec::new(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!("lineage:{}:PLAN", task.run_id))?,
                 run_id: task.run_id.clone(),
@@ -262,6 +263,8 @@ pub fn execute_data_provider(
             ControllerCapability::Deterministic,
         ]),
         operator_selectors: Vec::new(),
+        terminal_procedures: Default::default(),
+        terminal_procedure_roles: Default::default(),
         fit_scope: ControllerFitScope::Stateless,
         rng_policy: RngPolicy::UsesCoreSeed,
         artifact_policy: ArtifactPolicy::HostOnly,

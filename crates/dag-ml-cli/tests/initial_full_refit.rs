@@ -434,3 +434,102 @@ fn cli_replays_portable_methods_pls_payload_in_fresh_process() {
     assert!(!rejected.status.success());
     std::fs::remove_dir_all(temp).unwrap();
 }
+
+#[test]
+fn cli_validates_results_only_procedure_record_against_package_and_refit() {
+    let root = root();
+    let fixture: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(
+            root.join("examples/fixtures/training/initial_full_refit_procedure_record.v1.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let temp = std::env::temp_dir().join(format!("dag_ml_procedure_record_{}", std::process::id()));
+    std::fs::create_dir_all(&temp).unwrap();
+    let write = |name: &str, value: &serde_json::Value| {
+        let path = temp.join(name);
+        std::fs::write(&path, value.to_string()).unwrap();
+        path
+    };
+    let record = write("record.json", &fixture["record"]);
+    let package = write("package.json", &fixture["package"]);
+    let reproduction = write("reproduction.json", &fixture["reproduction"]);
+    let forged = write(
+        "forged.json",
+        &fixture["counterexamples"]["forged_value_fully_refingerprinted"],
+    );
+    let run = |record: &Path, extra: &[&Path]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_dag-ml-cli"));
+        command.arg("validate-procedure-record").arg(record);
+        for (flag, path) in ["--package", "--reproduction"].iter().zip(extra) {
+            command.arg(flag).arg(path);
+        }
+        command.output().unwrap()
+    };
+    let valid = run(&record, &[&package, &reproduction]);
+    assert!(
+        valid.status.success(),
+        "{}",
+        String::from_utf8_lossy(&valid.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&valid.stdout);
+    assert!(
+        stdout.contains("bound to package") && stdout.contains("reproduced by re-fit"),
+        "{stdout}"
+    );
+    // A self-consistent forgery passes alone and fails against the package.
+    assert!(run(&forged, &[]).status.success());
+    let refused = run(&forged, &[&package]);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("differs from its package"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    // A model-free chart capture binds to its own package and re-fit only.
+    let chart = &fixture["procedure_only"];
+    let chart_record = write("chart_record.json", &chart["record"]);
+    let chart_package = write("chart_package.json", &chart["package"]);
+    let chart_reproduction = write("chart_reproduction.json", &chart["reproduction"]);
+    let valid = run(&chart_record, &[&chart_package, &chart_reproduction]);
+    assert!(
+        valid.status.success(),
+        "{}",
+        String::from_utf8_lossy(&valid.stderr)
+    );
+    let refused = run(&chart_record, &[&package]);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("differs from its package"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    // A chart procedure with a bound reference role: the record carries the
+    // reference rows and binds to its own package and re-fit.
+    let referenced = &fixture["procedure_reference"];
+    let reference_record = write("reference_record.json", &referenced["record"]);
+    let reference_package = write("reference_package.json", &referenced["package"]);
+    let reference_reproduction = write("reference_reproduction.json", &referenced["reproduction"]);
+    let valid = run(
+        &reference_record,
+        &[&reference_package, &reference_reproduction],
+    );
+    assert!(
+        valid.status.success(),
+        "{}",
+        String::from_utf8_lossy(&valid.stderr)
+    );
+    let reordered = write(
+        "reference_reordered.json",
+        &referenced["reference_rows_reordered_fully_refingerprinted"],
+    );
+    let refused = run(&reordered, &[&reference_package]);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("differs from its package"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    std::fs::remove_dir_all(&temp).unwrap();
+}

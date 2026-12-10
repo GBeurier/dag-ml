@@ -2416,6 +2416,8 @@ fn node_task_result_fixture() -> (NodeTask, NodeResult) {
         required_loss_attestations: Vec::new(),
         fit_influence: FitInfluenceTask::default(),
         seed: Some(42),
+        terminal_data_outputs: Vec::new(),
+        terminal_procedures: Vec::new(),
     };
     let result = NodeResult {
         schema_version: None,
@@ -2439,6 +2441,7 @@ fn node_task_result_fixture() -> (NodeTask, NodeResult) {
         artifact_handles: BTreeMap::new(),
         fit_influence_diagnostics: Vec::new(),
         regression_targets: Vec::new(),
+        procedure_results: Vec::new(),
         lineage: LineageRecord {
             record_id: LineageId::new("lineage:c.conformance.node-result").unwrap(),
             run_id: task.run_id.clone(),

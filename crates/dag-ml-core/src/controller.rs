@@ -149,6 +149,21 @@ pub struct ControllerManifest {
     pub capabilities: BTreeSet<ControllerCapability>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub operator_selectors: Vec<OperatorSelector>,
+    /// `n4m:<method_id>` references of the X-only generic procedures this
+    /// controller runs on its terminal data ports. A node declaring any other
+    /// terminal procedure is refused at plan validation, before dispatch.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub terminal_procedures: BTreeSet<String>,
+    /// `n4m:<method_id>` references of the chart procedures this controller
+    /// runs with Methods input roles bound to raw Data inputs, with the usage
+    /// of each role (`required`/`optional`, see
+    /// [`crate::terminal_procedure::n4m_terminal_procedure_role_refs`]). A
+    /// declaration that binds a role must be admitted here; every `required`
+    /// role must be bound. Absent when empty, so manifests without roles keep
+    /// their bytes and fingerprints.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub terminal_procedure_roles:
+        BTreeMap<String, BTreeMap<String, crate::terminal_procedure::ProcedureRoleUsage>>,
     pub fit_scope: ControllerFitScope,
     pub rng_policy: RngPolicy,
     pub artifact_policy: ArtifactPolicy,
@@ -180,6 +195,25 @@ impl ControllerManifest {
         validate_ports(&self.controller_id, "output", &self.output_ports)?;
         for selector in &self.operator_selectors {
             selector.validate(&self.controller_id)?;
+        }
+        for operator in &self.terminal_procedures {
+            crate::terminal_procedure::terminal_procedure_method_id(operator)?;
+        }
+        for (operator, roles) in &self.terminal_procedure_roles {
+            crate::terminal_procedure::terminal_procedure_method_id(operator)?;
+            if roles.is_empty()
+                || roles
+                    .keys()
+                    .any(|role| !crate::terminal_procedure::is_procedure_routable_role(role))
+            {
+                return Err(DagMlError::ControllerValidation(format!(
+                    "controller `{}` terminal procedure `{operator}` must admit at least one routable role ({:?}, {:?}, {:?})",
+                    self.controller_id,
+                    crate::terminal_procedure::PROCEDURE_REFERENCE_ROLES,
+                    crate::terminal_procedure::PROCEDURE_TARGET_ROLES,
+                    crate::terminal_procedure::PROCEDURE_PAIRED_ROLES
+                )));
+            }
         }
         if self.rng_policy == RngPolicy::Nondeterministic
             && self
@@ -686,6 +720,8 @@ mod tests {
             data_requirements: None,
             capabilities: BTreeSet::from([ControllerCapability::Deterministic]),
             operator_selectors: Vec::new(),
+            terminal_procedures: Default::default(),
+            terminal_procedure_roles: Default::default(),
             fit_scope: ControllerFitScope::FoldTrain,
             rng_policy: RngPolicy::UsesCoreSeed,
             artifact_policy: ArtifactPolicy::Serializable,

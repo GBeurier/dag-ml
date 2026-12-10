@@ -791,6 +791,7 @@ impl RuntimeController for TargetMissingProbeController {
             artifact_handles: BTreeMap::new(),
             fit_influence_diagnostics: Vec::new(),
             regression_targets,
+            procedure_results: Vec::new(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{}:{:?}:{fold_label}:target_missing",
@@ -1039,6 +1040,7 @@ fn target_missing_rows_in_a_controller_result_are_refused() {
         artifact_handles: BTreeMap::new(),
         fit_influence_diagnostics: Vec::new(),
         regression_targets: Vec::new(),
+        procedure_results: Vec::new(),
         lineage: ctx
             .lineage
             .records()

@@ -189,6 +189,34 @@ fn n4m_host_controller_specs_json_impl(manifest_json: &str) -> Result<String, Js
     serde_json::to_string(&specs).map_err(js_serde_error)
 }
 
+/// `n4m:<method_id>` references of the X-only generic procedures of an n4m
+/// method manifest, for a controller manifest's `terminal_procedures`.
+#[wasm_bindgen]
+pub fn n4m_terminal_procedure_refs_json(
+    manifest_json: &js_sys::JsString,
+) -> Result<String, JsValue> {
+    let manifest_json = crate::js_text::text_argument(manifest_json, "manifest_json")?;
+    n4m_terminal_procedure_refs_json_impl(&manifest_json)
+}
+
+fn n4m_terminal_procedure_refs_json_impl(manifest_json: &str) -> Result<String, JsValue> {
+    let refs = dag_ml_core::n4m_terminal_procedure_refs(manifest_json).map_err(js_core_error)?;
+    serde_json::to_string(&refs).map_err(js_serde_error)
+}
+
+/// Role admission (`operator -> role -> usage`) of the generic procedures of
+/// an n4m method manifest whose inputs are only routable roles, for a
+/// controller manifest's `terminal_procedure_roles`.
+#[wasm_bindgen]
+pub fn n4m_terminal_procedure_role_refs_json(
+    manifest_json: &js_sys::JsString,
+) -> Result<String, JsValue> {
+    let manifest_json = crate::js_text::text_argument(manifest_json, "manifest_json")?;
+    let refs =
+        dag_ml_core::n4m_terminal_procedure_role_refs(&manifest_json).map_err(js_core_error)?;
+    serde_json::to_string(&refs).map_err(js_serde_error)
+}
+
 #[wasm_bindgen]
 pub fn validate_pipeline_dsl_json(json: &js_sys::JsString) -> Result<(), JsValue> {
     let json = crate::js_text::text_argument(json, "json")?;
@@ -546,6 +574,43 @@ fn validate_initial_full_refit_package_json_impl(package_json: &str) -> Result<(
         .map_err(js_core_error)
 }
 
+/// Validate a results-only terminal-procedure record on its own, and
+/// optionally against its package and the record of a cold re-fit. Store the
+/// record byte for byte: a JavaScript number cannot keep a `-0.0`.
+#[wasm_bindgen]
+pub fn validate_initial_full_refit_procedure_record_json(
+    record_json: &js_sys::JsString,
+    package_json: Option<js_sys::JsString>,
+    reproduction_json: Option<js_sys::JsString>,
+) -> Result<(), JsValue> {
+    let record_json = crate::js_text::text_argument(record_json, "record_json")?;
+    let package_json = package_json
+        .map(|text| crate::js_text::text_argument(&text, "package_json"))
+        .transpose()?;
+    let reproduction_json = reproduction_json
+        .map(|text| crate::js_text::text_argument(&text, "reproduction_json"))
+        .transpose()?;
+    validate_initial_full_refit_procedure_record_json_impl(
+        &record_json,
+        package_json.as_deref(),
+        reproduction_json.as_deref(),
+    )
+}
+
+fn validate_initial_full_refit_procedure_record_json_impl(
+    record_json: &str,
+    package_json: Option<&str>,
+    reproduction_json: Option<&str>,
+) -> Result<(), JsValue> {
+    dag_ml_core::validate_initial_refit_procedure_record_json(
+        record_json,
+        package_json,
+        reproduction_json,
+    )
+    .map(|_| ())
+    .map_err(js_core_error)
+}
+
 /// Attach a new V2 PREDICT cohort to the package's signed training envelope.
 #[wasm_bindgen]
 pub fn initial_full_refit_predict_envelope_json(
@@ -665,6 +730,84 @@ fn build_execution_plan_json_impl(
     let registry = controller_registry_from_json(controller_manifests_json)?;
     let plan = build_execution_plan(plan_id.to_string(), graph, campaign, &registry)
         .map_err(js_core_error)?;
+    serde_json::to_string(&plan).map_err(js_serde_error)
+}
+
+/// Compile a pipeline DSL into the concrete plan of one explicit `REFIT` or `PREDICT` phase:
+/// the same Rust path as the Python in-process phase (`plan:<dsl id>:<phase>`, REFIT
+/// `explicit_training_sample_ids`, data-aware fan-out, one concrete variant, no REFIT split,
+/// envelope relations checked). The compiled graph never crosses into JavaScript values, so
+/// typed recipe numbers such as `0.0` keep their canonical identity. `training_sample_ids_json`
+/// is the ordered REFIT ID list and must be absent for PREDICT.
+#[wasm_bindgen]
+pub fn build_explicit_phase_plan_json(
+    dsl_json: &js_sys::JsString,
+    envelope_json: &js_sys::JsString,
+    controller_manifests_json: &js_sys::JsString,
+    phase: &js_sys::JsString,
+    training_sample_ids_json: Option<js_sys::JsString>,
+) -> Result<String, JsValue> {
+    let dsl_json = crate::js_text::text_argument(dsl_json, "dsl_json")?;
+    let envelope_json = crate::js_text::text_argument(envelope_json, "envelope_json")?;
+    let controller_manifests_json =
+        crate::js_text::text_argument(controller_manifests_json, "controller_manifests_json")?;
+    let phase = crate::js_text::text_argument(phase, "phase")?;
+    let training_sample_ids_json = crate::js_text::optional_text_argument(
+        training_sample_ids_json,
+        "training_sample_ids_json",
+    )?;
+    build_explicit_phase_plan_json_impl(
+        &dsl_json,
+        &envelope_json,
+        &controller_manifests_json,
+        &phase,
+        training_sample_ids_json.as_deref(),
+    )
+}
+
+fn build_explicit_phase_plan_json_impl(
+    dsl_json: &str,
+    envelope_json: &str,
+    controller_manifests_json: &str,
+    phase: &str,
+    training_sample_ids_json: Option<&str>,
+) -> Result<String, JsValue> {
+    let phase = match phase {
+        "REFIT" => Phase::Refit,
+        "PREDICT" => Phase::Predict,
+        _ => {
+            return Err(js_core_error(CoreDagMlError::CampaignValidation(
+                "Explicit execution phase must be REFIT or PREDICT".into(),
+            )))
+        }
+    };
+    let envelope: dag_ml_core::ExternalDataPlanEnvelope = deserialize_external_contract(
+        envelope_json,
+        "explicit phase data envelope",
+        CoreDagMlError::CampaignValidation,
+    )
+    .map_err(js_core_error)?;
+    envelope.validate().map_err(js_core_error)?;
+    let training_sample_ids = training_sample_ids_json
+        .map(|json| {
+            deserialize_external_contract::<Vec<SampleId>, _>(
+                json,
+                "explicit phase training IDs",
+                CoreDagMlError::CampaignValidation,
+            )
+        })
+        .transpose()
+        .map_err(js_core_error)?;
+    let spec = parse_pipeline_dsl_json(dsl_json.as_bytes()).map_err(js_core_error)?;
+    let registry = controller_registry_from_json(controller_manifests_json)?;
+    let plan = dag_ml_core::build_explicit_phase_plan(
+        &spec,
+        &envelope,
+        &registry,
+        phase,
+        training_sample_ids.as_deref(),
+    )
+    .map_err(js_core_error)?;
     serde_json::to_string(&plan).map_err(js_serde_error)
 }
 
@@ -838,6 +981,7 @@ fn contract_manifest() -> serde_json::Value {
             "derive_controller_manifest_json",
             "derive_controller_manifest_list_json",
             "n4m_host_controller_specs_json",
+            "n4m_terminal_procedure_refs_json",
             "validate_pipeline_dsl_json",
             "validate_execution_plan_json",
             "validate_execution_bundle_json",
@@ -847,6 +991,7 @@ fn contract_manifest() -> serde_json::Value {
             "compile_pipeline_dsl_artifact_json",
             "compile_pipeline_dsl_artifact_with_controllers_json",
             "build_execution_plan_json",
+            "build_explicit_phase_plan_json",
             "build_execution_plan_with_training_losses_json",
             "kfold_split_json",
             "group_kfold_split_json",
@@ -858,6 +1003,7 @@ fn contract_manifest() -> serde_json::Value {
             "select_stacking_fold_json",
             "stacking_fold_weights_json",
             "validate_initial_full_refit_package_json",
+            "validate_initial_full_refit_procedure_record_json",
             "initial_full_refit_predict_envelope_json",
             "execute_initial_full_refit_json",
             "replay_initial_full_refit_json",
@@ -1341,6 +1487,79 @@ fn execute_campaign_phase_u64_json_impl(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_phase_plan_binding_plans_the_typed_dsl_text() {
+        // The binding reads the DSL text itself: integer-valued doubles and the
+        // signed zero keep their typing, and the plan equals the core planner's.
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../examples/fixtures/training/explicit_phase_chart_recipe.v1.json"
+        ))
+        .unwrap();
+        let text = |key: &str| fixture[key].to_string();
+        let plan_json = build_explicit_phase_plan_json_impl(
+            fixture["dsl_json"].as_str().unwrap(),
+            &text("envelope"),
+            &text("controller_manifests"),
+            "REFIT",
+            Some(&text("training_sample_ids")),
+        )
+        .unwrap();
+        assert!(plan_json.contains(r#""probabilities":[0.1,0.0,1.0,-0.0]"#));
+        let registry = controller_registry_from_json(&text("controller_manifests")).unwrap();
+        let ids: Vec<SampleId> =
+            serde_json::from_value(fixture["training_sample_ids"].clone()).unwrap();
+        let expected = dag_ml_core::build_explicit_phase_plan(
+            &parse_pipeline_dsl_json(fixture["dsl_json"].as_str().unwrap().as_bytes()).unwrap(),
+            &serde_json::from_value(fixture["envelope"].clone()).unwrap(),
+            &registry,
+            Phase::Refit,
+            Some(&ids),
+        )
+        .unwrap();
+        assert_eq!(plan_json, serde_json::to_string(&expected).unwrap());
+        assert!(contract_manifest()["wasm_exports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|name| name == "build_explicit_phase_plan_json"));
+    }
+
+    #[test]
+    fn procedure_record_binding_validates_the_shared_fixture() {
+        // Native tests cannot build a `JsValue` error; refusals of the same
+        // core entry point are covered by the C ABI, CLI and core tests.
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../examples/fixtures/training/initial_full_refit_procedure_record.v1.json"
+        ))
+        .unwrap();
+        let section = |key: &str| fixture[key].to_string();
+        validate_initial_full_refit_procedure_record_json_impl(&section("record"), None, None)
+            .unwrap();
+        validate_initial_full_refit_procedure_record_json_impl(
+            &section("record"),
+            Some(&section("package")),
+            Some(&section("reproduction")),
+        )
+        .unwrap();
+        let chart = &fixture["procedure_only"];
+        validate_initial_full_refit_procedure_record_json_impl(
+            &chart["record"].to_string(),
+            Some(&chart["package"].to_string()),
+            Some(&chart["reproduction"].to_string()),
+        )
+        .unwrap();
+        let exports = &contract_manifest()["wasm_exports"];
+        for name in [
+            "validate_initial_full_refit_procedure_record_json",
+            "n4m_terminal_procedure_refs_json",
+        ] {
+            assert!(exports
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!(name)));
+        }
+    }
 
     #[test]
     fn group_kfold_binding_keeps_repeated_groups_disjoint_and_complete() {

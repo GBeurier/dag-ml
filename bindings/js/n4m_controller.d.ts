@@ -39,6 +39,7 @@ export interface MethodsRegressionControllerOptions {
   /** Default 1.0.0; pipeline_steps_v1 requires 1.1.0 and payload profile v2. */
   controllerVersion?: string;
   /** Synchronous lowercase SHA-256; required for REFIT and portable hydration. */
+  /** Synchronous SHA-256 for portable state and lineage identifiers beyond 128 UTF-8 bytes. */
   digest?: ((bytes: Uint8Array) => string) | null;
 }
 export interface ControllerModelHandle {

@@ -276,6 +276,28 @@ pub struct PhaseExecutionSchedule {
 }
 
 impl ExecutionPlan {
+    /// Unconsumed Data output ports of a model node, sorted by name. These are
+    /// the explicitly declared terminal data observations of a fitted model;
+    /// ordinary transform outputs are never terminal observations here.
+    pub fn terminal_data_output_ports(&self, node_id: &NodeId) -> Vec<String> {
+        let graph = &self.graph_plan.graph;
+        let mut ports = graph
+            .nodes
+            .iter()
+            .filter(|node| &node.id == node_id && node.kind == NodeKind::Model)
+            .flat_map(|node| node.ports.outputs.iter())
+            .filter(|port| {
+                port.kind == PortKind::Data
+                    && !graph.edges.iter().any(|edge| {
+                        &edge.source.node_id == node_id && edge.source.port_name == port.name
+                    })
+            })
+            .map(|port| port.name.clone())
+            .collect::<Vec<_>>();
+        ports.sort();
+        ports
+    }
+
     /// Parse and validate an external execution-plan JSON document.
     ///
     /// Serde's derived struct visitors also accept positional JSON arrays. That
@@ -471,6 +493,47 @@ impl ExecutionPlan {
                     manifest.controller_id
                 )));
             }
+            for spec in crate::terminal_procedure::terminal_procedure_specs(graph_node)?.values() {
+                if spec.role_inputs.is_empty() {
+                    if !manifest.terminal_procedures.contains(&spec.operator) {
+                        return Err(DagMlError::Planning(format!(
+                            "node `{node_id}` terminal procedure `{}` is not admitted by controller `{}`",
+                            spec.operator, manifest.controller_id
+                        )));
+                    }
+                    continue;
+                }
+                // A declaration that binds roles is admitted per role, and must
+                // bind every role the procedure requires.
+                let roles = manifest
+                    .terminal_procedure_roles
+                    .get(&spec.operator)
+                    .ok_or_else(|| {
+                        DagMlError::Planning(format!(
+                            "node `{node_id}` terminal procedure `{}` is not admitted with input roles by controller `{}`",
+                            spec.operator, manifest.controller_id
+                        ))
+                    })?;
+                if let Some(role) = spec
+                    .role_inputs
+                    .keys()
+                    .find(|role| !roles.contains_key(*role))
+                {
+                    return Err(DagMlError::Planning(format!(
+                        "node `{node_id}` terminal procedure `{}` role `{role}` is not admitted by controller `{}`",
+                        spec.operator, manifest.controller_id
+                    )));
+                }
+                if let Some((role, _)) = roles.iter().find(|(role, usage)| {
+                    **usage == crate::terminal_procedure::ProcedureRoleUsage::Required
+                        && !spec.role_inputs.contains_key(*role)
+                }) {
+                    return Err(DagMlError::Planning(format!(
+                        "node `{node_id}` terminal procedure `{}` does not bind its required role `{role}`",
+                        spec.operator
+                    )));
+                }
+            }
             for (direction, ports, implemented) in [
                 ("input", &graph_node.ports.inputs, &manifest.input_ports),
                 ("output", &graph_node.ports.outputs, &manifest.output_ports),
@@ -564,6 +627,11 @@ impl ExecutionPlan {
                 binding.validate()?;
             }
             validate_data_binding_requirements(node_id, plan, manifest, graph_node)?;
+            crate::terminal_procedure::validate_chart_procedure_inputs(
+                &self.graph_plan.graph,
+                graph_node,
+                &plan.data_bindings,
+            )?;
             validate_node_training_losses(plan)?;
             let actual_params_fingerprint = stable_json_fingerprint(&plan.params)?;
             if actual_params_fingerprint != plan.params_fingerprint {
@@ -2544,6 +2612,8 @@ mod tests {
             data_requirements: None,
             capabilities,
             operator_selectors: Vec::new(),
+            terminal_procedures: Default::default(),
+            terminal_procedure_roles: Default::default(),
             fit_scope: ControllerFitScope::FoldTrain,
             rng_policy: RngPolicy::UsesCoreSeed,
             artifact_policy: ArtifactPolicy::Serializable,

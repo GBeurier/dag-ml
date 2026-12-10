@@ -156,12 +156,21 @@ export class N4mWasmRegressionController {
     })));
   }
 
-  _hash(bytes) {
-    requireCondition(this.digest !== null, "REFIT/portable replay requires a synchronous SHA-256 digest(bytes)");
+  _hash(bytes, operation = "REFIT/portable replay") {
+    requireCondition(this.digest !== null, `${operation} requires a synchronous SHA-256 digest(bytes)`);
     const result = this.digest(bytes);
     requireCondition(typeof result === "string" && /^[0-9a-f]{64}$/.test(result),
       "digest(bytes) must return a lowercase SHA-256 string synchronously");
     return result;
+  }
+
+  _lineageId(task) {
+    const parts = ["lineage:methods-wasm", task.run_id, task.node_plan.node_id, task.phase,
+      task.variant_id ?? "base", task.fold_id ?? "full"];
+    const id = parts.join(":");
+    const encoder = new TextEncoder();
+    if (encoder.encode(id).length <= 128) return id;
+    return `${parts[0]}:${this._hash(encoder.encode(JSON.stringify(parts)), "Extended lineage identifiers")}`;
   }
 
   _handle(entry) {
@@ -393,8 +402,7 @@ export class N4mWasmRegressionController {
         values: rows(predicted), target_names: this.targetNames }],
       regression_targets: targets, artifacts, artifact_handles: artifactHandles,
       lineage: {
-        record_id: ["lineage:methods-wasm", task.run_id, node.node_id, task.phase,
-          task.variant_id ?? "base", task.fold_id ?? "full"].join(":"),
+        record_id: this._lineageId(task),
         run_id: task.run_id, node_id: node.node_id, phase: task.phase,
         controller_id: this.controllerId, controller_version: this.controllerVersion,
         variant_id: task.variant_id, fold_id: task.fold_id, branch_path: task.branch_path,

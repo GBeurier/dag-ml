@@ -16,6 +16,7 @@ import math
 import os
 import queue
 import subprocess
+import sys
 import threading
 from collections import Counter
 from pathlib import Path
@@ -24,6 +25,10 @@ from typing import Any
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
+if __package__ in (None, ""):
+    sys.path.insert(0, str(ROOT))
+
+from scripts.matrix_sidecar import binary64_rows  # noqa: E402
 
 
 def require(ok: bool, message: str) -> None:
@@ -201,6 +206,24 @@ def prepare_worker(capture: dict[str, Any], work: Path, host: str, *, sources: A
     require(not allow_fit or owner == host, "Fitting cannot borrow another host owner")
     config = {"operators": capture["operators"], "node_params": capture["node_params"], "source_ids": capture["source_ids"], "sources": capture["sources"] if sources is None else sources,
               "targets": capture["targets"] if allow_fit else None, "target_names": capture["target_names"], "allow_fit": allow_fit, "controller_id": f"controller:methods.{owner}.multimodal", "manifest": manifest_for_host(owner), "trusted_manifest": manifest_for_host(owner), "audit_path": str(work / "lifecycle.jsonl")}
+    if host == "r":
+        config["sources"] = {name: dict(source) for name, source in config["sources"].items()}
+        for name, source in config["sources"].items():
+            if name == "metadata":
+                continue
+            rows, *dimensions = source["shape"]
+            width = math.prod(dimensions)
+            values = source["data"]
+            require(len(source["sample_ids"]) == rows and len(values) == rows * width,
+                    "Raw tensor shape mismatch")
+            source["data"] = binary64_rows(work, f"source-{name}.f64",
+                                           (values[i * width:(i + 1) * width] for i in range(rows)),
+                                           rows, width)
+        if config["targets"] is not None:
+            targets = dict(config["targets"])
+            targets["values"] = binary64_rows(work, "targets.f64", targets["values"],
+                                              len(targets["sample_ids"]), len(config["target_names"]))
+            config["targets"] = targets
     write_json(work / "config.json", config)
     if host == "r":
         command = [os.environ["DAG_ML_RSCRIPT"], str(ROOT / "examples/adapters/r_methods_multimodal_adapter.R")]

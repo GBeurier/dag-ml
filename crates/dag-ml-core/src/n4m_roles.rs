@@ -126,6 +126,12 @@ pub struct N4mManifestMethod {
     pub method_id: String,
     pub roles: Vec<N4mRole>,
     pub node_kinds: Vec<NodeKind>,
+    /// `estimator` or `procedure`; absent in manifests before ABI 2.26.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Usage (`none`, `optional`, `required`) of each fit input other than X.
+    #[serde(default)]
+    pub inputs: BTreeMap<String, String>,
 }
 
 impl N4mManifest {

@@ -48,6 +48,7 @@ impl RuntimeController for VariantProbeController {
             artifact_handles: BTreeMap::new(),
             fit_influence_diagnostics: Vec::new(),
             regression_targets: Vec::new(),
+            procedure_results: Vec::new(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{}:{:?}:{variant_label}",
@@ -127,6 +128,7 @@ impl RuntimeController for ShapeDataController {
             artifact_handles: BTreeMap::new(),
             fit_influence_diagnostics: Vec::new(),
             regression_targets: Vec::new(),
+            procedure_results: Vec::new(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{}:{:?}:{}:shape",
@@ -216,6 +218,7 @@ impl RuntimeController for DataViewProbeController {
             artifact_handles: BTreeMap::new(),
             fit_influence_diagnostics: Vec::new(),
             regression_targets: Vec::new(),
+            procedure_results: Vec::new(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{}:{:?}:{}:probe",
@@ -351,6 +354,7 @@ impl RuntimeController for MockController {
             artifact_handles: BTreeMap::new(),
             fit_influence_diagnostics: Vec::new(),
             regression_targets: Vec::new(),
+            procedure_results: Vec::new(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{}:{:?}:{variant_label}:{fold_label}",
@@ -587,6 +591,7 @@ impl RuntimeController for ReplayMockController {
             artifact_handles,
             fit_influence_diagnostics: Vec::new(),
             regression_targets: Vec::new(),
+            procedure_results: Vec::new(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:replay:{}:{:?}",

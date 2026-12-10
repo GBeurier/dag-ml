@@ -367,6 +367,25 @@ example fold 0, fold 1 and refit—but every entry for that node must use its on
 derived base kind. Scope identifiers are caller-defined identifiers; DAG-ML
 does not infer semantics from their spelling.
 
+## Native WASM augmentation
+
+The Methods regressor controller accepts an optional `train_augmentation`
+node parameter containing `method_id` and native `params`, including a
+nonnegative safe integer `seed`. Each FIT_CV or REFIT call appends one
+generated batch to the calibration rows provided by the scheduler. Validation
+and prediction use the original rows. Replay uses the fitted estimator.
+
+The resolver may return `sourceOrder` to specify the immutable input order
+for an order-sensitive draw. The controller orders only the sample IDs already
+selected for the current fit. An input `axis` provides spectral coordinates
+when the manifest requires them. For target-mixing Methods, the controller
+requests native parent lineage and validates the parent indices against the
+current calibration batch.
+
+An optional `onTrainingAugmentation` callback observes the generated
+spectra, targets, parent IDs and weights, plus the fold and original fit
+and evaluation identities. The callback runs after the estimator fit.
+
 ## TrainingOutcome commitments
 
 Schema: `contracts/training_outcome.schema.json`

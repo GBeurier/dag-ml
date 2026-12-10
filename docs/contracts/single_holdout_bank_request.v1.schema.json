@@ -8,7 +8,7 @@
   "properties": {
     "schema_version": {"const": 1},
     "profile": {"enum": ["single_resampled_holdout_bank.v1", "single_resampled_holdout_graph_bank.v1"]},
-    "report_profile": {"const": "regression_report.population_rmse_ratios.v1"},
+    "report_profile": {"enum": ["regression_report.population_rmse_ratios.v1", "regression_report.population_rmse_ratios.per_target.v1"]},
     "failure_group_dimension": {"type": "string", "minLength": 1},
     "target_node": {"type": "string", "minLength": 1}
   }

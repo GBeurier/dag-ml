@@ -183,6 +183,24 @@ fn n4m_host_controller_specs_json(manifest_json: &str) -> PyResult<String> {
     serde_json::to_string(&specs).map_err(py_serde_error)
 }
 
+/// `n4m:<method_id>` references of the X-only generic procedures of an n4m
+/// method manifest, for a controller manifest's `terminal_procedures`.
+#[pyfunction]
+fn n4m_terminal_procedure_refs_json(manifest_json: &str) -> PyResult<String> {
+    let refs = dag_ml_core::n4m_terminal_procedure_refs(manifest_json).map_err(py_core_error)?;
+    serde_json::to_string(&refs).map_err(py_serde_error)
+}
+
+/// `n4m:<method_id>` -> role -> usage of the generic procedures that bind a
+/// Methods reference role, for a controller manifest's
+/// `terminal_procedure_roles`.
+#[pyfunction]
+fn n4m_terminal_procedure_role_refs_json(manifest_json: &str) -> PyResult<String> {
+    let refs =
+        dag_ml_core::n4m_terminal_procedure_role_refs(manifest_json).map_err(py_core_error)?;
+    serde_json::to_string(&refs).map_err(py_serde_error)
+}
+
 #[pyfunction]
 fn validate_pipeline_dsl_json(json: &str) -> PyResult<()> {
     let spec = parse_pipeline_dsl_json(json.as_bytes()).map_err(py_core_error)?;
@@ -374,6 +392,24 @@ fn validate_initial_full_refit_package_json(json: &str) -> PyResult<()> {
     dag_ml_core::InitialFullRefitPackage::from_json(json)
         .map(|_| ())
         .map_err(py_core_error)
+}
+
+/// Validate a results-only terminal-procedure record on its own, and
+/// optionally against its package and the record of a cold re-fit.
+#[pyfunction]
+#[pyo3(signature = (record_json, package_json=None, reproduction_json=None))]
+fn validate_initial_full_refit_procedure_record_json(
+    record_json: &str,
+    package_json: Option<&str>,
+    reproduction_json: Option<&str>,
+) -> PyResult<()> {
+    dag_ml_core::validate_initial_refit_procedure_record_json(
+        record_json,
+        package_json,
+        reproduction_json,
+    )
+    .map(|_| ())
+    .map_err(py_core_error)
 }
 
 /// Validate complete scope evidence in Rust, without Methods execution.
@@ -710,6 +746,11 @@ fn _dag_ml(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
         module
     )?)?;
     module.add_function(wrap_pyfunction!(n4m_host_controller_specs_json, module)?)?;
+    module.add_function(wrap_pyfunction!(n4m_terminal_procedure_refs_json, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        n4m_terminal_procedure_role_refs_json,
+        module
+    )?)?;
     module.add_function(wrap_pyfunction!(validate_pipeline_dsl_json, module)?)?;
     module.add_function(wrap_pyfunction!(validate_execution_plan_json, module)?)?;
     module.add_function(wrap_pyfunction!(validate_execution_bundle_json, module)?)?;
@@ -757,6 +798,10 @@ fn _dag_ml(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     )?)?;
     module.add_function(wrap_pyfunction!(
         validate_initial_full_refit_package_json,
+        module
+    )?)?;
+    module.add_function(wrap_pyfunction!(
+        validate_initial_full_refit_procedure_record_json,
         module
     )?)?;
     module.add_function(wrap_pyfunction!(
@@ -975,6 +1020,8 @@ fn contract_manifest() -> serde_json::Value {
             "derive_controller_manifest_json",
             "derive_controller_manifest_list_json",
             "n4m_host_controller_specs_json",
+            "n4m_terminal_procedure_refs_json",
+            "n4m_terminal_procedure_role_refs_json",
             "validate_pipeline_dsl_json",
             "validate_execution_plan_json",
             "validate_execution_bundle_json",
@@ -993,6 +1040,7 @@ fn contract_manifest() -> serde_json::Value {
             "align_named_source_rows_json",
             "validate_portable_refit_package_v3_json",
             "validate_initial_full_refit_package_json",
+            "validate_initial_full_refit_procedure_record_json",
             "validate_training_outcome_json",
             "validate_methods_hpo_fold_state_json",
             "methods_hpo_fold_state_from_package_json",

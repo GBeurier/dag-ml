@@ -814,6 +814,7 @@ impl RuntimeController for MethodsNativeRegressionController {
             artifact_handles,
             fit_influence_diagnostics: Vec::new(),
             regression_targets: targets,
+            procedure_results: Vec::new(),
             lineage,
         })
     }

@@ -140,6 +140,63 @@ singularity cases. The existing fingerprinted `score_set.json` fixture remains
 unchanged. Core/Quali RMSE identity and C6 still require Root's named integration
 measurements; this source change makes no qualification claim.
 
+## Per-target report profile for several targets
+
+`regression_report.population_rmse_ratios.v1` scores one scalar target and still
+refuses a wider prediction (`population RMSE ratio report requires one
+sample-level scalar target`). Its bytes and results are unchanged. A bank whose
+target model predicts several targets must declare the explicit report-set
+profile instead:
+
+```json
+{
+  "schema_version": 1,
+  "profile": "single_resampled_holdout_bank.v1",
+  "report_profile": "regression_report.population_rmse_ratios.per_target.v1",
+  "failure_group_dimension": "chain",
+  "target_node": "model:holdout"
+}
+```
+
+(`examples/fixtures/criteria/single_resampled_holdout_bank.v1.per_target.json`).
+The profile is also accepted by `single_resampled_holdout_graph_bank.v1`.
+
+- Admission: the bank must contain exactly one candidate (one choice on each
+  axis), checked before any controller callback. The retained validation fold
+  evaluates that fixed candidate; it never ranks or tunes candidates, and there
+  is no defined cross-target diagnostic that could rank mixed units.
+- Target identity: predictions and targets must carry explicit, nonblank,
+  unique `target_names`, equal and in the same order. Unnamed (positional
+  `target_<i>`), duplicate or reordered names are a candidate failure. Samples
+  join by identity exactly as in v1; masked or nonfinite cells are refused.
+- Reports: `variants[i].report` is null and `variants[i].target_reports` holds
+  one report per target, in target order. Each is exactly the v1 report of that
+  scalar target column: `target_width` 1, its own `target_names`,
+  `metric_profile: "regression_report.population_rmse_ratios.v1"`, and RMSE,
+  bias, R², RPD and RPIQ with the v1 formulas and undefined reasons. Each value
+  stays in its own target's unit. No pooled bias, R², RPD, RPIQ or cell-pooled
+  RMSE is produced.
+- Exactness: each target RMSE must equal the native per-output component
+  `rmse:<target name>` bit for bit. The selection score is the native
+  `dagml.metric.rmse@1` value, which the metric catalog defines as the unweighted
+  mean of the per-output RMSE values (`per_output` decomposition, `mean`
+  reduction, the same score CV uses for several targets). DAG recomputes that
+  mean from the target reports in target order and requires bit identity. Any
+  difference is a candidate failure, without tolerance.
+- Selection: `selection_report` keeps only that native `rmse`, and the decision
+  records it as `selected_score`. With one candidate it is evidence, not a ranking.
+- Refit: unchanged. `selected.training_sample_ids` and
+  `selected.validation_sample_ids` are the fold's disjoint rows, for the
+  train-only initial full refit described below.
+
+The per-target ID is a request profile only; no report stores it as
+`metric_profile`, and `score_regression_prediction_block_with_profile` refuses
+it. Use `score_regression_prediction_block_per_target` (Rust facade) for the
+standalone report set. The per-target reports share one producer, fold and
+variant, so they are bank evidence rather than one `ScoreSet` (a ScoreSet holds
+one report per producer, fold, variant and level). The `ScoreSet` schemas and the
+DMD mirror are unchanged. The scalar v1 result bytes omit `target_reports`.
+
 ## Selected-winner refit and replay
 
 Use only `selected.selected_graph`. DAG has frozen every selected variant

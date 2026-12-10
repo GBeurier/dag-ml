@@ -127,6 +127,7 @@ impl RuntimeController for OofEdgeController {
             artifact_handles: BTreeMap::new(),
             fit_influence_diagnostics: Vec::new(),
             regression_targets: Vec::new(),
+            procedure_results: Vec::new(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:oof:{}:{}",
@@ -249,6 +250,7 @@ impl RuntimeController for CaptureOofValuesController {
             artifact_handles: BTreeMap::new(),
             fit_influence_diagnostics: Vec::new(),
             regression_targets: Vec::new(),
+            procedure_results: Vec::new(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:oof.values:{}:{}",
@@ -361,6 +363,7 @@ impl RuntimeController for ExpectedRefitOofController {
             artifact_handles: BTreeMap::new(),
             fit_influence_diagnostics: Vec::new(),
             regression_targets: Vec::new(),
+            procedure_results: Vec::new(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:grouped-oof:{}:{:?}",
@@ -474,6 +477,7 @@ impl RuntimeController for GroupAggregatedOofController {
             artifact_handles: BTreeMap::new(),
             fit_influence_diagnostics: Vec::new(),
             regression_targets: Vec::new(),
+            procedure_results: Vec::new(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:group-oof:{}:{}:{:?}",
@@ -773,6 +777,7 @@ impl RuntimeController for ObservationPredictionRuntimeController {
             artifact_handles: BTreeMap::new(),
             fit_influence_diagnostics: Vec::new(),
             regression_targets: Vec::new(),
+            procedure_results: Vec::new(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:obs-runtime:{}:{}",

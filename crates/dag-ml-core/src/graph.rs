@@ -258,6 +258,19 @@ impl GraphSpec {
             )?;
             validate_unique_ports(&node.id, "input", &node.ports.inputs)?;
             validate_unique_ports(&node.id, "output", &node.ports.outputs)?;
+            // A terminal procedure and its input port are terminal observations.
+            for (port, spec) in crate::terminal_procedure::terminal_procedure_specs(node)? {
+                if self.edges.iter().any(|edge| {
+                    edge.source.node_id == node.id
+                        && (edge.source.port_name == port
+                            || edge.source.port_name == spec.input_port)
+                }) {
+                    return Err(DagMlError::GraphValidation(format!(
+                        "node `{}` terminal procedure `{port}` or its input `{}` feeds an edge",
+                        node.id, spec.input_port
+                    )));
+                }
+            }
         }
 
         let mut adjacency: BTreeMap<NodeId, Vec<NodeId>> = nodes

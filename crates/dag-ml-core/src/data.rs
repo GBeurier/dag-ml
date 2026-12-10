@@ -2225,14 +2225,96 @@ impl InMemoryDataProvider {
     }
 }
 
+/// The explicitly bound reference population of one chart procedure role
+/// port (see [`crate::terminal_procedure::chart_procedure_role_ports`]), keyed
+/// by the binding requirement key `node.input`.
+///
+/// The envelope attests the reference rows (schema, plan, relation and
+/// content); `sample_ids` is their exact unique order. The same rows serve
+/// REFIT and PREDICT: a reference is never a predict cohort and never shares
+/// a sample or origin with the rows the procedure describes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProcedureReferenceInput {
+    pub envelope: ExternalDataPlanEnvelope,
+    pub sample_ids: Vec<SampleId>,
+}
+
+impl ProcedureReferenceInput {
+    /// A V1 envelope with attested relations and content, no cohort, and
+    /// `sample_ids` an exact unique order of its relation samples. A reference
+    /// declares no excluded sample: its rows are exactly the ordered IDs.
+    pub fn validate(&self, requirement_key: &str) -> Result<()> {
+        self.envelope.validate()?;
+        let invalid = |reason: &str| {
+            Err(DagMlError::RuntimeValidation(format!(
+                "procedure reference input `{requirement_key}` {reason}"
+            )))
+        };
+        if self.envelope.schema_version != 1 || self.envelope.predict_cohort.is_some() {
+            return invalid("must be a V1 envelope without a predict cohort");
+        }
+        if self.envelope.relation_fingerprint.is_none()
+            || self.envelope.data_content_fingerprint.is_none()
+        {
+            return invalid("requires attested relation and data content fingerprints");
+        }
+        let Some(relations) = self.envelope.coordinator_relations.as_ref() else {
+            return invalid("requires attested sample relations");
+        };
+        relations.validate()?;
+        if !relations.excluded_sample_ids().is_empty() {
+            return invalid("must not declare excluded samples");
+        }
+        let expected = relations
+            .records
+            .iter()
+            .map(|record| &record.sample_id)
+            .collect::<BTreeSet<_>>();
+        let supplied = self.sample_ids.iter().collect::<BTreeSet<_>>();
+        if self.sample_ids.is_empty()
+            || supplied.len() != self.sample_ids.len()
+            || supplied != expected
+        {
+            return invalid(
+                "sample_ids must be an exact unique ordering of its attested relations",
+            );
+        }
+        Ok(())
+    }
+
+    /// Sample and origin identities of the reference rows.
+    pub fn identities(&self) -> BTreeSet<SampleId> {
+        relation_identities(self.envelope.coordinator_relations.as_ref())
+    }
+}
+
+/// Sample and origin identities named by a relation set.
+pub(crate) fn relation_identities(relations: Option<&SampleRelationSet>) -> BTreeSet<SampleId> {
+    relations
+        .map(|relations| {
+            relations
+                .records
+                .iter()
+                .flat_map(|record| {
+                    std::iter::once(record.sample_id.clone()).chain(record.origin_sample_id.clone())
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// An attested, explicitly ordered training universe for a single REFIT phase.
 ///
 /// The CLI and language bindings share this provider so a no-splitter run never
 /// relies on relation serialization order or includes an external test cohort.
+/// A chart procedure role port is served from its own explicitly bound
+/// reference population ([`ProcedureReferenceInput`]) in REFIT and PREDICT.
 pub struct ExplicitPhaseDataProvider {
     inner: InMemoryDataProvider,
     envelope: ExternalDataPlanEnvelope,
     training_sample_ids: Option<Vec<SampleId>>,
+    references: BTreeMap<String, ProcedureReferenceInput>,
 }
 
 impl ExplicitPhaseDataProvider {
@@ -2263,7 +2345,86 @@ impl ExplicitPhaseDataProvider {
             inner,
             envelope,
             training_sample_ids,
+            references: BTreeMap::new(),
         })
+    }
+
+    /// The same provider with the reference populations of chart procedure
+    /// role ports, keyed by binding requirement key. Each reference is
+    /// validated, must be routable apart from the primary envelope, and must
+    /// share no sample or origin identity with the primary relations or with
+    /// the attested predict cohort.
+    pub fn with_procedure_references(
+        owner_controller: ControllerId,
+        envelope: ExternalDataPlanEnvelope,
+        training_sample_ids: Option<Vec<SampleId>>,
+        references: BTreeMap<String, ProcedureReferenceInput>,
+    ) -> Result<Self> {
+        Self::with_procedure_role_inputs(
+            owner_controller,
+            envelope,
+            training_sample_ids,
+            references,
+            &BTreeSet::new(),
+        )
+    }
+
+    /// [`Self::with_procedure_references`] where the keys in `paired_keys`
+    /// are row-paired role inputs (see
+    /// [`crate::terminal_procedure::chart_procedure_paired_ports`]) instead of
+    /// reference populations: each holds exactly the primary REFIT rows, in
+    /// the training order, with the primary relations, under its own schema
+    /// and plan identity. Every other key is a disjoint reference.
+    pub fn with_procedure_role_inputs(
+        owner_controller: ControllerId,
+        envelope: ExternalDataPlanEnvelope,
+        training_sample_ids: Option<Vec<SampleId>>,
+        references: BTreeMap<String, ProcedureReferenceInput>,
+        paired_keys: &BTreeSet<String>,
+    ) -> Result<Self> {
+        if let Some(key) = paired_keys
+            .iter()
+            .find(|key| !references.contains_key(*key))
+        {
+            return Err(DagMlError::RuntimeValidation(format!(
+                "row-paired procedure role input `{key}` is not supplied"
+            )));
+        }
+        let mut provider = Self::new(owner_controller, envelope, training_sample_ids)?;
+        let primary_key = DataEnvelopeKey::from_envelope(&provider.envelope);
+        let mut primary = relation_identities(provider.envelope.coordinator_relations.as_ref());
+        if let Some(cohort) = &provider.envelope.predict_cohort {
+            primary.extend(cohort.physical_sample_ids.iter().cloned());
+            primary.extend(cohort.origin_sample_ids.iter().cloned());
+        }
+        for (key, reference) in &references {
+            reference.validate(key)?;
+            if DataEnvelopeKey::from_envelope(&reference.envelope) == primary_key {
+                return Err(DagMlError::RuntimeValidation(format!(
+                    "procedure reference input `{key}` has the same schema, plan and relation fingerprints as the primary input"
+                )));
+            }
+            if paired_keys.contains(key) {
+                if provider.envelope.predict_cohort.is_some()
+                    || provider.training_sample_ids.as_ref() != Some(&reference.sample_ids)
+                    || reference.envelope.coordinator_relations
+                        != provider.envelope.coordinator_relations
+                {
+                    return Err(DagMlError::RuntimeValidation(format!(
+                        "row-paired procedure role input `{key}` must hold exactly the REFIT procedure rows, in order, with their relations"
+                    )));
+                }
+            } else if reference.identities().iter().any(|id| primary.contains(id)) {
+                return Err(DagMlError::RuntimeValidation(format!(
+                    "procedure reference input `{key}` shares a sample or origin with the procedure rows; a reference is never pooled with them"
+                )));
+            }
+            provider
+                .inner
+                .register_envelope(reference.envelope.clone())?;
+        }
+        provider.references = references;
+        Ok(provider)
     }
 }
 
@@ -2311,6 +2472,11 @@ impl RuntimeDataProvider for ExplicitPhaseDataProvider {
     }
 
     fn refit_sample_ids(&self, binding: &DataBinding) -> Result<Option<Vec<SampleId>>> {
+        let key = data_binding_requirement_key(&binding.node_id, &binding.input_name);
+        if let Some(reference) = self.references.get(&key) {
+            binding.validate_envelope(&reference.envelope)?;
+            return Ok(Some(reference.sample_ids.clone()));
+        }
         binding.validate_envelope(&self.envelope)?;
         Ok(self.training_sample_ids.clone())
     }

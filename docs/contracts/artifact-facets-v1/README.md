@@ -142,6 +142,13 @@ Known contents can also be stored as attachment/provenance. These kinds cannot
 supply scientific relations or `score-inspect` admission. A ScoreSet relabeled
 model, for example, is an immediate known mismatch rather than unverified.
 
+DAG-ML also declares the five content types of a results-only procedure
+archive (`PROCEDURE_RESULTS_CONTENT_TYPES`; see
+[Results-only archive content types](../initial-full-refit-v1.md#results-only-archive-content-types)).
+They are not in the table above: `validate_owner_facet_bytes` returns `None`
+for them, so they stay opaque and admit no operation. The record is a `result`
+and its four recipe parts are `recipe` facets linked `recipe_of` it.
+
 Recipe checks compare current validated graph identities with owner graph
 payloads. For a standalone bundle, its current owner historical graph binding
 is checked directly against the validated GraphSpec. Cache-to-bundle checks call
@@ -240,7 +247,9 @@ classifier owner validators are reused. The facet layer adds no Methods binary
 decoder. `inspect_facet_model_states` explicitly returns unverified state facts.
 With `methods-optimizer`, `inspect_facet_model_states_with_methods` requires an
 actual configured `MethodsRuntime`, explicitly calls
-`n4m::configure_library(runtime.library_path())`, then invokes the unchanged
+`runtime.ensure_process_binding()` (dynamic: `n4m::configure_library` on the
+configured path; linked: re-attest the single mapped image without loading
+anything), then invokes the unchanged
 owner `inspect_n4mm` adapter for supported N4MM artifacts and refuses descriptor
 mismatches. n4m 0.4.1 uses an immutable process-wide OnceLock: same canonical
 path is an idempotent check; a different path is refused and cannot switch the

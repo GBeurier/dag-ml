@@ -44,10 +44,10 @@ use pyo3::types::PyAnyMethods;
 use pythonize::{depythonize, pythonize};
 
 use dag_ml_core::{
-    build_execution_bundle, build_execution_plan, compile_operator_variant_models,
-    compile_pipeline_dsl_with_generation_and_controller_registry, enumerate_operator_variants,
-    execute_terminal_prediction, fan_out_data_aware_branches, parse_pipeline_dsl_json,
-    plan_oof_partition_mode, pruned_plan_for_operator_models,
+    build_execution_bundle, build_execution_plan, build_explicit_phase_plan,
+    compile_operator_variant_models, compile_pipeline_dsl_with_generation_and_controller_registry,
+    enumerate_operator_variants, execute_terminal_prediction, fan_out_data_aware_branches,
+    parse_pipeline_dsl_json, plan_oof_partition_mode, pruned_plan_for_operator_models,
     select_best_operator_variant_outcome_from_models, select_best_variant_outcome_by_cv,
     validate_terminal_prediction_preflight, AggregationControllerResult, AggregationControllerTask,
     ArtifactMaterializationRequest, AttestedDataView, BundleId, ControllerId, ControllerRegistry,
@@ -67,7 +67,7 @@ use crate::{py_core_error, py_serde_error};
 /// scheduler. This does not select variants, invent folds, fit before PREDICT,
 /// or claim a portable predictor package for host-managed artifacts.
 #[pyfunction]
-#[pyo3(signature = (dsl_json, envelope_json, controller_manifests_json, op_callback, phase, training_sample_ids=None, package_id=None, artifact_callback=None, view_callback=None, resource_limits_json=None))]
+#[pyo3(signature = (dsl_json, envelope_json, controller_manifests_json, op_callback, phase, training_sample_ids=None, package_id=None, artifact_callback=None, view_callback=None, resource_limits_json=None, procedure_references_json=None))]
 #[allow(clippy::too_many_arguments)] // Preserve the public PyO3 phase call while adding optional package capture.
 pub fn execute_phase_in_process(
     py: Python<'_>,
@@ -81,6 +81,7 @@ pub fn execute_phase_in_process(
     artifact_callback: Option<Py<PyAny>>,
     view_callback: Option<Py<PyAny>>,
     resource_limits_json: Option<&str>,
+    procedure_references_json: Option<&str>,
 ) -> PyResult<String> {
     let phase = match phase {
         "REFIT" => Phase::Refit,
@@ -116,6 +117,26 @@ pub fn execute_phase_in_process(
         CoreDagMlError::CampaignValidation,
     )
     .map_err(py_core_error)?;
+    // Reference populations of chart procedure role ports, by requirement key;
+    // only a captured REFIT package records them.
+    let procedure_references: BTreeMap<String, dag_ml_core::ProcedureReferenceInput> =
+        match procedure_references_json {
+            Some(json) if package_id.is_some() => {
+                dag_ml_core::canonical::deserialize_external_contract(
+                    json,
+                    "procedure reference inputs",
+                    CoreDagMlError::CampaignValidation,
+                )
+                .map_err(py_core_error)?
+            }
+            Some(_) => {
+                return Err(py_core_error(CoreDagMlError::RuntimeValidation(
+                    "procedure reference inputs require a REFIT package capture (package_id)"
+                        .into(),
+                )))
+            }
+            None => BTreeMap::new(),
+        };
     envelope.validate().map_err(py_core_error)?;
     if phase == Phase::Predict {
         dag_ml_core::require_terminal_predict_cohort(&envelope).map_err(py_core_error)?;
@@ -135,54 +156,26 @@ pub fn execute_phase_in_process(
         _ => None,
     };
     let dsl = parse_pipeline_dsl_json(dsl_json.as_bytes()).map_err(py_core_error)?;
-    let dsl = fan_out_data_aware_branches(&dsl, &envelope).map_err(py_core_error)?;
-    if !compile_operator_variant_models(&dsl)
-        .map_err(py_core_error)?
-        .is_empty()
-    {
-        return Err(py_core_error(CoreDagMlError::CampaignValidation(
-            "Explicit phase execution requires resolved operator choices".into(),
-        )));
-    }
     let manifests: Vec<dag_ml_core::ControllerManifest> =
         crate::strict_json_input(controller_manifests_json).map_err(py_serde_error)?;
     let mut registry = ControllerRegistry::new();
     for manifest in manifests {
         registry.register(manifest).map_err(py_core_error)?;
     }
-    let mut compiled =
-        compile_pipeline_dsl_with_generation_and_controller_registry(&dsl, &registry)
-            .map_err(py_core_error)?;
-    if let Some(ids) = training_sample_ids.as_ref() {
-        compiled.campaign_template.metadata.insert(
-            "explicit_training_sample_ids".into(),
-            serde_json::to_value(ids).map_err(py_serde_error)?,
-        );
-    }
-    let plan = build_execution_plan(
-        format!("plan:{}:{}", dsl.id, phase.as_str()),
-        compiled.graph,
-        compiled.campaign_template,
+    let plan = build_explicit_phase_plan(
+        &dsl,
+        &envelope,
         &registry,
+        phase,
+        training_sample_ids.as_deref(),
     )
     .map_err(py_core_error)?;
-    if plan.variants.len() != 1 {
-        return Err(py_core_error(CoreDagMlError::CampaignValidation(
-            "Explicit phase execution requires exactly one concrete variant".into(),
-        )));
-    }
-    if phase == Phase::Refit && plan.fold_set.is_some() {
-        return Err(py_core_error(CoreDagMlError::CampaignValidation(
-            "REFIT-only execution requires a campaign without a split invocation; use the CV/refit API for a fold campaign".into(),
-        )));
-    }
-    plan.campaign
-        .validate_data_envelope_relations(&envelope)
-        .map_err(py_core_error)?;
-    let provider = ExplicitPhaseDataProvider::new(
+    let provider = ExplicitPhaseDataProvider::with_procedure_role_inputs(
         ControllerId::new("controller:data.provider").map_err(py_core_error)?,
         envelope.clone(),
         training_sample_ids.clone(),
+        procedure_references.clone(),
+        &dag_ml_core::procedure_paired_keys(&plan).map_err(py_core_error)?,
     )
     .map_err(py_core_error)?;
     let provider: Box<dyn RuntimeDataProvider> = match view_callback {
@@ -211,8 +204,8 @@ pub fn execute_phase_in_process(
     let run_id = RunId::new(format!("run:{}:{}:in-process", dsl.id, phase.as_str()))
         .map_err(py_core_error)?;
     if let Some(package_id) = package_id {
-        let execution =
-            dag_ml_core::execute_initial_full_refit(dag_ml_core::InitialFullRefitExecutionInput {
+        let execution = dag_ml_core::execute_initial_full_refit_with_procedure_references(
+            dag_ml_core::InitialFullRefitExecutionInput {
                 package_id,
                 run_id,
                 plan: &plan,
@@ -227,14 +220,26 @@ pub fn execute_phase_in_process(
                 root_seed: plan.campaign.root_seed,
                 resource_limits: resource_limits.clone(),
                 scheduler: dag_ml_core::InitialRefitScheduler::Sequential,
-            })
-            .map_err(py_core_error)?;
-        return serde_json::to_string(&serde_json::json!({
-            "node_results": execution.results, "phase": phase,
-            "effective_plan": plan, "initial_full_refit_package": execution.package,
-            "scores": execution.scores,
-        }))
-        .map_err(py_serde_error);
+            },
+            &procedure_references,
+        )
+        .map_err(py_core_error)?;
+        let outcome = dag_ml_core::attach_initial_refit_data_outputs(
+            serde_json::json!({
+                "node_results": execution.results, "phase": phase,
+                "effective_plan": plan, "initial_full_refit_package": execution.package,
+                "scores": execution.scores,
+            }),
+            &execution.data_outputs,
+        )
+        .and_then(|outcome| {
+            dag_ml_core::attach_initial_refit_procedure_record(
+                outcome,
+                execution.procedure_record.as_ref(),
+            )
+        })
+        .map_err(py_core_error)?;
+        return serde_json::to_string(&outcome).map_err(py_serde_error);
     }
     let mut context = RunContext::new(run_id, plan.campaign.root_seed);
     context.resource_limits = resource_limits;
@@ -255,7 +260,7 @@ pub fn execute_phase_in_process(
 /// The host supplies only invocation-local handles for the package's exact
 /// artifact IDs; the core checks their metadata before invoking any operator.
 #[pyfunction]
-#[pyo3(signature = (package_json, envelope_json, op_callback, artifact_handles_json, output_ids_json, run_id, artifact_callback=None))]
+#[pyo3(signature = (package_json, envelope_json, op_callback, artifact_handles_json, output_ids_json, run_id, artifact_callback=None, procedure_references_json=None))]
 #[allow(clippy::too_many_arguments)] // Keep the public replay call compatible while adding an optional Raw bridge.
 pub fn replay_initial_full_refit_in_process(
     py: Python<'_>,
@@ -266,6 +271,7 @@ pub fn replay_initial_full_refit_in_process(
     output_ids_json: &str,
     run_id: &str,
     artifact_callback: Option<Py<PyAny>>,
+    procedure_references_json: Option<&str>,
 ) -> PyResult<String> {
     if !op_callback.bind(py).is_callable() {
         return Err(py_core_error(CoreDagMlError::RuntimeValidation(
@@ -304,10 +310,24 @@ pub fn replay_initial_full_refit_in_process(
                 .into(),
         )));
     }
-    let provider = ExplicitPhaseDataProvider::new(
+    // The recorded REFIT reference populations, re-bound by requirement key.
+    let reference_envelopes: BTreeMap<String, ExternalDataPlanEnvelope> =
+        match procedure_references_json {
+            Some(json) => dag_ml_core::canonical::deserialize_external_contract(
+                json,
+                "procedure reference envelopes",
+                CoreDagMlError::CampaignValidation,
+            )
+            .map_err(py_core_error)?,
+            None => BTreeMap::new(),
+        };
+    let provider = ExplicitPhaseDataProvider::with_procedure_references(
         ControllerId::new("controller:data.provider").map_err(py_core_error)?,
         envelope.clone(),
         None,
+        package
+            .procedure_reference_inputs(&reference_envelopes)
+            .map_err(py_core_error)?,
     )
     .map_err(py_core_error)?;
     let controllers = build_runtime_controllers_with_artifact_callback(
@@ -329,8 +349,8 @@ pub fn replay_initial_full_refit_in_process(
             )
             .map_err(py_core_error)?;
     }
-    let execution =
-        dag_ml_core::execute_initial_full_refit_prediction(dag_ml_core::InitialRefitReplayInput {
+    let execution = dag_ml_core::execute_initial_full_refit_prediction_with_procedure_references(
+        dag_ml_core::InitialRefitReplayInput {
             package: &package,
             envelope: &envelope,
             output_ids: &output_ids,
@@ -338,12 +358,18 @@ pub fn replay_initial_full_refit_in_process(
             controllers: &controllers,
             data_provider: &provider,
             artifact_store: &artifact_store,
-        })
-        .map_err(py_core_error)?;
-    serde_json::to_string(&serde_json::json!({
-        "replay_outcome": execution.outcome, "node_results": execution.results,
-    }))
-    .map_err(py_serde_error)
+        },
+        &reference_envelopes,
+    )
+    .map_err(py_core_error)?;
+    let outcome = dag_ml_core::attach_initial_refit_data_outputs(
+        serde_json::json!({
+            "replay_outcome": execution.outcome, "node_results": execution.results,
+        }),
+        &execution.data_outputs,
+    )
+    .map_err(py_core_error)?;
+    serde_json::to_string(&outcome).map_err(py_serde_error)
 }
 
 /// Serialize a `dag-ml-core` value directly to a Python object with `pythonize`
@@ -3382,6 +3408,7 @@ mod tests {
                 artifacts: artifacts.clone(),
                 artifact_handles,
                 regression_targets,
+                procedure_results: Vec::new(),
                 lineage: LineageRecord {
                     record_id: LineageId::new(format!(
                         "lineage:{}:{:?}:{}:{}",
@@ -3880,6 +3907,14 @@ mod tests {
         resources: std::sync::Mutex<Vec<Option<TrainingResourceLimits>>>,
         explicit_phase: bool,
         portable_raw: bool,
+        /// Requested terminal data ports per invocation, in call order.
+        data_requests: std::sync::Mutex<Vec<Vec<String>>>,
+        /// Ignore a terminal data request, to exercise the owner refusal.
+        omit_data_output: bool,
+        /// Requested terminal procedure ports per invocation, in call order.
+        procedure_requests: std::sync::Mutex<Vec<Vec<String>>>,
+        /// Ignore a terminal procedure request, to exercise the owner refusal.
+        omit_procedure: bool,
     }
 
     #[pymethods]
@@ -3892,6 +3927,16 @@ mod tests {
                 .unwrap()
                 .push(task.phase.as_str().to_string());
             self.resources.lock().unwrap().push(task.resources.clone());
+            self.data_requests
+                .lock()
+                .unwrap()
+                .push(task.terminal_data_outputs.clone());
+            self.procedure_requests.lock().unwrap().push(
+                task.terminal_procedures
+                    .iter()
+                    .map(|request| request.port_name.clone())
+                    .collect(),
+            );
             let sample_ids = match task.phase {
                 Phase::FitCv => task
                     .data_views
@@ -4039,19 +4084,57 @@ mod tests {
                     )
                 })
                 .collect::<BTreeMap<_, _>>();
+            let mut outputs = BTreeMap::from([(
+                "oof".to_string(),
+                HandleRef {
+                    handle: stable_handle(task.node_plan.node_id.as_str()),
+                    kind: HandleKind::Prediction,
+                    owner_controller: task.node_plan.controller_id.clone(),
+                },
+            )]);
+            // Mock procedure outputs of every kind; no numerical procedure runs.
+            let procedure_results = if self.omit_procedure {
+                Vec::new()
+            } else {
+                task.terminal_procedures
+                    .iter()
+                    .map(|request| dag_ml_core::TerminalProcedureResult {
+                        port_name: request.port_name.clone(),
+                        sample_ids: sample_ids.clone(),
+                        outputs: serde_json::from_value(serde_json::json!([
+                            {"kind": "scalar", "name": "n_rows", "value": sample_ids.len()},
+                            {"kind": "double_matrix", "name": "per_row", "rows": 1,
+                             "cols": sample_ids.len(),
+                             "values": [(0..sample_ids.len()).map(|i| i as f64 + 0.5).collect::<Vec<_>>()]},
+                            {"kind": "scalar", "name": "undefined", "value": "NaN"},
+                            {"kind": "int_vector", "name": "status", "values": [0, 1]},
+                            {"kind": "int64_vector", "name": "wide", "values": ["9007199254740993"]},
+                            {"kind": "string_vector", "name": "operator", "values": [request.operator]}
+                        ]))
+                        .unwrap(),
+                        role_sample_ids: Default::default(),
+                    })
+                    .collect()
+            };
+            if !self.omit_data_output {
+                for port in &task.terminal_data_outputs {
+                    // An opaque host buffer: the core never sees its values.
+                    outputs.insert(
+                        port.clone(),
+                        HandleRef {
+                            handle: stable_handle(&format!("{port}:{}", task.phase.as_str())),
+                            kind: HandleKind::Data,
+                            owner_controller: task.node_plan.controller_id.clone(),
+                        },
+                    );
+                }
+            }
             let result = NodeResult {
                 schema_version: None,
                 classification_probabilities: Vec::new(),
                 consumed_data_views: std::collections::BTreeMap::new(),
                 node_id: task.node_plan.node_id.clone(),
-                outputs: BTreeMap::from([(
-                    "oof".to_string(),
-                    HandleRef {
-                        handle: stable_handle(task.node_plan.node_id.as_str()),
-                        kind: HandleKind::Prediction,
-                        owner_controller: task.node_plan.controller_id.clone(),
-                    },
-                )]),
+                outputs,
                 predictions,
                 observation_predictions: Vec::new(),
                 aggregated_predictions: Vec::new(),
@@ -4061,6 +4144,7 @@ mod tests {
                 artifacts: artifacts.clone(),
                 artifact_handles,
                 regression_targets,
+                procedure_results,
                 lineage: LineageRecord {
                     record_id: LineageId::new(format!(
                         "lineage:{}:{:?}:{}:{}",
@@ -4276,7 +4360,7 @@ mod tests {
                     None,
                     None,
                     None,
-                 Some(r#"{"cpu_threads":1,"gpu_devices":[],"memory_bytes":4096,"wall_time_ms":1000}"#))
+                 Some(r#"{"cpu_threads":1,"gpu_devices":[],"memory_bytes":4096,"wall_time_ms":1000}"#), None)
                 .unwrap();
                 assert_eq!(
                     serde_json::to_value(
@@ -4365,6 +4449,7 @@ mod tests {
                 Some(
                     r#"{"cpu_threads":1,"gpu_devices":[],"memory_bytes":4096,"wall_time_ms":1000}"#,
                 ),
+                None,
             )
             .expect("initial package executes without CV");
             assert_eq!(
@@ -4425,6 +4510,7 @@ mod tests {
                 &output_ids,
                 "run:test:initial.refit.predict",
                 None,
+                None,
             )
             .expect("independent initial-refit package replays PREDICT");
             let replay: serde_json::Value = crate::strict_json_input(&replay).unwrap();
@@ -4438,6 +4524,494 @@ mod tests {
                 .saw_predict_refit_artifact
                 .lock()
                 .unwrap());
+        });
+    }
+
+    #[test]
+    fn initial_full_refit_terminal_data_output_is_typed_aligned_and_replayed() {
+        Python::initialize();
+        Python::attach(|py| {
+            let mut dsl: serde_json::Value =
+                crate::strict_json_input(&terminal_predict_dsl_json()).unwrap();
+            dsl.as_object_mut().unwrap().remove("split_invocation");
+            let mut envelope: ExternalDataPlanEnvelope =
+                crate::strict_json_input(&terminal_predict_envelope_json()).unwrap();
+            envelope.data_content_fingerprint = Some("e".repeat(64));
+            envelope.target_content_fingerprint = Some("f".repeat(64));
+            let relations = envelope
+                .coordinator_relations
+                .as_ref()
+                .unwrap()
+                .fingerprint()
+                .unwrap();
+            envelope.relation_fingerprint = Some(relations.clone());
+            dsl["data_bindings"][0]["relation_fingerprint"] = serde_json::json!(relations);
+            let envelope_json = serde_json::to_string(&envelope).unwrap();
+            let refit = |dsl: &serde_json::Value, callback: &Py<TerminalPredictCallback>| {
+                execute_phase_in_process(
+                    py,
+                    &dsl.to_string(),
+                    &envelope_json,
+                    &terminal_predict_manifest_json(),
+                    callback.clone_ref(py).into_any(),
+                    "REFIT",
+                    Some(vec!["sample:2".into(), "sample:1".into()]),
+                    Some("package:test:terminal-data".into()),
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            };
+
+            // Prediction-only callers: no request, no data key, unchanged package shape.
+            let plain = Py::new(
+                py,
+                TerminalPredictCallback {
+                    explicit_phase: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let outcome: serde_json::Value =
+                crate::strict_json_input(&refit(&dsl, &plain).unwrap()).unwrap();
+            assert!(outcome.get("data_outputs").is_none());
+            assert!(outcome["initial_full_refit_package"]
+                .get("data_outputs")
+                .is_none());
+            assert_eq!(
+                *plain.bind(py).borrow().data_requests.lock().unwrap(),
+                [Vec::<String>::new()]
+            );
+
+            // Explicit terminal data output of the fitted model node.
+            dsl["steps"][0]["data_output_ports"] =
+                serde_json::json!([{"name": "x_transformed", "representation": "tabular_numeric"}]);
+            let callback = Py::new(
+                py,
+                TerminalPredictCallback {
+                    explicit_phase: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let outcome: serde_json::Value =
+                crate::strict_json_input(&refit(&dsl, &callback).unwrap()).unwrap();
+            assert_eq!(
+                *callback.bind(py).borrow().data_requests.lock().unwrap(),
+                [vec!["x_transformed".to_string()]]
+            );
+            let output_id = "output:model:terminal:x_transformed";
+            assert_eq!(
+                outcome["data_outputs"],
+                serde_json::json!([{
+                    "output": {
+                        "output_id": output_id, "node_id": "model:terminal",
+                        "port_name": "x_transformed", "phase": "REFIT",
+                        "representation": "tabular_numeric",
+                        "sample_ids": ["sample:2", "sample:1"]
+                    },
+                    "handle": {
+                        "handle": stable_handle("x_transformed:REFIT"), "kind": "data",
+                        "owner_controller": "controller:model.terminal"
+                    }
+                }])
+            );
+            let package = &outcome["initial_full_refit_package"];
+            assert_eq!(
+                package["data_outputs"],
+                serde_json::json!([{"output_id": output_id, "node_id": "model:terminal", "port_name": "x_transformed"}])
+            );
+            dag_ml_core::InitialFullRefitPackage::from_json(&package.to_string()).unwrap();
+            let mut forged = package.clone();
+            forged.as_object_mut().unwrap().remove("data_outputs");
+            assert!(crate::validate_initial_full_refit_package_json(&forged.to_string()).is_err());
+
+            // Cold replay: prediction only, data only, or both. An unselected
+            // data port is never requested from the controller.
+            let handles = outcome["node_results"][0]["artifact_handles"].to_string();
+            let prediction_id = package["outputs"][0]["output_id"].as_str().unwrap();
+            for selected in [
+                vec![prediction_id],
+                vec![output_id],
+                vec![prediction_id, output_id],
+            ] {
+                let wants_data = selected.contains(&output_id);
+                let replay_callback = Py::new(py, TerminalPredictCallback::default()).unwrap();
+                let replay: serde_json::Value = crate::strict_json_input(
+                    &replay_initial_full_refit_in_process(
+                        py,
+                        &package.to_string(),
+                        &envelope_json,
+                        replay_callback.clone_ref(py).into_any(),
+                        &handles,
+                        &serde_json::json!(selected).to_string(),
+                        "run:test:terminal-data.predict",
+                        None,
+                        None,
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+                assert_eq!(
+                    *replay_callback.bind(py).borrow().calls.lock().unwrap(),
+                    ["PREDICT"]
+                );
+                let expected_request = if wants_data {
+                    vec!["x_transformed".to_string()]
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(
+                    *replay_callback
+                        .bind(py)
+                        .borrow()
+                        .data_requests
+                        .lock()
+                        .unwrap(),
+                    [expected_request]
+                );
+                let prediction_count = usize::from(selected.contains(&prediction_id));
+                assert_eq!(
+                    replay["replay_outcome"]["outputs"]
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    prediction_count
+                );
+                if !wants_data {
+                    assert!(replay.get("data_outputs").is_none());
+                    assert!(replay["replay_outcome"].get("data_outputs").is_none());
+                    continue;
+                }
+                let holdout = serde_json::json!(["sample:holdout:1", "sample:holdout:2"]);
+                let typed = &replay["replay_outcome"]["data_outputs"];
+                assert_eq!(typed.as_array().unwrap().len(), 1);
+                assert_eq!(typed[0]["phase"], "PREDICT");
+                assert_eq!(typed[0]["sample_ids"], holdout);
+                assert!(
+                    typed[0].get("handle").is_none(),
+                    "handles are not outcome evidence"
+                );
+                assert_eq!(replay["data_outputs"][0]["output"], typed[0]);
+                assert_eq!(replay["data_outputs"][0]["handle"]["kind"], "data");
+            }
+
+            // A controller that ignores the request is refused by the owner.
+            let silent = Py::new(
+                py,
+                TerminalPredictCallback {
+                    explicit_phase: true,
+                    omit_data_output: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let error = refit(&dsl, &silent).unwrap_err().to_string();
+            assert!(
+                error.contains("did not return requested terminal data output"),
+                "{error}"
+            );
+
+            // Only a model step can expose a terminal data observation.
+            let mut transform = dsl.clone();
+            let model = transform["steps"][0].clone();
+            transform["steps"] = serde_json::json!([
+                {"kind": "transform", "id": "transform:snv", "operator": {"type": "Snv"},
+                 "data_output_ports": [{"name": "x_snv", "representation": "tabular_numeric"}]},
+                model
+            ]);
+            let error = refit(&transform, &plain).unwrap_err().to_string();
+            assert!(
+                error.contains("only a model step can expose a terminal data output"),
+                "{error}"
+            );
+        });
+    }
+
+    #[test]
+    fn initial_full_refit_terminal_procedures_are_typed_recorded_and_replayed() {
+        Python::initialize();
+        Python::attach(|py| {
+            let mut dsl: serde_json::Value =
+                crate::strict_json_input(&terminal_predict_dsl_json()).unwrap();
+            dsl.as_object_mut().unwrap().remove("split_invocation");
+            let mut envelope: ExternalDataPlanEnvelope =
+                crate::strict_json_input(&terminal_predict_envelope_json()).unwrap();
+            envelope.data_content_fingerprint = Some("e".repeat(64));
+            envelope.target_content_fingerprint = Some("f".repeat(64));
+            let relations = envelope
+                .coordinator_relations
+                .as_ref()
+                .unwrap()
+                .fingerprint()
+                .unwrap();
+            envelope.relation_fingerprint = Some(relations.clone());
+            dsl["data_bindings"][0]["relation_fingerprint"] = serde_json::json!(relations);
+            let envelope_json = serde_json::to_string(&envelope).unwrap();
+            // The controller manifest admits the procedure before dispatch.
+            let mut admitting: serde_json::Value =
+                crate::strict_json_input(&terminal_predict_manifest_json()).unwrap();
+            admitting[0]["terminal_procedures"] = serde_json::json!(["n4m:utilities.hotelling_t2"]);
+            let admitting = admitting.to_string();
+            let refit_with = |dsl: &serde_json::Value,
+                              callback: &Py<TerminalPredictCallback>,
+                              manifests: &str| {
+                execute_phase_in_process(
+                    py,
+                    &dsl.to_string(),
+                    &envelope_json,
+                    manifests,
+                    callback.clone_ref(py).into_any(),
+                    "REFIT",
+                    Some(vec!["sample:2".into(), "sample:1".into()]),
+                    Some("package:test:terminal-procedure".into()),
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            };
+            let refit = |dsl: &serde_json::Value, callback: &Py<TerminalPredictCallback>| {
+                refit_with(dsl, callback, &admitting)
+            };
+            let callback = |omit_procedure| {
+                Py::new(
+                    py,
+                    TerminalPredictCallback {
+                        explicit_phase: true,
+                        omit_procedure,
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+            };
+
+            // Prediction-only callers: no request, no record, unchanged package.
+            let plain = callback(false);
+            let outcome: serde_json::Value =
+                crate::strict_json_input(&refit(&dsl, &plain).unwrap()).unwrap();
+            assert!(outcome.get("procedure_record").is_none());
+            assert!(outcome["initial_full_refit_package"]
+                .get("procedure_outputs")
+                .is_none());
+            assert_eq!(
+                *plain.bind(py).borrow().procedure_requests.lock().unwrap(),
+                [Vec::<String>::new()]
+            );
+
+            dsl["steps"][0]["data_output_ports"] =
+                serde_json::json!([{"name": "x_transformed", "representation": "tabular_numeric"}]);
+            dsl["steps"][0]["terminal_procedures"] = serde_json::json!([{
+                "name": "t2", "operator": "n4m:utilities.hotelling_t2",
+                "input_port": "x_transformed", "params": {"n_components": 2}
+            }]);
+            let host = callback(false);
+            let outcome: serde_json::Value =
+                crate::strict_json_input(&refit(&dsl, &host).unwrap()).unwrap();
+            assert_eq!(
+                *host.bind(py).borrow().procedure_requests.lock().unwrap(),
+                [vec!["t2".to_string()]]
+            );
+            // The data port feeds the procedure; it is captured separately.
+            assert_eq!(
+                *host.bind(py).borrow().data_requests.lock().unwrap(),
+                [vec!["x_transformed".to_string()]]
+            );
+            let output_id = "output:model:terminal:t2";
+            let package = &outcome["initial_full_refit_package"];
+            assert_eq!(
+                package["procedure_outputs"],
+                serde_json::json!([{
+                    "output_id": output_id, "node_id": "model:terminal", "port_name": "t2",
+                    "result_fingerprint":
+                        outcome["procedure_record"]["procedure_results"][0]["result_fingerprint"]
+                }])
+            );
+            let package_typed =
+                dag_ml_core::InitialFullRefitPackage::from_json(&package.to_string()).unwrap();
+            let record = &outcome["procedure_record"];
+            assert_eq!(
+                record["package_fingerprint"],
+                package["package_fingerprint"]
+            );
+            assert_eq!(record["data_identities"], package["data_identities"]);
+            let result = &record["procedure_results"][0];
+            assert_eq!(result["phase"], "REFIT");
+            assert_eq!(result["operator"], "n4m:utilities.hotelling_t2");
+            assert_eq!(result["input_port"], "x_transformed");
+            assert_eq!(result["params"], serde_json::json!({"n_components": 2}));
+            assert_eq!(
+                result["sample_ids"],
+                serde_json::json!(["sample:2", "sample:1"])
+            );
+            let kinds = result["outputs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|output| {
+                    (
+                        output["name"].as_str().unwrap(),
+                        output["kind"].as_str().unwrap(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                kinds,
+                [
+                    ("n_rows", "scalar"),
+                    ("per_row", "double_matrix"),
+                    ("undefined", "scalar"),
+                    ("status", "int_vector"),
+                    ("wide", "int64_vector"),
+                    ("operator", "string_vector"),
+                ]
+            );
+            assert_eq!(result["outputs"][2]["value"], "NaN");
+            assert_eq!(result["outputs"][4]["values"][0], "9007199254740993");
+            // The package closed the exact result digest during the capture.
+            assert_eq!(
+                package["procedure_outputs"][0]["result_fingerprint"],
+                result["result_fingerprint"]
+            );
+            let record_json = record.to_string();
+            let typed = dag_ml_core::InitialRefitProcedureRecord::from_json(&record_json).unwrap();
+            typed.validate_against(&package_typed).unwrap();
+            // The results-only record holds the recipe, not fitted state.
+            for key in [
+                "raw_artifact_payloads",
+                "artifacts",
+                "artifact_handles",
+                "states",
+            ] {
+                assert!(!record_json.contains(&format!("\"{key}\"")), "{key}");
+            }
+            assert_eq!(
+                record["effective_plan_fingerprint"],
+                package["effective_plan_fingerprint"]
+            );
+            let mut tampered = record.clone();
+            tampered["procedure_results"][0]["outputs"][0]["value"] = serde_json::json!(3.0);
+            assert!(
+                dag_ml_core::InitialRefitProcedureRecord::from_json(&tampered.to_string()).is_err()
+            );
+            // A forged value with a recomputed result digest and record
+            // fingerprint is self-consistent, but not the captured result.
+            let mut forged: dag_ml_core::InitialRefitProcedureRecord =
+                serde_json::from_value(record.clone()).unwrap();
+            forged.procedure_results[0].outputs[0] = serde_json::from_value(
+                serde_json::json!({"kind": "scalar", "name": "n_rows", "value": 3.0}),
+            )
+            .unwrap();
+            forged.procedure_results[0].result_fingerprint = forged.procedure_results[0]
+                .compute_result_fingerprint()
+                .unwrap();
+            forged.record_fingerprint = forged.compute_fingerprint().unwrap();
+            let forged_json = serde_json::to_string(&forged).unwrap();
+            dag_ml_core::InitialRefitProcedureRecord::from_json(&forged_json).unwrap();
+            let error = dag_ml_core::validate_initial_refit_procedure_record_json(
+                &forged_json,
+                Some(&package.to_string()),
+                None,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("differs from its package"), "{error}");
+            // A second capture reproduces the record exactly; the forgery does not.
+            let again: serde_json::Value =
+                crate::strict_json_input(&refit(&dsl, &callback(false)).unwrap()).unwrap();
+            let again_json = again["procedure_record"].to_string();
+            dag_ml_core::validate_initial_refit_procedure_record_json(
+                &record_json,
+                Some(&package.to_string()),
+                Some(&again_json),
+            )
+            .unwrap();
+            let error = dag_ml_core::validate_initial_refit_procedure_record_json(
+                &forged_json,
+                None,
+                Some(&again_json),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("re-fit differs at `n_rows`"), "{error}");
+            let mut forged = package.clone();
+            forged.as_object_mut().unwrap().remove("procedure_outputs");
+            assert!(crate::validate_initial_full_refit_package_json(&forged.to_string()).is_err());
+
+            // Cold replay selects the procedure alone or with the prediction.
+            let handles = outcome["node_results"][0]["artifact_handles"].to_string();
+            let prediction_id = package["outputs"][0]["output_id"].as_str().unwrap();
+            for selected in [
+                vec![output_id],
+                vec![prediction_id, output_id],
+                vec![prediction_id],
+            ] {
+                let wants = selected.contains(&output_id);
+                let replay_callback = Py::new(py, TerminalPredictCallback::default()).unwrap();
+                let replay: serde_json::Value = crate::strict_json_input(
+                    &replay_initial_full_refit_in_process(
+                        py,
+                        &package.to_string(),
+                        &envelope_json,
+                        replay_callback.clone_ref(py).into_any(),
+                        &handles,
+                        &serde_json::json!(selected).to_string(),
+                        "run:test:terminal-procedure.predict",
+                        None,
+                        None,
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+                let requested = replay_callback
+                    .bind(py)
+                    .borrow()
+                    .procedure_requests
+                    .lock()
+                    .unwrap()
+                    .clone();
+                let outcome = &replay["replay_outcome"];
+                if !wants {
+                    assert_eq!(requested, [Vec::<String>::new()]);
+                    assert!(outcome.get("procedure_results").is_none());
+                    continue;
+                }
+                assert_eq!(requested, [vec!["t2".to_string()]]);
+                let replayed = &outcome["procedure_results"][0];
+                assert_eq!(replayed["phase"], "PREDICT");
+                assert_eq!(
+                    replayed["sample_ids"],
+                    serde_json::json!(["sample:holdout:1", "sample:holdout:2"])
+                );
+                assert_eq!(replayed["outputs"][0]["value"], 2.0);
+                let typed: dag_ml_core::InitialRefitReplayOutcome =
+                    serde_json::from_value(outcome.clone()).unwrap();
+                assert_eq!(
+                    typed.outcome_fingerprint,
+                    typed.compute_fingerprint().unwrap()
+                );
+            }
+
+            // A controller that ignores the request is refused by the owner.
+            let error = refit(&dsl, &callback(true)).unwrap_err().to_string();
+            assert!(
+                error.contains("did not return every requested terminal procedure result"),
+                "{error}"
+            );
+            // A controller manifest that does not admit the procedure is
+            // refused at plan validation, before any dispatch.
+            let blind = callback(false);
+            let error = refit_with(&dsl, &blind, &terminal_predict_manifest_json())
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("is not admitted by controller"), "{error}");
+            assert!(blind.bind(py).borrow().calls.lock().unwrap().is_empty());
+            // The procedure input must be a declared data port of the model.
+            let mut unknown = dsl.clone();
+            unknown["steps"][0]["terminal_procedures"][0]["input_port"] = serde_json::json!("x");
+            let error = refit(&unknown, &plain).unwrap_err().to_string();
+            assert!(error.contains("is not a Data output port"), "{error}");
         });
     }
 
@@ -4483,6 +5057,7 @@ mod tests {
                 Some(capture_artifacts.clone_ref(py).into_any()),
                 None,
                 None,
+                None,
             )
             .unwrap();
             let captured: serde_json::Value = crate::strict_json_input(&captured).unwrap();
@@ -4504,6 +5079,7 @@ mod tests {
                 &output_ids,
                 "run:test:python.raw.predict",
                 Some(replay_artifacts.clone_ref(py).into_any()),
+                None,
             )
             .unwrap();
             let replay: serde_json::Value = crate::strict_json_input(&replay).unwrap();
@@ -4545,7 +5121,7 @@ mod tests {
         Python::attach(|py| {
             let callback = Py::new(py, TerminalPredictCallback::default()).unwrap();
             for phase in ["FIT_CV", "PREDICT"] {
-                let error = execute_phase_in_process(py, "{}", include_str!("../../dag-ml-core/tests/fixtures/package/data/coordinator_data_plan_envelope_sample12.json"), "[]", callback.clone_ref(py).into_any(), phase, None, None, None, None, None).unwrap_err().to_string();
+                let error = execute_phase_in_process(py, "{}", include_str!("../../dag-ml-core/tests/fixtures/package/data/coordinator_data_plan_envelope_sample12.json"), "[]", callback.clone_ref(py).into_any(), phase, None, None, None, None, None, None).unwrap_err().to_string();
                 assert!(
                     error.contains(if phase == "FIT_CV" {
                         "REFIT or PREDICT"
@@ -4572,6 +5148,7 @@ mod tests {
                 callback.clone_ref(py).into_any(),
                 "REFIT",
                 Some(vec!["sample:1".into(), "sample:2".into()]),
+                None,
                 None,
                 None,
                 None,
@@ -4611,6 +5188,7 @@ mod tests {
                     None,
                     None,
                     None,
+                    None,
                 )
                 .unwrap_err()
                 .to_string();
@@ -4624,6 +5202,7 @@ mod tests {
                 callback.clone_ref(py).into_any(),
                 "PREDICT",
                 Some(vec!["sample:1".into()]),
+                None,
                 None,
                 None,
                 None,
@@ -4652,6 +5231,7 @@ mod tests {
                 callback.clone_ref(py).into_any(),
                 "REFIT",
                 Some(vec!["sample:2".into(), "sample:1".into()]),
+                None,
                 None,
                 None,
                 None,

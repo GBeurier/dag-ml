@@ -1376,6 +1376,8 @@ impl CompatDslLowerer {
             },
             operator: operator.clone(),
             prediction_output_ports: Vec::new(),
+            data_output_ports: Vec::new(),
+            terminal_procedures: Vec::new(),
             params,
             metadata: optional_object_field_from_option(object, "metadata")?.unwrap_or_default(),
             seed_label: optional_object_field_from_option(object, "seed_label")?,
@@ -1434,6 +1436,8 @@ impl CompatDslLowerer {
             id: self.next_node_id(compat_node_prefix(keyword))?,
             operator,
             prediction_output_ports: Vec::new(),
+            data_output_ports: Vec::new(),
+            terminal_procedures: Vec::new(),
             params,
             metadata: BTreeMap::from([(
                 "dsl_compat_keyword".to_string(),

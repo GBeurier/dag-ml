@@ -19,10 +19,14 @@ generators. See [structural host HPO](HOST_STRUCTURAL_HPO.md) for the immutable
 catalogue, active parameter axes, checkpoint identities and winner REFIT path.
 
 The `dag-ml-core` crate exposes the opt-in public `methods-optimizer` Cargo
-feature through the published dynamic `n4m` 0.5 binding (a minor-level range,
-locked at 0.5.0: Methods ABI 2.24, generic estimator roles and authoritative
-runtime ABI querying). Both tracked lockfiles resolve the immutable crates.io
-checksum; the runtime ABI check, not the crate version, accepts a library. Default builds leave
+feature through the `n4m` 0.6 binding (Methods 1.6, ABI 2.26). That feature is
+runtime-neutral: enable it through exactly one of `methods-runtime-dynamic`
+(the maintained route, an explicit libn4m file opened at run time) or
+`methods-runtime-linked` (libn4m bound at link time). n4m 0.6 refuses neither
+or both with a compile error. n4m 0.6.0 is not yet on crates.io; until it is,
+the tracked lockfiles still record 0.5.0 and builds need an explicit owner
+source override (see below). The runtime ABI check, not the crate version,
+accepts a library. Default builds leave
 that feature disabled and refuse HPO before an
 objective can be called, with the typed
 `HpoError::MethodsOptimizerFeatureDisabled`. The integration helper enables
@@ -229,13 +233,48 @@ JSON-deserialized outcome replay in a new process/controller without retaining
 the refit controller's in-memory handles.
 
 The `dag-ml-core/Cargo.toml` manifest offers an opt-in `methods-optimizer`
-feature targeting the published `n4m` 0.5 series, qualified with Methods 1.5.
-The binding retains the descriptor getter introduced in 0.4.1 and absent in 0.4.0.
+feature targeting the `n4m` 0.6 series, qualified with the Methods 1.6
+candidate. The binding retains the descriptor getter introduced in 0.4.1 and absent in 0.4.0.
 Default builds and extracted crates do not link, load,
-or require a Methods checkout. A caller must explicitly configure an absolute
-`libn4m` file through `MethodsRuntime::configure` before constructing either Methods
-controller; there is no `PATH`, current-directory, sibling-checkout, or
-legacy fallback.
+or require a Methods checkout. With `methods-runtime-dynamic`, a caller must
+explicitly configure an absolute `libn4m` file through
+`MethodsRuntime::configure` before constructing either Methods controller;
+there is no `PATH`, current-directory, sibling-checkout, or legacy fallback.
+
+### Link-time runtime
+
+`methods-runtime-linked` links libn4m from `N4M_LIB_DIR` when n4m is built.
+The system loader maps that image before `main`, and DAG-ML never opens,
+copies or configures another library file:
+
+- `MethodsRuntime::linked()` attests the mapped file. It reads
+  `/proc/self/maps`, requires exactly one mapped libn4m image and records its
+  canonical path, device, inode and SHA-256.
+- `MethodsRuntime::configure(path)` accepts an absolute path only when it
+  resolves to that same file (device and inode). A byte-identical copy is
+  refused, because a second image would bind its exported symbols to the first.
+- Each native facet inspection or replay calls
+  `MethodsRuntime::ensure_process_binding()`. A dynamic build repeats its
+  idempotent one-shot configuration. A linked build re-reads the memory map
+  and refuses if another libn4m image has appeared.
+- `MethodsRuntime::identity()` reports the linkage, file, digest, ABI, version,
+  git revision and build information through the Methods C ABI in both modes.
+  `MethodsRuntime::LINKAGE` gives the compiled linkage.
+
+Limits of the linked route:
+
+- Attestation is implemented only on Linux. Other platforms refuse it with
+  `HpoError::RuntimeConfiguration`.
+- Filesystems that report different inodes in `/proc/self/maps` and `stat`,
+  such as some overlayfs setups, are refused rather than trusted.
+- Artifact facets, receipts and replay records do not persist the linkage or
+  library digest yet. Persisting them is a schema change for a later
+  contract version.
+- RUNPATH belongs to the final executable. Its build script reads
+  `DEP_N4M_LIB_DIR` or `DEP_N4M_RUNTIME_RPATH`. `dag-ml-core` test binaries use
+  `LD_LIBRARY_PATH`.
+- The Python wheel and CLI test targets stay dynamic. The CLI has no Methods
+  command, so a linked CLI build adds nothing.
 
 The local integration helper activates the published feature and that
 compiler-only test selector. The retained v1.3.9 qualification used source
@@ -259,6 +298,12 @@ LD_LIBRARY_PATH=/absolute/path/to/nirs4all-methods/build/dev-release/cpp/src${LD
 N4M_ESTIMATOR_ROLES_FIXTURE=/absolute/path/to/nirs4all-methods/parity/fixtures/estimator_roles_n4me.json \
 dag-ml/scripts/test_methods_optimizer_local.sh
 ```
+
+`DAG_ML_METHODS_RUNTIME=linked` (with `N4M_LIB_DIR`) runs the same suites against
+the link-time runtime; `N4M_LIBRARY_PATH` must then name the mapped image. Until
+n4m 0.6.0 is published, select the owner source explicitly, for example
+`DAG_ML_LOCAL_CARGO_CONFIG='patch.crates-io.n4m.path="<methods>/bindings/rust/n4m"'`,
+and do not commit the resulting lockfile entry.
 
 The helper refuses a missing, relative, or non-file `N4M_LIBRARY_PATH`; `--probe`
 checks exactly that boundary without loading native code. It runs feature-local

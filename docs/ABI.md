@@ -223,7 +223,11 @@ exports become `DAG_ML_STATUS_PANIC`; host callbacks must never unwind across C.
 `DagMlF32Tensor` and `DagMlF32ColumnarTensor` use the same ownership and validated
 shape rules as their F64 counterparts. Initial full refit accepts the explicit
 training universe without selection/CV; its package and PREDICT helpers validate
-the cohort before invoking controllers. `dagml_select_stacking_*` validates fold
+the cohort before invoking controllers.
+`dagml_initial_full_refit_procedure_record_validate_json` validates a results-only
+terminal-procedure record alone, then against its package and a cold re-fit record
+when given (zero length omits either). It is the C entry point of the shared core
+validator; see [terminal procedures](contracts/initial-full-refit-v1.md#terminal-procedures). `dagml_select_stacking_*` validates fold
 selection evidence; `dagml_align_named_source_rows_json` joins sources by identity.
 
 `dagml_last_error_json` and `dagml_last_error_code` read the calling thread's last

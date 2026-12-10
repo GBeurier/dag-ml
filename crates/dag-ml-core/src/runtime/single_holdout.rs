@@ -1,5 +1,6 @@
 //! Explicit single-resampled-holdout bank execution. Legacy CV selection keeps
 //! its cross-fold-average requirement; this operation never fabricates an avg.
+use super::scoring::HoldoutProfileReports;
 use super::*;
 use crate::metrics::{PopulationRmseRatiosReport, RegressionReportProfile};
 
@@ -193,6 +194,10 @@ pub struct HoldoutVariantEvidence {
     pub validation_predictions: Option<PredictionBlock>,
     pub validation_targets: Option<RegressionTargetBlock>,
     pub report: Option<PopulationRmseRatiosReport>,
+    /// Per-target profile only (absent from v1 bytes): one v1 report per
+    /// declared target, in target order. `report` is then null.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_reports: Option<Vec<PopulationRmseRatiosReport>>,
     /// Native RMSE report on the actual validation fold, never `avg`.
     pub selection_report: Option<RegressionMetricReport>,
     pub failure: Option<String>,
@@ -633,6 +638,18 @@ where
     F: FnMut(&ExecutionPlan, &mut RunContext) -> Result<()>,
 {
     let metric = scoring.metric();
+    if let HoldoutScoring::Rmse(profile) | HoldoutScoring::GraphRmse(profile) = scoring {
+        // Mixed-unit targets have no defined pooled ranking diagnostic, and the
+        // retained holdout fold must not tune: the per-target profile only
+        // evaluates one fixed candidate.
+        if profile == RegressionReportProfile::PopulationRmseRatiosPerTargetV1
+            && identities.len() != 1
+        {
+            return Err(refusal(
+                "per-target holdout report admits exactly one fixed candidate; the retained validation fold cannot rank candidates",
+            ));
+        }
+    }
     let fold = &plan.fold_set.as_ref().expect("validated fold set").folds[0];
     let mut variants = Vec::with_capacity(identities.len());
     let mut issues = BTreeMap::<String, BTreeMap<String, String>>::new();
@@ -649,8 +666,8 @@ where
             HoldoutScoring::Rmse(profile) | HoldoutScoring::GraphRmse(profile) => {
                 ctx.collect_cross_fold_validation_scores(FoldPartitionMode::Resampled)?;
                 super::scoring::single_holdout_validation_evidence(&ctx, target_node, fold, profile)
-                    .map(|(prediction, truth, report, selection)| {
-                        (prediction, truth, Some(report), selection, None)
+                    .map(|(prediction, truth, reports, selection)| {
+                        (prediction, truth, reports, selection, None)
                     })
             }
             HoldoutScoring::Accuracy | HoldoutScoring::GraphAccuracy => {
@@ -671,17 +688,29 @@ where
                     &classes,
                 )
                 .map(|(prediction, truth, selection, unseen)| {
-                    (prediction, truth, None, selection, Some(unseen))
+                    (
+                        prediction,
+                        truth,
+                        HoldoutProfileReports::None,
+                        selection,
+                        Some(unseen),
+                    )
                 })
             }
         });
         match scored {
-            Ok((prediction, truth, report, selection_report, unseen)) => {
+            Ok((prediction, truth, reports, selection_report, unseen)) => {
+                let (report, target_reports) = match reports {
+                    HoldoutProfileReports::Scalar(report) => (Some(*report), None),
+                    HoldoutProfileReports::PerTarget(reports) => (None, Some(reports)),
+                    HoldoutProfileReports::None => (None, None),
+                };
                 variants.push(HoldoutVariantEvidence {
                     identity: identity.clone(),
                     validation_predictions: Some(prediction),
                     validation_targets: Some(truth),
                     report,
+                    target_reports,
                     selection_report: Some(selection_report),
                     failure: None,
                     eligible: true,
@@ -700,6 +729,7 @@ where
                     validation_predictions: None,
                     validation_targets: None,
                     report: None,
+                    target_reports: None,
                     selection_report: None,
                     failure: Some(message),
                     eligible: false,

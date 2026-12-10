@@ -93,6 +93,28 @@
     "fit_influence": {
       "$ref": "#/$defs/fit_influence_task"
     },
+    "terminal_data_outputs": {
+      "description": "Terminal Data ports a model task must return in NodeResult.outputs as data handles whose rows follow its primary data view. Present only in REFIT and PREDICT when an initial full-refit capture or replay explicitly selects the ports; omitted when empty.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "terminal_procedures": {
+      "description": "Terminal generic procedures a model or chart task must run once on the rows of their declared Data port and return in NodeResult.procedure_results. Present only in REFIT and PREDICT when an initial full-refit capture or replay selects them; omitted when empty.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["port_name", "operator", "input_port"],
+        "properties": {
+          "port_name": { "type": "string", "minLength": 1 },
+          "operator": { "type": "string", "maxLength": 132, "pattern": "^n4m:[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$", "description": "`n4m:` and a portable ASCII method ID of at least two dot-separated `[a-z][a-z0-9_]*` segments." },
+          "input_port": { "type": "string", "minLength": 1 },
+          "params": { "type": "object" },
+          "role_inputs": { "type": "object", "description": "Methods input role -> chart Data input port. Reference role `target_domain`: the port whose data view holds the explicitly bound reference rows (data:<port>). Target role `y`: input_port itself; the host reads the targets of the procedure rows by sample identity, in their order. Row-paired roles `labels`, `groups`, and `fold_ids`: a `sample_metadata` port whose data view holds exactly the procedure rows, in order; the host reads one exact signed int64 value per row by sample identity, never through binary64. Paired domain role `paired_target_domain`: the identity-aligned binary64 X_target matrix from a separate raw `tabular_numeric` port. The host passes those rows as the Methods role input and reports their order in NodeResult role_sample_ids. The feature axis `axis` reads the column coordinates of the procedure input, in feature order, and reports no role sample IDs. Omitted when empty.", "propertyNames": { "enum": ["axis", "fold_ids", "groups", "labels", "paired_target_domain", "target_domain", "y"] }, "additionalProperties": { "type": "string", "minLength": 1 } }
+        }
+      }
+    },
     "seed": {
       "type": ["integer", "null"],
       "minimum": 0

@@ -65,6 +65,36 @@ fn validate_replay_external_test_authority(replay: &BundleReplayExecution<'_>) -
     Ok(())
 }
 
+/// Terminal data observations are requested only when the run explicitly
+/// selected them, and only from the final fitted model: REFIT rows and
+/// PREDICT/replay rows, never fold-local FIT_CV state.
+fn terminal_data_outputs_for_task(ctx: &RunContext, node_id: &NodeId, phase: Phase) -> Vec<String> {
+    if matches!(phase, Phase::Refit | Phase::Predict) {
+        ctx.terminal_data_outputs
+            .get(node_id)
+            .cloned()
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    }
+}
+
+/// Terminal procedures follow the same explicit REFIT/PREDICT-only selection.
+fn terminal_procedures_for_task(
+    ctx: &RunContext,
+    node_id: &NodeId,
+    phase: Phase,
+) -> Vec<crate::terminal_procedure::TerminalProcedureRequest> {
+    if matches!(phase, Phase::Refit | Phase::Predict) {
+        ctx.terminal_procedures
+            .get(node_id)
+            .cloned()
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    }
+}
+
 fn prediction_output_ports_for_node(plan: &ExecutionPlan, node_id: &NodeId) -> Result<Vec<String>> {
     let node = plan
         .graph_plan
@@ -1063,10 +1093,12 @@ impl SequentialScheduler {
 
     /// Replay PREDICT from a no-CV full-refit package without fabricating an
     /// ExecutionBundle or a selected CV variant.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn execute_initial_full_refit_predict(
         &self,
         package: &InitialFullRefitPackage,
         envelope: &ExternalDataPlanEnvelope,
+        reference_envelopes: &BTreeMap<String, ExternalDataPlanEnvelope>,
         controllers: &RuntimeControllerRegistry,
         data_provider: &dyn RuntimeDataProvider,
         artifact_store: &dyn RuntimeArtifactStore,
@@ -1120,10 +1152,10 @@ impl SequentialScheduler {
             .values()
             .flat_map(|node| node.data_bindings.iter())
             .map(|binding| {
-                (
-                    data_binding_requirement_key(&binding.node_id, &binding.input_name),
-                    envelope.clone(),
-                )
+                let key = data_binding_requirement_key(&binding.node_id, &binding.input_name);
+                // A procedure role port keeps its own reference envelope.
+                let envelope = reference_envelopes.get(&key).unwrap_or(envelope).clone();
+                (key, envelope)
             })
             .collect::<BTreeMap<_, _>>();
         let variant = VariantExecutionSpec::from_plan(&plan.variants[0]);
@@ -2659,6 +2691,8 @@ impl SequentialScheduler {
                                 scope.phase,
                             )?,
                             fit_influence: FitInfluenceTask::default(),
+                            terminal_data_outputs: Vec::new(),
+                            terminal_procedures: Vec::new(),
                             seed: None,
                         };
                         normalize_result_prediction_ports(plan, &task, &mut result)?;
@@ -2826,6 +2860,12 @@ impl SequentialScheduler {
                         scope.phase,
                     )?,
                     fit_influence,
+                    terminal_data_outputs: terminal_data_outputs_for_task(
+                        ctx,
+                        node_id,
+                        scope.phase,
+                    ),
+                    terminal_procedures: terminal_procedures_for_task(ctx, node_id, scope.phase),
                     seed: derive_task_seed(
                         scope.seed_root,
                         scope.variant_id.as_ref(),
@@ -3503,6 +3543,16 @@ impl ParallelScheduler {
                             scope.phase,
                         )?,
                         fit_influence,
+                        terminal_data_outputs: terminal_data_outputs_for_task(
+                            ctx,
+                            node_id,
+                            scope.phase,
+                        ),
+                        terminal_procedures: terminal_procedures_for_task(
+                            ctx,
+                            node_id,
+                            scope.phase,
+                        ),
                         seed: derive_task_seed(
                             scope.seed_root,
                             scope.variant_id.as_ref(),
@@ -3622,6 +3672,18 @@ impl ParallelScheduler {
                     )?;
                     ctx.lineage.record(result.lineage.clone())?;
                     let data_views = derive_output_data_views(plan, &prepared_task.task, &result)?;
+                    if !data_views.is_empty() {
+                        // Same scope-keyed record as the sequential path, so
+                        // terminal data outputs keep their attested view.
+                        ctx.data_output_cache.insert(
+                            data_output_scope_key(&prepared_task.node_id, &scope, &resources, plan),
+                            CachedDataOutput {
+                                handles: result.outputs.clone(),
+                                views: data_views.clone(),
+                                lineage_id: result.lineage.record_id.clone(),
+                            },
+                        );
+                    }
                     output_handles.insert(prepared_task.node_id.clone(), result.outputs.clone());
                     output_data_views.insert(prepared_task.node_id.clone(), data_views);
                     input_lineage.insert(
@@ -3668,6 +3730,8 @@ impl ParallelScheduler {
                             scope.phase,
                         )?,
                         fit_influence: FitInfluenceTask::default(),
+                        terminal_data_outputs: Vec::new(),
+                        terminal_procedures: Vec::new(),
                         seed: None,
                     };
                     normalize_result_prediction_ports(plan, &task, &mut result)?;
@@ -4019,6 +4083,7 @@ mod hpo_scheduler_tests {
                     values: vec![vec![1.0]],
                     target_names: vec!["target".to_string()],
                 }],
+                procedure_results: Vec::new(),
                 lineage: LineageRecord {
                     record_id: LineageId::new(format!(
                         "lineage:hpo-model:{}",
@@ -4342,6 +4407,8 @@ mod hpo_scheduler_tests {
                 ControllerCapability::EmitsPredictions,
             ]),
             operator_selectors: Vec::new(),
+            terminal_procedures: Default::default(),
+            terminal_procedure_roles: Default::default(),
             fit_scope: ControllerFitScope::FoldTrain,
             rng_policy: RngPolicy::UsesCoreSeed,
             artifact_policy: ArtifactPolicy::Serializable,
@@ -5447,10 +5514,11 @@ pub(crate) fn collect_input_handles(
         // fitting scopes. A top-level PREDICT must not even resolve the CV
         // relation authority: its separately attested cohort below owns the
         // complete identity universe for that read.
+        let procedure_role_ports = procedure_role_ports_for_node(plan, node_plan)?;
         let coordinator_relations = if scope.phase == Phase::Predict {
             None
         } else {
-            coordinator_relations_for_node(node_plan, resources)?
+            coordinator_relations_for_node_excluding(node_plan, resources, &procedure_role_ports)?
         };
         let excluded_samples = coordinator_relations
             .as_ref()
@@ -5507,6 +5575,70 @@ pub(crate) fn collect_input_handles(
             }
         }
         for binding in &node_plan.data_bindings {
+            if procedure_role_ports.contains(&binding.input_name) {
+                // A chart procedure role port reads its own explicitly bound
+                // reference rows, the same in REFIT and PREDICT: it is never a
+                // predict cohort, a fold view or a training read of the plan.
+                if !matches!(scope.phase, Phase::Refit | Phase::Predict) || scope_fold_set.is_some()
+                {
+                    return Err(DagMlError::RuntimeValidation(format!(
+                        "node `{}` procedure role input `{}` is served only in a no-fold REFIT or PREDICT",
+                        node_plan.node_id, binding.input_name
+                    )));
+                }
+                let reference_ids = data_provider.refit_sample_ids(binding)?.ok_or_else(|| {
+                    DagMlError::RuntimeValidation(format!(
+                        "node `{}` procedure role input `{}` has no explicitly ordered reference rows",
+                        node_plan.node_id, binding.input_name
+                    ))
+                })?;
+                let materialized = data_provider.materialize(&DataMaterializationRequest {
+                    run_id: ctx.run_id.clone(),
+                    node_id: node_plan.node_id.clone(),
+                    input_name: binding.input_name.clone(),
+                    phase: scope.phase,
+                    variant_id: scope.variant_id.clone(),
+                    fold_id: scope.fold_id.clone(),
+                    binding: binding.clone(),
+                    predict_cohort: None,
+                })?;
+                let mut view = data_view_for_partition(
+                    binding,
+                    None,
+                    scope,
+                    DataRequestPartition::FullTrain,
+                    None,
+                    DataViewRole::NonFit,
+                    &BTreeSet::new(),
+                )?;
+                view.sample_ids = Some(reference_ids);
+                view.validate()?;
+                let key = data_view_key(&binding.input_name);
+                let attested = make_data_view_handle(
+                    data_provider,
+                    ctx,
+                    node_plan,
+                    scope,
+                    binding,
+                    DataViewHandleInput {
+                        data_handle: &materialized,
+                        view: &view,
+                        predict_cohort: None,
+                    },
+                )?;
+                if data_views.insert(key.clone(), view).is_some()
+                    || inputs.insert(key.clone(), attested.handle).is_some()
+                {
+                    return Err(DagMlError::RuntimeValidation(format!(
+                        "node `{}` received duplicate data input `{key}`",
+                        node_plan.node_id
+                    )));
+                }
+                if let Some(receipt) = attested.receipt {
+                    data_view_receipts.insert(key, receipt);
+                }
+                continue;
+            }
             let refit_test_view =
                 scope.phase == Phase::Refit && binding.view_policy.include_refit_test_view;
             // Resolve the no-fold REFIT universe once. Reusing these exact IDs
@@ -5786,6 +5918,21 @@ pub(crate) fn collect_input_handles(
                 return Err(error);
             }
         }
+        // Whatever provider served them, reference rows are never procedure
+        // rows, and row-paired role rows are exactly the procedure rows.
+        if let Err(error) = procedure_paired_ports_for_node(plan, node_plan).and_then(|paired| {
+            validate_procedure_reference_views(
+                node_plan,
+                &procedure_role_ports,
+                &paired,
+                &data_views,
+            )
+        }) {
+            for handle in inputs.values() {
+                let _ = data_provider.discard_view(handle);
+            }
+            return Err(error);
+        }
     }
     Ok(CollectedInputs {
         handles: inputs,
@@ -6021,4 +6168,98 @@ pub(crate) fn derive_task_seed(
             .child(format!("phase:{phase:?}"))
             .derive_u64("task")
     })
+}
+
+/// Refuses a procedure role view that shares a sample with any other data
+/// view of the node: a reference population is never pooled with the rows it
+/// scores.
+fn validate_procedure_reference_views(
+    node_plan: &NodePlan,
+    role_ports: &BTreeSet<String>,
+    paired_ports: &BTreeSet<String>,
+    data_views: &BTreeMap<String, DataProviderViewSpec>,
+) -> Result<()> {
+    if role_ports.is_empty() {
+        return Ok(());
+    }
+    let role_keys = role_ports
+        .iter()
+        .map(|port| data_view_key(port))
+        .collect::<BTreeSet<_>>();
+    let procedure_rows = data_views
+        .iter()
+        .filter(|(key, _)| !role_keys.contains(*key))
+        .flat_map(|(_, view)| view.sample_ids.iter().flatten())
+        .collect::<BTreeSet<_>>();
+    let paired_keys = paired_ports
+        .iter()
+        .map(|port| data_view_key(port))
+        .collect::<BTreeSet<_>>();
+    for key in &role_keys {
+        let rows = data_views
+            .get(key)
+            .and_then(|view| view.sample_ids.as_ref());
+        if paired_keys.contains(key) {
+            // Row-paired values of exactly the procedure rows, in order.
+            let paired = data_views
+                .iter()
+                .filter(|(other, _)| !role_keys.contains(*other))
+                .all(|(_, view)| view.sample_ids.is_some() && view.sample_ids.as_ref() == rows);
+            if rows.is_none() || !paired {
+                return Err(DagMlError::RuntimeValidation(format!(
+                    "node `{}` row-paired procedure role input `{key}` must hold exactly the procedure rows, in order",
+                    node_plan.node_id
+                )));
+            }
+            continue;
+        }
+        if rows.is_some_and(|rows| rows.iter().any(|sample| procedure_rows.contains(sample))) {
+            return Err(DagMlError::RuntimeValidation(format!(
+                "node `{}` procedure role input `{key}` shares a sample with the procedure rows; \
+                 a reference is never pooled with them",
+                node_plan.node_id
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Data input ports of a chart node that hold a row-paired procedure role.
+/// Every other node has none.
+fn procedure_paired_ports_for_node(
+    plan: &ExecutionPlan,
+    node_plan: &NodePlan,
+) -> Result<BTreeSet<String>> {
+    match plan
+        .graph_plan
+        .graph
+        .nodes
+        .iter()
+        .find(|node| node.id == node_plan.node_id)
+    {
+        Some(node) if node.kind == crate::graph::NodeKind::Chart => {
+            crate::terminal_procedure::chart_procedure_paired_ports(node)
+        }
+        _ => Ok(BTreeSet::new()),
+    }
+}
+
+/// Data input ports of a chart node that hold a procedure role. Every other
+/// node has none.
+pub(crate) fn procedure_role_ports_for_node(
+    plan: &ExecutionPlan,
+    node_plan: &NodePlan,
+) -> Result<BTreeSet<String>> {
+    match plan
+        .graph_plan
+        .graph
+        .nodes
+        .iter()
+        .find(|node| node.id == node_plan.node_id)
+    {
+        Some(node) if node.kind == crate::graph::NodeKind::Chart => {
+            crate::terminal_procedure::chart_procedure_role_ports(node)
+        }
+        _ => Ok(BTreeSet::new()),
+    }
 }

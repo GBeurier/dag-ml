@@ -85,7 +85,7 @@ jobs:
           maturin build --release --locked --manifest-path crates/dag-ml-py/Cargo.toml \
             --features extension-module,methods-optimizer --out target/octave-wheels
           python -m pip install --force-reinstall --no-deps target/octave-wheels/dag_ml-*.whl
-          cargo build -p dag-ml-cli --release --features dag-ml-core/methods-optimizer
+          cargo build -p dag-ml-cli --release --features dag-ml-core/methods-runtime-dynamic
       - name: Check built DAG facade and installed package metadata
         env:
           EXPECTED_CORE_VERSION: ${{ inputs.core_version }}

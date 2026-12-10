@@ -27,6 +27,10 @@ from types import TracebackType
 from typing import Any, Self
 
 ROOT = Path(__file__).resolve().parents[1]
+if __package__ in (None, ""):
+    sys.path.insert(0, str(ROOT))
+
+from scripts.matrix_sidecar import binary64_rows  # noqa: E402
 SOURCES = ("nir", "image", "series", "metadata")
 NODES = tuple("model:" + name for name in (*SOURCES, "meta"))
 CONTROLLER = "controller:methods.r.regression"
@@ -57,14 +61,18 @@ suppressPackageStartupMessages(library(nirs4all))
 args <- commandArgs(trailingOnly=TRUE)
 config <- jsonlite::fromJSON(args[[1L]], simplifyVector=FALSE)
 ids <- function(x) unlist(x, use.names=FALSE)
-rows <- function(x) do.call(rbind, lapply(x, function(row) as.double(ids(row))))
+source(args[[2L]], local=TRUE)
+rows <- function(x, sample_ids) {
+  read <- matrix_sidecar(x, dirname(args[[1L]]), length(sample_ids))
+  matrix(binary64_values(read), nrow=read$shape[[1L]], byrow=TRUE)
+}
 sources <- lapply(config$sources, function(source) {
-  out <- list(X=rows(source$rows), sample_ids=ids(source$sample_ids))
+  out <- list(X=rows(source$rows, ids(source$sample_ids)), sample_ids=ids(source$sample_ids))
   if (!is.null(source$feature_names)) out$feature_names <- ids(source$feature_names)
   out
 })
 targets <- if (is.null(config$targets)) NULL else list(
-  values=rows(config$targets$values), sample_ids=ids(config$targets$sample_ids))
+  values=rows(config$targets$values, ids(config$targets$sample_ids)), sample_ids=ids(config$targets$sample_ids))
 prepared <- nirs4all::nirs4all_dag_role_adapter(sources, config$operators,
   config$manifest, config$trusted_manifest, targets=targets, target_names="y",
   allow_fit=config$allow_fit, workdir=config$workdir)
@@ -277,14 +285,21 @@ class RWorker:
 def prepare_r(rscript: Path, work: Path, label: str, sources: dict[str, Any],
               operators: dict[str, Any], targets: dict[str, Any] | None,
               *, feature_permutation: bool = False) -> dict[str, Any]:
-    current_sources = copy.deepcopy(sources)
+    current_sources = {key: dict(source) for key, source in sources.items()}
     if feature_permutation:
         # Refuse whichever source Rust schedules first; no earlier valid
         # source prediction should obscure this before-numerics assertion.
         for source in current_sources.values():
-            names = source["feature_names"]
+            names = list(source["feature_names"])
             require(len(names) > 1, "Feature permutation needs at least two columns")
             names[0], names[1] = names[1], names[0]
+            source["feature_names"] = names
+    for index, source in enumerate(current_sources.values()):
+        source["rows"] = binary64_rows(work, f"{label}-source-{index}.f64", source["rows"],
+                                       len(source["sample_ids"]), len(source["feature_names"]))
+    if targets is not None:
+        targets = {**targets, "values": binary64_rows(work, f"{label}-targets.f64", targets["values"],
+                                                      len(targets["sample_ids"]), 1)}
     config = {"sources": current_sources, "operators": operators,
               "manifest": copy.deepcopy(R_MANIFEST), "trusted_manifest": copy.deepcopy(R_MANIFEST),
               "targets": targets, "allow_fit": targets is not None,
@@ -293,7 +308,8 @@ def prepare_r(rscript: Path, work: Path, label: str, sources: dict[str, Any],
     write_json(path, config)
     script = work / "prepare-installed-r-adapter.R"
     script.write_text(R_PREPARE)
-    result = subprocess.run([str(rscript), str(script), str(path)], text=True,
+    sidecar = ROOT / "examples/adapters/matrix_sidecar.R"
+    result = subprocess.run([str(rscript), str(script), str(path), str(sidecar)], text=True,
                             capture_output=True, timeout=120, check=False)
     (work / (label + "-prepare.stdout.log")).write_text(result.stdout)
     (work / (label + "-prepare.stderr.log")).write_text(result.stderr)

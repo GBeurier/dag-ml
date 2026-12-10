@@ -96,6 +96,7 @@ fn parallel_scheduler_invokes_independent_level_concurrently() {
                 artifact_handles: BTreeMap::new(),
                 fit_influence_diagnostics: Vec::new(),
                 regression_targets: Vec::new(),
+                procedure_results: Vec::new(),
                 lineage: LineageRecord {
                     record_id: LineageId::new(format!(
                         "lineage:parallel:{}",
@@ -253,6 +254,7 @@ fn parallel_campaign_scheduler_stress_matches_sequential_across_variants_and_fol
                 artifact_handles: BTreeMap::new(),
                 fit_influence_diagnostics: Vec::new(),
                 regression_targets: Vec::new(),
+                procedure_results: Vec::new(),
                 lineage: LineageRecord {
                     record_id: LineageId::new(format!(
                         "lineage:stress:{}:{}:{}",

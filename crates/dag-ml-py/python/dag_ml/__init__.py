@@ -31,6 +31,8 @@ from ._dag_ml import (
     derive_controller_manifest_json,
     derive_controller_manifest_list_json,
     n4m_host_controller_specs_json,
+    n4m_terminal_procedure_refs_json,
+    n4m_terminal_procedure_role_refs_json,
     fan_out_data_aware_branches_json,
     fold_set_fingerprint_json,
     execute_staged_selection_json,
@@ -54,6 +56,7 @@ from ._dag_ml import (
     validate_portable_predictor_package_json,
     validate_portable_refit_package_v3_json,
     validate_initial_full_refit_package_json,
+    validate_initial_full_refit_procedure_record_json,
     validate_training_contract_projection_json,
     validate_training_outcome_json,
     validate_methods_hpo_fold_state_json,
@@ -707,6 +710,7 @@ def execute_phase_in_process(
     artifact_callback: Any = None,
     view_callback: Any = None,
     resource_limits_json: Any = None,
+    procedure_references_json: Any = None,
 ) -> str:
     """Run one explicit phase without selection or synthetic CV.
 
@@ -723,6 +727,14 @@ def execute_phase_in_process(
     that receipt before passing the view to a controller.
     ``resource_limits_json`` declares the native execution budget; Rust validates
     it before dispatch and carries it unchanged on REFIT/PREDICT tasks.
+    A model step declaring ``data_output_ports`` adds ``data_outputs`` to a REFIT
+    package outcome: each entry pairs the typed output (node, port, phase,
+    representation, ordered ``sample_ids``) with the controller-owned handle.
+    ``procedure_references_json`` maps the requirement key (``node.input``) of
+    each chart procedure role port (``role_inputs``) to its explicitly bound
+    reference population ``{"envelope": ..., "sample_ids": [...]}``. It is
+    accepted only with ``package_id``; the package and the procedure record
+    then carry the reference identity and ordered rows.
     """
     return _native_execute_phase_in_process(
         _coerce_json(dsl_json),
@@ -735,23 +747,37 @@ def execute_phase_in_process(
         artifact_callback,
         view_callback,
         _coerce_json(resource_limits_json) if resource_limits_json is not None else None,
+        _coerce_json(procedure_references_json) if procedure_references_json is not None else None,
     )
 
 
 def replay_initial_full_refit_in_process(
     package: Any, envelope: Any, op_callback: Any,
     artifact_handles: Any, output_ids: list[str], run_id: str,
-    artifact_callback: Any = None,
+    artifact_callback: Any = None, procedure_references: Any = None,
 ) -> dict[str, Any]:
     """Replay explicit outputs from a no-CV package on an attested PREDICT cohort.
 
     Raw package payloads use ``artifact_callback`` to hydrate and release
     invocation-local handles; host sidecars use ``artifact_handles``.
+    ``output_ids`` may name package ``data_outputs``. Those are recorded in
+    ``replay_outcome["data_outputs"]`` and returned with their invocation-local,
+    controller-owned handles in ``data_outputs``; the host resolves the values.
+    ``output_ids`` may also name package ``procedure_outputs``: the typed
+    results, with their ``result_fingerprint``, are in
+    ``replay_outcome["procedure_results"]``. This replay hydrates fitted state;
+    it is not the results-only verification path (see
+    ``validate_initial_full_refit_procedure_record_json``).
+    A package that records ``procedure_references`` must re-bind each one with
+    ``procedure_references``: requirement key -> its V1 reference envelope,
+    identical to the REFIT reference. The cohort is scored against it, never
+    pooled into it.
     """
     return json.loads(_native_replay_initial_full_refit_in_process(
         _coerce_json(package), _coerce_json(envelope), op_callback,
         _coerce_json(artifact_handles), _coerce_json(output_ids), run_id,
         artifact_callback,
+        _coerce_json(procedure_references) if procedure_references is not None else None,
     ))
 
 
@@ -1984,6 +2010,8 @@ __all__ = [
     "loss_execution_attestation",
     "n4m_host_controller_specs",
     "n4m_host_controller_specs_json",
+    "n4m_terminal_procedure_refs_json",
+    "n4m_terminal_procedure_role_refs_json",
     "project_training_request",
     "project_training_request_json",
     "read_native_results_v2",

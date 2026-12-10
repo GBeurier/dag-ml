@@ -2,6 +2,7 @@
 
 use super::*;
 use dag_ml_core::{
+    attach_initial_refit_data_outputs, attach_initial_refit_procedure_record,
     execute_initial_full_refit, execute_initial_full_refit_prediction, ArtifactId,
     ExplicitPhaseDataProvider, InitialFullRefitExecutionInput, InitialRefitReplayInput,
     InitialRefitScheduler,
@@ -156,14 +157,19 @@ unsafe fn initial_full_refit_execute_json_impl(
         resource_limits: None,
         scheduler: InitialRefitScheduler::Sequential,
     }) {
-        Ok(execution) => write_owned_json(
-            out_json,
-            error_out,
-            &serde_json::json!({
+        Ok(execution) => match attach_initial_refit_data_outputs(
+            serde_json::json!({
                 "initial_full_refit_package": execution.package,
                 "node_results": execution.results, "scores": execution.scores,
             }),
-        ),
+            &execution.data_outputs,
+        )
+        .and_then(|outcome| {
+            attach_initial_refit_procedure_record(outcome, execution.procedure_record.as_ref())
+        }) {
+            Ok(outcome) => write_owned_json(out_json, error_out, &outcome),
+            Err(error) => validation_error(error_out, error),
+        },
         Err(error) => validation_error(error_out, error),
     }
 }
@@ -302,13 +308,15 @@ unsafe fn initial_full_refit_predict_json_impl(
         data_provider: &provider,
         artifact_store: &store,
     }) {
-        Ok(replay) => write_owned_json(
-            out_json,
-            error_out,
-            &serde_json::json!({
+        Ok(replay) => match attach_initial_refit_data_outputs(
+            serde_json::json!({
                 "replay_outcome": replay.outcome, "node_results": replay.results,
             }),
-        ),
+            &replay.data_outputs,
+        ) {
+            Ok(outcome) => write_owned_json(out_json, error_out, &outcome),
+            Err(error) => validation_error(error_out, error),
+        },
         Err(error) => validation_error(error_out, error),
     }
 }
@@ -333,6 +341,71 @@ pub unsafe extern "C" fn dagml_initial_full_refit_package_validate_json(
             InitialFullRefitPackage::from_json,
         ) {
             Ok(_) => DagMlStatusCode::OK,
+            Err(status) => status,
+        }
+    })
+}
+
+/// Validate a results-only terminal-procedure record on its own, then against
+/// its package and the record of a cold re-fit when those are given. A
+/// zero-length optional input is omitted; NULL with a positive length is
+/// invalid.
+///
+/// # Safety
+/// Each non-NULL pointer addresses its length in bytes; errors use
+/// `dagml_string_free`.
+#[no_mangle]
+pub unsafe extern "C" fn dagml_initial_full_refit_procedure_record_validate_json(
+    record_ptr: *const u8,
+    record_len: usize,
+    package_ptr: *const u8,
+    package_len: usize,
+    reproduction_ptr: *const u8,
+    reproduction_len: usize,
+    error_out: *mut DagMlString,
+) -> DagMlStatusCode {
+    crate::ffi_status_boundary(error_out, || {
+        clear_error(error_out);
+        let text = |ptr: *const u8, len: usize, label: &str| {
+            parse_external_contract_ptr(ptr, len, error_out, label, |json| Ok(json.to_string()))
+        };
+        let optional = |ptr: *const u8, len: usize, label: &str| {
+            if len == 0 {
+                Ok(None)
+            } else if ptr.is_null() {
+                set_error(error_out, format!("{label} is NULL with a non-zero length"));
+                Err(DagMlStatusCode::INVALID_ARGUMENT)
+            } else {
+                text(ptr, len, label).map(Some)
+            }
+        };
+        let inputs = text(
+            record_ptr,
+            record_len,
+            "initial full-refit procedure record",
+        )
+        .and_then(|record| {
+            Ok((
+                record,
+                optional(package_ptr, package_len, "initial full-refit package")?,
+                optional(
+                    reproduction_ptr,
+                    reproduction_len,
+                    "re-fit procedure record",
+                )?,
+            ))
+        });
+        match inputs {
+            Ok((record, package, reproduction)) => {
+                match dag_ml_core::validate_initial_refit_procedure_record_json(
+                    &record,
+                    package.as_deref(),
+                    reproduction.as_deref(),
+                ) {
+                    Ok(_) => DagMlStatusCode::OK,
+                    Err(error) => validation_error(error_out, error),
+                }
+            }
             Err(status) => status,
         }
     })

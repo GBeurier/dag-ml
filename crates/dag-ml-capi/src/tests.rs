@@ -202,6 +202,7 @@ unsafe extern "C" fn replay_controller_invoke_stub(
         artifact_handles: BTreeMap::new(),
         fit_influence_diagnostics: Vec::new(),
         regression_targets: Vec::new(),
+        procedure_results: Vec::new(),
         lineage: LineageRecord {
             record_id: LineageId::new(format!("lineage:cabi.replay:{}", task.node_plan.node_id))
                 .unwrap(),
@@ -319,6 +320,7 @@ unsafe extern "C" fn phase_controller_invoke_stub(
         artifact_handles: BTreeMap::new(),
         fit_influence_diagnostics: Vec::new(),
         regression_targets: Vec::new(),
+        procedure_results: Vec::new(),
         lineage: LineageRecord {
             record_id: LineageId::new(format!(
                 "lineage:{}:{}:{}:{}",
@@ -603,6 +605,8 @@ fn controller_task_result_fixture() -> (ControllerId, NodeTask, NodeResult) {
         required_loss_attestations: Vec::new(),
         fit_influence: dag_ml_core::FitInfluenceTask::default(),
         seed: Some(42),
+        terminal_data_outputs: Vec::new(),
+        terminal_procedures: Vec::new(),
     };
     let result = NodeResult {
         schema_version: None,
@@ -626,6 +630,7 @@ fn controller_task_result_fixture() -> (ControllerId, NodeTask, NodeResult) {
         artifact_handles: BTreeMap::new(),
         fit_influence_diagnostics: Vec::new(),
         regression_targets: Vec::new(),
+        procedure_results: Vec::new(),
         lineage: LineageRecord {
             record_id: LineageId::new("lineage:cabi.controller").unwrap(),
             run_id: task.run_id.clone(),
@@ -3251,6 +3256,138 @@ fn initial_full_refit_package_validates_and_builds_predict_envelope_over_abi() {
     };
     assert_eq!(status, DagMlStatusCode::VALIDATION_ERROR);
     assert!(error_message(&error).contains("fingerprint"));
+    unsafe { dagml_string_free(error) };
+}
+
+#[test]
+fn initial_full_refit_procedure_record_validates_over_abi() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../examples/fixtures/training/initial_full_refit_procedure_record.v1.json"
+    ))
+    .unwrap();
+    let section = |value: &serde_json::Value| serde_json::to_vec(value).unwrap();
+    let (record, package, reproduction) = (
+        section(&fixture["record"]),
+        section(&fixture["package"]),
+        section(&fixture["reproduction"]),
+    );
+    let validate = |record: &[u8], package: Option<&[u8]>, reproduction: Option<&[u8]>| {
+        let mut error = DagMlString::default();
+        let (package_ptr, package_len) =
+            package.map_or((std::ptr::null(), 0), |bytes| (bytes.as_ptr(), bytes.len()));
+        let (reproduction_ptr, reproduction_len) =
+            reproduction.map_or((std::ptr::null(), 0), |bytes| (bytes.as_ptr(), bytes.len()));
+        let status = unsafe {
+            dagml_initial_full_refit_procedure_record_validate_json(
+                record.as_ptr(),
+                record.len(),
+                package_ptr,
+                package_len,
+                reproduction_ptr,
+                reproduction_len,
+                &mut error,
+            )
+        };
+        let message = error_message(&error);
+        unsafe { dagml_string_free(error) };
+        (status, message)
+    };
+    assert_eq!(validate(&record, None, None).0, DagMlStatusCode::OK);
+    let (status, message) = validate(&record, Some(&package), Some(&reproduction));
+    assert_eq!(status, DagMlStatusCode::OK, "{message}");
+
+    // TCV1-re-fingerprinted forgeries are self-consistent; the package and
+    // the re-fit refuse them. TCV1-invisible changes fail the result digest.
+    let counterexamples = fixture["counterexamples"].as_object().unwrap();
+    for (name, forged) in counterexamples {
+        let forged = section(forged);
+        let fully = name.ends_with("fully_refingerprinted");
+        let (status, message) = validate(&forged, None, None);
+        if fully {
+            assert_eq!(status, DagMlStatusCode::OK, "{name}: {message}");
+        } else {
+            assert_eq!(status, DagMlStatusCode::VALIDATION_ERROR, "{name}");
+            assert!(
+                message.contains("differs from its result_fingerprint"),
+                "{name}: {message}"
+            );
+        }
+        let (status, message) = validate(&forged, Some(&package), None);
+        assert_eq!(status, DagMlStatusCode::VALIDATION_ERROR, "{name}");
+        assert!(message.contains("differs from its"), "{name}: {message}");
+        let (status, message) = validate(&forged, None, Some(&reproduction));
+        assert_eq!(status, DagMlStatusCode::VALIDATION_ERROR, "{name}");
+        assert!(
+            message.contains("re-fit differs at") || message.contains("differs from its"),
+            "{name}: {message}"
+        );
+    }
+
+    // A model-free chart capture: raw named input, no fitted state, target-free
+    // input identities. It validates on its own terms and never against the
+    // model package.
+    let chart = &fixture["procedure_only"];
+    let chart_package = &chart["package"];
+    assert!(chart_package["outputs"].as_array().unwrap().is_empty());
+    assert!(chart_package["artifacts"].as_array().unwrap().is_empty());
+    assert!(chart_package["data_identities"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(chart_package["input_data_identities"][0]["target_content_fingerprint"].is_null());
+    let (chart_record, chart_package, chart_reproduction) = (
+        section(&chart["record"]),
+        section(chart_package),
+        section(&chart["reproduction"]),
+    );
+    let (status, message) = validate(
+        &chart_record,
+        Some(&chart_package),
+        Some(&chart_reproduction),
+    );
+    assert_eq!(status, DagMlStatusCode::OK, "{message}");
+    let chart_forged = section(&chart["forged_value_fully_refingerprinted"]);
+    assert_eq!(validate(&chart_forged, None, None).0, DagMlStatusCode::OK);
+    let (status, message) = validate(&chart_forged, Some(&chart_package), None);
+    assert_eq!(status, DagMlStatusCode::VALIDATION_ERROR);
+    assert!(message.contains("differs from its package"), "{message}");
+    let (status, message) = validate(&chart_forged, None, Some(&chart_reproduction));
+    assert_eq!(status, DagMlStatusCode::VALIDATION_ERROR);
+    assert!(message.contains("re-fit differs at"), "{message}");
+    let (status, message) = validate(&chart_record, Some(&package), None);
+    assert_eq!(status, DagMlStatusCode::VALIDATION_ERROR);
+    assert!(message.contains("differs from its package"), "{message}");
+
+    // A NULL optional input must have a zero length.
+    let mut error = DagMlString::default();
+    let status = unsafe {
+        dagml_initial_full_refit_procedure_record_validate_json(
+            record.as_ptr(),
+            record.len(),
+            std::ptr::null(),
+            3,
+            std::ptr::null(),
+            0,
+            &mut error,
+        )
+    };
+    assert_eq!(status, DagMlStatusCode::INVALID_ARGUMENT);
+    assert!(error_message(&error).contains("non-zero length"));
+    unsafe { dagml_string_free(error) };
+    // A zero-length view is omitted irrespective of its pointer.
+    let mut error = DagMlString::default();
+    let status = unsafe {
+        dagml_initial_full_refit_procedure_record_validate_json(
+            record.as_ptr(),
+            record.len(),
+            package.as_ptr(),
+            0,
+            reproduction.as_ptr(),
+            0,
+            &mut error,
+        )
+    };
+    assert_eq!(status, DagMlStatusCode::OK, "{}", error_message(&error));
     unsafe { dagml_string_free(error) };
 }
 

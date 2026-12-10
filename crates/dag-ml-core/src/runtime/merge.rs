@@ -593,6 +593,7 @@ pub(crate) fn reassemble_branch_merge_off_fold(
         artifact_handles: BTreeMap::new(),
         fit_influence_diagnostics: Vec::new(),
         regression_targets,
+        procedure_results: Vec::new(),
         lineage,
     }))
 }
@@ -972,6 +973,7 @@ pub(crate) fn reassemble_separation_merge(
         artifact_handles: BTreeMap::new(),
         fit_influence_diagnostics: Vec::new(),
         regression_targets,
+        procedure_results: Vec::new(),
         lineage,
     }))
 }
@@ -1268,6 +1270,7 @@ pub(crate) fn reassemble_fusion_merge(
         artifact_handles: BTreeMap::new(),
         fit_influence_diagnostics: Vec::new(),
         regression_targets,
+        procedure_results: Vec::new(),
         lineage,
     }))
 }

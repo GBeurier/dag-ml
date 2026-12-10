@@ -648,6 +648,7 @@ impl RuntimeController for OperatorScoringCliController {
             artifacts: artifacts.clone(),
             artifact_handles,
             regression_targets,
+            procedure_results: Vec::new(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{}:{:?}:{}:{}",

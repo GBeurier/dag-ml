@@ -76,11 +76,239 @@
         "$ref": "#/$defs/regression_target_block"
       }
     },
+    "procedure_results": {
+      "description": "Typed results of the task's requested terminal procedures; omitted when empty.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/terminal_procedure_result"
+      }
+    },
     "lineage": {
       "$ref": "#/$defs/lineage_record"
     }
   },
   "$defs": {
+    "procedure_f64": {
+      "description": "Binary64 value: a finite JSON number (an integer token only when exactly representable, |v| <= 2^53 - 1) or an explicit non-finite token. A signed zero is significant.",
+      "oneOf": [
+        {
+          "type": "number"
+        },
+        {
+          "enum": [
+            "NaN",
+            "Infinity",
+            "-Infinity"
+          ]
+        }
+      ]
+    },
+    "procedure_i64": {
+      "description": "Signed 64-bit value: a JSON integer within 2^53 - 1, otherwise its canonical decimal string, so JavaScript and R readers never round it.",
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        {
+          "type": "string",
+          "pattern": "^-?[1-9][0-9]{15,18}$"
+        }
+      ]
+    },
+    "terminal_procedure_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "port_name",
+        "sample_ids",
+        "outputs"
+      ],
+      "properties": {
+        "port_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sample_ids": {
+          "description": "Input row identities, in the order the procedure received them.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "role_sample_ids": {
+          "description": "For each requested row-bearing role, the role row identities in the order the procedure received them: for the reference role `target_domain`, the reference rows, disjoint from sample_ids; for the target role `y`, the rows whose targets it received, equal to sample_ids; for the row-paired roles `labels`, `groups`, and `fold_ids`, the rows whose int64 values it received, equal to sample_ids; for `paired_target_domain`, the target-domain observations in sample_ids order. The feature-axis role has no sample IDs. Omitted when the request binds no row-bearing role.",
+          "type": "object",
+          "propertyNames": {
+            "enum": ["fold_ids", "groups", "labels", "paired_target_domain", "target_domain", "y"]
+          },
+          "additionalProperties": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "outputs": {
+          "description": "Named outputs in the order the procedure returned them; the kinds are the Methods result entry kinds.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "kind",
+                  "name",
+                  "value"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "scalar"
+                  },
+                  "name": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_.]*$",
+                    "description": "Portable ASCII output name, unique within the result."
+                  },
+                  "value": {
+                    "$ref": "#/$defs/procedure_f64"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "kind",
+                  "name",
+                  "rows",
+                  "cols",
+                  "values"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "double_matrix"
+                  },
+                  "name": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_.]*$",
+                    "description": "Portable ASCII output name, unique within the result."
+                  },
+                  "rows": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "cols": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "values": {
+                    "type": "array",
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/procedure_f64"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "kind",
+                  "name",
+                  "values"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "int_vector"
+                  },
+                  "name": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_.]*$",
+                    "description": "Portable ASCII output name, unique within the result."
+                  },
+                  "values": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "minimum": -2147483648,
+                      "maximum": 2147483647
+                    }
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "kind",
+                  "name",
+                  "values"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "int64_vector"
+                  },
+                  "name": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_.]*$",
+                    "description": "Portable ASCII output name, unique within the result."
+                  },
+                  "values": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/procedure_i64"
+                    }
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "kind",
+                  "name",
+                  "values"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "string_vector"
+                  },
+                  "name": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_.]*$",
+                    "description": "Portable ASCII output name, unique within the result."
+                  },
+                  "values": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
     "identifier": {
       "type": "string",
       "minLength": 1,

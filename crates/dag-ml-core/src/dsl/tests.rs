@@ -257,6 +257,8 @@ fn registry_manifest(id: &str, kind: NodeKind, aliases: &[&str]) -> ControllerMa
             aliases: aliases.iter().map(|alias| (*alias).to_string()).collect(),
             ..OperatorSelector::default()
         }],
+        terminal_procedures: Default::default(),
+        terminal_procedure_roles: Default::default(),
         fit_scope: ControllerFitScope::FoldTrain,
         rng_policy: RngPolicy::UsesCoreSeed,
         artifact_policy: ArtifactPolicy::Serializable,
@@ -2922,6 +2924,8 @@ fn operator_variant_label_matches_pinned_host_contract() {
             id: NodeId::new("transform:snv").unwrap(),
             operator: serde_json::Value::String("SNV".to_string()),
             prediction_output_ports: Vec::new(),
+            data_output_ports: Vec::new(),
+            terminal_procedures: Vec::new(),
             params: BTreeMap::new(),
             metadata: BTreeMap::new(),
             seed_label: None,
@@ -2938,6 +2942,8 @@ fn operator_variant_label_matches_pinned_host_contract() {
             id: NodeId::new("model:pls").unwrap(),
             operator: serde_json::json!({"class": "sklearn.cross_decomposition.PLSRegression"}),
             prediction_output_ports: Vec::new(),
+            data_output_ports: Vec::new(),
+            terminal_procedures: Vec::new(),
             params: BTreeMap::from([("n_components".to_string(), serde_json::json!(5))]),
             metadata: BTreeMap::new(),
             seed_label: None,
@@ -3018,6 +3024,8 @@ fn operator_variant_label_preserves_numeric_value_forms() {
         id: NodeId::new("model:pls").unwrap(),
         operator: serde_json::Value::String("PLS".to_string()),
         prediction_output_ports: Vec::new(),
+        data_output_ports: Vec::new(),
+        terminal_procedures: Vec::new(),
         params: BTreeMap::from([("alpha".to_string(), serde_json::json!(1))]),
         metadata: BTreeMap::new(),
         seed_label: None,
@@ -3034,6 +3042,8 @@ fn operator_variant_label_preserves_numeric_value_forms() {
         id: NodeId::new("model:pls").unwrap(),
         operator: serde_json::Value::String("PLS".to_string()),
         prediction_output_ports: Vec::new(),
+        data_output_ports: Vec::new(),
+        terminal_procedures: Vec::new(),
         params: BTreeMap::from([("alpha".to_string(), serde_json::json!(1.0))]),
         metadata: BTreeMap::new(),
         seed_label: None,
@@ -5296,4 +5306,248 @@ fn compat_branch_object_refuses_misplaced_options_and_mixed_forms() {
             .unwrap(),
         ["mode"]
     );
+}
+
+fn terminal_procedure_dsl(step: serde_json::Value) -> Result<GraphSpec> {
+    let spec: PipelineDslSpec = serde_json::from_value(serde_json::json!({
+        "id": "dsl-terminal-procedure",
+        "steps": [step]
+    }))?;
+    let graph = compile_pipeline_dsl(&spec)?;
+    graph.validate()?;
+    Ok(graph)
+}
+
+fn chart_binding(node_id: &str) -> serde_json::Value {
+    serde_json::json!({
+        "node_id": node_id, "input_name": "x", "request_id": "data:chart.x",
+        "schema_fingerprint": "f97b37872fa22134b508f98fd8e207e5b776b52594fb8f6f5c3e15bee212246b",
+        "plan_fingerprint": "7c5431d85574b3f337022fa5d25971d5b5cf445b90331b49938f573ff6901e4d",
+        "relation_fingerprint": "a3a7e329df35db9f2883a17b8611b7fae6dcaa031875e3ec2c9be1b9e29cbe10",
+        "output_representation": "tabular_numeric", "feature_set_id": "x",
+        "source_ids": ["x"], "require_relations": true
+    })
+}
+
+fn chart_procedure_dsl(steps: serde_json::Value, bindings: serde_json::Value) -> Result<GraphSpec> {
+    let spec: PipelineDslSpec = serde_json::from_value(serde_json::json!({
+        "id": "dsl-chart-procedure",
+        "data_bindings": bindings,
+        "steps": steps
+    }))?;
+    let graph = compile_pipeline_dsl(&spec)?;
+    graph.validate()?;
+    Ok(graph)
+}
+
+fn terminal_procedure_model() -> serde_json::Value {
+    serde_json::json!({
+        "kind": "model", "id": "model:pls", "operator": {"type": "N4mRolePipeline"},
+        "data_output_ports": [{"name": "x_transformed", "representation": "tabular_numeric"}],
+        "terminal_procedures": [
+            {"name": "t2", "operator": "n4m:utilities.hotelling_t2",
+             "input_port": "x_transformed", "params": {"n_components": 2}},
+            {"name": "density", "operator": "n4m:diagnostics.local_density",
+             "input_port": "x_transformed"}
+        ]
+    })
+}
+
+#[test]
+fn terminal_procedures_lower_to_metric_ports_and_fingerprinted_declarations() {
+    let graph = terminal_procedure_dsl(terminal_procedure_model()).unwrap();
+    let node = &graph.nodes[0];
+    let procedure_ports = node
+        .ports
+        .outputs
+        .iter()
+        .filter(|port| port.kind == PortKind::Metric)
+        .map(|port| (port.name.as_str(), port.representation.as_deref()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        procedure_ports,
+        [
+            ("t2", Some(crate::TERMINAL_PROCEDURE_REPRESENTATION)),
+            ("density", Some(crate::TERMINAL_PROCEDURE_REPRESENTATION)),
+        ]
+    );
+    let specs = crate::terminal_procedure_specs(node).unwrap();
+    assert_eq!(specs.keys().collect::<Vec<_>>(), ["density", "t2"]);
+    assert_eq!(specs["t2"].method_id().unwrap(), "utilities.hotelling_t2");
+    assert_eq!(specs["t2"].params["n_components"], 2);
+    assert!(specs["density"].params.is_empty());
+    // The declaration is part of the graph fingerprint preimage.
+    let mut changed = terminal_procedure_model();
+    changed["terminal_procedures"][0]["params"]["n_components"] = serde_json::json!(3);
+    let changed = terminal_procedure_dsl(changed).unwrap();
+    assert_ne!(
+        crate::stable_json_fingerprint(&graph).unwrap(),
+        crate::stable_json_fingerprint(&changed).unwrap()
+    );
+    // A model step without procedures keeps its exact node shape.
+    let mut plain = terminal_procedure_model();
+    plain.as_object_mut().unwrap().remove("terminal_procedures");
+    let plain = terminal_procedure_dsl(plain).unwrap();
+    assert!(!plain.nodes[0]
+        .metadata
+        .contains_key(crate::TERMINAL_PROCEDURES_METADATA_KEY));
+}
+
+#[test]
+fn terminal_procedures_refuse_invalid_declarations_before_planning() {
+    let refused = |edit: &dyn Fn(&mut serde_json::Value), needle: &str| {
+        let mut step = terminal_procedure_model();
+        edit(&mut step);
+        let error = terminal_procedure_dsl(step).unwrap_err().to_string();
+        assert!(error.contains(needle), "{needle}: {error}");
+    };
+    refused(
+        &|step| {
+            step["kind"] = serde_json::json!("transform");
+            step.as_object_mut().unwrap().remove("data_output_ports");
+        },
+        "only a model or chart step can run a terminal procedure",
+    );
+    refused(
+        &|step| step["terminal_procedures"][0]["operator"] = serde_json::json!("sklearn:PCA"),
+        "must be `n4m:<method_id>`",
+    );
+    refused(
+        &|step| step["terminal_procedures"][0]["input_port"] = serde_json::json!("x"),
+        "is not a Data output port",
+    );
+    refused(
+        &|step| step["terminal_procedures"][0]["name"] = serde_json::json!("x_transformed"),
+        "blank or duplicate terminal procedure",
+    );
+    refused(
+        &|step| step["terminal_procedures"][1]["name"] = serde_json::json!("t2"),
+        "blank or duplicate terminal procedure",
+    );
+    refused(
+        &|step| {
+            step["metadata"] = serde_json::json!({
+                crate::TERMINAL_PROCEDURES_METADATA_KEY: {}
+            })
+        },
+        "reserved",
+    );
+    refused(
+        &|step| step["terminal_procedures"][0]["seed"] = serde_json::json!(1),
+        "unknown field",
+    );
+}
+
+#[test]
+fn chart_procedures_observe_the_raw_named_input_without_a_model() {
+    let chart = serde_json::json!({
+        "kind": "chart", "id": "chart:qc", "operator": {"type": "MethodsDiagnostics"},
+        "terminal_procedures": [
+            {"name": "noise", "operator": "n4m:diagnostics.spectral_noise_proxy", "input_port": "x"}
+        ]
+    });
+    let bound = serde_json::json!([chart_binding("chart:qc")]);
+    let graph = chart_procedure_dsl(serde_json::json!([chart.clone()]), bound.clone()).unwrap();
+    let node = &graph.nodes[0];
+    assert_eq!(node.kind, NodeKind::Chart);
+    let specs = crate::terminal_procedure_specs(node).unwrap();
+    assert_eq!(specs["noise"].input_port, "x");
+    assert_eq!(
+        node.ports
+            .outputs
+            .iter()
+            .map(|port| port.name.as_str())
+            .collect::<Vec<_>>(),
+        ["x_out", "noise"]
+    );
+    // A chart observes its Data input only; it exposes no terminal data port.
+    let mut wrong = chart.clone();
+    wrong["terminal_procedures"][0]["input_port"] = serde_json::json!("x_out");
+    let error = chart_procedure_dsl(serde_json::json!([wrong]), bound.clone())
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("is not a Data input port"), "{error}");
+    let mut data_port = chart.clone();
+    data_port["data_output_ports"] =
+        serde_json::json!([{"name": "x_view", "representation": "tabular_numeric"}]);
+    let error = chart_procedure_dsl(serde_json::json!([data_port]), bound)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("only a model step can expose"), "{error}");
+
+    // Raw input only: an unbound chart input, or one fed by an upstream chart
+    // while the binding sits on that upstream chart, is refused at compilation.
+    let error = terminal_procedure_dsl(chart.clone())
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("must be directly bound"), "{error}");
+    let upstream = serde_json::json!({
+        "kind": "chart", "id": "chart:upstream", "operator": {"type": "AnyChart"}
+    });
+    let error = chart_procedure_dsl(
+        serde_json::json!([upstream, chart]),
+        serde_json::json!([chart_binding("chart:upstream")]),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("`chart:qc` terminal procedure `noise` input `x` must be directly bound"),
+        "{error}"
+    );
+}
+
+#[test]
+fn graph_validation_refuses_forged_or_consumed_procedure_ports() {
+    let graph = terminal_procedure_dsl(terminal_procedure_model()).unwrap();
+    // A declaration without its metric port, and a port without declaration.
+    let mut forged = graph.clone();
+    forged.nodes[0]
+        .ports
+        .outputs
+        .retain(|port| port.name != "t2");
+    assert!(forged.validate().is_err());
+    let mut forged = graph.clone();
+    forged.nodes[0]
+        .metadata
+        .get_mut(crate::TERMINAL_PROCEDURES_METADATA_KEY)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("density");
+    assert!(forged.validate().is_err());
+    // A procedure port is terminal: no edge may consume it.
+    let mut consumed = graph.clone();
+    let mut sink = consumed.nodes[0].clone();
+    sink.id = NodeId::new("model:sink").unwrap();
+    sink.metadata.clear();
+    sink.ports
+        .outputs
+        .retain(|port| port.kind == PortKind::Prediction);
+    sink.ports.inputs = vec![PortSpec {
+        name: "qc".to_string(),
+        kind: PortKind::Metric,
+        representation: Some(crate::TERMINAL_PROCEDURE_REPRESENTATION.to_string()),
+        cardinality: PortCardinality::One,
+        unit_level: None,
+        alignment_key: None,
+        target_level: None,
+        description: String::new(),
+    }];
+    consumed.nodes.push(sink);
+    consumed.edges.push(EdgeSpec {
+        source: PortRef {
+            node_id: NodeId::new("model:pls").unwrap(),
+            port_name: "t2".to_string(),
+        },
+        target: PortRef {
+            node_id: NodeId::new("model:sink").unwrap(),
+            port_name: "qc".to_string(),
+        },
+        contract: EdgeContract::new(
+            PortKind::Metric,
+            Some(crate::TERMINAL_PROCEDURE_REPRESENTATION.to_string()),
+        ),
+    });
+    let error = consumed.validate().unwrap_err().to_string();
+    assert!(error.contains("feeds an edge"), "{error}");
 }

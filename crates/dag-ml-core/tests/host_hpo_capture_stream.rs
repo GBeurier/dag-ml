@@ -536,6 +536,7 @@ impl RuntimeController for Controller {
             artifact_handles: BTreeMap::new(),
             fit_influence_diagnostics: Vec::new(),
             regression_targets,
+            procedure_results: Vec::new(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{}:{:?}:{variant_label}:{fold_label}",
@@ -672,6 +673,8 @@ fn manifest(id: &str, kind: NodeKind) -> ControllerManifest {
         data_requirements: None,
         capabilities,
         operator_selectors: Vec::new(),
+        terminal_procedures: Default::default(),
+        terminal_procedure_roles: Default::default(),
         fit_scope: ControllerFitScope::FoldTrain,
         rng_policy: RngPolicy::UsesCoreSeed,
         artifact_policy: ArtifactPolicy::Serializable,

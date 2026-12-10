@@ -967,3 +967,327 @@ fn graph_accuracy_uses_fitted_domain_first_tie_and_canonical_graph_identity() {
     )
     .is_err());
 }
+
+/// One fixed candidate on a 6-sample resampled holdout (train s6, s1;
+/// validation s4, s2, s3, s5) with the explicit per-target report profile.
+fn per_target_bank() -> (ExecutionPlan, SingleHoldoutBankRequest) {
+    let (base, mut request) = bank();
+    let mut campaign = base.campaign.clone();
+    for dimension in &mut campaign.generation.dimensions {
+        dimension.choices.truncate(1);
+    }
+    campaign.generation.max_variants = Some(1);
+    let ids = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| SampleId::new(*name).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let fold_set = campaign
+        .split_invocation
+        .as_mut()
+        .unwrap()
+        .fold_set
+        .as_mut()
+        .unwrap();
+    fold_set.sample_ids = ids(&["s1", "s2", "s3", "s4", "s5", "s6"]);
+    fold_set.folds[0].train_sample_ids = ids(&["s6", "s1"]);
+    fold_set.folds[0].validation_sample_ids = ids(&["s4", "s2", "s3", "s5"]);
+    let plan = build_execution_plan(
+        "plan:holdout.per_target",
+        base.graph_plan.graph.clone(),
+        campaign,
+        &manifests_for(&base),
+    )
+    .unwrap();
+    request.report_profile = RegressionReportProfile::PopulationRmseRatiosPerTargetV1;
+    (plan, request)
+}
+
+/// Validation truth in percent (protein) and g/kg (moisture), keyed by sample.
+fn two_target_truth(sample: &SampleId) -> Vec<f64> {
+    match sample.as_str() {
+        "s4" => vec![10.0, 100.0],
+        "s2" => vec![12.0, 300.0],
+        "s3" => vec![14.0, 200.0],
+        "s5" => vec![16.0, 400.0],
+        other => panic!("training row `{other}` reached validation scoring"),
+    }
+}
+
+/// Emit validation predictions in fold order and identity-keyed targets in
+/// reversed order, plus the native RMSE report, then let `tamper` alter it.
+fn emit_two_targets(
+    candidate: &ExecutionPlan,
+    ctx: &mut RunContext,
+    names: &[&str],
+    tamper: impl FnOnce(&mut RegressionMetricReport),
+) -> Result<()> {
+    let fold = &candidate.fold_set.as_ref().unwrap().folds[0];
+    let node = candidate.graph_plan.graph.nodes[0].id.clone();
+    let predicted = BTreeMap::from([
+        ("s4", vec![11.0, 110.0]),
+        ("s2", vec![11.0, 290.0]),
+        ("s3", vec![15.0, 230.0]),
+        ("s5", vec![15.0, 370.0]),
+    ]);
+    let names = names
+        .iter()
+        .map(|name| name.to_string())
+        .collect::<Vec<_>>();
+    let block = PredictionBlock {
+        prediction_id: None,
+        producer_node: node.clone(),
+        producer_port: None,
+        partition: PredictionPartition::Validation,
+        fold_id: Some(fold.fold_id.clone()),
+        sample_ids: fold.validation_sample_ids.clone(),
+        values: fold
+            .validation_sample_ids
+            .iter()
+            .map(|id| predicted[id.as_str()].clone())
+            .collect(),
+        target_names: names.clone(),
+    };
+    let reversed = fold
+        .validation_sample_ids
+        .iter()
+        .rev()
+        .cloned()
+        .collect::<Vec<_>>();
+    let truth = RegressionTargetBlock {
+        level: PredictionLevel::Sample,
+        values: reversed.iter().map(two_target_truth).collect(),
+        unit_ids: reversed.into_iter().map(PredictionUnitId::Sample).collect(),
+        validity_masks: None,
+        target_names: names,
+    };
+    let mut report =
+        score_regression_prediction_block(&block, &truth, &[RegressionMetricKind::Rmse])?;
+    report.variant_id = ctx.variant_id.clone();
+    tamper(&mut report);
+    ctx.score_collector.push(report);
+    ctx.regression_target_records.push(RegressionTargetRecord {
+        producer_node: node,
+        producer_port: None,
+        variant_id: ctx.variant_id.clone(),
+        partition: PredictionPartition::Validation,
+        fold_id: block.fold_id.clone(),
+        block: truth,
+    });
+    ctx.prediction_store.append(block)
+}
+
+#[test]
+fn per_target_profile_reports_each_named_target_for_one_fixed_candidate() {
+    let (plan, request) = per_target_bank();
+    let mut calls = 0;
+    let result = select_single_holdout_bank_with_runner(
+        &plan,
+        &request,
+        &RunId::new("run:holdout.per_target").unwrap(),
+        Some(7),
+        |candidate, ctx| {
+            calls += 1;
+            emit_two_targets(candidate, ctx, &["protein", "moisture"], |_| {})
+        },
+    )
+    .unwrap();
+    assert_eq!(calls, 1);
+    assert_eq!(result.status, HoldoutBankStatus::Selected);
+    assert_eq!(result.profile, SINGLE_HOLDOUT_BANK_PROFILE);
+    let [evidence] = result.variants.as_slice() else {
+        panic!("one fixed candidate");
+    };
+    assert!(evidence.eligible && evidence.report.is_none());
+    let reports = evidence.target_reports.as_ref().unwrap();
+    // Each target keeps its own unit: literal population v1 values per target.
+    let moisture_rmse = (2000.0f64 / 4.0).sqrt();
+    let expected = [
+        json!({"rmse": 1.0, "bias": 0.0, "r2": 1.0 - 4.0 / 20.0,
+               "rpd": (20.0f64 / 4.0).sqrt() / 1.0, "rpiq": 3.0}),
+        json!({"rmse": moisture_rmse, "bias": 0.0, "r2": 1.0 - 2000.0 / 50000.0,
+               "rpd": (50000.0f64 / 4.0).sqrt() / moisture_rmse, "rpiq": 150.0 / moisture_rmse}),
+    ];
+    let prediction = evidence.validation_predictions.as_ref().unwrap();
+    let truth = evidence.validation_targets.as_ref().unwrap();
+    let standalone =
+        crate::metrics::score_regression_prediction_block_per_target(prediction, truth).unwrap();
+    for (index, (report, name)) in reports.iter().zip(["protein", "moisture"]).enumerate() {
+        assert_eq!(report.target_names, vec![name.to_string()]);
+        assert_eq!(report.target_width, 1);
+        assert_eq!(report.row_count, 4);
+        assert_eq!(report.variant_id, Some(plan.variants[0].variant_id.clone()));
+        assert_eq!(
+            report.metric_profile.as_deref(),
+            Some(crate::metrics::POPULATION_RMSE_RATIOS_PROFILE)
+        );
+        assert_eq!(
+            serde_json::to_value(&report.metrics).unwrap(),
+            expected[index]
+        );
+        let mut unscoped = report.clone();
+        unscoped.variant_id = None;
+        assert_eq!(unscoped, standalone[index]);
+    }
+    // Validation evidence is identity-aligned to the fold order, never row position.
+    assert_eq!(
+        prediction.sample_ids,
+        plan.fold_set.as_ref().unwrap().folds[0].validation_sample_ids
+    );
+    assert_eq!(
+        truth.values,
+        prediction
+            .sample_ids
+            .iter()
+            .map(two_target_truth)
+            .collect::<Vec<_>>()
+    );
+    // Selection keeps the native `dagml.metric.rmse@1` per-output mean only.
+    let aggregate = (1.0 + moisture_rmse) / 2.0;
+    let selection = evidence.selection_report.as_ref().unwrap();
+    assert_eq!(selection.metrics.len(), 1);
+    assert_eq!(selection.metrics["rmse"].to_bits(), aggregate.to_bits());
+    assert_ne!(aggregate, ((4.0 + 2000.0) / 8.0f64).sqrt());
+    let decision = result.decision.as_ref().unwrap();
+    assert_eq!(decision.selected_candidate_id, "ord:00000");
+    assert_eq!(decision.selected_score.to_bits(), aggregate.to_bits());
+    // Fit and holdout rows stay separate for the downstream train-only REFIT.
+    let winner = result.selected.as_ref().unwrap();
+    let train = ["s6", "s1"].map(|id| SampleId::new(id).unwrap());
+    let validation = ["s4", "s2", "s3", "s5"].map(|id| SampleId::new(id).unwrap());
+    assert_eq!(winner.training_sample_ids, train);
+    assert_eq!(winner.validation_sample_ids, validation);
+    assert!(train.iter().all(|id| !validation.contains(id)));
+    // JSON: the per-target field is present and the scalar report is null.
+    let encoded = serde_json::to_value(&result).unwrap();
+    assert!(encoded["variants"][0]["report"].is_null());
+    assert_eq!(
+        encoded["variants"][0]["target_reports"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let back: SingleHoldoutBankResult = serde_json::from_value(encoded).unwrap();
+    assert_eq!(back, result);
+}
+
+#[test]
+fn per_target_profile_refuses_ranking_positional_targets_and_inexact_rmse() {
+    // More than one candidate: refused before any fit on the retained fold.
+    let (plan, mut request) = bank();
+    request.report_profile = RegressionReportProfile::PopulationRmseRatiosPerTargetV1;
+    let error = select_single_holdout_bank_with_runner(
+        &plan,
+        &request,
+        &RunId::new("run:per_target.rank").unwrap(),
+        None,
+        |_, _| panic!("must refuse before fitting"),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("exactly one fixed candidate"), "{error}");
+    let (plan, request) = per_target_bank();
+    let failure =
+        |names: &'static [&'static str], tamper: fn(&mut RegressionMetricReport)| -> String {
+            let result = select_single_holdout_bank_with_runner(
+                &plan,
+                &request,
+                &RunId::new("run:per_target.refused").unwrap(),
+                None,
+                |candidate, ctx| emit_two_targets(candidate, ctx, names, tamper),
+            )
+            .unwrap();
+            assert_eq!(result.status, HoldoutBankStatus::Refused);
+            assert!(result.selected.is_none() && result.decision.is_none());
+            assert!(result.variants[0].target_reports.is_none());
+            result.variants[0].failure.clone().unwrap()
+        };
+    // Unnamed columns would only be positional `target_<i>`; they are refused.
+    let error = failure(&[], |_| {});
+    assert!(error.contains("explicit unique target names"), "{error}");
+    // A one-ulp difference in either native component or the mean is refused.
+    let error = failure(&["protein", "moisture"], |report| {
+        let value = report.metrics.get_mut("rmse:moisture").unwrap();
+        *value = f64::from_bits(value.to_bits() + 1);
+    });
+    assert!(
+        error.contains("RMSE identity differs for target `moisture`"),
+        "{error}"
+    );
+    let error = failure(&["protein", "moisture"], |report| {
+        let value = report.metrics.get_mut("rmse").unwrap();
+        *value = f64::from_bits(value.to_bits() + 1);
+    });
+    assert!(error.contains("per-output mean RMSE differs"), "{error}");
+}
+
+#[test]
+fn v1_profile_keeps_its_scalar_refusal_and_bytes() {
+    // The existing scalar profile still refuses several targets, unchanged.
+    let (plan, mut request) = per_target_bank();
+    request.report_profile = RegressionReportProfile::PopulationRmseRatiosV1;
+    let result = select_single_holdout_bank_with_runner(
+        &plan,
+        &request,
+        &RunId::new("run:v1.two_targets").unwrap(),
+        None,
+        |candidate, ctx| emit_two_targets(candidate, ctx, &["protein", "moisture"], |_| {}),
+    )
+    .unwrap();
+    assert_eq!(result.status, HoldoutBankStatus::Refused);
+    assert_eq!(
+        result.chain_issues[0].failures["ord:00000"],
+        "OOF validation failed: population RMSE ratio report requires one sample-level scalar target"
+    );
+    // A scalar v1 bank serializes without the per-target field.
+    let (plan, request) = bank();
+    let result = select_single_holdout_bank_with_runner(
+        &plan,
+        &request,
+        &RunId::new("run:v1.scalar.bytes").unwrap(),
+        Some(7),
+        |candidate, ctx| emit(candidate, ctx, 1.0),
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(&result).unwrap();
+    assert!(
+        encoded["variants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|evidence| evidence.get("target_reports").is_none()
+                && evidence["report"].is_object())
+    );
+}
+
+#[test]
+fn request_schema_and_fixtures_name_both_report_profiles() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../");
+    let read = |path: &str| -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(format!("{root}{path}")).unwrap()).unwrap()
+    };
+    let schema = read("docs/contracts/single_holdout_bank_request.v1.schema.json");
+    assert_eq!(
+        schema["properties"]["report_profile"]["enum"],
+        json!([
+            RegressionReportProfile::PopulationRmseRatiosV1,
+            RegressionReportProfile::PopulationRmseRatiosPerTargetV1
+        ])
+    );
+    for (fixture, profile) in [
+        (
+            "examples/fixtures/criteria/single_resampled_holdout_bank.v1.json",
+            RegressionReportProfile::PopulationRmseRatiosV1,
+        ),
+        (
+            "examples/fixtures/criteria/single_resampled_holdout_bank.v1.per_target.json",
+            RegressionReportProfile::PopulationRmseRatiosPerTargetV1,
+        ),
+    ] {
+        let request: SingleHoldoutBankRequest = serde_json::from_value(read(fixture)).unwrap();
+        assert_eq!(request.report_profile, profile);
+        assert_eq!(request.profile, SINGLE_HOLDOUT_BANK_PROFILE);
+    }
+}

@@ -82,6 +82,80 @@ pub fn compile_pipeline_dsl_with_generation_and_controller_registry(
     let resolved = resolve_pipeline_dsl_minimal_aliases(spec, registry)?;
     compile_pipeline_dsl_with_generation(&resolved)
 }
+/// Compile a DSL into the concrete plan of ONE explicit REFIT or PREDICT phase.
+///
+/// The plan id is `plan:<dsl id>:<phase>`. REFIT requires the ordered training sample IDs and
+/// records them as the campaign metadata `explicit_training_sample_ids`; PREDICT refuses them and
+/// requires a terminal predict cohort envelope. Data-aware branches fan out against the
+/// envelope first. The spec must have resolved operator choices, compile to exactly one concrete
+/// variant and, for REFIT, carry no split invocation; the envelope relations must match the plan.
+///
+/// Every host binding (PyO3 in-process, WASM) plans through this function, so the compiled graph
+/// and campaign stay typed Rust values from the DSL to the plan: no host re-serializes them
+/// through its own JSON values (a JavaScript round trip turns `0.0` into `0`, which changes the
+/// canonical identity of the recipe parameters).
+pub fn build_explicit_phase_plan(
+    spec: &PipelineDslSpec,
+    envelope: &crate::data::ExternalDataPlanEnvelope,
+    registry: &ControllerRegistry,
+    phase: crate::phase::Phase,
+    training_sample_ids: Option<&[crate::ids::SampleId]>,
+) -> Result<crate::plan::ExecutionPlan> {
+    use crate::phase::Phase;
+    if !matches!(phase, Phase::Refit | Phase::Predict) {
+        return Err(DagMlError::CampaignValidation(
+            "Explicit execution phase must be REFIT or PREDICT".into(),
+        ));
+    }
+    match (phase, training_sample_ids) {
+        (Phase::Refit, None) => {
+            return Err(DagMlError::RuntimeValidation(
+                "REFIT requires explicit training_sample_ids; relation canonical ordering is not row ordering".into(),
+            ))
+        }
+        (Phase::Predict, Some(_)) => {
+            return Err(DagMlError::RuntimeValidation(
+                "PREDICT must not supply training_sample_ids".into(),
+            ))
+        }
+        (Phase::Predict, None) => {
+            crate::terminal_prediction::require_terminal_predict_cohort(envelope)?;
+        }
+        _ => {}
+    }
+    let spec = fan_out_data_aware_branches(spec, envelope)?;
+    if !compile_operator_variant_models(&spec)?.is_empty() {
+        return Err(DagMlError::CampaignValidation(
+            "Explicit phase execution requires resolved operator choices".into(),
+        ));
+    }
+    let mut compiled =
+        compile_pipeline_dsl_with_generation_and_controller_registry(&spec, registry)?;
+    if let Some(ids) = training_sample_ids {
+        compiled.campaign_template.metadata.insert(
+            "explicit_training_sample_ids".into(),
+            serde_json::to_value(ids)?,
+        );
+    }
+    let plan = crate::plan::build_execution_plan(
+        format!("plan:{}:{}", spec.id, phase.as_str()),
+        compiled.graph,
+        compiled.campaign_template,
+        registry,
+    )?;
+    if plan.variants.len() != 1 {
+        return Err(DagMlError::CampaignValidation(
+            "Explicit phase execution requires exactly one concrete variant".into(),
+        ));
+    }
+    if phase == Phase::Refit && plan.fold_set.is_some() {
+        return Err(DagMlError::CampaignValidation(
+            "REFIT-only execution requires a campaign without a split invocation; use the CV/refit API for a fold campaign".into(),
+        ));
+    }
+    plan.campaign.validate_data_envelope_relations(envelope)?;
+    Ok(plan)
+}
 pub fn compile_pipeline_dsl_with_generation(spec: &PipelineDslSpec) -> Result<CompiledPipelineDsl> {
     validate_pipeline_dsl(spec)?;
     let input_representation = Some(spec.input.representation.clone());
@@ -161,6 +235,16 @@ pub fn compile_pipeline_dsl_with_generation(spec: &PipelineDslSpec) -> Result<Co
     graph.validate()?;
     validate_shape_plan_targets(&compiler.shape_plans, &graph)?;
     let data_bindings = compile_data_bindings(&spec.data_bindings, &graph)?;
+    for node in &graph.nodes {
+        crate::terminal_procedure::validate_chart_procedure_inputs(
+            &graph,
+            node,
+            data_bindings
+                .get(&node.id)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]),
+        )?;
+    }
     let campaign_template = build_campaign_template(
         spec,
         &generation,
@@ -293,6 +377,22 @@ impl PipelineCompiler {
         branch_id: Option<&str>,
         extra_metadata: BTreeMap<String, serde_json::Value>,
     ) -> Result<()> {
+        if let Some((kind, operator_step)) = operator_step_node_kind(step) {
+            if kind != NodeKind::Model && !operator_step.data_output_ports.is_empty() {
+                return Err(DagMlError::GraphValidation(format!(
+                    "pipeline DSL step `{}` declares data_output_ports; only a model step can expose a terminal data output",
+                    operator_step.id
+                )));
+            }
+            if !matches!(kind, NodeKind::Model | NodeKind::Chart)
+                && !operator_step.terminal_procedures.is_empty()
+            {
+                return Err(DagMlError::GraphValidation(format!(
+                    "pipeline DSL step `{}` declares terminal_procedures; only a model or chart step can run a terminal procedure",
+                    operator_step.id
+                )));
+            }
+        }
         match step {
             PipelineDslStep::Transform(step) => {
                 state.current_data = self.compile_data_operator_with_extra(
@@ -867,15 +967,51 @@ impl PipelineCompiler {
             .or_else(|| self.input_representation.clone());
         let mut metadata = operator_runtime_metadata(step, None)?;
         metadata.extend(extra_metadata);
+        let mut outputs = vec![data_port("x_out", representation.clone(), "")];
+        // Only a chart reaches here with procedures; they observe its input `x`.
+        add_terminal_procedures(
+            &step.id,
+            &step.terminal_procedures,
+            &mut outputs,
+            &mut metadata,
+        )?;
+        // A chart procedure reference role (`role_inputs`) reads its own raw
+        // Data input, in the feature space of `x`; a row-paired role reads its
+        // own raw per-sample metadata input. Their data bindings supply the
+        // rows. Target and feature-axis roles name `x` and add no port.
+        let mut inputs = vec![data_port("x", input.representation.clone(), "")];
+        for (role, port) in step.terminal_procedures.iter().flat_map(|procedure| {
+            procedure
+                .role_inputs
+                .iter()
+                .filter(|(role, _)| !crate::terminal_procedure::is_procedure_input_role(role))
+        }) {
+            if inputs.iter().any(|existing| existing.name == *port) {
+                if port == "x" {
+                    return Err(DagMlError::GraphValidation(format!(
+                        "pipeline DSL chart `{}` procedure role port must not be its input `x`",
+                        step.id
+                    )));
+                }
+                continue;
+            }
+            if port.trim().is_empty() || port != port.trim() {
+                return Err(DagMlError::GraphValidation(format!(
+                    "pipeline DSL chart `{}` has a blank procedure role port",
+                    step.id
+                )));
+            }
+            let representation = crate::terminal_procedure::procedure_paired_representation(role)
+                .map(str::to_owned)
+                .or_else(|| input.representation.clone());
+            inputs.push(data_port(port, representation, ""));
+        }
         let node = NodeSpec {
             id: step.id.clone(),
             kind,
             operator: Some(step.operator.clone()),
             params: step.params.clone(),
-            ports: PortSchema {
-                inputs: vec![data_port("x", input.representation.clone(), "")],
-                outputs: vec![data_port("x_out", representation.clone(), "")],
-            },
+            ports: PortSchema { inputs, outputs },
             metadata,
             seed_label: step.seed_label.clone(),
         };
@@ -1100,15 +1236,23 @@ impl PipelineCompiler {
                 serde_json::to_value(&step.prediction_output_ports).expect("string port list"),
             );
         }
+        let mut outputs = model_output_schema(
+            &step.id,
+            &step.prediction_output_ports,
+            &step.data_output_ports,
+        )?;
+        add_terminal_procedures(
+            &step.id,
+            &step.terminal_procedures,
+            &mut outputs,
+            &mut metadata,
+        )?;
         let node = NodeSpec {
             id: step.id.clone(),
             kind,
             operator: Some(step.operator.clone()),
             params: step.params.clone(),
-            ports: PortSchema {
-                inputs,
-                outputs: prediction_output_schema(&step.id, &step.prediction_output_ports)?,
-            },
+            ports: PortSchema { inputs, outputs },
             metadata,
             seed_label: step.seed_label.clone(),
         };
@@ -2525,6 +2669,86 @@ fn prediction_output_schema(node_id: &NodeId, additional: &[String]) -> Result<V
     }
     Ok(outputs)
 }
+/// Prediction outputs followed by explicitly requested terminal Data outputs.
+/// Port names share one namespace per node; representations are required.
+fn model_output_schema(
+    node_id: &NodeId,
+    prediction_ports: &[String],
+    data_ports: &[PipelineDslDataOutputPort],
+) -> Result<Vec<PortSpec>> {
+    let mut outputs = prediction_output_schema(node_id, prediction_ports)?;
+    for port in data_ports {
+        let name = port.name.as_str();
+        if name.trim().is_empty()
+            || name != name.trim()
+            || port.representation.trim().is_empty()
+            || outputs.iter().any(|existing| existing.name == name)
+        {
+            return Err(DagMlError::GraphValidation(format!(
+                "pipeline DSL model `{node_id}` has a blank, duplicate or untyped data output port `{name}`"
+            )));
+        }
+        outputs.push(data_port(name, Some(port.representation.clone()), ""));
+    }
+    Ok(outputs)
+}
+/// Lower terminal procedures to `metric` output ports and their reserved,
+/// fingerprinted node metadata declaration.
+fn add_terminal_procedures(
+    node_id: &NodeId,
+    procedures: &[PipelineDslTerminalProcedure],
+    outputs: &mut Vec<PortSpec>,
+    metadata: &mut BTreeMap<String, serde_json::Value>,
+) -> Result<()> {
+    if metadata.contains_key(crate::terminal_procedure::TERMINAL_PROCEDURES_METADATA_KEY) {
+        return Err(DagMlError::GraphValidation(format!(
+            "pipeline DSL `{node_id}` metadata cannot set reserved `{}`; declare terminal_procedures",
+            crate::terminal_procedure::TERMINAL_PROCEDURES_METADATA_KEY
+        )));
+    }
+    if procedures.is_empty() {
+        return Ok(());
+    }
+    let mut specs = BTreeMap::new();
+    for procedure in procedures {
+        let name = procedure.name.as_str();
+        if name.trim().is_empty()
+            || name != name.trim()
+            || outputs.iter().any(|existing| existing.name == name)
+        {
+            return Err(DagMlError::GraphValidation(format!(
+                "pipeline DSL step `{node_id}` has a blank or duplicate terminal procedure `{name}`"
+            )));
+        }
+        outputs.push(PortSpec {
+            name: name.to_string(),
+            kind: PortKind::Metric,
+            representation: Some(
+                crate::terminal_procedure::TERMINAL_PROCEDURE_REPRESENTATION.to_string(),
+            ),
+            cardinality: PortCardinality::One,
+            unit_level: None,
+            alignment_key: None,
+            target_level: None,
+            description: String::new(),
+        });
+        specs.insert(
+            name.to_string(),
+            crate::terminal_procedure::TerminalProcedureSpec {
+                operator: procedure.operator.clone(),
+                input_port: procedure.input_port.clone(),
+                params: procedure.params.clone(),
+                role_inputs: procedure.role_inputs.clone(),
+            },
+        );
+    }
+    metadata.insert(
+        crate::terminal_procedure::TERMINAL_PROCEDURES_METADATA_KEY.to_string(),
+        serde_json::to_value(&specs)?,
+    );
+    Ok(())
+}
+
 pub(crate) fn prediction_port(name: &str, description: &str) -> PortSpec {
     PortSpec {
         name: name.to_string(),

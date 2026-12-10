@@ -791,9 +791,22 @@ pub(crate) fn coordinator_relations_for_node(
     node_plan: &NodePlan,
     resources: &PhaseScopeResources<'_>,
 ) -> Result<Option<SampleRelationSet>> {
+    coordinator_relations_for_node_excluding(node_plan, resources, &BTreeSet::new())
+}
+
+/// [`coordinator_relations_for_node`] without the bindings of `excluded`
+/// inputs: a chart procedure role port holds a separate reference
+/// population, whose relations are not the node's sample universe.
+pub(crate) fn coordinator_relations_for_node_excluding(
+    node_plan: &NodePlan,
+    resources: &PhaseScopeResources<'_>,
+    excluded: &BTreeSet<String>,
+) -> Result<Option<SampleRelationSet>> {
     let mut selected: Option<SampleRelationSet> = None;
     for binding in &node_plan.data_bindings {
-        if !binding.require_relations && binding.relation_fingerprint.is_none() {
+        if excluded.contains(&binding.input_name)
+            || (!binding.require_relations && binding.relation_fingerprint.is_none())
+        {
             continue;
         }
         let relations = if let Some(envelopes) = resources.data_envelopes {
@@ -1469,6 +1482,15 @@ fn validate_independent_class_predictions(
     Ok(())
 }
 
+/// Profile evidence of one holdout candidate: the scalar v1 report, or one v1
+/// report per declared target under the explicit per-target profile.
+pub(super) enum HoldoutProfileReports {
+    Scalar(Box<crate::metrics::PopulationRmseRatiosReport>),
+    PerTarget(Vec<crate::metrics::PopulationRmseRatiosReport>),
+    /// Classification banks carry no regression profile report.
+    None,
+}
+
 /// Explicit holdout report dispatch. Require complete, unambiguous native fold
 /// evidence and exact RMSE identity before exposing a candidate to SELECT.
 pub(super) fn single_holdout_validation_evidence(
@@ -1479,7 +1501,7 @@ pub(super) fn single_holdout_validation_evidence(
 ) -> Result<(
     PredictionBlock,
     RegressionTargetBlock,
-    crate::metrics::PopulationRmseRatiosReport,
+    HoldoutProfileReports,
     RegressionMetricReport,
 )> {
     let fail = || {
@@ -1532,29 +1554,72 @@ pub(super) fn single_holdout_validation_evidence(
     let [native] = reports.as_slice() else {
         return Err(fail());
     };
-    let mut report = crate::metrics::score_regression_prediction_block_with_profile(
-        block,
-        &record.block,
-        profile,
-    )?;
     let rmse = native
         .metrics
         .get("rmse")
         .filter(|value| value.is_finite())
         .ok_or_else(fail)?;
-    if rmse.to_bits() != report.metrics["rmse"].to_bits() {
-        return Err(DagMlError::RuntimeValidation(format!(
-            "single holdout RMSE identity differs: native bits {:016x}, report bits {:016x}; no tolerance permitted",
-            rmse.to_bits(), report.metrics["rmse"].to_bits(),
-        )));
-    }
-    report.variant_id = ctx.variant_id.clone();
+    let reports = match profile {
+        crate::metrics::RegressionReportProfile::PopulationRmseRatiosV1 => {
+            let mut report = crate::metrics::score_regression_prediction_block_with_profile(
+                block,
+                &record.block,
+                profile,
+            )?;
+            if rmse.to_bits() != report.metrics["rmse"].to_bits() {
+                return Err(DagMlError::RuntimeValidation(format!(
+                    "single holdout RMSE identity differs: native bits {:016x}, report bits {:016x}; no tolerance permitted",
+                    rmse.to_bits(), report.metrics["rmse"].to_bits(),
+                )));
+            }
+            report.variant_id = ctx.variant_id.clone();
+            HoldoutProfileReports::Scalar(Box::new(report))
+        }
+        crate::metrics::RegressionReportProfile::PopulationRmseRatiosPerTargetV1 => {
+            let mut per_target =
+                crate::metrics::score_regression_prediction_block_per_target(block, &record.block)?;
+            if native.target_width != per_target.len() || native.target_names != block.target_names
+            {
+                return Err(fail());
+            }
+            // Each target RMSE equals the native per-output component, and the
+            // selection RMSE is the native `dagml.metric.rmse@1` reduction (the
+            // unweighted mean of those components in target order), bit for bit.
+            for report in &mut per_target {
+                let name = &report.target_names[0];
+                let component = native
+                    .metrics
+                    .get(&format!("rmse:{name}"))
+                    .filter(|value| value.is_finite())
+                    .ok_or_else(fail)?;
+                if component.to_bits() != report.metrics["rmse"].to_bits() {
+                    return Err(DagMlError::RuntimeValidation(format!(
+                        "single holdout RMSE identity differs for target `{name}`: native bits {:016x}, report bits {:016x}; no tolerance permitted",
+                        component.to_bits(), report.metrics["rmse"].to_bits(),
+                    )));
+                }
+                report.variant_id = ctx.variant_id.clone();
+            }
+            let mean = per_target
+                .iter()
+                .map(|report| report.metrics["rmse"])
+                .sum::<f64>()
+                / per_target.len() as f64;
+            if rmse.to_bits() != mean.to_bits() {
+                return Err(DagMlError::RuntimeValidation(format!(
+                    "single holdout per-output mean RMSE differs: native bits {:016x}, report mean bits {:016x}; no tolerance permitted",
+                    rmse.to_bits(), mean.to_bits(),
+                )));
+            }
+            HoldoutProfileReports::PerTarget(per_target)
+        }
+    };
     let mut selection_report = (*native).clone();
     selection_report.metrics.retain(|name, _| name == "rmse");
     Ok((
         (*block).clone(),
         target_block_aligned_to_samples(&block.sample_ids, &record.block),
-        report,
+        reports,
         selection_report,
     ))
 }

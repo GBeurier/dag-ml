@@ -48,6 +48,69 @@ pub const FACET_REFIT_V3: &str = "dagml.portable_refit_package";
 pub const FACET_PREDICTION_CACHES: &str = "dagml.prediction_cache_payload_set";
 pub const FACET_EXECUTION_PLAN: &str = "dagml.execution_plan";
 
+pub const PROCEDURE_RECORD_CONTENT_TYPE: &str = "dagml.initial_refit_procedure_record";
+pub const PIPELINE_DSL_CONTENT_TYPE: &str = "dagml.pipeline_dsl";
+pub const CONTROLLER_MANIFESTS_CONTENT_TYPE: &str = "dagml.controller_manifests";
+pub const EXTERNAL_DATA_PLAN_ENVELOPE_CONTENT_TYPE: &str = "dagml.external_data_plan_envelope";
+pub const TRAINING_SAMPLE_IDS_CONTENT_TYPE: &str = "dagml.training_sample_ids";
+
+/// One embedded member of a results-only procedure archive: its content type,
+/// facet kind and owner identity profile.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProcedureResultsContentType {
+    pub member: &'static str,
+    pub id: &'static str,
+    pub version: u32,
+    pub kind: ArtifactFacetKind,
+    pub fingerprint_profile: &'static str,
+}
+
+/// Declared content of a results-only procedure archive (docs/contracts/
+/// initial-full-refit-v1.md, "Results-only archive content types"): the
+/// record is the `result`; the DSL, controller manifests, V1 training
+/// envelope and training sample IDs are the four `recipe` parts, each linked
+/// `recipe_of` the record. These content types have no facet byte proof:
+/// [`validate_owner_facet_bytes`] returns `None` for them, so they are
+/// readable and opaque here and admit no operation. Only the record validator
+/// and a cold re-fit validated as a reproduction give them meaning.
+pub const PROCEDURE_RESULTS_CONTENT_TYPES: [ProcedureResultsContentType; 5] = [
+    ProcedureResultsContentType {
+        member: "record",
+        id: PROCEDURE_RECORD_CONTENT_TYPE,
+        version: crate::INITIAL_REFIT_PROCEDURE_RECORD_SCHEMA_VERSION,
+        kind: ArtifactFacetKind::Result,
+        fingerprint_profile: "dagml_tcv1",
+    },
+    ProcedureResultsContentType {
+        member: "dsl",
+        id: PIPELINE_DSL_CONTENT_TYPE,
+        version: 1,
+        kind: ArtifactFacetKind::Recipe,
+        fingerprint_profile: "sha256.raw.v1",
+    },
+    ProcedureResultsContentType {
+        member: "controller_manifests",
+        id: CONTROLLER_MANIFESTS_CONTENT_TYPE,
+        version: 1,
+        kind: ArtifactFacetKind::Recipe,
+        fingerprint_profile: "sha256.raw.v1",
+    },
+    ProcedureResultsContentType {
+        member: "training_envelope",
+        id: EXTERNAL_DATA_PLAN_ENVELOPE_CONTENT_TYPE,
+        version: crate::data::EXTERNAL_DATA_PLAN_ENVELOPE_SCHEMA_VERSION_V1,
+        kind: ArtifactFacetKind::Recipe,
+        fingerprint_profile: "sha256.raw.v1",
+    },
+    ProcedureResultsContentType {
+        member: "training_sample_ids",
+        id: TRAINING_SAMPLE_IDS_CONTENT_TYPE,
+        version: 1,
+        kind: ArtifactFacetKind::Recipe,
+        fingerprint_profile: "sha256.raw.v1",
+    },
+];
+
 /// Typed owner refusals. None of these values is executable admission.
 #[derive(Debug, thiserror::Error)]
 pub enum FacetRefusal {
@@ -2411,11 +2474,11 @@ pub fn inspect_facet_model_states_with_methods(
     proof: &ValidatedOwnerArtifact,
     runtime: &crate::MethodsRuntime,
 ) -> FacetResult<Vec<FacetModelStateInspection>> {
-    n4m::configure_library(runtime.library_path()).map_err(|source| {
-        FacetRefusal::RuntimeUnavailable {
+    runtime
+        .ensure_process_binding()
+        .map_err(|source| FacetRefusal::RuntimeUnavailable {
             source: Box::new(source),
-        }
-    })?;
+        })?;
     let mut report = inspect_facet_model_states(proof)?;
     let raw = if let Some((_, _, raw)) = model_closure(&proof.payload) {
         raw
@@ -2797,6 +2860,34 @@ pub fn admit_facet_predict<C: FacetReplayCohort>(
             crate::preflight_loaded_portable_refit_replay_v3(package, request, &envelopes)?;
         }
         (OwnerPayload::InitialRefit(package), FacetPredictRequest::InitialRefit { output_ids }) => {
+            // Facet replay returns only the prediction outcome; a typed terminal
+            // data output is a host handle it cannot carry, so refuse it here
+            // instead of computing and silently dropping it.
+            if let Some(binding) = package
+                .data_outputs
+                .iter()
+                .find(|binding| output_ids.contains(&binding.output_id))
+            {
+                return Err(FacetRefusal::UnsupportedOperation {
+                    operation: format!(
+                        "typed terminal data output `{}` through facet replay; use the initial full refit replay call",
+                        binding.output_id
+                    ),
+                });
+            }
+            // Terminal procedures are likewise served only by that call.
+            if let Some(binding) = package
+                .procedure_outputs
+                .iter()
+                .find(|binding| output_ids.contains(&binding.output_id))
+            {
+                return Err(FacetRefusal::UnsupportedOperation {
+                    operation: format!(
+                        "terminal procedure `{}` through facet replay; use the initial full refit replay call",
+                        binding.output_id
+                    ),
+                });
+            }
             let keys = package
                 .effective_plan
                 .node_plans
@@ -2955,12 +3046,13 @@ mod facet_methods {
         outcome_id: String,
         run_id: crate::RunId,
     ) -> FacetResult<FacetMethodsReplayOutcome> {
-        // n4m's immutable process loader refuses a different configured path.
-        n4m::configure_library(runtime.library_path()).map_err(|source| {
-            FacetRefusal::RuntimeUnavailable {
+        // Dynamic: n4m's immutable process loader refuses a different path.
+        // Linked: the attested mapped image is re-verified; nothing is opened.
+        runtime
+            .ensure_process_binding()
+            .map_err(|source| FacetRefusal::RuntimeUnavailable {
                 source: Box::new(source),
-            }
-        })?;
+            })?;
         let native = crate::hpo::methods_native_controller_ids();
         let plan = match &admitted.root.payload {
             OwnerPayload::Predictor(package) => {

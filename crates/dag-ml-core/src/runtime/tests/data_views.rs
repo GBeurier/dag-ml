@@ -809,6 +809,120 @@ fn campaign_refit_data_bindings_create_full_train_views() {
     }));
 }
 
+// The parallel scheduler retains the same scope-keyed data-output views as the
+// sequential one; initial full-refit terminal data outputs are collected from
+// this cache, so a parallel REFIT must not drop it.
+#[test]
+fn parallel_refit_retains_sequential_data_output_cache() {
+    // The fixture binds data only to the model; also bind the transform so its
+    // data output derives an attested view.
+    let transform_id = NodeId::new("transform:snv").unwrap();
+    let mut campaign: CampaignSpec = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/package/campaign_oof_generation.json"
+    ))
+    .unwrap();
+    campaign
+        .data_bindings
+        .insert(transform_id.clone(), vec![data_binding(&transform_id)]);
+    let mut registry = ControllerRegistry::new();
+    for manifest in serde_json::from_str::<Vec<ControllerManifest>>(include_str!(
+        "../../../tests/fixtures/package/controller_manifests.json"
+    ))
+    .unwrap()
+    {
+        registry.register(manifest).unwrap();
+    }
+    let plan = build_execution_plan(
+        "plan:refit.parallel.cache",
+        serde_json::from_str(include_str!(
+            "../../../tests/fixtures/package/minimal_graph.json"
+        ))
+        .unwrap(),
+        campaign,
+        &registry,
+    )
+    .unwrap();
+    // The mock emits its handle as `out`; publish it on the declared port.
+    struct DeclaredPortController(ReplayMockController);
+    impl RuntimeController for DeclaredPortController {
+        fn controller_id(&self) -> &ControllerId {
+            self.0.controller_id()
+        }
+
+        fn invoke(&self, task: &NodeTask) -> Result<NodeResult> {
+            let mut result = self.0.invoke(task)?;
+            let handle = result.outputs.remove("out").expect("mock data output");
+            result.outputs.insert("x_out".to_string(), handle);
+            Ok(result)
+        }
+    }
+    let mock = |id: &str, handle, emit_prediction| ReplayMockController {
+        id: ControllerId::new(id).unwrap(),
+        handle,
+        require_artifact: false,
+        emit_prediction,
+        emit_refit_artifact: false,
+    };
+    let controllers = || {
+        let mut controllers = RuntimeControllerRegistry::new();
+        controllers
+            .register(Box::new(DeclaredPortController(mock(
+                "controller:transform.mock",
+                11,
+                false,
+            ))))
+            .unwrap();
+        controllers
+            .register(Box::new(mock("controller:model.mock", 22, true)))
+            .unwrap();
+        controllers
+    };
+    let cached = |ctx: &RunContext| {
+        ctx.data_output_cache
+            .iter()
+            .map(|(key, cached)| {
+                (
+                    key.clone(),
+                    cached.handles.clone(),
+                    cached.views.clone(),
+                    cached.lineage_id.clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let run = |parallel: bool| {
+        let mut ctx = RunContext::new(RunId::new("run:refit.parallel.cache").unwrap(), Some(11));
+        ctx.variant_id = Some(plan.variants[0].variant_id.clone());
+        let provider = replay_data_provider();
+        let controllers = controllers();
+        let results = if parallel {
+            ParallelScheduler::new(2)
+                .unwrap()
+                .execute_campaign_phase_with_data_provider(
+                    &plan,
+                    &controllers,
+                    &provider,
+                    &mut ctx,
+                    Phase::Refit,
+                )
+        } else {
+            SequentialScheduler.execute_campaign_phase_with_data_provider(
+                &plan,
+                &controllers,
+                &provider,
+                &mut ctx,
+                Phase::Refit,
+            )
+        }
+        .unwrap();
+        assert!(!results.is_empty());
+        cached(&ctx)
+    };
+    let sequential = run(false);
+    assert!(!sequential.is_empty(), "REFIT data views must be cached");
+    assert_eq!(run(true), sequential);
+}
+
 // R-P1-8: a binding that REQUIRES coordinator relations must resolve them. With
 // no envelope and no provider the relations are unresolvable, which must be a
 // hard error (not a silent empty exclusion set); a provider that supplies the

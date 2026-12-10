@@ -624,6 +624,10 @@ DagMlStatusCode dagml_select_stacking_producers_json(const uint8_t *request_ptr,
 DagMlStatusCode dagml_select_stacking_fold_json(const uint8_t *request_ptr, size_t request_len, DagMlOwnedBytes *out_json, DagMlString *error_out);
 DagMlStatusCode dagml_stacking_fold_weights_json(const uint8_t *request_ptr, size_t request_len, DagMlOwnedBytes *out_json, DagMlString *error_out);
 DagMlStatusCode dagml_initial_full_refit_package_validate_json(const uint8_t *package_ptr, size_t package_len, DagMlString *error_out);
+/* Validates a results-only terminal-procedure record on its own, then against
+ * its package and a cold re-fit record when given; a zero-length optional
+ * input is omitted. */
+DagMlStatusCode dagml_initial_full_refit_procedure_record_validate_json(const uint8_t *record_ptr, size_t record_len, const uint8_t *package_ptr, size_t package_len, const uint8_t *reproduction_ptr, size_t reproduction_len, DagMlString *error_out);
 /* cohort_request_json is a PredictCohortConstructionRequest; the core derives
  * the signed cohort and rejects mismatched relation/target/fingerprint data. */
 DagMlStatusCode dagml_initial_full_refit_predict_envelope_json(const uint8_t *package_ptr, size_t package_len, const uint8_t *cohort_request_ptr, size_t cohort_request_len, DagMlOwnedBytes *out_json, DagMlString *error_out);

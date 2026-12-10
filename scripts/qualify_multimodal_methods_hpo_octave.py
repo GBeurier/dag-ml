@@ -20,6 +20,7 @@ import queue
 import re
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
 import threading
@@ -30,30 +31,44 @@ from types import TracebackType
 from typing import Any, Self
 
 ROOT = Path(__file__).resolve().parents[1]
+if __package__ in (None, ""):
+    sys.path.insert(0, str(ROOT))
+
+from scripts.matrix_sidecar import BINARY64_ROWS, binary64_rows  # noqa: E402
 SOURCES = ("nir", "image", "series", "metadata")
 NODES = tuple("model:" + name for name in (*SOURCES, "meta"))
 CONTROLLER = "controller:methods.octave.regression"
 # Current installed controller contract, independent of the archive/capture.
 # The Octave constructor also compares it against its independently supplied trust.
-OCTAVE_MANIFEST = {
-    "controller_id": CONTROLLER, "controller_version": "1.0.0",
-    "operator_kind": "model", "priority": 0,
-    "supported_phases": ["FIT_CV", "REFIT", "PREDICT"],
-    "input_ports": [{"name": "x", "kind": "data", "representation": "tabular_numeric",
-                     "cardinality": "one", "description": ""}],
-    "output_ports": [{"name": "y_hat", "kind": "prediction", "representation": None,
-                      "cardinality": "one", "description": ""},
-                     {"name": "model", "kind": "artifact", "representation": None,
-                      "cardinality": "one", "description": ""}],
-    "data_requirements": {"schema_version": 1, "default_fusion": None, "metadata": {},
-                          "ports": [{"name": "x", "accepted_representations": ["tabular_numeric"],
-                                     "accepted_types": ["table"], "rank": None,
-                                     "multi_source": False, "optional": False, "metadata": {}}]},
-    "capabilities": ["deterministic", "thread_safe", "process_safe", "emits_predictions",
-                     "consumes_oof_predictions", "emits_artifacts", "stateful", "uses_core_rng"],
-    "fit_scope": "fold_train", "rng_policy": "externally_deterministic",
-    "artifact_policy": "serializable",
-}
+def octave_manifest(data_output_port: str | None = None) -> dict[str, Any]:
+    """Controller manifest; a declared data port exposes the Methods transform output."""
+    manifest = {
+        "controller_id": CONTROLLER, "controller_version": "1.0.0",
+        "operator_kind": "model", "priority": 0,
+        "supported_phases": ["FIT_CV", "REFIT", "PREDICT"],
+        "input_ports": [{"name": "x", "kind": "data", "representation": "tabular_numeric",
+                         "cardinality": "one", "description": ""}],
+        "output_ports": [{"name": "y_hat", "kind": "prediction", "representation": None,
+                          "cardinality": "one", "description": ""},
+                         {"name": "model", "kind": "artifact", "representation": None,
+                          "cardinality": "one", "description": ""}],
+        "data_requirements": {"schema_version": 1, "default_fusion": None, "metadata": {},
+                              "ports": [{"name": "x", "accepted_representations": ["tabular_numeric"],
+                                         "accepted_types": ["table"], "rank": None,
+                                         "multi_source": False, "optional": False, "metadata": {}}]},
+        "capabilities": ["deterministic", "thread_safe", "process_safe", "emits_predictions",
+                         "consumes_oof_predictions", "emits_artifacts", "stateful", "uses_core_rng"],
+        "fit_scope": "fold_train", "rng_policy": "externally_deterministic",
+        "artifact_policy": "serializable",
+    }
+    if data_output_port is not None:
+        manifest["output_ports"].append({"name": data_output_port, "kind": "data",
+                                         "representation": "tabular_numeric",
+                                         "cardinality": "one", "description": ""})
+    return manifest
+
+
+OCTAVE_MANIFEST = octave_manifest()
 
 
 
@@ -210,6 +225,56 @@ class OctaveWorker:
         self.hydrated.remove(message["handle"]["handle"])
         return None
 
+    def data_output(self, typed: dict[str, Any]) -> dict[str, Any]:
+        """Materialize a DAG typed data output from this worker's opaque handle.
+
+        The DAG attests producer, phase and row identity; the adapter returns the
+        Methods buffer as an exact binary64 sidecar. Both must agree before decoding.
+        """
+        output, handle = typed["output"], typed["handle"]
+        require(handle.get("kind") == "data" and handle.get("owner_controller") == CONTROLLER,
+                "Typed data output is not an Octave Methods data handle")
+        response = self.frame("data_output", task={"operation": "export", "handle": handle})
+        result = response["result"]
+        sample_ids = result["sample_ids"]
+        sample_ids = [sample_ids] if isinstance(sample_ids, str) else sample_ids
+        require(response.get("type") == "data_output" and result.get("operation") == "exported" and
+                result["node_id"] == output["node_id"] and result["port"] == output["port_name"] and
+                result["phase"] == output["phase"] and sample_ids == output["sample_ids"] and
+                result["encoding"] == BINARY64_ROWS and
+                re.fullmatch(r"data-[1-9][0-9]*\.f64", result["file"]) is not None,
+                "Octave data buffer differs from the DAG typed output")
+        rows, cols = result["shape"]
+        data = (Path(self.prepared["workdir"]) / result["file"]).read_bytes()
+        require(rows == len(sample_ids) and cols >= 1 and len(data) == 8 * rows * cols and
+                hashlib.sha256(data).hexdigest() == result["sha256"],
+                "Octave data sidecar shape or SHA-256 mismatch")
+        values = struct.unpack(f"<{rows * cols}d", data)
+        decoded = {"output_id": output["output_id"], "sample_ids": sample_ids, "shape": [rows, cols],
+                   "sha256": result["sha256"],
+                   "values": [list(values[i * cols:(i + 1) * cols]) for i in range(rows)]}
+        require(("axis" in result) == bool(self.prepared.get("feature_axis")),
+                "The Octave output axis does not match the worker's feature axis declaration")
+        if "axis" in result:
+            # Coordinates stated by Methods for each output column, carried as exact binary64.
+            axis, steps = result["axis"], result["axis_steps"]
+            steps = [steps] if isinstance(steps, dict) else steps
+            require(axis.get("encoding") == BINARY64_ROWS and axis.get("shape") == [1, cols] and
+                    axis.get("file") == result["file"].removesuffix(".f64") + "-axis.f64" and
+                    isinstance(result.get("axis_unit"), str) and result["axis_unit"].strip() != "" and
+                    isinstance(steps, list),
+                    "Invalid Octave output axis record")
+            data = (Path(self.prepared["workdir"]) / axis["file"]).read_bytes()
+            require(len(data) == 8 * cols and hashlib.sha256(data).hexdigest() == axis["sha256"],
+                    "Octave output axis sidecar shape or SHA-256 mismatch")
+            decoded.update(axis=list(struct.unpack(f"<{cols}d", data)), axis_unit=result["axis_unit"],
+                           axis_sha256=axis["sha256"], axis_steps=steps)
+        return decoded
+
+    def release_data(self, handle: dict[str, Any]) -> None:
+        response = self.frame("data_output", task={"operation": "release", "handle": handle})
+        require(response["result"].get("operation") == "released", "Octave data release missing")
+
     def close(self, *, abort: bool = False) -> None:
         failure: BaseException | None = None
         cleanup_errors: list[BaseException] = []
@@ -268,22 +333,118 @@ class OctaveWorker:
 
 def prepare_octave(octave: Path, work: Path, label: str, sources: dict[str, Any],
                    operators: dict[str, Any], targets: dict[str, Any] | None,
-                   *, feature_permutation: bool = False) -> dict[str, Any]:
-    """Prepare the public persistent controller; Methods validates recipes at init."""
-    current_sources = copy.deepcopy(sources)
+                   *, feature_permutation: bool = False,
+                   data_output_port: str | None = None,
+                   target_names: tuple[str, ...] = ("y",),
+                   allow_training_rows: bool = False,
+                   fit_inputs: dict[str, list[Any]] | None = None,
+                   allow_missing_features: bool = False,
+                   feature_axis: dict[str, Any] | None = None,
+                   classification: dict[str, Any] | None = None,
+                   row_inputs: dict[str, dict[str, list[Any]]] | None = None) -> dict[str, Any]:
+    """Prepare the public persistent controller; Methods validates recipes at init.
+
+    Source rows and target values travel as exact binary64 sidecars. Target
+    names give the column order for both calibration and target-free replay.
+    ``data_output_port`` declares a terminal data port in the controller manifest. A
+    DSL model step that selects it receives the Methods transform output as a typed
+    DAG data output; read its values with :meth:`OctaveWorker.data_output`.
+    ``feature_axis`` declares the spectral axis of the one source: ``values``
+    (one coordinate per column, sent as exact binary64), ``unit`` and
+    ``fit_input``, which passes the axis to Methods as the named ``axis`` fit
+    input. The typed output then carries the axis and unit that Methods states
+    for the transformed columns, or the controller refuses it.
+    ``classification`` declares a classification: ``class_labels`` is the ordered
+    vocabulary (class id ``i`` names ``class_labels[i]``) and ``prediction_ports``
+    lists the auxiliary ports of the DSL model step (``probabilities``,
+    ``decision_scores``). Targets are then one column of those class ids.
+    ``row_inputs`` declares per-sample inputs of the one operator, keyed by
+    sample ID: ``{"external_parameter": {"sample_ids": [...], "values": [...]}}``
+    (Methods ABI 2.28). A fit receives the values of its fitting rows and the
+    transform data port those of its block rows; an absent sample ID is refused.
+    ``external_parameter`` is a transform input, so a target-free replay worker
+    also accepts it. ``fold_ids`` (integers) is the calibration fold vector of a
+    fold-aware selector: each FIT_CV/REFIT fit receives the values of its
+    fitting rows in DAG order, no transform or prediction receives it, and a
+    replay worker refuses it.
+    """
+    require(bool(target_names) and all(isinstance(name, str) and name for name in target_names)
+            and len(set(target_names)) == len(target_names), "Target names must be nonempty and unique")
+    current_sources = {key: dict(source) for key, source in sources.items()}
     if feature_permutation:
         for source in current_sources.values():
-            names = source["feature_names"]
+            names = list(source["feature_names"])
             require(len(names) > 1, "Feature permutation needs at least two columns")
             names[0], names[1] = names[1], names[0]
+            source["feature_names"] = names
     workdir = work / (label + "-adapter")
     workdir.mkdir(parents=True, exist_ok=False)
+    for index, source in enumerate(current_sources.values()):
+        source["rows"] = binary64_rows(workdir, f"source-{index}.f64", source["rows"],
+                                       len(source["sample_ids"]), len(source["feature_names"]),
+                                       allow_missing=allow_missing_features)
+    if targets is not None:
+        targets = {**targets, "values": binary64_rows(workdir, "targets.f64", targets["values"],
+                                                      len(targets["sample_ids"]), len(target_names))}
+    axis_config = None
+    if feature_axis is not None:
+        require(set(feature_axis) == {"values", "unit", "fit_input"} and len(current_sources) == 1 and
+                isinstance(feature_axis["unit"], str) and feature_axis["unit"].strip() != "" and
+                isinstance(feature_axis["fit_input"], bool) and
+                (targets is not None or not feature_axis["fit_input"]),
+                "A feature axis needs one source, a unit and an explicit fit_input flag; replay never fits")
+        (source,) = current_sources.values()
+        axis_config = {"values": binary64_rows(workdir, "feature-axis.f64", [feature_axis["values"]], 1,
+                                               len(source["feature_names"])),
+                       "unit": feature_axis["unit"], "fit_input": feature_axis["fit_input"]}
     audit_path = workdir / "lifecycle.jsonl"
+    manifest = octave_manifest(data_output_port)
     config = {"sources": current_sources, "operators": operators,
-              "manifest": copy.deepcopy(OCTAVE_MANIFEST),
-              "trusted_manifest": copy.deepcopy(OCTAVE_MANIFEST),
-              "target_names": ["y"], "targets": targets,
-              "allow_fit": targets is not None, "audit_path": str(audit_path)}
+              "manifest": copy.deepcopy(manifest),
+              "trusted_manifest": copy.deepcopy(manifest),
+              "target_names": list(target_names), "targets": targets,
+              "allow_fit": targets is not None, "allow_training_rows": allow_training_rows,
+              "allow_missing_features": allow_missing_features, "audit_path": str(audit_path)}
+    if axis_config is not None:
+        config["feature_axis"] = axis_config
+    if classification is not None:
+        require(set(classification) == {"class_labels", "prediction_ports"} and len(target_names) == 1,
+                "A classification declares class_labels and prediction_ports for one target")
+        labels, ports = list(classification["class_labels"]), list(classification["prediction_ports"])
+        require(len(labels) >= 2 and len(set(labels)) == len(labels) and
+                all(isinstance(label, str) and label.strip() for label in labels),
+                "Classification needs at least two unique nonempty class labels")
+        require(len(set(ports)) == len(ports) and set(ports) <= {"probabilities", "decision_scores"},
+                "Classification auxiliary ports are probabilities and decision_scores")
+        config["classification"] = {"class_labels": labels, "prediction_ports": ports}
+    if fit_inputs:
+        require(targets is not None and len(operators) == 1,
+                "Additional fit inputs require one calibration operator")
+        require(fit_inputs.keys() <= {"block_sizes", "feature_groups", "X_target", "sample_weight"},
+                "Unsupported additional fit input for the Octave controller")
+        config["fit_inputs"] = {}
+        for key, values in fit_inputs.items():
+            rows = values if key == "X_target" else [values]
+            require(bool(rows) and bool(rows[0]), f"Empty fit input: {key}")
+            config["fit_inputs"][key] = binary64_rows(workdir, f"fit-{key}.f64", rows, len(rows), len(rows[0]))
+    if row_inputs:
+        require(set(row_inputs) <= {"external_parameter", "fold_ids"} and len(operators) == 1,
+                "Row inputs are external_parameter or fold_ids of one calibration operator")
+        require("fold_ids" not in row_inputs or targets is not None,
+                "fold_ids is a fit input: a replay worker cannot receive it")
+        config["row_inputs"] = {}
+        for key, entry in row_inputs.items():
+            require(set(entry) == {"sample_ids", "values"} and len(entry["sample_ids"]) > 0 and
+                    len(entry["sample_ids"]) == len(entry["values"]) and
+                    len(set(entry["sample_ids"])) == len(entry["sample_ids"]),
+                    "A row input needs one value per unique sample ID")
+            require(key != "fold_ids" or all(
+                isinstance(value, int) and not isinstance(value, bool) and abs(value) <= 2**53
+                for value in entry["values"]), "fold_ids must be integers")
+            config["row_inputs"][key] = {
+                "sample_ids": list(entry["sample_ids"]),
+                "values": binary64_rows(workdir, f"row-{key}.f64",
+                                        [[value] for value in entry["values"]], len(entry["values"]), 1)}
     path = workdir / "config.json"
     write_json(path, config)
     methods = Path(os.environ.get("DAG_ML_OCTAVE_METHODS_PATH",
@@ -297,9 +458,10 @@ def prepare_octave(octave: Path, work: Path, label: str, sources: dict[str, Any]
                        '\nif [ "${1:-}" = --describe ]; then export DAGML_OCTAVE_MODE=describe; fi\nexec ' +
                        shlex.join(command) + "\n")
     adapter.chmod(0o755)
-    prepared = {"adapter": str(adapter), "manifest": copy.deepcopy(OCTAVE_MANIFEST),
+    prepared = {"adapter": str(adapter), "manifest": copy.deepcopy(manifest),
                 "workdir": str(workdir), "audit_path": str(audit_path), "config": str(path),
-                "octave": str(octave), "methods_path": str(methods)}
+                "octave": str(octave), "methods_path": str(methods),
+                "feature_axis": axis_config is not None}
     write_json(work / (label + "-prepared.json"), prepared)
     return prepared
 

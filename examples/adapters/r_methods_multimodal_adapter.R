@@ -1,6 +1,9 @@
 #!/usr/bin/env Rscript
 # Persistent raw ND controller. Numerical operations are exclusively in n4m.
+# A `chart` manifest selects the model-free procedure profile (procedure_chart).
 suppressPackageStartupMessages(library(n4m))
+adapter_argument <- grep("^--file=", commandArgs(), value=TRUE)
+source(file.path(dirname(sub("^--file=", "", adapter_argument)), "matrix_sidecar.R"))
 require_ok <- function(ok, message) if (!isTRUE(ok)) stop(message, call.=FALSE)
 order_sources <- c("nir", "image", "series", "metadata")
 controller <- "controller:methods.r.multimodal"
@@ -97,8 +100,288 @@ validate_wrapper <- function(saved) {
   require_ok(closed_keys(saved,c("schema","node_id","params_fingerprint","target_names","recipe","source_schemas","state"))&&identical(saved$schema,"dagml.methods.multimodal.v1")&&length(ids(saved$target_names))==1L,"Closed complete predictor wrapper required")
   state <- byte_array(saved$state,67108864L);require_ok(length(state)>=28L&&identical(as.integer(state[1:12]),c(78L,52L,77L,70L,1L,0L,0L,0L,2L,0L,0L,0L)),"Unsupported N4MF state header");validate_recipe(saved$recipe,saved$source_schemas);state
 }
+# --- Model-free procedure profile -------------------------------------------
+# A `chart` manifest selects it: Methods generic procedures on the raw rows of
+# one named source, sent in NodeTask.terminal_procedures and returned in
+# NodeResult.procedure_results. No fit, state, artifact, prediction or target.
+# The typed result is the Methods R binding's own `n4m_run_typed()`: every
+# native entry in native order with its kind; double matrices keep their
+# shape, scalars have no dim, int32 vectors are R integers and int64 vectors
+# their exact decimal text. Doubles are written with 17 significant digits
+# (exact binary64) and non-finite tokens; an int64 beyond 2^53 - 1 is its
+# decimal string.
+# A procedure admitted in manifest$terminal_procedure_roles may bind Methods
+# input roles (request$role_inputs): `y` names the input `x` itself and reads
+# the targets of exactly the procedure rows from the closed `targets` binary64
+# source, by sample ID and in their order; `labels`, `groups` and `fold_ids` name a
+# `sample_metadata` input port whose view rows must be exactly the procedure
+# rows: one exact int64 value per row is read from the closed `paired$<port>`
+# int64-le sidecar by sample ID and passed to Methods as its exact signed
+# decimal text (never through a double). Each role reports the rows it used in
+# role_sample_ids. The target domain is a separate binary64 source with its
+# own ordered reference rows.
+procedure_paired_roles <- c("labels", "groups", "fold_ids")
+procedure_routed_roles <- c("axis", "y", "target_domain", "paired_target_domain", procedure_paired_roles)
+# Exact signed decimal text of little-endian two's-complement int64 values.
+int64_text <- function(bytes) {
+  require_ok(is.raw(bytes) && length(bytes) %% 8L == 0L, "Whole int64 values required")
+  if (!length(bytes)) return(character())
+  apply(matrix(as.integer(bytes), nrow=8L), 2L, function(b) {
+    negative <- b[[8L]] >= 128L
+    if (negative) {b <- 255L - b; carry <- 1L; for (k in 1:8) {v <- b[[k]] + carry; b[[k]] <- v %% 256L; carry <- v %/% 256L}}
+    digits <- 0L
+    for (byte in rev(b)) {
+      carry <- byte
+      for (k in seq_along(digits)) {v <- digits[[k]] * 256L + carry; digits[[k]] <- v %% 10L; carry <- v %/% 10L}
+      while (carry > 0L) {digits <- c(digits, carry %% 10L); carry <- carry %/% 10L}
+    }
+    paste0(if (negative) "-" else "", paste(rev(digits), collapse=""))
+  })
+}
+f64_json <- function(values) vapply(as.double(values), function(x) {
+  if (is.na(x)) return('"NaN"')
+  if (is.infinite(x)) return(if (x > 0) '"Infinity"' else '"-Infinity"')
+  text <- sprintf("%.17g", x); if (!grepl("[.eE]", text)) text <- paste0(text, ".0"); text
+}, character(1))
+procedure_outputs_json <- function(entries) {
+  member <- function(key, text) paste0('"', key, '":', text)
+  array <- function(items) paste0("[", paste(items, collapse=","), "]")
+  require_ok(inherits(entries, "n4m_procedure_result"), "Typed Methods procedure result required")
+  parts <- vapply(unclass(entries), function(entry) {
+    require_ok(identical(names(entry), c("name", "kind", "value")), "Typed Methods result entry required")
+    name <- entry$name; kind <- entry$kind; value <- entry$value
+    body <- switch(kind,
+      scalar={require_ok(is.double(value) && length(value) == 1L && is.null(dim(value)), "Typed scalar required"); member("value", f64_json(value))},
+      double_matrix={require_ok(is.double(value) && is.matrix(value), "Typed double matrix required")
+        rows <- nrow(value); cols <- ncol(value); cells <- f64_json(t(value))
+        paste(member("rows", rows), member("cols", cols), member("values", array(vapply(seq_len(rows), function(i) array(cells[(i - 1L) * cols + seq_len(cols)]), character(1)))), sep=",")},
+      int_vector={require_ok(is.integer(value) && !anyNA(value), "Typed int32 vector required"); member("values", array(sprintf("%d", value)))},
+      int64_vector={require_ok(is.character(value) && !anyNA(value) && all(grepl("^-?(0|[1-9][0-9]*)$", value)), "Typed int64 vector required"); member("values", array(vapply(value, function(text) if (abs(as.numeric(text)) <= 9007199254740991) text else paste0('"', text, '"'), character(1))))},
+      string_vector=member("values", if (length(value)) as.character(jsonlite::toJSON(enc2utf8(value))) else "[]"),
+      stop("Unknown typed Methods result kind", call.=FALSE))
+    paste0("{", member("kind", paste0('"', kind, '"')), ",", member("name", as.character(jsonlite::toJSON(enc2utf8(name), auto_unbox=TRUE))), ",", body, "}")
+  }, character(1))
+  array(parts)
+}
+# One JSON parameter as the R storage of its Methods type: a number, a string
+# or a logical stays as decoded; an array becomes a double vector (empty
+# included). Anything else is refused, never coerced.
+procedure_param <- function(value, name) {
+  if (is.list(value)) {
+    require_ok(is.null(names(value)) && all(vapply(value, function(v) (is.integer(v) || is.double(v)) && length(v) == 1L, logical(1))), paste0("Methods parameter array must hold numbers: ", name))
+    return(as.double(unlist(value)))
+  }
+  require_ok((is.numeric(value) || is.character(value) || is.logical(value)) && length(value) == 1L, paste0("Methods parameter must be one number, string or logical: ", name))
+  value
+}
+procedure_chart <- function(config) {
+  controller <<- "controller:methods.r.diagnostic-chart"
+  required <- c("manifest", "trusted_manifest", "source", "audit_path")
+  require_ok(is.list(config) && all(required %in% names(config)) && all(names(config) %in% c(required, "axis", "targets", "paired", "references")) && !anyDuplicated(names(config)), "Closed procedure chart configuration required")
+  methods_ns <- asNamespace("n4m")
+  require_ok(all(vapply(c("n4m_run_typed", "n4m_git_revision"), exists, logical(1), envir=methods_ns, inherits=FALSE)), "Methods R package without typed procedure results (n4m_run_typed)")
+  runtime <- c(n4m::n4m_version(), n4m::n4m_git_revision(), paste(n4m::n4m_abi_version(), collapse="."))
+  binding_path <- normalizePath(getLoadedDLLs()[["n4m"]][["path"]])
+  binding_sha256 <- digest::digest(file=binding_path, algo="sha256")
+  maps <- readLines("/proc/self/maps")
+  library_path <- unique(sub("^(\\S+\\s+){5}", "", maps[grepl("/libn4m\\.so", maps)]))
+  require_ok(length(library_path) == 1L && file.exists(library_path), "Exactly one loaded Methods library required")
+  library_sha256 <- digest::digest(file=library_path, algo="sha256")
+  version_id <- paste0("n4m-abi-", runtime[[3L]], "+methods-", runtime[[1L]], "+rev.", runtime[[2L]], "+lib-sha256.", library_sha256)
+  manifest <- config$manifest
+  require_ok(same(manifest, config$trusted_manifest) && identical(manifest$controller_id, controller) && identical(manifest$operator_kind, "chart") && identical(manifest$fit_scope, "stateless") && identical(manifest$artifact_policy, "host_only"), "Current procedure chart manifest differs from the trusted controller")
+  require_ok(identical(manifest$controller_version, version_id), paste0("Loaded Methods runtime differs from the signed controller version: ", version_id, " != ", manifest$controller_version))
+  admitted <- as.character(unlist(manifest$terminal_procedures, use.names=FALSE))
+  # operator -> role -> usage; only the roles this host routes may be admitted.
+  admitted_roles <- if (is.null(manifest$terminal_procedure_roles)) list() else manifest$terminal_procedure_roles
+  require_ok(is.list(admitted_roles) && (!length(admitted_roles) || (!is.null(names(admitted_roles)) && all(vapply(admitted_roles, function(roles) is.list(roles) && length(roles) > 0L && !is.null(names(roles)) && all(names(roles) %in% procedure_routed_roles), logical(1))))), "Procedure role is outside the routed profile")
+  require_ok(length(admitted) > 0L || length(admitted_roles) > 0L, "The chart admits no procedure")
+  # One closed little-endian sidecar of `width` 8-byte values per row, by sample ID.
+  sidecar <- function(spec, keys, encoding, what) {
+    require_ok(closed_keys(spec, keys), paste0("Closed ", what, " required"))
+    samples <- if ("sample_ids" %in% keys) ids(spec$sample_ids) else NULL
+    matrix <- matrix_sidecar(spec[c("encoding", "file", "shape", "sha256")],
+                             dirname(Sys.getenv("DAGML_METHODS_MULTIMODAL_CONFIG")),
+                             if (is.null(samples)) 1L else length(samples), encoding=encoding)
+    c(list(samples=samples), matrix)
+  }
+  binary64_rows <- function(read) {
+    matrix(binary64_values(read), nrow=read$shape[[1L]], byrow=TRUE)
+  }
+  source <- config$source
+  raw <- sidecar(source, c("source_id", "sample_ids", "encoding", "file", "shape", "sha256"), "binary64-le-row-major", "binary64 raw source")
+  samples <- raw$samples
+  # Exact binary64 rows; any value, non-finite included, reaches Methods unchanged.
+  rows_x <- binary64_rows(raw)
+  axis <- NULL
+  if (!is.null(config$axis)) {
+    read <- sidecar(config$axis, c("encoding", "file", "shape", "sha256"),
+                    "binary64-le-row-major", "binary64 feature axis")
+    axis <- as.vector(binary64_rows(read))
+    require_ok(length(axis) == ncol(rows_x) && all(is.finite(axis)), "One finite axis coordinate per column required")
+  }
+  # Host-owned targets of the procedure rows (any width), joined by sample ID.
+  targets <- NULL
+  if (!is.null(config$targets)) {
+    read <- sidecar(config$targets, c("sample_ids", "encoding", "file", "shape", "sha256"), "binary64-le-row-major", "binary64 target source")
+    targets <- list(samples=read$samples, rows=binary64_rows(read))
+  }
+  # Host-owned row-paired signed int64 operands (labels, groups), by chart input port.
+  paired <- list()
+  if (!is.null(config$paired)) {
+    require_ok(is.list(config$paired) && length(config$paired) > 0L && !is.null(names(config$paired)) && !anyDuplicated(names(config$paired)), "Paired sources must be an object")
+    for (port in names(config$paired)) {
+      spec <- config$paired[[port]]
+      read <- sidecar(spec, c("source_id", "sample_ids", "encoding", "file", "shape", "sha256"), "int64-le", "int64 paired source")
+      require_ok(identical(spec$source_id, port) && read$shape[[2L]] == 1, "A paired source holds one int64 column of its own port")
+      paired[[port]] <- list(samples=read$samples, values=matrix(read$bytes, nrow=8L))
+    }
+  }
+  references <- list()
+  if (!is.null(config$references)) {
+    ports <- names(config$references)
+    require_ok(is.list(config$references) && length(ports) > 0L && !anyDuplicated(ports)
+               && !any(ports %in% c("x", names(paired))), "Reference sources must use separate ports")
+    for (port in ports) {
+      spec <- config$references[[port]]
+      read <- sidecar(spec, c("source_id", "sample_ids", "encoding", "file", "shape", "sha256"),
+                      "binary64-le-row-major", "binary64 reference source")
+      require_ok(identical(spec$source_id, port) && read$shape[[2L]] == ncol(rows_x),
+                 "A reference source must name its port and have the procedure feature width")
+      references[[port]] <- list(samples=read$samples, rows=binary64_rows(read))
+    }
+  }
+  next_handle <- 0L; closed <- FALSE
+  audit <- function(operation, ...) cat(encode(c(list(operation=operation), list(...))), "\n", file=config$audit_path, append=TRUE, sep="")
+  invoke <- function(task) {
+    node <- task$node_plan
+    require_ok(identical(node$kind, "chart") && identical(node$controller_id, controller), "Foreign procedure chart node")
+    require_ok(identical(node$controller_version, version_id), paste0("Loaded Methods runtime differs from the signed controller version: ", version_id, " != ", node$controller_version))
+    require_ok(task$phase %in% c("REFIT", "PREDICT"), "A procedure chart runs in REFIT and PREDICT only")
+    require_ok(all(vapply(task$input_handles, function(handle) identical(handle$kind, "data_view"), logical(1))) && length(task$artifact_inputs) == 0L && length(task$prediction_inputs) == 0L && length(task$terminal_data_outputs) == 0L && length(task$data_view_receipts) == 0L && length(task$required_loss_attestations) == 0L && is.null(task$residual_targets), "A procedure chart reads its raw input only")
+    # One view for `x` and one per requested role port.
+    role_ports <- unique(unlist(lapply(task$terminal_procedures, function(request) {
+      ports <- unlist(request[["role_inputs"]], use.names=FALSE); ports[ports != "x"]
+    }), use.names=FALSE))
+    views <- c("data:x", if (length(role_ports)) paste0("data:", role_ports))
+    require_ok(is.list(task$data_views) && setequal(names(task$data_views), views) && length(task$data_views) == length(views), "One raw input view and one view per requested role port required")
+    view <- task$data_views[["data:x"]]
+    # The view lists its rows explicitly; they are joined to the source by sample ID.
+    require_ok(identical(ids(view$source_ids), ids(source$source_id)) && length(view$columns) == 0L, "Raw source view mismatch")
+    sample_ids <- ids(view$sample_ids); rows <- match(sample_ids, samples)
+    require_ok(!anyNA(rows), "Unknown raw sample ID")
+    X <- rows_x[rows, , drop=FALSE]; flat <- as.double(t(X))
+    results <- list(); texts <- character(); audit_roles <- list()
+    for (request in task$terminal_procedures) {
+      require_ok(is.list(request) && all(names(request) %in% c("port_name", "operator", "input_port", "params", "role_inputs")) && identical(request[["input_port"]], "x") && is.character(request[["operator"]]) && length(request[["operator"]]) == 1L, "Undeclared procedure, port or input")
+      roles <- request[["role_inputs"]]
+      if (!length(roles)) {
+        require_ok(request[["operator"]] %in% admitted, "Undeclared procedure, port or input")
+        roles <- list()
+      } else {
+        require_ok(is.list(roles) && !is.null(names(roles)) && !anyDuplicated(names(roles)) && request[["operator"]] %in% names(admitted_roles), "Procedure not admitted with input roles")
+      }
+      Y <- NULL; aux <- list(); role_ids <- list(); digests <- list()
+      for (role in names(roles)) {
+        port <- roles[[role]]
+        require_ok(role %in% names(admitted_roles[[request[["operator"]]]]), paste0("Procedure role ", role, " is not admitted"))
+        require_ok(is.character(port) && length(port) == 1L, "A role names one input port")
+        if (identical(role, "axis")) {
+          require_ok(identical(port, "x") && !is.null(axis), "The axis role reads the feature coordinates of input x")
+          aux$axis <- axis
+          digests$axis_sha256 <- config$axis$sha256
+        } else if (identical(role, "y")) {
+          # The targets of exactly the procedure rows, in their order.
+          require_ok(identical(port, "x") && !is.null(targets), "The target role reads the targets of input x")
+          at <- match(sample_ids, targets$samples)
+          require_ok(!anyNA(at), "No target for a procedure row")
+          Y <- targets$rows[at, , drop=FALSE]; role_ids$y <- as.list(sample_ids)
+          digests$y_sha256 <- digest::digest(writeBin(as.double(t(Y)), raw(), size=8L, endian="little"), algo="sha256", serialize=FALSE)
+        } else if (role %in% c("target_domain", "paired_target_domain")) {
+          reference <- references[[port]]
+          role_view <- task$data_views[[paste0("data:", port)]]
+          require_ok(!is.null(reference) && identical(ids(role_view$source_ids), port)
+                     && length(role_view$columns) == 0L, "Reference role view mismatch")
+          reference_ids <- ids(role_view$sample_ids)
+          at <- match(reference_ids, reference$samples)
+          aligned <- if (identical(role, "paired_target_domain")) identical(reference_ids, sample_ids) else
+            !any(reference_ids %in% sample_ids)
+          require_ok(!anyNA(at) && aligned,
+                     "Domain rows must belong to the declared source and obey the role's pairing rule")
+          aux$X_target <- reference$rows[at, , drop=FALSE]
+          role_ids[[role]] <- as.list(reference_ids)
+          bytes <- writeBin(as.double(t(aux$X_target)), raw(), size=8L, endian="little")
+          digests[[paste0(role, "_sha256")]] <- digest::digest(bytes, algo="sha256", serialize=FALSE)
+        } else if (role %in% procedure_paired_roles) {
+          # One exact int64 value per procedure row, joined by sample ID.
+          require_ok(!identical(port, "x") && !is.null(paired[[port]]), "The row-paired role port has no host int64 source")
+          role_view <- task$data_views[[paste0("data:", port)]]
+          require_ok(identical(ids(role_view$source_ids), port) && length(role_view$columns) == 0L, "Row-paired role view mismatch")
+          require_ok(identical(ids(role_view$sample_ids), sample_ids), "Row-paired role rows differ from the procedure rows")
+          at <- match(sample_ids, paired[[port]]$samples)
+          require_ok(!anyNA(at), "No row-paired value for a procedure row")
+          value_bytes <- as.vector(paired[[port]]$values[, at, drop=FALSE])
+          aux[[role]] <- int64_text(value_bytes); role_ids[[role]] <- as.list(sample_ids)
+          digests[[paste0(role, "_int64_sha256")]] <- digest::digest(value_bytes, algo="sha256", serialize=FALSE)
+        } else {
+          stop(paste0("Procedure role ", role, " is not routed by this host"), call.=FALSE)
+        }
+      }
+      params <- if (is.null(request$params)) list() else request$params
+      require_ok(is.list(params) && (!length(params) || (!is.null(names(params)) && all(nzchar(names(params))))), "Named Methods parameters required")
+      params <- Map(procedure_param, params, names(params))
+      method_id <- sub("^n4m:", "", request$operator)
+      constructor <- tryCatch(n4m::n4m_constructor(method_id), error=function(e) NULL)
+      require_ok(is.function(constructor), paste0("Unknown Methods method: ", method_id))
+      require_ok(all(names(params) %in% names(formals(constructor))), paste0("Unknown Methods parameter for ", method_id))
+      procedure <- do.call(constructor, params)
+      require_ok(inherits(procedure, "n4m_procedure"), paste0("Not a Methods generic procedure: ", method_id))
+      entries <- do.call(n4m::n4m_run_typed, c(list(procedure, X, Y), aux))
+      texts <- c(texts, procedure_outputs_json(entries))
+      result <- list(port_name=request$port_name, sample_ids=as.list(sample_ids), outputs=sprintf("__DAGML_PROCEDURE_OUTPUTS_%d__", length(texts)))
+      if (length(role_ids)) {
+        result$role_sample_ids <- role_ids
+      }
+      if (length(digests)) {
+        audit_roles <- c(audit_roles, list(list(operator=request[["operator"]], digests=digests)))
+      }
+      results <- c(results, list(result))
+    }
+    require_ok(next_handle < 2147483647L, "Handle space exhausted"); next_handle <<- next_handle + 1L
+    fallback <- function(x, y) if (is.null(x)) y else x
+    audit("procedures", phase=task$phase, node_id=node$node_id, sample_ids=as.list(sample_ids), x_sha256=digest::digest(writeBin(flat, raw(), size=8L, endian="little"), algo="sha256", serialize=FALSE), procedures=as.list(vapply(task$terminal_procedures, function(r) r$operator, character(1))), roles=audit_roles)
+    out <- list(node_id=node$node_id, outputs=list(x_out=list(handle=next_handle, kind="data", owner_controller=controller)), predictions=list(), regression_targets=list(), artifacts=list(), artifact_handles=setNames(list(), character()), procedure_results=results,
+      lineage=list(record_id=bounded_identifier(c("lineage:methods-procedure-chart", task$run_id, node$node_id, task$phase, fallback(task$variant_id, "base"))), run_id=task$run_id, node_id=node$node_id, phase=task$phase, controller_id=controller, controller_version=version_id, variant_id=task$variant_id, fold_id=task$fold_id, branch_path=task$branch_path, input_lineage=list(), artifact_refs=list(), params_fingerprint=node$params_fingerprint, data_model_shape_fingerprint=NULL, aggregation_policy_fingerprint=NULL, seed="__DAGML_U64_SEED__", unsafe_flags=list(), metrics=setNames(list(), character()), loss_attestations=list(), early_stopping_records=list()))
+    list(result=out, texts=texts)
+  }
+  input <- file("stdin", open="r"); on.exit(close(input), add=TRUE)
+  repeat {
+    line <- readLines(input, n=1L, warn=FALSE); if (!length(line)) break
+    reply <- tryCatch({frame <- decode(line); require_ok(number(frame$schema_version, 1, 1, TRUE), "Unsupported process schema"); require_ok(!closed, "Controller closed")
+      if (frame$type == "init") {require_ok(identical(frame$controller_id, controller), "Foreign controller init"); list(type="ack", schema_version=1L, status="initialized", runtime=list(execution_host="r", signed_controller=controller, controller_version=version_id, r=R.version.string, methods_version=runtime[[1L]], methods_revision=runtime[[2L]], methods_abi=runtime[[3L]], library=library_path, library_sha256=library_sha256, methods_r_package=as.character(utils::packageVersion("n4m")), methods_r_binding=binding_path, methods_r_binding_sha256=binding_sha256))}
+      else if (frame$type == "task") {
+        seed <- json_tokens(json_tokens(line)$task)$seed
+        require_ok(is.character(seed) && length(seed) == 1L && (identical(seed, "null") || (grepl("^(0|[1-9][0-9]*)$", seed) && (nchar(seed) < 20L || (nchar(seed) == 20L && seed <= "18446744073709551615")))), "Exact null or u64 seed token required")
+        done <- invoke(frame$task); text <- encode(list(type="result", schema_version=1L, result=done$result))
+        for (k in seq_along(done$texts)) {
+          token <- sprintf('"__DAGML_PROCEDURE_OUTPUTS_%d__"', k)
+          require_ok(lengths(regmatches(text, gregexpr(token, text, fixed=TRUE))) == 1L, "Ambiguous procedure output placeholder")
+          text <- sub(token, done$texts[[k]], text, fixed=TRUE)
+        }
+        require_ok(lengths(regmatches(text, gregexpr('"seed":"__DAGML_U64_SEED__"', text, fixed=TRUE))) == 1L, "Ambiguous seed placeholder")
+        cat(sub('"seed":"__DAGML_U64_SEED__"', paste0('"seed":', seed), text, fixed=TRUE), "\n", sep=""); flush(stdout()); NULL
+      }
+      else if (frame$type == "close") {closed <<- TRUE; list(type="ack", schema_version=1L, status="closed")}
+      else stop("Unsupported process frame", call.=FALSE)
+    }, error=function(e) list(type="error", schema_version=1L, error=list(code="r_methods_procedure_refusal", message=conditionMessage(e))))
+    if (!is.null(reply)) {cat(encode(reply), "\n", sep=""); flush(stdout())}; if (closed) break
+  }
+}
 main <- function() {
-  config <- decode(readChar(Sys.getenv("DAGML_METHODS_MULTIMODAL_CONFIG"),file.info(Sys.getenv("DAGML_METHODS_MULTIMODAL_CONFIG"))$size,useBytes=TRUE))
+  config_path <- Sys.getenv("DAGML_METHODS_MULTIMODAL_CONFIG")
+  config_dir <- dirname(config_path)
+  config <- decode(readChar(config_path, file.info(config_path)$size, useBytes=TRUE))
+  if(identical(config$manifest$operator_kind,"chart"))return(procedure_chart(config))
   if(!is.null(config$controller_id))controller <<- config$controller_id
   owners <- setNames(c("python","wasm","r","octave"),paste0("controller:methods.",c("python","wasm","r","octave"),".multimodal"))
   require_ok(controller%in%names(owners)&&(!isTRUE(config$allow_fit)||identical(owners[[controller]],"r")),"Closed producer owner required; fitting requires R ownership")
@@ -113,7 +396,10 @@ main <- function() {
       require_ok(is.list(s$rows)&&length(s$rows)==n&&all(vapply(s$rows,function(row)is.list(row)&&length(row)==2L&&(is.numeric(row[[1L]])||is.character(row[[1L]]))&&number(suppressWarnings(as.double(row[[1L]])),-Inf)&&is.character(row[[2L]])&&nchar(row[[2L]],type="bytes")<=1048576,logical(1))),"Finite numeric/raw UTF-8 metadata rows required")
       s$values <- do.call(rbind,lapply(s$rows,function(row)c(as.character(row[[1L]]),row[[2L]])))
     } else {
-      values <- unlist(s$data,use.names=FALSE);require_ok(number(length(values),1,16777216,TRUE)&&identical(as.integer(unlist(s$shape)),c(n,shape))&&length(values)==prod(c(n,shape))&&all(is.finite(values)),"Raw tensor shape/budget mismatch")
+      require_ok(identical(as.integer(unlist(s$shape)), c(n,shape)) &&
+                 number(prod(c(n,shape)), 1, 16777216, TRUE), "Raw tensor shape/budget mismatch")
+      values <- binary64_values(matrix_sidecar(s$data, config_dir, n, prod(shape)))
+      require_ok(all(is.finite(values)), "Raw tensor values must be finite")
       # Transport is row-major; conversion only changes storage strides.
       s$values <- aperm(array(as.double(values),dim=rev(c(n,shape))),rev(seq_along(c(n,shape))))
     }
@@ -128,7 +414,18 @@ main <- function() {
   keep <- function(entry){require_ok(next_handle<2147483647L,"Handle space exhausted");next_handle <<- next_handle+1L;models[[as.character(next_handle)]] <- entry;list(handle=next_handle,kind="model",owner_controller=controller)}
   handle_key <- function(handle){require_ok(identical(handle$kind,"model")&&identical(handle$owner_controller,controller)&&number(handle$handle,1,2147483647,TRUE),"Foreign model handle");key <- as.character(handle$handle);require_ok(exists(key,models,inherits=FALSE),"Unknown model handle");key}
   features <- function(task,partition){views <- Filter(function(view)identical(view$partition,partition),task$data_views);require_ok(length(views)==1L,"One native raw view required");view <- views[[1L]];samples <- ids(view$sample_ids);require_ok(identical(ids(view$source_ids),source_ids)&&!isTRUE(view$include_augmented)&&(partition%in%c("fold_validation","predict")||!isTRUE(view$include_excluded))&&length(view$columns)==0L,"Raw native source view mismatch");blocks <- list();selected <- ids(config$operators[[task$node_plan$node_id]]$recipe$source_order);for(name in order_sources){s <- sources[[name]];rows <- match(samples,s$sample_ids);require_ok(!anyNA(rows),"Unknown raw sample ID");if(!name%in%selected)next;if(name=="metadata")blocks[[name]] <- s$values[rows,,drop=FALSE] else blocks[[name]] <- do.call(`[`,c(list(s$values,rows),rep(list(TRUE),length(dim(s$values))-1L),list(drop=FALSE)))};list(sample_ids=samples,blocks=blocks[selected])}
-  targets <- function(samples){require_ok(!is.null(config$targets),"Replay cannot read targets");rows <- match(samples,ids(config$targets$sample_ids));require_ok(!anyNA(rows),"Unknown target sample ID");values <- vapply(config$targets$values,function(row)as.double(unlist(row)),double(1));matrix(values[rows],ncol=1L)}
+  target_samples <- target_values <- NULL
+  if (!is.null(config$targets)) {
+    target_samples <- ids(config$targets$sample_ids)
+    target_values <- binary64_values(matrix_sidecar(config$targets$values, config_dir, length(target_samples), 1L))
+    require_ok(all(is.finite(target_values)), "Training targets must be finite")
+  }
+  targets <- function(samples) {
+    require_ok(!is.null(target_values), "Replay cannot read targets")
+    rows <- match(samples, target_samples)
+    require_ok(!anyNA(rows), "Unknown target sample ID")
+    matrix(target_values[rows], ncol=1L)
+  }
   result <- function(task,block,model,refs=list()) {
     op <- config$operators[[task$node_plan$node_id]];values <- as.double(stats::predict(model,block$blocks,source_schemas=selected_schemas(op$recipe,op$source_schemas)));require_ok(length(values)==length(block$sample_ids)&&all(is.finite(values)),"Native prediction shape mismatch")
     node <- task$node_plan;fallback <- function(x,y)if(is.null(x))y else x

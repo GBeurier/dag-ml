@@ -6033,3 +6033,96 @@ fn cli_runs_nested_cv_and_explain_smokes() {
         "unexpected run-mock-replay (explain) output: {explain_stdout}"
     );
 }
+
+/// One concrete model over a precomputed single resampled holdout FoldSet.
+fn single_holdout_dsl(root: &Path, folds: serde_json::Value) -> serde_json::Value {
+    let mut dsl: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(root.join("examples/pipeline_dsl_runtime_generation_executable.json"))
+            .expect("runtime generation DSL"),
+    )
+    .expect("DSL is JSON");
+    let model = dsl["steps"][1].clone();
+    dsl["steps"] = json!([model]);
+    dsl["data_bindings"][0]["node_id"] = model["id"].clone();
+    dsl["split_invocation"]["params"] = json!({"kind": "precomputed", "producer": "test"});
+    dsl["split_invocation"]["fold_set"] = json!({
+        "id": "holdout", "sample_ids": ["sample:1", "sample:2", "sample:3", "sample:4"],
+        "partition_mode": "resampled", "sample_groups": {}, "folds": folds,
+    });
+    dsl
+}
+
+#[test]
+fn cli_process_dsl_fit_cv_scores_one_precomputed_fold_and_never_selects() {
+    let root = repo_root();
+    let suffix = format!("{}_{}", std::process::id(), line!());
+    let dsl_path = std::env::temp_dir().join(format!("dag_ml_cli_fit_cv_dsl_{suffix}.json"));
+    let output = std::env::temp_dir().join(format!("dag_ml_cli_fit_cv_out_{suffix}.json"));
+    let run = |dsl: &serde_json::Value| {
+        std::fs::write(&dsl_path, serde_json::to_vec(dsl).expect("DSL bytes")).expect("write DSL");
+        let _ = std::fs::remove_file(&output);
+        Command::new(cli())
+            .current_dir(&root)
+            .args([
+                "run-process-dsl-fit-cv",
+                "--dsl",
+                dsl_path.to_str().expect("utf-8 path"),
+                "--controllers",
+                "examples/controller_manifests.json",
+                "--envelope",
+                "examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+                "--adapter",
+                "examples/adapters/python_process_controller.py",
+                "--output",
+                output.to_str().expect("utf-8 path"),
+            ])
+            .output()
+            .expect("failed to run process DSL FIT_CV")
+    };
+    let fold = json!([{"fold_id": "holdout:0", "train_sample_ids": ["sample:4", "sample:2", "sample:3"],
+                       "validation_sample_ids": ["sample:1"], "metadata": {}}]);
+    let ok = run(&single_holdout_dsl(&root, fold.clone()));
+    assert!(
+        ok.status.success(),
+        "process DSL FIT_CV failed: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let outcome: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&output).expect("outcome written")).expect("JSON");
+    assert_eq!(outcome["phase"], "FIT_CV");
+    assert_eq!(outcome["effective_plan"]["fold_set"]["folds"], fold);
+    assert_eq!(
+        outcome["node_results"].as_array().expect("results").len(),
+        1
+    );
+    let validation = outcome["prediction_blocks"]
+        .as_array()
+        .expect("blocks")
+        .iter()
+        .filter(|block| block["partition"] == "validation")
+        .collect::<Vec<_>>();
+    assert_eq!(validation.len(), 1);
+    assert_eq!(validation[0]["fold_id"], "holdout:0");
+    assert_eq!(validation[0]["sample_ids"], json!(["sample:1"]));
+    // This fixture controller emits no y_true, so the native score set is absent (null).
+    assert!(outcome
+        .get("scores")
+        .is_some_and(serde_json::Value::is_null));
+
+    // A generated multi-variant plan would need SELECT, which this command never performs.
+    let mut variants = single_holdout_dsl(&root, fold);
+    variants["generation_dimensions"] = json!([{"name": "alpha", "choices": [
+        {"label": "a", "value": 0, "param_overrides": [{"node_id": "model:ridge.after-generation", "params": {"alpha": 0.1}}]},
+        {"label": "b", "value": 1, "param_overrides": [{"node_id": "model:ridge.after-generation", "params": {"alpha": 1.0}}]}]}]);
+    variants["generation_strategy"] = json!("cartesian");
+    variants["max_variants"] = json!(2);
+    let refused = run(&variants);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("one concrete pipeline variant"),
+        "unexpected refusal: {}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    let _ = std::fs::remove_file(&dsl_path);
+    let _ = std::fs::remove_file(&output);
+}

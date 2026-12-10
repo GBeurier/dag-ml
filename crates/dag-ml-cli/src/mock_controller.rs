@@ -200,6 +200,7 @@ impl RuntimeController for CliMockController {
             artifacts: artifacts.clone(),
             artifact_handles,
             regression_targets: Vec::new(),
+            procedure_results: Vec::new(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{}:{:?}:{}:{}",

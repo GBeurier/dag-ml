@@ -108,6 +108,34 @@ impl Default for PipelineDslPredictionPort {
         }
     }
 }
+/// Explicitly requested terminal Data observation of a fitted model node, such
+/// as the output of its transformer chain. The controller emits an opaque,
+/// controller-owned handle; the core records identity and row alignment only.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PipelineDslDataOutputPort {
+    pub name: String,
+    pub representation: String,
+}
+/// Terminal generic procedure of a `model` step, run once on the rows of one
+/// of its `data_output_ports` in REFIT and PREDICT. `operator` names a generic
+/// Methods procedure as `n4m:<method_id>`; the controller owning the input
+/// buffer runs it and returns its typed outputs. It has no fitted state.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PipelineDslTerminalProcedure {
+    pub name: String,
+    pub operator: String,
+    pub input_port: String,
+    #[serde(default)]
+    pub params: BTreeMap<String, serde_json::Value>,
+    /// Chart only: Methods input role -> name of an extra raw Data input of
+    /// the chart that holds it, bound by its own data binding (for example
+    /// `{"target_domain": "x_reference"}`), or `input_port` itself for the
+    /// target of the procedure rows (`{"y": "x"}`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub role_inputs: BTreeMap<String, String>,
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PipelineDslStep {
@@ -144,6 +172,14 @@ pub struct PipelineDslOperatorStep {
     /// the primary scored output; these ports are available to downstream edges.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prediction_output_ports: Vec<String>,
+    /// Terminal Data outputs of a `model` step, emitted in REFIT and PREDICT
+    /// only. Refused on every other step kind.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub data_output_ports: Vec<PipelineDslDataOutputPort>,
+    /// Terminal procedures of a `model` step, keyed by a name that becomes
+    /// a `metric` output port. Refused on every other step kind.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terminal_procedures: Vec<PipelineDslTerminalProcedure>,
     #[serde(default)]
     pub params: BTreeMap<String, serde_json::Value>,
     #[serde(default)]

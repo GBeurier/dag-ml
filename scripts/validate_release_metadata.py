@@ -583,6 +583,12 @@ def validate_methods_hpo_docs(repo: Path) -> None:
         features.get("methods-optimizer") == ["dep:n4m"],
         "dag-ml-core must expose the published methods-optimizer feature",
     )
+    require(
+        features.get("methods-runtime-dynamic") == ["methods-optimizer", "n4m/dynamic"]
+        and features.get("methods-runtime-linked") == ["methods-optimizer", "n4m/linked"],
+        "dag-ml-core must select the Methods runtime only through the exclusive "
+        "methods-runtime-dynamic/methods-runtime-linked features",
+    )
     binding = core.get("dependencies", {}).get("n4m")
     require(isinstance(binding, dict), "dag-ml-core must declare its n4m dependency")
     binding_version = binding.get("version")
@@ -652,7 +658,7 @@ def validate_methods_hpo_docs(repo: Path) -> None:
         "HPO docs must describe the published methods-optimizer feature",
     )
     require(
-        f"published dynamic `n4m` {binding_version} binding" in normalized_docs,
+        f"through the `n4m` {binding_version} binding" in normalized_docs,
         "HPO docs must match the published n4m dependency version",
     )
     require(

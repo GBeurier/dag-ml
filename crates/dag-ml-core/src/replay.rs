@@ -517,7 +517,7 @@ impl ReplayDataIdentity {
         tcv1_fingerprint_without(self, "identity_fingerprint", "replay data identity")
     }
 
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         validate_non_empty("replay data requirement_key", &self.requirement_key)?;
         for (label, value) in [
             ("replay data schema", &self.schema_fingerprint),
