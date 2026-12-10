@@ -5,7 +5,7 @@ title: "DAG-ML"
 authors:
   - family-names: Beurier
     given-names: Gregory
-version: "0.8.1"
+version: "0.8.2"
 repository-code: "https://github.com/GBeurier/dag-ml"
 url: "https://github.com/GBeurier/dag-ml/releases"
 license:

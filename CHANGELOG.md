@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## [0.8.2] - 2026-12-10
+
+- Include the five new WASM exports in the JavaScript input boundary inventory. The generated binding test exercises 832 input cases, including all 198 string parameters.
+
 ## [0.8.1] - 2026-12-10
 
 - Fix the supervised-mixtures cross-reference in the Octave guide so the release documentation builds. This patch includes the DAG-ML 0.8 runtime, contracts and bindings.
