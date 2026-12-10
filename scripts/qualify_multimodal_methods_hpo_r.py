@@ -211,6 +211,9 @@ class RWorker:
                       "release": "release_hydrated_artifact_payload"}
         self.calls.append({"operation": operation})
         task = {**message, "operation": operations[operation], "schema_version": 1}
+        if operation == "hydrate" and isinstance(task["payload"], (bytes, bytearray, memoryview)):
+            # Native Python callbacks supply bytes. The SDK R JSONL frame expects u8 values.
+            task["payload"] = list(bytes(task["payload"]))
         response = self.frame("portable_artifact", task=task)
         require(response.get("type") == "portable_artifact", "Invalid R artifact frame")
         result = response["result"]
