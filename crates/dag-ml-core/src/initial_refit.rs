@@ -78,10 +78,9 @@ fn is_sha256_hex(value: &str) -> bool {
 /// terminal procedure. Charts fit nothing, fit on no target and emit no
 /// prediction, so its capture publishes no fitted state: the results and the
 /// recipe are the whole evidence. Every chart procedure must observe a
-/// directly bound raw input (see
-/// [`crate::terminal_procedure::validate_chart_procedure_inputs`]); this is
-/// rechecked here so that no package or capture path classifies a plan whose
-/// procedure reads derived content as results-only.
+/// directly bound raw input. Rechecking that requirement here prevents
+/// package and capture paths from classifying a plan whose procedure reads
+/// derived content as results-only.
 pub fn is_procedure_only_plan(plan: &ExecutionPlan) -> Result<bool> {
     let graph = &plan.graph_plan.graph;
     if !graph.nodes.iter().all(|node| node.kind == NodeKind::Chart)

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## [0.8.3] - 2026-12-10
+
+- Fix a private intra-doc link in the Rust documentation for procedure-only plans.
+
 ## [0.8.2] - 2026-12-10
 
 - Include the five new WASM exports in the JavaScript input boundary inventory. The generated binding test exercises 832 input cases, including all 198 string parameters.
