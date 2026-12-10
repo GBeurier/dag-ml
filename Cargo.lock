@@ -459,14 +459,14 @@ dependencies = [
 
 [[package]]
 name = "dag-ml"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "dag-ml-core",
 ]
 
 [[package]]
 name = "dag-ml-arrow"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "arrow-array 59.3.3",
  "arrow-ipc 59.3.3",
@@ -479,7 +479,7 @@ dependencies = [
 
 [[package]]
 name = "dag-ml-capi"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "dag-ml-core",
  "serde",
@@ -489,7 +489,7 @@ dependencies = [
 
 [[package]]
 name = "dag-ml-cli"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -504,7 +504,7 @@ dependencies = [
 
 [[package]]
 name = "dag-ml-core"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "indexmap",
  "n4m",
@@ -520,7 +520,7 @@ dependencies = [
 
 [[package]]
 name = "dag-ml-results"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "arrow-array 60.2.0",
  "arrow-schema 60.2.0",
@@ -533,7 +533,7 @@ dependencies = [
 
 [[package]]
 name = "dag-ml-wasm"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "dag-ml-core",
  "js-sys",

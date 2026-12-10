@@ -260,6 +260,7 @@ them, unlike rows of an `include_augmented` view. Their IDs are local to this
 controller: the Python SDK uses `sample:<index>` instead. Compare generated
 rows by origin, not by generated ID.
 
+(supervised-mixtures)=
 #### Supervised mixtures
 
 `"targets": "mixed"` declares a supervised two-parent Methods mixture, such as

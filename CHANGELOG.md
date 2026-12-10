@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## [0.8.1] - 2026-12-10
+
+- Fix the supervised-mixtures cross-reference in the Octave guide so the release documentation builds. This patch includes the DAG-ML 0.8 runtime, contracts and bindings.
+
 ## [0.8.0] - 2026-12-10
 
 - Transfer dense input tensors and targets for the R DAG-ML workers and Octave role worker as little-endian binary64 files, with shape and SHA-256 verification. Stream source rows without copying the complete matrix in the launcher. Keep commands, schemas and mixed text metadata in the control configuration.
