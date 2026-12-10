@@ -41,8 +41,8 @@ jobs:
           set -euo pipefail
           peer_repo="GBeurier/dag-ml-data"
           branch="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
-          # Qualified dag-ml-data v0.3.0, pinned to its immutable release commit.
-          ref="56a3b92136cebf559b3b829fb977622c6674133e"
+          # Qualified dag-ml-data 0.3.1 with the serde_json fix, pinned to its exact commit.
+          ref="83ba0e6d79ad26a0f7bb320605609069f73b8f44"
           paired="false"
 
           if [ "$branch" != "main" ] && git ls-remote --exit-code --heads "https://github.com/${peer_repo}.git" "$branch" >/dev/null 2>&1; then
