@@ -1582,6 +1582,7 @@ pub fn execute_initial_full_refit_with_procedure_references(
     input: InitialFullRefitExecutionInput<'_>,
     references: &BTreeMap<String, ProcedureReferenceInput>,
 ) -> Result<InitialFullRefitExecution> {
+    input.plan.campaign.require_materialized_split()?;
     input.plan.validate()?;
     input.training_envelope.validate()?;
     let mut training_envelope = input.training_envelope.clone();

@@ -9066,8 +9066,7 @@ impl RuntimeController for GroupHoldoutSplitter {
     }
 }
 
-#[test]
-fn splitter_materialized_holdout_trains_end_to_end_on_its_training_rows_only() {
+fn unmaterialized_holdout_fixture() -> Fixture {
     let mut fixture = fixture(true, false);
     {
         let split = fixture.request.campaign.split_invocation.as_mut().unwrap();
@@ -9080,6 +9079,93 @@ fn splitter_materialized_holdout_trains_end_to_end_on_its_training_rows_only() {
         split.refit_scope = RefitScope::HoldoutTrain;
     }
     resign_request(&mut fixture.request);
+    fixture
+}
+
+#[test]
+fn initial_full_refit_refuses_unmaterialized_holdout_before_fit() {
+    let fixture = unmaterialized_holdout_fixture();
+    let mut campaign = fixture.request.campaign.clone();
+    campaign.generation = GenerationSpec::default();
+    let mut manifests = ControllerRegistry::new();
+    for manifest in &fixture.request.controller_manifests {
+        manifests.register(manifest.clone()).unwrap();
+    }
+    let plan = build_execution_plan(
+        fixture.request.plan_id.clone(),
+        fixture.request.graph.clone(),
+        campaign,
+        &manifests,
+    )
+    .unwrap();
+    let identity = &fixture.request.data_identities[0];
+    let envelope = ExternalDataPlanEnvelope {
+        schema_version: 1,
+        schema_fingerprint: identity.schema_fingerprint.clone(),
+        plan_fingerprint: identity.plan_fingerprint.clone(),
+        relation_fingerprint: Some(identity.relation_fingerprint.clone()),
+        data_content_fingerprint: Some(identity.data_content_fingerprint.clone()),
+        target_content_fingerprint: Some(identity.target_content_fingerprint.clone()),
+        coordinator_relations: Some(fixture.relations.clone()),
+        predict_cohort: None,
+    };
+    let sample_ids = fixture
+        .relations
+        .records
+        .iter()
+        .map(|record| record.sample_id.clone())
+        .collect::<Vec<_>>();
+    let provider = ExplicitPhaseDataProvider::new(
+        ControllerId::new("controller:data.provider").unwrap(),
+        envelope.clone(),
+        Some(sample_ids.clone()),
+    )
+    .unwrap();
+    let state = Arc::new(CallState::default());
+    let controllers = controllers(&fixture, state.clone(), true);
+    let result = execute_initial_full_refit(InitialFullRefitExecutionInput {
+        package_id: "package:holdout".into(),
+        run_id: RunId::new("run:holdout").unwrap(),
+        plan: &plan,
+        training_envelope: &envelope,
+        training_sample_ids: &sample_ids,
+        controllers: &controllers,
+        data_provider: &provider,
+        root_seed: plan.campaign.root_seed,
+        resource_limits: None,
+        scheduler: InitialRefitScheduler::Sequential,
+    });
+
+    assert_eq!(state.total(), 0, "no controller may fit");
+    let error = result
+        .err()
+        .expect("unmaterialized holdout must be refused");
+    assert!(
+        matches!(&error, DagMlError::CampaignValidation(message)
+            if message.contains("node `split:outer`") && message.contains("split must be materialized first")),
+        "{error}"
+    );
+}
+
+#[test]
+fn training_refuses_unmaterialized_holdout_before_fit() {
+    let fixture = unmaterialized_holdout_fixture();
+    let state = Arc::new(CallState::default());
+    let mut store = InMemoryArtifactStore::new();
+    let result = run(&fixture, state.clone(), &provider(&fixture), &mut store);
+
+    assert_eq!(state.total(), 0, "no controller may fit");
+    let error = result.unwrap_err();
+    assert!(
+        matches!(&error, DagMlError::CampaignValidation(message)
+            if message.contains("node `split:outer`") && message.contains("split must be materialized first")),
+        "{error}"
+    );
+}
+
+#[test]
+fn splitter_materialized_holdout_trains_end_to_end_on_its_training_rows_only() {
+    let mut fixture = unmaterialized_holdout_fixture();
     let mut splitters = RuntimeControllerRegistry::new();
     splitters
         .register(Box::new(GroupHoldoutSplitter(

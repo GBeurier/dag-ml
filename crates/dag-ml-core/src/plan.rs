@@ -160,6 +160,21 @@ pub struct CampaignSpec {
 }
 
 impl CampaignSpec {
+    /// Require the declared split before fitting. Planning can precede materialization.
+    pub(crate) fn require_materialized_split(&self) -> Result<()> {
+        if let Some(split) = &self.split_invocation {
+            if split.fold_set.is_none()
+                && (split.refit_scope == RefitScope::HoldoutTrain || split.controller_id.is_some())
+            {
+                return Err(DagMlError::CampaignValidation(format!(
+                    "split node `{}` requires a fold set. The split must be materialized first",
+                    split.id
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Parse the published object-only campaign JSON representation and validate it.
     pub fn from_json(json: &str) -> Result<Self> {
         let campaign: Self =

@@ -51,6 +51,7 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
         ));
     }
 
+    input.request.campaign.require_materialized_split()?;
     let mut projection = input.request.project()?;
     projection.plan = materialize_request_parameter_patches(projection.plan, input.request)?;
     projection.validate()?;
