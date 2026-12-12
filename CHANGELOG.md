@@ -16,11 +16,13 @@ is a minor release: 0.8 readers refuse documents that carry the new fields.
   and refuses grouped relations for a method without a groups input.
 - **Holdout and train-only refit.** `split_invocation.refit_scope`
   (`full_train` default, or `holdout_train`) is new in `campaign_spec`.
-  `holdout_train` requires exactly one resampled fold; REFIT, its OOF joins,
-  stacking capacity and influence scopes then read only that fold's training
-  rows. Selection scores the single holdout fold. `TrainingOutcome.holdout`
-  reports the fold and whether it is an independent test (one variant, no
-  tuner).
+  `holdout_train` requires exactly one resampled fold, or a split controller
+  that materializes one; REFIT, its OOF joins, stacking capacity and influence
+  scopes then read only that fold's training rows, in that fold's order.
+  Selection scores the single holdout fold. `TrainingOutcome.holdout` reports
+  the fold and whether it is an independent test (one variant, no tuner). That
+  flag does not consider other consumers of the holdout predictions, such as a
+  calibration fitted on them.
 - **Fit-scope observations.** `NodeResult.lineage.fit_observation` records a
   sample filter's removed rows or an augmenter's generated rows. An appending
   augmenter must generate exactly one row per fit-view origin.

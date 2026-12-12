@@ -2864,6 +2864,68 @@ mod tests {
         }
     }
 
+    /// `base` with one resampled holdout fold training on `train` (in that
+    /// order) and validating on the other rows, refitted on `train` only.
+    fn with_holdout(base: &ExecutionPlan, train: &[SampleId]) -> ExecutionPlan {
+        let ids = base.fold_set.as_ref().unwrap().sample_ids.clone();
+        let validation = ids
+            .iter()
+            .filter(|id| !train.contains(id))
+            .collect::<Vec<_>>();
+        let mut campaign = base.campaign.clone();
+        let split = campaign.split_invocation.as_mut().unwrap();
+        split.fold_set = Some(
+            serde_json::from_value(json!({
+                "id": "holdout", "sample_ids": ids, "partition_mode": "resampled",
+                "folds": [{"fold_id": "fold:holdout", "train_sample_ids": train,
+                           "validation_sample_ids": validation, "metadata": {}}],
+                "sample_groups": {}
+            }))
+            .unwrap(),
+        );
+        split.refit_scope = crate::plan::RefitScope::HoldoutTrain;
+        build_execution_plan(
+            "plan:n4m.holdout.ordered",
+            base.graph_plan.graph.clone(),
+            campaign,
+            &methods_estimator_controller_registry(&runtime()).unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn holdout_refit_fits_the_holdout_training_rows_in_fold_order() {
+        let fixture = fixture();
+        let x = rows(&fixture["x_train"]);
+        let y = rows(&fixture["y_train"]).concat();
+        let n = x.len();
+        let provider = Provider::new(&x, &y, &rows(&fixture["x_test"]));
+        // A splitter may return training rows out of sample order (Kennard-Stone).
+        let mut train = (0..n - n / 4).map(|i| sample("", i)).collect::<Vec<_>>();
+        train.reverse();
+        train.swap(1, 4);
+        let plan = with_holdout(
+            &step_plan(noise(11), Some(("train_only", "none")), 7, n),
+            &train,
+        );
+        let run = run_fit_cv_and_refit(&plan, &provider);
+        let refit_final = block(
+            run.refit.prediction_store.blocks(),
+            PredictionPartition::Final,
+            None,
+        );
+        assert_eq!(refit_final.sample_ids, train);
+        // Same rows, same order, same node seed: the REFIT model is the
+        // scored holdout-fold model, so its in-sample predictions match bit for bit.
+        let fold_train = block(
+            run.cv.prediction_store.blocks(),
+            PredictionPartition::Train,
+            Some("fold:holdout"),
+        );
+        assert_eq!(fold_train.sample_ids, train);
+        assert_eq!(refit_final.values, fold_train.values);
+    }
+
     #[test]
     fn holdout_refit_scope_never_fits_holdout_rows_and_ignores_their_values() {
         let fixture = fixture();
@@ -4432,6 +4494,7 @@ mod tests {
                 assert_eq!(execution.package.raw_artifact_payloads.len(), 1);
             }
         }
+
     }
 
     #[test]

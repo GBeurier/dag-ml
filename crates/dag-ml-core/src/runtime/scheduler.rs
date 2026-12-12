@@ -5767,7 +5767,8 @@ pub(crate) fn collect_input_handles(
                 &excluded_samples,
             )?;
             // A holdout REFIT scope narrows the training universe to the
-            // holdout fold's training rows, in fold-set order.
+            // holdout fold's training rows, in that fold's order (as FIT_CV
+            // and the REFIT OOF readers see them).
             if view.partition == DataRequestPartition::FullTrain
                 && resources.fold_set_override.is_none()
                 && plan
@@ -5779,8 +5780,8 @@ pub(crate) fn collect_input_handles(
                 if let (Some(refit), Some(ids)) =
                     (plan.refit_sample_ids(), view.sample_ids.as_mut())
                 {
-                    let refit = refit.iter().collect::<BTreeSet<_>>();
-                    ids.retain(|id| refit.contains(id));
+                    let kept = ids.drain(..).collect::<BTreeSet<_>>();
+                    ids.extend(refit.iter().filter(|id| kept.contains(*id)).cloned());
                 }
             }
             if scope.phase == Phase::FitCv

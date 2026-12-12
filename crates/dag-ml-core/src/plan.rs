@@ -76,7 +76,7 @@ impl SplitInvocation {
         let fold_set = self.fold_set.as_ref()?;
         Some(match self.refit_scope {
             RefitScope::FullTrain => &fold_set.sample_ids,
-            RefitScope::HoldoutTrain => &fold_set.folds[0].train_sample_ids,
+            RefitScope::HoldoutTrain => &fold_set.folds.first()?.train_sample_ids,
         })
     }
 
@@ -97,6 +97,10 @@ impl SplitInvocation {
                     "refit_scope holdout_train requires exactly one resampled holdout fold".into(),
                 ));
             }
+        } else if self.refit_scope == RefitScope::HoldoutTrain && self.controller_id.is_none() {
+            return Err(DagMlError::CampaignValidation(
+                "refit_scope holdout_train requires a holdout fold set or a split controller that materializes one".into(),
+            ));
         }
         if let Some(record) = &self.split_record {
             let Some(fold_set) = self
@@ -2180,6 +2184,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn holdout_refit_scope_requires_a_fold_set_or_a_split_controller() {
+        use serde_json::json;
+        let split = |value: serde_json::Value| {
+            serde_json::from_value::<SplitInvocation>(value)
+                .unwrap()
+                .validate()
+        };
+        let error =
+            split(json!({"id": "split:holdout", "params": {}, "refit_scope": "holdout_train"}))
+                .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("requires a holdout fold set or a split controller"));
+        split(json!({"id": "split:holdout", "controller_id": "controller:n4m.splitter", "params": {}, "refit_scope": "holdout_train"}))
+            .unwrap();
+        split(json!({"id": "split:full", "params": {}})).unwrap();
     }
 
     #[test]
