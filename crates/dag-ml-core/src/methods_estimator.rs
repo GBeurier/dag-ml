@@ -4495,6 +4495,85 @@ mod tests {
             }
         }
 
+        // Generated rows are fit-scope only: a data-only REFIT that would
+        // export them (an appending augmenter's output) is refused (D4).
+        let cv = plan(vec![noise(11)], Vec::new(), 3, x.len());
+        let mut campaign = cv.campaign.clone();
+        campaign.split_invocation = None;
+        let augmenter = NodeId::new(AUGMENTER).unwrap();
+        campaign.data_bindings.get_mut(&augmenter).unwrap()[0].relation_fingerprint =
+            envelope.relation_fingerprint.clone();
+        campaign.shape_plans.insert(
+            augmenter.clone(),
+            serde_json::from_value(json!({"node_id": AUGMENTER,
+                "augmentation_policy": {"sample_scope": "train_only", "feature_scope": "none"}}))
+            .unwrap(),
+        );
+        let full = build_execution_plan(
+            "plan:data-refit.append",
+            cv.graph_plan.graph.clone(),
+            campaign,
+            &registry,
+        )
+        .unwrap();
+        envelope.target_content_fingerprint = Some("e".repeat(64));
+        provider.refit_envelope = Some(envelope.clone());
+        let error = crate::execute_initial_full_refit(crate::InitialFullRefitExecutionInput {
+            package_id: "package:data-refit.append".into(),
+            run_id: RunId::new("run:data-refit.append").unwrap(),
+            plan: &full,
+            training_envelope: &envelope,
+            training_sample_ids: &sample_ids,
+            controllers: &controllers,
+            data_provider: &provider,
+            root_seed: None,
+            resource_limits: None,
+            scheduler: crate::InitialRefitScheduler::Sequential,
+        });
+        let Err(error) = error else {
+            panic!("generated rows were exported")
+        };
+        assert!(error.to_string().contains("row identity"), "{error}");
+
+        // A model-less plan has nothing to select on: several variants are refused.
+        let mut campaign = cv.campaign.clone();
+        campaign.split_invocation = None;
+        campaign.data_bindings.get_mut(&augmenter).unwrap()[0].relation_fingerprint =
+            envelope.relation_fingerprint.clone();
+        campaign.generation = serde_json::from_value(json!({
+            "strategy": "cartesian", "max_variants": 4,
+            "dimensions": [{"name": "noise", "choices": [
+                {"label": "a", "value": 1}, {"label": "b", "value": 2}
+            ]}]
+        }))
+        .unwrap();
+        let variants = build_execution_plan(
+            "plan:data-refit.variants",
+            cv.graph_plan.graph.clone(),
+            campaign,
+            &registry,
+        )
+        .unwrap();
+        assert_eq!(variants.variants.len(), 2);
+        let error = crate::execute_initial_full_refit(crate::InitialFullRefitExecutionInput {
+            package_id: "package:data-refit.variants".into(),
+            run_id: RunId::new("run:data-refit.variants").unwrap(),
+            plan: &variants,
+            training_envelope: &envelope,
+            training_sample_ids: &sample_ids,
+            controllers: &controllers,
+            data_provider: &provider,
+            root_seed: None,
+            resource_limits: None,
+            scheduler: crate::InitialRefitScheduler::Sequential,
+        });
+        let Err(error) = error else {
+            panic!("a model-less plan with several variants was refitted")
+        };
+        assert!(
+            error.to_string().contains("one concrete no-splitter plan"),
+            "{error}"
+        );
     }
 
     #[test]

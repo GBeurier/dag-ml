@@ -9036,6 +9036,276 @@ fn holdout_refit_scope_selects_on_the_holdout_and_refits_on_its_training_rows_on
     assert!(single.holdout.unwrap().independent_test);
 }
 
+/// A host split controller: one group holdout whose training rows come back
+/// out of sample order, as a selection-order splitter (Kennard-Stone) returns.
+struct GroupHoldoutSplitter(ControllerId);
+
+impl RuntimeController for GroupHoldoutSplitter {
+    fn controller_id(&self) -> &ControllerId {
+        &self.0
+    }
+
+    fn invoke(&self, _task: &NodeTask) -> Result<NodeResult> {
+        unreachable!("a split controller runs before planning")
+    }
+
+    fn invoke_split(
+        &self,
+        task: &SplitControllerTask,
+        _data_provider: &dyn RuntimeDataProvider,
+    ) -> Result<SplitControllerResult> {
+        // Groups are coded by rank: group:0 holds samples 1-2, group:1 samples 3-4.
+        assert_eq!(task.group_codes, Some(vec![0, 0, 1, 1]));
+        Ok(SplitControllerResult {
+            schema: SPLIT_CONTROLLER_RESULT_SCHEMA.to_string(),
+            folds: vec![SplitFoldIndices {
+                train: vec![3, 2],
+                validation: vec![0, 1],
+            }],
+        })
+    }
+}
+
+#[test]
+fn splitter_materialized_holdout_trains_end_to_end_on_its_training_rows_only() {
+    let mut fixture = fixture(true, false);
+    {
+        let split = fixture.request.campaign.split_invocation.as_mut().unwrap();
+        split.controller_id = Some(ControllerId::new("controller:split.group_holdout").unwrap());
+        split.params = BTreeMap::from([(
+            "method_id".to_string(),
+            serde_json::json!("splitters.group_holdout"),
+        )]);
+        split.fold_set = None;
+        split.refit_scope = RefitScope::HoldoutTrain;
+    }
+    resign_request(&mut fixture.request);
+    let mut splitters = RuntimeControllerRegistry::new();
+    splitters
+        .register(Box::new(GroupHoldoutSplitter(
+            ControllerId::new("controller:split.group_holdout").unwrap(),
+        )))
+        .unwrap();
+    let materialized = materialize_training_split(
+        &fixture.request,
+        &fixture.relations,
+        &provider(&fixture),
+        &splitters,
+    )
+    .unwrap();
+    let train = vec![sample("sample:4"), sample("sample:3")];
+    let split = materialized.campaign.split_invocation.as_ref().unwrap();
+    let fold = split.fold_set.as_ref().unwrap().folds[0].clone();
+    assert_eq!(fold.train_sample_ids, train);
+    assert_eq!(
+        fold.validation_sample_ids,
+        vec![sample("sample:1"), sample("sample:2")]
+    );
+    let record = split.split_record.as_ref().unwrap();
+    assert_eq!(record.method_id.as_deref(), Some("splitters.group_holdout"));
+    // The materialized request is re-fingerprinted and replays the same split.
+    assert_eq!(
+        materialized.request_fingerprint,
+        materialized.compute_fingerprint().unwrap()
+    );
+    assert_eq!(
+        materialize_training_split(
+            &materialized,
+            &fixture.relations,
+            &provider(&fixture),
+            &splitters
+        )
+        .unwrap(),
+        materialized
+    );
+
+    fixture.request = materialized;
+    rebuild(&mut fixture);
+    // Influence scopes are canonical (sorted) sample sets.
+    let train_set = vec![sample("sample:3"), sample("sample:4")];
+    for entry in fixture
+        .influence
+        .entries
+        .iter()
+        .filter(|entry| entry.scope_id.starts_with("refit:"))
+    {
+        assert_eq!(entry.physical_sample_ids, train_set, "{}", entry.scope_id);
+    }
+    let state = Arc::new(CallState::default());
+    state
+        .scoped_validation_samples
+        .lock()
+        .unwrap()
+        .insert(fold.fold_id.clone(), fold.validation_sample_ids.clone());
+    *state.refit_sample_ids.lock().unwrap() = Some(train.clone());
+    let mut store = InMemoryArtifactStore::new();
+    let outcome = run(&fixture, state.clone(), &provider(&fixture), &mut store).unwrap();
+    let holdout = outcome.holdout.as_ref().unwrap();
+    assert_eq!(holdout.fold_id, fold.fold_id);
+    assert_eq!(
+        holdout.split_method_id.as_deref(),
+        Some("splitters.group_holdout")
+    );
+    assert_eq!(state.count(Phase::Refit, "model:base"), 1);
+}
+
+type ObservedViews = Arc<Mutex<Vec<(Phase, Option<FoldId>, Vec<SampleId>)>>>;
+
+/// A mock controller recording its fit views; as an augmenter declaring
+/// `appends_samples`, it reports one generated row per fit-view origin.
+struct ObservedController {
+    inner: TrainingController,
+    appends: bool,
+    views: ObservedViews,
+}
+
+impl RuntimeController for ObservedController {
+    fn controller_id(&self) -> &ControllerId {
+        self.inner.controller_id()
+    }
+
+    fn invoke(&self, task: &NodeTask) -> Result<NodeResult> {
+        let fit_view = task
+            .data_views
+            .get("data:x")
+            .and_then(|view| view.sample_ids.clone());
+        if let (Some(ids), Phase::FitCv | Phase::Refit) = (&fit_view, task.phase) {
+            self.views
+                .lock()
+                .unwrap()
+                .push((task.phase, task.fold_id.clone(), ids.clone()));
+        }
+        let mut result = self.inner.invoke(task)?;
+        if self.appends && matches!(task.phase, Phase::FitCv | Phase::Refit) {
+            result.lineage.fit_observation = Some(FitObservation::SampleAugmentation {
+                generated_count: fit_view.map_or(0, |ids| ids.len()),
+                mixing: None,
+            });
+        }
+        Ok(result)
+    }
+}
+
+#[test]
+fn appending_augmenter_trains_end_to_end_and_keeps_generated_rows_out_of_scores() {
+    let mut fixture = fixture(true, false);
+    let augmenter = NodeId::new("transform:snv").unwrap();
+    fixture
+        .request
+        .graph
+        .nodes
+        .iter_mut()
+        .find(|node| node.id == augmenter)
+        .unwrap()
+        .kind = NodeKind::Augmentation;
+    fixture
+        .request
+        .controller_manifests
+        .iter_mut()
+        .find(|manifest| manifest.controller_id.as_str() == "controller:augmentation.mock")
+        .unwrap()
+        .capabilities
+        .insert(ControllerCapability::AppendsSamples);
+    fixture
+        .request
+        .campaign
+        .shape_plans
+        .get_mut(&augmenter)
+        .unwrap()
+        .augmentation_policy
+        .feature_scope = AugmentationScope::None;
+    // The augmenter reads the raw `x` binding; the model reads its output.
+    let model = NodeId::new("model:base").unwrap();
+    let mut bindings = fixture
+        .request
+        .campaign
+        .data_bindings
+        .remove(&model)
+        .unwrap();
+    bindings[0].node_id = augmenter.clone();
+    fixture
+        .request
+        .campaign
+        .data_bindings
+        .insert(augmenter.clone(), bindings);
+    let identity = &mut fixture.request.data_identities[0];
+    identity.requirement_key = data_binding_requirement_key(&augmenter, "x");
+    identity.identity_fingerprint = identity.compute_fingerprint().unwrap();
+    rebuild(&mut fixture);
+    let plan = fixture.request.project().unwrap().plan;
+    assert!(plan.node_plans[&augmenter].appends_samples());
+
+    let state = Arc::new(CallState::default());
+    *state.preferred.lock().unwrap() = Some(fixture.preferred.clone());
+    let views: ObservedViews = Arc::default();
+    let mut registry = RuntimeControllerRegistry::new();
+    for (id, appends, emits, name) in [
+        ("controller:augmentation.mock", true, false, "aux"),
+        ("controller:model.mock", false, true, "protein"),
+    ] {
+        registry
+            .register(Box::new(ObservedController {
+                inner: TrainingController {
+                    id: ControllerId::new(id).unwrap(),
+                    state: state.clone(),
+                    emits_predictions: emits,
+                    emits_artifact: emits,
+                    prediction_name: name.into(),
+                },
+                appends,
+                views: views.clone(),
+            }))
+            .unwrap();
+    }
+    let provider = provider(&fixture);
+    let mut store = InMemoryArtifactStore::new();
+    let outcome = execute_training(TrainingExecutionInput {
+        request: &fixture.request,
+        outcome_id: "outcome:append".into(),
+        run_id: RunId::new("run:append").unwrap(),
+        bundle_id: BundleId::new("bundle:append").unwrap(),
+        controllers: &registry,
+        data_provider: &provider,
+        relations: &fixture.relations,
+        training_influence: &fixture.influence,
+        artifact_store: &mut store,
+        warnings: Vec::new(),
+        diagnostics: BTreeMap::new(),
+    })
+    .unwrap();
+    TrainingOutcome::from_json(&serde_json::to_string(&outcome).unwrap()).unwrap();
+
+    // The model fits each augmenter fit view plus its generated rows, in order.
+    let views = views.lock().unwrap();
+    let augmenter_views = views
+        .iter()
+        .step_by(2)
+        .zip(views.iter().skip(1).step_by(2))
+        .collect::<Vec<_>>();
+    assert!(!augmenter_views.is_empty());
+    let mut refits = 0;
+    for ((phase, fold, origins), (model_phase, model_fold, fitted)) in augmenter_views {
+        assert_eq!((phase, fold), (model_phase, model_fold));
+        let mut expected = origins.clone();
+        expected.extend(
+            origins
+                .iter()
+                .map(|origin| generated_sample_id(&augmenter, origin, None).unwrap()),
+        );
+        assert_eq!(fitted, &expected);
+        refits += usize::from(*phase == Phase::Refit);
+    }
+    assert!(refits >= 1);
+    // Scores and every stored prediction cover raw rows only.
+    assert!(outcome
+        .score_set
+        .reports
+        .iter()
+        .all(|report| report.row_count <= 4));
+    let serialized = serde_json::to_string(&outcome).unwrap();
+    assert!(!serialized.contains("\"aug:"));
+}
+
 #[test]
 fn holdout_refit_scope_requires_exactly_one_resampled_fold() {
     let mut fixture = fixture(true, false);
