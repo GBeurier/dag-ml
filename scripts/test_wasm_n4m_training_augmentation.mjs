@@ -74,8 +74,11 @@ try {
     // Same declared append policy, same fitted population as the Rust route.
     const expected=shared.expected[fold.fold_id];
     assert.deepEqual(receipt.parentIds.map(parents=>parents[1]),expected.partners);
-    assert.equal(digest(Buffer.from(Float64Array.from(receipt.parentWeights.map(weights=>weights[0])).buffer)),
-      expected.primary_weights_sha256);
+    const f64Digest = values => digest(Buffer.from(Float64Array.from(values).buffer));
+    assert.equal(f64Digest(receipt.parentWeights.map(weights=>weights[0])), expected.primary_weights_sha256);
+    // Bit-identical generated matrices across the Rust and JS bindings.
+    assert.equal(f64Digest(receipt.spectra.flat()), expected.generated_x_sha256);
+    assert.equal(f64Digest(receipt.targets.flat()), expected.generated_y_sha256);
     const validation=result.node_results.find(row=>row.lineage.fold_id===fold.fold_id)
       .predictions.find(block=>block.partition==="validation");
     assert.deepEqual(validation.sample_ids,fold.validation_sample_ids);

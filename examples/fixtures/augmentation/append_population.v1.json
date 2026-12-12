@@ -20,6 +20,8 @@
         "aug:bee470e98e4e2ada0f64444b8b8db8ae",
         "aug:28ca5475a8f970f6f38c3229ab7f9b8f"
       ],
+      "generated_x_sha256": "0f880eb8c6395386e0d4788a29ed1fca6392f119a5be7e91f4d2ca9471870041",
+      "generated_y_sha256": "4dfc21c7dea5e5c58924bbe7005d3bac8936331016816af2740ff9a87d2dfe69",
       "partners": [
         "sample:7",
         "sample:6",
@@ -49,6 +51,8 @@
         "aug:bee470e98e4e2ada0f64444b8b8db8ae",
         "aug:28ca5475a8f970f6f38c3229ab7f9b8f"
       ],
+      "generated_x_sha256": "eaaab168431010586d60c83f749e2398e9ae6e15c47e7c2dc9ac39e9bdaa5557",
+      "generated_y_sha256": "5c5afa072859893aa4fc29c88619f3f832f5e75460d48f91ca0d886836680fe1",
       "partners": [
         "sample:2",
         "sample:2",
@@ -78,6 +82,8 @@
         "aug:7b8720cd3813af924bf8c79be8c4039f",
         "aug:6b3376518fb40dac7dd6f95095899571"
       ],
+      "generated_x_sha256": "5f64c45fdd1ee9869e7fcd7e8f614b107162da59b359c349180d300cb41c4fd5",
+      "generated_y_sha256": "37392aa35128a702240e1a776214a553ae50fc8f7d3bf0b89d0416e73b79ea7e",
       "partners": [
         "sample:2",
         "sample:2",

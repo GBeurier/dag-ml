@@ -2072,6 +2072,186 @@ mod tests {
         assert!(outcome.model_metrics["rmse"] < 0.05);
     }
 
+    /// Delegates to one native registration (whose controllers share their
+    /// feature store) and records every node result it returns.
+    struct Recording {
+        id: ControllerId,
+        inner: std::sync::Arc<RuntimeControllerRegistry>,
+        results: std::sync::Arc<Mutex<Vec<crate::runtime::NodeResult>>>,
+    }
+
+    impl Recording {
+        fn inner(&self) -> &dyn crate::runtime::RuntimeController {
+            self.inner.get(&self.id).unwrap()
+        }
+
+        fn record(
+            &self,
+            result: Result<crate::runtime::NodeResult>,
+        ) -> Result<crate::runtime::NodeResult> {
+            if let Ok(result) = &result {
+                self.results.lock().unwrap().push(result.clone());
+            }
+            result
+        }
+    }
+
+    impl crate::runtime::RuntimeController for Recording {
+        fn controller_id(&self) -> &ControllerId {
+            &self.id
+        }
+
+        fn invoke(&self, task: &crate::runtime::NodeTask) -> Result<crate::runtime::NodeResult> {
+            self.record(self.inner().invoke(task))
+        }
+
+        fn retain_run_resources(
+            &self,
+            run_id: &crate::RunId,
+        ) -> Result<Option<std::sync::Arc<dyn std::fmt::Debug + Send + Sync>>> {
+            self.inner().retain_run_resources(run_id)
+        }
+
+        fn requires_refit_target(&self, node: &crate::NodePlan) -> Result<bool> {
+            self.inner().requires_refit_target(node)
+        }
+
+        fn take_fitted_class_domain(
+            &self,
+            node_id: &NodeId,
+            phase: crate::Phase,
+            fold_id: Option<&FoldId>,
+        ) -> Result<Option<Vec<i64>>> {
+            self.inner()
+                .take_fitted_class_domain(node_id, phase, fold_id)
+        }
+
+        fn invoke_with_data_provider_and_prediction_ports(
+            &self,
+            task: &crate::runtime::NodeTask,
+            data_provider: &dyn RuntimeDataProvider,
+            prediction_ports: &[String],
+        ) -> Result<crate::runtime::NodeResult> {
+            self.record(self.inner().invoke_with_data_provider_and_prediction_ports(
+                task,
+                data_provider,
+                prediction_ports,
+            ))
+        }
+    }
+
+    #[test]
+    fn mixup_parents_share_their_group_safe_fit_scope_in_nested_selection() {
+        let mut request = request();
+        let augmenter = NodeId::new("augmentation:mixup").unwrap();
+        let mut graph = serde_json::to_value(&request.graph).unwrap();
+        let mut model = graph["nodes"][0].clone();
+        let mut mixup = model.clone();
+        mixup["id"] = json!(augmenter);
+        mixup["kind"] = json!("augmentation");
+        mixup["operator"] = json!("n4m:augmentation.mixup.mixup");
+        mixup["params"] = json!({"method_id": "augmentation.mixup.mixup", "alpha": 0.4, "seed": 3});
+        mixup["ports"]["outputs"] = json!([{"name": "x_out", "kind": "data", "representation": "tabular_numeric", "cardinality": "one", "description": ""}]);
+        model["ports"]["inputs"][0]["name"] = json!("x");
+        graph["nodes"] = json!([mixup, model]);
+        graph["edges"] = json!([{
+            "source": {"node_id": augmenter, "port_name": "x_out"},
+            "target": {"node_id": "model:probe", "port_name": "x"},
+            "contract": {"kind": "data", "representation": "tabular_numeric", "requires_oof": false, "requires_fold_alignment": true, "propagates_lineage": true}
+        }]);
+        request.graph = serde_json::from_value(graph).unwrap();
+        let mut binding = request
+            .campaign
+            .data_bindings
+            .remove(&request.target_node)
+            .unwrap();
+        binding[0].node_id = augmenter.clone();
+        request
+            .campaign
+            .data_bindings
+            .insert(augmenter.clone(), binding);
+        request.campaign.shape_plans.insert(
+            augmenter.clone(),
+            serde_json::from_value(json!({"node_id": augmenter,
+                "augmentation_policy": {"sample_scope": "train_only", "feature_scope": "none"}}))
+            .unwrap(),
+        );
+
+        let runtime = runtime();
+        let registry = derive_host_controller_registry(
+            &methods_estimator_host_controller_specs(&runtime).unwrap(),
+        )
+        .unwrap();
+        let mut native = RuntimeControllerRegistry::new();
+        register_methods_estimator_controllers(&mut native, runtime).unwrap();
+        let native = std::sync::Arc::new(native);
+        let results = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let mut controllers = RuntimeControllerRegistry::new();
+        for id in ["controller:n4m.augmenter", "controller:n4m.regressor"] {
+            controllers
+                .register(Box::new(Recording {
+                    id: ControllerId::new(id).unwrap(),
+                    inner: native.clone(),
+                    results: results.clone(),
+                }))
+                .unwrap();
+        }
+        let provider = provider(&[]);
+        let outcome =
+            execute_nested_selection(&request, &registry, &controllers, &provider).unwrap();
+        assert_eq!(outcome.oof.len(), 30);
+
+        let groups = &request.sample_groups;
+        let views = provider.views.lock().unwrap();
+        let mut checked = 0;
+        for result in results
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.node_id == augmenter)
+        {
+            let Some(crate::runtime::FitObservation::SampleAugmentation {
+                mixing: Some(mixing),
+                ..
+            }) = &result.lineage.fit_observation
+            else {
+                panic!("missing Mixup lineage")
+            };
+            let fold_id = result.lineage.fold_id.as_ref().unwrap();
+            let (_, fit, predict) = views
+                .iter()
+                .find(|(view_fold, _, _)| view_fold.as_ref() == Some(fold_id))
+                .unwrap();
+            let validation_groups = predict
+                .iter()
+                .map(|id| &groups[id])
+                .collect::<BTreeSet<_>>();
+            assert_eq!(mixing.len(), fit.len());
+            for mix in mixing {
+                // Origin and partner: the same fit scope, no validation group.
+                assert!(fit.contains(&mix.partner), "{fold_id}");
+                assert!(
+                    !validation_groups.contains(&groups[&mix.partner]),
+                    "{fold_id}"
+                );
+            }
+            if let Some((outer, _)) = fold_id.as_str().split_once(".inner.") {
+                let outer = outcome
+                    .outer_fold_set
+                    .folds
+                    .iter()
+                    .find(|f| f.fold_id.as_str() == outer)
+                    .unwrap();
+                assert!(mixing
+                    .iter()
+                    .all(|mix| outer.train_sample_ids.contains(&mix.partner)));
+            }
+            checked += 1;
+        }
+        // 5 outer folds x (3 candidates x 3 inner folds + 1 selected fit).
+        assert_eq!(checked, 50);
+    }
+
     #[test]
     fn outer_validation_targets_never_reach_their_inner_selection() {
         let base = run(&provider(&[]));
