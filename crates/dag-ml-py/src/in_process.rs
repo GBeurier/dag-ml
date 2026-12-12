@@ -4162,6 +4162,7 @@ mod tests {
                 artifact_handles,
                 regression_targets,
                 procedure_results,
+                operator_elapsed_ns: None,
                 lineage: LineageRecord {
                     record_id: LineageId::new(format!(
                         "lineage:{}:{:?}:{}:{}",
