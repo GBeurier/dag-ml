@@ -12,6 +12,12 @@ homepage.workspace = true
 [lib]
 crate-type = ["cdylib", "staticlib", "rlib"]
 
+[features]
+default = []
+# Release builds enable it: `dagml_methods_runtime_configure` then registers
+# the native Methods controllers of one explicit libn4m file.
+methods-runtime-dynamic = ["dag-ml-core/methods-runtime-dynamic"]
+
 [dependencies]
 dag-ml-core.workspace = true
 serde.workspace = true

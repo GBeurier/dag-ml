@@ -4893,3 +4893,57 @@ fn fixture_branch_merge_plan_json() -> Vec<u8> {
     .unwrap();
     serde_json::to_vec(&plan).unwrap()
 }
+
+fn configure_methods(path: &str) -> (DagMlStatusCode, String, String) {
+    let (mut manifests, mut error) = (DagMlString::default(), DagMlString::default());
+    let view = DagMlBytesView {
+        ptr: path.as_ptr(),
+        len: path.len(),
+    };
+    let status = unsafe { dagml_methods_runtime_configure(view, &mut manifests, &mut error) };
+    let text = |value: DagMlString| {
+        if value.ptr.is_null() {
+            return String::new();
+        }
+        let text = unsafe { CStr::from_ptr(value.ptr) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { dagml_string_free(value) };
+        text
+    };
+    (status, text(manifests), text(error))
+}
+
+#[cfg(not(feature = "methods-runtime-dynamic"))]
+#[test]
+fn methods_runtime_configure_refuses_a_build_without_native_controllers() {
+    let (status, manifests, error) = configure_methods("/opt/libn4m.so");
+    assert_eq!(status, DagMlStatusCode::VALIDATION_ERROR);
+    assert!(manifests.is_empty());
+    assert!(error.contains("methods-runtime-dynamic"), "{error}");
+}
+
+#[cfg(feature = "methods-runtime-dynamic")]
+#[test]
+fn methods_runtime_configure_returns_the_native_controller_manifests() {
+    let (status, _, error) = configure_methods("libn4m.so");
+    assert_eq!(status, DagMlStatusCode::VALIDATION_ERROR);
+    assert!(error.contains("absolute"), "{error}");
+    let library = std::env::var("N4M_LIBRARY_PATH")
+        .expect("native Methods C ABI tests require an explicit N4M_LIBRARY_PATH");
+    let (status, manifests, error) = configure_methods(&library);
+    assert_eq!(status, DagMlStatusCode::OK, "{error}");
+    let manifests: Vec<dag_ml_core::ControllerManifest> = serde_json::from_str(&manifests).unwrap();
+    for id in ["controller:n4m.regressor", "controller:n4m.splitter"] {
+        assert!(
+            manifests.iter().any(|m| m.controller_id.as_str() == id),
+            "{id}"
+        );
+    }
+    // The configured controllers join every host registry.
+    let mut registry = RuntimeControllerRegistry::new();
+    register_configured_methods_controllers(&mut registry).unwrap();
+    assert!(registry
+        .get(&dag_ml_core::ControllerId::new("controller:n4m.regressor").unwrap())
+        .is_some());
+}

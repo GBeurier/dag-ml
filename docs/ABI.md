@@ -232,7 +232,10 @@ selection evidence; `dagml_align_named_source_rows_json` joins sources by identi
 
 `dagml_last_error_json` and `dagml_last_error_code` read the calling thread's last
 recorded error. Success does not clear it. `dagml_init_tracing` installs tracing
-once and does not change callback ownership. Data-provider Arrow exports and the
+once and does not change callback ownership. `dagml_methods_runtime_configure`
+(builds with the `methods-runtime-dynamic` feature) configures one absolute
+libn4m file for the process and returns the native Methods controller manifests;
+every later execution registers those controllers beside the host bindings. Data-provider Arrow exports and the
 controller `describe`, `clone_with`, `fit` and `predict` slots are reserved for
 specialized adapters: this crate schedules through `invoke`, `materialize` and
 `make_view` and does not currently call those reserved slots.

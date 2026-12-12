@@ -1610,3 +1610,28 @@ for line in sys.stdin:
     drop(controller);
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[cfg(not(feature = "methods-runtime-dynamic"))]
+#[test]
+fn methods_library_refuses_a_cli_without_native_controllers() {
+    let error = process_adapter::configure_methods_runtime(Path::new("/opt/libn4m.so"))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("methods-runtime-dynamic"), "{error}");
+}
+
+#[cfg(feature = "methods-runtime-dynamic")]
+#[test]
+fn methods_library_serves_native_controllers_beside_the_process_adapter() {
+    assert!(process_adapter::configure_methods_runtime(Path::new("libn4m.so")).is_err());
+    let library = std::env::var_os("N4M_LIBRARY_PATH")
+        .expect("native Methods CLI tests require an explicit N4M_LIBRARY_PATH");
+    process_adapter::configure_methods_runtime(Path::new(&library)).unwrap();
+    let registry = process_adapter::native_methods_controllers().unwrap();
+    for id in ["controller:n4m.regressor", "controller:n4m.splitter"] {
+        assert!(
+            registry.get(&ControllerId::new(id).unwrap()).is_some(),
+            "{id}"
+        );
+    }
+}

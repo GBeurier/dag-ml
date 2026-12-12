@@ -1242,6 +1242,8 @@ unsafe fn build_phase_controller_registry(
             .register(Box::new(controller))
             .map_err(|error| validation_error(error_out, error))?;
     }
+    crate::register_configured_methods_controllers(&mut registry)
+        .map_err(|error| validation_error(error_out, error))?;
     Ok(registry)
 }
 

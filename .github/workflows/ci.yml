@@ -394,7 +394,7 @@ jobs:
       - name: Install R dependencies
         run: Rscript -e 'install.packages(c("jsonlite", "digest"), repos = "https://cloud.r-project.org")'
       - name: Build DAG-ML C ABI
-        run: cargo build -p dag-ml-capi --release
+        run: cargo build -p dag-ml-capi --release --features methods-runtime-dynamic
       - name: Build R source package
         run: |
           mkdir -p target/r
@@ -428,7 +428,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install --yes octave octave-dev
       - name: Build native MATLAB/Octave bridges
         run: |
-          cargo build -p dag-ml-capi --release
+          cargo build -p dag-ml-capi --release --features methods-runtime-dynamic
           mkoctfile --mex bindings/matlab/native/task_training_loss_binding.c \
             -o bindings/matlab/+dagml/taskTrainingLossBindingNative.mex
           mkoctfile --mex bindings/matlab/native/execution_plan_phase.c \

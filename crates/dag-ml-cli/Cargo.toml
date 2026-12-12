@@ -9,6 +9,12 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 
+[features]
+default = []
+# Release builds enable it: `--methods-library` then serves the native Methods
+# controllers in-process beside the process adapter.
+methods-runtime-dynamic = ["dag-ml-core/methods-runtime-dynamic"]
+
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
@@ -22,5 +28,6 @@ tracing-subscriber.workspace = true
 sha2.workspace = true
 # The fresh-process replay test configures libn4m explicitly, so CLI test
 # targets use the dynamic runtime. A linked CLI binary is built without
-# dev-dependencies: `--features dag-ml-core/methods-runtime-linked`.
+# dev-dependencies: `--features dag-ml-core/methods-runtime-linked` (without
+# this crate's `methods-runtime-dynamic` feature).
 n4m = { version = "0.6", default-features = false, features = ["dynamic"] }

@@ -1019,6 +1019,38 @@ pub(super) fn require_portable_process_adapter(adapter: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Native Methods runtime selected by `--methods-library`.
+#[cfg(feature = "methods-runtime-dynamic")]
+static METHODS_RUNTIME: std::sync::OnceLock<dag_ml_core::MethodsRuntime> =
+    std::sync::OnceLock::new();
+
+pub(super) fn configure_methods_runtime(library: &Path) -> Result<()> {
+    #[cfg(feature = "methods-runtime-dynamic")]
+    {
+        let runtime = dag_ml_core::MethodsRuntime::configure(library)
+            .map_err(|error| anyhow::anyhow!("--methods-library: {error}"))?;
+        let _ = METHODS_RUNTIME.set(runtime);
+        Ok(())
+    }
+    #[cfg(not(feature = "methods-runtime-dynamic"))]
+    bail!(
+        "--methods-library `{}` needs a CLI built with the `methods-runtime-dynamic` feature",
+        library.display()
+    )
+}
+
+/// The configured native Methods controllers (`--methods-library`), or an
+/// empty registry. The process adapter serves every other plan controller.
+pub(super) fn native_methods_controllers() -> Result<RuntimeControllerRegistry> {
+    #[allow(unused_mut)]
+    let mut registry = RuntimeControllerRegistry::new();
+    #[cfg(feature = "methods-runtime-dynamic")]
+    if let Some(runtime) = METHODS_RUNTIME.get() {
+        dag_ml_core::register_methods_native_controllers(&mut registry, runtime.clone())?;
+    }
+    Ok(registry)
+}
+
 fn process_runtime_controllers(
     plan: &dag_ml_core::ExecutionPlan,
     adapter: PathBuf,
@@ -1041,8 +1073,11 @@ pub(super) fn process_runtime_controllers_for_ids<'a>(
 ) -> Result<RuntimeControllerRegistry> {
     let description = validate_process_adapter_description(&adapter, ProcessAdapterMode::OneShot)?;
     validate_process_adapter_execution_capabilities(&adapter, &description, false, scheduler)?;
-    let mut registry = RuntimeControllerRegistry::new();
+    let mut registry = native_methods_controllers()?;
     for controller_id in controller_ids {
+        if registry.get(controller_id).is_some() {
+            continue;
+        }
         registry.register(Box::new(ProcessRuntimeController {
             id: controller_id.clone(),
             adapter: adapter.clone(),
@@ -1090,8 +1125,11 @@ pub(super) fn persistent_process_runtime_controllers_for_ids<'a>(
     validate_process_runtime_config(true, &config)?;
     let description = validate_process_adapter_description(&adapter, ProcessAdapterMode::Jsonl)?;
     validate_process_adapter_execution_capabilities(&adapter, &description, true, scheduler)?;
-    let mut registry = RuntimeControllerRegistry::new();
+    let mut registry = native_methods_controllers()?;
     for controller_id in controller_ids {
+        if registry.get(controller_id).is_some() {
+            continue;
+        }
         let mut sessions = Vec::with_capacity(config.process_workers);
         for worker_index in 0..config.process_workers {
             sessions.push(Mutex::new(PersistentProcessSession::spawn(
