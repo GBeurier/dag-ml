@@ -1926,6 +1926,11 @@ pub(super) fn validate_fit_observation(
                 mixing,
             },
         ) => {
+            if !task.node_plan.appends_samples() {
+                return Err(invalid(
+                    "only an augmenter declaring `appends_samples` under the appending policy may generate rows",
+                ));
+            }
             if *generated_count != samples.len() {
                 return Err(invalid(
                     "an appending augmenter generates exactly one row per fit-view origin",

@@ -292,6 +292,23 @@ pub struct NodePlan {
 }
 
 impl NodePlan {
+    /// Whether this node appends generated rows: an augmenter whose
+    /// controller declares [`ControllerCapability::AppendsSamples`] under the
+    /// appending policy pair (sample scope `train_only`, feature scope `none`).
+    pub fn appends_samples(&self) -> bool {
+        use crate::policy::AugmentationScope::{None as NoScope, TrainOnly};
+        self.kind == NodeKind::Augmentation
+            && self
+                .controller_capabilities
+                .contains(&ControllerCapability::AppendsSamples)
+            && self.shape_plan.as_ref().is_some_and(|shape| {
+                (
+                    shape.augmentation_policy.sample_scope,
+                    shape.augmentation_policy.feature_scope,
+                ) == (TrainOnly, NoScope)
+            })
+    }
+
     pub fn training_losses_for_phase(
         &self,
         phase: Phase,
@@ -343,21 +360,15 @@ pub struct PhaseExecutionSchedule {
 }
 
 impl ExecutionPlan {
-    /// Rows appended by an augmenter reach only consumers that keep them: no
-    /// sample filter and no second appending augmenter downstream (one copy
-    /// per origin), and no data merge with a branch that lacks them.
+    /// Rows appended by an augmenter (see [`NodePlan::appends_samples`])
+    /// reach only consumers that keep them: no sample filter and no second
+    /// appending augmenter downstream (one copy per origin), and no data merge
+    /// with a branch that lacks them. In-place augmenters compose freely.
     fn validate_appended_row_order(&self) -> Result<()> {
-        use crate::policy::AugmentationScope::{None as NoScope, TrainOnly};
         let appends = |node_id: &NodeId| {
-            self.node_plans.get(node_id).is_some_and(|plan| {
-                plan.kind == NodeKind::Augmentation
-                    && plan.shape_plan.as_ref().is_some_and(|shape| {
-                        (
-                            shape.augmentation_policy.sample_scope,
-                            shape.augmentation_policy.feature_scope,
-                        ) == (TrainOnly, NoScope)
-                    })
-            })
+            self.node_plans
+                .get(node_id)
+                .is_some_and(NodePlan::appends_samples)
         };
         let data_edges = self
             .graph_plan

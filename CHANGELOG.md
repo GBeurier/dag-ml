@@ -24,19 +24,32 @@ is a minor release: 0.8 readers refuse documents that carry the new fields.
 - **Fit-scope observations.** `NodeResult.lineage.fit_observation` records a
   sample filter's removed rows or an augmenter's generated rows. An appending
   augmenter must generate exactly one row per fit-view origin.
-- **Appending augmentation.** The augmentation policy pair is now the mode:
-  `(sample_scope none, feature_scope train_only)` perturbs fit rows in place
-  (unchanged); `(train_only, none)` appends one generated row per fit row, with
-  identities `aug:` + the first 32 hex digits of
+- **Appending augmentation.** Appending is declared by the augmenter: a
+  controller manifest with the new capability `appends_samples` appends one
+  generated row per fit-view origin under the policy pair
+  `(sample_scope train_only, feature_scope none)`, with identities `aug:` +
+  the first 32 hex digits of
   SHA-256(`dagml.generated_sample.v1\0` node `\0` origin [`\0` partner]).
-  Every other pair, including the default, is refused before any Methods call.
+  Only such a controller may report generated rows. Augmenters without the
+  capability, including every existing host augmenter, keep their behaviour
+  and composition whatever their policy pair.
   Generated rows are fitted only; scoring, validation and prediction rows are
   unchanged. Mixup appends with native parent lineage (partners always in the
   fit scope) and is refused for classifiers and in place. A sample filter, a
   second appending augmenter or a merge with non-augmented rows downstream of
-  an appending augmenter is refused at plan time. The shared fixture
+  an appending augmenter is refused at plan time; the rule does not apply to
+  in-place augmenters. The shared fixture
   `examples/fixtures/augmentation/append_population.v1.json` proves the same
   fitted population in Rust and JS/WASM.
+- **Behaviour change for the native Methods augmenter.** The native
+  `controller:n4m.augmenter` declares `appends_samples`, and its policy pair is
+  now its mode: `(none, train_only)` perturbs the fit rows in place, and
+  `(train_only, none)` appends one copy per origin, matching the nirs4all
+  `sample_augmentation` semantics. In 0.8 it ignored the policy and always
+  perturbed in place, so a compat `sample_augmentation` step (which writes
+  `(train_only, none)`) on a native augmenter now fits the raw rows plus their
+  generated copies. Every other pair, including the default, is refused
+  before any Methods call.
 - **Per-node timings.** `TrainingOutcome.node_timings` lists each controller
   call (node, phase, variant, fold) with DAG-ML's monotonic `elapsed_ns` and
   the optional controller-reported `operator_elapsed_ns`

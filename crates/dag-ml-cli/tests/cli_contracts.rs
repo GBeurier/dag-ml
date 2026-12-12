@@ -368,6 +368,68 @@ fn cli_compiles_pipeline_dsl_to_graph() {
     );
 }
 
+/// The shape-plan example with its augmentation step duplicated: in-place
+/// host augmenters compose, while a controller declaring `appends_samples`
+/// refuses a second appending augmenter downstream (one copy per origin).
+#[test]
+fn cli_dsl_plan_appended_row_rule_applies_only_to_declared_appending_augmenters() {
+    let root = repo_root();
+    let mut dsl: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(root.join("examples/pipeline_dsl_shape_plan.json")).unwrap(),
+    )
+    .unwrap();
+    let steps = dsl["steps"].as_array_mut().unwrap();
+    let mut second = steps[0].clone();
+    second["id"] = json!("augment:synthetic.second");
+    steps.insert(1, second);
+    let mut manifests: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(root.join("examples/controller_manifests.json")).unwrap(),
+    )
+    .unwrap();
+    let dir = std::env::temp_dir();
+    let tag = format!("{}_{}", std::process::id(), unique_suffix());
+    let dsl_path = dir.join(format!("dag_ml_cli_dsl_two_augmenters_{tag}.json"));
+    std::fs::write(&dsl_path, serde_json::to_vec(&dsl).unwrap()).unwrap();
+    let build = |manifests: &serde_json::Value, name: &str| {
+        let controllers = dir.join(format!("dag_ml_cli_{name}_{tag}.json"));
+        std::fs::write(&controllers, serde_json::to_vec(manifests).unwrap()).unwrap();
+        let output = Command::new(cli())
+            .current_dir(&root)
+            .args(["build-pipeline-dsl-plan", "--dsl"])
+            .arg(&dsl_path)
+            .arg("--controllers")
+            .arg(&controllers)
+            .args(["--plan-id", "plan:cli.dsl.two.augmenters", "--output"])
+            .arg(dir.join(format!("dag_ml_cli_{name}_plan_{tag}.json")))
+            .output()
+            .expect("failed to run dag-ml-cli build-pipeline-dsl-plan");
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let (in_place, stderr) = build(&manifests, "in_place");
+    assert!(in_place, "in-place host augmenters must compose: {stderr}");
+    let augmenter = manifests
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|manifest| manifest["controller_id"] == "controller:augmentation.mock")
+        .unwrap();
+    augmenter["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("appends_samples"));
+    let (appending, stderr) = build(&manifests, "appending");
+    assert!(!appending);
+    assert!(
+        stderr.contains(
+            "node `augment:synthetic.second` is a second appending augmenter downstream of appending augmenter `augment:synthetic`"
+        ),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn cli_builds_dsl_plan_with_registry_inferred_minimal_alias_kind() {
     let root = repo_root();

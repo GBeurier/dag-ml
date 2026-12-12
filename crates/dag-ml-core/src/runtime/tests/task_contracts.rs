@@ -669,7 +669,9 @@ fn fit_observations_are_bound_to_the_ordered_training_view() {
     }
 
     task.node_plan.kind = NodeKind::Augmentation;
-    // One generated row per fit-view origin, each with a fit-view partner.
+    // One generated row per fit-view origin, each with a fit-view partner,
+    // and only from a controller declaring `appends_samples` that runs
+    // under the appending policy.
     let mix = |partner: SampleId, primary_weight| FitObservation::SampleAugmentation {
         generated_count: 3,
         mixing: Some(vec![
@@ -680,6 +682,16 @@ fn fit_observations_are_bound_to_the_ordered_training_view() {
             3
         ]),
     };
+    assert!(check(&mix(ids[0].clone(), 0.5), &task).is_err());
+    task.node_plan.shape_plan = Some(
+        serde_json::from_value(serde_json::json!({"node_id": task.node_plan.node_id,
+            "augmentation_policy": {"sample_scope": "train_only", "feature_scope": "none"}}))
+        .unwrap(),
+    );
+    assert!(check(&mix(ids[0].clone(), 0.5), &task).is_err());
+    task.node_plan
+        .controller_capabilities
+        .insert(crate::ControllerCapability::AppendsSamples);
     check(&mix(ids[0].clone(), 0.5), &task).unwrap();
     assert!(check(&mix(outside, 0.5), &task).is_err());
     assert!(check(&mix(ids[0].clone(), f64::NAN), &task).is_err());

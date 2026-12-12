@@ -252,6 +252,11 @@ pub fn n4m_host_controller_specs(manifest_json: &str) -> Result<Vec<HostControll
             });
             spec.output_ports = Some(outputs);
         }
+        if role == N4mRole::Augmenter {
+            // The policy selects in-place or appended rows (one per origin).
+            spec.added_capabilities
+                .insert(ControllerCapability::AppendsSamples);
+        }
         if matches!(
             role,
             N4mRole::Transformer | N4mRole::Selector | N4mRole::Regressor | N4mRole::Classifier

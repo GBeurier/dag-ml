@@ -52,6 +52,11 @@ pub enum ControllerCapability {
     /// `REFIT` scheduler support: a controller must opt in to the archive
     /// boundary and attest that no host-sidecar state is required.
     SupportsPortableFullRefit,
+    /// Augmenter that appends one generated row per fit-view origin when its
+    /// augmentation policy is sample scope `train_only`, feature scope `none`.
+    /// Without it, an augmenter transforms its rows in place whatever the
+    /// policy, and only a declaring controller may report generated rows.
+    AppendsSamples,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]

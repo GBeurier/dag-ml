@@ -429,6 +429,7 @@ CONTROLLER_CAPABILITIES = {
     "performs_internal_tuning",
     "trains_aggregation",
     "supports_portable_full_refit",
+    "appends_samples",
 }
 MISSINGNESS_POLICIES = {
     "strict",
