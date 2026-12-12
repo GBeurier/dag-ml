@@ -807,6 +807,8 @@ impl NestedSelectionRequest {
         node.params.extend(candidate.params.clone());
         let mut campaign = self.campaign.clone();
         campaign.split_invocation = Some(SplitInvocation {
+            split_record: None,
+            refit_scope: Default::default(),
             id: format!("split:{}", fold_set.id),
             controller_id: None,
             leakage_policy: Default::default(),

@@ -170,6 +170,34 @@
       "default": {},
       "additionalProperties": true
     },
+    "node_timings": {
+      "description": "Controller call durations of the selected run, in execution order. Diagnostic only: excluded from outcome_fingerprint.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["node_id", "phase", "elapsed_ns"],
+        "properties": {
+          "node_id": { "type": "string", "minLength": 1 },
+          "phase": { "type": "string" },
+          "variant_id": { "type": "string", "minLength": 1 },
+          "fold_id": { "type": "string", "minLength": 1 },
+          "elapsed_ns": { "type": "integer", "minimum": 0 },
+          "operator_elapsed_ns": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "holdout": {
+      "description": "Present for a holdout_train REFIT scope. independent_test is true only with one variant and no tuner or HPO campaign; otherwise the holdout score is a selection score.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fold_id", "independent_test"],
+      "properties": {
+        "fold_id": { "type": "string", "minLength": 1 },
+        "independent_test": { "type": "boolean" },
+        "split_method_id": { "type": "string", "minLength": 1 }
+      }
+    },
     "outcome_fingerprint": { "$ref": "#/$defs/sha256" }
   },
   "$defs": {

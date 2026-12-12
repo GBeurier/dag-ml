@@ -226,6 +226,7 @@ impl RuntimeController for BranchScopeRecordingController {
             fit_influence_diagnostics: Vec::new(),
             regression_targets: Vec::new(),
             procedure_results: Vec::new(),
+            operator_elapsed_ns: None,
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{}:{fold_label}",
@@ -329,6 +330,7 @@ impl RuntimeController for OverlapEmittingController {
             fit_influence_diagnostics: Vec::new(),
             regression_targets: Vec::new(),
             procedure_results: Vec::new(),
+            operator_elapsed_ns: None,
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{}:{fold_label}",
@@ -442,6 +444,8 @@ fn fanned_out_branches_each_fit_cv_only_their_partition() {
         leakage_policy: Default::default(),
         aggregation_policy: Default::default(),
         split_invocation: Some(SplitInvocation {
+            split_record: None,
+            refit_scope: Default::default(),
             id: "split:fanout.scope".to_string(),
             controller_id: None,
             leakage_policy: Default::default(),
@@ -672,6 +676,8 @@ fn concat_merge_reassembles_disjoint_branch_oof_into_full_universe() {
         leakage_policy: Default::default(),
         aggregation_policy: Default::default(),
         split_invocation: Some(SplitInvocation {
+            split_record: None,
+            refit_scope: Default::default(),
             id: "split:merge.scope".to_string(),
             controller_id: None,
             leakage_policy: Default::default(),
@@ -876,6 +882,8 @@ fn concat_merge_rejects_overlapping_branch_predictions() {
         leakage_policy: Default::default(),
         aggregation_policy: Default::default(),
         split_invocation: Some(SplitInvocation {
+            split_record: None,
+            refit_scope: Default::default(),
             id: "split:merge.overlap".to_string(),
             controller_id: None,
             leakage_policy: Default::default(),
@@ -980,6 +988,7 @@ impl RuntimeController for SilentBranchController {
             fit_influence_diagnostics: Vec::new(),
             regression_targets: Vec::new(),
             procedure_results: Vec::new(),
+            operator_elapsed_ns: None,
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{}:{fold_label}",
@@ -1151,6 +1160,7 @@ impl RuntimeController for ScoringBranchController {
             fit_influence_diagnostics: Vec::new(),
             regression_targets,
             procedure_results: Vec::new(),
+            operator_elapsed_ns: None,
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{}:{variant_label}:{fold_label}",
@@ -1281,6 +1291,8 @@ fn scoring_merge_plan_and_provider(
         leakage_policy: Default::default(),
         aggregation_policy: Default::default(),
         split_invocation: Some(SplitInvocation {
+            split_record: None,
+            refit_scope: Default::default(),
             id: format!("split:{plan_id}"),
             controller_id: None,
             leakage_policy: Default::default(),
@@ -1636,6 +1648,8 @@ fn empty_intersection_plan_and_provider() -> (ExecutionPlan, InMemoryDataProvide
         leakage_policy: Default::default(),
         aggregation_policy: Default::default(),
         split_invocation: Some(SplitInvocation {
+            split_record: None,
+            refit_scope: Default::default(),
             id: "split:fanout.empty".to_string(),
             controller_id: None,
             leakage_policy: Default::default(),

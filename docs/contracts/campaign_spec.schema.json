@@ -328,6 +328,20 @@
             { "$ref": "#/$defs/fold_set" },
             { "type": "null" }
           ]
+        },
+        "split_record": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["task_fingerprint", "fold_set_fingerprint"],
+          "properties": {
+            "method_id": { "type": "string" },
+            "task_fingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+            "fold_set_fingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+          }
+        },
+        "refit_scope": {
+          "description": "REFIT training universe. holdout_train (exactly one resampled fold) refits on that fold's training rows only; omitted for full_train.",
+          "enum": ["full_train", "holdout_train"]
         }
       }
     },

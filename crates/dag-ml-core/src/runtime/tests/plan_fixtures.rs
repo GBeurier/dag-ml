@@ -156,6 +156,8 @@ pub(super) fn observation_prediction_runtime_plan() -> ExecutionPlan {
         leakage_policy: Default::default(),
         aggregation_policy: Default::default(),
         split_invocation: Some(SplitInvocation {
+            split_record: None,
+            refit_scope: Default::default(),
             id: "split:single".to_string(),
             controller_id: None,
             leakage_policy: Default::default(),
@@ -279,6 +281,8 @@ pub(super) fn live_group_oof_runtime_plan() -> ExecutionPlan {
         leakage_policy: leakage_policy.clone(),
         aggregation_policy: Default::default(),
         split_invocation: Some(SplitInvocation {
+            split_record: None,
+            refit_scope: Default::default(),
             id: "split:live.group.oof".to_string(),
             controller_id: None,
             leakage_policy,
@@ -865,6 +869,8 @@ pub(super) fn grouped_oof_campaign(fold_set: FoldSet) -> CampaignSpec {
         leakage_policy: leakage_policy.clone(),
         aggregation_policy: AggregationPolicy::default(),
         split_invocation: Some(SplitInvocation {
+            split_record: None,
+            refit_scope: Default::default(),
             id: "split:outer.grouped-repetition".to_string(),
             controller_id: None,
             leakage_policy,
@@ -908,6 +914,8 @@ pub(super) fn oof_edge_campaign() -> CampaignSpec {
         leakage_policy: Default::default(),
         aggregation_policy: Default::default(),
         split_invocation: Some(SplitInvocation {
+            split_record: None,
+            refit_scope: Default::default(),
             id: "split:outer".to_string(),
             controller_id: None,
             leakage_policy: Default::default(),
@@ -930,6 +938,8 @@ pub(super) fn parallel_stress_campaign() -> CampaignSpec {
         leakage_policy: Default::default(),
         aggregation_policy: Default::default(),
         split_invocation: Some(SplitInvocation {
+            split_record: None,
+            refit_scope: Default::default(),
             id: "split:parallel.stress".to_string(),
             controller_id: None,
             leakage_policy: Default::default(),

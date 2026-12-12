@@ -1408,6 +1408,45 @@ pub struct AugmentationMix {
     pub primary_weight: f64,
 }
 
+/// Identity of the row an appending augmenter node generated from `origin`
+/// (and its mixing `partner`): `aug:` and the first 32 hex digits of
+/// SHA-256(`dagml.generated_sample.v1\0` node `\0` origin [`\0` partner]).
+/// It depends only on sample identities, never on a row position or fold.
+pub fn generated_sample_id(
+    node_id: &NodeId,
+    origin: &SampleId,
+    partner: Option<&SampleId>,
+) -> crate::Result<SampleId> {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"dagml.generated_sample.v1\0");
+    hasher.update(node_id.as_str().as_bytes());
+    hasher.update(b"\0");
+    hasher.update(origin.as_str().as_bytes());
+    if let Some(partner) = partner {
+        hasher.update(b"\0");
+        hasher.update(partner.as_str().as_bytes());
+    }
+    let digest = format!("{:x}", hasher.finalize());
+    SampleId::new(format!("aug:{}", &digest[..32]))
+}
+
+/// Generated identities of an appending augmentation observation over its
+/// ordered fit view: one row per origin, in origin order.
+pub(crate) fn generated_sample_ids(
+    node_id: &NodeId,
+    origins: &[SampleId],
+    mixing: Option<&[AugmentationMix]>,
+) -> crate::Result<Vec<SampleId>> {
+    origins
+        .iter()
+        .enumerate()
+        .map(|(row, origin)| {
+            generated_sample_id(node_id, origin, mixing.map(|mixing| &mixing[row].partner))
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LineageRecord {

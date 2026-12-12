@@ -1383,6 +1383,20 @@ pub trait RuntimeController: Send + Sync {
             task.task_id
         )))
     }
+
+    /// Campaign split: return row indices into `task.sample_ids`. DAG-ML maps
+    /// them to a validated FoldSet (see [`crate::materialize_training_split`]).
+    fn invoke_split(
+        &self,
+        task: &crate::SplitControllerTask,
+        _data_provider: &dyn RuntimeDataProvider,
+    ) -> Result<crate::SplitControllerResult> {
+        Err(DagMlError::RuntimeValidation(format!(
+            "runtime controller `{}` does not implement campaign split `{}`",
+            self.controller_id(),
+            task.split_id
+        )))
+    }
 }
 
 /// Per-campaign tuner state. Deliberately no `Send` or `Sync` supertrait:
@@ -1689,6 +1703,34 @@ pub(crate) fn output_data_view_for_port(
             if let Some(ids) = view.sample_ids.as_mut() {
                 ids.retain(|id| !removed.contains(id));
             }
+            Some(stable_json_fingerprint(observation)?)
+        }
+        // Appended rows join the downstream fitting view after their origins,
+        // under identities minted from those origins (one row per origin).
+        Some(
+            observation @ FitObservation::SampleAugmentation {
+                generated_count,
+                mixing,
+            },
+        ) if matches!(
+            view.partition,
+            DataRequestPartition::FoldTrain | DataRequestPartition::FullTrain
+        ) =>
+        {
+            let ids = view.sample_ids.as_mut().ok_or_else(|| {
+                DagMlError::RuntimeValidation(format!(
+                    "augmenter `{}` appended rows to an unordered fit view",
+                    task.node_plan.node_id
+                ))
+            })?;
+            if *generated_count != ids.len() {
+                return Err(DagMlError::RuntimeValidation(format!(
+                    "augmenter `{}` must generate one row per fit-view origin",
+                    task.node_plan.node_id
+                )));
+            }
+            let generated = generated_sample_ids(&task.node_plan.node_id, ids, mixing.as_deref())?;
+            ids.extend(generated);
             Some(stable_json_fingerprint(observation)?)
         }
         _ => None,

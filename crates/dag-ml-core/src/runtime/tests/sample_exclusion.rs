@@ -792,6 +792,7 @@ impl RuntimeController for TargetMissingProbeController {
             fit_influence_diagnostics: Vec::new(),
             regression_targets,
             procedure_results: Vec::new(),
+            operator_elapsed_ns: None,
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{}:{:?}:{fold_label}:target_missing",
@@ -1042,6 +1043,7 @@ fn target_missing_rows_in_a_controller_result_are_refused() {
         fit_influence_diagnostics: Vec::new(),
         regression_targets: Vec::new(),
         procedure_results: Vec::new(),
+        operator_elapsed_ns: None,
         lineage: ctx
             .lineage
             .records()

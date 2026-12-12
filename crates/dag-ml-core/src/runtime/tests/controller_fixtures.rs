@@ -49,6 +49,7 @@ impl RuntimeController for VariantProbeController {
             fit_influence_diagnostics: Vec::new(),
             regression_targets: Vec::new(),
             procedure_results: Vec::new(),
+            operator_elapsed_ns: None,
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{}:{:?}:{variant_label}",
@@ -130,6 +131,7 @@ impl RuntimeController for ShapeDataController {
             fit_influence_diagnostics: Vec::new(),
             regression_targets: Vec::new(),
             procedure_results: Vec::new(),
+            operator_elapsed_ns: None,
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{}:{:?}:{}:shape",
@@ -221,6 +223,7 @@ impl RuntimeController for DataViewProbeController {
             fit_influence_diagnostics: Vec::new(),
             regression_targets: Vec::new(),
             procedure_results: Vec::new(),
+            operator_elapsed_ns: None,
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{}:{:?}:{}:probe",
@@ -358,6 +361,7 @@ impl RuntimeController for MockController {
             fit_influence_diagnostics: Vec::new(),
             regression_targets: Vec::new(),
             procedure_results: Vec::new(),
+            operator_elapsed_ns: None,
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{}:{:?}:{variant_label}:{fold_label}",
@@ -596,6 +600,7 @@ impl RuntimeController for ReplayMockController {
             fit_influence_diagnostics: Vec::new(),
             regression_targets: Vec::new(),
             procedure_results: Vec::new(),
+            operator_elapsed_ns: None,
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:replay:{}:{:?}",

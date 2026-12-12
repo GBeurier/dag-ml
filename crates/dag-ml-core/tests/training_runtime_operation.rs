@@ -756,6 +756,7 @@ impl RuntimeController for TrainingController {
             fit_influence_diagnostics: Vec::new(),
             regression_targets,
             procedure_results: Vec::new(),
+            operator_elapsed_ns: None,
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{}:{}:{}:{}",
@@ -8956,4 +8957,105 @@ fn core_transport_roundtrip(input: &[u8], manifest: &serde_json::Value) -> CoreT
         if requires_v3 { "0.4.6" } else { "0.4.3" }
     );
     response
+}
+
+#[test]
+fn holdout_refit_scope_selects_on_the_holdout_and_refits_on_its_training_rows_only() {
+    let mut fixture = fixture(true, false);
+    {
+        let split = fixture.request.campaign.split_invocation.as_mut().unwrap();
+        let fold_set = split.fold_set.as_mut().unwrap();
+        // fold:0 validates sample:1-2 and trains on sample:3-4.
+        fold_set.folds.truncate(1);
+        fold_set.partition_mode = FoldPartitionMode::Resampled;
+        split.refit_scope = RefitScope::HoldoutTrain;
+    }
+    rebuild(&mut fixture);
+    let train = vec![sample("sample:3"), sample("sample:4")];
+    let refit_influence = fixture
+        .influence
+        .entries
+        .iter()
+        .filter(|entry| entry.scope_id.starts_with("refit:"))
+        .collect::<Vec<_>>();
+    assert!(!refit_influence.is_empty());
+    for entry in refit_influence {
+        assert_eq!(entry.physical_sample_ids, train, "{}", entry.scope_id);
+    }
+
+    let execute = |fixture: &Fixture| {
+        let state = Arc::new(CallState::default());
+        *state.refit_sample_ids.lock().unwrap() = Some(train.clone());
+        let mut store = InMemoryArtifactStore::new();
+        let outcome = run(fixture, state.clone(), &provider(fixture), &mut store).unwrap();
+        (outcome, state)
+    };
+    let (outcome, state) = execute(&fixture);
+    // SELECT ranked both variants on the single holdout fold.
+    assert_eq!(outcome.selected_variant_id, fixture.preferred);
+    assert!(outcome.score_set.reports.iter().any(|report| report
+        .fold_id
+        .as_ref()
+        .map(FoldId::as_str)
+        == Some("avg")
+        && report.row_count == 2));
+    let holdout = outcome.holdout.as_ref().unwrap();
+    assert_eq!(holdout.fold_id.as_str(), "fold:0");
+    assert!(
+        !holdout.independent_test,
+        "two candidates were selected on it"
+    );
+    assert_eq!(state.count(Phase::Refit, "model:base"), 1);
+
+    // Timings are present, ordered per call, and outside the fingerprint.
+    // The selected run's calls: its FIT_CV fold and its REFIT.
+    assert_eq!(
+        outcome
+            .node_timings
+            .iter()
+            .map(|timing| (timing.phase, timing.fold_id.as_ref().map(FoldId::as_str)))
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([(Phase::FitCv, Some("fold:0")), (Phase::Refit, None)])
+    );
+    let (again, _) = execute(&fixture);
+    assert_eq!(outcome.outcome_fingerprint, again.outcome_fingerprint);
+    let mut untimed = outcome.clone();
+    untimed.node_timings = NodeTimings::default();
+    assert_eq!(
+        untimed.compute_fingerprint().unwrap(),
+        outcome.outcome_fingerprint
+    );
+    TrainingOutcome::from_json(&serde_json::to_string(&outcome).unwrap()).unwrap();
+
+    // One candidate: the holdout score is an independent test score.
+    for dimension in &mut fixture.request.campaign.generation.dimensions {
+        dimension.choices.truncate(1);
+    }
+    rebuild(&mut fixture);
+    let (single, _) = execute(&fixture);
+    assert!(single.holdout.unwrap().independent_test);
+}
+
+#[test]
+fn holdout_refit_scope_requires_exactly_one_resampled_fold() {
+    let mut fixture = fixture(true, false);
+    fixture
+        .request
+        .campaign
+        .split_invocation
+        .as_mut()
+        .unwrap()
+        .refit_scope = RefitScope::HoldoutTrain;
+    fixture.request.request_fingerprint = "0".repeat(64);
+    let error = fixture
+        .request
+        .compute_fingerprint()
+        .and_then(|fingerprint| {
+            fixture.request.request_fingerprint = fingerprint;
+            fixture.request.validate()
+        });
+    assert!(error
+        .unwrap_err()
+        .to_string()
+        .contains("exactly one resampled holdout fold"));
 }

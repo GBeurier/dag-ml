@@ -20,7 +20,7 @@
   "artifacts": [
     {
       "path": "docs/contracts/campaign_spec.schema.json",
-      "sha256": "29bc8915ae98e56712673c37ccb0e3cdd3bf1ee6b9786d64c0ac2a9fc668df39",
+      "sha256": "f7219cf9c29aeca87c5bf401603e1ee1f5758eec5eb4b960bf8b7a231c607b50",
       "kind": "schema_dependency"
     },
     {
@@ -120,7 +120,7 @@
     },
     {
       "path": "docs/contracts/node_result.schema.json",
-      "sha256": "6b44ba6bbf539c32af76237b454de0f14ff83f8cb777b4e2ab6a87e9c8183865",
+      "sha256": "a6b78b852539bc79882bd85c8650623980fd58b18e86dbd1269074bb7e7e31ee",
       "kind": "schema_dependency"
     },
     {
@@ -473,5 +473,5 @@
       ]
     }
   ],
-  "pack_checksum": "a801fccafe4d3bc48d522ab7c3e6cd1ab6c14606ea436f30bea1ae2ee372a80f"
+  "pack_checksum": "6ca6c54bd66bf1b9e4349717412814d9c40e5dd2e1ceaa64eb05687dddc16cb1"
 }

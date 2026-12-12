@@ -106,7 +106,11 @@ impl CompatDslLowerer {
         let mut index = 0usize;
         while index < values.len() {
             let current_path = format!("{path}[{index}]");
-            if self.consume_side_effect_step(&values[index], &current_path)? {
+            if self.consume_side_effect_step(
+                &values[index],
+                &current_path,
+                lowered.is_empty() && path == "pipeline",
+            )? {
                 index += 1;
                 continue;
             }
@@ -170,9 +174,18 @@ impl CompatDslLowerer {
         Ok(lowered)
     }
 
-    fn consume_side_effect_step(&mut self, value: &serde_json::Value, path: &str) -> Result<bool> {
+    fn consume_side_effect_step(
+        &mut self,
+        value: &serde_json::Value,
+        path: &str,
+        raw_input: bool,
+    ) -> Result<bool> {
         if compat_plain_operator_kind(value) == CompatPlainOperatorKind::Split {
-            self.set_split_invocation(self.lower_plain_split_invocation(value, path)?, path)?;
+            self.set_split_invocation(
+                self.lower_plain_split_invocation(value, path)?,
+                path,
+                raw_input,
+            )?;
             return Ok(true);
         }
         let Some(object) = value.as_object() else {
@@ -182,7 +195,11 @@ impl CompatDslLowerer {
             return Ok(true);
         }
         if let Some(split) = object.get("split") {
-            self.set_split_invocation(self.lower_split_invocation(split, object, path)?, path)?;
+            self.set_split_invocation(
+                self.lower_split_invocation(split, object, path)?,
+                path,
+                raw_input,
+            )?;
             return Ok(true);
         }
         if let Some(sources) = object.get("sources") {
@@ -240,7 +257,7 @@ impl CompatDslLowerer {
                     )?;
                     return Ok(vec![step]);
                 }
-                if self.consume_side_effect_step(value, path)? {
+                if self.consume_side_effect_step(value, path, false)? {
                     return Ok(Vec::new());
                 }
                 if let Some(operator) =
@@ -662,7 +679,7 @@ impl CompatDslLowerer {
         let mut consumed = 0usize;
         while consumed < remaining.len() {
             let current_path = format!("{path}[{}]", absolute_start + consumed);
-            if self.consume_side_effect_step(&remaining[consumed], &current_path)? {
+            if self.consume_side_effect_step(&remaining[consumed], &current_path, false)? {
                 consumed += 1;
                 continue;
             }
@@ -1516,6 +1533,8 @@ impl CompatDslLowerer {
             }
         }
         Ok(SplitInvocation {
+            split_record: None,
+            refit_scope: Default::default(),
             id,
             controller_id,
             leakage_policy,
@@ -1575,6 +1594,8 @@ impl CompatDslLowerer {
                 .or_insert_with(|| serde_json::Value::String(reference.to_string()));
         }
         Ok(SplitInvocation {
+            split_record: None,
+            refit_scope: Default::default(),
             id,
             controller_id,
             leakage_policy,
@@ -1583,7 +1604,17 @@ impl CompatDslLowerer {
         })
     }
 
-    fn set_split_invocation(&mut self, split: SplitInvocation, path: &str) -> Result<()> {
+    fn set_split_invocation(
+        &mut self,
+        split: SplitInvocation,
+        path: &str,
+        raw_input: bool,
+    ) -> Result<()> {
+        if !raw_input && split.controller_id.is_some() && split.fold_set.is_none() {
+            return Err(DagMlError::GraphValidation(format!(
+                "{path} invokes a split controller after preprocessing or within a branch; controller splits consume the raw input"
+            )));
+        }
         let Some(existing) = self.split_invocation.as_mut() else {
             self.split_invocation = Some(split);
             return Ok(());

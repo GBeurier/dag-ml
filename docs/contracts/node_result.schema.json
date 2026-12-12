@@ -83,6 +83,11 @@
         "$ref": "#/$defs/terminal_procedure_result"
       }
     },
+    "operator_elapsed_ns": {
+      "description": "Optional controller-measured duration of the operator call alone, in nanoseconds, excluding marshalling. Diagnostic only; never fingerprinted.",
+      "type": "integer",
+      "minimum": 0
+    },
     "lineage": {
       "$ref": "#/$defs/lineage_record"
     }

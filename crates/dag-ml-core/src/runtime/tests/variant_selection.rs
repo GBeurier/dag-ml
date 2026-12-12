@@ -90,6 +90,7 @@ impl RuntimeController for VariantScoringController {
             fit_influence_diagnostics: Vec::new(),
             regression_targets,
             procedure_results: Vec::new(),
+            operator_elapsed_ns: None,
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{}:{:?}:{variant_label}:{fold_label}",
@@ -142,6 +143,8 @@ pub(super) fn variant_scoring_campaign(offsets: Vec<(&str, f64)>) -> CampaignSpe
         leakage_policy: Default::default(),
         aggregation_policy: Default::default(),
         split_invocation: Some(SplitInvocation {
+            split_record: None,
+            refit_scope: Default::default(),
             id: "split:outer".to_string(),
             controller_id: None,
             leakage_policy: Default::default(),
@@ -273,6 +276,7 @@ impl RuntimeController for MultiPortVariantScoringController {
             fit_influence_diagnostics: Vec::new(),
             regression_targets,
             procedure_results: Vec::new(),
+            operator_elapsed_ns: None,
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{}:{:?}:{variant_label}:{fold_label}:multiport",
@@ -432,6 +436,8 @@ fn two_model_variant_scoring_campaign(offsets: Vec<(&str, f64)>) -> CampaignSpec
         leakage_policy: Default::default(),
         aggregation_policy: Default::default(),
         split_invocation: Some(SplitInvocation {
+            split_record: None,
+            refit_scope: Default::default(),
             id: "split:outer".to_string(),
             controller_id: None,
             leakage_policy: Default::default(),

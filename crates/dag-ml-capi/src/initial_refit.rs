@@ -2,10 +2,10 @@
 
 use super::*;
 use dag_ml_core::{
-    attach_initial_refit_data_outputs, attach_initial_refit_procedure_record,
-    execute_initial_full_refit, execute_initial_full_refit_prediction, ArtifactId,
-    ExplicitPhaseDataProvider, InitialFullRefitExecutionInput, InitialRefitReplayInput,
-    InitialRefitScheduler,
+    attach_initial_refit_data_outputs, attach_initial_refit_node_timings,
+    attach_initial_refit_procedure_record, execute_initial_full_refit,
+    execute_initial_full_refit_prediction, ArtifactId, ExplicitPhaseDataProvider,
+    InitialFullRefitExecutionInput, InitialRefitReplayInput, InitialRefitScheduler,
 };
 
 #[repr(C)]
@@ -166,7 +166,9 @@ unsafe fn initial_full_refit_execute_json_impl(
         )
         .and_then(|outcome| {
             attach_initial_refit_procedure_record(outcome, execution.procedure_record.as_ref())
-        }) {
+        })
+        .and_then(|outcome| attach_initial_refit_node_timings(outcome, &execution.node_timings))
+        {
             Ok(outcome) => write_owned_json(out_json, error_out, &outcome),
             Err(error) => validation_error(error_out, error),
         },

@@ -305,6 +305,12 @@ pub struct RunContext {
     /// still available to the scheduler/meta learner, but can never enter
     /// selection or cross-fold score aggregation.
     pub(crate) validation_scoring_fold_ids: Option<BTreeSet<FoldId>>,
+    /// A `holdout_train` REFIT scope scores its one resampled holdout fold as
+    /// the validation score; every other plan needs at least two folds.
+    holdout_scoring: bool,
+    /// Wall-clock controller call durations, in execution order. Never part of
+    /// a fingerprint, lineage or content digest.
+    pub(crate) node_timings: Vec<NodeTiming>,
     /// Calibrated residual weights, keyed by the variant and evaluation fold.
     /// `None` fold is the full-training refit weight.
     pub(crate) residual_gates:
@@ -338,7 +344,76 @@ pub(crate) struct GlobalOofAggregationSpec {
     pub(crate) relations: SampleRelationSet,
 }
 
+/// Monotonic in-process duration of one controller call for one node in one
+/// phase, variant and fold. Diagnostic only: excluded from every fingerprint.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeTiming {
+    pub node_id: NodeId,
+    pub phase: Phase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant_id: Option<VariantId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fold_id: Option<FoldId>,
+    /// DAG-ML's monotonic clock around the whole controller call.
+    pub elapsed_ns: u64,
+    /// The controller's own clock around the operator alone, when reported
+    /// ([`NodeResult::operator_elapsed_ns`]); compare implementations on this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator_elapsed_ns: Option<u64>,
+}
+
+impl NodeTiming {
+    pub(crate) fn new(
+        task: &NodeTask,
+        elapsed: std::time::Duration,
+        operator_elapsed_ns: Option<u64>,
+    ) -> Self {
+        Self {
+            node_id: task.node_plan.node_id.clone(),
+            phase: task.phase,
+            variant_id: task.variant_id.clone(),
+            fold_id: task.fold_id.clone(),
+            elapsed_ns: duration_ns(elapsed),
+            operator_elapsed_ns,
+        }
+    }
+}
+
+/// Monotonic stopwatch around one controller call. A target without a
+/// monotonic clock (`wasm32-unknown-unknown`) records no timing; its host
+/// times the call itself.
+pub(crate) struct CallClock(
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))] std::time::Instant,
+);
+
+impl CallClock {
+    pub(crate) fn start() -> Self {
+        Self(
+            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+            std::time::Instant::now(),
+        )
+    }
+
+    pub(crate) fn elapsed(&self) -> Option<std::time::Duration> {
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        return Some(self.0.elapsed());
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        None
+    }
+}
+
+/// Saturating nanosecond count of a monotonic duration.
+pub fn duration_ns(elapsed: std::time::Duration) -> u64 {
+    u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)
+}
+
 impl RunContext {
+    /// Controller call durations recorded so far, in execution order.
+    pub fn node_timings(&self) -> &[NodeTiming] {
+        &self.node_timings
+    }
+
     /// Return calibrated gates, including the full-training (foldless) gate
     /// needed by portable bundle replay and host archive export.
     pub fn residual_gate_records(&self) -> Vec<crate::residual::ResidualGateRecord> {
@@ -444,6 +519,8 @@ impl RunContext {
             train_ensemble_blocks: Vec::new(),
             global_oof_aggregation: BTreeMap::new(),
             validation_scoring_fold_ids: None,
+            holdout_scoring: false,
+            node_timings: Vec::new(),
             residual_gates: BTreeMap::new(),
             data_output_cache: BTreeMap::new(),
             terminal_data_outputs: BTreeMap::new(),
@@ -469,6 +546,11 @@ impl RunContext {
             .map(|set| set.folds.iter().map(|fold| fold.fold_id.clone()).collect())
             .unwrap_or_default();
         self.global_oof_aggregation = global_oof_aggregation_specs(plan, data_provider)?;
+        self.holdout_scoring = plan
+            .campaign
+            .split_invocation
+            .as_ref()
+            .is_some_and(|split| split.refit_scope == crate::plan::RefitScope::HoldoutTrain);
         Ok(())
     }
 
@@ -551,7 +633,8 @@ impl RunContext {
             })
             .cloned()
             .collect::<Vec<_>>();
-        let outcome = crate::metrics::cross_fold_validation_reports_with_classification(
+        let outcome = crate::metrics::cross_fold_validation_reports_min_folds(
+            if self.holdout_scoring { 1 } else { 2 },
             &scoring_blocks,
             &self.classification_probability_blocks,
             &self

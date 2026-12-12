@@ -25,6 +25,7 @@
 //! defines them.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -41,9 +42,9 @@ use crate::hpo::{
 use crate::n4m_roles::{n4m_host_controller_specs, N4mRole, METHODS_ESTIMATOR_FIT_INPUTS_PARAM};
 use crate::runtime::{
     refit_artifact_input_key, ArtifactBackend, ArtifactMaterializationRequest, ArtifactRef,
-    ClassificationProbabilityBlock, FitObservation, HandleKind, HandleRef, LineageRecord,
-    MethodsPlsDataset, MethodsPlsMatrix, NativeEstimatorDescriptorV1, NodeResult, NodeTask,
-    PredictionBlock, PredictionPartition, RegressionTargetBlock, RuntimeController,
+    AugmentationMix, ClassificationProbabilityBlock, FitObservation, HandleKind, HandleRef,
+    LineageRecord, MethodsPlsDataset, MethodsPlsMatrix, NativeEstimatorDescriptorV1, NodeResult,
+    NodeTask, PredictionBlock, PredictionPartition, RegressionTargetBlock, RuntimeController,
     RuntimeControllerRegistry, RuntimeDataProvider, NATIVE_ESTIMATOR_ARTIFACT_KIND,
     NATIVE_ESTIMATOR_DESCRIPTOR_SCHEMA_VERSION_V1, NATIVE_ESTIMATOR_DESCRIPTOR_TYPE_V1,
     NATIVE_ESTIMATOR_FORMAT_N4ME,
@@ -95,6 +96,20 @@ const CAPABILITY_NAMES: [(u64, &str); 10] = [
     (roles::CAP_RETAINS_TRAINING_ROWS, "retains_training_rows"),
 ];
 
+thread_local! {
+    /// Operator-only nanoseconds of the current controller call on this thread.
+    static OPERATOR_NS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Run one native Methods operator call under the operator-only clock.
+fn operator_clock<T>(call: impl FnOnce() -> T) -> T {
+    let started = std::time::Instant::now();
+    let value = call();
+    let elapsed = crate::runtime::duration_ns(started.elapsed());
+    OPERATOR_NS.with(|clock| clock.set(clock.get().saturating_add(elapsed)));
+    value
+}
+
 fn native_error(operation: &str, error: n4m::Error) -> DagMlError {
     DagMlError::RuntimeValidation(format!(
         "native Methods estimator {operation} failed: {error}"
@@ -116,7 +131,19 @@ struct NativeMethod {
     roles: Vec<N4mRole>,
     capabilities: BTreeSet<String>,
     inputs: BTreeMap<String, String>,
+    /// ABI 2.29 conditional requirements; absent from older manifests.
+    #[serde(default)]
+    required_when: Vec<InputCondition>,
     params: Vec<NativeParam>,
+}
+
+/// `input` is required when `parameter` takes one of `values` (enum labels,
+/// booleans or integers, as the manifest writes them).
+#[derive(Clone, Debug, Deserialize)]
+struct InputCondition {
+    input: String,
+    parameter: String,
+    values: Vec<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -126,9 +153,39 @@ struct NativeParam {
     param_type: String,
     #[serde(default)]
     choices: Vec<String>,
+    #[serde(default)]
+    default: Option<serde_json::Value>,
 }
 
 impl NativeMethod {
+    /// This method under one node's parameters: each `required_when` input
+    /// whose parameter (or, when unset, its declared default) takes a listed
+    /// value becomes required, so every input check sees it before routing.
+    fn under(self: &Arc<Self>, values: &BTreeMap<String, serde_json::Value>) -> Arc<Self> {
+        let raised = self
+            .required_when
+            .iter()
+            .filter(|condition| {
+                values
+                    .get(&condition.parameter)
+                    .or_else(|| {
+                        self.param(&condition.parameter)
+                            .and_then(|param| param.default.as_ref())
+                    })
+                    .is_some_and(|value| condition.values.contains(value))
+            })
+            .map(|condition| condition.input.clone())
+            .collect::<Vec<_>>();
+        if raised.is_empty() {
+            return Arc::clone(self);
+        }
+        let mut method = (**self).clone();
+        for input in raised {
+            method.inputs.insert(input, "required".into());
+        }
+        Arc::new(method)
+    }
+
     /// Whether fitting reads the named input (`y`, `labels`, ...).
     fn uses(&self, input: &str) -> bool {
         self.inputs
@@ -252,17 +309,16 @@ pub fn register_methods_estimator_controllers(
         }))?;
     }
     // Train-only augmenter procedures share the same feature store; they hold
-    // no fitted state and export no artifact.
-    registry.register(Box::new(MethodsEstimatorController {
-        id: ControllerId::new(
-            N4mRole::Augmenter
-                .controller_id()
-                .expect("the augmenter role has a controller id"),
-        )?,
-        role: N4mRole::Augmenter,
-        runtime: runtime.clone(),
-        shared: Arc::clone(&shared),
-    }))?;
+    // no fitted state and export no artifact. Splitter procedures run once in
+    // campaign PLAN (`invoke_split`) and never as graph nodes.
+    for role in [N4mRole::Augmenter, N4mRole::Splitter] {
+        registry.register(Box::new(MethodsEstimatorController {
+            id: ControllerId::new(role.controller_id().expect("procedure roles have ids"))?,
+            role,
+            runtime: runtime.clone(),
+            shared: Arc::clone(&shared),
+        }))?;
+    }
     registry.register(Box::new(MethodsFeatureJoinController {
         id: ControllerId::new(METHODS_FEATURE_JOIN_CONTROLLER)?,
         shared,
@@ -323,6 +379,9 @@ struct FeatureSet {
     fit: MethodsPlsDataset,
     prediction: Option<MethodsPlsDataset>,
     fit_scoring: Option<MethodsPlsDataset>,
+    /// The fit rows hold targets mixed by an appending augmenter; a
+    /// classifier refuses them (no probability-target contract).
+    mixed_targets: bool,
 }
 
 type FittedClasses = Mutex<BTreeMap<(crate::NodeId, Phase, Option<crate::FoldId>), Vec<i64>>>;
@@ -403,11 +462,10 @@ impl NodeMethod {
                 ))
             })?
             .to_string();
-        let info = Arc::clone(
-            catalog
-                .method(&method_id)
-                .map_err(|error| invalid(format!("names an unknown method: {error}")))?,
-        );
+        let info = catalog
+            .method(&method_id)
+            .map_err(|error| invalid(format!("names an unknown method: {error}")))?
+            .under(params);
         if info.kind != "estimator" || !info.roles.contains(&role) {
             return Err(invalid(format!(
                 "method `{method_id}` is not a {} estimator",
@@ -528,6 +586,19 @@ impl NodeMethod {
     }
 
     fn fit(&self, context: &Context, data: &MethodsPlsDataset) -> Result<Estimator> {
+        if data.y.is_none()
+            && ["y", "labels"].iter().any(|input| {
+                self.info
+                    .inputs
+                    .get(*input)
+                    .is_some_and(|v| v == "required")
+            })
+        {
+            return Err(DagMlError::RuntimeValidation(format!(
+                "native method `{}` requires targets under its parameters, but the fit rows carry none",
+                self.method_id
+            )));
+        }
         let filtered;
         let data = if let Some(masks) = data
             .y_validity_masks
@@ -598,8 +669,7 @@ impl NodeMethod {
         if let Some(groups) = &self.feature_groups {
             inputs = inputs.feature_groups(groups);
         }
-        estimator
-            .fit(context, &inputs)
+        operator_clock(|| estimator.fit(context, &inputs))
             .map_err(|error| native_error("fit", error))?;
         Ok(estimator)
     }
@@ -869,6 +939,25 @@ pub struct MethodsEstimatorController {
 }
 
 impl MethodsEstimatorController {
+    fn split_method(
+        &self,
+        params: &BTreeMap<String, serde_json::Value>,
+    ) -> Result<Arc<NativeMethod>> {
+        let method_id = params
+            .get(METHODS_ESTIMATOR_METHOD_PARAM)
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| {
+                DagMlError::CampaignValidation("native split requires a method_id".into())
+            })?;
+        let method = self.shared.catalog.method(method_id)?.under(params);
+        if self.role != N4mRole::Splitter || !method.roles.contains(&N4mRole::Splitter) {
+            return Err(DagMlError::CampaignValidation(format!(
+                "native method `{method_id}` does not serve this split controller"
+            )));
+        }
+        Ok(method)
+    }
+
     fn terminal_procedures(&self, task: &NodeTask, result: &mut NodeResult) -> Result<()> {
         use crate::terminal_procedure::{
             terminal_procedure_method_id, ProcedureF64, ProcedureI64, ProcedureOutput,
@@ -911,12 +1000,10 @@ impl MethodsEstimatorController {
                 })?;
             let context = Context::new().map_err(|error| native_error("context_create", error))?;
             let params = method.procedure_params(&context, &request.params)?;
-            let output = roles::run_procedure(
-                &context,
-                &method.method_id,
-                Some(&params),
-                &FitInputs::new(matrix(&features.fit.x)?),
-            )
+            let inputs = FitInputs::new(matrix(&features.fit.x)?);
+            let output = operator_clock(|| {
+                roles::run_procedure(&context, &method.method_id, Some(&params), &inputs)
+            })
             .map_err(|error| native_error("terminal procedure", error))?;
             let outputs = output
                 .entries()
@@ -1018,6 +1105,7 @@ impl MethodsEstimatorController {
                 fit: data.fit,
                 prediction: data.prediction,
                 fit_scoring: None,
+                mixed_targets: false,
             }));
         }
         let node_id = &task.node_plan.node_id;
@@ -1222,6 +1310,7 @@ impl MethodsEstimatorController {
             fit_influence_diagnostics: Vec::new(),
             regression_targets: scores.regression_targets,
             procedure_results: Vec::new(),
+            operator_elapsed_ns: None,
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:n4m:{}:{}:{}:{}",
@@ -1285,8 +1374,8 @@ impl MethodsEstimatorController {
             phase => return Err(unsupported_phase(task, phase)),
         };
         let apply = |dataset: &MethodsPlsDataset| -> Result<MethodsPlsDataset> {
-            let transformed = estimator
-                .transform(&context, matrix(&dataset.x)?)
+            let x = matrix(&dataset.x)?;
+            let transformed = operator_clock(|| estimator.transform(&context, x))
                 .map_err(|error| native_error("transform", error))?;
             let output = with_features(dataset, owned(transformed));
             output.validate("transform output", false)?;
@@ -1298,6 +1387,7 @@ impl MethodsEstimatorController {
             fit: apply(&features.fit)?,
             prediction: features.prediction.as_ref().map(apply).transpose()?,
             fit_scoring: features.fit_scoring.as_ref().map(apply).transpose()?,
+            mixed_targets: features.mixed_targets,
         });
         let outputs = BTreeMap::from([(
             "x_out".to_string(),
@@ -1322,8 +1412,8 @@ impl MethodsEstimatorController {
                 } else {
                     None
                 };
-                let keep = estimator
-                    .apply_mask(&context, matrix(&features.fit.x)?, y)
+                let x = matrix(&features.fit.x)?;
+                let keep = operator_clock(|| estimator.apply_mask(&context, x, y))
                     .map_err(|error| native_error("apply_mask", error))?;
                 if !keep.contains(&true) {
                     return Err(DagMlError::RuntimeValidation(format!(
@@ -1359,6 +1449,7 @@ impl MethodsEstimatorController {
                     fit,
                     prediction: features.prediction.clone(),
                     fit_scoring,
+                    mixed_targets: features.mixed_targets,
                 });
                 (
                     output,
@@ -1404,21 +1495,63 @@ impl MethodsEstimatorController {
             .shared
             .catalog
             .method(method_id)
-            .map_err(|error| invalid(format!("names an unknown method: {error}")))?;
+            .map_err(|error| invalid(format!("names an unknown method: {error}")))?
+            .under(params);
         if info.kind != "procedure" || !info.roles.contains(&N4mRole::Augmenter) {
             return Err(invalid(format!(
                 "method `{method_id}` is not an augmenter procedure"
             )));
         }
+        // The declared policy is the mode (B3): exactly two pairs, no default.
+        use crate::policy::AugmentationScope::{None as NoScope, TrainOnly};
+        let policy = task
+            .node_plan
+            .shape_plan
+            .as_ref()
+            .map(|shape| &shape.augmentation_policy);
+        let append = match policy.map(|policy| (policy.sample_scope, policy.feature_scope)) {
+            Some((NoScope, TrainOnly)) => false,
+            Some((TrainOnly, NoScope)) => true,
+            _ => {
+                return Err(invalid(
+                    "requires an explicit augmentation policy: sample_scope `none` with feature_scope `train_only` perturbs the fit rows in place; sample_scope `train_only` with feature_scope `none` appends one generated row per fit row".into(),
+                ))
+            }
+        };
+        if append
+            && policy.is_some_and(|policy| {
+                !policy.require_origin_id
+                    || !policy.inherit_group
+                    || !policy.inherit_target
+                    || !policy.unsafe_flags.is_empty()
+            })
+        {
+            return Err(invalid(
+                "appends rows that always keep their origin, group and target; unsafe augmentation flags are refused".into(),
+            ));
+        }
+        // A target-mixing augmenter (Mixup) mixes `y` too: only appended
+        // rows can carry those targets, with their native parent lineage.
+        let mixes = info.uses("y");
+        if mixes && !append {
+            return Err(invalid(format!(
+                "method `{method_id}` mixes targets and requires the appending policy"
+            )));
+        }
         if let Some(name) = params.keys().find(|name| {
-            name.as_str() != METHODS_ESTIMATOR_METHOD_PARAM && info.param(name).is_none()
+            name.as_str() != METHODS_ESTIMATOR_METHOD_PARAM
+                && (info.param(name).is_none() || (mixes && name.as_str() == "return_lineage"))
         }) {
             return Err(invalid(format!(
-                "sets unknown parameter `{name}` of `{method_id}`"
+                "sets unknown or DAG-owned parameter `{name}` of `{method_id}`"
             )));
         }
         let mut typed = Vec::new();
         for param in &info.params {
+            if mixes && param.name == "return_lineage" {
+                typed.push((param.name.clone(), ParamValue::Bool(true)));
+                continue;
+            }
             let value = params
                 .get(&param.name)
                 .ok_or_else(|| invalid(format!("requires explicit parameter `{}`", param.name)))?;
@@ -1433,8 +1566,21 @@ impl MethodsEstimatorController {
                 })?;
             typed.push((param.name.clone(), value));
         }
+        let mut observation = None;
         let output = match task.phase {
             Phase::FitCv | Phase::Refit => {
+                let fit = &features.fit;
+                if append
+                    && task
+                        .data_views
+                        .get("data:x")
+                        .and_then(|view| view.sample_ids.as_ref())
+                        != Some(&fit.sample_ids)
+                {
+                    return Err(invalid(
+                        "appends rows only over its complete ordered fit view".into(),
+                    ));
+                }
                 let context =
                     Context::new().map_err(|error| native_error("context_create", error))?;
                 let mut native = Params::new(&context, method_id)
@@ -1444,35 +1590,117 @@ impl MethodsEstimatorController {
                         .set(name, value)
                         .map_err(|error| native_error("params_set", error))?;
                 }
-                let result = roles::run_procedure(
-                    &context,
-                    method_id,
-                    Some(&native),
-                    &FitInputs::new(matrix(&features.fit.x)?),
-                )
+                let mut inputs = FitInputs::new(matrix(&fit.x)?);
+                if mixes {
+                    if fit
+                        .y_validity_masks
+                        .as_ref()
+                        .is_some_and(|masks| masks.iter().flatten().any(|valid| !valid))
+                    {
+                        return Err(invalid("mixes targets of target-missing rows".into()));
+                    }
+                    let y = fit.y.as_ref().ok_or_else(|| {
+                        invalid("mixes targets but the fit rows have none".into())
+                    })?;
+                    inputs = inputs.y(matrix(y)?);
+                }
+                let result = operator_clock(|| {
+                    roles::run_procedure(&context, method_id, Some(&native), &inputs)
+                })
                 .map_err(|error| native_error("augmentation", error))?;
-                let x = owned(
+                let entry = |name: &str| {
                     result
-                        .double_matrix("X")
-                        .map_err(|error| native_error("augmentation_result", error))?,
-                );
-                if x.rows != features.fit.x.rows || x.cols != features.fit.x.cols {
+                        .double_matrix(name)
+                        .map(owned)
+                        .map_err(|error| native_error("augmentation_result", error))
+                };
+                let x = entry("X")?;
+                if x.rows != fit.x.rows || x.cols != fit.x.cols {
                     return Err(invalid(format!(
-                        "returned a {}x{} matrix for {}x{} fit rows; train augmentation never adds rows or columns",
-                        x.rows, x.cols, features.fit.x.rows, features.fit.x.cols
+                        "returned a {}x{} matrix for {}x{} fit rows; augmentation generates one row per fit row",
+                        x.rows, x.cols, fit.x.rows, fit.x.cols
                     )));
                 }
-                let fit = with_features(&features.fit, x);
-                fit.validate("augmentation output", false)?;
+                let raw = features.fit_scoring.clone().unwrap_or_else(|| fit.clone());
+                let augmented = if append {
+                    let (y, mixing) = if mixes {
+                        let y = entry("Y")?;
+                        let partners = result
+                            .int64_vector("partner_indices")
+                            .map_err(|error| native_error("augmentation_lineage", error))?;
+                        let weights = entry("primary_weights")?;
+                        if partners.len() != fit.sample_ids.len()
+                            || weights.values.len() != fit.sample_ids.len()
+                            || fit
+                                .y
+                                .as_ref()
+                                .is_none_or(|fit_y| y.rows != fit_y.rows || y.cols != fit_y.cols)
+                        {
+                            return Err(invalid(
+                                "returned mixed targets or parent lineage misaligned with its fit rows".into(),
+                            ));
+                        }
+                        let mixing = partners
+                            .iter()
+                            .zip(&weights.values)
+                            .map(|(partner, weight)| {
+                                usize::try_from(*partner)
+                                    .ok()
+                                    .and_then(|row| fit.sample_ids.get(row))
+                                    .map(|partner| AugmentationMix {
+                                        partner: partner.clone(),
+                                        primary_weight: *weight,
+                                    })
+                                    .ok_or_else(|| {
+                                        invalid(format!(
+                                            "named partner row {partner} outside its fit rows"
+                                        ))
+                                    })
+                            })
+                            .collect::<Result<Vec<_>>>()?;
+                        (Some(y), Some(mixing))
+                    } else {
+                        // Single-origin rows inherit their origin's targets.
+                        (fit.y.clone(), None)
+                    };
+                    let generated = crate::runtime::generated_sample_ids(
+                        node_id,
+                        &fit.sample_ids,
+                        mixing.as_deref(),
+                    )?;
+                    let stack =
+                        |base: &MethodsPlsMatrix, rows: &MethodsPlsMatrix| MethodsPlsMatrix {
+                            values: [base.values.as_slice(), rows.values.as_slice()].concat(),
+                            rows: base.rows + rows.rows,
+                            cols: base.cols,
+                        };
+                    let appended = MethodsPlsDataset {
+                        y_validity_masks: fit
+                            .y_validity_masks
+                            .as_ref()
+                            .map(|masks| masks.iter().chain(masks).cloned().collect()),
+                        sample_ids: fit.sample_ids.iter().chain(&generated).cloned().collect(),
+                        x: stack(&fit.x, &x),
+                        y: match (&fit.y, &y) {
+                            (Some(base), Some(generated)) => Some(stack(base, generated)),
+                            _ => None,
+                        },
+                        target_names: fit.target_names.clone(),
+                    };
+                    observation = Some(FitObservation::SampleAugmentation {
+                        generated_count: generated.len(),
+                        mixing,
+                    });
+                    appended
+                } else {
+                    with_features(fit, x)
+                };
+                augmented.validate("augmentation output", false)?;
                 Arc::new(FeatureSet {
-                    fit,
+                    fit: augmented,
                     prediction: features.prediction.clone(),
-                    fit_scoring: Some(
-                        features
-                            .fit_scoring
-                            .clone()
-                            .unwrap_or_else(|| features.fit.clone()),
-                    ),
+                    fit_scoring: Some(raw),
+                    mixed_targets: features.mixed_targets || mixes,
                 })
             }
             Phase::Predict => Arc::clone(features),
@@ -1482,7 +1710,10 @@ impl MethodsEstimatorController {
             "x_out".to_string(),
             self.emit_features(&task.run_id, output)?,
         )]);
-        Self::result_with_flags(&self.id, task, outputs, Scores::default(), None, false)
+        let mut result =
+            Self::result_with_flags(&self.id, task, outputs, Scores::default(), None, false)?;
+        result.lineage.fit_observation = observation;
+        Ok(result)
     }
 
     /// Regressor and classifier nodes: fit (or hydrate), then score every
@@ -1494,6 +1725,12 @@ impl MethodsEstimatorController {
         features: &FeatureSet,
         prediction_port: &str,
     ) -> Result<NodeResult> {
+        if self.role == N4mRole::Classifier && features.mixed_targets {
+            return Err(DagMlError::RuntimeValidation(format!(
+                "native classifier `{}` refuses rows with mixed class targets",
+                task.node_plan.node_id
+            )));
+        }
         let selected;
         let features = if let Some(index) = method.target_index {
             let project = |rows: &MethodsPlsDataset| {
@@ -1512,6 +1749,7 @@ impl MethodsEstimatorController {
                 fit: project(&features.fit)?,
                 prediction: features.prediction.as_ref().map(project).transpose()?,
                 fit_scoring: features.fit_scoring.as_ref().map(project).transpose()?,
+                mixed_targets: features.mixed_targets,
             };
             &selected
         } else {
@@ -1647,15 +1885,13 @@ impl MethodsEstimatorController {
                     rows.target_names.len()
                 )));
             }
-            estimator
-                .predict_labels(context, x)
+            operator_clock(|| estimator.predict_labels(context, x))
                 .map_err(|error| native_error("predict_labels", error))?
                 .into_iter()
                 .map(|label| vec![label as f64])
                 .collect::<Vec<_>>()
         } else {
-            let predicted = estimator
-                .predict(context, x)
+            let predicted = operator_clock(|| estimator.predict(context, x))
                 .map_err(|error| native_error("predict", error))?;
             if predicted.cols != rows.target_names.len() {
                 return Err(DagMlError::RuntimeValidation(format!(
@@ -1684,8 +1920,7 @@ impl MethodsEstimatorController {
             )
             && method.info.capabilities.contains("predict_proba")
         {
-            let probabilities = estimator
-                .predict_proba(context, x)
+            let probabilities = operator_clock(|| estimator.predict_proba(context, x))
                 .map_err(|error| native_error("predict_proba", error))?;
             let classes = estimator
                 .classes()
@@ -1773,6 +2008,123 @@ fn unsupported_phase(task: &NodeTask, phase: Phase) -> DagMlError {
 }
 
 impl RuntimeController for MethodsEstimatorController {
+    /// Native Methods splitter: one procedure call on the raw split rows with
+    /// the declared method inputs; Methods owns the fold arithmetic.
+    fn invoke_split(
+        &self,
+        task: &crate::SplitControllerTask,
+        provider: &dyn RuntimeDataProvider,
+    ) -> Result<crate::SplitControllerResult> {
+        let method = self.split_method(&task.params)?;
+        let refuse = |reason: &str| {
+            Err(DagMlError::CampaignValidation(format!(
+                "native splitter `{}` {reason}",
+                method.method_id
+            )))
+        };
+        if method.uses("axis") {
+            return refuse("requires a feature axis the native data view does not carry");
+        }
+        if method.param("seed").is_some() && !task.params.contains_key("seed") {
+            return refuse("requires an explicit seed");
+        }
+        // Grouped relations are split by group or not at all.
+        match (&task.group_codes, method.uses("groups")) {
+            (Some(_), false) => {
+                return refuse("declares no groups input but the training relations carry groups")
+            }
+            (None, _) if method.inputs.get("groups").is_some_and(|v| v == "required") => {
+                return refuse("requires groups but the training relations carry none")
+            }
+            _ => {}
+        }
+        let binding = &task.data_binding;
+        let request = crate::MethodsPlsDataRequest {
+            node_id: binding.node_id.clone(),
+            phase: Phase::Plan,
+            variant_id: None,
+            fold_id: None,
+            binding: binding.clone(),
+            identity: Some(task.data_identity.clone()),
+            feature_only: false,
+            fit_view: crate::DataProviderViewSpec {
+                sample_ids: Some(task.sample_ids.clone()),
+                partition: crate::DataRequestPartition::FullTrain,
+                fold_id: None,
+                source_ids: (!binding.source_ids.is_empty()).then(|| binding.source_ids.clone()),
+                columns: None,
+                include_augmented: false,
+                include_excluded: false,
+                branch_view: None,
+                extra: BTreeMap::new(),
+            },
+            prediction_view: None,
+        };
+        provider.preflight_methods_pls(&request)?;
+        let data = provider.methods_pls_data(&request)?;
+        data.validate_for(&request)?;
+        let rows = &data.fit;
+        // Target-missing samples are never placed in a fold.
+        if rows
+            .y_validity_masks
+            .as_ref()
+            .is_some_and(|masks| masks.iter().any(|row| row.contains(&false)))
+        {
+            return refuse("received target-missing samples; declare their fold set instead");
+        }
+        let mut inputs = FitInputs::new(matrix(&rows.x)?);
+        if method.uses("y") {
+            let y = rows
+                .y
+                .as_ref()
+                .ok_or_else(|| DagMlError::CampaignValidation("split targets are absent".into()))?;
+            inputs = inputs.y(matrix(y)?);
+        }
+        let labels = method
+            .uses("labels")
+            .then(|| class_labels(rows, &method.method_id))
+            .transpose()?;
+        if let Some(labels) = &labels {
+            inputs = inputs.labels(labels);
+        }
+        if let Some(groups) = &task.group_codes {
+            inputs = inputs.groups(groups);
+        }
+        let context = Context::new().map_err(|error| native_error("context_create", error))?;
+        let mut params = task.params.clone();
+        params.remove(METHODS_ESTIMATOR_METHOD_PARAM);
+        let params = method.procedure_params(&context, &params)?;
+        let folds = operator_clock(|| {
+            roles::run_procedure(&context, &method.method_id, Some(&params), &inputs)
+        })
+        .and_then(|result| result.folds())
+        .map_err(|error| native_error("split", error))?;
+        let indices = |values: Vec<i64>| -> Result<Vec<usize>> {
+            values
+                .into_iter()
+                .map(|value| {
+                    usize::try_from(value).map_err(|_| {
+                        DagMlError::CampaignValidation(format!(
+                            "native splitter returned invalid index {value}"
+                        ))
+                    })
+                })
+                .collect()
+        };
+        Ok(crate::SplitControllerResult {
+            schema: crate::SPLIT_CONTROLLER_RESULT_SCHEMA.to_string(),
+            folds: folds
+                .into_iter()
+                .map(|fold| {
+                    Ok(crate::SplitFoldIndices {
+                        train: indices(fold.train)?,
+                        validation: indices(fold.test)?,
+                    })
+                })
+                .collect::<Result<_>>()?,
+        })
+    }
+
     fn retain_run_resources(
         &self,
         run_id: &RunId,
@@ -1834,10 +2186,12 @@ impl RuntimeController for MethodsEstimatorController {
                 task.node_plan.node_id, prediction_ports
             )));
         }
+        OPERATOR_NS.with(|clock| clock.set(0));
         if self.role == N4mRole::Augmenter {
             let features = self.input_features(task, provider)?;
             let mut result = self.augment(task, &features)?;
             self.terminal_procedures(task, &mut result)?;
+            result.operator_elapsed_ns = Some(OPERATOR_NS.with(Cell::get));
             return Ok(result);
         }
         let method = NodeMethod::from_task(task, self.role, &self.shared.catalog)?;
@@ -1869,6 +2223,7 @@ impl RuntimeController for MethodsEstimatorController {
         }
         let mut result = result?;
         self.terminal_procedures(task, &mut result)?;
+        result.operator_elapsed_ns = Some(OPERATOR_NS.with(Cell::get));
         Ok(result)
     }
 
@@ -2013,7 +2368,7 @@ mod tests {
         SequentialScheduler,
     };
     use crate::training::TrainingDataIdentity;
-    use crate::{BundleId, NodeId, RunId, SampleId};
+    use crate::{BundleId, FoldId, FoldPartitionMode, NodeId, RunId, SampleId};
 
     const ENVELOPE: &str =
         include_str!("../tests/fixtures/package/data/coordinator_data_plan_envelope_sample12.json");
@@ -2046,6 +2401,7 @@ mod tests {
             },
             prediction: None,
             fit_scoring: None,
+            mixed_targets: false,
         });
         shared.features.lock().unwrap().extend([
             (1, (first_run.clone(), features.clone())),
@@ -2390,6 +2746,884 @@ mod tests {
         let mut registry = RuntimeControllerRegistry::new();
         register_methods_estimator_controllers(&mut registry, runtime()).unwrap();
         registry
+    }
+
+    fn snv_cppls() -> (Vec<Value>, Vec<Value>) {
+        let data = json!({"name": "x_out", "kind": "data", "representation": "tabular_numeric", "cardinality": "one", "description": ""});
+        let prediction = json!({"name": "oof", "kind": "prediction", "representation": null, "cardinality": "one", "description": ""});
+        (
+            vec![
+                node(
+                    SOURCE,
+                    "transform",
+                    "preprocessing.scatter.snv",
+                    json!({}),
+                    data,
+                ),
+                node(
+                    "model:cppls",
+                    "model",
+                    "models.pls.cppls",
+                    json!({"n_components": 3}),
+                    prediction,
+                ),
+            ],
+            vec![data_edge(SOURCE, "model:cppls")],
+        )
+    }
+
+    /// One resampled holdout fold over the last quarter of the rows; REFIT
+    /// fits on its training rows only.
+    fn holdout_plan(n: usize) -> ExecutionPlan {
+        let (nodes, edges) = snv_cppls();
+        let base = plan(nodes, edges, 2, n);
+        let ids = (0..n).map(|i| sample("", i)).collect::<Vec<_>>();
+        let cut = n - n / 4;
+        let mut campaign = base.campaign.clone();
+        let split = campaign.split_invocation.as_mut().unwrap();
+        split.fold_set = Some(
+            serde_json::from_value(json!({
+                "id": "holdout", "sample_ids": ids, "partition_mode": "resampled",
+                "folds": [{
+                    "fold_id": "fold:holdout", "train_sample_ids": ids[..cut],
+                    "validation_sample_ids": ids[cut..], "metadata": {}
+                }],
+                "sample_groups": {}
+            }))
+            .unwrap(),
+        );
+        split.refit_scope = crate::plan::RefitScope::HoldoutTrain;
+        build_execution_plan(
+            "plan:n4m.holdout",
+            base.graph_plan.graph.clone(),
+            campaign,
+            &methods_estimator_controller_registry(&runtime()).unwrap(),
+        )
+        .unwrap()
+    }
+
+    struct HoldoutRun {
+        cv: RunContext,
+        refit: RunContext,
+        refit_results: Vec<NodeResult>,
+        payloads: BTreeMap<String, Vec<u8>>,
+    }
+
+    fn run_fit_cv_and_refit(plan: &ExecutionPlan, provider: &Provider) -> HoldoutRun {
+        let controllers = controllers();
+        let mut cv = RunContext::new(RunId::new("run:n4m.holdout").unwrap(), Some(7));
+        cv.variant_id = Some(plan.variants[0].variant_id.clone());
+        cv.configure_global_oof_aggregation(plan, provider).unwrap();
+        SequentialScheduler
+            .execute_campaign_phase_with_data_provider(
+                plan,
+                &controllers,
+                provider,
+                &mut cv,
+                Phase::FitCv,
+            )
+            .unwrap();
+        let mut store = InMemoryArtifactStore::new();
+        let mut refit = RunContext::new(RunId::new("run:n4m.holdout.refit").unwrap(), Some(7));
+        refit.variant_id = Some(plan.variants[0].variant_id.clone());
+        let refit_results = SequentialScheduler
+            .execute_campaign_phase_with_data_provider_and_artifact_store(
+                plan,
+                &controllers,
+                provider,
+                &mut store,
+                &mut refit,
+                Phase::Refit,
+            )
+            .unwrap();
+        let payloads = store
+            .refit_artifacts()
+            .iter()
+            .map(|record| {
+                let payload = controllers
+                    .get(&record.controller_id)
+                    .unwrap()
+                    .export_artifact_payload(&record.artifact.id)
+                    .unwrap()
+                    .unwrap();
+                (record.node_id.to_string(), payload)
+            })
+            .collect();
+        HoldoutRun {
+            cv,
+            refit,
+            refit_results,
+            payloads,
+        }
+    }
+
+    #[test]
+    fn holdout_refit_scope_never_fits_holdout_rows_and_ignores_their_values() {
+        let fixture = fixture();
+        let x = rows(&fixture["x_train"]);
+        let y = rows(&fixture["y_train"]).concat();
+        let predict = rows(&fixture["x_test"]);
+        let plan = holdout_plan(x.len());
+        let fold = &plan.fold_set.as_ref().unwrap().folds[0];
+        let holdout = fold.validation_sample_ids.iter().collect::<BTreeSet<_>>();
+        let first = run_fit_cv_and_refit(&plan, &Provider::new(&x, &y, &predict));
+
+        // REFIT fits and scores the holdout fold's training rows only.
+        let refit_final = block(
+            first.refit.prediction_store.blocks(),
+            PredictionPartition::Final,
+            None,
+        );
+        assert_eq!(refit_final.sample_ids, fold.train_sample_ids);
+        for result in &first.refit_results {
+            assert!(result
+                .predictions
+                .iter()
+                .all(|block| block.sample_ids.iter().all(|id| !holdout.contains(id))));
+        }
+        let direct = Direct::fit(
+            &x[..fold.train_sample_ids.len()].to_vec(),
+            &y[..fold.train_sample_ids.len()].to_vec(),
+        );
+        close(
+            &refit_final.values.concat(),
+            &direct.predict(&x[..fold.train_sample_ids.len()].to_vec()),
+            1e-9,
+            "holdout refit",
+        );
+        // The single holdout fold is the validation score of this plan.
+        let mut scored = first.cv;
+        scored
+            .collect_cross_fold_validation_scores(FoldPartitionMode::Resampled)
+            .unwrap();
+        assert!(scored.score_collector.iter().any(|report| report
+            .fold_id
+            .as_ref()
+            .map(FoldId::as_str)
+            == Some("avg")));
+
+        // Perturbing the holdout rows changes their validation predictions
+        // and nothing fitted.
+        let (mut x2, mut y2) = (x.clone(), y.clone());
+        for index in fold.train_sample_ids.len()..x.len() {
+            x2[index]
+                .iter_mut()
+                .for_each(|value| *value = *value * 3.0 + 1.0);
+            y2[index] += 100.0;
+        }
+        let second = run_fit_cv_and_refit(&plan, &Provider::new(&x2, &y2, &predict));
+        assert_eq!(first.payloads.len(), 2);
+        assert_eq!(first.payloads, second.payloads, "REFIT N4ME bytes");
+        let train_rows = |ctx: &RunContext| {
+            block(
+                ctx.prediction_store.blocks(),
+                PredictionPartition::Train,
+                Some("fold:holdout"),
+            )
+            .values
+            .clone()
+        };
+        assert_eq!(train_rows(&scored), train_rows(&second.cv));
+        assert_ne!(
+            block(
+                scored.prediction_store.blocks(),
+                PredictionPartition::Validation,
+                Some("fold:holdout")
+            )
+            .values,
+            block(
+                second.cv.prediction_store.blocks(),
+                PredictionPartition::Validation,
+                Some("fold:holdout")
+            )
+            .values,
+        );
+    }
+
+    #[test]
+    fn node_timings_are_recorded_beside_unchanged_fingerprinted_results() {
+        let fixture = fixture();
+        let x = rows(&fixture["x_train"]);
+        let y = rows(&fixture["y_train"]).concat();
+        let predict = rows(&fixture["x_test"]);
+        let plan = holdout_plan(x.len());
+        let provider = Provider::new(&x, &y, &predict);
+        let first = run_fit_cv_and_refit(&plan, &provider);
+        let second = run_fit_cv_and_refit(&plan, &provider);
+        // One timing per controller call: two nodes in FIT_CV and REFIT.
+        for run in [&first, &second] {
+            assert_eq!(run.cv.node_timings().len(), 2);
+            assert_eq!(run.refit.node_timings().len(), 2);
+            for timing in run.cv.node_timings().iter().chain(run.refit.node_timings()) {
+                let operator = timing.operator_elapsed_ns.expect("native operator clock");
+                assert!(operator <= timing.elapsed_ns);
+            }
+            assert!(run
+                .cv
+                .node_timings()
+                .iter()
+                .all(|t| t.fold_id.as_ref().map(FoldId::as_str) == Some("fold:holdout")));
+        }
+        // Timings never enter lineage, predictions or fitted bytes.
+        let strip = |results: &[NodeResult]| {
+            results
+                .iter()
+                .map(|result| {
+                    let mut result = result.clone();
+                    result.operator_elapsed_ns = None;
+                    serde_json::to_string(&(&result.lineage, &result.predictions)).unwrap()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(strip(&first.refit_results), strip(&second.refit_results));
+        assert_eq!(first.payloads, second.payloads);
+        assert!(first
+            .refit
+            .lineage
+            .records()
+            .eq(second.refit.lineage.records()));
+    }
+
+    fn split_task(params: Value, n: usize, groups: Option<Vec<i64>>) -> crate::SplitControllerTask {
+        let envelope = envelope();
+        let binding: DataBinding = serde_json::from_value(json!({
+            "node_id": SOURCE, "input_name": "x", "request_id": "nir-to-tabular",
+            "schema_fingerprint": envelope.schema_fingerprint,
+            "plan_fingerprint": envelope.plan_fingerprint,
+            "output_representation": "tabular_numeric", "feature_set_id": "x",
+            "source_ids": ["nir"], "require_relations": false
+        }))
+        .unwrap();
+        let provider = Provider::new(&[vec![0.0]], &[0.0], &[vec![0.0]]);
+        crate::SplitControllerTask {
+            schema: crate::SPLIT_CONTROLLER_TASK_SCHEMA.into(),
+            split_id: "split:native".into(),
+            controller_id: ControllerId::new("controller:n4m.splitter").unwrap(),
+            params: serde_json::from_value(params).unwrap(),
+            sample_ids: (0..n).map(|i| sample("", i)).collect(),
+            group_codes: groups,
+            data_identity: provider.training_data_identity(&binding).unwrap().unwrap(),
+            data_binding: binding,
+            task_fingerprint: "f".repeat(64),
+        }
+    }
+
+    #[test]
+    fn native_splitter_returns_deterministic_seeded_and_group_safe_folds() {
+        let fixture = fixture();
+        let x = rows(&fixture["x_train"]);
+        let y = rows(&fixture["y_train"]).concat();
+        let provider = Provider::new(&x, &y, &rows(&fixture["x_test"]));
+        let controllers = controllers();
+        let splitter = controllers
+            .get(&ControllerId::new("controller:n4m.splitter").unwrap())
+            .unwrap();
+        let n = x.len();
+        // Kennard-Stone: one deterministic holdout covering every row once.
+        let ks = split_task(
+            json!({"method_id": "splitters.kennard_stone", "test_size": 0.25}),
+            n,
+            None,
+        );
+        let first = splitter.invoke_split(&ks, &provider).unwrap();
+        assert_eq!(first, splitter.invoke_split(&ks, &provider).unwrap());
+        assert_eq!(first.folds.len(), 1);
+        let mut rows_seen = first.folds[0]
+            .train
+            .iter()
+            .chain(&first.folds[0].validation)
+            .copied()
+            .collect::<Vec<_>>();
+        rows_seen.sort_unstable();
+        assert_eq!(rows_seen, (0..n).collect::<Vec<_>>());
+        // A seeded splitter needs its seed explicitly; then it is reproducible.
+        let unseeded = split_task(
+            json!({"method_id": "splitters.kmeans", "test_size": 0.25}),
+            n,
+            None,
+        );
+        assert!(splitter.invoke_split(&unseeded, &provider).is_err());
+        let seeded = split_task(
+            json!({"method_id": "splitters.kmeans", "test_size": 0.25, "seed": 11}),
+            n,
+            None,
+        );
+        assert_eq!(
+            splitter.invoke_split(&seeded, &provider).unwrap(),
+            splitter.invoke_split(&seeded, &provider).unwrap()
+        );
+        // Grouped relations reach only a group-aware splitter.
+        let groups = (0..n as i64).map(|i| i / 3).collect::<Vec<_>>();
+        assert!(splitter
+            .invoke_split(
+                &split_task(
+                    json!({"method_id": "splitters.kennard_stone", "test_size": 0.25}),
+                    n,
+                    Some(groups.clone()),
+                ),
+                &provider
+            )
+            .is_err());
+        let grouped = split_task(
+            json!({"method_id": "splitters.spxy_g_fold", "n_splits": 3}),
+            n,
+            Some(groups.clone()),
+        );
+        let result = splitter.invoke_split(&grouped, &provider).unwrap();
+        for fold in &result.folds {
+            let train = fold
+                .train
+                .iter()
+                .map(|i| groups[*i])
+                .collect::<BTreeSet<_>>();
+            assert!(fold.validation.iter().all(|i| !train.contains(&groups[*i])));
+        }
+    }
+
+    const AUGMENTER: &str = "augment:rows";
+
+    fn data_port() -> Value {
+        json!({"name": "x_out", "kind": "data", "representation": "tabular_numeric", "cardinality": "one", "description": ""})
+    }
+
+    /// `augmenter` (method, params) then one `model` (kind, method, params)
+    /// over `folds` contiguous folds, under the declared augmentation policy
+    /// pair; without an augmenter the model reads the data directly.
+    fn augmented_plan(
+        augmenter: Option<(&str, Value)>,
+        policy: Option<(&str, &str)>,
+        model: (&str, &str, Value),
+        folds: usize,
+        n: usize,
+    ) -> Result<ExecutionPlan> {
+        let prediction = json!({"name": "oof", "kind": "prediction", "representation": null, "cardinality": "one", "description": ""});
+        let model = node("model:cppls", model.0, model.1, model.2, prediction);
+        let (nodes, edges) = match augmenter {
+            Some((method_id, params)) => (
+                vec![
+                    node(AUGMENTER, "augmentation", method_id, params, data_port()),
+                    model,
+                ],
+                vec![data_edge(AUGMENTER, "model:cppls")],
+            ),
+            None => (vec![model], Vec::new()),
+        };
+        let base = plan(nodes, edges, folds, n);
+        let mut campaign = base.campaign.clone();
+        if let Some((sample_scope, feature_scope)) = policy {
+            campaign.shape_plans.insert(
+                NodeId::new(AUGMENTER).unwrap(),
+                serde_json::from_value(json!({
+                    "node_id": AUGMENTER,
+                    "augmentation_policy": {"sample_scope": sample_scope, "feature_scope": feature_scope}
+                }))
+                .unwrap(),
+            );
+        }
+        build_execution_plan(
+            "plan:n4m.augmented",
+            base.graph_plan.graph.clone(),
+            campaign,
+            &methods_estimator_controller_registry(&runtime()).unwrap(),
+        )
+    }
+
+    fn cppls() -> (&'static str, &'static str, Value) {
+        ("model", "models.pls.cppls", json!({"n_components": 3}))
+    }
+
+    fn fit_cv(plan: &ExecutionPlan, provider: &Provider) -> Result<(RunContext, Vec<NodeResult>)> {
+        let mut ctx = RunContext::new(RunId::new("run:n4m.augmented").unwrap(), Some(7));
+        ctx.variant_id = Some(plan.variants[0].variant_id.clone());
+        let results = SequentialScheduler.execute_campaign_phase_with_data_provider(
+            plan,
+            &controllers(),
+            provider,
+            &mut ctx,
+            Phase::FitCv,
+        )?;
+        Ok((ctx, results))
+    }
+
+    fn prediction_ids(
+        ctx: &RunContext,
+    ) -> Vec<(PredictionPartition, Option<FoldId>, Vec<SampleId>)> {
+        ctx.prediction_store
+            .blocks()
+            .iter()
+            .map(|block| {
+                (
+                    block.partition.clone(),
+                    block.fold_id.clone(),
+                    block.sample_ids.clone(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn appending_augmenter_fits_raw_and_generated_rows_and_scores_raw_rows_only() {
+        let fixture = fixture();
+        let x = rows(&fixture["x_train"]);
+        let y = rows(&fixture["y_train"]).concat();
+        let n = x.len();
+        let provider = Provider::new(&x, &y, &rows(&fixture["x_test"]));
+        let noise = || {
+            (
+                "augmentation.noise.gaussian_noise",
+                json!({"sigma": 0.05, "seed": 11}),
+            )
+        };
+        let plan =
+            augmented_plan(Some(noise()), Some(("train_only", "none")), cppls(), 3, n).unwrap();
+        let (ctx, results) = fit_cv(&plan, &provider).unwrap();
+        let (raw_ctx, _) = fit_cv(
+            &augmented_plan(None, None, cppls(), 3, n).unwrap(),
+            &provider,
+        )
+        .unwrap();
+        // Validation, Train and TrainPool rows equal those of the raw run.
+        assert_eq!(prediction_ids(&ctx), prediction_ids(&raw_ctx));
+        for fold in &plan.fold_set.as_ref().unwrap().folds {
+            let augmenter = results
+                .iter()
+                .find(|r| {
+                    r.node_id.as_str() == AUGMENTER
+                        && r.lineage.fold_id.as_ref() == Some(&fold.fold_id)
+                })
+                .unwrap();
+            assert_eq!(
+                augmenter.lineage.fit_observation,
+                Some(FitObservation::SampleAugmentation {
+                    generated_count: fold.train_sample_ids.len(),
+                    mixing: None
+                })
+            );
+            // The model fitted raw rows then one generated row per origin.
+            let train = fold
+                .train_sample_ids
+                .iter()
+                .map(|id| {
+                    id.as_str()
+                        .trim_start_matches("sample:")
+                        .parse::<usize>()
+                        .unwrap()
+                })
+                .collect::<Vec<_>>();
+            let context = Context::new().unwrap();
+            let mut params = Params::new(&context, noise().0).unwrap();
+            params.set("sigma", &ParamValue::Double(0.05)).unwrap();
+            params.set("seed", &ParamValue::Int(11)).unwrap();
+            let raw_x = train.iter().map(|i| x[*i].clone()).collect::<Vec<_>>();
+            let generated = roles::run_procedure(
+                &context,
+                noise().0,
+                Some(&params),
+                &FitInputs::new(
+                    matrix(&MethodsPlsMatrix {
+                        values: raw_x.concat(),
+                        rows: raw_x.len(),
+                        cols: raw_x[0].len(),
+                    })
+                    .unwrap(),
+                ),
+            )
+            .unwrap()
+            .double_matrix("X")
+            .unwrap();
+            let fit_x = raw_x
+                .iter()
+                .cloned()
+                .chain(generated.data.chunks(generated.cols).map(<[f64]>::to_vec))
+                .collect::<Vec<_>>();
+            let fit_y = train
+                .iter()
+                .chain(&train)
+                .map(|i| y[*i])
+                .collect::<Vec<_>>();
+            let validation = block(
+                ctx.prediction_store.blocks(),
+                PredictionPartition::Validation,
+                Some(fold.fold_id.as_str()),
+            );
+            assert_eq!(validation.sample_ids, fold.validation_sample_ids);
+            let validation_x = fold
+                .validation_sample_ids
+                .iter()
+                .map(|id| {
+                    x[id.as_str()
+                        .trim_start_matches("sample:")
+                        .parse::<usize>()
+                        .unwrap()]
+                    .clone()
+                })
+                .collect::<Vec<_>>();
+            let flat = fit_x.concat();
+            let mut cppls_params = Params::new(&context, "models.pls.cppls").unwrap();
+            cppls_params.set_int("n_components", 3).unwrap();
+            let mut cppls =
+                Estimator::new(&context, "models.pls.cppls", Some(&cppls_params)).unwrap();
+            cppls
+                .fit(
+                    &context,
+                    &FitInputs::new(
+                        MatrixRef::row_major(&flat, fit_x.len(), fit_x[0].len()).unwrap(),
+                    )
+                    .y(MatrixRef::row_major(&fit_y, fit_y.len(), 1).unwrap()),
+                )
+                .unwrap();
+            let validation_flat = validation_x.concat();
+            let expected = cppls
+                .predict(
+                    &context,
+                    MatrixRef::row_major(
+                        &validation_flat,
+                        validation_x.len(),
+                        validation_x[0].len(),
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+            close(
+                &validation.values.concat(),
+                &expected.data,
+                1e-9,
+                "appended fit",
+            );
+        }
+
+        // Changing validation rows never changes a fold's fitted quantities.
+        let fold = &plan.fold_set.as_ref().unwrap().folds[0];
+        let (mut x2, mut y2) = (x.clone(), y.clone());
+        for id in &fold.validation_sample_ids {
+            let i = id
+                .as_str()
+                .trim_start_matches("sample:")
+                .parse::<usize>()
+                .unwrap();
+            x2[i].iter_mut().for_each(|v| *v = *v * 2.0 + 3.0);
+            y2[i] -= 50.0;
+        }
+        let (perturbed, _) =
+            fit_cv(&plan, &Provider::new(&x2, &y2, &rows(&fixture["x_test"]))).unwrap();
+        let train_block = |ctx: &RunContext| {
+            block(
+                ctx.prediction_store.blocks(),
+                PredictionPartition::Train,
+                Some(fold.fold_id.as_str()),
+            )
+            .values
+            .clone()
+        };
+        assert_eq!(train_block(&ctx), train_block(&perturbed));
+    }
+
+    #[test]
+    fn appending_mixup_keeps_parents_in_the_fit_scope_and_refuses_classifiers_and_defaults() {
+        let fixture = fixture();
+        let x = rows(&fixture["x_train"]);
+        let y = rows(&fixture["y_train"]).concat();
+        let n = x.len();
+        let provider = Provider::new(&x, &y, &rows(&fixture["x_test"]));
+        let mixup = || ("augmentation.mixup.mixup", json!({"alpha": 0.4, "seed": 3}));
+        let plan =
+            augmented_plan(Some(mixup()), Some(("train_only", "none")), cppls(), 3, n).unwrap();
+        let (_, results) = fit_cv(&plan, &provider).unwrap();
+        for fold in &plan.fold_set.as_ref().unwrap().folds {
+            let observation = &results
+                .iter()
+                .find(|r| {
+                    r.node_id.as_str() == AUGMENTER
+                        && r.lineage.fold_id.as_ref() == Some(&fold.fold_id)
+                })
+                .unwrap()
+                .lineage
+                .fit_observation;
+            let Some(FitObservation::SampleAugmentation {
+                generated_count,
+                mixing: Some(mixing),
+            }) = observation
+            else {
+                panic!("missing Mixup lineage")
+            };
+            assert_eq!(*generated_count, fold.train_sample_ids.len());
+            assert!(mixing
+                .iter()
+                .all(|mix| fold.train_sample_ids.contains(&mix.partner)
+                    && (0.0..=1.0).contains(&mix.primary_weight)));
+        }
+        let (first, _) = fit_cv(&plan, &provider).unwrap();
+        let (second, _) = fit_cv(&plan, &provider).unwrap();
+        assert_eq!(
+            first
+                .prediction_store
+                .blocks()
+                .iter()
+                .map(|b| b.values.clone())
+                .collect::<Vec<_>>(),
+            second
+                .prediction_store
+                .blocks()
+                .iter()
+                .map(|b| b.values.clone())
+                .collect::<Vec<_>>(),
+            "seeded Mixup is deterministic"
+        );
+        // Mixed class targets, in-place Mixup and the default policy pair are refused.
+        let classes = y
+            .iter()
+            .map(|v| if *v > y[0] { 1.0 } else { 0.0 })
+            .collect::<Vec<_>>();
+        let classifier = augmented_plan(
+            Some(mixup()),
+            Some(("train_only", "none")),
+            (
+                "model",
+                "models.classification.pls_lda",
+                json!({"n_components": 2}),
+            ),
+            3,
+            n,
+        )
+        .unwrap();
+        assert!(fit_cv(
+            &classifier,
+            &Provider::new(&x, &classes, &rows(&fixture["x_test"]))
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("mixed class targets"));
+        for policy in [
+            Some(("none", "train_only")),
+            Some(("train_only", "train_only")),
+            None,
+        ] {
+            let plan = augmented_plan(Some(mixup()), policy, cppls(), 3, n).unwrap();
+            assert!(fit_cv(&plan, &provider).is_err(), "{policy:?}");
+        }
+        let noise = (
+            "augmentation.noise.gaussian_noise",
+            json!({"sigma": 0.05, "seed": 11}),
+        );
+        assert!(fit_cv(
+            &augmented_plan(Some(noise), None, cppls(), 3, n).unwrap(),
+            &provider
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("explicit augmentation policy"));
+    }
+
+    /// SHA-256 of row-major little-endian f64 values.
+    fn f64_digest(values: &[f64]) -> String {
+        let bytes = values
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect::<Vec<_>>();
+        format!("{:x}", Sha256::digest(bytes))
+    }
+
+    #[test]
+    fn appending_population_matches_the_shared_cross_binding_fixture() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/fixtures/augmentation/append_population.v1.json");
+        let mut shared: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let ids = serde_json::from_value::<Vec<SampleId>>(shared["sample_ids"].clone()).unwrap();
+        let x = rows(&shared["x"]);
+        let y = rows(&shared["y"]).concat();
+        let mut provider = Provider::new(&x, &y, &x);
+        provider.train = ids
+            .iter()
+            .cloned()
+            .zip(x.iter().cloned().zip(y.iter().copied()))
+            .collect();
+        let augmenter = &shared["augmenter"];
+        let learner = &shared["learner"];
+        let learner_params = learner["params"].clone();
+        let prediction = json!({"name": "oof", "kind": "prediction", "representation": null, "cardinality": "one", "description": ""});
+        let base = plan(
+            vec![
+                node(
+                    AUGMENTER,
+                    "augmentation",
+                    augmenter["method_id"].as_str().unwrap(),
+                    augmenter["params"].clone(),
+                    data_port(),
+                ),
+                node(
+                    "model:cppls",
+                    "model",
+                    learner["method_id"].as_str().unwrap(),
+                    learner_params,
+                    prediction,
+                ),
+            ],
+            vec![data_edge(AUGMENTER, "model:cppls")],
+            3,
+            ids.len(),
+        );
+        let mut campaign = base.campaign.clone();
+        let split = campaign.split_invocation.as_mut().unwrap();
+        split.fold_set = Some(
+            serde_json::from_value(json!({
+                "id": "outer", "sample_ids": ids, "sample_groups": {},
+                "folds": shared["folds"].as_array().unwrap().iter().map(|fold| {
+                    let mut fold = fold.clone();
+                    fold["metadata"] = json!({});
+                    fold
+                }).collect::<Vec<_>>()
+            }))
+            .unwrap(),
+        );
+        campaign.shape_plans.insert(
+            NodeId::new(AUGMENTER).unwrap(),
+            serde_json::from_value(json!({"node_id": AUGMENTER,
+                "augmentation_policy": {"sample_scope": "train_only", "feature_scope": "none"}}))
+            .unwrap(),
+        );
+        let plan = build_execution_plan(
+            "plan:n4m.cross-binding",
+            base.graph_plan.graph.clone(),
+            campaign,
+            &methods_estimator_controller_registry(&runtime()).unwrap(),
+        )
+        .unwrap();
+        let (ctx, results) = fit_cv(&plan, &provider).unwrap();
+        let mut expected = serde_json::Map::new();
+        for fold in &plan.fold_set.as_ref().unwrap().folds {
+            let Some(FitObservation::SampleAugmentation {
+                mixing: Some(mixing),
+                ..
+            }) = &results
+                .iter()
+                .find(|r| {
+                    r.node_id.as_str() == AUGMENTER
+                        && r.lineage.fold_id.as_ref() == Some(&fold.fold_id)
+                })
+                .unwrap()
+                .lineage
+                .fit_observation
+            else {
+                panic!("missing Mixup lineage")
+            };
+            let validation = block(
+                ctx.prediction_store.blocks(),
+                PredictionPartition::Validation,
+                Some(fold.fold_id.as_str()),
+            );
+            expected.insert(
+                fold.fold_id.to_string(),
+                json!({
+                    "partners": mixing.iter().map(|mix| mix.partner.clone()).collect::<Vec<_>>(),
+                    "primary_weights_sha256": f64_digest(&mixing.iter().map(|mix| mix.primary_weight).collect::<Vec<_>>()),
+                    "generated_ids": crate::runtime::generated_sample_ids(
+                        &NodeId::new(AUGMENTER).unwrap(), &fold.train_sample_ids, Some(mixing)).unwrap(),
+                    "validation_predictions": validation.values.concat(),
+                }),
+            );
+        }
+        if std::env::var_os("DAGML_REGENERATE_APPEND_FIXTURE").is_some() {
+            shared["expected"] = Value::Object(expected);
+            std::fs::write(&path, serde_json::to_string_pretty(&shared).unwrap() + "\n").unwrap();
+            return;
+        }
+        assert_eq!(shared["expected"], Value::Object(expected));
+    }
+
+    #[test]
+    fn conditional_input_requirements_follow_the_node_parameters_and_defaults() {
+        let method: Arc<NativeMethod> = Arc::new(
+            serde_json::from_value(json!({
+                "method_id": "preprocessing.orthogonalization.epo", "kind": "estimator",
+                "roles": ["transformer"], "capabilities": [],
+                "inputs": {"x": "required", "y": "optional"},
+                "required_when": [{"input": "y", "parameter": "differences", "values": ["regression"]}],
+                "params": [{"name": "differences", "type": "enum", "choices": ["replicates", "regression"], "default": "replicates"}]
+            }))
+            .unwrap(),
+        );
+        let requirement = |params: Value| {
+            method
+                .under(&serde_json::from_value(params).unwrap())
+                .inputs["y"]
+                .clone()
+        };
+        assert_eq!(requirement(json!({})), "optional");
+        assert_eq!(
+            requirement(json!({"differences": "replicates"})),
+            "optional"
+        );
+        assert_eq!(
+            requirement(json!({"differences": "regression"})),
+            "required"
+        );
+        let mut by_default = (*method).clone();
+        by_default.params[0].default = Some(json!("regression"));
+        assert_eq!(
+            Arc::new(by_default).under(&BTreeMap::new()).inputs["y"],
+            "required"
+        );
+    }
+
+    #[test]
+    fn a_filter_or_second_augmenter_after_appended_rows_is_refused_at_plan_time() {
+        let n = 12;
+        let noise = |id: &str| {
+            node(
+                id,
+                "augmentation",
+                "augmentation.noise.gaussian_noise",
+                json!({"sigma": 0.05, "seed": 11}),
+                data_port(),
+            )
+        };
+        let filter = node(
+            "exclude:after",
+            "exclude",
+            "filters.y_outlier",
+            json!({}),
+            data_port(),
+        );
+        let model = node(
+            "model:cppls",
+            "model",
+            "models.pls.cppls",
+            json!({"n_components": 2}),
+            json!({"name": "oof", "kind": "prediction", "representation": null, "cardinality": "one", "description": ""}),
+        );
+        let append = json!({"sample_scope": "train_only", "feature_scope": "none"});
+        for (second, kind) in [
+            (filter, "sample filter"),
+            (noise("augment:second"), "second appending augmenter"),
+        ] {
+            let second_id = second["id"].as_str().unwrap().to_string();
+            let base = plan(
+                vec![noise(AUGMENTER), second, model.clone()],
+                vec![
+                    data_edge(AUGMENTER, &second_id),
+                    data_edge(&second_id, "model:cppls"),
+                ],
+                3,
+                n,
+            );
+            let mut campaign = base.campaign.clone();
+            for id in [AUGMENTER, second_id.as_str()] {
+                campaign.shape_plans.insert(
+                    NodeId::new(id).unwrap(),
+                    serde_json::from_value(json!({"node_id": id, "augmentation_policy": append}))
+                        .unwrap(),
+                );
+            }
+            let error = build_execution_plan(
+                "plan:n4m.order",
+                base.graph_plan.graph.clone(),
+                campaign,
+                &methods_estimator_controller_registry(&runtime()).unwrap(),
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains(kind), "{error}");
+        }
     }
 
     #[test]
@@ -4872,6 +6106,7 @@ impl RuntimeController for MethodsFeatureJoinController {
                         fit,
                         prediction,
                         fit_scoring: None,
+                        mixed_targets: false,
                     }),
                 ),
             );

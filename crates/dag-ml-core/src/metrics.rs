@@ -1383,6 +1383,29 @@ pub fn cross_fold_validation_reports_with_classification(
     partition_mode: FoldPartitionMode,
     classification_producers: &BTreeSet<NodeId>,
 ) -> Result<CrossFoldValidation> {
+    cross_fold_validation_reports_min_folds(
+        2,
+        prediction_blocks,
+        probability_blocks,
+        target_records,
+        metrics,
+        partition_mode,
+        classification_producers,
+    )
+}
+
+/// [`cross_fold_validation_reports_with_classification`] scoring producers
+/// with at least `min_folds` validation blocks (one only for a declared
+/// single-holdout REFIT scope).
+pub(crate) fn cross_fold_validation_reports_min_folds(
+    min_folds: usize,
+    prediction_blocks: &[PredictionBlock],
+    probability_blocks: &[ClassificationProbabilityBlock],
+    target_records: &[RegressionTargetRecord],
+    metrics: &[RegressionMetricKind],
+    partition_mode: FoldPartitionMode,
+    classification_producers: &BTreeSet<NodeId>,
+) -> Result<CrossFoldValidation> {
     let mut producers: Vec<(NodeId, Option<String>)> = Vec::new();
     let mut by_producer: BTreeMap<(NodeId, Option<String>), Vec<PredictionBlock>> = BTreeMap::new();
     for block in prediction_blocks {
@@ -1399,7 +1422,7 @@ pub fn cross_fold_validation_reports_with_classification(
     let mut oof_averages = Vec::new();
     for (producer, producer_port) in &producers {
         let blocks = &by_producer[&(producer.clone(), producer_port.clone())];
-        if blocks.len() < 2 {
+        if blocks.len() < min_folds {
             continue;
         }
         // Mandatory OOF coverage gate (spec rule 3), mode-aware. Under `Partition` the producer's

@@ -215,8 +215,7 @@ impl TrainingOutcome {
             ))
         })?;
         let raw_fingerprint =
-            typed
-                .fingerprint_without("outcome_fingerprint")
+            training_outcome_fingerprint(typed)
                 .map_err(|error| {
                     DagMlError::CampaignValidation(format!(
                         "training outcome fingerprint preimage is invalid: {error}"
@@ -233,7 +232,12 @@ impl TrainingOutcome {
     }
 
     pub fn compute_fingerprint(&self) -> Result<String> {
-        tcv1_fingerprint_without(self, "outcome_fingerprint", "training outcome")
+        let json = serde_json::to_string(self)?;
+        parse_typed_json(&json)
+            .and_then(training_outcome_fingerprint)
+            .map_err(|error| {
+                DagMlError::RuntimeValidation(format!("training outcome is outside TCV1: {error}"))
+            })
     }
 
     pub fn data_identities_fingerprint(&self) -> Result<String> {

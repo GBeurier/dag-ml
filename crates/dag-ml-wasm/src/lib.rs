@@ -1117,6 +1117,14 @@ impl RuntimeController for JsRuntimeController {
         Ok(result)
     }
 
+    fn invoke_split(
+        &self,
+        task: &dag_ml_core::SplitControllerTask,
+        _data_provider: &dyn dag_ml_core::RuntimeDataProvider,
+    ) -> CoreResult<dag_ml_core::SplitControllerResult> {
+        self.invoke_contract(task, "split controller result")
+    }
+
     fn export_artifact_payload(&self, artifact_id: &ArtifactId) -> CoreResult<Option<Vec<u8>>> {
         let task = PortableArtifactBridgeTask::ExportArtifactPayload {
             schema_version: PORTABLE_ARTIFACT_BRIDGE_SCHEMA_VERSION,
@@ -1175,6 +1183,15 @@ impl JsRuntimeController {
         &self,
         task: &PortableArtifactBridgeTask,
     ) -> CoreResult<PortableArtifactBridgeResult> {
+        self.invoke_contract(task, "portable artifact result")
+    }
+
+    /// One non-node JSON task through the same callback, with a strict result.
+    fn invoke_contract<T: serde::Serialize, R: serde::de::DeserializeOwned + serde::Serialize>(
+        &self,
+        task: &T,
+        label: &str,
+    ) -> CoreResult<R> {
         let task_json = serde_json::to_string(task).map_err(CoreDagMlError::Serialization)?;
         let returned = self
             .js_invoke
@@ -1186,27 +1203,21 @@ impl JsRuntimeController {
             )
             .map_err(|error| {
                 CoreDagMlError::RuntimeValidation(format!(
-                    "JS controller `{}` rejected portable artifact operation: {}",
+                    "JS controller `{}` rejected the {label} task: {}",
                     self.id,
                     crate::js_text::js_failure_text(&error)
                 ))
             })?;
         let result_json = callback_utf16_string(&returned)
             .map_err(|()| {
-                CoreDagMlError::RuntimeValidation(
-                    "portable artifact result is not valid UTF-16".into(),
-                )
+                CoreDagMlError::RuntimeValidation(format!("{label} is not valid UTF-16"))
             })?
             .ok_or_else(|| {
-                CoreDagMlError::RuntimeValidation(
-                    "JS controller must return a portable artifact result JSON string".into(),
-                )
+                CoreDagMlError::RuntimeValidation(format!(
+                    "JS controller must return a {label} JSON string"
+                ))
             })?;
-        deserialize_external_contract(
-            &result_json,
-            "portable artifact result",
-            CoreDagMlError::RuntimeValidation,
-        )
+        deserialize_external_contract(&result_json, label, CoreDagMlError::RuntimeValidation)
     }
 }
 

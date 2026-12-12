@@ -595,6 +595,7 @@ pub(crate) fn reassemble_branch_merge_off_fold(
         fit_influence_diagnostics: Vec::new(),
         regression_targets,
         procedure_results: Vec::new(),
+        operator_elapsed_ns: None,
         lineage,
     }))
 }
@@ -976,6 +977,7 @@ pub(crate) fn reassemble_separation_merge(
         fit_influence_diagnostics: Vec::new(),
         regression_targets,
         procedure_results: Vec::new(),
+        operator_elapsed_ns: None,
         lineage,
     }))
 }
@@ -1274,6 +1276,7 @@ pub(crate) fn reassemble_fusion_merge(
         fit_influence_diagnostics: Vec::new(),
         regression_targets,
         procedure_results: Vec::new(),
+        operator_elapsed_ns: None,
         lineage,
     }))
 }

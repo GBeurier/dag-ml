@@ -816,6 +816,7 @@ impl RuntimeController for MethodsNativeRegressionController {
             fit_influence_diagnostics: Vec::new(),
             regression_targets: targets,
             procedure_results: Vec::new(),
+            operator_elapsed_ns: None,
             lineage,
         })
     }

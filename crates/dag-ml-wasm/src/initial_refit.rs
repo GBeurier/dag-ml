@@ -4,11 +4,12 @@ use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 use dag_ml_core::{
-    attach_initial_refit_data_outputs, attach_initial_refit_procedure_record,
-    execute_initial_full_refit_prediction, execute_initial_full_refit_with_procedure_references,
-    procedure_paired_keys, ArtifactId, ArtifactLoadMode, ExplicitPhaseDataProvider,
-    ExternalDataPlanEnvelope, HandleRef, InMemoryArtifactStore, InitialFullRefitExecutionInput,
-    InitialRefitReplayInput, InitialRefitScheduler, ProcedureReferenceInput,
+    attach_initial_refit_data_outputs, attach_initial_refit_node_timings,
+    attach_initial_refit_procedure_record, execute_initial_full_refit_prediction,
+    execute_initial_full_refit_with_procedure_references, procedure_paired_keys, ArtifactId,
+    ArtifactLoadMode, ExplicitPhaseDataProvider, ExternalDataPlanEnvelope, HandleRef,
+    InMemoryArtifactStore, InitialFullRefitExecutionInput, InitialRefitReplayInput,
+    InitialRefitScheduler, ProcedureReferenceInput,
 };
 
 pub(super) fn controllers_for_plan(
@@ -194,6 +195,7 @@ fn execute_initial_full_refit_json_impl(
     .and_then(|outcome| {
         attach_initial_refit_procedure_record(outcome, execution.procedure_record.as_ref())
     })
+    .and_then(|outcome| attach_initial_refit_node_timings(outcome, &execution.node_timings))
     .map_err(js_core_error)?;
     serde_json::to_string(&with_procedure_record_json(
         outcome,

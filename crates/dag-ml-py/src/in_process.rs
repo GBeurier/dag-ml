@@ -238,6 +238,9 @@ pub fn execute_phase_in_process(
                 execution.procedure_record.as_ref(),
             )
         })
+        .and_then(|outcome| {
+            dag_ml_core::attach_initial_refit_node_timings(outcome, &execution.node_timings)
+        })
         .map_err(py_core_error)?;
         return serde_json::to_string(&outcome).map_err(py_serde_error);
     }
@@ -1782,6 +1785,18 @@ impl RuntimeController for PyOperatorController {
             &self.op_callback,
             task,
             "aggregation",
+        )
+    }
+
+    fn invoke_split(
+        &self,
+        task: &dag_ml_core::SplitControllerTask,
+        _data_provider: &dyn dag_ml_core::RuntimeDataProvider,
+    ) -> Result<dag_ml_core::SplitControllerResult, CoreDagMlError> {
+        call_py_bridge::<dag_ml_core::SplitControllerTask, dag_ml_core::SplitControllerResult>(
+            &self.op_callback,
+            task,
+            "split",
         )
     }
 
@@ -3409,6 +3424,7 @@ mod tests {
                 artifact_handles,
                 regression_targets,
                 procedure_results: Vec::new(),
+                operator_elapsed_ns: None,
                 lineage: LineageRecord {
                     record_id: LineageId::new(format!(
                         "lineage:{}:{:?}:{}:{}",

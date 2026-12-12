@@ -23,7 +23,7 @@ use crate::generation::{
     enumerate_variants, generation_spec_fingerprint, GenerationSpec, VariantPlan,
 };
 use crate::graph::{GraphSpec, NodeKind, NodeSpec, PortKind};
-use crate::ids::{ControllerId, FoldId, NodeId, VariantId};
+use crate::ids::{ControllerId, FoldId, NodeId, SampleId, VariantId};
 use crate::phase::Phase;
 use crate::policy::{AggregationPolicy, DataModelShapePlan, LeakageUnitPolicy};
 
@@ -45,9 +45,41 @@ pub struct SplitInvocation {
     pub params: BTreeMap<String, serde_json::Value>,
     #[serde(default)]
     pub fold_set: Option<FoldSet>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_record: Option<crate::SplitRecord>,
+    /// Rows REFIT fits on. Skipped when `full_train`.
+    #[serde(default, skip_serializing_if = "RefitScope::is_full_train")]
+    pub refit_scope: RefitScope,
+}
+
+/// The REFIT training universe of a campaign split.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefitScope {
+    /// Every fold-set sample (the CV universe).
+    #[default]
+    FullTrain,
+    /// Only the training rows of the single resampled holdout fold: the
+    /// delivered model is the one whose holdout rows were never fitted.
+    HoldoutTrain,
+}
+
+impl RefitScope {
+    fn is_full_train(&self) -> bool {
+        *self == Self::FullTrain
+    }
 }
 
 impl SplitInvocation {
+    /// Ordered REFIT training universe of the materialized fold set.
+    pub fn refit_sample_ids(&self) -> Option<&[SampleId]> {
+        let fold_set = self.fold_set.as_ref()?;
+        Some(match self.refit_scope {
+            RefitScope::FullTrain => &fold_set.sample_ids,
+            RefitScope::HoldoutTrain => &fold_set.folds[0].train_sample_ids,
+        })
+    }
+
     pub fn validate(&self) -> Result<()> {
         if self.id.trim().is_empty() {
             return Err(DagMlError::CampaignValidation(
@@ -57,6 +89,41 @@ impl SplitInvocation {
         self.leakage_policy.validate()?;
         if let Some(fold_set) = &self.fold_set {
             fold_set.validate()?;
+            if self.refit_scope == RefitScope::HoldoutTrain
+                && (fold_set.folds.len() != 1
+                    || fold_set.partition_mode != crate::fold::FoldPartitionMode::Resampled)
+            {
+                return Err(DagMlError::CampaignValidation(
+                    "refit_scope holdout_train requires exactly one resampled holdout fold".into(),
+                ));
+            }
+        }
+        if let Some(record) = &self.split_record {
+            let Some(fold_set) = self
+                .fold_set
+                .as_ref()
+                .filter(|_| self.controller_id.is_some())
+            else {
+                return Err(DagMlError::CampaignValidation(
+                    "split record requires a controller and materialized fold set".into(),
+                ));
+            };
+            if record.task_fingerprint.len() != 64
+                || !record
+                    .task_fingerprint
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+                || record.method_id.as_deref()
+                    != self
+                        .params
+                        .get("method_id")
+                        .and_then(serde_json::Value::as_str)
+                || record.fold_set_fingerprint != crate::fold_set_fingerprint(fold_set)?
+            {
+                return Err(DagMlError::CampaignValidation(
+                    "split record does not match the invocation or fold set fingerprint".into(),
+                ));
+            }
         }
         Ok(())
     }
@@ -276,6 +343,68 @@ pub struct PhaseExecutionSchedule {
 }
 
 impl ExecutionPlan {
+    /// Rows appended by an augmenter reach only consumers that keep them: no
+    /// sample filter and no second appending augmenter downstream (one copy
+    /// per origin), and no data merge with a branch that lacks them.
+    fn validate_appended_row_order(&self) -> Result<()> {
+        use crate::policy::AugmentationScope::{None as NoScope, TrainOnly};
+        let appends = |node_id: &NodeId| {
+            self.node_plans.get(node_id).is_some_and(|plan| {
+                plan.kind == NodeKind::Augmentation
+                    && plan.shape_plan.as_ref().is_some_and(|shape| {
+                        (
+                            shape.augmentation_policy.sample_scope,
+                            shape.augmentation_policy.feature_scope,
+                        ) == (TrainOnly, NoScope)
+                    })
+            })
+        };
+        let data_edges = self
+            .graph_plan
+            .graph
+            .edges
+            .iter()
+            .filter(|edge| edge.contract.kind == PortKind::Data)
+            .collect::<Vec<_>>();
+        for augmenter in self.node_plans.keys().filter(|id| appends(id)) {
+            let mut downstream = BTreeSet::from([augmenter.clone()]);
+            for node_id in &self.graph_plan.topological_order {
+                if data_edges.iter().any(|edge| {
+                    &edge.target.node_id == node_id && downstream.contains(&edge.source.node_id)
+                }) {
+                    downstream.insert(node_id.clone());
+                }
+            }
+            for node_id in downstream.iter().filter(|id| *id != augmenter) {
+                let refusal = if self.node_plans[node_id].kind == NodeKind::Exclude {
+                    Some("a sample filter")
+                } else if appends(node_id) {
+                    Some("a second appending augmenter")
+                } else if data_edges.iter().any(|edge| {
+                    &edge.target.node_id == node_id && !downstream.contains(&edge.source.node_id)
+                }) {
+                    Some("a data merge with rows that were not augmented")
+                } else {
+                    None
+                };
+                if let Some(refusal) = refusal {
+                    return Err(DagMlError::Planning(format!(
+                        "node `{node_id}` is {refusal} downstream of appending augmenter `{augmenter}`"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Ordered REFIT training universe of the campaign split (see [`RefitScope`]).
+    pub fn refit_sample_ids(&self) -> Option<&[SampleId]> {
+        self.campaign
+            .split_invocation
+            .as_ref()
+            .and_then(SplitInvocation::refit_sample_ids)
+    }
+
     /// Unconsumed Data ports of a model, or a terminal data step in a data-only graph.
     pub fn terminal_data_output_ports(&self, node_id: &NodeId) -> Vec<String> {
         let graph = &self.graph_plan.graph;
@@ -654,6 +783,7 @@ impl ExecutionPlan {
             }
         }
         self.validate_oof_controller_capabilities()?;
+        self.validate_appended_row_order()?;
         let declared_folds = self
             .campaign
             .split_invocation
@@ -669,8 +799,13 @@ impl ExecutionPlan {
         if let Some(fold_set) = &self.fold_set {
             fold_set.validate()?;
             // An all-observations fit view is resolved by the provider, not from the fold set,
-            // so it cannot honour the target-missing declaration.
-            if !fold_set.target_missing_sample_ids.is_empty() {
+            // so it cannot honour the target-missing declaration or a holdout REFIT scope.
+            let holdout = self
+                .campaign
+                .split_invocation
+                .as_ref()
+                .is_some_and(|split| split.refit_scope == RefitScope::HoldoutTrain);
+            if !fold_set.target_missing_sample_ids.is_empty() || holdout {
                 if let Some(binding) = self
                     .node_plans
                     .values()
@@ -685,7 +820,7 @@ impl ExecutionPlan {
                     })
                 {
                     return Err(DagMlError::Planning(format!(
-                        "node `{}` requests an all-observations fit view, which would fit target-missing samples declared on fold set `{}`",
+                        "node `{}` requests an all-observations fit view, which would fit target-missing or holdout samples of fold set `{}`",
                         binding.node_id, fold_set.id
                     )));
                 }
@@ -3279,6 +3414,8 @@ mod tests {
             leakage_policy: LeakageUnitPolicy::default(),
             aggregation_policy: AggregationPolicy::default(),
             split_invocation: Some(SplitInvocation {
+                split_record: None,
+                refit_scope: Default::default(),
                 id: "split:outer".to_string(),
                 controller_id: None,
                 leakage_policy: LeakageUnitPolicy::default(),

@@ -669,16 +669,30 @@ fn fit_observations_are_bound_to_the_ordered_training_view() {
     }
 
     task.node_plan.kind = NodeKind::Augmentation;
-    let mix = |partner, primary_weight| FitObservation::SampleAugmentation {
-        generated_count: 1,
-        mixing: Some(vec![AugmentationMix {
-            partner,
-            primary_weight,
-        }]),
+    // One generated row per fit-view origin, each with a fit-view partner.
+    let mix = |partner: SampleId, primary_weight| FitObservation::SampleAugmentation {
+        generated_count: 3,
+        mixing: Some(vec![
+            AugmentationMix {
+                partner,
+                primary_weight,
+            };
+            3
+        ]),
     };
     check(&mix(ids[0].clone(), 0.5), &task).unwrap();
     assert!(check(&mix(outside, 0.5), &task).is_err());
     assert!(check(&mix(ids[0].clone(), f64::NAN), &task).is_err());
+    for generated_count in [0, 1, 4] {
+        assert!(check(
+            &FitObservation::SampleAugmentation {
+                generated_count,
+                mixing: None
+            },
+            &task
+        )
+        .is_err());
+    }
     task.phase = Phase::Predict;
     assert!(check(&mix(ids[0].clone(), 0.5), &task).is_err());
 }
@@ -762,6 +776,7 @@ fn node_result_consumption_binds_a_successful_read_to_its_native_receipt() {
         fit_influence_diagnostics: Vec::new(),
         regression_targets: Vec::new(),
         procedure_results: Vec::new(),
+        operator_elapsed_ns: None,
         lineage: LineageRecord {
             record_id: LineageId::new("lineage:consumed.view").unwrap(),
             run_id: task.run_id.clone(),
@@ -2185,6 +2200,8 @@ fn node_result_validation_rejects_predictions_outside_validation_view() {
             leakage_policy: Default::default(),
             aggregation_policy: Default::default(),
             split_invocation: Some(SplitInvocation {
+                split_record: None,
+                refit_scope: Default::default(),
                 id: "split:outer".to_string(),
                 controller_id: None,
                 leakage_policy: Default::default(),
@@ -2270,6 +2287,7 @@ fn node_result_validation_rejects_predictions_outside_validation_view() {
         fit_influence_diagnostics: Vec::new(),
         regression_targets: Vec::new(),
         procedure_results: Vec::new(),
+        operator_elapsed_ns: None,
         lineage: LineageRecord {
             record_id: LineageId::new("lineage:bad.sample").unwrap(),
             run_id: task.run_id.clone(),
@@ -2314,6 +2332,8 @@ fn node_result_validation_rejects_aggregated_units_outside_validation_view() {
             leakage_policy: Default::default(),
             aggregation_policy: Default::default(),
             split_invocation: Some(SplitInvocation {
+                split_record: None,
+                refit_scope: Default::default(),
                 id: "split:outer".to_string(),
                 controller_id: None,
                 leakage_policy: Default::default(),
@@ -2401,6 +2421,7 @@ fn node_result_validation_rejects_aggregated_units_outside_validation_view() {
         fit_influence_diagnostics: Vec::new(),
         regression_targets: Vec::new(),
         procedure_results: Vec::new(),
+        operator_elapsed_ns: None,
         lineage: LineageRecord {
             record_id: LineageId::new("lineage:agg.scope").unwrap(),
             run_id: task.run_id.clone(),
@@ -2593,6 +2614,7 @@ fn controller_emitted_aggregated_block_must_match_policy_level() {
         fit_influence_diagnostics: Vec::new(),
         regression_targets: Vec::new(),
         procedure_results: Vec::new(),
+        operator_elapsed_ns: None,
         lineage: lineage.clone(),
     };
 

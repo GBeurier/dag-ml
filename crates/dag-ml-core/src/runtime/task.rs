@@ -1265,6 +1265,10 @@ pub struct NodeResult {
     /// order; each result keeps its outputs in their native order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub procedure_results: Vec<crate::terminal_procedure::TerminalProcedureResult>,
+    /// Optional controller-measured duration of the operator call alone,
+    /// excluding marshalling. Diagnostic only: never fingerprinted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator_elapsed_ns: Option<u64>,
     pub lineage: LineageRecord,
 }
 
@@ -1922,9 +1926,9 @@ pub(super) fn validate_fit_observation(
                 mixing,
             },
         ) => {
-            if *generated_count == 0 || *generated_count > samples.len() {
+            if *generated_count != samples.len() {
                 return Err(invalid(
-                    "the generated count exceeds the fit population or is zero",
+                    "an appending augmenter generates exactly one row per fit-view origin",
                 ));
             }
             if let Some(mixing) = mixing {

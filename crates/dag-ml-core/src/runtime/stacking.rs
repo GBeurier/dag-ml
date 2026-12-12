@@ -196,6 +196,7 @@ fn check_capacity_scopes(
 fn resolve_capacity_kfold(
     requested: &crate::fold::CapacityKFoldSpec,
     fold_set: &FoldSet,
+    refit_sample_ids: &[SampleId],
     requirements: &CapacityRequirements,
 ) -> Result<crate::fold::NestedCvSpec> {
     if !fold_set.sample_groups.is_empty() {
@@ -209,7 +210,7 @@ fn resolve_capacity_kfold(
         .folds
         .iter()
         .map(|fold| fold.train_sample_ids.len())
-        .chain(std::iter::once(fold_set.sample_ids.len()))
+        .chain(std::iter::once(refit_sample_ids.len()))
         .min()
         .unwrap_or(0)
         .min(requested.max_splits);
@@ -225,7 +226,7 @@ fn resolve_capacity_kfold(
             }
             let full_train = FoldAssignment {
                 fold_id: FoldId::new("capacity.refit")?,
-                train_sample_ids: fold_set.sample_ids.clone(),
+                train_sample_ids: refit_sample_ids.to_vec(),
                 validation_sample_ids: Vec::new(),
                 metadata: BTreeMap::new(),
             };
@@ -627,7 +628,12 @@ pub(crate) fn nested_stacking_campaign_plan_for_node(
                     == Some("auto"),
                 prediction_join: join.is_some(),
             };
-            resolve_capacity_kfold(requested, fold_set, &requirements)?
+            resolve_capacity_kfold(
+                requested,
+                fold_set,
+                plan.refit_sample_ids().unwrap_or(&fold_set.sample_ids),
+                &requirements,
+            )?
         }
         fixed => fixed.clone(),
     };
@@ -677,9 +683,14 @@ pub(crate) fn nested_stacking_campaign_plan_for_node(
                     &stable_json_fingerprint(&fold_set.id)?[..12]
                 )
             };
+            // Partitioned REFIT folds cover the REFIT universe only (a
+            // holdout REFIT scope keeps its holdout rows out of every fit).
             let full_train = crate::fold::FoldAssignment {
                 fold_id: FoldId::new(root_fold_id)?,
-                train_sample_ids: fold_set.sample_ids.clone(),
+                train_sample_ids: plan
+                    .refit_sample_ids()
+                    .unwrap_or(&fold_set.sample_ids)
+                    .to_vec(),
                 validation_sample_ids: Vec::new(),
                 metadata: BTreeMap::new(),
             };
@@ -1106,12 +1117,22 @@ mod capacity_tests {
             shuffle: false,
             seed: None,
         };
-        let resolved =
-            resolve_capacity_kfold(&requested, &folds, &residual_with_prediction_join(4)).unwrap();
+        let resolved = resolve_capacity_kfold(
+            &requested,
+            &folds,
+            &folds.sample_ids,
+            &residual_with_prediction_join(4),
+        )
+        .unwrap();
         assert!(matches!(resolved, crate::fold::NestedCvSpec::KFold(spec) if spec.n_splits == 3));
 
-        let higher =
-            resolve_capacity_kfold(&requested, &folds, &residual_with_prediction_join(8)).unwrap();
+        let higher = resolve_capacity_kfold(
+            &requested,
+            &folds,
+            &folds.sample_ids,
+            &residual_with_prediction_join(8),
+        )
+        .unwrap();
         assert!(matches!(higher, crate::fold::NestedCvSpec::KFold(spec) if spec.n_splits == 4));
     }
 
@@ -1124,8 +1145,13 @@ mod capacity_tests {
             shuffle: false,
             seed: None,
         };
-        let error = resolve_capacity_kfold(&requested, &folds, &residual_with_prediction_join(8))
-            .unwrap_err();
+        let error = resolve_capacity_kfold(
+            &requested,
+            &folds,
+            &folds.sample_ids,
+            &residual_with_prediction_join(8),
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("no feasible split count"));
         assert!(error.to_string().contains("base"));
     }

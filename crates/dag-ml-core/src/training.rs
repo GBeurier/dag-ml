@@ -3015,6 +3015,12 @@ fn expected_influence_coordinates(
         )
     })?;
     let all_samples = fold_set.sample_ids.iter().cloned().collect::<BTreeSet<_>>();
+    let refit_samples = plan
+        .refit_sample_ids()
+        .unwrap_or_default()
+        .iter()
+        .cloned()
+        .collect::<BTreeSet<_>>();
     let mut expected = BTreeMap::new();
     for node_id in closure {
         let node_plan = &plan.node_plans[node_id];
@@ -3042,7 +3048,7 @@ fn expected_influence_coordinates(
             }
         }
         if request.options.refit && node_plan.supported_phases.contains(&Phase::Refit) {
-            scopes.push(("refit:full".to_string(), all_samples.clone()));
+            scopes.push(("refit:full".to_string(), refit_samples.clone()));
         }
         for (scope_id, samples) in scopes {
             expected.insert((base_kind, scope_id, Some(node_id.clone())), samples);
@@ -3089,6 +3095,12 @@ fn validate_influence_requirements(
         )
     })?;
     let all_samples = fold_set.sample_ids.iter().cloned().collect::<BTreeSet<_>>();
+    let refit_samples = plan
+        .refit_sample_ids()
+        .unwrap_or_default()
+        .iter()
+        .cloned()
+        .collect::<BTreeSet<_>>();
     let mut expected_slots = BTreeMap::<InfluenceCapabilitySlot, BTreeSet<SampleId>>::new();
     for node_id in closure {
         let node_plan = &plan.node_plans[node_id];
@@ -3131,7 +3143,7 @@ fn validate_influence_requirements(
             for kind in kinds {
                 expected_slots.insert(
                     (node_id.clone(), kind, Phase::Refit, None),
-                    all_samples.clone(),
+                    refit_samples.clone(),
                 );
             }
         }
@@ -3806,7 +3818,11 @@ fn tcv1_fingerprint<T: Serialize + ?Sized>(value: &T, label: &str) -> Result<Str
         .map_err(|error| DagMlError::RuntimeValidation(format!("{label} is outside TCV1: {error}")))
 }
 
-fn tcv1_fingerprint_without<T: Serialize>(value: &T, field: &str, label: &str) -> Result<String> {
+pub(crate) fn tcv1_fingerprint_without<T: Serialize>(
+    value: &T,
+    field: &str,
+    label: &str,
+) -> Result<String> {
     let json = serde_json::to_string(value)?;
     parse_typed_json(&json)
         .and_then(|value| value.fingerprint_without(field))

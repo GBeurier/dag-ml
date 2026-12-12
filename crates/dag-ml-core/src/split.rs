@@ -1,0 +1,444 @@
+//! Campaign splits produced by a split controller.
+//!
+//! A split controller (native Methods splitter or host controller) receives
+//! one [`SplitControllerTask`] over the attested training samples and returns
+//! row indices into that task's ordered `sample_ids`. DAG-ML alone maps those
+//! indices to sample identities, derives the partition mode and validates the
+//! resulting [`FoldSet`] with the same fold, group, origin and repetition
+//! leakage checks as a declared fold set. The materialized invocation carries
+//! a [`SplitRecord`] receipt.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    data_binding_requirement_key, fold_set_fingerprint, tcv1_fingerprint_without, ControllerId,
+    DagMlError, DataBinding, FoldAssignment, FoldId, FoldPartitionMode, FoldSet, Result,
+    RuntimeControllerRegistry, RuntimeDataProvider, SampleId, SampleRelationSet, SplitInvocation,
+    TrainingDataIdentity, TrainingRequest,
+};
+
+/// Schema tag of a split controller task.
+pub const SPLIT_CONTROLLER_TASK_SCHEMA: &str = "dagml.split_task.v1";
+/// Schema tag of a split controller result.
+pub const SPLIT_CONTROLLER_RESULT_SCHEMA: &str = "dagml.split_result.v1";
+
+/// One split request. `sample_ids` is the split universe in attested relation
+/// order; every returned index refers to it. `group_codes`, present exactly
+/// when the relations carry groups, is row-aligned to `sample_ids`: each code
+/// is the rank of the sample's group in the sorted set of distinct groups.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SplitControllerTask {
+    pub schema: String,
+    pub split_id: String,
+    pub controller_id: ControllerId,
+    pub params: BTreeMap<String, serde_json::Value>,
+    pub sample_ids: Vec<SampleId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_codes: Option<Vec<i64>>,
+    pub data_binding: DataBinding,
+    pub data_identity: TrainingDataIdentity,
+    pub task_fingerprint: String,
+}
+
+/// Train and validation row indices of one fold.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SplitFoldIndices {
+    pub train: Vec<usize>,
+    pub validation: Vec<usize>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SplitControllerResult {
+    pub schema: String,
+    pub folds: Vec<SplitFoldIndices>,
+}
+
+/// Receipt of a controller-materialized split, recorded in its invocation.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SplitRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method_id: Option<String>,
+    pub task_fingerprint: String,
+    pub fold_set_fingerprint: String,
+}
+
+fn invalid(message: impl Into<String>) -> DagMlError {
+    DagMlError::CampaignValidation(message.into())
+}
+
+/// Map a split result to a validated [`FoldSet`]. Folds are named
+/// `fold:<split_id>:<index>`; the partition mode is `partition` exactly when
+/// every sample is validated once, otherwise `resampled` (a holdout is
+/// `resampled`).
+pub fn fold_set_from_split_result(
+    task: &SplitControllerTask,
+    result: &SplitControllerResult,
+    relations: &SampleRelationSet,
+    invocation: &SplitInvocation,
+) -> Result<FoldSet> {
+    if result.schema != SPLIT_CONTROLLER_RESULT_SCHEMA || result.folds.is_empty() {
+        return Err(invalid(format!(
+            "split controller `{}` returned no `{SPLIT_CONTROLLER_RESULT_SCHEMA}` folds",
+            task.controller_id
+        )));
+    }
+    let ids = |indices: &[usize]| -> Result<Vec<SampleId>> {
+        indices
+            .iter()
+            .map(|&index| {
+                task.sample_ids.get(index).cloned().ok_or_else(|| {
+                    invalid(format!(
+                        "split result index {index} is outside the {} task samples",
+                        task.sample_ids.len()
+                    ))
+                })
+            })
+            .collect()
+    };
+    let mut validation_counts = vec![0usize; task.sample_ids.len()];
+    let mut folds = Vec::with_capacity(result.folds.len());
+    for (index, fold) in result.folds.iter().enumerate() {
+        if fold.train.is_empty() {
+            return Err(invalid(format!(
+                "split result fold {index} has no training rows"
+            )));
+        }
+        let train_sample_ids = ids(&fold.train)?;
+        let validation_sample_ids = ids(&fold.validation)?;
+        for &row in &fold.validation {
+            validation_counts[row] += 1;
+        }
+        folds.push(FoldAssignment {
+            fold_id: FoldId::new(format!("fold:{}:{index}", task.split_id))?,
+            train_sample_ids,
+            validation_sample_ids,
+            metadata: BTreeMap::new(),
+        });
+    }
+    let groups = relations.sample_groups();
+    let fold_set = FoldSet {
+        id: task.split_id.clone(),
+        sample_ids: task.sample_ids.clone(),
+        folds,
+        sample_groups: task
+            .sample_ids
+            .iter()
+            .filter_map(|id| groups.get(id).map(|group| (id.clone(), group.clone())))
+            .collect(),
+        partition_mode: if validation_counts.iter().all(|count| *count == 1) {
+            FoldPartitionMode::Partition
+        } else {
+            FoldPartitionMode::Resampled
+        },
+        train_exclusion: Default::default(),
+        target_missing_sample_ids: Vec::new(),
+    };
+    // The declared-fold-set checks: duplicates, overlap, groups, origins,
+    // repetitions and relation coverage, whatever the controller returned.
+    relations.validate_against_fold_set(&fold_set, &invocation.leakage_policy)?;
+    Ok(fold_set)
+}
+
+/// The single raw `x` binding a campaign split reads.
+fn split_binding(request: &TrainingRequest) -> Result<&DataBinding> {
+    let mut bindings = request
+        .campaign
+        .data_bindings
+        .values()
+        .flatten()
+        .filter(|binding| binding.input_name == "x");
+    match (bindings.next(), bindings.next()) {
+        (Some(binding), None) => Ok(binding),
+        _ => Err(invalid(
+            "a split controller reads exactly one raw `x` data binding of the campaign",
+        )),
+    }
+}
+
+/// Run the campaign's split controller once and return the request with the
+/// materialized fold set and its receipt, re-fingerprinted. A request whose
+/// invocation names no controller, or already carries a fold set (declared or
+/// materialized), is returned unchanged.
+///
+/// The split universe is every attested training sample, in relation order.
+/// Excluded or augmented relations and target-missing samples are refused in
+/// this version; such campaigns declare their fold set.
+pub fn materialize_training_split(
+    request: &TrainingRequest,
+    relations: &SampleRelationSet,
+    data_provider: &dyn RuntimeDataProvider,
+    controllers: &RuntimeControllerRegistry,
+) -> Result<TrainingRequest> {
+    let Some(invocation) = request.campaign.split_invocation.as_ref() else {
+        return Ok(request.clone());
+    };
+    let Some(controller_id) = invocation.controller_id.as_ref() else {
+        return Ok(request.clone());
+    };
+    if invocation.fold_set.is_some() {
+        return Ok(request.clone());
+    }
+    invocation.validate()?;
+    FoldId::new(format!("fold:{}:0", invocation.id))?;
+    let binding = split_binding(request)?;
+    let key = data_binding_requirement_key(&binding.node_id, &binding.input_name);
+    let identity = request
+        .data_identities
+        .iter()
+        .find(|identity| identity.requirement_key == key)
+        .ok_or_else(|| invalid(format!("split binding `{key}` has no training identity")))?;
+    if data_provider.training_data_identity(binding)?.as_ref() != Some(identity)
+        || relations.fingerprint()? != identity.relation_fingerprint
+    {
+        return Err(invalid(format!(
+            "split binding `{key}` is not attested by the provider and relations"
+        )));
+    }
+    if relations
+        .records
+        .iter()
+        .any(|record| record.is_augmented || record.excluded)
+    {
+        return Err(invalid(
+            "a split controller requires raw, non-excluded training relations",
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    let sample_ids = relations
+        .records
+        .iter()
+        .filter(|record| seen.insert(&record.sample_id))
+        .map(|record| record.sample_id.clone())
+        .collect::<Vec<_>>();
+    if sample_ids.len() < 2 {
+        return Err(invalid("a split controller needs at least two samples"));
+    }
+    let groups = relations.sample_groups();
+    let group_codes = if groups.is_empty() {
+        None
+    } else {
+        let codes = groups
+            .values()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .zip(0i64..)
+            .collect::<BTreeMap<_, _>>();
+        Some(
+            sample_ids
+                .iter()
+                .map(|id| {
+                    groups
+                        .get(id)
+                        .map(|group| codes[group])
+                        .ok_or_else(|| invalid(format!("split sample `{id}` has no group")))
+                })
+                .collect::<Result<Vec<_>>>()?,
+        )
+    };
+    let controller = controllers.get(controller_id).ok_or_else(|| {
+        invalid(format!(
+            "split controller `{controller_id}` is not registered"
+        ))
+    })?;
+    let mut task = SplitControllerTask {
+        schema: SPLIT_CONTROLLER_TASK_SCHEMA.to_string(),
+        split_id: invocation.id.clone(),
+        controller_id: controller_id.clone(),
+        params: invocation.params.clone(),
+        sample_ids,
+        group_codes,
+        data_binding: binding.clone(),
+        data_identity: identity.clone(),
+        task_fingerprint: String::new(),
+    };
+    task.task_fingerprint =
+        tcv1_fingerprint_without(&task, "task_fingerprint", "split controller task")?;
+    let result = controller.invoke_split(&task, data_provider)?;
+    let fold_set = fold_set_from_split_result(&task, &result, relations, invocation)?;
+    let mut materialized = request.clone();
+    let split = materialized
+        .campaign
+        .split_invocation
+        .as_mut()
+        .expect("checked above");
+    split.split_record = Some(SplitRecord {
+        method_id: invocation
+            .params
+            .get("method_id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+        task_fingerprint: task.task_fingerprint,
+        fold_set_fingerprint: fold_set_fingerprint(&fold_set)?,
+    });
+    split.fold_set = Some(fold_set);
+    materialized.request_fingerprint = materialized.compute_fingerprint()?;
+    materialized.validate()?;
+    Ok(materialized)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{GroupId, ObservationId, SampleRelation};
+
+    fn relations(groups: &[&str]) -> SampleRelationSet {
+        SampleRelationSet {
+            records: groups
+                .iter()
+                .enumerate()
+                .map(|(index, group)| {
+                    let mut record = SampleRelation::new(
+                        ObservationId::new(format!("obs:{index}")).unwrap(),
+                        SampleId::new(format!("sample:{index}")).unwrap(),
+                    );
+                    if !group.is_empty() {
+                        record.group_id = Some(GroupId::new(*group).unwrap());
+                    }
+                    record
+                })
+                .collect(),
+        }
+    }
+
+    fn task(relations: &SampleRelationSet) -> SplitControllerTask {
+        let binding: DataBinding = serde_json::from_value(serde_json::json!({
+            "node_id": "transform:x", "input_name": "x", "request_id": "request:x",
+            "schema_fingerprint": "a".repeat(64), "plan_fingerprint": "b".repeat(64),
+            "output_representation": "tabular_numeric", "feature_set_id": "x",
+            "source_ids": ["nir"], "require_relations": false
+        }))
+        .unwrap();
+        let mut identity = TrainingDataIdentity {
+            requirement_key: data_binding_requirement_key(&binding.node_id, &binding.input_name),
+            schema_fingerprint: "a".repeat(64),
+            plan_fingerprint: "b".repeat(64),
+            relation_fingerprint: relations.fingerprint().unwrap(),
+            data_content_fingerprint: "d".repeat(64),
+            target_content_fingerprint: "e".repeat(64),
+            identity_fingerprint: String::new(),
+        };
+        identity.identity_fingerprint = identity.compute_fingerprint().unwrap();
+        SplitControllerTask {
+            schema: SPLIT_CONTROLLER_TASK_SCHEMA.into(),
+            split_id: "split:host".into(),
+            controller_id: ControllerId::new("controller:host.splitter").unwrap(),
+            params: BTreeMap::new(),
+            sample_ids: relations
+                .records
+                .iter()
+                .map(|r| r.sample_id.clone())
+                .collect(),
+            group_codes: None,
+            data_binding: binding,
+            data_identity: identity,
+            task_fingerprint: "f".repeat(64),
+        }
+    }
+
+    fn invocation() -> SplitInvocation {
+        serde_json::from_value(serde_json::json!({
+            "id": "split:host", "controller_id": "controller:host.splitter"
+        }))
+        .unwrap()
+    }
+
+    fn result(folds: &[(&[usize], &[usize])]) -> SplitControllerResult {
+        SplitControllerResult {
+            schema: SPLIT_CONTROLLER_RESULT_SCHEMA.into(),
+            folds: folds
+                .iter()
+                .map(|(train, validation)| SplitFoldIndices {
+                    train: train.to_vec(),
+                    validation: validation.to_vec(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn split_results_map_indices_to_identities_and_derive_the_partition_mode() {
+        let relations = relations(&["a", "a", "b", "b"]);
+        let task = task(&relations);
+        let kfold = fold_set_from_split_result(
+            &task,
+            &result(&[(&[2, 3], &[0, 1]), (&[0, 1], &[2, 3])]),
+            &relations,
+            &invocation(),
+        )
+        .unwrap();
+        assert_eq!(kfold.partition_mode, FoldPartitionMode::Partition);
+        assert_eq!(kfold.folds[0].fold_id.as_str(), "fold:split:host:0");
+        assert_eq!(
+            kfold.folds[0].validation_sample_ids,
+            [task.sample_ids[0].clone(), task.sample_ids[1].clone()]
+        );
+        assert_eq!(kfold.sample_groups.len(), 4);
+        let holdout = fold_set_from_split_result(
+            &task,
+            &result(&[(&[0, 1], &[2, 3])]),
+            &relations,
+            &invocation(),
+        )
+        .unwrap();
+        assert_eq!(holdout.partition_mode, FoldPartitionMode::Resampled);
+        // Same task and result, same fold set: the mapping is pure.
+        assert_eq!(
+            fold_set_fingerprint(&holdout).unwrap(),
+            fold_set_fingerprint(
+                &fold_set_from_split_result(
+                    &task,
+                    &result(&[(&[0, 1], &[2, 3])]),
+                    &relations,
+                    &invocation(),
+                )
+                .unwrap()
+            )
+            .unwrap()
+        );
+    }
+
+    #[test]
+    fn a_host_split_that_leaks_groups_origins_or_rows_is_refused() {
+        let grouped = relations(&["a", "a", "b", "b"]);
+        let task_grouped = task(&grouped);
+        // Group `a` on both sides of one fold.
+        assert!(fold_set_from_split_result(
+            &task_grouped,
+            &result(&[(&[0, 2], &[1, 3])]),
+            &grouped,
+            &invocation(),
+        )
+        .is_err());
+        // An origin and its derived child on both sides.
+        let mut derived = relations(&["", "", "", ""]);
+        derived.records[1].origin_sample_id = Some(derived.records[0].sample_id.clone());
+        let task_derived = task(&derived);
+        assert!(fold_set_from_split_result(
+            &task_derived,
+            &result(&[(&[0, 2], &[1, 3])]),
+            &derived,
+            &invocation(),
+        )
+        .is_err());
+        let plain = relations(&["", "", "", ""]);
+        let task_plain = task(&plain);
+        for bad in [
+            result(&[(&[0, 9], &[1])]),    // out of range
+            result(&[(&[], &[0, 1])]),     // empty train
+            result(&[(&[0, 1], &[1, 2])]), // train/validation overlap
+            result(&[(&[0, 0], &[1])]),    // duplicate row
+            result(&[]),                   // no fold
+        ] {
+            assert!(
+                fold_set_from_split_result(&task_plain, &bad, &plain, &invocation()).is_err(),
+                "{bad:?}"
+            );
+        }
+    }
+}

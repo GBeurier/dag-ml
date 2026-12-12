@@ -645,6 +645,28 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
             })
         })
         .collect();
+    let holdout = effective_plan
+        .campaign
+        .split_invocation
+        .as_ref()
+        .filter(|split| split.refit_scope == crate::plan::RefitScope::HoldoutTrain)
+        .map(|split| HoldoutEvaluation {
+            fold_id: effective_plan.fold_set.as_ref().expect("validated holdout fold set").folds
+                [0]
+            .fold_id
+            .clone(),
+            independent_test: retain_singleton_cv
+                && !effective_plan
+                    .graph_plan
+                    .graph
+                    .nodes
+                    .iter()
+                    .any(|node| node.kind == NodeKind::Tuner),
+            split_method_id: split
+                .split_record
+                .as_ref()
+                .and_then(|record| record.method_id.clone()),
+        });
     let mut outcome = TrainingOutcome {
         schema_version: TRAINING_OUTCOME_SCHEMA_VERSION,
         outcome_id: input.outcome_id,
@@ -693,6 +715,8 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
         replayable_phases,
         warnings: input.warnings,
         diagnostics: input.diagnostics,
+        node_timings: NodeTimings(selected_ctx.node_timings.clone()),
+        holdout,
         outcome_fingerprint: zero_fingerprint(),
     };
     outcome = stabilize_training_outcome_for_tcv1(outcome)?;
@@ -737,8 +761,7 @@ fn stabilize_training_outcome_for_tcv1(mut outcome: TrainingOutcome) -> Result<T
         }
 
         normalized.outcome_fingerprint =
-            after
-                .fingerprint_without("outcome_fingerprint")
+            training_outcome_fingerprint(after)
                 .map_err(|error| {
                     DagMlError::CampaignValidation(format!(
                         "training outcome TCV1 fingerprint failed after normalization: {error}"

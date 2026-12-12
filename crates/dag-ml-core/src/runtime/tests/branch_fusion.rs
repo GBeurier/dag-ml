@@ -141,6 +141,7 @@ impl RuntimeController for FusionBranchController {
             fit_influence_diagnostics: Vec::new(),
             regression_targets,
             procedure_results: Vec::new(),
+            operator_elapsed_ns: None,
             lineage: LineageRecord {
                 record_id: LineageId::new(format!("lineage:{node_id}:{fold_label}")).unwrap(),
                 run_id: task.run_id.clone(),
@@ -221,6 +222,8 @@ fn fusion_merge_plan_and_provider(plan_id: &str) -> (ExecutionPlan, InMemoryData
         leakage_policy: Default::default(),
         aggregation_policy: Default::default(),
         split_invocation: Some(SplitInvocation {
+            split_record: None,
+            refit_scope: Default::default(),
             id: format!("split:{plan_id}"),
             controller_id: None,
             leakage_policy: Default::default(),
@@ -460,6 +463,8 @@ fn fusion_proba_mean_merge_averages_and_renormalizes_class_probabilities() {
         leakage_policy: Default::default(),
         aggregation_policy: Default::default(),
         split_invocation: Some(SplitInvocation {
+            split_record: None,
+            refit_scope: Default::default(),
             id: "split:fusion.proba".to_string(),
             controller_id: None,
             leakage_policy: Default::default(),
@@ -601,6 +606,7 @@ impl RuntimeController for ProbaBranchController {
             fit_influence_diagnostics: Vec::new(),
             regression_targets: Vec::new(),
             procedure_results: Vec::new(),
+            operator_elapsed_ns: None,
             lineage: LineageRecord {
                 record_id: LineageId::new(format!("lineage:{node_id}:{fold_label}")).unwrap(),
                 run_id: task.run_id.clone(),
@@ -716,6 +722,7 @@ impl RuntimeController for LabelProbaBranchController {
             fit_influence_diagnostics: Vec::new(),
             regression_targets,
             procedure_results: Vec::new(),
+            operator_elapsed_ns: None,
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{node_id}:{}",
@@ -830,6 +837,8 @@ fn run_label_fusion(emit_labels: bool) -> Result<RunContext> {
         leakage_policy: Default::default(),
         aggregation_policy: Default::default(),
         split_invocation: Some(SplitInvocation {
+            split_record: None,
+            refit_scope: Default::default(),
             id: "split:fusion.label".to_string(),
             controller_id: None,
             leakage_policy: Default::default(),

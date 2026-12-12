@@ -97,6 +97,7 @@ fn parallel_scheduler_invokes_independent_level_concurrently() {
                 fit_influence_diagnostics: Vec::new(),
                 regression_targets: Vec::new(),
                 procedure_results: Vec::new(),
+                operator_elapsed_ns: None,
                 lineage: LineageRecord {
                     record_id: LineageId::new(format!(
                         "lineage:parallel:{}",
@@ -256,6 +257,7 @@ fn parallel_campaign_scheduler_stress_matches_sequential_across_variants_and_fol
                 fit_influence_diagnostics: Vec::new(),
                 regression_targets: Vec::new(),
                 procedure_results: Vec::new(),
+                operator_elapsed_ns: None,
                 lineage: LineageRecord {
                     record_id: LineageId::new(format!(
                         "lineage:stress:{}:{}:{}",
@@ -509,6 +511,8 @@ fn campaign_scheduler_expands_variants_and_cv_folds() {
             leakage_policy: Default::default(),
             aggregation_policy: Default::default(),
             split_invocation: Some(SplitInvocation {
+                split_record: None,
+                refit_scope: Default::default(),
                 id: "split:outer".to_string(),
                 controller_id: None,
                 leakage_policy: Default::default(),

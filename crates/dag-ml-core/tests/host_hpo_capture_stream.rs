@@ -537,6 +537,7 @@ impl RuntimeController for Controller {
             fit_influence_diagnostics: Vec::new(),
             regression_targets,
             procedure_results: Vec::new(),
+            operator_elapsed_ns: None,
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{}:{:?}:{variant_label}:{fold_label}",
@@ -734,6 +735,8 @@ fn plan() -> ExecutionPlan {
         leakage_policy: Default::default(),
         aggregation_policy: Default::default(),
         split_invocation: Some(SplitInvocation {
+            split_record: None,
+            refit_scope: Default::default(),
             id: "split:outer".to_string(),
             controller_id: None,
             leakage_policy: Default::default(),

@@ -171,7 +171,65 @@ pub struct TrainingOutcome {
     pub replayable_phases: Vec<Phase>,
     pub warnings: Vec<String>,
     pub diagnostics: BTreeMap<String, serde_json::Value>,
+    /// Controller call durations of the selected run (FIT_CV and REFIT), in
+    /// execution order. Diagnostic only: excluded from `outcome_fingerprint`.
+    #[serde(default, skip_serializing_if = "NodeTimings::is_empty")]
+    pub node_timings: NodeTimings,
+    /// Present for a `holdout_train` REFIT scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holdout: Option<HoldoutEvaluation>,
     pub outcome_fingerprint: String,
+}
+
+/// The single resampled holdout fold of a `holdout_train` REFIT scope. Its
+/// validation score is an independent test score only when nothing was
+/// selected on it: one variant and no tuner or HPO campaign. Otherwise it is
+/// a selection score.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HoldoutEvaluation {
+    pub fold_id: FoldId,
+    pub independent_test: bool,
+    /// Methods splitter that produced the holdout, when one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_method_id: Option<String>,
+}
+
+/// Wall-clock node timings of one execution. Diagnostic only: never part of
+/// an outcome's identity, so two outcomes compare equal whatever their
+/// timings, and the outcome fingerprint excludes them.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct NodeTimings(pub Vec<crate::runtime::NodeTiming>);
+
+impl NodeTimings {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl PartialEq for NodeTimings {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl std::ops::Deref for NodeTimings {
+    type Target = [crate::runtime::NodeTiming];
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+/// Self-fingerprint of a training outcome: its TCV1 preimage without the
+/// fingerprint itself and without the non-deterministic `node_timings`.
+fn training_outcome_fingerprint(
+    mut typed: crate::canonical::TypedCanonicalValue,
+) -> std::result::Result<String, crate::canonical::Tcv1Error> {
+    if let crate::canonical::TypedCanonicalValue::Object(entries) = &mut typed {
+        entries.retain(|(key, _)| key != "node_timings");
+    }
+    typed.fingerprint_without("outcome_fingerprint")
 }
 
 /// Host-owned resources and portable identifiers for one native training run.

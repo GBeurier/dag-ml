@@ -1967,6 +1967,8 @@ impl SequentialScheduler {
         scoped_plan.fold_set = Some(fold_set.clone());
         if let Some(split) = &mut scoped_plan.campaign.split_invocation {
             split.fold_set = Some(fold_set.clone());
+            // The scoped fold set is already a sub-universe of the REFIT scope.
+            split.refit_scope = crate::plan::RefitScope::FullTrain;
         }
         scoped_plan.campaign_fingerprint =
             crate::campaign::stable_json_fingerprint(&scoped_plan.campaign)?;
@@ -2883,6 +2885,7 @@ impl SequentialScheduler {
                 )
                 .entered();
                 task.validate_dynamic_view_training_gate()?;
+                let started = CallClock::start();
                 let mut result = if task.node_plan.kind == NodeKind::Tuner {
                     return Err(DagMlError::RuntimeValidation(format!(
                         "tuner node `{}` requires execute_hpo_campaign with an explicit RuntimeHpoExecutionContext",
@@ -2902,6 +2905,13 @@ impl SequentialScheduler {
                         None => controller.invoke(&task)?,
                     }
                 };
+                if let Some(elapsed) = started.elapsed() {
+                    ctx.node_timings.push(NodeTiming::new(
+                        &task,
+                        elapsed,
+                        result.operator_elapsed_ns,
+                    ));
+                }
                 record_fit_influence_diagnostic(&task, &mut result);
                 normalize_result_prediction_ports(plan, &task, &mut result)?;
                 result.validate_for_task(&task)?;
@@ -3566,7 +3576,7 @@ impl ParallelScheduler {
 
             for chunk in prepared.chunks(self.max_workers) {
                 let chunk_results = std::thread::scope(
-                    |thread_scope| -> Result<Vec<NodeResult>> {
+                    |thread_scope| -> Result<Vec<(NodeResult, Option<std::time::Duration>)>> {
                         let mut handles = Vec::with_capacity(chunk.len());
                         for prepared_task in chunk {
                             let controller = controllers
@@ -3589,6 +3599,7 @@ impl ParallelScheduler {
                                 )
                                 .entered();
                                 prepared_task.task.validate_dynamic_view_training_gate()?;
+                                let started = CallClock::start();
                                 let mut result =
                                     if prepared_task.task.node_plan.kind == NodeKind::Tuner {
                                         return Err(DagMlError::RuntimeValidation(format!(
@@ -3603,6 +3614,7 @@ impl ParallelScheduler {
                                         // their opaque-handle invocation here.
                                         controller.invoke(&prepared_task.task)?
                                     };
+                                let elapsed = started.elapsed();
                                 record_fit_influence_diagnostic(&prepared_task.task, &mut result);
                                 normalize_result_prediction_ports(
                                     plan,
@@ -3610,7 +3622,7 @@ impl ParallelScheduler {
                                     &mut result,
                                 )?;
                                 result.validate_for_task(&prepared_task.task)?;
-                                Ok(result)
+                                Ok((result, elapsed))
                             }));
                         }
                         handles
@@ -3626,7 +3638,14 @@ impl ParallelScheduler {
                     },
                 )?;
 
-                for (prepared_task, mut result) in chunk.iter().zip(chunk_results) {
+                for (prepared_task, (mut result, elapsed)) in chunk.iter().zip(chunk_results) {
+                    if let Some(elapsed) = elapsed {
+                        ctx.node_timings.push(NodeTiming::new(
+                            &prepared_task.task,
+                            elapsed,
+                            result.operator_elapsed_ns,
+                        ));
+                    }
                     apply_result_prediction_aggregation(
                         plan,
                         controllers,
@@ -4084,6 +4103,7 @@ mod hpo_scheduler_tests {
                     target_names: vec!["target".to_string()],
                 }],
                 procedure_results: Vec::new(),
+                operator_elapsed_ns: None,
                 lineage: LineageRecord {
                     record_id: LineageId::new(format!(
                         "lineage:hpo-model:{}",
@@ -4479,6 +4499,8 @@ mod hpo_scheduler_tests {
                 leakage_policy: Default::default(),
                 aggregation_policy: Default::default(),
                 split_invocation: Some(SplitInvocation {
+                    split_record: None,
+                    refit_scope: Default::default(),
                     id: "split:hpo".to_string(),
                     controller_id: None,
                     leakage_policy: Default::default(),
@@ -5744,6 +5766,23 @@ pub(crate) fn collect_input_handles(
                 branch_view_for_node.as_ref(),
                 &excluded_samples,
             )?;
+            // A holdout REFIT scope narrows the training universe to the
+            // holdout fold's training rows, in fold-set order.
+            if view.partition == DataRequestPartition::FullTrain
+                && resources.fold_set_override.is_none()
+                && plan
+                    .campaign
+                    .split_invocation
+                    .as_ref()
+                    .is_some_and(|split| split.refit_scope == crate::plan::RefitScope::HoldoutTrain)
+            {
+                if let (Some(refit), Some(ids)) =
+                    (plan.refit_sample_ids(), view.sample_ids.as_mut())
+                {
+                    let refit = refit.iter().collect::<BTreeSet<_>>();
+                    ids.retain(|id| refit.contains(id));
+                }
+            }
             if scope.phase == Phase::FitCv
                 && binding.view_policy.include_augmented_cv_train_predictions
             {

@@ -868,6 +868,11 @@ pub(crate) fn prediction_feature_matrix_for_task(
                 })?
                 .train_sample_ids
                 .clone()
+        } else if resources.fold_set_override.is_none() {
+            // The REFIT meta-model trains on the REFIT universe only.
+            plan.refit_sample_ids()
+                .unwrap_or(&fold_set.sample_ids)
+                .to_vec()
         } else {
             fold_set.sample_ids.clone()
         };

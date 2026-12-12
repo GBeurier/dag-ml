@@ -68,6 +68,8 @@ fn campaign_data_bindings_create_fold_train_views() {
             leakage_policy: Default::default(),
             aggregation_policy: Default::default(),
             split_invocation: Some(SplitInvocation {
+                split_record: None,
+                refit_scope: Default::default(),
                 id: "split:outer".to_string(),
                 controller_id: None,
                 leakage_policy: Default::default(),
@@ -221,6 +223,8 @@ fn data_edges_propagate_fold_views_from_data_producing_nodes() {
             leakage_policy: Default::default(),
             aggregation_policy: Default::default(),
             split_invocation: Some(SplitInvocation {
+                split_record: None,
+                refit_scope: Default::default(),
                 id: "split:outer".to_string(),
                 controller_id: None,
                 leakage_policy: Default::default(),

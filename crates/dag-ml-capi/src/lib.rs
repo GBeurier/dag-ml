@@ -1845,6 +1845,18 @@ impl RuntimeController for CAbiRuntimeController {
         result.validate_for_task(task)?;
         Ok(result)
     }
+
+    fn invoke_split(
+        &self,
+        task: &dag_ml_core::SplitControllerTask,
+        _data_provider: &dyn dag_ml_core::RuntimeDataProvider,
+    ) -> dag_ml_core::Result<dag_ml_core::SplitControllerResult> {
+        self.invoke_json_task::<dag_ml_core::SplitControllerResult>(
+            serde_json::to_vec(task)?,
+            "split controller task",
+            "split controller result",
+        )
+    }
 }
 
 unsafe fn host_callback_error_detail(bytes: DagMlOwnedBytes) -> String {

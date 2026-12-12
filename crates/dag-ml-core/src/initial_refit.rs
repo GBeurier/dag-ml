@@ -986,6 +986,21 @@ pub fn attach_initial_refit_procedure_record(
     Ok(outcome)
 }
 
+/// Add the execution's `node_timings` next to the package of an initial
+/// full-refit outcome object; omitted when empty. Never part of the package.
+pub fn attach_initial_refit_node_timings(
+    mut outcome: serde_json::Value,
+    timings: &[crate::runtime::NodeTiming],
+) -> Result<serde_json::Value> {
+    if !timings.is_empty() {
+        let object = outcome
+            .as_object_mut()
+            .ok_or_else(|| package_error("initial full-refit outcome must be a JSON object"))?;
+        object.insert("node_timings".into(), serde_json::to_value(timings)?);
+    }
+    Ok(outcome)
+}
+
 /// Explicit per-node request for the selected terminal procedures.
 fn procedure_selection(
     plan: &ExecutionPlan,
@@ -1544,6 +1559,8 @@ pub struct InitialFullRefitExecution {
     pub selected_feature_indices: BTreeMap<NodeId, Vec<i64>>,
     /// Results of every declared terminal procedure; `None` when there is none.
     pub procedure_record: Option<InitialRefitProcedureRecord>,
+    /// Controller call durations, in execution order; outside the package.
+    pub node_timings: Vec<crate::runtime::NodeTiming>,
 }
 
 /// Execute REFIT exactly once and capture its independently attested package.
@@ -1912,6 +1929,7 @@ pub fn execute_initial_full_refit_with_procedure_references(
         data_outputs,
         selected_feature_indices,
         procedure_record,
+        node_timings: context.node_timings().to_vec(),
     })
 }
 

@@ -62,6 +62,8 @@ fn refit_merge_plan_and_provider(plan_id: &str) -> (ExecutionPlan, InMemoryDataP
         leakage_policy: Default::default(),
         aggregation_policy: Default::default(),
         split_invocation: Some(SplitInvocation {
+            split_record: None,
+            refit_scope: Default::default(),
             id: format!("split:{plan_id}"),
             controller_id: None,
             leakage_policy: Default::default(),
@@ -242,6 +244,7 @@ impl RuntimeController for OffFoldScoringController {
             fit_influence_diagnostics: Vec::new(),
             regression_targets,
             procedure_results: Vec::new(),
+            operator_elapsed_ns: None,
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{}:{variant_label}:{}:{fold_label}",
@@ -408,6 +411,8 @@ fn fusion_refit_fixture(final_profile: bool) -> (ExecutionPlan, InMemoryDataProv
         leakage_policy: Default::default(),
         aggregation_policy: Default::default(),
         split_invocation: Some(SplitInvocation {
+            split_record: None,
+            refit_scope: Default::default(),
             id: "split:fusion.refit".to_string(),
             controller_id: None,
             leakage_policy: Default::default(),
@@ -702,6 +707,7 @@ impl RuntimeController for OffFoldDuplicationController {
             fit_influence_diagnostics: Vec::new(),
             regression_targets,
             procedure_results: Vec::new(),
+            operator_elapsed_ns: None,
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{node_id}:{}:{fold_label}",
@@ -1074,6 +1080,8 @@ fn off_fold_fusion_rejects_within_branch_duplicate_sample() {
         leakage_policy: Default::default(),
         aggregation_policy: Default::default(),
         split_invocation: Some(SplitInvocation {
+            split_record: None,
+            refit_scope: Default::default(),
             id: "split:fusion.dup".to_string(),
             controller_id: None,
             leakage_policy: Default::default(),
@@ -1195,6 +1203,7 @@ impl RuntimeController for DuplicateSampleBranchController {
             fit_influence_diagnostics: Vec::new(),
             regression_targets: Vec::new(),
             procedure_results: Vec::new(),
+            operator_elapsed_ns: None,
             lineage: LineageRecord {
                 record_id: LineageId::new(format!("lineage:dup:{node_id}:{}", task.phase.as_str()))
                     .unwrap(),

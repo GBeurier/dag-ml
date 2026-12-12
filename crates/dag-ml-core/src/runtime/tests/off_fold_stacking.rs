@@ -117,6 +117,7 @@ impl RuntimeController for StackingOffFoldController {
             fit_influence_diagnostics: Vec::new(),
             regression_targets: Vec::new(),
             procedure_results: Vec::new(),
+            operator_elapsed_ns: None,
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:stack:{}:{}:{}",

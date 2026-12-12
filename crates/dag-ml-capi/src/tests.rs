@@ -203,6 +203,7 @@ unsafe extern "C" fn replay_controller_invoke_stub(
         fit_influence_diagnostics: Vec::new(),
         regression_targets: Vec::new(),
         procedure_results: Vec::new(),
+        operator_elapsed_ns: None,
         lineage: LineageRecord {
             record_id: LineageId::new(format!("lineage:cabi.replay:{}", task.node_plan.node_id))
                 .unwrap(),
@@ -322,6 +323,7 @@ unsafe extern "C" fn phase_controller_invoke_stub(
         fit_influence_diagnostics: Vec::new(),
         regression_targets: Vec::new(),
         procedure_results: Vec::new(),
+        operator_elapsed_ns: None,
         lineage: LineageRecord {
             record_id: LineageId::new(format!(
                 "lineage:{}:{}:{}:{}",
@@ -633,6 +635,7 @@ fn controller_task_result_fixture() -> (ControllerId, NodeTask, NodeResult) {
         fit_influence_diagnostics: Vec::new(),
         regression_targets: Vec::new(),
         procedure_results: Vec::new(),
+        operator_elapsed_ns: None,
         lineage: LineageRecord {
             record_id: LineageId::new("lineage:cabi.controller").unwrap(),
             run_id: task.run_id.clone(),

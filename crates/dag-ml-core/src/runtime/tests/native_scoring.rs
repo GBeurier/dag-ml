@@ -44,6 +44,7 @@ fn native_scoring_collects_reports_and_builds_score_set() {
         fit_influence_diagnostics: Vec::new(),
         regression_targets,
         procedure_results: Vec::new(),
+        operator_elapsed_ns: None,
         lineage: LineageRecord {
             record_id: LineageId::new("lineage:t").unwrap(),
             run_id: RunId::new("run:t").unwrap(),
@@ -236,6 +237,7 @@ fn auxiliary_prediction_port_matches_primary_cohort_and_does_not_score() {
             validity_masks: None,
         }],
         procedure_results: Vec::new(),
+        operator_elapsed_ns: None,
         lineage: LineageRecord {
             record_id: LineageId::new("lineage:dual.prediction").unwrap(),
             run_id: task.run_id.clone(),
