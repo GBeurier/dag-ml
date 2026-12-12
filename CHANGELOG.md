@@ -2,6 +2,58 @@
 
 ## Unreleased
 
+## [0.9.0] - 2026-12-12
+
+Generic role execution on the general DSL route. Wire formats change, so this
+is a minor release: 0.8 readers refuse documents that carry the new fields.
+
+- **Splitter nodes.** A campaign `split_invocation` naming a controller is
+  materialized by `materialize_training_split`: the controller returns fold
+  indices through the generic `invoke_split` contract, DAG-ML maps them to
+  sample identities, builds the FoldSet, refuses group, origin, overlap,
+  duplicate and out-of-range leaks, and records a `split_record`. The native
+  `controller:n4m.splitter` requires an explicit seed where the method has one,
+  and refuses grouped relations for a method without a groups input.
+- **Holdout and train-only refit.** `split_invocation.refit_scope`
+  (`full_train` default, or `holdout_train`) is new in `campaign_spec`.
+  `holdout_train` requires exactly one resampled fold; REFIT, its OOF joins,
+  stacking capacity and influence scopes then read only that fold's training
+  rows. Selection scores the single holdout fold. `TrainingOutcome.holdout`
+  reports the fold and whether it is an independent test (one variant, no
+  tuner).
+- **Fit-scope observations.** `NodeResult.lineage.fit_observation` records a
+  sample filter's removed rows or an augmenter's generated rows. An appending
+  augmenter must generate exactly one row per fit-view origin.
+- **Appending augmentation.** The augmentation policy pair is now the mode:
+  `(sample_scope none, feature_scope train_only)` perturbs fit rows in place
+  (unchanged); `(train_only, none)` appends one generated row per fit row, with
+  identities `aug:` + the first 32 hex digits of
+  SHA-256(`dagml.generated_sample.v1\0` node `\0` origin [`\0` partner]).
+  Every other pair, including the default, is refused before any Methods call.
+  Generated rows are fitted only; scoring, validation and prediction rows are
+  unchanged. Mixup appends with native parent lineage (partners always in the
+  fit scope) and is refused for classifiers and in place. A sample filter, a
+  second appending augmenter or a merge with non-augmented rows downstream of
+  an appending augmenter is refused at plan time. The shared fixture
+  `examples/fixtures/augmentation/append_population.v1.json` proves the same
+  fitted population in Rust and JS/WASM.
+- **Per-node timings.** `TrainingOutcome.node_timings` lists each controller
+  call (node, phase, variant, fold) with DAG-ML's monotonic `elapsed_ns` and
+  the optional controller-reported `operator_elapsed_ns`
+  (`NodeResult.operator_elapsed_ns`; native Methods controllers time their n4m
+  calls). Timings are excluded from outcome equality and fingerprints, and are
+  not recorded on `wasm32-unknown-unknown`, which has no monotonic clock.
+- **Conditional inputs.** Native Methods controllers read the ABI 2.29
+  manifest `required_when` conditions and refuse a missing required target
+  before routing.
+- **C ABI and CLI.** New `dagml_methods_runtime_configure` (feature
+  `methods-runtime-dynamic` of `dag-ml-capi`) and the CLI global
+  `--methods-library` (feature `methods-runtime-dynamic` of `dag-ml-cli`)
+  serve the native Methods controllers beside host bindings or the process
+  adapter. Builds without the feature refuse explicitly.
+- **JS controller.** `sourceOrder` is removed: Methods sees the fitting rows in
+  scheduler view order.
+
 ## [0.8.3] - 2026-12-10
 
 - Fix a private intra-doc link in the Rust documentation for procedure-only plans.
