@@ -16,7 +16,7 @@
     },
     {
       "path": "docs/contracts/campaign_spec.schema.json",
-      "sha256": "f7219cf9c29aeca87c5bf401603e1ee1f5758eec5eb4b960bf8b7a231c607b50",
+      "sha256": "7cc62062e9406875d813bb692054b5a729722aa8a74b313504976c2845c1255d",
       "kind": "schema_dependency"
     },
     {
@@ -26,7 +26,7 @@
     },
     {
       "path": "docs/contracts/controller_manifest.schema.json",
-      "sha256": "39799c556f0edde1e04953eb371d8524a37cf250d6efb05ae6c96ea7b0342b92",
+      "sha256": "58780738040c9ea862b31853d2a4ad2278fa3fe62789d80f8fb683a0bddafae6",
       "kind": "schema_dependency"
     },
     {
@@ -51,7 +51,7 @@
     },
     {
       "path": "docs/contracts/execution_plan.schema.json",
-      "sha256": "f2dedb81f6974d024b8c2bb018705f84c88aa5e195e471f1bfde3e758b490143",
+      "sha256": "0bcb1c1b99ef72f2f53cf71f657a0ade9d030c714eddf128fd90d4df981ee42a",
       "kind": "schema_dependency"
     },
     {
@@ -131,12 +131,12 @@
     },
     {
       "path": "docs/contracts/node_result.schema.json",
-      "sha256": "a6b78b852539bc79882bd85c8650623980fd58b18e86dbd1269074bb7e7e31ee",
+      "sha256": "b6b3cac5fbcb2311ddc06aa30c7b81816dbd4de04224f057ce478739fe81f521",
       "kind": "schema_dependency"
     },
     {
       "path": "docs/contracts/node_task.schema.json",
-      "sha256": "43015b6aa5405659d6b09d586389776accfd95ab077b62f779bc03e5787fcfaf",
+      "sha256": "0801642a35a292433fa85bfb8aea9f1c7a0737e92dc5bf09186c5a235711f86e",
       "kind": "schema_dependency"
     },
     {
@@ -394,5 +394,5 @@
     "d2_no_refit_without_refit_support",
     "d2_no_refit_missing_portable_oof_payload"
   ],
-  "pack_checksum": "4e587778c5c427aa26c43a5f065faa964b1d6e7e2796b6da922e8a9fa9b220b0"
+  "pack_checksum": "2508718d6a112dc07e4a907c63cd8a8aaf60d459070a9c9c4bf4e66189ffa9fd"
 }

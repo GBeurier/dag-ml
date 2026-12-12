@@ -171,7 +171,7 @@
       "additionalProperties": true
     },
     "node_timings": {
-      "description": "Controller call durations of the selected run, in execution order. Diagnostic only: excluded from outcome_fingerprint.",
+      "description": "Controller call durations of the selected run, in execution order. Diagnostic only: excluded from outcome_fingerprint and outcome equality. Serialized outcome bytes therefore differ between identical runs; compare runs by outcome_fingerprint.",
       "type": "array",
       "items": {
         "type": "object",
@@ -188,7 +188,7 @@
       }
     },
     "holdout": {
-      "description": "Present for a holdout_train REFIT scope. independent_test is true only with one variant and no tuner or HPO campaign; otherwise the holdout score is a selection score.",
+      "description": "Present for a holdout_train REFIT scope. independent_test is true only with one variant and no tuner or HPO campaign; otherwise the holdout score is a selection score. It does not consider other consumers of the holdout predictions, such as a calibration fitted on them.",
       "type": "object",
       "additionalProperties": false,
       "required": ["fold_id", "independent_test"],

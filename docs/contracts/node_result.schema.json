@@ -84,7 +84,7 @@
       }
     },
     "operator_elapsed_ns": {
-      "description": "Optional controller-measured duration of the operator call alone, in nanoseconds, excluding marshalling. Diagnostic only; never fingerprinted.",
+      "description": "Optional controller-measured duration of the operator call alone, in nanoseconds, excluding marshalling. Diagnostic only; never fingerprinted. Result JSON carrying it differs between identical runs.",
       "type": "integer",
       "minimum": 0
     },

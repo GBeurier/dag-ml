@@ -172,7 +172,9 @@ pub struct TrainingOutcome {
     pub warnings: Vec<String>,
     pub diagnostics: BTreeMap<String, serde_json::Value>,
     /// Controller call durations of the selected run (FIT_CV and REFIT), in
-    /// execution order. Diagnostic only: excluded from `outcome_fingerprint`.
+    /// execution order. Diagnostic only: excluded from `outcome_fingerprint`
+    /// and equality. Serialized outcome bytes therefore differ between
+    /// identical runs; compare runs by `outcome_fingerprint`.
     #[serde(default, skip_serializing_if = "NodeTimings::is_empty")]
     pub node_timings: NodeTimings,
     /// Present for a `holdout_train` REFIT scope.
@@ -184,7 +186,8 @@ pub struct TrainingOutcome {
 /// The single resampled holdout fold of a `holdout_train` REFIT scope. Its
 /// validation score is an independent test score only when nothing was
 /// selected on it: one variant and no tuner or HPO campaign. Otherwise it is
-/// a selection score.
+/// a selection score. The flag does not consider other consumers of the
+/// holdout predictions, such as a calibration fitted on them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HoldoutEvaluation {

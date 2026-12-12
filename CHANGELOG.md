@@ -64,6 +64,10 @@ is a minor release: 0.8 readers refuse documents that carry the new fields.
   (`NodeResult.operator_elapsed_ns`; native Methods controllers time their n4m
   calls). Timings are excluded from outcome equality and fingerprints, and are
   not recorded on `wasm32-unknown-unknown`, which has no monotonic clock.
+  They are serialized, so the bytes of a training outcome, of an initial-refit
+  outcome and of native phase-result JSON differ between otherwise identical
+  runs. Compare runs by `outcome_fingerprint` (and package or result
+  fingerprints), never by hashing those bytes.
 - **Conditional inputs.** Native Methods controllers read the ABI 2.29
   manifest `required_when` conditions and refuse a missing required target
   before routing.
