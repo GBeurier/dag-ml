@@ -10,22 +10,6 @@ function appendBatch(base, generated) {
   data.set(generated.data, base.data.length);
   return {data, rows: base.rows + generated.rows, cols: base.cols};
 }
-function calibrationOrder(fit, target) {
-  const {sampleIds, matrix, sourceOrder} = fit;
-  if (!sourceOrder) return {sampleIds, matrix, target};
-  requireValue(sourceOrder.length === sampleIds.length && new Set(sourceOrder).size === sourceOrder.length
-    && sourceOrder.every(index => Number.isSafeInteger(index) && index >= 0), 'Invalid source order in the fitting view');
-  const order = sourceOrder.map((_, index) => index).sort((a, b) => sourceOrder[a] - sourceOrder[b]);
-  if (order.every((position, index) => position === index)) return {sampleIds, matrix, target};
-  const reorder = block => {
-    const data = new Float64Array(block.data.length);
-    for (const [row, source] of order.entries()) {
-      data.set(block.data.subarray(source * block.cols, (source + 1) * block.cols), row * block.cols);
-    }
-    return {...block, data};
-  };
-  return {sampleIds: order.map(index => sampleIds[index]), matrix: reorder(matrix), target: reorder(target)};
-}
 function checkMatrix(matrix, ids) {
   requireValue(matrix?.data instanceof Float64Array && Number.isSafeInteger(matrix.rows) && Number.isSafeInteger(matrix.cols)
     && matrix.rows === ids.length && matrix.rows > 0 && matrix.cols > 0 && matrix.data.length === matrix.rows * matrix.cols
@@ -148,7 +132,7 @@ export class N4mWasmEstimatorControllers {
         requireValue(views.length === 1, 'Generic pipeline expects one raw source');
         const [key, view] = views[0], ids = [...view.sample_ids], resolved = this.resolveFeatures({key, view, task});
         requireValue(resolved && typeof resolved.then !== 'function' && same(resolved.sampleIds, ids), 'Raw feature IDs disagree with the native task');
-        return {sampleIds: ids, matrix: checkMatrix(resolved.matrix, ids), axis: resolved.axis, sourceOrder: resolved.sourceOrder};
+        return {sampleIds: ids, matrix: checkMatrix(resolved.matrix, ids), axis: resolved.axis};
       };
       const fitting = task.phase === 'FIT_CV' ? 'fold_train' : task.phase === 'REFIT' ? 'full_train' : 'predict';
       featureSet = {fit: collect(fitting), prediction: task.phase === 'FIT_CV' ? collect('fold_validation') : task.phase === 'REFIT' ? collect('test') : null};
@@ -172,8 +156,8 @@ export class N4mWasmEstimatorControllers {
   }
   augmentFit(plan, features, targets, task) {
     requireValue(targets, 'Training augmentation requires calibration targets');
-    const {axis} = features.fit;
-    const {sampleIds, matrix, target} = calibrationOrder(features.fit, targets);
+    // Methods sees the fitting rows in scheduler view order (no host reordering).
+    const {axis, sampleIds, matrix} = features.fit, target = targets;
     if (plan.info.inputs.axis === 'required' || axis && plan.info.inputs.axis === 'optional') {
       requireValue(axis?.length === matrix.cols && Array.from(axis).every(Number.isFinite),
         'Augmentation requires one finite spectral coordinate per column');

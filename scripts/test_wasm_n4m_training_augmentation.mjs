@@ -3,8 +3,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 const [dagRoot, methodsRoot, adapter = join(dagRoot, "n4m_estimator_controller.mjs")] = process.argv.slice(2);
 const dag = await import(pathToFileURL(join(dagRoot,"dag_ml_wasm.js")));
 dag.initSync({module: await readFile(join(dagRoot,"dag_ml_wasm_bg.wasm"))});
@@ -13,9 +13,10 @@ await methods.loadModule();
 const { N4mWasmEstimatorControllers } = await import(pathToFileURL(adapter));
 const json=JSON.stringify, digest = value => createHash("sha256").update(value).digest("hex");
 const hash = value => digest(json(value));
-const sampleIds=Array.from({length:12},(_,i)=>`sample:${i}`);
-const X=sampleIds.map((_,i)=>[Math.sin(i), Math.cos(i*0.52), i/7+Math.sin(i*1.41)]);
-const Y=sampleIds.map((_,i)=>[Math.sin(i*0.78) + i/6]);
+// The population shared with the Rust native augmenter node (cross-binding fixture).
+const shared=JSON.parse(await readFile(join(dirname(fileURLToPath(import.meta.url)),
+  "../examples/fixtures/augmentation/append_population.v1.json"),"utf8"));
+const {sample_ids:sampleIds, x:X, y:Y}=shared;
 const targetNames=["y"], sourceId="spectra", seed=19;
 const index=new Map(sampleIds.map((id,i)=>[id,i]));
 const dense = values => ({data:Float64Array.from(values.flat()),rows:values.length,cols:values[0].length});
@@ -34,15 +35,14 @@ const node="model:ridge", binding={node_id:node,input_name:"x",request_id:plan.i
  output_representation:"tabular_numeric",feature_set_id:"x",source_ids:[sourceId],require_relations:true,
  view_policy:{fit_partition:"fold_train",predict_partition:"fold_validation",include_augmented_train:false,include_augmented_validation:false,
  include_excluded:false,require_sample_ids:true},metadata:{}};
-const folds = JSON.parse(dag.kfold_split_json(json({n_splits:3,shuffle:false,seed}),json(sampleIds),"fixture:folds"));
+const folds={id:"outer",sample_ids:sampleIds,sample_groups:{},folds:shared.folds.map(fold=>({...fold,metadata:{}}))};
 const receipts=[];
 const controller = new N4mWasmEstimatorControllers({methods,dagMl:dag,digest,targetNames,
- resolveFeatures: ({view})=>({sampleIds:view.sample_ids,matrix:dense(select(X,view.sample_ids)),
-   sourceOrder:view.sample_ids.map(id=>index.get(id))}),
+ resolveFeatures: ({view})=>({sampleIds:view.sample_ids,matrix:dense(select(X,view.sample_ids))}),
  resolveTargets: ({sampleIds:ids})=>({sampleIds:ids,matrix:dense(select(Y,ids))}),
  onTrainingAugmentation: report=>receipts.push(report)});
-const training={method_id:"augmentation.mixup.local_mixup",params:{seed:3,alpha:0.65,k_neighbors:2}};
-const learner={method_id:"models.regularized.ridge",alpha:0.25,scale_x:false};
+const training=shared.augmenter;
+const learner={method_id:shared.learner.method_id,...shared.learner.params};
 const owner="controller:n4m.regressor";
 assert.throws(() => controller.planned({controller_id:owner,params:{...learner,
   train_augmentation:{...training,params:{alpha:0.65}}}}),/recorded nonnegative seed/);
@@ -62,7 +62,7 @@ const parsed=JSON.parse(built);
 const variant=parsed.variants[0].id ?? parsed.variants[0].variant_id;
 const execute = phase => JSON.parse(dag.execute_execution_plan_phase_with_envelope_json(built,json(controller.manifests),json(env),
   variant,`run:augmentation-fixture:${phase}`,String(seed),phase,controller.callback));
-const modelParams={alpha:learner.alpha,scale_x:learner.scale_x};
+const modelParams=shared.learner.params;
 try {
   const result=execute("FIT_CV");
   assert.equal(receipts.length,3);
@@ -71,6 +71,11 @@ try {
     assert.deepEqual(receipt.calibrationIds,sampleIds.filter(id=>fold.train_sample_ids.includes(id)));
     assert.deepEqual(receipt.evaluationIds,fold.validation_sample_ids);
     assert.ok(receipt.parentIds.flat().every(id=>receipt.calibrationIds.includes(id)));
+    // Same declared append policy, same fitted population as the Rust route.
+    const expected=shared.expected[fold.fold_id];
+    assert.deepEqual(receipt.parentIds.map(parents=>parents[1]),expected.partners);
+    assert.equal(digest(Buffer.from(Float64Array.from(receipt.parentWeights.map(weights=>weights[0])).buffer)),
+      expected.primary_weights_sha256);
     const validation=result.node_results.find(row=>row.lineage.fold_id===fold.fold_id)
       .predictions.find(block=>block.partition==="validation");
     assert.deepEqual(validation.sample_ids,fold.validation_sample_ids);
@@ -80,6 +85,8 @@ try {
     try {
       model.fit(dense([...Xfit,...receipt.spectra]),dense([...Yfit,...receipt.targets]));
       assert.deepEqual(validation.values.flat(), [...model.predict(Xeval).data]);
+      validation.values.flat().forEach((value,row)=>
+        assert.ok(Math.abs(value-expected.validation_predictions[row])<=1e-12,`${fold.fold_id} row ${row}`));
       unaugmented.fit(dense(Xfit),dense(Yfit));
       assert.notDeepEqual(validation.values.flat(), [...unaugmented.predict(Xeval).data]);
     } finally { model.dispose(); unaugmented.dispose(); }

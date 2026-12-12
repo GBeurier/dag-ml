@@ -4,8 +4,6 @@ export interface EstimatorFeatureResolution {
   sampleIds: string[];
   matrix: EstimatorRoleMatrix;
   axis?: number[] | Float64Array;
-  /** Position of each sample in the immutable source order. */
-  sourceOrder?: number[];
 }
 export interface TrainingAugmentationReceipt {
   methodId: string;
