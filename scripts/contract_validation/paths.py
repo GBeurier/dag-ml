@@ -20,6 +20,13 @@ FEATURE_FUSION_SCHEMA_REL = Path("docs/contracts/feature_fusion_selector.schema.
 DATA_VIEW_REQUEST_V3_SCHEMA_REL = Path("docs/contracts/data_view_request.v3.schema.json")
 DATA_VIEW_REQUEST_V3_FIXTURE_REL = Path("examples/fixtures/data/data_view_request_v3.json")
 GENERATED_VIEW_MANIFEST_SCHEMA_REL = Path("docs/contracts/generated_view_manifest.v1.schema.json")
+SPLIT_CONTROLLER_TASK_SCHEMA_ID = (
+    "https://github.com/GBeurier/dag-ml/schemas/split_controller_task.v1.schema.json"
+)
+SPLIT_CONTROLLER_RESULT_SCHEMA_ID = (
+    "https://github.com/GBeurier/dag-ml/schemas/split_controller_result.v1.schema.json"
+)
+SPLIT_CONTROLLER_FIXTURE_REL = Path("examples/fixtures/split/split_controller_contract.v1.json")
 GENERATED_VIEW_MANIFEST_FIXTURE_REL = Path("examples/fixtures/data/generated_view_manifest_v1.json")
 BRANCH_VIEW_SCHEMA_REL = Path("docs/contracts/coordinator_branch_view.schema.json")
 FITTED_ADAPTER_SCHEMA_REL = Path("docs/contracts/fitted_adapter_ref.schema.json")

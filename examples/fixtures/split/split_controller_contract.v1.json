@@ -1,0 +1,76 @@
+{
+  "result": {
+    "folds": [
+      {
+        "train": [
+          3,
+          2,
+          0,
+          1
+        ],
+        "validation": [
+          4,
+          5
+        ]
+      }
+    ],
+    "schema": "dagml.split_result.v1"
+  },
+  "task": {
+    "controller_id": "controller:host.splitter",
+    "data_binding": {
+      "feature_set_id": "x",
+      "input_name": "x",
+      "metadata": {},
+      "node_id": "transform:x",
+      "output_representation": "tabular_numeric",
+      "plan_fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "relation_fingerprint": null,
+      "request_id": "request:x",
+      "require_relations": false,
+      "schema_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "source_ids": [
+        "nir"
+      ],
+      "view_policy": {
+        "fit_partition": "fold_train",
+        "include_augmented_train": true,
+        "include_augmented_validation": false,
+        "include_excluded": false,
+        "predict_partition": "fold_validation",
+        "require_sample_ids": true
+      }
+    },
+    "data_identity": {
+      "data_content_fingerprint": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "identity_fingerprint": "80b862d9564ebca72b49e35e8cffe8f6ee8d7f2d476c6b8206a310a8baf32226",
+      "plan_fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "relation_fingerprint": "347a6556c8b136cf11718b8116cb1e58a37ac6ad07146250bca6f3b2ab603321",
+      "requirement_key": "transform:x.x",
+      "schema_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "target_content_fingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    },
+    "group_codes": [
+      0,
+      0,
+      1,
+      1,
+      2,
+      2
+    ],
+    "params": {
+      "method_id": "splitters.group_holdout"
+    },
+    "sample_ids": [
+      "sample:0",
+      "sample:1",
+      "sample:2",
+      "sample:3",
+      "sample:4",
+      "sample:5"
+    ],
+    "schema": "dagml.split_task.v1",
+    "split_id": "split:holdout",
+    "task_fingerprint": "12c620039265bf165e6bc032babd34a8957d2fab13737ef0a21a57eb085bcc6f"
+  }
+}

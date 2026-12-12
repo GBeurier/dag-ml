@@ -106,6 +106,9 @@ from scripts.contract_validation.paths import (  # noqa: E402
     FITTED_ADAPTER_SCHEMA_REL,
     GENERATED_VIEW_MANIFEST_FIXTURE_REL,
     GENERATED_VIEW_MANIFEST_SCHEMA_REL,
+    SPLIT_CONTROLLER_FIXTURE_REL,
+    SPLIT_CONTROLLER_RESULT_SCHEMA_ID,
+    SPLIT_CONTROLLER_TASK_SCHEMA_ID,
     GRAPH_SPEC_SCHEMA_REL,
     HOST_HPO_CAPTURE_FIXTURE_REL,
     LOCAL_BRANCH_VIEW_SCHEMA_ID,
@@ -648,6 +651,33 @@ def main(argv: list[str] | None = None) -> int:
             raise ContractError("dag-ml generated-view manifest keys must be unique and sorted")
         if dagml_tcv1_sha256(["generated-view-manifest-v1", manifest_views]) != local_generated_view_manifest_fixture["fingerprint"]:
             raise ContractError("dag-ml generated-view manifest fingerprint does not match its views")
+        # Split controller task/result: the fixture is the Rust contract
+        # (split.rs split_contract_fixture_matches_the_rust_types).
+        split_fixture = load_json(ROOT / SPLIT_CONTROLLER_FIXTURE_REL)
+        for name, schema_id in (
+            ("task", SPLIT_CONTROLLER_TASK_SCHEMA_ID),
+            ("result", SPLIT_CONTROLLER_RESULT_SCHEMA_ID),
+        ):
+            validate_draft_2020_instance(
+                split_fixture[name],
+                local_schemas_by_id[schema_id],
+                local_schema_registry,
+                f"dag-ml split controller {name} fixture",
+            )
+        split_task = split_fixture["task"]
+        if dagml_tcv1_sha256(
+            {key: value for key, value in split_task.items() if key != "task_fingerprint"}
+        ) != split_task["task_fingerprint"]:
+            raise ContractError("dag-ml split controller task fingerprint does not match its task")
+        indices = [
+            index
+            for fold in split_fixture["result"]["folds"]
+            for index in fold["train"] + fold["validation"]
+        ]
+        if max(indices) >= len(split_task["sample_ids"]) or len(
+            split_task.get("group_codes", split_task["sample_ids"])
+        ) != len(split_task["sample_ids"]):
+            raise ContractError("dag-ml split controller fixture indices or group codes are not row-aligned")
         validate_chain_effect_analysis_schema(
             local_chain_effect_analysis_schema, "dag-ml"
         )

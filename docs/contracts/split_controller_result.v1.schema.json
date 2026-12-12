@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/GBeurier/dag-ml/schemas/split_controller_result.v1.schema.json",
+  "title": "DAG-ML split controller result",
+  "description": "Folds returned by a split controller (Rust type SplitControllerResult) as indices into the task's sample_ids. DAG-ML maps them to sample identities and refuses empty training rows, overlapping or duplicate rows, out-of-range indices and splits that straddle groups, origins or child rows.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "folds"],
+  "properties": {
+    "schema": {"const": "dagml.split_result.v1"},
+    "folds": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["train", "validation"],
+        "properties": {
+          "train": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "integer", "minimum": 0}},
+          "validation": {"type": "array", "uniqueItems": true, "items": {"type": "integer", "minimum": 0}}
+        }
+      }
+    }
+  }
+}

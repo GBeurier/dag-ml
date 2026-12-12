@@ -167,8 +167,11 @@ fn split_binding(request: &TrainingRequest) -> Result<&DataBinding> {
 /// materialized), is returned unchanged.
 ///
 /// The split universe is every attested training sample, in relation order.
-/// Excluded or augmented relations and target-missing samples are refused in
-/// this version; such campaigns declare their fold set.
+/// Excluded or augmented relations are refused in this version. A
+/// materialized fold set declares no target-missing samples: a split
+/// controller that reads targets must refuse rows whose targets are missing
+/// (the native Methods splitter does, through its validity masks), and
+/// campaigns with target-missing samples declare their fold set.
 pub fn materialize_training_split(
     request: &TrainingRequest,
     relations: &SampleRelationSet,
@@ -359,6 +362,52 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    /// The published split task/result fixture is this Rust contract: a
+    /// grouped holdout whose training rows come back out of sample order.
+    #[test]
+    fn split_contract_fixture_matches_the_rust_types() {
+        let relations = relations(&[
+            "group:a", "group:a", "group:b", "group:b", "group:c", "group:c",
+        ]);
+        let mut task = task(&relations);
+        task.split_id = "split:holdout".into();
+        task.params = BTreeMap::from([(
+            "method_id".into(),
+            serde_json::json!("splitters.group_holdout"),
+        )]);
+        task.group_codes = Some(vec![0, 0, 1, 1, 2, 2]);
+        task.task_fingerprint.clear();
+        task.task_fingerprint =
+            tcv1_fingerprint_without(&task, "task_fingerprint", "split controller task").unwrap();
+        let result = result(&[(&[3, 2, 0, 1], &[4, 5])]);
+        let fixture = serde_json::json!({"task": task, "result": result});
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/fixtures/split/split_controller_contract.v1.json");
+        if std::env::var_os("DAGML_REGENERATE_SPLIT_FIXTURE").is_some() {
+            std::fs::write(
+                &path,
+                serde_json::to_string_pretty(&fixture).unwrap() + "\n",
+            )
+            .unwrap();
+        }
+        let stored: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(stored, fixture);
+        let stored_task: SplitControllerTask =
+            serde_json::from_value(stored["task"].clone()).unwrap();
+        let stored_result: SplitControllerResult =
+            serde_json::from_value(stored["result"].clone()).unwrap();
+        let mut holdout = invocation();
+        holdout.refit_scope = crate::plan::RefitScope::HoldoutTrain;
+        let fold_set =
+            fold_set_from_split_result(&stored_task, &stored_result, &relations, &holdout).unwrap();
+        assert_eq!(fold_set.partition_mode, FoldPartitionMode::Resampled);
+        assert_eq!(
+            fold_set.folds[0].train_sample_ids,
+            [3, 2, 0, 1].map(|index| stored_task.sample_ids[index].clone())
+        );
     }
 
     #[test]

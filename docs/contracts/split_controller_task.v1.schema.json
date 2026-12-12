@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/GBeurier/dag-ml/schemas/split_controller_task.v1.schema.json",
+  "title": "DAG-ML split controller task",
+  "description": "One request to a split controller (Rust type SplitControllerTask). sample_ids is the split universe in attested relation order; every index of the result refers to it. group_codes, present exactly when the relations carry groups, is row-aligned to sample_ids and holds each sample's group rank in the sorted set of distinct groups. task_fingerprint is the DAG-ML TCV1 SHA-256 of the task without task_fingerprint.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "split_id", "controller_id", "params", "sample_ids", "data_binding", "data_identity", "task_fingerprint"],
+  "properties": {
+    "schema": {"const": "dagml.split_task.v1"},
+    "split_id": {"type": "string", "minLength": 1},
+    "controller_id": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.:-]+$"},
+    "params": {"type": "object"},
+    "sample_ids": {"type": "array", "minItems": 2, "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+    "group_codes": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+    "data_binding": {"$ref": "https://github.com/GBeurier/dag-ml/schemas/campaign_spec.v1.schema.json#/$defs/data_binding"},
+    "data_identity": {"$ref": "https://github.com/GBeurier/dag-ml/schemas/training_request.v1.schema.json#/$defs/training_data_identity"},
+    "task_fingerprint": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+  }
+}

@@ -13,7 +13,13 @@ is a minor release: 0.8 readers refuse documents that carry the new fields.
   sample identities, builds the FoldSet, refuses group, origin, overlap,
   duplicate and out-of-range leaks, and records a `split_record`. The native
   `controller:n4m.splitter` requires an explicit seed where the method has one,
-  and refuses grouped relations for a method without a groups input.
+  and refuses grouped relations for a method without a groups input. The task
+  and result wire formats are published as
+  `split_controller_task.v1.schema.json` and
+  `split_controller_result.v1.schema.json`, with the fixture
+  `examples/fixtures/split/split_controller_contract.v1.json`. A materialized
+  fold set declares no target-missing samples: a split controller that reads
+  targets refuses missing ones (the native splitter does).
 - **Holdout and train-only refit.** `split_invocation.refit_scope`
   (`full_train` default, or `holdout_train`) is new in `campaign_spec`.
   `holdout_train` requires exactly one resampled fold, or a split controller
