@@ -931,21 +931,17 @@ fn prediction_feature_views_keep_train_and_outer_validation_separate() {
         .contains("overlapping train/outer-validation"));
 }
 
-#[test]
-fn nested_residual_prediction_feature_plan_separates_source_and_base_scopes() {
-    use crate::fold::KFoldSpec;
-
-    let samples = (1..=6)
-        .map(|index| SampleId::new(format!("s{index}")).unwrap())
-        .collect::<Vec<_>>();
-    let outer = KFoldSpec {
-        n_splits: 3,
-        shuffle: false,
-        seed: Some(7),
+/// Nested residual stack whose base reads a native OOF prediction-feature join.
+fn residual_feature_plan(outer: FoldSet, holdout: bool) -> ExecutionPlan {
+    let mut original = nested_stacking_test_plan(outer, true);
+    if holdout {
+        original
+            .campaign
+            .split_invocation
+            .as_mut()
+            .unwrap()
+            .refit_scope = crate::plan::RefitScope::HoldoutTrain;
     }
-    .split("outer", &samples)
-    .unwrap();
-    let original = nested_stacking_test_plan(outer, true);
     let mut graph = original.graph_plan.graph;
     let join_id = NodeId::new("merge:prediction.features").unwrap();
     let base_id = NodeId::new("model:base.a").unwrap();
@@ -1013,13 +1009,119 @@ fn nested_residual_prediction_feature_plan_separates_source_and_base_scopes() {
         .capabilities
         .insert(ControllerCapability::ConsumesOofPredictions);
     registry.register(join_manifest).unwrap();
-    let plan = build_execution_plan(
+    build_execution_plan(
         "plan:prediction.feature.residual",
         graph,
         original.campaign,
         &registry,
     )
+    .unwrap()
+}
+
+#[test]
+fn holdout_refit_readers_keep_holdout_rows_out_of_every_refit_fit() {
+    let samples = (1..=8)
+        .map(|index| SampleId::new(format!("s{index}")).unwrap())
+        .collect::<Vec<_>>();
+    let (train, holdout) = samples.split_at(6);
+    let outer: FoldSet = serde_json::from_value(json!({
+        "id": "holdout", "sample_ids": samples, "partition_mode": "resampled",
+        "folds": [{"fold_id": "fold:holdout", "train_sample_ids": train,
+                   "validation_sample_ids": holdout, "metadata": {}}],
+        "sample_groups": {}
+    }))
     .unwrap();
+    let plan = residual_feature_plan(outer, true);
+    assert_eq!(plan.refit_sample_ids(), Some(train));
+
+    // Stacking reader: the partitioned REFIT folds cover the training rows only.
+    let nested = nested_stacking_campaign_plan(&plan).unwrap().unwrap();
+    let refit = nested.refit_fold_set.as_ref().unwrap();
+    assert_eq!(refit.sample_ids, train);
+    for fold in &refit.folds {
+        assert!(fold
+            .train_sample_ids
+            .iter()
+            .chain(&fold.validation_sample_ids)
+            .all(|id| !holdout.contains(id)));
+    }
+
+    // OOF-join reader: the REFIT feature matrix the meta-model fits on is
+    // keyed by the training rows; OOF rows that include the holdout are
+    // refused rather than silently joined.
+    let join_id = NodeId::new("merge:prediction.features").unwrap();
+    let inputs = |rows: &[SampleId]| {
+        ["model:source.a", "model:source.b"]
+            .into_iter()
+            .map(|name| {
+                (
+                    format!("{name}.pred"),
+                    PredictionInputSpec {
+                        producer_node: NodeId::new(name).unwrap(),
+                        source_port: "pred".to_string(),
+                        target_port: "x".to_string(),
+                        partition: PredictionPartition::Validation,
+                        prediction_level: PredictionLevel::Sample,
+                        fold_id: None,
+                        fold_ids: Vec::new(),
+                        unit_ids: Vec::new(),
+                        sample_ids: rows.to_vec(),
+                        values: (0..rows.len()).map(|i| vec![i as f64]).collect(),
+                        feature_validity_masks: None,
+                        source_presence: None,
+                        prediction_width: 1,
+                        target_names: vec!["y".to_string()],
+                    },
+                )
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    let scope = PhaseScope {
+        phase: Phase::Refit,
+        variant_id: None,
+        variant: None,
+        fold_id: None,
+        seed_root: None,
+    };
+    let join = |rows: &[SampleId]| {
+        prediction_feature_matrix_for_task(
+            &plan,
+            plan.node_plans.get(&join_id).unwrap(),
+            &inputs(rows),
+            &scope,
+            &PhaseScopeResources::default(),
+        )
+    };
+    let error = join(&samples).unwrap_err().to_string();
+    assert!(
+        error.contains("does not exactly cover the training samples"),
+        "{error}"
+    );
+    let matrix = join(train).unwrap().unwrap();
+    assert_eq!(matrix.sample_ids, train);
+    assert_eq!(
+        matrix.values,
+        (0..6).map(|i| vec![i as f64, i as f64]).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn nested_residual_prediction_feature_plan_separates_source_and_base_scopes() {
+    use crate::fold::KFoldSpec;
+
+    let samples = (1..=6)
+        .map(|index| SampleId::new(format!("s{index}")).unwrap())
+        .collect::<Vec<_>>();
+    let outer = KFoldSpec {
+        n_splits: 3,
+        shuffle: false,
+        seed: Some(7),
+    }
+    .split("outer", &samples)
+    .unwrap();
+    let plan = residual_feature_plan(outer, false);
+    let join_id = NodeId::new("merge:prediction.features").unwrap();
+    let base_id = NodeId::new("model:base.a").unwrap();
     let nested = nested_stacking_campaign_plan(&plan).unwrap().unwrap();
     let feature = prediction_feature_join_plan(&plan, &nested)
         .unwrap()
