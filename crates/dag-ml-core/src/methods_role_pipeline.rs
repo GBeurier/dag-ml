@@ -530,7 +530,7 @@ impl RuntimeController for MethodsNativeRegressionController {
         if self.pipeline_steps_v1 {
             preflight_pipeline_steps_for(&steps, self.terminal())?;
         }
-        let request = MethodsPlsController::request(task, provider, "x")?;
+        let request = MethodsPlsController::request(task, provider, "x", false)?;
         provider.preflight_methods_pls(&request)?;
         let data = provider.methods_pls_data(&request)?;
         data.validate_for(&request)?;

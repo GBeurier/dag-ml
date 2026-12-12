@@ -36,6 +36,12 @@ pub enum NodeKind {
     Chart,
 }
 
+impl NodeKind {
+    pub(crate) fn is_data_refit_step(&self) -> bool {
+        matches!(self, Self::Transform | Self::Exclude | Self::Augmentation)
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PortKind {
@@ -260,6 +266,14 @@ impl GraphSpec {
             validate_unique_ports(&node.id, "output", &node.ports.outputs)?;
             // A terminal procedure and its input port are terminal observations.
             for (port, spec) in crate::terminal_procedure::terminal_procedure_specs(node)? {
+                if node.kind.is_data_refit_step()
+                    && self.nodes.iter().any(|node| node.kind == NodeKind::Model)
+                {
+                    return Err(DagMlError::GraphValidation(format!(
+                        "node `{}` declares a data-only terminal procedure in a model graph",
+                        node.id
+                    )));
+                }
                 if self.edges.iter().any(|edge| {
                     edge.source.node_id == node.id
                         && (edge.source.port_name == port

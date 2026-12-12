@@ -968,7 +968,7 @@ impl PipelineCompiler {
         let mut metadata = operator_runtime_metadata(step, None)?;
         metadata.extend(extra_metadata);
         let mut outputs = vec![data_port("x_out", representation.clone(), "")];
-        // Only a chart reaches here with procedures; they observe its input `x`.
+        // Charts observe the input; data-only terminal steps observe their output.
         add_terminal_procedures(
             &step.id,
             &step.terminal_procedures,

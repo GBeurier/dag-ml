@@ -865,8 +865,11 @@ pub fn terminal_procedure_specs(
     if specs.is_empty() && ports.is_empty() {
         return Ok(specs);
     }
-    if !matches!(node.kind, NodeKind::Model | NodeKind::Chart) {
-        return invalid("only a model or chart node can declare terminal procedures".to_string());
+    if !matches!(node.kind, NodeKind::Model | NodeKind::Chart) && !node.kind.is_data_refit_step() {
+        return invalid(
+            "only a model, chart or data-only terminal step can declare terminal procedures"
+                .to_string(),
+        );
     }
     if ports.len() != specs.len()
         || ports
@@ -879,10 +882,10 @@ pub fn terminal_procedure_specs(
     }
     // A model observes one of its terminal outputs; a chart fits nothing and
     // observes its own Data input.
-    let (candidates, side) = if node.kind == NodeKind::Model {
-        (&node.ports.outputs, "output")
-    } else {
+    let (candidates, side) = if node.kind == NodeKind::Chart {
         (&node.ports.inputs, "input")
+    } else {
+        (&node.ports.outputs, "output")
     };
     for (port, spec) in &specs {
         spec.method_id()?;

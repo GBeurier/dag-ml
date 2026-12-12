@@ -276,15 +276,18 @@ pub struct PhaseExecutionSchedule {
 }
 
 impl ExecutionPlan {
-    /// Unconsumed Data output ports of a model node, sorted by name. These are
-    /// the explicitly declared terminal data observations of a fitted model;
-    /// ordinary transform outputs are never terminal observations here.
+    /// Unconsumed Data ports of a model, or a terminal data step in a data-only graph.
     pub fn terminal_data_output_ports(&self, node_id: &NodeId) -> Vec<String> {
         let graph = &self.graph_plan.graph;
+        let has_model = graph.nodes.iter().any(|node| node.kind == NodeKind::Model);
         let mut ports = graph
             .nodes
             .iter()
-            .filter(|node| &node.id == node_id && node.kind == NodeKind::Model)
+            .filter(|node| {
+                &node.id == node_id
+                    && (node.kind == NodeKind::Model
+                        || (!has_model && node.kind.is_data_refit_step()))
+            })
             .flat_map(|node| node.ports.outputs.iter())
             .filter(|port| {
                 port.kind == PortKind::Data

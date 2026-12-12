@@ -139,6 +139,27 @@ impl NativeMethod {
     fn param(&self, name: &str) -> Option<&NativeParam> {
         self.params.iter().find(|param| param.name == name)
     }
+
+    fn procedure_params(
+        &self,
+        context: &Context,
+        values: &BTreeMap<String, serde_json::Value>,
+    ) -> Result<Params> {
+        let mut params = Params::new(context, &self.method_id)
+            .map_err(|error| native_error("params_create", error))?;
+        for (name, value) in values {
+            let typed = self.param(name)
+                .and_then(NativeParam::native_type)
+                .and_then(|kind| param_value(kind, value))
+                .ok_or_else(|| DagMlError::RuntimeValidation(format!(
+                    "native Methods procedure `{}` has an unknown or ill-typed parameter `{name}`", self.method_id
+                )))?;
+            params
+                .set(name, &typed)
+                .map_err(|error| native_error("params_set", error))?;
+        }
+        Ok(params)
+    }
 }
 
 impl NativeParam {
@@ -848,6 +869,116 @@ pub struct MethodsEstimatorController {
 }
 
 impl MethodsEstimatorController {
+    fn terminal_procedures(&self, task: &NodeTask, result: &mut NodeResult) -> Result<()> {
+        use crate::terminal_procedure::{
+            terminal_procedure_method_id, ProcedureF64, ProcedureI64, ProcedureOutput,
+            TerminalProcedureResult,
+        };
+        use roles::ResultEntryKind;
+
+        for request in &task.terminal_procedures {
+            let method = self
+                .shared
+                .catalog
+                .method(terminal_procedure_method_id(&request.operator)?)?;
+            if !method.roles.contains(&N4mRole::Generic)
+                || !request.role_inputs.is_empty()
+                || method
+                    .inputs
+                    .keys()
+                    .any(|key| key != "x" && method.uses(key))
+            {
+                return Err(DagMlError::RuntimeValidation(format!(
+                    "native terminal data procedure `{}` requires an X-only generic method",
+                    request.operator
+                )));
+            }
+            let handle = result.outputs.get(&request.input_port).ok_or_else(|| {
+                DagMlError::RuntimeValidation(format!(
+                    "native terminal procedure `{}` has no output data on `{}`",
+                    request.operator, request.input_port
+                ))
+            })?;
+            let features = self
+                .shared
+                .features
+                .lock()
+                .map_err(|_| lock_poisoned("feature store"))?
+                .get(&handle.handle)
+                .map(|(_, features)| features.clone())
+                .ok_or_else(|| {
+                    DagMlError::RuntimeValidation("native terminal output is absent".into())
+                })?;
+            let context = Context::new().map_err(|error| native_error("context_create", error))?;
+            let params = method.procedure_params(&context, &request.params)?;
+            let output = roles::run_procedure(
+                &context,
+                &method.method_id,
+                Some(&params),
+                &FitInputs::new(matrix(&features.fit.x)?),
+            )
+            .map_err(|error| native_error("terminal procedure", error))?;
+            let outputs = output
+                .entries()
+                .and_then(|entries| {
+                    entries
+                        .into_iter()
+                        .map(|entry| {
+                            let name = entry.name;
+                            Ok(match entry.kind {
+                                ResultEntryKind::Scalar => ProcedureOutput::Scalar {
+                                    value: ProcedureF64(output.scalar(&name)?),
+                                    name,
+                                },
+                                ResultEntryKind::DoubleMatrix => {
+                                    let matrix = output.double_matrix(&name)?;
+                                    let values = (0..matrix.rows)
+                                        .map(|row| {
+                                            matrix.data[row * matrix.cols..(row + 1) * matrix.cols]
+                                                .iter()
+                                                .copied()
+                                                .map(ProcedureF64)
+                                                .collect()
+                                        })
+                                        .collect();
+                                    ProcedureOutput::DoubleMatrix {
+                                        name,
+                                        rows: matrix.rows as u64,
+                                        cols: matrix.cols as u64,
+                                        values,
+                                    }
+                                }
+                                ResultEntryKind::IntVector => ProcedureOutput::IntVector {
+                                    values: output.int_vector(&name)?,
+                                    name,
+                                },
+                                ResultEntryKind::Int64Vector => ProcedureOutput::Int64Vector {
+                                    values: output
+                                        .int64_vector(&name)?
+                                        .into_iter()
+                                        .map(ProcedureI64)
+                                        .collect(),
+                                    name,
+                                },
+                                ResultEntryKind::StringVector => ProcedureOutput::StringVector {
+                                    values: output.string_vector(&name)?,
+                                    name,
+                                },
+                            })
+                        })
+                        .collect()
+                })
+                .map_err(|error| native_error("terminal procedure outputs", error))?;
+            result.procedure_results.push(TerminalProcedureResult {
+                port_name: request.port_name.clone(),
+                sample_ids: features.fit.sample_ids.clone(),
+                outputs,
+                role_sample_ids: BTreeMap::new(),
+            });
+        }
+        Ok(())
+    }
+
     pub fn role(&self) -> N4mRole {
         self.role
     }
@@ -871,9 +1002,17 @@ impl MethodsEstimatorController {
             .iter()
             .any(|binding| binding.input_name == "x")
         {
-            let request = MethodsPlsController::request(task, provider, "x")?;
+            let feature_only = task.phase == Phase::Refit
+                && task.node_plan.kind.is_data_refit_step()
+                && !self.requires_refit_target(&task.node_plan)?;
+            let request = MethodsPlsController::request(task, provider, "x", feature_only)?;
             provider.preflight_methods_pls(&request)?;
-            let data = provider.methods_pls_data(&request)?;
+            let mut data = provider.methods_pls_data(&request)?;
+            if request.feature_only && request.identity.is_none() {
+                data.fit.y = None;
+                data.fit.y_validity_masks = None;
+                data.fit.target_names.clear();
+            }
             data.validate_for(&request)?;
             return Ok(Arc::new(FeatureSet {
                 fit: data.fit,
@@ -1697,7 +1836,9 @@ impl RuntimeController for MethodsEstimatorController {
         }
         if self.role == N4mRole::Augmenter {
             let features = self.input_features(task, provider)?;
-            return self.augment(task, &features);
+            let mut result = self.augment(task, &features)?;
+            self.terminal_procedures(task, &mut result)?;
+            return Ok(result);
         }
         let method = NodeMethod::from_task(task, self.role, &self.shared.catalog)?;
         let features = self.input_features(task, provider)?;
@@ -1726,7 +1867,9 @@ impl RuntimeController for MethodsEstimatorController {
                     task.fold_id.clone(),
                 ));
         }
-        result
+        let mut result = result?;
+        self.terminal_procedures(task, &mut result)?;
+        Ok(result)
     }
 
     fn take_fitted_class_domain(
@@ -1753,6 +1896,40 @@ impl RuntimeController for MethodsEstimatorController {
             .lock()
             .map_err(|_| lock_poisoned("N4ME export"))?
             .remove(artifact_id))
+    }
+
+    fn refit_selected_feature_indices(&self, payload: &[u8]) -> Result<Option<Vec<i64>>> {
+        if self.role != N4mRole::Selector {
+            return Ok(None);
+        }
+        let context = Context::new().map_err(|error| native_error("context_create", error))?;
+        let estimator = Estimator::from_n4me(&context, payload)
+            .map_err(|error| native_error("import_n4me", error))?;
+        let capabilities = estimator
+            .capabilities()
+            .map_err(|error| native_error("capabilities", error))?;
+        (capabilities & roles::CAP_SELECTED_INDICES != 0)
+            .then(|| {
+                estimator
+                    .selected_indices()
+                    .map_err(|error| native_error("selected_indices", error))
+            })
+            .transpose()
+    }
+
+    fn requires_refit_target(&self, node: &crate::NodePlan) -> Result<bool> {
+        if self.role == N4mRole::Augmenter {
+            return Ok(false);
+        }
+        let method =
+            NodeMethod::from_params(&node.params, &node.node_id, self.role, &self.shared.catalog)?;
+        Ok(["y", "labels"].iter().any(|key| {
+            method
+                .info
+                .inputs
+                .get(*key)
+                .is_some_and(|usage| usage == "required")
+        }))
     }
 
     fn hydrate_artifact_payload(
@@ -1971,6 +2148,7 @@ mod tests {
         train: BTreeMap<SampleId, (Vec<f64>, f64)>,
         predict: Vec<(SampleId, Vec<f64>)>,
         next: AtomicU64,
+        refit_envelope: Option<ExternalDataPlanEnvelope>,
     }
 
     impl Provider {
@@ -1988,6 +2166,7 @@ mod tests {
                     .map(|(index, row)| (sample("p", index), row.clone()))
                     .collect(),
                 next: AtomicU64::new(0),
+                refit_envelope: None,
             }
         }
 
@@ -2032,6 +2211,13 @@ mod tests {
             &self,
             binding: &DataBinding,
         ) -> Result<Option<TrainingDataIdentity>> {
+            if let Some(envelope) = &self.refit_envelope {
+                return envelope
+                    .target_content_fingerprint
+                    .as_ref()
+                    .map(|_| TrainingDataIdentity::from_binding_envelope(binding, envelope))
+                    .transpose();
+            }
             let mut identity = TrainingDataIdentity {
                 requirement_key: crate::data::data_binding_requirement_key(
                     &binding.node_id,
@@ -2046,6 +2232,23 @@ mod tests {
             };
             identity.identity_fingerprint = identity.compute_fingerprint()?;
             Ok(Some(identity))
+        }
+
+        fn coordinator_relations(
+            &self,
+            _binding: &DataBinding,
+        ) -> Result<Option<crate::SampleRelationSet>> {
+            Ok(self
+                .refit_envelope
+                .as_ref()
+                .and_then(|envelope| envelope.coordinator_relations.clone()))
+        }
+
+        fn refit_sample_ids(&self, _binding: &DataBinding) -> Result<Option<Vec<SampleId>>> {
+            Ok(self
+                .refit_envelope
+                .as_ref()
+                .map(|_| self.train.keys().cloned().collect()))
         }
 
         fn methods_pls_capability(&self) -> Result<()> {
@@ -2069,8 +2272,17 @@ mod tests {
                     prediction: None,
                 });
             }
+            let mut fit = self.dataset(request.fit_view.sample_ids.as_ref().unwrap());
+            if self
+                .refit_envelope
+                .as_ref()
+                .is_some_and(|envelope| envelope.target_content_fingerprint.is_none())
+            {
+                fit.y = None;
+                fit.target_names.clear();
+            }
             Ok(MethodsPlsData {
-                fit: self.dataset(request.fit_view.sample_ids.as_ref().unwrap()),
+                fit,
                 prediction: request
                     .prediction_view
                     .as_ref()
@@ -2411,6 +2623,114 @@ mod tests {
             assert!(controllers
                 .get(&ControllerId::new(role.controller_id().unwrap()).unwrap())
                 .is_some());
+        }
+    }
+
+    #[test]
+    fn model_less_refit_returns_x_only_transform_and_filtered_output_identities() {
+        let fixture = fixture();
+        let x = rows(&fixture["x_train"]);
+        let mut y = rows(&fixture["y_train"]).concat();
+        y[5] = 1000.0;
+        let predict = rows(&fixture["x_test"]);
+        let mut provider = Provider::new(&x, &y, &predict);
+        let sample_ids = provider.train.keys().cloned().collect::<Vec<_>>();
+        let relations = crate::SampleRelationSet {
+            records: sample_ids
+                .iter()
+                .map(|id| {
+                    crate::SampleRelation::new(
+                        crate::ObservationId::new(format!("obs:{id}")).unwrap(),
+                        id.clone(),
+                    )
+                })
+                .collect(),
+        };
+        let mut envelope = envelope();
+        envelope.relation_fingerprint = Some(relations.fingerprint().unwrap());
+        envelope.coordinator_relations = Some(relations);
+        envelope.data_content_fingerprint = Some("d".repeat(64));
+        let registry = methods_estimator_controller_registry(&runtime()).unwrap();
+        let controllers = controllers();
+        for (kind, method, target_required) in [
+            ("transform", "preprocessing.scatter.snv", false),
+            ("exclude", "filters.y_outlier", true),
+        ] {
+            let cv = plan(
+                vec![node(
+                    SOURCE,
+                    kind,
+                    method,
+                    json!({}),
+                    json!({
+                        "name":"x_out", "kind":"data", "representation":"tabular_numeric",
+                        "cardinality":"one", "description":""
+                    }),
+                )],
+                Vec::new(),
+                3,
+                x.len(),
+            );
+            let mut campaign = cv.campaign.clone();
+            campaign.split_invocation = None;
+            campaign
+                .data_bindings
+                .get_mut(&NodeId::new(SOURCE).unwrap())
+                .unwrap()[0]
+                .relation_fingerprint = envelope.relation_fingerprint.clone();
+            let full = build_execution_plan(
+                "plan:data-refit",
+                cv.graph_plan.graph.clone(),
+                campaign,
+                &registry,
+            )
+            .unwrap();
+            envelope.target_content_fingerprint = target_required.then(|| "e".repeat(64));
+            provider.refit_envelope = Some(envelope.clone());
+            let execute = |plan| {
+                crate::execute_initial_full_refit(crate::InitialFullRefitExecutionInput {
+                    package_id: "package:data-refit".into(),
+                    run_id: RunId::new("run:data-refit").unwrap(),
+                    plan,
+                    training_envelope: &envelope,
+                    training_sample_ids: &sample_ids,
+                    controllers: &controllers,
+                    data_provider: &provider,
+                    root_seed: None,
+                    resource_limits: None,
+                    scheduler: crate::InitialRefitScheduler::Sequential,
+                })
+            };
+            assert!(execute(&cv).is_err());
+            let execution = execute(&full).unwrap();
+            assert!(execution.scores.is_none());
+            assert!(execution.package.outputs.is_empty());
+            assert!(execution.package.data_identities.is_empty());
+            assert_eq!(
+                execution.package.input_data_identities[0].target_content_fingerprint,
+                envelope.target_content_fingerprint
+            );
+            assert_eq!(execution.data_outputs.len(), 1);
+            let result = &execution.data_outputs[0].output;
+            if target_required {
+                let Some(FitObservation::SampleFilter { removed_sample_ids }) =
+                    &execution.results[0].lineage.fit_observation
+                else {
+                    panic!("missing filter evidence")
+                };
+                assert!(removed_sample_ids.contains(&sample("", 5)));
+                assert_eq!(
+                    result.sample_ids,
+                    sample_ids
+                        .iter()
+                        .filter(|id| !removed_sample_ids.contains(id))
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                );
+            } else {
+                assert_eq!(result.sample_ids, sample_ids);
+                assert_eq!(execution.package.raw_artifact_payloads.len(), 1);
+            }
         }
     }
 

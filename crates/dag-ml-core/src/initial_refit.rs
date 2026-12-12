@@ -99,6 +99,27 @@ pub fn is_procedure_only_plan(plan: &ExecutionPlan) -> Result<bool> {
     Ok(true)
 }
 
+pub fn is_data_only_plan(plan: &ExecutionPlan) -> bool {
+    let graph = &plan.graph_plan.graph;
+    !graph.nodes.iter().any(|node| node.kind == NodeKind::Model)
+        && graph.nodes.iter().any(|node| {
+            node.kind.is_data_refit_step() && !plan.terminal_data_output_ports(&node.id).is_empty()
+        })
+}
+
+fn refit_output_rows_match(
+    plan: &ExecutionPlan,
+    phase: Phase,
+    actual: &[SampleId],
+    input: &[SampleId],
+) -> bool {
+    if phase == Phase::Refit && is_data_only_plan(plan) {
+        let mut ordered = input.iter();
+        return !actual.is_empty() && actual.iter().all(|id| ordered.any(|row| row == id));
+    }
+    actual == input
+}
+
 /// Ordered reference rows of one chart procedure role port of a
 /// procedure-only plan (see
 /// [`crate::terminal_procedure::chart_procedure_role_ports`]), keyed by its
@@ -282,10 +303,10 @@ fn content_identities<'a>(
     training: &'a [TrainingDataIdentity],
     inputs: &'a [ReplayDataIdentity],
 ) -> Result<Vec<ContentIdentity<'a>>> {
-    if is_procedure_only_plan(plan)? {
+    if is_data_only_plan(plan) || is_procedure_only_plan(plan)? {
         if !training.is_empty() {
             return Err(package_error(
-                "a procedure-only initial full refit records input_data_identities, not training data_identities",
+                "a model-less initial full refit requires input_data_identities",
             ));
         }
         inputs
@@ -305,7 +326,7 @@ fn content_identities<'a>(
     } else {
         if !inputs.is_empty() {
             return Err(package_error(
-                "only a procedure-only initial full refit records input_data_identities",
+                "only a procedure-only initial full refit or a data-only initial full refit records input_data_identities",
             ));
         }
         training
@@ -632,7 +653,7 @@ impl InitialRefitProcedureResult {
             || self.operator != spec.operator
             || self.input_port != spec.input_port
             || self.params != spec.params
-            || self.sample_ids != expected_rows
+            || !refit_output_rows_match(plan, phase, &self.sample_ids, expected_rows)
             || !roles_match
         {
             return Err(package_error(format!(
@@ -1004,7 +1025,7 @@ fn collect_procedure_results(
                 binding.output_id
             )));
         };
-        if result.sample_ids != expected_rows {
+        if !refit_output_rows_match(plan, phase, &result.sample_ids, expected_rows) {
             return Err(package_error(format!(
                 "initial full-refit procedure `{}` did not receive the invocation rows in order",
                 binding.output_id
@@ -1139,7 +1160,7 @@ fn collect_data_outputs(
             || provenance.producer_port != binding.port_name
             || provenance.producer_phase != phase
             || provenance.fold_id.is_some()
-            || sample_ids != expected_rows
+            || !refit_output_rows_match(plan, phase, &sample_ids, expected_rows)
         {
             return Err(package_error(format!(
                 "initial full-refit data output `{}` differs from its producer, phase or row identity",
@@ -1267,6 +1288,7 @@ impl InitialFullRefitPackage {
             ));
         }
         let procedure_only = is_procedure_only_plan(&self.effective_plan)?;
+        let data_only = is_data_only_plan(&self.effective_plan);
         let identities = content_identities(
             &self.effective_plan,
             &self.data_identities,
@@ -1366,8 +1388,7 @@ impl InitialFullRefitPackage {
                 "an attested target content fingerprint",
             ));
         }
-        // A procedure-only plan has no prediction port; any other must have one.
-        if (self.outputs.is_empty() && !procedure_only)
+        if (self.outputs.is_empty() && !procedure_only && !data_only)
             || self.outputs != output_bindings(&self.effective_plan)
         {
             return Err(package_error(
@@ -1406,7 +1427,12 @@ impl InitialFullRefitPackage {
                     "a procedure-only initial full-refit package publishes no fitted state",
                 ));
             }
-        } else if self.artifacts.is_empty()
+        } else if (self.artifacts.is_empty()
+            && (!data_only
+                || self.effective_plan.node_plans.values().any(|node| {
+                    node.controller_capabilities
+                        .contains(&crate::ControllerCapability::Stateful)
+                })))
             || !self
                 .artifacts
                 .windows(2)
@@ -1513,8 +1539,9 @@ pub struct InitialFullRefitExecution {
     pub results: Vec<NodeResult>,
     /// Native resubstitution/test reports are execution evidence, never CV selection.
     pub scores: Option<ScoreSet>,
-    /// Terminal REFIT data observations, row-aligned to `training_sample_ids`.
+    /// Terminal REFIT data observations with the row identities of each output.
     pub data_outputs: Vec<InitialRefitDataOutputHandle>,
+    pub selected_feature_indices: BTreeMap<NodeId, Vec<i64>>,
     /// Results of every declared terminal procedure; `None` when there is none.
     pub procedure_record: Option<InitialRefitProcedureRecord>,
 }
@@ -1562,6 +1589,19 @@ pub fn execute_initial_full_refit_with_procedure_references(
         ));
     }
     let procedure_only = is_procedure_only_plan(input.plan)?;
+    let data_only = is_data_only_plan(input.plan);
+    if data_only && training_envelope.target_content_fingerprint.is_none() {
+        for node in input.plan.node_plans.values() {
+            if let Some(controller) = input.controllers.get(&node.controller_id) {
+                if controller.requires_refit_target(node)? {
+                    return Err(target_proof_error(
+                        node.node_id.as_str(),
+                        "an attested target content fingerprint",
+                    ));
+                }
+            }
+        }
+    }
     let reference_keys = procedure_reference_keys(input.plan)?;
     if !reference_keys.is_empty() && !procedure_only {
         return Err(package_error(
@@ -1636,7 +1676,7 @@ pub fn execute_initial_full_refit_with_procedure_references(
         }
         binding.validate_envelope(&training_envelope)?;
         let provider_identity = input.data_provider.training_data_identity(binding)?;
-        if procedure_only {
+        if procedure_only || data_only {
             // Feature content and relations suffice, unless a procedure reads
             // the targets of these rows: they need the attested target proof.
             if target_keys.contains(&key) && training_envelope.target_content_fingerprint.is_none()
@@ -1770,6 +1810,7 @@ pub fn execute_initial_full_refit_with_procedure_references(
         .collect::<Vec<_>>();
     artifacts.sort_by(|left, right| left.record.artifact.id.cmp(&right.record.artifact.id));
     let mut raw_artifact_payloads = BTreeMap::new();
+    let mut selected_feature_indices = BTreeMap::new();
     for artifact in &artifacts {
         if artifact.load_mode == ArtifactLoadMode::NativePortable {
             let controller = input
@@ -1781,6 +1822,11 @@ pub fn execute_initial_full_refit_with_procedure_references(
                 .ok_or_else(|| {
                     package_error("native full-refit controller omitted raw artifact payload")
                 })?;
+            if data_only {
+                if let Some(indices) = controller.refit_selected_feature_indices(&payload)? {
+                    selected_feature_indices.insert(artifact.record.node_id.clone(), indices);
+                }
+            }
             raw_artifact_payloads.insert(artifact.record.artifact.id.clone(), payload);
         }
     }
@@ -1864,6 +1910,7 @@ pub fn execute_initial_full_refit_with_procedure_references(
         results,
         scores,
         data_outputs,
+        selected_feature_indices,
         procedure_record,
     })
 }

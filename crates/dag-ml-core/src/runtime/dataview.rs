@@ -537,7 +537,7 @@ impl MethodsPlsDataset {
                 "portable Methods PLS {label} rows do not match sample identities"
             )));
         }
-        if self.target_names.is_empty()
+        if ((require_targets || self.y.is_some()) && self.target_names.is_empty())
             || self.target_names.iter().any(|name| name.trim().is_empty())
         {
             return Err(DagMlError::RuntimeValidation(format!(
@@ -598,6 +598,8 @@ pub struct MethodsPlsDataRequest {
     /// evidence and this field is `None`. No synthetic target fingerprint is
     /// permitted to fill that gap.
     pub identity: Option<crate::training::TrainingDataIdentity>,
+    /// X-only PLAN or REFIT of a method that consumes no target.
+    pub feature_only: bool,
     pub fit_view: DataProviderViewSpec,
     pub prediction_view: Option<DataProviderViewSpec>,
 }
@@ -620,7 +622,7 @@ impl MethodsPlsDataRequest {
                     ));
                 }
             }
-            None if self.phase != Phase::Predict => {
+            None if self.phase != Phase::Predict && !self.feature_only => {
                 return Err(DagMlError::RuntimeValidation(
                     "portable Methods PLS FIT_CV/REFIT requires a target-bound training data identity"
                         .to_string(),
@@ -646,7 +648,10 @@ pub struct MethodsPlsData {
 impl MethodsPlsData {
     pub fn validate_for(&self, request: &MethodsPlsDataRequest) -> Result<()> {
         request.validate()?;
-        self.fit.validate("fit", request.phase != Phase::Predict)?;
+        self.fit.validate(
+            "fit",
+            request.phase != Phase::Predict && !request.feature_only,
+        )?;
         if let Some(expected_sample_ids) = &request.fit_view.sample_ids {
             if self.fit.sample_ids != *expected_sample_ids {
                 return Err(DagMlError::RuntimeValidation(
@@ -1278,6 +1283,16 @@ pub trait RuntimeController: Send + Sync {
         Ok(None)
     }
 
+    /// Optional feature indices from a controller-owned REFIT artifact.
+    fn refit_selected_feature_indices(&self, _payload: &[u8]) -> Result<Option<Vec<i64>>> {
+        Ok(None)
+    }
+
+    /// Whether a data-only fit needs the target content attested by its input.
+    fn requires_refit_target(&self, _node: &NodePlan) -> Result<bool> {
+        Ok(false)
+    }
+
     /// Materialize a durable raw artifact payload in this controller's fresh
     /// process-local runtime.  The payload is owned by the bundle; the
     /// returned handle is deliberately ephemeral and is only valid for the
@@ -1663,6 +1678,21 @@ pub(crate) fn output_data_view_for_port(
         .filter(|delta| delta.node_id == task.node_plan.node_id)
         .cloned()
         .collect::<Vec<_>>();
+    let relation_delta_fingerprint = match &result.lineage.fit_observation {
+        Some(observation @ FitObservation::SampleFilter { removed_sample_ids })
+            if matches!(
+                view.partition,
+                DataRequestPartition::FoldTrain | DataRequestPartition::FullTrain
+            ) && !removed_sample_ids.is_empty() =>
+        {
+            let removed: BTreeSet<_> = removed_sample_ids.iter().collect();
+            if let Some(ids) = view.sample_ids.as_mut() {
+                ids.retain(|id| !removed.contains(id));
+            }
+            Some(stable_json_fingerprint(observation)?)
+        }
+        _ => None,
+    };
     let mut provenance = DataOutputProvenance {
         schema_version: DATA_OUTPUT_PROVENANCE_SCHEMA_VERSION,
         producer_node: task.node_plan.node_id.clone(),
@@ -1677,7 +1707,7 @@ pub(crate) fn output_data_view_for_port(
         representation_plan: None,
         representation_replay_manifest: None,
         representation_compatibility: None,
-        relation_delta_fingerprint: None,
+        relation_delta_fingerprint,
         shape_deltas,
     };
     if let Some(shape_plan) = &task.node_plan.shape_plan {
@@ -2546,6 +2576,7 @@ mod envelope_attested_provider_tests {
             fold_id: None,
             binding: binding.clone(),
             identity: None,
+            feature_only: false,
             fit_view: predict_view.clone(),
             prediction_view: None,
         };
@@ -2607,6 +2638,7 @@ mod envelope_attested_provider_tests {
             fold_id: None,
             binding,
             identity: None,
+            feature_only: false,
             fit_view: DataProviderViewSpec {
                 sample_ids: Some(input.dataset.sample_ids.clone()),
                 partition: DataRequestPartition::Predict,

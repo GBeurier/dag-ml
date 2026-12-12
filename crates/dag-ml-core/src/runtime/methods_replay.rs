@@ -381,6 +381,7 @@ mod cohort_identity_tests {
             fold_id: None,
             binding,
             identity: None,
+            feature_only: false,
             fit_view: DataProviderViewSpec {
                 sample_ids: None,
                 partition: DataRequestPartition::Predict,

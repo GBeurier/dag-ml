@@ -1934,6 +1934,7 @@ mod pls_controller {
             task: &NodeTask,
             provider: &dyn RuntimeDataProvider,
             data_port: &str,
+            feature_only: bool,
         ) -> Result<MethodsPlsDataRequest> {
             let bindings = task
                 .node_plan
@@ -1948,7 +1949,7 @@ mod pls_controller {
                 )));
             };
             let identity = provider.training_data_identity(binding)?;
-            if task.phase != Phase::Predict && identity.is_none() {
+            if task.phase != Phase::Predict && !feature_only && identity.is_none() {
                 return Err(DagMlError::RuntimeValidation(format!(
                     "portable Methods PLS provider did not attest target-bound DataBinding `{}.{}` for {:?}",
                     binding.node_id, binding.input_name, task.phase
@@ -1981,6 +1982,7 @@ mod pls_controller {
                 fold_id: task.fold_id.clone(),
                 binding: (*binding).clone(),
                 identity,
+                feature_only,
                 fit_view,
                 prediction_view,
             };
@@ -2291,7 +2293,7 @@ mod pls_controller {
                     "portable Methods PLS controller only serves model nodes".to_string(),
                 ));
             }
-            let request = Self::request(task, provider, "x")?;
+            let request = Self::request(task, provider, "x", false)?;
             provider.preflight_methods_pls(&request)?;
             let data = provider.methods_pls_data(&request)?;
             data.validate_for(&request)?;
@@ -2844,7 +2846,7 @@ mod pls_controller {
             // `merge_model` has prediction ports plus the canonical original-data
             // port.  Ridge uses this view only to attest sample identity and
             // targets; its feature matrix is exclusively the declared OOF inputs.
-            let request = MethodsPlsController::request(task, provider, "x_original")?;
+            let request = MethodsPlsController::request(task, provider, "x_original", false)?;
             provider.preflight_methods_pls(&request)?;
             let data = provider.methods_pls_data(&request)?;
             data.validate_for(&request)?;
