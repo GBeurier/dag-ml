@@ -224,6 +224,7 @@ unsafe extern "C" fn replay_controller_invoke_stub(
             metrics: BTreeMap::new(),
             loss_attestations: Vec::new(),
             early_stopping_records: Vec::new(),
+            fit_observation: None,
             target_domain: None,
         },
     };
@@ -351,6 +352,7 @@ unsafe extern "C" fn phase_controller_invoke_stub(
             metrics: BTreeMap::new(),
             loss_attestations: task.required_loss_attestations.clone(),
             early_stopping_records: Vec::new(),
+            fit_observation: None,
             target_domain: None,
         },
     };
@@ -651,6 +653,7 @@ fn controller_task_result_fixture() -> (ControllerId, NodeTask, NodeResult) {
             metrics: BTreeMap::new(),
             loss_attestations: Vec::new(),
             early_stopping_records: Vec::new(),
+            fit_observation: None,
             target_domain: None,
         },
     };

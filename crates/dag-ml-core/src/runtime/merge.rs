@@ -573,6 +573,7 @@ pub(crate) fn reassemble_branch_merge_off_fold(
         metrics: BTreeMap::new(),
         loss_attestations: Vec::new(),
         early_stopping_records: Vec::new(),
+        fit_observation: None,
         target_domain: None,
     };
 
@@ -955,6 +956,7 @@ pub(crate) fn reassemble_separation_merge(
         metrics: BTreeMap::new(),
         loss_attestations: Vec::new(),
         early_stopping_records: Vec::new(),
+        fit_observation: None,
         target_domain: None,
     };
 
@@ -1250,6 +1252,7 @@ pub(crate) fn reassemble_fusion_merge(
         metrics: BTreeMap::new(),
         loss_attestations: Vec::new(),
         early_stopping_records: Vec::new(),
+        fit_observation: None,
         target_domain: None,
     };
 

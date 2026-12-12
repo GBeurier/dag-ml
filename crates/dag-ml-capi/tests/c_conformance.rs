@@ -2462,6 +2462,7 @@ fn node_task_result_fixture() -> (NodeTask, NodeResult) {
             metrics: BTreeMap::new(),
             loss_attestations: Vec::new(),
             early_stopping_records: Vec::new(),
+            fit_observation: None,
             target_domain: None,
         },
     };

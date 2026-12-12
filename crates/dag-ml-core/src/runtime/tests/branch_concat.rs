@@ -250,6 +250,7 @@ impl RuntimeController for BranchScopeRecordingController {
                 metrics: BTreeMap::new(),
                 loss_attestations: Vec::new(),
                 early_stopping_records: Vec::new(),
+                fit_observation: None,
                 target_domain: None,
             },
         })
@@ -352,6 +353,7 @@ impl RuntimeController for OverlapEmittingController {
                 metrics: BTreeMap::new(),
                 loss_attestations: Vec::new(),
                 early_stopping_records: Vec::new(),
+                fit_observation: None,
                 target_domain: None,
             },
         })
@@ -1002,6 +1004,7 @@ impl RuntimeController for SilentBranchController {
                 metrics: BTreeMap::new(),
                 loss_attestations: Vec::new(),
                 early_stopping_records: Vec::new(),
+                fit_observation: None,
                 target_domain: None,
             },
         })
@@ -1172,6 +1175,7 @@ impl RuntimeController for ScoringBranchController {
                 metrics: BTreeMap::new(),
                 loss_attestations: Vec::new(),
                 early_stopping_records: Vec::new(),
+                fit_observation: None,
                 target_domain: None,
             },
         })

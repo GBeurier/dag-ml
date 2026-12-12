@@ -156,6 +156,7 @@ impl RuntimeController for OofEdgeController {
                 metrics: BTreeMap::new(),
                 loss_attestations: Vec::new(),
                 early_stopping_records: Vec::new(),
+                fit_observation: None,
                 target_domain: None,
             },
         })
@@ -279,6 +280,7 @@ impl RuntimeController for CaptureOofValuesController {
                 metrics: BTreeMap::new(),
                 loss_attestations: Vec::new(),
                 early_stopping_records: Vec::new(),
+                fit_observation: None,
                 target_domain: None,
             },
         })
@@ -388,6 +390,7 @@ impl RuntimeController for ExpectedRefitOofController {
                 metrics: BTreeMap::new(),
                 loss_attestations: Vec::new(),
                 early_stopping_records: Vec::new(),
+                fit_observation: None,
                 target_domain: None,
             },
         })
@@ -517,6 +520,7 @@ impl RuntimeController for GroupAggregatedOofController {
                 metrics: BTreeMap::new(),
                 loss_attestations: Vec::new(),
                 early_stopping_records: Vec::new(),
+                fit_observation: None,
                 target_domain: None,
             },
         })
@@ -816,6 +820,7 @@ impl RuntimeController for ObservationPredictionRuntimeController {
                 metrics: BTreeMap::new(),
                 loss_attestations: Vec::new(),
                 early_stopping_records: Vec::new(),
+                fit_observation: None,
                 target_domain: None,
             },
         })

@@ -1359,6 +1359,7 @@ impl RuntimeController for CapiMockController {
                 metrics: BTreeMap::new(),
                 loss_attestations: Vec::new(),
                 early_stopping_records: Vec::new(),
+                fit_observation: None,
                 target_domain: None,
             },
         })

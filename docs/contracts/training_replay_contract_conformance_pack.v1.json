@@ -4,7 +4,7 @@
   "mode": "current",
   "base_pack_id": "dag-ml.training-contracts.v1",
   "base_pack_sha256": "58acd6257a9d15113024676701823a79ddb81beb2ce8e5b2fb47f92205522e35",
-  "base_pack_checksum": "6eaf8a7b5bcc9c7581ab877f616a8416eeac472c88af8b99fca222a9b70ef11c",
+  "base_pack_checksum": "818c2ec5461251fcc37c7ecc04d50d882bd0bdd582d74a1dcd8798d30953578a",
   "base_pack_mode": "current",
   "hash_algorithm": "sha256-file-bytes",
   "canonical_profile": "DAG-ML TCV1",
@@ -176,7 +176,7 @@
     },
     {
       "path": "docs/contracts/node_result.schema.json",
-      "sha256": "3cbdc13a4753666aa063a3b2e637cecf2c45e5cebc27863c9b93c8e417bc2a5d",
+      "sha256": "6b44ba6bbf539c32af76237b454de0f14ff83f8cb777b4e2ab6a87e9c8183865",
       "kind": "base_schema_dependency"
     },
     {
@@ -606,5 +606,5 @@
     "d4_replay_legacy_wrapper_rejects_explicit_port",
     "d4_score_set_v2_duplicate_port_aware_key"
   ],
-  "pack_checksum": "d974c197f74a6eea62e31c172db5595edb7df8bd534163f1d365648eecd5a9f0"
+  "pack_checksum": "a5bb9a16929eea5d91ee9f893b6e6b3718d557029965afbf8e62249e9bc6e2dd"
 }

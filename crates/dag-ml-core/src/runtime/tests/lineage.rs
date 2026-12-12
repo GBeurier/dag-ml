@@ -30,6 +30,7 @@ fn lineage_rejects_duplicate_or_out_of_scope_early_stopping_records() {
         metrics: BTreeMap::new(),
         loss_attestations: Vec::new(),
         early_stopping_records: vec![record.clone()],
+        fit_observation: None,
         target_domain: None,
     };
     lineage.validate().unwrap();

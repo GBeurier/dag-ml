@@ -267,6 +267,7 @@ impl RuntimeController for OffFoldScoringController {
                 metrics: BTreeMap::new(),
                 loss_attestations: Vec::new(),
                 early_stopping_records: Vec::new(),
+                fit_observation: None,
                 target_domain: None,
             },
         })
@@ -725,6 +726,7 @@ impl RuntimeController for OffFoldDuplicationController {
                 metrics: BTreeMap::new(),
                 loss_attestations: Vec::new(),
                 early_stopping_records: Vec::new(),
+                fit_observation: None,
                 target_domain: None,
             },
         })
@@ -1214,6 +1216,7 @@ impl RuntimeController for DuplicateSampleBranchController {
                 metrics: BTreeMap::new(),
                 loss_attestations: Vec::new(),
                 early_stopping_records: Vec::new(),
+                fit_observation: None,
                 target_domain: None,
             },
         })

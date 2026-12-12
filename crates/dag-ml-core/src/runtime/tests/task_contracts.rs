@@ -637,6 +637,68 @@ fn node_task_receipt_round_trips_and_refuses_an_unrelated_view() {
 }
 
 #[test]
+fn fit_observations_are_bound_to_the_ordered_training_view() {
+    let mut task = fit_influence_validation_task(FitInfluenceTask::default());
+    let ids = ["sample:a", "sample:b", "sample:c"].map(|id| SampleId::new(id).unwrap());
+    let outside = SampleId::new("sample:validation").unwrap();
+    task.data_views.insert(
+        "data:x".into(),
+        DataProviderViewSpec {
+            sample_ids: Some(ids.to_vec()),
+            partition: DataRequestPartition::FoldTrain,
+            fold_id: task.fold_id.clone(),
+            source_ids: None,
+            columns: None,
+            include_augmented: false,
+            include_excluded: false,
+            branch_view: None,
+            extra: BTreeMap::new(),
+        },
+    );
+    task.node_plan.kind = NodeKind::Exclude;
+    let removal = |removed_sample_ids| FitObservation::SampleFilter { removed_sample_ids };
+    let check = super::super::task::validate_fit_observation;
+    check(&removal(vec![ids[0].clone(), ids[2].clone()]), &task).unwrap();
+    for removed in [
+        vec![outside.clone()],
+        ids.to_vec(),
+        vec![ids[1].clone(), ids[1].clone()],
+        vec![ids[2].clone(), ids[0].clone()],
+    ] {
+        assert!(check(&removal(removed), &task).is_err());
+    }
+
+    task.node_plan.kind = NodeKind::Augmentation;
+    let mix = |partner, primary_weight| FitObservation::SampleAugmentation {
+        generated_count: 1,
+        mixing: Some(vec![AugmentationMix {
+            partner,
+            primary_weight,
+        }]),
+    };
+    check(&mix(ids[0].clone(), 0.5), &task).unwrap();
+    assert!(check(&mix(outside, 0.5), &task).is_err());
+    assert!(check(&mix(ids[0].clone(), f64::NAN), &task).is_err());
+    task.phase = Phase::Predict;
+    assert!(check(&mix(ids[0].clone(), 0.5), &task).is_err());
+}
+
+#[cfg(dag_ml_workspace_contract_fixtures)]
+#[test]
+fn absent_fit_observation_preserves_the_lineage_wire_shape() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../examples/fixtures/runtime/node_result_transform_scale.json"
+    ))
+    .unwrap();
+    let old = &fixture["lineage"];
+    let lineage: LineageRecord = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(
+        serde_json::to_vec(old).unwrap(),
+        serde_json::to_vec(&serde_json::to_value(lineage).unwrap()).unwrap()
+    );
+}
+
+#[test]
 fn node_result_consumption_binds_a_successful_read_to_its_native_receipt() {
     let mut task = fit_influence_validation_task(FitInfluenceTask::default());
     let key = "data:x".to_string();
@@ -720,6 +782,7 @@ fn node_result_consumption_binds_a_successful_read_to_its_native_receipt() {
             metrics: BTreeMap::new(),
             loss_attestations: Vec::new(),
             early_stopping_records: Vec::new(),
+            fit_observation: None,
             target_domain: None,
         },
     };
@@ -2227,6 +2290,7 @@ fn node_result_validation_rejects_predictions_outside_validation_view() {
             metrics: BTreeMap::new(),
             loss_attestations: Vec::new(),
             early_stopping_records: Vec::new(),
+            fit_observation: None,
             target_domain: None,
         },
     };
@@ -2357,6 +2421,7 @@ fn node_result_validation_rejects_aggregated_units_outside_validation_view() {
             metrics: BTreeMap::new(),
             loss_attestations: Vec::new(),
             early_stopping_records: Vec::new(),
+            fit_observation: None,
             target_domain: None,
         },
     };
@@ -2500,6 +2565,7 @@ fn controller_emitted_aggregated_block_must_match_policy_level() {
         metrics: BTreeMap::new(),
         loss_attestations: Vec::new(),
         early_stopping_records: Vec::new(),
+        fit_observation: None,
         target_domain: None,
     };
     let base_result = |level: PredictionLevel, unit: PredictionUnitId| NodeResult {

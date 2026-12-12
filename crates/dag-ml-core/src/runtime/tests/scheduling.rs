@@ -121,6 +121,7 @@ fn parallel_scheduler_invokes_independent_level_concurrently() {
                     metrics: BTreeMap::new(),
                     loss_attestations: Vec::new(),
                     early_stopping_records: Vec::new(),
+                    fit_observation: None,
                     target_domain: None,
                 },
             })
@@ -287,6 +288,7 @@ fn parallel_campaign_scheduler_stress_matches_sequential_across_variants_and_fol
                     metrics: BTreeMap::new(),
                     loss_attestations: Vec::new(),
                     early_stopping_records: Vec::new(),
+                    fit_observation: None,
                     target_domain: None,
                 },
             })

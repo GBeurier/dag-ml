@@ -797,6 +797,7 @@ impl RuntimeController for MethodsNativeRegressionController {
             metrics: Default::default(),
             loss_attestations: Vec::new(),
             early_stopping_records: Vec::new(),
+            fit_observation: None,
             target_domain: None,
         };
         Ok(NodeResult {

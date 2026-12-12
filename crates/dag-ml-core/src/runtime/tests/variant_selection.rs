@@ -114,6 +114,7 @@ impl RuntimeController for VariantScoringController {
                 metrics: BTreeMap::new(),
                 loss_attestations: Vec::new(),
                 early_stopping_records: Vec::new(),
+                fit_observation: None,
                 target_domain: None,
             },
         })
@@ -296,6 +297,7 @@ impl RuntimeController for MultiPortVariantScoringController {
                 metrics: BTreeMap::new(),
                 loss_attestations: Vec::new(),
                 early_stopping_records: Vec::new(),
+                fit_observation: None,
                 target_domain: None,
             },
         })

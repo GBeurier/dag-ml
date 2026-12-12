@@ -64,6 +64,7 @@ fn native_scoring_collects_reports_and_builds_score_set() {
             metrics: BTreeMap::new(),
             loss_attestations: Vec::new(),
             early_stopping_records: Vec::new(),
+            fit_observation: None,
             target_domain: None,
         },
     };
@@ -255,6 +256,7 @@ fn auxiliary_prediction_port_matches_primary_cohort_and_does_not_score() {
             metrics: BTreeMap::new(),
             loss_attestations: Vec::new(),
             early_stopping_records: Vec::new(),
+            fit_observation: None,
             target_domain: None,
         },
     };

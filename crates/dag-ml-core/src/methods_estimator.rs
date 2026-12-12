@@ -41,10 +41,10 @@ use crate::hpo::{
 use crate::n4m_roles::{n4m_host_controller_specs, N4mRole, METHODS_ESTIMATOR_FIT_INPUTS_PARAM};
 use crate::runtime::{
     refit_artifact_input_key, ArtifactBackend, ArtifactMaterializationRequest, ArtifactRef,
-    ClassificationProbabilityBlock, HandleKind, HandleRef, LineageRecord, MethodsPlsDataset,
-    MethodsPlsMatrix, NativeEstimatorDescriptorV1, NodeResult, NodeTask, PredictionBlock,
-    PredictionPartition, RegressionTargetBlock, RuntimeController, RuntimeControllerRegistry,
-    RuntimeDataProvider, NATIVE_ESTIMATOR_ARTIFACT_KIND,
+    ClassificationProbabilityBlock, FitObservation, HandleKind, HandleRef, LineageRecord,
+    MethodsPlsDataset, MethodsPlsMatrix, NativeEstimatorDescriptorV1, NodeResult, NodeTask,
+    PredictionBlock, PredictionPartition, RegressionTargetBlock, RuntimeController,
+    RuntimeControllerRegistry, RuntimeDataProvider, NATIVE_ESTIMATOR_ARTIFACT_KIND,
     NATIVE_ESTIMATOR_DESCRIPTOR_SCHEMA_VERSION_V1, NATIVE_ESTIMATOR_DESCRIPTOR_TYPE_V1,
     NATIVE_ESTIMATOR_FORMAT_N4ME,
 };
@@ -1121,6 +1121,7 @@ impl MethodsEstimatorController {
                 },
                 loss_attestations: Vec::new(),
                 early_stopping_records: Vec::new(),
+                fit_observation: None,
                 target_domain: None,
             },
         })
@@ -1172,7 +1173,7 @@ impl MethodsEstimatorController {
         method: &NodeMethod,
         features: &Arc<FeatureSet>,
     ) -> Result<NodeResult> {
-        let output = match task.phase {
+        let (output, observation) = match task.phase {
             Phase::FitCv | Phase::Refit => {
                 let context =
                     Context::new().map_err(|error| native_error("context_create", error))?;
@@ -1206,21 +1207,36 @@ impl MethodsEstimatorController {
                         Ok(keep_rows(raw, &keep))
                     })
                     .transpose()?;
-                Arc::new(FeatureSet {
-                    fit: keep_rows(&features.fit, &keep),
+                let fit = keep_rows(&features.fit, &keep);
+                let removed_sample_ids = features
+                    .fit
+                    .sample_ids
+                    .iter()
+                    .zip(&keep)
+                    .filter(|(_, keep)| !**keep)
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                let output = Arc::new(FeatureSet {
+                    fit,
                     prediction: features.prediction.clone(),
                     fit_scoring,
-                })
+                });
+                (
+                    output,
+                    Some(FitObservation::SampleFilter { removed_sample_ids }),
+                )
             }
             // Sample filters are train-only: inference rows pass unchanged.
-            Phase::Predict => Arc::clone(features),
+            Phase::Predict => (Arc::clone(features), None),
             phase => return Err(unsupported_phase(task, phase)),
         };
         let outputs = BTreeMap::from([(
             "x_out".to_string(),
             self.emit_features(&task.run_id, output)?,
         )]);
-        self.result(task, method, outputs, Scores::default(), None)
+        let mut result = self.result(task, method, outputs, Scores::default(), None)?;
+        result.lineage.fit_observation = observation;
+        Ok(result)
     }
 
     /// Train-only augmentation of the actual FIT_CV/REFIT fit rows by one live

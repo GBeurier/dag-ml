@@ -1690,6 +1690,9 @@ impl NodeResult {
             diagnostic.validate(task)?;
         }
         validate_lineage_shape_fingerprints(&self.lineage, task)?;
+        if let Some(observation) = &self.lineage.fit_observation {
+            validate_fit_observation(observation, task)?;
+        }
         if !self.explanations.is_empty() && task.phase != Phase::Explain {
             return Err(DagMlError::RuntimeValidation(format!(
                 "node `{}` returned explanations outside the EXPLAIN phase",
@@ -1876,6 +1879,73 @@ impl NodeResult {
         }
         self.lineage.validate()
     }
+}
+
+pub(super) fn validate_fit_observation(
+    observation: &FitObservation,
+    task: &NodeTask,
+) -> Result<()> {
+    let invalid = |reason| {
+        DagMlError::RuntimeValidation(format!(
+            "node `{}` returned an invalid fit observation: {reason}",
+            task.node_plan.node_id
+        ))
+    };
+    let partition = match task.phase {
+        Phase::FitCv => DataRequestPartition::FoldTrain,
+        Phase::Refit => DataRequestPartition::FullTrain,
+        _ => return Err(invalid("observations require a fitting phase")),
+    };
+    let samples = task
+        .data_views
+        .get("data:x")
+        .filter(|view| view.partition == partition)
+        .and_then(|view| view.sample_ids.as_deref())
+        .ok_or_else(|| invalid("an ordered fit view is required"))?;
+    match (&task.node_plan.kind, observation) {
+        (NodeKind::Exclude, FitObservation::SampleFilter { removed_sample_ids }) => {
+            let mut ordered = samples.iter();
+            if removed_sample_ids.len() >= samples.len()
+                || !removed_sample_ids
+                    .iter()
+                    .all(|id| ordered.any(|sample| sample == id))
+            {
+                return Err(invalid(
+                    "removed IDs must be an ordered proper subset of the fit view",
+                ));
+            }
+        }
+        (
+            NodeKind::Augmentation,
+            FitObservation::SampleAugmentation {
+                generated_count,
+                mixing,
+            },
+        ) => {
+            if *generated_count == 0 || *generated_count > samples.len() {
+                return Err(invalid(
+                    "the generated count exceeds the fit population or is zero",
+                ));
+            }
+            if let Some(mixing) = mixing {
+                let fit_ids: BTreeSet<_> = samples.iter().collect();
+                if mixing.len() != *generated_count
+                    || mixing.iter().any(|row| {
+                        !fit_ids.contains(&row.partner)
+                            || !(0.0..=1.0).contains(&row.primary_weight)
+                    })
+                {
+                    return Err(invalid("mixing must name one fit-view partner and a weight in [0, 1] per generated row"));
+                }
+            }
+        }
+        _ => {
+            return Err(invalid(
+                "the observation kind is incompatible with the node kind",
+            ))
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_lineage_shape_fingerprints(

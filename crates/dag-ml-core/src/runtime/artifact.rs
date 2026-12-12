@@ -1389,6 +1389,26 @@ mod native_predictor_descriptor_tests {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FitObservation {
+    SampleFilter {
+        removed_sample_ids: Vec<SampleId>,
+    },
+    SampleAugmentation {
+        generated_count: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mixing: Option<Vec<AugmentationMix>>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AugmentationMix {
+    pub partner: SampleId,
+    pub primary_weight: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LineageRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1419,6 +1439,8 @@ pub struct LineageRecord {
     pub loss_attestations: Vec<LossExecutionAttestation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub early_stopping_records: Vec<EarlyStoppingRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit_observation: Option<FitObservation>,
 }
 
 impl LineageRecord {
