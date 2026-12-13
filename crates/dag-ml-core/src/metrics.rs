@@ -1180,6 +1180,17 @@ fn balanced_accuracy_for_target(
 }
 
 fn r2_for_target(target_idx: usize, predictions: &[&[f64]], targets: &[&[f64]]) -> f64 {
+    // A constant target has no variance to explain. Detect it exactly: the
+    // unshifted sum of squares of a constant such as 0.1 is not exactly zero.
+    if let Some(first) = targets.first().map(|row| row[target_idx]) {
+        if targets.iter().all(|row| row[target_idx] == first) {
+            return if predictions.iter().all(|row| row[target_idx] == first) {
+                1.0
+            } else {
+                0.0
+            };
+        }
+    }
     let mean = targets.iter().map(|row| row[target_idx]).sum::<f64>() / targets.len() as f64;
     let ss_res = predictions
         .iter()
@@ -2005,6 +2016,76 @@ mod tests {
 
     fn sid(value: &str) -> SampleId {
         SampleId::new(value).unwrap()
+    }
+
+    fn metric_bits(
+        kind: RegressionMetricKind,
+        predictions: &[[f64; 2]],
+        targets: &[[f64; 2]],
+    ) -> Vec<u64> {
+        let predictions = predictions.iter().map(|row| &row[..]).collect::<Vec<_>>();
+        let targets = targets.iter().map(|row| &row[..]).collect::<Vec<_>>();
+        compute_metric_per_target(kind, 2, &predictions, &targets)
+            .into_iter()
+            .map(f64::to_bits)
+            .collect()
+    }
+
+    #[test]
+    fn constant_targets_score_r2_by_exact_match_only() {
+        let targets = [[0.1, 7.0], [0.1, 7.0], [0.1, 7.0]];
+        assert_eq!(
+            metric_bits(RegressionMetricKind::R2, &targets, &targets),
+            vec![1.0f64.to_bits(), 1.0f64.to_bits()]
+        );
+        let near = [[0.1, 7.0], [0.1 + 1e-12, 7.0], [0.1, 7.5]];
+        assert_eq!(
+            metric_bits(RegressionMetricKind::R2, &near, &targets),
+            vec![0.0f64.to_bits(), 0.0f64.to_bits()]
+        );
+    }
+
+    #[test]
+    fn non_constant_metric_values_are_bit_identical() {
+        let targets = [[0.1, 3.0], [0.4, 1.0], [0.25, 2.0], [0.7, 1.0]];
+        let predictions = [[0.12, 2.5], [0.35, 1.25], [0.3, 2.25], [0.66, 1.75]];
+        // Bit patterns recorded on main before the constant-target R² fix.
+        for (kind, expected) in [
+            (
+                RegressionMetricKind::Mse,
+                [4565713273431189877, 4597612269591855104],
+            ),
+            (
+                RegressionMetricKind::Rmse,
+                [4586189591889769874, 4602392803095301850],
+            ),
+            (
+                RegressionMetricKind::Mae,
+                [4585925428558828665, 4601552919265804288],
+            ),
+            (
+                RegressionMetricKind::R2,
+                [4606862162826515506, 4604111782690446616],
+            ),
+            (
+                RegressionMetricKind::Accuracy,
+                [4607182418800017408, 4604930618986332160],
+            ),
+            (
+                RegressionMetricKind::BalancedAccuracy,
+                [4607182418800017408, 4605681218924227243],
+            ),
+            (
+                RegressionMetricKind::F1,
+                [4607182418800017408, 4604930618986332160],
+            ),
+        ] {
+            assert_eq!(
+                metric_bits(kind, &predictions, &targets),
+                expected,
+                "{kind:?}"
+            );
+        }
     }
 
     fn sample_unit(value: &str) -> PredictionUnitId {
