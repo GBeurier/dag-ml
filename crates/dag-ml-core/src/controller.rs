@@ -460,14 +460,27 @@ impl ControllerRegistry {
                 .iter()
                 .any(|selector| selector.refs.contains(reference))
         };
+        // A namespaced reference (`<namespace>:<id>`) is exact when some
+        // registered manifest declares a reference in the same namespace: it
+        // must then resolve to a manifest declaring it, or be refused, never
+        // fall back to a generic controller of the same kind.
+        let namespace =
+            |reference: &str| reference.find(':').map(|end| reference[..=end].to_string());
         let exact_reference = node
             .operator
             .as_ref()
             .and_then(|operator| OperatorDescriptor::from_value(operator).reference)
             .filter(|reference| {
-                self.manifests
-                    .values()
-                    .any(|manifest| declares_reference(manifest, reference))
+                let reference_namespace = namespace(reference);
+                self.manifests.values().any(|manifest| {
+                    declares_reference(manifest, reference)
+                        || manifest.operator_selectors.iter().any(|selector| {
+                            selector.refs.iter().any(|declared| {
+                                reference_namespace.is_some()
+                                    && namespace(declared) == reference_namespace
+                            })
+                        })
+                })
             });
         let mut candidates = self
             .manifests
@@ -820,10 +833,21 @@ mod tests {
             "has no controller for exact native reference `n4m:models.pls.pls_regression` and kind Transform"
         ), "{error}");
 
+        // An undeclared reference in a namespace that a registered manifest
+        // uses is refused, not served by the generic kind controller.
         let undeclared = node_with_operator(NodeKind::Model, json!({"ref": "n4m:models.pls.opls"}));
+        let error = registry.resolve_for_node(&undeclared).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("has no controller for exact native reference `n4m:models.pls.opls`"),
+            "{error}"
+        );
+        // A reference in a namespace no manifest uses keeps ordinary resolution.
+        let foreign = node_with_operator(NodeKind::Model, json!({"ref": "other:models.pls"}));
         assert_eq!(
             registry
-                .resolve_for_node(&undeclared)
+                .resolve_for_node(&foreign)
                 .unwrap()
                 .controller_id
                 .as_str(),
