@@ -6,7 +6,7 @@
   "artifacts": [
     {
       "path": "docs/contracts/abi_snapshot.v1.json",
-      "sha256": "179121613d7a7b1e26da52360dd47b9eccb39a919226bcc28877c51deae4f413",
+      "sha256": "700c3d1193b7887ca36a5a335b7cb4344d3b928499183c6e9c2a110d10d086c9",
       "kind": "c_abi_snapshot"
     },
     {
@@ -394,5 +394,5 @@
     "d2_no_refit_without_refit_support",
     "d2_no_refit_missing_portable_oof_payload"
   ],
-  "pack_checksum": "2508718d6a112dc07e4a907c63cd8a8aaf60d459070a9c9c4bf4e66189ffa9fd"
+  "pack_checksum": "408539427ab9fd51ea7c844de1e22beaf5ba32362333b65d901d9d6e4ce2b139"
 }
