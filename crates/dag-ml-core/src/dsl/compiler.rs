@@ -263,6 +263,7 @@ pub fn compile_pipeline_dsl_with_generation(spec: &PipelineDslSpec) -> Result<Co
     })
 }
 pub(crate) fn validate_pipeline_dsl(spec: &PipelineDslSpec) -> Result<()> {
+    crate::campaign::refuse_retired_wire_keys(&spec.campaign_metadata, "campaign metadata")?;
     if spec.id.trim().is_empty() {
         return Err(DagMlError::GraphValidation(
             "pipeline DSL graph id must not be empty".to_string(),

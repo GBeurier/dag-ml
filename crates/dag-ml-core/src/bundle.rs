@@ -1884,6 +1884,7 @@ impl ExecutionBundle {
     }
 
     pub fn validate(&self) -> Result<()> {
+        crate::campaign::refuse_retired_wire_keys(&self.metadata, "execution bundle metadata")?;
         execution_bundle_schema_migration_policy()
             .validate_read_version(self.schema_version, &format!("bundle `{}`", self.bundle_id))?;
         if let Some(state) = &self.native_fold_hpo_state {
@@ -5839,6 +5840,31 @@ mod tests {
             serde_json::json!(true),
         );
         assert!(serde_json::from_value::<NativeHpoResumeState>(state).is_err());
+    }
+
+    #[test]
+    fn ordinary_bundle_refuses_retired_metadata_including_parent_fingerprint() {
+        let mut bundle = build_execution_bundle(
+            BundleId::new("bundle:ordinary").unwrap(),
+            &plan(),
+            None,
+            BTreeMap::new(),
+            Vec::new(),
+        )
+        .unwrap();
+        for &(old, new) in crate::campaign::RETIRED_WIRE_KEYS {
+            bundle
+                .metadata
+                .insert(old.into(), serde_json::json!("a".repeat(64)));
+            let error = ExecutionBundle::from_json(&serde_json::to_string(&bundle).unwrap())
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(&format!("retired key '{old}' (renamed '{new}'")),
+                "{error}"
+            );
+            bundle.metadata.remove(old);
+        }
     }
 
     #[test]

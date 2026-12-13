@@ -43,6 +43,7 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
         ))
     })?;
     validate_sorted_unique_text("training execution warnings", &input.warnings)?;
+    crate::campaign::refuse_retired_wire_keys(&input.diagnostics, "training diagnostics")?;
     if contains_runtime_handle(&serde_json::Value::Object(
         input.diagnostics.clone().into_iter().collect(),
     )) {

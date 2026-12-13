@@ -460,6 +460,7 @@ pub struct VariantPlan {
 
 impl VariantPlan {
     pub fn validate(&self) -> Result<()> {
+        crate::campaign::refuse_retired_wire_keys(&self.choices, "variant choices")?;
         if self.fingerprint.trim().is_empty() {
             return Err(DagMlError::Planning(format!(
                 "variant `{}` has an empty fingerprint",

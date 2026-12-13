@@ -520,6 +520,36 @@ class TrainingResultTests(unittest.TestCase):
         explainable["request_fingerprint"] = "0" * 64
         return dag_ml.sign_training_request(explainable).to_dict()
 
+    def test_retired_hpo_operations_refuse_before_callbacks(self) -> None:
+        fixture = json.loads(
+            (REPO / "examples/fixtures/training/python_training_smoke.v1.json").read_text()
+        )
+        request = fixture["request"]
+        calls = []
+        for operation in ({"schema_version": 2, "trials": 4},
+                          {"schema_version": 3, "scope": "fold", "trials": 4}):
+            with self.subTest(operation=operation):
+                request["campaign"]["metadata"]["methods_hpo_operation"] = operation
+                request["request_fingerprint"] = fingerprint_without(request, "request_fingerprint")
+                with self.assertRaisesRegex(dag_ml.DagMlError, "retired key 'methods_hpo_operation'"):
+                    dag_ml.execute_training(
+                        request, fixture["data_envelopes"], fixture["relations"],
+                        fixture["training_influence"], calls.append,
+                        outcome_id="outcome:old", run_id="run:old", bundle_id="bundle:old",
+                    )
+                self.assertEqual(calls, [])
+
+    def test_ordinary_bundle_refuses_retired_parent_fingerprint(self) -> None:
+        outcome = json.loads(
+            (REPO / "examples/fixtures/training/training_outcome_refit.v1.json").read_text()
+        )
+        bundle = outcome["execution_bundle"]
+        dag_ml.validate_execution_bundle_json(json.dumps(bundle))
+        key = "methods_hpo_resumed_from_package_fingerprint"
+        bundle["metadata"][key] = "a" * 64
+        with self.assertRaisesRegex(dag_ml.DagMlError, f"retired key '{key}'"):
+            dag_ml.validate_execution_bundle_json(json.dumps(bundle))
+
     def test_public_facade_executes_native_training_success(self) -> None:
         fixture = json.loads(
             (

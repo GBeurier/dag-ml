@@ -196,6 +196,7 @@ impl CampaignSpec {
     }
 
     pub fn validate(&self) -> Result<()> {
+        crate::campaign::refuse_retired_wire_keys(&self.metadata, "campaign metadata")?;
         if self.id.trim().is_empty() {
             return Err(DagMlError::CampaignValidation(
                 "campaign id is empty".to_string(),

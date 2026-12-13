@@ -4,6 +4,39 @@ use sha2::{Digest, Sha256};
 use crate::error::Result;
 use crate::fold::FoldSet;
 
+// These names used to carry execution or provenance instructions. Treating
+// them as arbitrary metadata could silently turn a search into an ordinary fit.
+pub(crate) const RETIRED_WIRE_KEYS: &[(&str, &str)] = &[
+    ("methods_hpo_resume_state", "native_hpo_resume_state"),
+    ("methods_hpo_fold_state", "native_fold_hpo_state"),
+    ("methods_abi", "backend_abi"),
+    (
+        "methods_hpo_resumed_from_package_fingerprint",
+        "native_hpo_resumed_from_package_fingerprint",
+    ),
+    ("methods_hpo_operation", "native_hpo_operation"),
+    ("native_methods_hpo", "native_hpo"),
+    ("methods_build", "build"),
+    (
+        "methods_optimizer_feature_disabled",
+        "optimizer_unavailable",
+    ),
+];
+
+pub(crate) fn refuse_retired_wire_keys<T>(
+    map: &std::collections::BTreeMap<String, T>,
+    context: &str,
+) -> Result<()> {
+    for &(old, new) in RETIRED_WIRE_KEYS {
+        if map.contains_key(old) {
+            return Err(crate::DagMlError::CampaignValidation(format!(
+                "{context}: retired key '{old}' (renamed '{new}' in DAG-ML 0.10); old requests and archives are refused"
+            )));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CampaignFingerprintSpec {
     pub graph_id: String,

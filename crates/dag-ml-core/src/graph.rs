@@ -215,6 +215,7 @@ impl GraphSpec {
     }
 
     pub fn validate(&self) -> Result<()> {
+        crate::campaign::refuse_retired_wire_keys(&self.metadata, "graph metadata")?;
         if self.id.trim().is_empty() {
             return Err(DagMlError::GraphValidation(
                 "graph id must not be empty".to_string(),
@@ -246,6 +247,7 @@ impl GraphSpec {
             &self.interface.outputs,
         )?;
         for node in &self.nodes {
+            crate::campaign::refuse_retired_wire_keys(&node.metadata, "node metadata")?;
             if nodes.insert(node.id.clone(), node).is_some() {
                 return Err(DagMlError::GraphValidation(format!(
                     "duplicate node id `{}`",

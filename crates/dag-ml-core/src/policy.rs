@@ -806,6 +806,7 @@ pub struct ShapeDelta {
 
 impl ShapeDelta {
     pub fn validate(&self) -> Result<()> {
+        crate::campaign::refuse_retired_wire_keys(&self.metadata, "shape delta metadata")?;
         if self.before_fingerprint.trim().is_empty() || self.after_fingerprint.trim().is_empty() {
             return Err(DagMlError::RuntimeValidation(format!(
                 "shape delta for `{}` has empty fingerprint",

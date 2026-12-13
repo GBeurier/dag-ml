@@ -50,6 +50,7 @@ pub struct CandidateScore {
 
 impl CandidateScore {
     pub fn validate(&self) -> Result<()> {
+        crate::campaign::refuse_retired_wire_keys(&self.metadata, "candidate metadata")?;
         if self.candidate_id.trim().is_empty() {
             return Err(DagMlError::CampaignValidation(
                 "candidate id is empty".to_string(),

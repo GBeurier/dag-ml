@@ -174,6 +174,32 @@ class HostHpoParallelProfileTests(unittest.TestCase):
                 self.assertEqual([message["trial_index"] for message in proposals.calls
                                   if message["operation"] == "tell"], list(range(budget)))
 
+    def test_pre_rename_parallel_checkpoint_refuses_resume_before_callbacks(self) -> None:
+        # Sealed by 8e3860cd for this fixture with the old parallel profile.
+        checkpoint = {
+            "binding": {
+                "campaign_fingerprint": "6affe55d663e8f7a58fe7c64ccbf0a263a0186db302f0cc2ff3e7ca915788fd0",
+                "controller_fingerprint": "1d23268189df01aec61ee858f24efa20e82a5702da19158e9fa655487b5e497c",
+                "data_fingerprint": "93679b58772e6c2210558e68a09529398f2bb25e55c9a3d3ff2e3cacbb551ed0",
+                "fold_set_fingerprint": "6afd109a0bd84207edadd66ea4a3135165928bdcc3a777c514f337bd4446c79d",
+                "graph_fingerprint": "0d2550307ded39b6a616877f3b1aaa216aa6b1a33408fd05178ec855300ab623",
+                "objective_fingerprint": "7a133d7fcbced9c6e82305398e06f420b8e31d836b34fd1cfd6c42c144eaba25"
+            },
+            "fingerprint": "53b0b658d0241cd98779ba4360a3558da7fd14458b2e0fef66ac19736acde89d",
+            "schema_version": 1,
+            "trials": []
+        }
+
+        def forbidden(*args):
+            self.fail("resume binding must be checked before callbacks")
+
+        with self.assertRaisesRegex(dag_ml.DagMlRuntimeError, "objective/graph/controller/data/fold binding mismatch"):
+            dag_ml.run_host_hpo_search_in_process(
+                _terminal_dsl(), _terminal_envelope(), _terminal_manifest(), _parallel_request(3, 2),
+                forbidden, forbidden, candidate_callback_factory=forbidden,
+                progress_callback=forbidden, resume_checkpoint=checkpoint,
+            )
+
     def test_changed_resource_profile_refuses_resume_without_callbacks_or_checkpoint_mutation(self) -> None:
         request = _parallel_request(3, 2)
 

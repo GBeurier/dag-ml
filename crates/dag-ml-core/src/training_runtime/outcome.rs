@@ -429,6 +429,7 @@ impl TrainingOutcome {
     }
 
     pub fn validate(&self) -> Result<()> {
+        crate::campaign::refuse_retired_wire_keys(&self.diagnostics, "training outcome diagnostics")?;
         if self.schema_version < MIN_READABLE_TRAINING_OUTCOME_SCHEMA_VERSION
             || self.schema_version > TRAINING_OUTCOME_SCHEMA_VERSION
         {

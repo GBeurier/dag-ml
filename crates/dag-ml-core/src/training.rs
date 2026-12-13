@@ -4053,6 +4053,25 @@ mod tests {
     }
 
     #[test]
+    fn retired_campaign_operations_are_refused_before_training() {
+        for operation in [
+            serde_json::json!({"schema_version": 2, "trials": 4}),
+            serde_json::json!({"schema_version": 3, "scope": "fold", "trials": 4}),
+        ] {
+            let mut request = request();
+            request
+                .campaign
+                .metadata
+                .insert("methods_hpo_operation".into(), operation);
+            resign_request(&mut request);
+            let error = TrainingRequest::from_json(&serde_json::to_string(&request).unwrap())
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("retired key 'methods_hpo_operation' (renamed 'native_hpo_operation' in DAG-ML 0.10); old requests and archives are refused"), "{error}");
+        }
+    }
+
+    #[test]
     fn training_request_projects_identically_for_refit_on_and_off() {
         let request = request();
         let refit = request.project().unwrap();

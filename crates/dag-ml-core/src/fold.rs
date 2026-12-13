@@ -138,6 +138,7 @@ impl FoldSet {
             .collect::<BTreeMap<_, _>>();
 
         for fold in &self.folds {
+            crate::campaign::refuse_retired_wire_keys(&fold.metadata, "fold metadata")?;
             if !fold_ids.insert(&fold.fold_id) {
                 return Err(DagMlError::OofValidation(format!(
                     "duplicate fold id `{}`",

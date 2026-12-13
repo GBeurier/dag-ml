@@ -289,6 +289,10 @@ impl HostHpoSearchRequest {
     }
 
     pub(super) fn validate_parameter_bindings(&self, plan: &ExecutionPlan) -> Result<()> {
+        crate::campaign::refuse_retired_wire_keys(
+            &self.optimizer_descriptor,
+            "optimizer descriptor",
+        )?;
         if self.direction != self.metric.objective() {
             return Err(DagMlError::RuntimeValidation(
                 "host HPO direction must match metric objective".into(),

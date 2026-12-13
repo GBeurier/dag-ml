@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- DAG-ML 0.10 refuses retired native HPO keys in requests, outcomes and
+  archives. Parallel host HPO checkpoints created before the rename of
+  `methods_build` to `build` and `methods_sequential_cpu_v1` to
+  `sequential_cpu_v1` fail the objective binding check on resume.
+  Start a new study with the current profile.
+
 ## [0.10.0] - 2026-12-13
 
 Generic role execution on the general DSL route. Wire formats change, so this
