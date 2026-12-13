@@ -729,6 +729,21 @@ fn feature_graph_compile_and_bank_keep_declared_ports_native_ordinals_and_first_
             spec.output_ports =
                 Some(crate::manifest_kind_template(&NodeKind::Transform).output_ports);
         }
+        // Exact native references resolve only to a controller declaring them.
+        if kind != NodeKind::FeatureJoin {
+            let refs = if kind == NodeKind::Transform {
+                vec![
+                    "n4m:preprocessing.scatter.snv",
+                    "n4m:preprocessing.scatter.msc",
+                ]
+            } else {
+                vec!["n4m:models.pls.pls_regression"]
+            };
+            spec.operator_selectors = vec![crate::OperatorSelector {
+                refs: refs.into_iter().map(str::to_owned).collect(),
+                ..Default::default()
+            }];
+        }
         registry.register(spec.derive().unwrap()).unwrap();
     }
     let admitted = crate::admit_portable_pipeline(&json!([
@@ -861,6 +876,21 @@ fn graph_accuracy_uses_fitted_domain_first_tie_and_canonical_graph_identity() {
         if kind == NodeKind::FeatureJoin {
             spec.output_ports =
                 Some(crate::manifest_kind_template(&NodeKind::Transform).output_ports);
+        }
+        // Exact native references resolve only to a controller declaring them.
+        if kind != NodeKind::FeatureJoin {
+            let refs = if kind == NodeKind::Transform {
+                vec![
+                    "n4m:preprocessing.scatter.snv",
+                    "n4m:preprocessing.scatter.msc",
+                ]
+            } else {
+                vec!["n4m:models.sparse.sparse_pls_da"]
+            };
+            spec.operator_selectors = vec![crate::OperatorSelector {
+                refs: refs.into_iter().map(str::to_owned).collect(),
+                ..Default::default()
+            }];
         }
         registry.register(spec.derive().unwrap()).unwrap();
     }
