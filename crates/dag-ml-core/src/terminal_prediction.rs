@@ -664,19 +664,19 @@ impl RuntimeDataProvider for BorrowedRuntimeDataProvider<'_> {
         self.0.predict_cohort(binding, phase)
     }
 
-    fn methods_pls_capability(&self) -> Result<()> {
-        self.0.methods_pls_capability()
+    fn numeric_view_capability(&self) -> Result<()> {
+        self.0.numeric_view_capability()
     }
 
-    fn preflight_methods_pls(&self, request: &crate::runtime::MethodsPlsDataRequest) -> Result<()> {
-        self.0.preflight_methods_pls(request)
+    fn preflight_numeric_view(&self, request: &crate::runtime::NumericViewRequest) -> Result<()> {
+        self.0.preflight_numeric_view(request)
     }
 
-    fn methods_pls_data(
+    fn numeric_view(
         &self,
-        request: &crate::runtime::MethodsPlsDataRequest,
-    ) -> Result<crate::runtime::MethodsPlsData> {
-        self.0.methods_pls_data(request)
+        request: &crate::runtime::NumericViewRequest,
+    ) -> Result<crate::runtime::NumericViewData> {
+        self.0.numeric_view(request)
     }
 }
 
@@ -781,19 +781,19 @@ impl<P: RuntimeDataProvider> RuntimeDataProvider
         Ok(attested)
     }
 
-    fn methods_pls_capability(&self) -> Result<()> {
-        self.inner.methods_pls_capability()
+    fn numeric_view_capability(&self) -> Result<()> {
+        self.inner.numeric_view_capability()
     }
 
-    fn preflight_methods_pls(&self, request: &crate::runtime::MethodsPlsDataRequest) -> Result<()> {
-        self.inner.preflight_methods_pls(request)
+    fn preflight_numeric_view(&self, request: &crate::runtime::NumericViewRequest) -> Result<()> {
+        self.inner.preflight_numeric_view(request)
     }
 
-    fn methods_pls_data(
+    fn numeric_view(
         &self,
-        request: &crate::runtime::MethodsPlsDataRequest,
-    ) -> Result<crate::runtime::MethodsPlsData> {
-        self.inner.methods_pls_data(request)
+        request: &crate::runtime::NumericViewRequest,
+    ) -> Result<crate::runtime::NumericViewData> {
+        self.inner.numeric_view(request)
     }
 }
 

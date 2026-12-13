@@ -450,30 +450,24 @@ pub trait RuntimeDataProvider {
         Ok(None)
     }
 
-    /// Confirm that this provider can supply the deliberately narrow numeric
-    /// view consumed by the portable Methods PLS controller.  The default is a
-    /// refusal, so an ordinary data provider can never accidentally expose its
-    /// buffers to a native numerical controller.
-    fn methods_pls_capability(&self) -> Result<()> {
+    /// Confirm that this provider can supply a numeric view to a numerical
+    /// controller. The default refuses access to provider buffers.
+    fn numeric_view_capability(&self) -> Result<()> {
         Err(DagMlError::RuntimeValidation(
-            "runtime data provider does not implement the portable Methods PLS numeric view"
-                .to_string(),
+            "runtime data provider does not implement the numeric view".to_string(),
         ))
     }
 
-    fn preflight_methods_pls(&self, request: &MethodsPlsDataRequest) -> Result<()> {
+    fn preflight_numeric_view(&self, request: &NumericViewRequest) -> Result<()> {
         request.validate()?;
-        self.methods_pls_capability()
+        self.numeric_view_capability()
     }
 
-    /// Return provider-selected row-major numeric values for a Methods PLS
-    /// invocation.  This is not a raw IO escape hatch: the request carries the
-    /// scheduler-created, identity-keyed data views and the provider is solely
-    /// responsible for resolving them to rows and targets.
-    fn methods_pls_data(&self, _request: &MethodsPlsDataRequest) -> Result<MethodsPlsData> {
+    /// Return row-major numeric values for the scheduler-selected views. The
+    /// provider resolves the identity-keyed views to rows and targets.
+    fn numeric_view(&self, _request: &NumericViewRequest) -> Result<NumericViewData> {
         Err(DagMlError::RuntimeValidation(
-            "runtime data provider does not implement the portable Methods PLS numeric view"
-                .to_string(),
+            "runtime data provider does not implement the numeric view".to_string(),
         ))
     }
 }
@@ -487,61 +481,61 @@ fn validate_predict_cohort_phase(phase: Phase) -> Result<()> {
     Ok(())
 }
 
-/// Row-major `f64` matrix passed from an explicitly capable provider to the
-/// portable Methods PLS controller.  It never crosses the public ABI.
+/// Row-major `f64` matrix passed from a capable provider to a numerical
+/// controller within the Rust runtime.
 #[derive(Clone, Debug, PartialEq)]
-pub struct MethodsPlsMatrix {
+pub struct NumericMatrix {
     pub values: Vec<f64>,
     pub rows: usize,
     pub cols: usize,
 }
 
-impl MethodsPlsMatrix {
+impl NumericMatrix {
     pub fn validate(&self, label: &str) -> Result<()> {
         if self.rows == 0
             || self.cols == 0
             || self.rows.checked_mul(self.cols) != Some(self.values.len())
         {
             return Err(DagMlError::RuntimeValidation(format!(
-                "portable Methods PLS {label} matrix has invalid row-major dimensions"
+                "numeric view {label} matrix has invalid row-major dimensions"
             )));
         }
         if self.values.iter().any(|value| !value.is_finite()) {
             return Err(DagMlError::RuntimeValidation(format!(
-                "portable Methods PLS {label} matrix contains a non-finite value"
+                "numeric view {label} matrix contains a non-finite value"
             )));
         }
         Ok(())
     }
 }
 
-/// One identity-keyed dataset returned by the portable PLS provider capability.
+/// One identity-keyed dataset returned by the numeric view provider.
 #[derive(Clone, Debug, PartialEq)]
-pub struct MethodsPlsDataset {
+pub struct NumericView {
     /// Sample-major observed-target validity, absent means all cells observed.
     pub y_validity_masks: Option<Vec<Vec<bool>>>,
     pub sample_ids: Vec<SampleId>,
-    pub x: MethodsPlsMatrix,
+    pub x: NumericMatrix,
     /// Targets are required for fitting/CV scoring, but deliberately absent
     /// for production PREDICT.  A predictor must never require labels merely
     /// to materialize an inference cohort.
-    pub y: Option<MethodsPlsMatrix>,
+    pub y: Option<NumericMatrix>,
     pub target_names: Vec<String>,
 }
 
-impl MethodsPlsDataset {
+impl NumericView {
     pub fn validate(&self, label: &str, require_targets: bool) -> Result<()> {
         self.x.validate(&format!("{label}.x"))?;
         if self.sample_ids.len() != self.x.rows {
             return Err(DagMlError::RuntimeValidation(format!(
-                "portable Methods PLS {label} rows do not match sample identities"
+                "numeric view {label} rows do not match sample identities"
             )));
         }
         if ((require_targets || self.y.is_some()) && self.target_names.is_empty())
             || self.target_names.iter().any(|name| name.trim().is_empty())
         {
             return Err(DagMlError::RuntimeValidation(format!(
-                "portable Methods PLS {label} has invalid target names"
+                "numeric view {label} has invalid target names"
             )));
         }
         match &self.y {
@@ -549,13 +543,13 @@ impl MethodsPlsDataset {
                 y.validate(&format!("{label}.y"))?;
                 if self.sample_ids.len() != y.rows || self.target_names.len() != y.cols {
                     return Err(DagMlError::RuntimeValidation(format!(
-                        "portable Methods PLS {label} targets do not match sample identities or target names"
+                        "numeric view {label} targets do not match sample identities or target names"
                     )));
                 }
             }
             None if require_targets => {
                 return Err(DagMlError::RuntimeValidation(format!(
-                    "portable Methods PLS {label} requires targets for fitting or CV scoring"
+                    "numeric view {label} requires targets for fitting or CV scoring"
                 )))
             }
             None => {}
@@ -573,16 +567,16 @@ impl MethodsPlsDataset {
         let unique = self.sample_ids.iter().collect::<BTreeSet<_>>();
         if unique.len() != self.sample_ids.len() {
             return Err(DagMlError::RuntimeValidation(format!(
-                "portable Methods PLS {label} contains duplicate sample identities"
+                "numeric view {label} contains duplicate sample identities"
             )));
         }
         Ok(())
     }
 }
 
-/// Scheduler-owned view selection for a portable Methods PLS operation.
+/// Scheduler-owned view selection for a numeric view request.
 #[derive(Clone, Debug, PartialEq)]
-pub struct MethodsPlsDataRequest {
+pub struct NumericViewRequest {
     pub node_id: NodeId,
     pub phase: Phase,
     pub variant_id: Option<VariantId>,
@@ -604,7 +598,7 @@ pub struct MethodsPlsDataRequest {
     pub prediction_view: Option<DataProviderViewSpec>,
 }
 
-impl MethodsPlsDataRequest {
+impl NumericViewRequest {
     pub fn validate(&self) -> Result<()> {
         self.binding.validate()?;
         match &self.identity {
@@ -617,14 +611,13 @@ impl MethodsPlsDataRequest {
                     )
                 {
                     return Err(DagMlError::RuntimeValidation(
-                        "portable Methods PLS identity is not bound to its data binding"
-                            .to_string(),
+                        "numeric view identity is not bound to its data binding".to_string(),
                     ));
                 }
             }
             None if self.phase != Phase::Predict && !self.feature_only => {
                 return Err(DagMlError::RuntimeValidation(
-                    "portable Methods PLS FIT_CV/REFIT requires a target-bound training data identity"
+                    "numeric view FIT_CV/REFIT requires a target-bound training data identity"
                         .to_string(),
                 ));
             }
@@ -638,15 +631,15 @@ impl MethodsPlsDataRequest {
     }
 }
 
-/// Provider response for one PLS fit/predict invocation.
+/// Provider response to a numeric view request.
 #[derive(Clone, Debug, PartialEq)]
-pub struct MethodsPlsData {
-    pub fit: MethodsPlsDataset,
-    pub prediction: Option<MethodsPlsDataset>,
+pub struct NumericViewData {
+    pub fit: NumericView,
+    pub prediction: Option<NumericView>,
 }
 
-impl MethodsPlsData {
-    pub fn validate_for(&self, request: &MethodsPlsDataRequest) -> Result<()> {
+impl NumericViewData {
+    pub fn validate_for(&self, request: &NumericViewRequest) -> Result<()> {
         request.validate()?;
         self.fit.validate(
             "fit",
@@ -655,20 +648,19 @@ impl MethodsPlsData {
         if let Some(expected_sample_ids) = &request.fit_view.sample_ids {
             if self.fit.sample_ids != *expected_sample_ids {
                 return Err(DagMlError::RuntimeValidation(
-                    "portable Methods PLS fit rows do not exactly match the scheduler-selected identity view".to_string(),
+                    "numeric view fit rows do not exactly match the scheduler-selected identity view".to_string(),
                 ));
             }
         } else if request.phase != Phase::Predict {
             return Err(DagMlError::RuntimeValidation(
-                "portable Methods PLS fit view must carry scheduler-selected sample identities"
-                    .to_string(),
+                "numeric view fit view must carry scheduler-selected sample identities".to_string(),
             ));
         }
         if let Some(prediction) = &self.prediction {
             prediction.validate("prediction", request.phase == Phase::FitCv)?;
             if prediction.sample_ids != request.prediction_view_sample_ids()? {
                 return Err(DagMlError::RuntimeValidation(
-                    "portable Methods PLS prediction rows do not exactly match the scheduler-selected identity view".to_string(),
+                    "numeric view prediction rows do not exactly match the scheduler-selected identity view".to_string(),
                 ));
             }
             if prediction.x.cols != self.fit.x.cols
@@ -676,13 +668,14 @@ impl MethodsPlsData {
                 || matches!((&prediction.y, &self.fit.y), (Some(left), Some(right)) if left.cols != right.cols)
             {
                 return Err(DagMlError::RuntimeValidation(
-                    "portable Methods PLS prediction schema differs from fit schema".to_string(),
+                    "numeric view prediction schema differs from fit schema".to_string(),
                 ));
             }
         }
         if request.prediction_view.is_some() != self.prediction.is_some() {
             return Err(DagMlError::RuntimeValidation(
-                "portable Methods PLS provider did not return exactly the requested prediction view".to_string(),
+                "numeric view provider did not return exactly the requested prediction view"
+                    .to_string(),
             ));
         }
         Ok(())
@@ -705,9 +698,7 @@ pub const METHODS_PLS_PREDICT_CONTENT_PROFILE: &str = "n4a-matrix-f64-le.v1";
 /// dimensions and each finite IEEE-754 `f64` bit-pattern in row-major order.
 /// It deliberately does not include sample identities or targets: those have
 /// their own signed envelope/relation proofs.
-pub fn methods_pls_predict_feature_content_fingerprint(
-    matrix: &MethodsPlsMatrix,
-) -> Result<String> {
+pub fn methods_pls_predict_feature_content_fingerprint(matrix: &NumericMatrix) -> Result<String> {
     matrix.validate("PREDICT feature fingerprint")?;
     let rows = u64::try_from(matrix.rows).map_err(|_| {
         DagMlError::RuntimeValidation(
@@ -737,7 +728,7 @@ pub struct MethodsPlsPredictInput {
     /// Must be [`METHODS_PLS_PREDICT_CONTENT_PROFILE`].
     pub data_content_profile: String,
     pub data_content_fingerprint: String,
-    pub dataset: MethodsPlsDataset,
+    pub dataset: NumericView,
 }
 
 /// Native, in-memory data provider for target-free Methods PLS PREDICT.
@@ -830,7 +821,7 @@ impl MethodsPlsPredictDataProvider {
         Ok(Self { inner, inputs })
     }
 
-    fn input_for(&self, request: &MethodsPlsDataRequest) -> Result<&MethodsPlsPredictInput> {
+    fn input_for(&self, request: &NumericViewRequest) -> Result<&MethodsPlsPredictInput> {
         request.validate()?;
         if request.phase != Phase::Predict || request.identity.is_some() {
             return Err(DagMlError::RuntimeValidation(
@@ -902,32 +893,33 @@ impl RuntimeDataProvider for MethodsPlsPredictDataProvider {
         self.inner.cv_test_cohort(binding)
     }
 
-    fn methods_pls_capability(&self) -> Result<()> {
+    fn numeric_view_capability(&self) -> Result<()> {
         Ok(())
     }
 
-    fn preflight_methods_pls(&self, request: &MethodsPlsDataRequest) -> Result<()> {
+    fn preflight_numeric_view(&self, request: &NumericViewRequest) -> Result<()> {
         self.input_for(request)?;
         Ok(())
     }
 
-    fn methods_pls_data(&self, request: &MethodsPlsDataRequest) -> Result<MethodsPlsData> {
+    fn numeric_view(&self, request: &NumericViewRequest) -> Result<NumericViewData> {
         let input = self.input_for(request)?;
-        Ok(MethodsPlsData {
+        Ok(NumericViewData {
             fit: input.dataset.clone(),
             prediction: None,
         })
     }
 }
 
-impl MethodsPlsDataRequest {
+impl NumericViewRequest {
     fn prediction_view_sample_ids(&self) -> Result<Vec<SampleId>> {
         self.prediction_view
             .as_ref()
             .and_then(|view| view.sample_ids.clone())
             .ok_or_else(|| {
                 DagMlError::RuntimeValidation(
-                    "portable Methods PLS prediction view must carry scheduler-selected sample identities".to_string(),
+                    "numeric view prediction view must carry scheduler-selected sample identities"
+                        .to_string(),
                 )
             })
     }
@@ -1249,18 +1241,18 @@ impl<P: RuntimeDataProvider> RuntimeDataProvider for EnvelopeAttestedRuntimeData
         }
     }
 
-    fn methods_pls_capability(&self) -> Result<()> {
-        self.inner.methods_pls_capability()
+    fn numeric_view_capability(&self) -> Result<()> {
+        self.inner.numeric_view_capability()
     }
 
-    fn preflight_methods_pls(&self, request: &MethodsPlsDataRequest) -> Result<()> {
+    fn preflight_numeric_view(&self, request: &NumericViewRequest) -> Result<()> {
         request.validate()?;
-        self.inner.preflight_methods_pls(request)
+        self.inner.preflight_numeric_view(request)
     }
 
-    fn methods_pls_data(&self, request: &MethodsPlsDataRequest) -> Result<MethodsPlsData> {
+    fn numeric_view(&self, request: &NumericViewRequest) -> Result<NumericViewData> {
         request.validate()?;
-        self.inner.methods_pls_data(request)
+        self.inner.numeric_view(request)
     }
 }
 
@@ -2611,7 +2603,7 @@ mod envelope_attested_provider_tests {
             branch_view: None,
             extra: BTreeMap::new(),
         };
-        let request = MethodsPlsDataRequest {
+        let request = NumericViewRequest {
             node_id: binding.node_id.clone(),
             phase: Phase::Predict,
             variant_id: None,
@@ -2642,17 +2634,17 @@ mod envelope_attested_provider_tests {
         let input = MethodsPlsPredictInput {
             data_content_profile: METHODS_PLS_PREDICT_CONTENT_PROFILE.to_string(),
             data_content_fingerprint: methods_pls_predict_feature_content_fingerprint(
-                &MethodsPlsMatrix {
+                &NumericMatrix {
                     values: vec![1.0, 2.0],
                     rows: 1,
                     cols: 2,
                 },
             )
             .unwrap(),
-            dataset: MethodsPlsDataset {
+            dataset: NumericView {
                 y_validity_masks: None,
                 sample_ids: vec![SampleId::new("sample:1").unwrap()],
-                x: MethodsPlsMatrix {
+                x: NumericMatrix {
                     values: vec![1.0, 2.0],
                     rows: 1,
                     cols: 2,
@@ -2673,7 +2665,7 @@ mod envelope_attested_provider_tests {
             BTreeMap::from([(key, input.clone())]),
         )
         .unwrap();
-        let request = MethodsPlsDataRequest {
+        let request = NumericViewRequest {
             node_id: binding.node_id.clone(),
             phase: Phase::Predict,
             variant_id: None,
@@ -2694,10 +2686,7 @@ mod envelope_attested_provider_tests {
             },
             prediction_view: None,
         };
-        assert_eq!(
-            provider.methods_pls_data(&request).unwrap().fit,
-            input.dataset
-        );
+        assert_eq!(provider.numeric_view(&request).unwrap().fit, input.dataset);
 
         let mut wrong_fingerprint = input;
         wrong_fingerprint.data_content_fingerprint = "f".repeat(64);
@@ -2722,7 +2711,7 @@ mod envelope_attested_provider_tests {
 
     #[test]
     fn methods_pls_predict_content_profile_matches_the_python_reference_vector() {
-        let fingerprint = methods_pls_predict_feature_content_fingerprint(&MethodsPlsMatrix {
+        let fingerprint = methods_pls_predict_feature_content_fingerprint(&NumericMatrix {
             values: vec![1.0, 2.0, 3.0, 4.0],
             rows: 2,
             cols: 2,

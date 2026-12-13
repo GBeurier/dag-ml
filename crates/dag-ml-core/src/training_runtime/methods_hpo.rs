@@ -776,7 +776,7 @@ impl HpoExecutionContext<'_> {
                 "native Methods HPO v1 requires the sequential scheduler because its approved provider numerical view is not Sync".to_string(),
             ));
         }
-        self.data_provider.methods_pls_capability()?;
+        self.data_provider.numeric_view_capability()?;
 
         // Keep all borrowed execution evidence live in this local context.
         // These accesses make the ownership relationship explicit and prevent

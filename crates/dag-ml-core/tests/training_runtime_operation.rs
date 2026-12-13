@@ -358,7 +358,7 @@ impl RuntimeDataProvider for AttestedProvider {
         ))
     }
 
-    fn methods_pls_capability(&self) -> Result<()> {
+    fn numeric_view_capability(&self) -> Result<()> {
         if self.methods_pls_enabled {
             Ok(())
         } else {
@@ -368,8 +368,8 @@ impl RuntimeDataProvider for AttestedProvider {
         }
     }
 
-    fn methods_pls_data(&self, request: &MethodsPlsDataRequest) -> Result<MethodsPlsData> {
-        self.methods_pls_capability()?;
+    fn numeric_view(&self, request: &NumericViewRequest) -> Result<NumericViewData> {
+        self.numeric_view_capability()?;
         if self.fail_methods_hpo_trial_id.is_some_and(|trial_id| {
             request
                 .variant_id
@@ -392,7 +392,7 @@ impl RuntimeDataProvider for AttestedProvider {
         let rows = |view: &DataProviderViewSpec,
                     include_targets: bool,
                     prediction_targets: bool|
-         -> Result<MethodsPlsDataset> {
+         -> Result<NumericView> {
             // Replay PREDICT deliberately delegates the new cohort to the
             // provider, so it has no training-fold sample-id list.  This
             // fixture treats an absent Predict view selection as its current
@@ -441,17 +441,17 @@ impl RuntimeDataProvider for AttestedProvider {
                 }
             }
             let row_count = sample_ids.len();
-            Ok(MethodsPlsDataset {
+            Ok(NumericView {
                 y_validity_masks: observed
                     .contains(&false)
                     .then(|| observed.iter().map(|&value| vec![value]).collect()),
                 sample_ids,
-                x: MethodsPlsMatrix {
+                x: NumericMatrix {
                     values: x,
                     rows: row_count,
                     cols: self.methods_pls_feature_count,
                 },
-                y: include_targets.then_some(MethodsPlsMatrix {
+                y: include_targets.then_some(NumericMatrix {
                     values: y,
                     rows: row_count,
                     cols: 1,
@@ -459,7 +459,7 @@ impl RuntimeDataProvider for AttestedProvider {
                 target_names: vec!["protein".to_string()],
             })
         };
-        Ok(MethodsPlsData {
+        Ok(NumericViewData {
             fit: rows(&request.fit_view, request.phase != Phase::Predict, false)?,
             prediction: request
                 .prediction_view
@@ -2171,9 +2171,9 @@ fn target_free_methods_provider(
             .relation_fingerprint
             .clone();
     }
-    let dataset = MethodsPlsDataset {
+    let dataset = NumericView {
         y_validity_masks: None,
-        x: MethodsPlsMatrix {
+        x: NumericMatrix {
             rows: sample_ids.len(),
             cols: source_provider.methods_pls_feature_count,
             values,
@@ -3815,7 +3815,7 @@ fn native_methods_hpo_tpe_median_operation_preserves_terminal_ledger_through_pac
     configure_deterministic_hpo_oof_provider(&mut resumed_provider);
     // Trial 3 is requested only after the native TPE/Median sequence has
     // completed trials 0/1 and terminalized trial 2 as PRUNED. This is a real
-    // data-provider refusal keyed by `MethodsPlsDataRequest.variant_id`, not a
+    // data-provider refusal keyed by `NumericViewRequest.variant_id`, not a
     // fabricated optimizer terminal transition.
     resumed_provider.fail_methods_hpo_trial_id = Some(3);
     let mut resumed_store = InMemoryArtifactStore::new();
@@ -4607,10 +4607,10 @@ fn native_methods_full_refit_executes_on_a_fresh_attested_cohort() {
         .collect::<Vec<_>>();
     let replay_inputs = BTreeMap::from([(
         methods_key,
-        MethodsPlsDataset {
+        NumericView {
             y_validity_masks: None,
             sample_ids: replay_sample_ids.clone(),
-            x: MethodsPlsMatrix {
+            x: NumericMatrix {
                 values: replay_values,
                 rows: replay_sample_ids.len(),
                 cols: replay_provider.methods_pls_feature_count,
@@ -8556,7 +8556,7 @@ mod xl03_native_refit_families {
         let current_relations = calibration_relations(&samples);
         let mut envelopes = replay_envelopes_with_relations(&parent, &current_relations);
         let key = data_binding_requirement_key(&node("model:base"), "x");
-        let x = MethodsPlsMatrix {
+        let x = NumericMatrix {
             rows: 2,
             cols: 2,
             values: vec![3.25, 8.0, 6.25, 28.0],
@@ -8566,7 +8566,7 @@ mod xl03_native_refit_families {
         envelopes.get_mut(&key).unwrap().target_content_fingerprint = None;
         let inputs = BTreeMap::from([(
             key,
-            MethodsPlsDataset {
+            NumericView {
                 y_validity_masks: None,
                 sample_ids: samples.clone(),
                 x,

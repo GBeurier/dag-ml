@@ -1628,11 +1628,11 @@ impl RuntimeDataProvider for FacetNativeProvider {
     fn coordinator_relations(&self, _: &DataBinding) -> Result<Option<SampleRelationSet>> {
         Ok(Some(self.relations.clone()))
     }
-    fn methods_pls_capability(&self) -> Result<()> {
+    fn numeric_view_capability(&self) -> Result<()> {
         Ok(())
     }
-    fn methods_pls_data(&self, request: &MethodsPlsDataRequest) -> Result<MethodsPlsData> {
-        let dataset = |view: &DataProviderViewSpec, targets: bool| -> Result<MethodsPlsDataset> {
+    fn numeric_view(&self, request: &NumericViewRequest) -> Result<NumericViewData> {
+        let dataset = |view: &DataProviderViewSpec, targets: bool| -> Result<NumericView> {
             let ids = view
                 .sample_ids
                 .clone()
@@ -1649,14 +1649,14 @@ impl RuntimeDataProvider for FacetNativeProvider {
                 y.push(*target);
             }
             let count = ids.len();
-            Ok(MethodsPlsDataset {
+            Ok(NumericView {
                 sample_ids: ids,
-                x: MethodsPlsMatrix {
+                x: NumericMatrix {
                     values: x,
                     rows: count,
                     cols: 4,
                 },
-                y: targets.then_some(MethodsPlsMatrix {
+                y: targets.then_some(NumericMatrix {
                     values: y,
                     rows: count,
                     cols: 1,
@@ -1665,7 +1665,7 @@ impl RuntimeDataProvider for FacetNativeProvider {
                 y_validity_masks: None,
             })
         };
-        Ok(MethodsPlsData {
+        Ok(NumericViewData {
             fit: dataset(&request.fit_view, request.phase != Phase::Predict)?,
             prediction: request
                 .prediction_view

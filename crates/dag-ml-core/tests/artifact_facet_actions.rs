@@ -332,7 +332,7 @@ mod native {
     // qualification. The external owner harness must cover that separate port.
     struct SyntheticSnapshot {
         envelopes: BTreeMap<String, ExternalDataPlanEnvelope>,
-        data: MethodsPlsDataset,
+        data: NumericView,
         projections: Arc<AtomicUsize>,
     }
     impl MethodsFacetCohortOwner for SyntheticSnapshot {
@@ -374,13 +374,13 @@ mod native {
         MethodsRuntime::configure(&library).unwrap()
     }
 
-    fn data() -> MethodsPlsDataset {
-        MethodsPlsDataset {
+    fn data() -> NumericView {
+        NumericView {
             sample_ids: ["inference:new:02", "inference:new:01"]
                 .into_iter()
                 .map(|id| SampleId::new(id).unwrap())
                 .collect(),
-            x: MethodsPlsMatrix {
+            x: NumericMatrix {
                 rows: 2,
                 cols: 2,
                 values: vec![3.0, 9.0, 1.0, 1.0],
@@ -392,7 +392,7 @@ mod native {
     }
 
     fn admitted(
-        data: MethodsPlsDataset,
+        data: NumericView,
         projections: Arc<AtomicUsize>,
     ) -> AdmittedFacetReplay<FrozenMethodsFacetCohort> {
         let package = package();
@@ -436,7 +436,7 @@ mod native {
     // outcomes. This is a DAG/controller test provider, not an IO identity proof.
     struct TargetRows {
         inner: EnvelopeAttestedRuntimeDataProvider<dag_ml_core::data::InMemoryDataProvider>,
-        data: MethodsPlsDataset,
+        data: NumericView,
     }
 
     impl RuntimeDataProvider for TargetRows {
@@ -462,13 +462,13 @@ mod native {
             self.inner.coordinator_relations(binding)
         }
 
-        fn methods_pls_capability(&self) -> Result<()> {
+        fn numeric_view_capability(&self) -> Result<()> {
             Ok(())
         }
 
-        fn methods_pls_data(&self, request: &MethodsPlsDataRequest) -> Result<MethodsPlsData> {
+        fn numeric_view(&self, request: &NumericViewRequest) -> Result<NumericViewData> {
             request.validate()?;
-            let rows = |view: &DataProviderViewSpec| -> Result<MethodsPlsDataset> {
+            let rows = |view: &DataProviderViewSpec| -> Result<NumericView> {
                 let ids = view
                     .sample_ids
                     .as_ref()
@@ -485,7 +485,7 @@ mod native {
                             })
                     })
                     .collect::<Result<Vec<_>>>()?;
-                let select = |matrix: &MethodsPlsMatrix| MethodsPlsMatrix {
+                let select = |matrix: &NumericMatrix| NumericMatrix {
                     rows: ids.len(),
                     cols: matrix.cols,
                     values: indices
@@ -497,7 +497,7 @@ mod native {
                         })
                         .collect(),
                 };
-                Ok(MethodsPlsDataset {
+                Ok(NumericView {
                     sample_ids: ids.clone(),
                     x: select(&self.data.x),
                     y: self.data.y.as_ref().map(select),
@@ -505,7 +505,7 @@ mod native {
                     y_validity_masks: None,
                 })
             };
-            Ok(MethodsPlsData {
+            Ok(NumericViewData {
                 fit: rows(&request.fit_view)?,
                 prediction: request.prediction_view.as_ref().map(rows).transpose()?,
             })
@@ -515,7 +515,7 @@ mod native {
     fn train_target_model(
         target_index: Option<usize>,
         classifier: bool,
-    ) -> (TrainingOutcome, PortablePredictorPackage, MethodsPlsDataset) {
+    ) -> (TrainingOutcome, PortablePredictorPackage, NumericView) {
         let runtime = runtime();
         let registry = derive_host_controller_registry(
             &methods_estimator_host_controller_specs(&runtime).unwrap(),
@@ -545,9 +545,9 @@ mod native {
             vec!["protein".into(), "moisture".into()]
         };
         let second_target = [3.0, 4.0, 8.0, 12.0, 18.0, 25.0, 33.0, 42.0];
-        let data = MethodsPlsDataset {
+        let data = NumericView {
             sample_ids: source_rows.keys().cloned().collect(),
-            x: MethodsPlsMatrix {
+            x: NumericMatrix {
                 rows: 8,
                 cols: 2,
                 values: source_rows
@@ -555,7 +555,7 @@ mod native {
                     .flat_map(|row| [row[0], row[1]])
                     .collect(),
             },
-            y: Some(MethodsPlsMatrix {
+            y: Some(NumericMatrix {
                 rows: 8,
                 cols: names.len(),
                 values: source_rows
@@ -714,7 +714,7 @@ mod native {
 
     fn inference_envelopes(
         package: &PortablePredictorPackage,
-        rows: &MethodsPlsDataset,
+        rows: &NumericView,
     ) -> BTreeMap<String, ExternalDataPlanEnvelope> {
         assert!(rows.y.is_none());
         let relations = SampleRelationSet {
@@ -1002,7 +1002,7 @@ mod native {
                 0 => data.sample_ids[0] = SampleId::new("inference:unbound").unwrap(),
                 1 => data.target_names = vec!["wrong-target".into()],
                 2 => {
-                    data.y = Some(MethodsPlsMatrix {
+                    data.y = Some(NumericMatrix {
                         rows: 2,
                         cols: 1,
                         values: vec![1.0, 2.0],

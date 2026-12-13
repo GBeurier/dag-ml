@@ -24,8 +24,8 @@ use dag_ml_core::{
     ConformalCalibrationTruth, ConformalMultiTargetPolicy, ConformalSmallSamplePolicy,
     ControllerId, DataBinding, DataMaterializationRequest, DataProviderViewSpec, DataViewRequest,
     EntityUnitLevel, ExternalDataPlanEnvelope, FittedArtifactMode, GraphSpec, HandleKind,
-    HandleRef, InMemoryArtifactStore, MethodsPlsController, MethodsPlsData, MethodsPlsDataRequest,
-    MethodsPlsDataset, MethodsPlsMatrix, Phase, RunId, RuntimeControllerRegistry,
+    HandleRef, InMemoryArtifactStore, MethodsPlsController, NumericViewData, NumericViewRequest,
+    NumericView, NumericMatrix, Phase, RunId, RuntimeControllerRegistry,
     RuntimeDataProvider, SampleRelation, SampleRelationSet, TrainingDataIdentity,
     TrainingExecutionInput, TrainingInfluenceManifest, TrainingOutcome, TrainingReplayOutcome,
     TrainingReplayRequest, TrainingRequest, TRAINING_REPLAY_REQUEST_SCHEMA_VERSION,
@@ -255,7 +255,7 @@ impl DatasetPackageMethodsProvider {
 
     fn view_handle(
         &self,
-        request: &MethodsPlsDataRequest,
+        request: &NumericViewRequest,
         view: &DataProviderViewSpec,
     ) -> Result<u64, String> {
         let handles = self
@@ -285,10 +285,10 @@ impl DatasetPackageMethodsProvider {
 
     fn project_dataset(
         &self,
-        request: &MethodsPlsDataRequest,
+        request: &NumericViewRequest,
         view: &DataProviderViewSpec,
         require_targets: bool,
-    ) -> Result<MethodsPlsDataset, String> {
+    ) -> Result<NumericView, String> {
         let view_handle = self.view_handle(request, view)?;
         let feature = self
             .provider
@@ -332,10 +332,10 @@ impl DatasetPackageMethodsProvider {
         } else {
             None
         };
-        let dataset = MethodsPlsDataset {
+        let dataset = NumericView {
             y_validity_masks,
             sample_ids,
-            x: MethodsPlsMatrix {
+            x: NumericMatrix {
                 rows: feature.sample_ids.len(),
                 cols: feature.feature_names.len(),
                 values: feature.values,
@@ -354,7 +354,7 @@ impl DatasetPackageMethodsProvider {
         view_handle: u64,
         sample_ids: &[IoSampleId],
         target_names: &[String],
-    ) -> Result<MethodsPlsMatrix, String> {
+    ) -> Result<NumericMatrix, String> {
         let target_ids = self.provider.target_ids();
         let values = if target_ids.len() == 1 && target_names.len() > 1 {
             let block = self
@@ -404,7 +404,7 @@ impl DatasetPackageMethodsProvider {
             }
             values
         };
-        Ok(MethodsPlsMatrix {
+        Ok(NumericMatrix {
             values,
             rows: sample_ids.len(),
             cols: target_names.len(),
@@ -890,21 +890,21 @@ impl RuntimeDataProvider for DatasetPackageMethodsProvider {
         Ok(Some(self.relations.clone()))
     }
 
-    fn methods_pls_capability(&self) -> dag_ml_core::Result<()> {
+    fn numeric_view_capability(&self) -> dag_ml_core::Result<()> {
         Ok(())
     }
 
-    fn preflight_methods_pls(&self, request: &MethodsPlsDataRequest) -> dag_ml_core::Result<()> {
+    fn preflight_numeric_view(&self, request: &NumericViewRequest) -> dag_ml_core::Result<()> {
         request.validate()?;
         self.validate_binding(&request.binding)
             .map_err(dag_ml_core::DagMlError::RuntimeValidation)
     }
 
-    fn methods_pls_data(
+    fn numeric_view(
         &self,
-        request: &MethodsPlsDataRequest,
-    ) -> dag_ml_core::Result<MethodsPlsData> {
-        self.preflight_methods_pls(request)?;
+        request: &NumericViewRequest,
+    ) -> dag_ml_core::Result<NumericViewData> {
+        self.preflight_numeric_view(request)?;
         let fit = self
             .project_dataset(request, &request.fit_view, request.phase != Phase::Predict)
             .map_err(dag_ml_core::DagMlError::RuntimeValidation)?;
@@ -914,7 +914,7 @@ impl RuntimeDataProvider for DatasetPackageMethodsProvider {
             .map(|view| self.project_dataset(request, view, true))
             .transpose()
             .map_err(dag_ml_core::DagMlError::RuntimeValidation)?;
-        let data = MethodsPlsData { fit, prediction };
+        let data = NumericViewData { fit, prediction };
         data.validate_for(request)?;
         Ok(data)
     }

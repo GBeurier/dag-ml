@@ -16,7 +16,7 @@ use dag_ml_core::{
     execute_loaded_methods_predictor_replay, execute_training, register_methods_estimator_controllers,
     ArtifactLoadMode, BundleId, ConformalCalibrationTruth, ConformalMultiTargetPolicy,
     ConformalSmallSamplePolicy, FittedArtifactMode, InMemoryArtifactStore,
-    MethodsPlsController, MethodsPlsDataset, MethodsPlsMatrix, MethodsPortablePredictorReplayInput,
+    MethodsPlsController, NumericView, NumericMatrix, MethodsPortablePredictorReplayInput,
     MethodsRuntime, Phase, PortablePredictorPackage, PredictCohort, PredictCohortRole, RunId,
     RuntimeControllerRegistry, SampleId, TrainingExecutionInput, TrainingInfluenceManifest,
     TrainingOutcome, TrainingReplayOutcome, TrainingReplayRequest,
@@ -94,7 +94,7 @@ fn library_sha(library: &Path) -> Result<String> {
 fn calibration_truth(
     package: &nirs4all_io::core::materialize::DatasetPackage,
     point_ids: &[SampleId],
-    expected_x: &MethodsPlsMatrix,
+    expected_x: &NumericMatrix,
 ) -> Result<ConformalCalibrationTruth> {
     use dag_ml_data::{CoordinatorDataMaterializationRequest, DataView, SampleId as IoSampleId, SourceId};
     use dag_ml_data_provider::DagMlDataProvider;
@@ -216,9 +216,9 @@ fn produce(inputs: &Path, out: &Path, library: &Path) -> Result<()> {
     if key != data_binding_requirement_key(&requirement.node_id, &requirement.input_name) {
         return Err("requirement key mismatch".into());
     }
-    let dataset = MethodsPlsDataset {
+    let dataset = NumericView {
         sample_ids: cal_cohort.sample_ids.iter().map(|id| SampleId::new(id)).collect::<dag_ml_core::Result<_>>()?,
-        x: MethodsPlsMatrix { values: cal_cohort.values.clone(), rows: cal_cohort.rows, cols: cal_cohort.cols },
+        x: NumericMatrix { values: cal_cohort.values.clone(), rows: cal_cohort.rows, cols: cal_cohort.cols },
         y: None, y_validity_masks: None, target_names: target_names.clone(),
     };
     dataset.validate("B1 calibration cohort", false)?;

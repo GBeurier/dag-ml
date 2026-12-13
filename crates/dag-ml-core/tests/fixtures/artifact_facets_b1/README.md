@@ -18,6 +18,8 @@ No old archive builder was used. Owner JSON bytes are preserved exactly.
 qualification. `import-inventory.json` records every imported byte hash. No
 compiled generator or dependency archive is shipped here. Producer source is
 provenance, not a runtime dependency of package tests.
+The checked-in harness source uses the numeric view API names introduced in
+DAG-ML 0.10.0. The inventory records the original imports from DAG-ML 0.3.44.
 
 These fixtures support default owner contract tests without a native library.
 Original native generation is evidence of that producer run only, not of the new

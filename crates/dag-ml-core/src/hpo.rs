@@ -1870,8 +1870,8 @@ mod pls_controller {
 
     use super::*;
     use crate::runtime::{
-        ArtifactBackend, ArtifactRef, HandleKind, HandleRef, LineageRecord, MethodsPlsData,
-        MethodsPlsDataRequest, NodeResult, NodeTask, PredictionBlock, PredictionInputSpec,
+        ArtifactBackend, ArtifactRef, HandleKind, HandleRef, LineageRecord, NodeResult, NodeTask,
+        NumericViewData, NumericViewRequest, PredictionBlock, PredictionInputSpec,
         PredictionPartition, RegressionTargetBlock, RuntimeController, RuntimeDataProvider,
     };
     use crate::{
@@ -1935,7 +1935,7 @@ mod pls_controller {
             provider: &dyn RuntimeDataProvider,
             data_port: &str,
             feature_only: bool,
-        ) -> Result<MethodsPlsDataRequest> {
+        ) -> Result<NumericViewRequest> {
             let bindings = task
                 .node_plan
                 .data_bindings
@@ -1975,7 +1975,7 @@ mod pls_controller {
             } else {
                 None
             };
-            let request = MethodsPlsDataRequest {
+            let request = NumericViewRequest {
                 node_id: task.node_plan.node_id.clone(),
                 phase: task.phase,
                 variant_id: task.variant_id.clone(),
@@ -2018,7 +2018,7 @@ mod pls_controller {
             ))
         }
 
-        fn fit(task: &NodeTask, data: &MethodsPlsData) -> Result<(Context, Model)> {
+        fn fit(task: &NodeTask, data: &NumericViewData) -> Result<(Context, Model)> {
             let context =
                 Context::new().map_err(|error| Self::native_error("context_create", error))?;
             let mut config =
@@ -2049,7 +2049,7 @@ mod pls_controller {
         fn predict(
             context: &Context,
             model: &Model,
-            data: &crate::runtime::MethodsPlsDataset,
+            data: &crate::runtime::NumericView,
         ) -> Result<Vec<Vec<f64>>> {
             let x = MatrixRef::row_major(&data.x.values, data.x.rows, data.x.cols)
                 .map_err(|error| Self::native_error("predict_x_matrix", error))?;
@@ -2066,7 +2066,7 @@ mod pls_controller {
         fn result(
             &self,
             task: &NodeTask,
-            dataset: &crate::runtime::MethodsPlsDataset,
+            dataset: &crate::runtime::NumericView,
             values: Vec<Vec<f64>>,
             artifact: Option<(ArtifactRef, HandleRef)>,
             partition: PredictionPartition,
@@ -2295,8 +2295,8 @@ mod pls_controller {
                 ));
             }
             let request = Self::request(task, provider, "x", false)?;
-            provider.preflight_methods_pls(&request)?;
-            let data = provider.methods_pls_data(&request)?;
+            provider.preflight_numeric_view(&request)?;
+            let data = provider.numeric_view(&request)?;
             data.validate_for(&request)?;
             match task.phase {
                 Phase::FitCv | Phase::Refit => {
@@ -2480,7 +2480,7 @@ mod pls_controller {
             sample_ids: &[crate::SampleId],
             expected_partition: PredictionPartition,
             label: &str,
-        ) -> Result<crate::runtime::MethodsPlsMatrix> {
+        ) -> Result<crate::runtime::NumericMatrix> {
             if specs.len() < 2 {
                 return Err(DagMlError::RuntimeValidation(format!(
                     "portable Methods Ridge {label} requires OOF predictions from at least two base producers"
@@ -2519,7 +2519,7 @@ mod pls_controller {
                     values.extend_from_slice(&spec.values[row]);
                 }
             }
-            let matrix = crate::runtime::MethodsPlsMatrix {
+            let matrix = crate::runtime::NumericMatrix {
                 values,
                 rows: sample_ids.len(),
                 cols,
@@ -2589,8 +2589,8 @@ mod pls_controller {
 
         fn fit(
             task: &NodeTask,
-            features: &crate::runtime::MethodsPlsMatrix,
-            targets: &crate::runtime::MethodsPlsMatrix,
+            features: &crate::runtime::NumericMatrix,
+            targets: &crate::runtime::NumericMatrix,
         ) -> Result<(Context, Model)> {
             let context = Context::new().map_err(|error| {
                 MethodsPlsController::native_error("ridge_context_create", error)
@@ -2610,7 +2610,7 @@ mod pls_controller {
         fn predict(
             context: &Context,
             model: &Model,
-            features: &crate::runtime::MethodsPlsMatrix,
+            features: &crate::runtime::NumericMatrix,
         ) -> Result<Vec<Vec<f64>>> {
             let x = MatrixRef::row_major(&features.values, features.rows, features.cols).map_err(
                 |error| MethodsPlsController::native_error("ridge_predict_features", error),
@@ -2629,7 +2629,7 @@ mod pls_controller {
             &self,
             task: &NodeTask,
             output: RidgePredictionOutput,
-            targets: Option<&crate::runtime::MethodsPlsMatrix>,
+            targets: Option<&crate::runtime::NumericMatrix>,
             artifact: Option<(ArtifactRef, HandleRef)>,
         ) -> Result<NodeResult> {
             let regression_targets = if task.phase == Phase::FitCv {
@@ -2849,8 +2849,8 @@ mod pls_controller {
             // port.  Ridge uses this view only to attest sample identity and
             // targets; its feature matrix is exclusively the declared OOF inputs.
             let request = MethodsPlsController::request(task, provider, "x_original", false)?;
-            provider.preflight_methods_pls(&request)?;
-            let data = provider.methods_pls_data(&request)?;
+            provider.preflight_numeric_view(&request)?;
+            let data = provider.numeric_view(&request)?;
             data.validate_for(&request)?;
             match task.phase {
                 Phase::FitCv => {

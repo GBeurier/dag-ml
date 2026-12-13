@@ -15,10 +15,10 @@ use dag_ml_core::build_native_predictor_facets;
 use dag_ml_core::{
     build_portable_refit_package_v3, derive_portable_full_refit_target_plan,
     execute_loaded_methods_portable_refit_replay_v3, execute_portable_full_refit,
-    ArtifactMaterializationRequest, ExecutionBundle, MethodsPlsDataset, MethodsPlsMatrix,
-    MethodsPortablePredictorReplayInput, MethodsPortableRefitReplayInputV3,
-    PortableFullRefitExecutionInput, PortableRefitPackageV3, PortableRefitPackageV3BuildInput,
-    PortableRefitRecipe, RuntimeArtifactStore, SampleId,
+    ArtifactMaterializationRequest, ExecutionBundle, MethodsPortablePredictorReplayInput,
+    MethodsPortableRefitReplayInputV3, NumericMatrix, NumericView, PortableFullRefitExecutionInput,
+    PortableRefitPackageV3, PortableRefitPackageV3BuildInput, PortableRefitRecipe,
+    RuntimeArtifactStore, SampleId,
 };
 use dag_ml_core::{
     calibrate_attached_training_replay_with_derived_context, execute_attached_training_replay,
@@ -27,8 +27,8 @@ use dag_ml_core::{
     ConformalMultiTargetPolicy, ConformalSmallSamplePolicy, DataBinding,
     DataMaterializationRequest, DataViewRequest, EnvelopeAttestedRuntimeDataProvider,
     ExternalDataPlanEnvelope, FittedArtifactMode, HandleKind, HandleRef, InMemoryArtifactStore,
-    InMemoryDataProvider, LoadedPredictor, LoadedPredictorReplayInput, MethodsPlsData,
-    MethodsPlsDataRequest, PortablePredictorPackage, RunId, RuntimeControllerRegistry,
+    InMemoryDataProvider, LoadedPredictor, LoadedPredictorReplayInput, NumericViewData,
+    NumericViewRequest, PortablePredictorPackage, RunId, RuntimeControllerRegistry,
     RuntimeDataProvider, SampleRelationSet, TrainingExecutionInput, TrainingInfluenceManifest,
     TrainingOutcome, TrainingReplayOutcome, TrainingReplayRequest, TrainingRequest,
 };
@@ -87,7 +87,7 @@ struct MethodsPredictInputJson {
 #[cfg(feature = "methods-optimizer")]
 pub(crate) struct MethodsInputProvider<P> {
     inner: P,
-    inputs: BTreeMap<String, MethodsPlsDataset>,
+    inputs: BTreeMap<String, NumericView>,
 }
 
 /// The W1 training lane's envelope-attested Methods provider.
@@ -200,30 +200,27 @@ impl RuntimeDataProvider for TrainingDataProvider {
         }
     }
 
-    fn methods_pls_capability(&self) -> dag_ml_core::Result<()> {
+    fn numeric_view_capability(&self) -> dag_ml_core::Result<()> {
         match self {
-            Self::Host(provider) => provider.methods_pls_capability(),
+            Self::Host(provider) => provider.numeric_view_capability(),
             #[cfg(feature = "methods-optimizer")]
-            Self::Methods(provider) => provider.methods_pls_capability(),
+            Self::Methods(provider) => provider.numeric_view_capability(),
         }
     }
 
-    fn preflight_methods_pls(&self, request: &MethodsPlsDataRequest) -> dag_ml_core::Result<()> {
+    fn preflight_numeric_view(&self, request: &NumericViewRequest) -> dag_ml_core::Result<()> {
         match self {
-            Self::Host(provider) => provider.preflight_methods_pls(request),
+            Self::Host(provider) => provider.preflight_numeric_view(request),
             #[cfg(feature = "methods-optimizer")]
-            Self::Methods(provider) => provider.preflight_methods_pls(request),
+            Self::Methods(provider) => provider.preflight_numeric_view(request),
         }
     }
 
-    fn methods_pls_data(
-        &self,
-        request: &MethodsPlsDataRequest,
-    ) -> dag_ml_core::Result<MethodsPlsData> {
+    fn numeric_view(&self, request: &NumericViewRequest) -> dag_ml_core::Result<NumericViewData> {
         match self {
-            Self::Host(provider) => provider.methods_pls_data(request),
+            Self::Host(provider) => provider.numeric_view(request),
             #[cfg(feature = "methods-optimizer")]
-            Self::Methods(provider) => provider.methods_pls_data(request),
+            Self::Methods(provider) => provider.numeric_view(request),
         }
     }
 }
@@ -233,7 +230,7 @@ impl PyMethodsPlsTrainingProvider {
     fn attested(
         bindings: Vec<DataBinding>,
         envelopes: BTreeMap<String, ExternalDataPlanEnvelope>,
-        inputs: BTreeMap<String, MethodsPlsDataset>,
+        inputs: BTreeMap<String, NumericView>,
     ) -> dag_ml_core::Result<Self> {
         let mut raw = InMemoryDataProvider::new(dag_ml_core::ControllerId::new(
             PY_DATA_PROVIDER_CONTROLLER_ID,
@@ -252,7 +249,7 @@ impl<P: RuntimeDataProvider> MethodsInputProvider<P> {
     pub(crate) fn new(
         inner: P,
         bindings: &[DataBinding],
-        inputs: BTreeMap<String, MethodsPlsDataset>,
+        inputs: BTreeMap<String, NumericView>,
     ) -> dag_ml_core::Result<Self> {
         let expected_keys = bindings
             .iter()
@@ -285,11 +282,11 @@ impl<P: RuntimeDataProvider> MethodsInputProvider<P> {
     }
 
     fn dataset_for_view(
-        dataset: &MethodsPlsDataset,
+        dataset: &NumericView,
         sample_ids: &[SampleId],
         require_targets: bool,
         label: &str,
-    ) -> dag_ml_core::Result<MethodsPlsDataset> {
+    ) -> dag_ml_core::Result<NumericView> {
         let index_by_id = dataset
             .sample_ids
             .iter()
@@ -306,7 +303,7 @@ impl<P: RuntimeDataProvider> MethodsInputProvider<P> {
                 })
             })
             .collect::<dag_ml_core::Result<Vec<_>>>()?;
-        let select = |matrix: &MethodsPlsMatrix| MethodsPlsMatrix {
+        let select = |matrix: &NumericMatrix| NumericMatrix {
             values: indices
                 .iter()
                 .flat_map(|index| {
@@ -326,7 +323,7 @@ impl<P: RuntimeDataProvider> MethodsInputProvider<P> {
             }
             None => None,
         };
-        Ok(MethodsPlsDataset {
+        Ok(NumericView {
             y_validity_masks: None,
             sample_ids: sample_ids.to_vec(),
             x: select(&dataset.x),
@@ -335,7 +332,7 @@ impl<P: RuntimeDataProvider> MethodsInputProvider<P> {
         })
     }
 
-    fn data_for(&self, request: &MethodsPlsDataRequest) -> dag_ml_core::Result<MethodsPlsData> {
+    fn data_for(&self, request: &NumericViewRequest) -> dag_ml_core::Result<NumericViewData> {
         request.validate()?;
         if !matches!(
             request.phase,
@@ -382,7 +379,7 @@ impl<P: RuntimeDataProvider> MethodsInputProvider<P> {
             )?),
             None => None,
         };
-        Ok(MethodsPlsData {
+        Ok(NumericViewData {
             fit: Self::dataset_for_view(dataset, fit_ids, requires_targets, "fit")?,
             prediction,
         })
@@ -438,18 +435,15 @@ impl<P: RuntimeDataProvider> RuntimeDataProvider for MethodsInputProvider<P> {
         self.inner.cv_test_cohort(binding)
     }
 
-    fn methods_pls_capability(&self) -> dag_ml_core::Result<()> {
+    fn numeric_view_capability(&self) -> dag_ml_core::Result<()> {
         Ok(())
     }
 
-    fn preflight_methods_pls(&self, request: &MethodsPlsDataRequest) -> dag_ml_core::Result<()> {
+    fn preflight_numeric_view(&self, request: &NumericViewRequest) -> dag_ml_core::Result<()> {
         self.data_for(request).map(|_| ())
     }
 
-    fn methods_pls_data(
-        &self,
-        request: &MethodsPlsDataRequest,
-    ) -> dag_ml_core::Result<MethodsPlsData> {
+    fn numeric_view(&self, request: &NumericViewRequest) -> dag_ml_core::Result<NumericViewData> {
         self.data_for(request)
     }
 }
@@ -1303,7 +1297,7 @@ pub fn execute_methods_cv_refit_terminal_predict_json(
 #[derive(Debug)]
 struct StrictMethodsTerminalFacadeInputs {
     predict_envelope: ExternalDataPlanEnvelope,
-    predict_dataset: MethodsPlsDataset,
+    predict_dataset: NumericView,
     selector: dag_ml_core::TerminalPredictionSelector,
 }
 
@@ -1682,9 +1676,9 @@ fn validate_strict_methods_terminal_facade_contract(
     training_envelopes: &BTreeMap<String, ExternalDataPlanEnvelope>,
     relations: &SampleRelationSet,
     training_influence: &TrainingInfluenceManifest,
-    training_inputs: &BTreeMap<String, MethodsPlsDataset>,
+    training_inputs: &BTreeMap<String, NumericView>,
     predict_envelope: &ExternalDataPlanEnvelope,
-    predict_dataset: &MethodsPlsDataset,
+    predict_dataset: &NumericView,
     selector: &dag_ml_core::TerminalPredictionSelector,
     warnings: &[String],
     diagnostics: &BTreeMap<String, serde_json::Value>,
@@ -2071,7 +2065,7 @@ fn operator_is_strict_pls(operator: Option<&serde_json::Value>) -> bool {
 #[cfg(feature = "methods-optimizer")]
 fn methods_predict_dataset_from_json(
     input: MethodsPredictInputJson,
-) -> dag_ml_core::Result<MethodsPlsDataset> {
+) -> dag_ml_core::Result<NumericView> {
     methods_dataset_from_json(
         MethodsTrainingInputJson {
             sample_ids: input.sample_ids,
@@ -2092,7 +2086,7 @@ fn execute_attached_methods_terminal_prediction(
     training_result: &TrainingResult,
     package: &PortablePredictorPackage,
     predict_envelope: &ExternalDataPlanEnvelope,
-    predict_dataset: MethodsPlsDataset,
+    predict_dataset: NumericView,
     selector: &dag_ml_core::TerminalPredictionSelector,
     terminal_run_id: &RunId,
 ) -> PyResult<dag_ml_core::TerminalPredictionExecution> {
@@ -2520,29 +2514,28 @@ fn methods_hpo_controller_id(
 pub(crate) fn methods_dataset_from_json(
     input: MethodsTrainingInputJson,
     require_targets: bool,
-) -> dag_ml_core::Result<MethodsPlsDataset> {
-    let rows_to_matrix =
-        |rows: Vec<Vec<f64>>, label: &str| -> dag_ml_core::Result<MethodsPlsMatrix> {
-            let row_count = rows.len();
-            let columns = rows.first().map(Vec::len).unwrap_or(0);
-            if row_count == 0 || columns == 0 || rows.iter().any(|row| row.len() != columns) {
-                return Err(dag_ml_core::DagMlError::RuntimeValidation(format!(
-                    "native Methods training input `{label}` is not a non-empty rectangular matrix"
-                )));
-            }
-            let values = rows.into_iter().flatten().collect::<Vec<_>>();
-            Ok(MethodsPlsMatrix {
-                values,
-                rows: row_count,
-                cols: columns,
-            })
-        };
+) -> dag_ml_core::Result<NumericView> {
+    let rows_to_matrix = |rows: Vec<Vec<f64>>, label: &str| -> dag_ml_core::Result<NumericMatrix> {
+        let row_count = rows.len();
+        let columns = rows.first().map(Vec::len).unwrap_or(0);
+        if row_count == 0 || columns == 0 || rows.iter().any(|row| row.len() != columns) {
+            return Err(dag_ml_core::DagMlError::RuntimeValidation(format!(
+                "native Methods training input `{label}` is not a non-empty rectangular matrix"
+            )));
+        }
+        let values = rows.into_iter().flatten().collect::<Vec<_>>();
+        Ok(NumericMatrix {
+            values,
+            rows: row_count,
+            cols: columns,
+        })
+    };
     let sample_ids = input
         .sample_ids
         .into_iter()
         .map(SampleId::new)
         .collect::<dag_ml_core::Result<Vec<_>>>()?;
-    let dataset = MethodsPlsDataset {
+    let dataset = NumericView {
         y_validity_masks: None,
         sample_ids,
         x: rows_to_matrix(input.x, "x")?,
@@ -2971,11 +2964,10 @@ mod tests {
 
     #[cfg(feature = "methods-optimizer")]
     use dag_ml_core::{
-        methods_pls_predict_feature_content_fingerprint, MethodsPlsDataset, MethodsPlsMatrix,
-        NodeId, PortablePredictorPackage, PredictCohort, PredictCohortRole,
-        TerminalPredictionSelector, TrainingReplayRequest,
-        EXTERNAL_DATA_PLAN_ENVELOPE_SCHEMA_VERSION_V2, PORTABLE_PREDICTOR_PACKAGE_SCHEMA_VERSION,
-        TRAINING_REPLAY_REQUEST_SCHEMA_VERSION,
+        methods_pls_predict_feature_content_fingerprint, NodeId, NumericMatrix, NumericView,
+        PortablePredictorPackage, PredictCohort, PredictCohortRole, TerminalPredictionSelector,
+        TrainingReplayRequest, EXTERNAL_DATA_PLAN_ENVELOPE_SCHEMA_VERSION_V2,
+        PORTABLE_PREDICTOR_PACKAGE_SCHEMA_VERSION, TRAINING_REPLAY_REQUEST_SCHEMA_VERSION,
     };
     use dag_ml_core::{
         ArtifactId, ArtifactRef, ControllerCapability, ControllerFitScope, CvArtifactRetention,
@@ -3342,19 +3334,19 @@ mod tests {
     #[cfg(feature = "methods-optimizer")]
     #[test]
     fn methods_training_views_follow_scheduler_identities_not_host_positions() {
-        let dataset = MethodsPlsDataset {
+        let dataset = NumericView {
             y_validity_masks: None,
             sample_ids: vec![
                 SampleId::new("sample:a").unwrap(),
                 SampleId::new("sample:b").unwrap(),
                 SampleId::new("sample:c").unwrap(),
             ],
-            x: MethodsPlsMatrix {
+            x: NumericMatrix {
                 values: vec![1.0, 2.0, 3.0],
                 rows: 3,
                 cols: 1,
             },
-            y: Some(MethodsPlsMatrix {
+            y: Some(NumericMatrix {
                 values: vec![10.0, 20.0, 30.0],
                 rows: 3,
                 cols: 1,
@@ -3798,7 +3790,7 @@ mod tests {
 
             let mut wide_predict_input = fixture.predict_input.clone();
             wide_predict_input["x"] = serde_json::json!([[5.0, 0.0, 9.0], [6.0, 1.0, 8.0]]);
-            let wide_matrix = MethodsPlsMatrix {
+            let wide_matrix = NumericMatrix {
                 values: vec![5.0, 0.0, 9.0, 6.0, 1.0, 8.0],
                 rows: 2,
                 cols: 3,
@@ -5010,13 +5002,13 @@ mod tests {
                 "target_names": ["protein"]
             }
         });
-        let predict_dataset = MethodsPlsDataset {
+        let predict_dataset = NumericView {
             y_validity_masks: None,
             sample_ids: vec![
                 SampleId::new("sample:predict:1").unwrap(),
                 SampleId::new("sample:predict:2").unwrap(),
             ],
-            x: MethodsPlsMatrix {
+            x: NumericMatrix {
                 values: vec![5.0, 0.0, 6.0, 1.0],
                 rows: 2,
                 cols: 2,

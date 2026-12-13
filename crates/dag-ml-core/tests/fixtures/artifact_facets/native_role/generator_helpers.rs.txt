@@ -171,7 +171,7 @@ impl RuntimeDataProvider for AttestedProvider {
         ))
     }
 
-    fn methods_pls_capability(&self) -> Result<()> {
+    fn numeric_view_capability(&self) -> Result<()> {
         if self.methods_pls_enabled {
             Ok(())
         } else {
@@ -181,8 +181,8 @@ impl RuntimeDataProvider for AttestedProvider {
         }
     }
 
-    fn methods_pls_data(&self, request: &MethodsPlsDataRequest) -> Result<MethodsPlsData> {
-        self.methods_pls_capability()?;
+    fn numeric_view(&self, request: &NumericViewRequest) -> Result<NumericViewData> {
+        self.numeric_view_capability()?;
         if self.fail_methods_hpo_trial_id.is_some_and(|trial_id| {
             request
                 .variant_id
@@ -205,7 +205,7 @@ impl RuntimeDataProvider for AttestedProvider {
         let rows = |view: &DataProviderViewSpec,
                     include_targets: bool,
                     prediction_targets: bool|
-         -> Result<MethodsPlsDataset> {
+         -> Result<NumericView> {
             // Replay PREDICT deliberately delegates the new cohort to the
             // provider, so it has no training-fold sample-id list.  This
             // fixture treats an absent Predict view selection as its current
@@ -245,15 +245,15 @@ impl RuntimeDataProvider for AttestedProvider {
                 }
             }
             let row_count = sample_ids.len();
-            Ok(MethodsPlsDataset {
+            Ok(NumericView {
                 y_validity_masks: None,
                 sample_ids,
-                x: MethodsPlsMatrix {
+                x: NumericMatrix {
                     values: x,
                     rows: row_count,
                     cols: self.methods_pls_feature_count,
                 },
-                y: include_targets.then_some(MethodsPlsMatrix {
+                y: include_targets.then_some(NumericMatrix {
                     values: y,
                     rows: row_count,
                     cols: 1,
@@ -261,7 +261,7 @@ impl RuntimeDataProvider for AttestedProvider {
                 target_names: vec!["protein".to_string()],
             })
         };
-        Ok(MethodsPlsData {
+        Ok(NumericViewData {
             fit: rows(&request.fit_view, request.phase != Phase::Predict, false)?,
             prediction: request
                 .prediction_view

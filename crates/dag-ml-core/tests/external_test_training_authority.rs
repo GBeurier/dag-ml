@@ -1241,7 +1241,7 @@ mod native_owner_replay {
 
     // The b1 producer projects the IO matrix's f32 cells to f64. These are
     // the same frozen identity-keyed rows; no prediction values are fabricated.
-    fn dataset(input: &str, targets: Vec<String>) -> MethodsPlsDataset {
+    fn dataset(input: &str, targets: Vec<String>) -> NumericView {
         let value: serde_json::Value = serde_json::from_str(input).unwrap();
         let source = &value["dataset"]["sources"][0];
         assert_eq!(source["name"].as_str(), Some("spectra"));
@@ -1263,9 +1263,9 @@ mod native_owner_replay {
                 row.iter().map(|v| f64::from(v.as_f64().unwrap() as f32))
             })
             .collect();
-        let dataset = MethodsPlsDataset {
+        let dataset = NumericView {
             sample_ids: ids,
-            x: MethodsPlsMatrix {
+            x: NumericMatrix {
                 rows: rows.len(),
                 cols,
                 values,

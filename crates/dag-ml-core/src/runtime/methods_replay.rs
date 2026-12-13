@@ -22,8 +22,8 @@ use crate::replay::{
 };
 #[cfg(feature = "methods-optimizer")]
 use crate::runtime::{
-    DataMaterializationRequest, DataViewRequest, MethodsPlsData, MethodsPlsDataRequest,
-    MethodsPlsDataset, MethodsPlsMatrix, RuntimeControllerRegistry, RuntimeDataProvider,
+    DataMaterializationRequest, DataViewRequest, NumericMatrix, NumericView, NumericViewData,
+    NumericViewRequest, RuntimeControllerRegistry, RuntimeDataProvider,
 };
 #[cfg(feature = "methods-optimizer")]
 use crate::training::{LoadedPredictor, PortablePredictorPackage};
@@ -43,7 +43,7 @@ pub struct MethodsPortablePredictorReplayInput<'a> {
     pub package: &'a PortablePredictorPackage,
     pub request: &'a TrainingReplayRequest,
     pub data_envelopes: &'a BTreeMap<String, ExternalDataPlanEnvelope>,
-    pub methods_inputs: &'a BTreeMap<String, MethodsPlsDataset>,
+    pub methods_inputs: &'a BTreeMap<String, NumericView>,
     pub runtime: MethodsRuntime,
     pub outcome_id: String,
     pub run_id: RunId,
@@ -65,7 +65,7 @@ pub struct MethodsPortableRefitReplayInputV3<'a> {
     pub package: &'a PortableRefitPackageV3,
     pub request: &'a TrainingReplayRequest,
     pub data_envelopes: &'a BTreeMap<String, ExternalDataPlanEnvelope>,
-    pub methods_inputs: &'a BTreeMap<String, MethodsPlsDataset>,
+    pub methods_inputs: &'a BTreeMap<String, NumericView>,
     pub runtime: MethodsRuntime,
     pub supplemental_controllers: RuntimeControllerRegistry,
     pub outcome_id: String,
@@ -169,7 +169,7 @@ pub fn execute_loaded_methods_portable_refit_replay_v3(
 #[cfg(feature = "methods-optimizer")]
 pub(crate) struct MethodsPortableReplayProvider {
     inner: InMemoryDataProvider,
-    inputs: BTreeMap<String, MethodsPlsDataset>,
+    inputs: BTreeMap<String, NumericView>,
     cohort_sample_ids: BTreeMap<String, Vec<SampleId>>,
 }
 
@@ -177,7 +177,7 @@ pub(crate) struct MethodsPortableReplayProvider {
 impl MethodsPortableReplayProvider {
     pub(crate) fn new(
         envelopes: BTreeMap<String, ExternalDataPlanEnvelope>,
-        inputs: BTreeMap<String, MethodsPlsDataset>,
+        inputs: BTreeMap<String, NumericView>,
     ) -> Result<Self> {
         let mut inner = InMemoryDataProvider::new(ControllerId::new(
             "controller:dagml.methods.portable-replay-provider",
@@ -214,10 +214,7 @@ impl MethodsPortableReplayProvider {
         })
     }
 
-    fn dataset_for_view(
-        dataset: &MethodsPlsDataset,
-        sample_ids: &[SampleId],
-    ) -> Result<MethodsPlsDataset> {
+    fn dataset_for_view(dataset: &NumericView, sample_ids: &[SampleId]) -> Result<NumericView> {
         let index_by_id = dataset
             .sample_ids
             .iter()
@@ -232,7 +229,7 @@ impl MethodsPortableReplayProvider {
                 ))
             }))
             .collect::<Result<Vec<_>>>()?;
-        let select = |matrix: &MethodsPlsMatrix| MethodsPlsMatrix {
+        let select = |matrix: &NumericMatrix| NumericMatrix {
             values: indices
                 .iter()
                 .flat_map(|index| {
@@ -243,7 +240,7 @@ impl MethodsPortableReplayProvider {
             rows: indices.len(),
             cols: matrix.cols,
         };
-        Ok(MethodsPlsDataset {
+        Ok(NumericView {
             y_validity_masks: None,
             sample_ids: sample_ids.to_vec(),
             x: select(&dataset.x),
@@ -252,7 +249,7 @@ impl MethodsPortableReplayProvider {
         })
     }
 
-    fn data_for(&self, request: &MethodsPlsDataRequest) -> Result<MethodsPlsData> {
+    fn data_for(&self, request: &NumericViewRequest) -> Result<NumericViewData> {
         request.validate()?;
         if request.phase != Phase::Predict {
             return Err(DagMlError::RuntimeValidation(
@@ -272,7 +269,7 @@ impl MethodsPortableReplayProvider {
                 ))
             })?,
         };
-        Ok(MethodsPlsData {
+        Ok(NumericViewData {
             fit: Self::dataset_for_view(dataset, ids)?,
             prediction: None,
         })
@@ -297,15 +294,15 @@ impl RuntimeDataProvider for MethodsPortableReplayProvider {
         self.inner.predict_cohort(binding, phase)
     }
 
-    fn methods_pls_capability(&self) -> Result<()> {
+    fn numeric_view_capability(&self) -> Result<()> {
         Ok(())
     }
 
-    fn preflight_methods_pls(&self, request: &MethodsPlsDataRequest) -> Result<()> {
+    fn preflight_numeric_view(&self, request: &NumericViewRequest) -> Result<()> {
         self.data_for(request).map(|_| ())
     }
 
-    fn methods_pls_data(&self, request: &MethodsPlsDataRequest) -> Result<MethodsPlsData> {
+    fn numeric_view(&self, request: &NumericViewRequest) -> Result<NumericViewData> {
         self.data_for(request)
     }
 }
@@ -317,7 +314,7 @@ mod cohort_identity_tests {
     use crate::runtime::{DataProviderViewSpec, DataRequestPartition};
     use crate::{NodeId, ObservationId, SampleRelation, SampleRelationSet};
 
-    fn fixture() -> (MethodsPortableReplayProvider, MethodsPlsDataRequest) {
+    fn fixture() -> (MethodsPortableReplayProvider, NumericViewRequest) {
         let node = NodeId::new("model:base").unwrap();
         let relations = SampleRelationSet {
             records: vec![
@@ -356,12 +353,12 @@ mod cohort_identity_tests {
             metadata: BTreeMap::new(),
         };
         let key = data_binding_requirement_key(&node, "x");
-        let dataset = MethodsPlsDataset {
+        let dataset = NumericView {
             y_validity_masks: None,
             sample_ids: ["sample:unused", "sample:one", "sample:two"]
                 .map(|id| SampleId::new(id).unwrap())
                 .to_vec(),
-            x: MethodsPlsMatrix {
+            x: NumericMatrix {
                 rows: 3,
                 cols: 1,
                 values: vec![99.0, 3.0, 8.0],
@@ -374,7 +371,7 @@ mod cohort_identity_tests {
             BTreeMap::from([(key, dataset)]),
         )
         .unwrap();
-        let request = MethodsPlsDataRequest {
+        let request = NumericViewRequest {
             node_id: node,
             phase: Phase::Predict,
             variant_id: None,
@@ -404,7 +401,7 @@ mod cohort_identity_tests {
         provider.inputs.get_mut("model:base.x").unwrap().sample_ids[2] =
             SampleId::new("predict.foreign").unwrap();
         let error = provider
-            .preflight_methods_pls(&request)
+            .preflight_numeric_view(&request)
             .unwrap_err()
             .to_string();
         assert!(error.contains("sample:two") && error.contains("absent from its attested input"));
@@ -413,7 +410,7 @@ mod cohort_identity_tests {
     #[test]
     fn predict_fallback_reindexes_permuted_rows_and_keeps_explicit_subset_views() {
         let (mut provider, mut request) = fixture();
-        let expected = provider.methods_pls_data(&request).unwrap().fit;
+        let expected = provider.numeric_view(&request).unwrap().fit;
         assert_eq!(
             expected.sample_ids,
             ["sample:two", "sample:one"].map(|id| SampleId::new(id).unwrap())
@@ -422,9 +419,9 @@ mod cohort_identity_tests {
         let dataset = provider.inputs.get_mut("model:base.x").unwrap();
         dataset.sample_ids.reverse();
         dataset.x.values.reverse();
-        assert_eq!(provider.methods_pls_data(&request).unwrap().fit, expected);
+        assert_eq!(provider.numeric_view(&request).unwrap().fit, expected);
         request.fit_view.sample_ids = Some(vec![SampleId::new("sample:one").unwrap()]);
-        let subset = provider.methods_pls_data(&request).unwrap().fit;
+        let subset = provider.numeric_view(&request).unwrap().fit;
         assert_eq!(subset.x.values, vec![3.0]);
         assert_eq!(subset.sample_ids, request.fit_view.sample_ids.unwrap());
     }

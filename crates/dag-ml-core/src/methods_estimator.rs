@@ -43,8 +43,8 @@ use crate::n4m_roles::{n4m_host_controller_specs, N4mRole, METHODS_ESTIMATOR_FIT
 use crate::runtime::{
     refit_artifact_input_key, ArtifactBackend, ArtifactMaterializationRequest, ArtifactRef,
     AugmentationMix, ClassificationProbabilityBlock, FitObservation, HandleKind, HandleRef,
-    LineageRecord, MethodsPlsDataset, MethodsPlsMatrix, NativeEstimatorDescriptorV1, NodeResult,
-    NodeTask, PredictionBlock, PredictionPartition, RegressionTargetBlock, RuntimeController,
+    LineageRecord, NativeEstimatorDescriptorV1, NodeResult, NodeTask, NumericMatrix, NumericView,
+    PredictionBlock, PredictionPartition, RegressionTargetBlock, RuntimeController,
     RuntimeControllerRegistry, RuntimeDataProvider, NATIVE_ESTIMATOR_ARTIFACT_KIND,
     NATIVE_ESTIMATOR_DESCRIPTOR_SCHEMA_VERSION_V1, NATIVE_ESTIMATOR_DESCRIPTOR_TYPE_V1,
     NATIVE_ESTIMATOR_FORMAT_N4ME,
@@ -376,9 +376,9 @@ fn inspect_descriptor(
 /// `TrainPool`, `Final`) read `fit_scoring`, so no candidate is scored on
 /// augmented rows.
 struct FeatureSet {
-    fit: MethodsPlsDataset,
-    prediction: Option<MethodsPlsDataset>,
-    fit_scoring: Option<MethodsPlsDataset>,
+    fit: NumericView,
+    prediction: Option<NumericView>,
+    fit_scoring: Option<NumericView>,
     /// The fit rows hold targets mixed by an appending augmenter; a
     /// classifier refuses them (no probability-target contract).
     mixed_targets: bool,
@@ -585,7 +585,7 @@ impl NodeMethod {
             .map_err(|error| native_error("create", error))
     }
 
-    fn fit(&self, context: &Context, data: &MethodsPlsDataset) -> Result<Estimator> {
+    fn fit(&self, context: &Context, data: &NumericView) -> Result<Estimator> {
         if data.y.is_none()
             && ["y", "labels"].iter().any(|input| {
                 self.info
@@ -787,7 +787,7 @@ fn positional_value(
 
 /// Class ids of a single integral target column. Class ids cross the ABI
 /// unchanged, so a fitted N4ME state predicts the dataset's own labels.
-pub(crate) fn class_labels(data: &MethodsPlsDataset, method_id: &str) -> Result<Vec<i64>> {
+pub(crate) fn class_labels(data: &NumericView, method_id: &str) -> Result<Vec<i64>> {
     let invalid = || {
         DagMlError::RuntimeValidation(format!(
             "native Methods method `{method_id}` requires one target column of integral class ids"
@@ -809,10 +809,7 @@ pub(crate) fn class_labels(data: &MethodsPlsDataset, method_id: &str) -> Result<
 }
 
 /// Rows of `first` followed by the rows of `second` it does not already hold.
-pub(crate) fn union_rows(
-    first: &MethodsPlsDataset,
-    second: &MethodsPlsDataset,
-) -> MethodsPlsDataset {
+pub(crate) fn union_rows(first: &NumericView, second: &NumericView) -> NumericView {
     let seen = first.sample_ids.iter().collect::<BTreeSet<_>>();
     let extra = second
         .sample_ids
@@ -820,12 +817,12 @@ pub(crate) fn union_rows(
         .map(|sample_id| !seen.contains(sample_id))
         .collect::<Vec<_>>();
     let second = keep_rows(second, &extra);
-    let join = |left: &MethodsPlsMatrix, right: &MethodsPlsMatrix| MethodsPlsMatrix {
+    let join = |left: &NumericMatrix, right: &NumericMatrix| NumericMatrix {
         values: [left.values.as_slice(), right.values.as_slice()].concat(),
         rows: left.rows + right.rows,
         cols: left.cols,
     };
-    MethodsPlsDataset {
+    NumericView {
         y_validity_masks: if first.y_validity_masks.is_some() || second.y_validity_masks.is_some() {
             Some(
                 [first, &second]
@@ -851,21 +848,21 @@ pub(crate) fn union_rows(
     }
 }
 
-fn matrix(values: &MethodsPlsMatrix) -> Result<MatrixRef<'_>> {
+fn matrix(values: &NumericMatrix) -> Result<MatrixRef<'_>> {
     MatrixRef::row_major(&values.values, values.rows, values.cols)
         .map_err(|error| native_error("matrix_view", error))
 }
 
-fn owned(matrix: n4m::Matrix) -> MethodsPlsMatrix {
-    MethodsPlsMatrix {
+fn owned(matrix: n4m::Matrix) -> NumericMatrix {
+    NumericMatrix {
         values: matrix.data,
         rows: matrix.rows,
         cols: matrix.cols,
     }
 }
 
-fn with_features(dataset: &MethodsPlsDataset, x: MethodsPlsMatrix) -> MethodsPlsDataset {
-    MethodsPlsDataset {
+fn with_features(dataset: &NumericView, x: NumericMatrix) -> NumericView {
+    NumericView {
         y_validity_masks: dataset.y_validity_masks.clone(),
         sample_ids: dataset.sample_ids.clone(),
         x,
@@ -874,8 +871,8 @@ fn with_features(dataset: &MethodsPlsDataset, x: MethodsPlsMatrix) -> MethodsPls
     }
 }
 
-pub(crate) fn keep_rows(dataset: &MethodsPlsDataset, keep: &[bool]) -> MethodsPlsDataset {
-    let select = |matrix: &MethodsPlsMatrix| MethodsPlsMatrix {
+pub(crate) fn keep_rows(dataset: &NumericView, keep: &[bool]) -> NumericView {
+    let select = |matrix: &NumericMatrix| NumericMatrix {
         values: matrix
             .values
             .chunks(matrix.cols)
@@ -886,7 +883,7 @@ pub(crate) fn keep_rows(dataset: &MethodsPlsDataset, keep: &[bool]) -> MethodsPl
         rows: keep.iter().filter(|keep| **keep).count(),
         cols: matrix.cols,
     };
-    MethodsPlsDataset {
+    NumericView {
         y_validity_masks: dataset.y_validity_masks.as_ref().map(|masks| {
             masks
                 .iter()
@@ -908,16 +905,16 @@ pub(crate) fn keep_rows(dataset: &MethodsPlsDataset, keep: &[bool]) -> MethodsPl
     }
 }
 
-fn target_column(rows: &MethodsPlsDataset, index: usize) -> Result<MethodsPlsDataset> {
+fn target_column(rows: &NumericView, index: usize) -> Result<NumericView> {
     if index >= rows.target_names.len() {
         return Err(DagMlError::RuntimeValidation(
             "native_target_index exceeds target schema".into(),
         ));
     }
-    Ok(MethodsPlsDataset {
+    Ok(NumericView {
         sample_ids: rows.sample_ids.clone(),
         x: rows.x.clone(),
-        y: rows.y.as_ref().map(|y| MethodsPlsMatrix {
+        y: rows.y.as_ref().map(|y| NumericMatrix {
             rows: y.rows,
             cols: 1,
             values: y.values.chunks(y.cols).map(|row| row[index]).collect(),
@@ -1093,8 +1090,8 @@ impl MethodsEstimatorController {
                 && task.node_plan.kind.is_data_refit_step()
                 && !self.requires_refit_target(&task.node_plan)?;
             let request = MethodsPlsController::request(task, provider, "x", feature_only)?;
-            provider.preflight_methods_pls(&request)?;
-            let mut data = provider.methods_pls_data(&request)?;
+            provider.preflight_numeric_view(&request)?;
+            let mut data = provider.numeric_view(&request)?;
             if request.feature_only && request.identity.is_none() {
                 data.fit.y = None;
                 data.fit.y_validity_masks = None;
@@ -1373,7 +1370,7 @@ impl MethodsEstimatorController {
             Phase::Predict => (self.hydrated_estimator(task, &context, method)?, None),
             phase => return Err(unsupported_phase(task, phase)),
         };
-        let apply = |dataset: &MethodsPlsDataset| -> Result<MethodsPlsDataset> {
+        let apply = |dataset: &NumericView| -> Result<NumericView> {
             let x = matrix(&dataset.x)?;
             let transformed = operator_clock(|| estimator.transform(&context, x))
                 .map_err(|error| native_error("transform", error))?;
@@ -1417,7 +1414,7 @@ impl MethodsEstimatorController {
                     .as_ref()
                     .filter(|masks| masks.iter().any(|row| row.contains(&false)));
                 let y_required = method.info.inputs.get("y").is_some_and(|v| v == "required");
-                let apply = |rows: &MethodsPlsDataset, with_y: bool| -> Result<Vec<bool>> {
+                let apply = |rows: &NumericView, with_y: bool| -> Result<Vec<bool>> {
                     let y = if with_y {
                         rows.y.as_ref().map(matrix).transpose()?
                     } else {
@@ -1700,13 +1697,12 @@ impl MethodsEstimatorController {
                         &fit.sample_ids,
                         mixing.as_deref(),
                     )?;
-                    let stack =
-                        |base: &MethodsPlsMatrix, rows: &MethodsPlsMatrix| MethodsPlsMatrix {
-                            values: [base.values.as_slice(), rows.values.as_slice()].concat(),
-                            rows: base.rows + rows.rows,
-                            cols: base.cols,
-                        };
-                    let appended = MethodsPlsDataset {
+                    let stack = |base: &NumericMatrix, rows: &NumericMatrix| NumericMatrix {
+                        values: [base.values.as_slice(), rows.values.as_slice()].concat(),
+                        rows: base.rows + rows.rows,
+                        cols: base.cols,
+                    };
+                    let appended = NumericView {
                         y_validity_masks: fit
                             .y_validity_masks
                             .as_ref()
@@ -1765,7 +1761,7 @@ impl MethodsEstimatorController {
         }
         let selected;
         let features = if let Some(index) = method.target_index {
-            let project = |rows: &MethodsPlsDataset| {
+            let project = |rows: &NumericView| {
                 if matches!(task.phase, Phase::Predict | Phase::Explain)
                     && rows.y.is_none()
                     && rows.target_names.len() == 1
@@ -1903,7 +1899,7 @@ impl MethodsEstimatorController {
         method: &NodeMethod,
         context: &Context,
         estimator: &Estimator,
-        rows: &MethodsPlsDataset,
+        rows: &NumericView,
         partition: PredictionPartition,
         prediction_port: &str,
         scores: &mut Scores,
@@ -2071,7 +2067,7 @@ impl RuntimeController for MethodsEstimatorController {
             _ => {}
         }
         let binding = &task.data_binding;
-        let request = crate::MethodsPlsDataRequest {
+        let request = crate::NumericViewRequest {
             node_id: binding.node_id.clone(),
             phase: Phase::Plan,
             variant_id: None,
@@ -2092,8 +2088,8 @@ impl RuntimeController for MethodsEstimatorController {
             },
             prediction_view: None,
         };
-        provider.preflight_methods_pls(&request)?;
-        let data = provider.methods_pls_data(&request)?;
+        provider.preflight_numeric_view(&request)?;
+        let data = provider.numeric_view(&request)?;
         data.validate_for(&request)?;
         let rows = &data.fit;
         // Target-missing samples are never placed in a fold.
@@ -2396,8 +2392,7 @@ mod tests {
     use crate::plan::{build_execution_plan, CampaignSpec, ExecutionPlan};
     use crate::runtime::{
         BundleReplayExecution, DataMaterializationRequest, DataViewRequest, InMemoryArtifactStore,
-        MethodsPlsData, MethodsPlsDataRequest, RunContext, RuntimeArtifactStore,
-        SequentialScheduler,
+        NumericViewData, NumericViewRequest, RunContext, RuntimeArtifactStore, SequentialScheduler,
     };
     use crate::training::TrainingDataIdentity;
     use crate::{BundleId, FoldId, FoldPartitionMode, NodeId, RunId, SampleId};
@@ -2420,10 +2415,10 @@ mod tests {
         let first_run = RunId::new("run:first").unwrap();
         let second_run = RunId::new("run:second").unwrap();
         let features = Arc::new(FeatureSet {
-            fit: MethodsPlsDataset {
+            fit: NumericView {
                 y_validity_masks: None,
                 sample_ids: vec![SampleId::new("a").unwrap()],
-                x: MethodsPlsMatrix {
+                x: NumericMatrix {
                     values: vec![1.0],
                     rows: 1,
                     cols: 1,
@@ -2572,21 +2567,21 @@ mod tests {
             }
         }
 
-        fn dataset(&self, ids: &[SampleId]) -> MethodsPlsDataset {
+        fn dataset(&self, ids: &[SampleId]) -> NumericView {
             let rows = ids.iter().map(|id| &self.train[id]).collect::<Vec<_>>();
-            MethodsPlsDataset {
+            NumericView {
                 y_validity_masks: ids.iter().any(|id| self.masked.contains(id)).then(|| {
                     ids.iter()
                         .map(|id| vec![!self.masked.contains(id)])
                         .collect()
                 }),
                 sample_ids: ids.to_vec(),
-                x: MethodsPlsMatrix {
+                x: NumericMatrix {
                     values: rows.iter().flat_map(|(x, _)| x.iter().copied()).collect(),
                     rows: rows.len(),
                     cols: rows[0].0.len(),
                 },
-                y: Some(MethodsPlsMatrix {
+                y: Some(NumericMatrix {
                     values: rows.iter().map(|(_, y)| *y).collect(),
                     rows: rows.len(),
                     cols: 1,
@@ -2649,17 +2644,17 @@ mod tests {
                 .map(|_| self.train.keys().cloned().collect()))
         }
 
-        fn methods_pls_capability(&self) -> Result<()> {
+        fn numeric_view_capability(&self) -> Result<()> {
             Ok(())
         }
 
-        fn methods_pls_data(&self, request: &MethodsPlsDataRequest) -> Result<MethodsPlsData> {
+        fn numeric_view(&self, request: &NumericViewRequest) -> Result<NumericViewData> {
             if request.phase == Phase::Predict {
-                return Ok(MethodsPlsData {
-                    fit: MethodsPlsDataset {
+                return Ok(NumericViewData {
+                    fit: NumericView {
                         y_validity_masks: None,
                         sample_ids: self.predict.iter().map(|(id, _)| id.clone()).collect(),
-                        x: MethodsPlsMatrix {
+                        x: NumericMatrix {
                             values: self.predict.iter().flat_map(|(_, x)| x.clone()).collect(),
                             rows: self.predict.len(),
                             cols: self.predict[0].1.len(),
@@ -2683,7 +2678,7 @@ mod tests {
                 fit.y = None;
                 fit.target_names.clear();
             }
-            Ok(MethodsPlsData {
+            Ok(NumericViewData {
                 fit,
                 prediction: request
                     .prediction_view
@@ -3337,7 +3332,7 @@ mod tests {
                 noise().0,
                 Some(&params),
                 &FitInputs::new(
-                    matrix(&MethodsPlsMatrix {
+                    matrix(&NumericMatrix {
                         values: raw_x.concat(),
                         rows: raw_x.len(),
                         cols: raw_x[0].len(),
@@ -4025,7 +4020,7 @@ mod tests {
                 .iter()
                 .map(|id| self.x[row_index(id)].clone())
                 .collect::<Vec<_>>();
-            let x = MethodsPlsMatrix {
+            let x = NumericMatrix {
                 values: rows.concat(),
                 rows: rows.len(),
                 cols: rows[0].len(),
@@ -5938,7 +5933,7 @@ mod tests {
         // reference spectrum) and PLS fit on the augmented rows; every surface
         // is predicted on raw rows through that learned MSC state.
         let context = Context::new().unwrap();
-        let procedure = |method: &str, named: &[(&str, ParamValue)], data: &MethodsPlsDataset| {
+        let procedure = |method: &str, named: &[(&str, ParamValue)], data: &NumericView| {
             let mut params = Params::new(&context, method).unwrap();
             for (name, value) in named {
                 params.set(name, value).unwrap();
@@ -5984,7 +5979,7 @@ mod tests {
                 .y(matrix(augmented.y.as_ref().unwrap()).unwrap()),
         )
         .unwrap();
-        let transform = |data: &MethodsPlsDataset| {
+        let transform = |data: &NumericView| {
             with_features(
                 data,
                 owned(msc.transform(&context, matrix(&data.x).unwrap()).unwrap()),
@@ -6247,16 +6242,16 @@ mod mask_contract_tests {
 
     #[test]
     fn target_projection_and_observed_row_selection_preserve_identity_and_masks() {
-        let rows = MethodsPlsDataset {
+        let rows = NumericView {
             sample_ids: (0..3)
                 .map(|i| SampleId::new(format!("s{i}")).unwrap())
                 .collect(),
-            x: MethodsPlsMatrix {
+            x: NumericMatrix {
                 rows: 3,
                 cols: 1,
                 values: vec![10., 20., 30.],
             },
-            y: Some(MethodsPlsMatrix {
+            y: Some(NumericMatrix {
                 rows: 3,
                 cols: 2,
                 values: vec![1., 11., 2., 0., 0., 13.],
@@ -6609,12 +6604,12 @@ struct MethodsFeatureJoinController {
 }
 
 /// Copy columns only after every branch agrees on population and targets.
-fn join_feature_datasets(branches: &[&MethodsPlsDataset]) -> Result<MethodsPlsDataset> {
+fn join_feature_datasets(branches: &[&NumericView]) -> Result<NumericView> {
     let first = branches
         .first()
         .ok_or_else(|| DagMlError::RuntimeValidation("feature join requires inputs".into()))?;
     let same_targets =
-        |left: &Option<MethodsPlsMatrix>, right: &Option<MethodsPlsMatrix>| match (left, right) {
+        |left: &Option<NumericMatrix>, right: &Option<NumericMatrix>| match (left, right) {
             (None, None) => true,
             (Some(a), Some(b)) => {
                 a.rows == b.rows
@@ -6657,7 +6652,7 @@ fn join_feature_datasets(branches: &[&MethodsPlsDataset]) -> Result<MethodsPlsDa
     }
     Ok(with_features(
         first,
-        MethodsPlsMatrix {
+        NumericMatrix {
             rows: first.x.rows,
             cols,
             values,
@@ -6848,17 +6843,17 @@ mod feature_join_alignment_tests {
 
     #[test]
     fn join_refuses_permuted_branch_ids_and_never_recycles_targets_or_masks() {
-        let data = MethodsPlsDataset {
+        let data = NumericView {
             sample_ids: vec![
                 crate::SampleId::new("b").unwrap(),
                 crate::SampleId::new("a").unwrap(),
             ],
-            x: MethodsPlsMatrix {
+            x: NumericMatrix {
                 rows: 2,
                 cols: 1,
                 values: vec![1., 2.],
             },
-            y: Some(MethodsPlsMatrix {
+            y: Some(NumericMatrix {
                 rows: 2,
                 cols: 1,
                 values: vec![4., 5.],

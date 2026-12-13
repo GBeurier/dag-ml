@@ -1404,8 +1404,8 @@ mod tests {
         methods_estimator_host_controller_specs, register_methods_estimator_controllers,
     };
     use crate::runtime::{
-        DataMaterializationRequest, DataViewRequest, HandleKind, HandleRef, MethodsPlsData,
-        MethodsPlsDataRequest, MethodsPlsDataset, MethodsPlsMatrix,
+        DataMaterializationRequest, DataViewRequest, HandleKind, HandleRef, NumericMatrix,
+        NumericView, NumericViewData, NumericViewRequest,
     };
     use crate::training::TrainingDataIdentity;
     use crate::ControllerId;
@@ -1438,21 +1438,21 @@ mod tests {
     }
 
     impl Provider {
-        fn dataset(&self, ids: &[SampleId]) -> MethodsPlsDataset {
+        fn dataset(&self, ids: &[SampleId]) -> NumericView {
             let rows = ids.iter().map(|id| &self.rows[id]).collect::<Vec<_>>();
             let masks = self
                 .masked
                 .as_ref()
                 .map(|masked| ids.iter().map(|id| vec![id != masked]).collect::<Vec<_>>());
-            MethodsPlsDataset {
+            NumericView {
                 y_validity_masks: masks,
                 sample_ids: ids.to_vec(),
-                x: MethodsPlsMatrix {
+                x: NumericMatrix {
                     values: rows.iter().flat_map(|(x, _)| x.clone()).collect(),
                     rows: rows.len(),
                     cols: rows[0].0.len(),
                 },
-                y: Some(MethodsPlsMatrix {
+                y: Some(NumericMatrix {
                     values: ids
                         .iter()
                         .zip(&rows)
@@ -1509,7 +1509,7 @@ mod tests {
             Ok(Some(identity))
         }
 
-        fn methods_pls_capability(&self) -> Result<()> {
+        fn numeric_view_capability(&self) -> Result<()> {
             Ok(())
         }
 
@@ -1520,7 +1520,7 @@ mod tests {
             Ok(self.relations.clone())
         }
 
-        fn methods_pls_data(&self, request: &MethodsPlsDataRequest) -> Result<MethodsPlsData> {
+        fn numeric_view(&self, request: &NumericViewRequest) -> Result<NumericViewData> {
             let fit = request.fit_view.sample_ids.clone().unwrap();
             let predict = request
                 .prediction_view
@@ -1532,7 +1532,7 @@ mod tests {
                 fit.clone(),
                 predict.clone(),
             ));
-            Ok(MethodsPlsData {
+            Ok(NumericViewData {
                 fit: self.dataset(&fit),
                 prediction: (!predict.is_empty()).then(|| self.dataset(&predict)),
             })

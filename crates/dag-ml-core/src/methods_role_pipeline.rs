@@ -450,7 +450,7 @@ impl MethodsNativeRegressionController {
         context: &Context,
         model: &RolePipeline,
         steps: Vec<Value>,
-        data: &MethodsPlsDataset,
+        data: &NumericView,
         names: Vec<String>,
     ) -> Result<(ArtifactRef, HandleRef)> {
         let saved = Payload {
@@ -531,8 +531,8 @@ impl RuntimeController for MethodsNativeRegressionController {
             preflight_pipeline_steps_for(&steps, self.terminal())?;
         }
         let request = MethodsPlsController::request(task, provider, "x", false)?;
-        provider.preflight_methods_pls(&request)?;
-        let data = provider.methods_pls_data(&request)?;
+        provider.preflight_numeric_view(&request)?;
+        let data = provider.numeric_view(&request)?;
         data.validate_for(&request)?;
         let context = Context::new().map_err(failure)?;
         let names = (0..data.fit.x.cols)
@@ -907,7 +907,7 @@ impl RuntimeController for MethodsNativeRegressionController {
         Ok(())
     }
 }
-fn matrix(m: &MethodsPlsMatrix) -> Result<MatrixRef<'_>> {
+fn matrix(m: &NumericMatrix) -> Result<MatrixRef<'_>> {
     MatrixRef::row_major(&m.values, m.rows, m.cols).map_err(failure)
 }
 

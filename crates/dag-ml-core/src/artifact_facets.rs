@@ -2952,7 +2952,7 @@ fn check_replay_cohort_targets(
 #[cfg(feature = "methods-optimizer")]
 mod facet_methods {
     use super::*;
-    use crate::runtime::{MethodsPlsDataset, RuntimeControllerRegistry};
+    use crate::runtime::{NumericView, RuntimeControllerRegistry};
 
     /// One trusted owner snapshot projection. Both fields MUST come from the
     /// same actual IO/DMD snapshot, with owner projection/feature order checked
@@ -2961,7 +2961,7 @@ mod facet_methods {
     /// not executable admission; the frozen/admitted types have private fields.
     pub struct MethodsFacetBinding {
         pub envelope: crate::ExternalDataPlanEnvelope,
-        pub dataset: MethodsPlsDataset,
+        pub dataset: NumericView,
     }
 
     /// Consuming trusted Rust owner boundary. Implement this on the actual
@@ -2976,7 +2976,7 @@ mod facet_methods {
     /// public fields, setters, loose-map constructor, or post-admission provider.
     pub struct FrozenMethodsFacetCohort {
         envelopes: BTreeMap<String, crate::ExternalDataPlanEnvelope>,
-        datasets: BTreeMap<String, MethodsPlsDataset>,
+        datasets: BTreeMap<String, NumericView>,
     }
 
     impl FacetReplayCohort for FrozenMethodsFacetCohort {
