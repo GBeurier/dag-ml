@@ -454,9 +454,22 @@ impl ControllerRegistry {
             return Ok(manifest.clone());
         }
 
+        let native_reference = node
+            .operator
+            .as_ref()
+            .and_then(|operator| OperatorDescriptor::from_value(operator).reference)
+            .filter(|reference| reference.starts_with(crate::N4M_OPERATOR_REF_PREFIX));
         let mut candidates = self
             .manifests
             .values()
+            .filter(|manifest| {
+                native_reference.is_none_or(|reference| {
+                    manifest
+                        .operator_selectors
+                        .iter()
+                        .any(|selector| selector.refs.contains(reference))
+                })
+            })
             .filter_map(|manifest| controller_candidate(manifest, node))
             .collect::<Vec<_>>();
         candidates.sort_by(|left, right| {
@@ -470,6 +483,12 @@ impl ControllerRegistry {
                 })
         });
         let Some(first) = candidates.first() else {
+            if let Some(reference) = native_reference {
+                return Err(DagMlError::Planning(format!(
+                    "node `{}` has no controller for exact native reference `{reference}` and kind {:?}",
+                    node.id, node.kind
+                )));
+            }
             return Err(DagMlError::Planning(format!(
                 "no controller registered for node `{}` kind {:?}",
                 node.id, node.kind

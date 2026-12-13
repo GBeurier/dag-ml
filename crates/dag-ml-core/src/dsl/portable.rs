@@ -2,7 +2,7 @@
 use super::*;
 use serde_json::{json, Map, Value};
 
-/// The qualified Methods 1.5 cohort uses the n4m 0.5 binding's ABI 2.24 floor.
+/// The Methods 1.7 profile uses the n4m 0.7 binding's ABI 2.29 floor.
 /// This ABI floor does not qualify private numerical snapshots sharing that ABI.
 pub const PORTABLE_RUN_METHODS_MIN_ABI: (u32, u32) =
     (crate::METHODS_ABI_MAJOR, crate::METHODS_RUNTIME_ABI_MINOR);
@@ -105,8 +105,10 @@ fn method(class: &str) -> Option<&str> {
         "sklearn.cross_decomposition.PLSRegression"
         | "sklearn.cross_decomposition._pls.PLSRegression"
         | "n4m.PLS"
-        | "n4m.PLSRegression"
-        | "models.pls.pls_fit_simple" => "models.pls.pls_regression",
+        | "n4m.PLSRegression" => "models.pls.pls_regression",
+        "n4m.SimplePLS" => "models.pls.pls_fit_simple",
+        "vsn" => "preprocessing.scatter.vsn",
+        "n4m.CorrelationWeightedSNV" => "preprocessing.scatter.correlation_weighted_snv",
         "n4m.LSNV" | "preprocessing.local_snv" => "preprocessing.scatter.local_snv",
         "n4m.RNV" | "preprocessing.robust_snv" => "preprocessing.scatter.robust_snv",
         "n4m.AreaNormalization" | "preprocessing.area_normalization" => {
@@ -131,8 +133,29 @@ fn method(class: &str) -> Option<&str> {
         "n4m.NPLS" => "models.specialized.tensor_pls",
         "n4m.MBPLS" => "models.multiblock.mb_pls",
         "n4m.GroupSparsePLS" => "models.sparse.group_sparse_pls",
-        _ => class.strip_prefix("n4m:")?,
+        _ => canonical_method(class).filter(|id| crate::is_portable_method_id(id))?,
     })
+}
+
+fn canonical_method(class: &str) -> Option<&str> {
+    if let Some(id) = class.strip_prefix("n4m:") {
+        return Some(id);
+    }
+    let (family, _) = class.split_once('.')?;
+    matches!(
+        family,
+        "aom_pop"
+            | "augmentation"
+            | "diagnostics"
+            | "filters"
+            | "model_selection"
+            | "models"
+            | "preprocessing"
+            | "selection"
+            | "splitters"
+            | "utilities"
+    )
+    .then_some(class)
 }
 
 /// Complete no-fit regression admission, shared by preview, Rust execution,
@@ -484,12 +507,25 @@ fn admit(value: &Value, classification_allowed: bool) -> Result<PortableLinearAd
             splitter = Some(json!({"type":"KennardStone","params":{"test_size":size}}));
             continue;
         }
-        let mut id = if terminal
+        if matches!(
+            class,
+            "n4m.SparsePLS" | "sparse_pls" | "pls_fit_simple" | "continuum" | "spa"
+        ) {
+            return Err(refuse(&path, format!("ambiguous historical alias `{class}`; declare an exact Methods catalog ID and its parameters")));
+        }
+        let mut id = if matches!(class, "vsn" | "n4m.VSN") && params.contains_key("eps") {
+            keys(&params, &["eps"], &format!("{path}.params"))?;
+            "preprocessing.scatter.correlation_weighted_snv".to_string()
+        } else if class == "n4m.VSN" {
+            return Err(refuse(&path, "ambiguous historical VSN alias; declare preprocessing.scatter.vsn or preprocessing.scatter.correlation_weighted_snv"));
+        } else if terminal
             && classification_allowed
-            && matches!(
-                class,
-                "n4m.SparsePLSDA" | "pls4all.sklearn.SparsePLSDAClassifier"
-            ) {
+            && (canonical_method(class) == Some(SPARSE_PLS_DA)
+                || matches!(
+                    class,
+                    "n4m.SparsePLSDA" | "pls4all.sklearn.SparsePLSDAClassifier"
+                ))
+        {
             classification = true;
             SPARSE_PLS_DA.to_string()
         } else if class == "n4m.Selector" {
@@ -515,6 +551,9 @@ fn admit(value: &Value, classification_allowed: bool) -> Result<PortableLinearAd
             if method.starts_with("selection.") {
                 method
             } else {
+                if method == "spa_select" && !params.contains_key("profile") {
+                    return Err(refuse(&path, "ambiguous historical SPA alias; declare selection.spa with an explicit profile"));
+                }
                 let name = method
                     .strip_suffix("_select")
                     .ok_or_else(|| refuse(&path, "Selector requires a named native selector"))?;
@@ -525,13 +564,15 @@ fn admit(value: &Value, classification_allowed: bool) -> Result<PortableLinearAd
                 .ok_or_else(|| refuse(&path, format!("unsupported profile/operator {class}")))?
                 .to_string()
         };
-        if id == "models.pls.pls_regression"
+        if canonical_method(class).is_none()
+            && id == "models.pls.pls_regression"
             && params.get("algo").and_then(Value::as_str) == Some("opls_nipals")
         {
             params.remove("algo");
             id = "models.pls.opls".into();
         }
-        if id == "models.pls.pls_regression"
+        if canonical_method(class).is_none()
+            && id == "models.pls.pls_regression"
             && params.get("algo").and_then(Value::as_str) == Some("pcr_svd")
         {
             params.remove("algo");
@@ -740,13 +781,30 @@ fn admit(value: &Value, classification_allowed: bool) -> Result<PortableLinearAd
             "preprocessing.baselines.detrend" => defaults(&mut params, json!({"polyorder":1})),
             "preprocessing.scatter.emsc" => defaults(&mut params, json!({"degree":2})),
             "selection.spa" => {
-                defaults(&mut params, json!({"n_components":2}));
+                if canonical_method(class).is_none()
+                    && params.contains_key("top_k")
+                    && !params.contains_key("profile")
+                {
+                    return Err(refuse(&path, "ambiguous historical SPA top_k; declare selection.spa with an explicit profile"));
+                }
+            }
+            "models.regularized.continuum_regression" if params.contains_key("tau") => {
+                return Err(refuse(
+                    &path,
+                    "historical continuum tau is ambiguous; explicitly choose alpha and root_stop",
+                ));
+            }
+            "models.sparse.group_sparse_pls" if params.contains_key("group_lambda") => {
+                return Err(refuse(
+                    &path,
+                    "historical group_lambda is ambiguous; explicitly choose keep_groups and mode",
+                ));
             }
             "models.regularized.ridge" => defaults(&mut params, json!({"alpha":1.0})),
             id if classification && id == SPARSE_PLS_DA => {
                 keys(
                     &params,
-                    &["n_components", "sparsity_lambda"],
+                    &["n_components", "sparsity_lambda", "select", "classifier"],
                     &format!("{path}.model.params"),
                 )?;
                 defaults(
@@ -994,11 +1052,60 @@ mod portable_tests {
         }
     }
     #[test]
+    fn qualification_preserves_exact_method_ids_and_refuses_ambiguous_migrations() {
+        for (alias, exact) in [
+            ("models.pls.pls_fit_simple", "models.pls.pls_fit_simple"),
+            ("n4m:models.pls.pls_fit_simple", "models.pls.pls_fit_simple"),
+            ("n4m.SimplePLS", "models.pls.pls_fit_simple"),
+            ("models.pls.pls_regression", "models.pls.pls_regression"),
+            ("models.sparse.sparse_simpls", "models.sparse.sparse_simpls"),
+            (
+                "models.regularized.continuum_regression",
+                "models.regularized.continuum_regression",
+            ),
+            ("models.sparse.sparse_pls_da", "models.sparse.sparse_pls_da"),
+        ] {
+            let pipeline = admit_portable_pipeline(&json!([{"model":{"class":alias}}])).unwrap();
+            assert_eq!(pipeline.recipe[0]["methodId"], exact);
+        }
+        for (step, exact) in [
+            (json!({"class":"vsn"}), "preprocessing.scatter.vsn"),
+            (
+                json!({"class":"vsn","params":{"eps":1e-10}}),
+                "preprocessing.scatter.correlation_weighted_snv",
+            ),
+            (
+                json!({"class":"n4m:preprocessing.scatter.vsn"}),
+                "preprocessing.scatter.vsn",
+            ),
+            (
+                json!({"class":"n4m:selection.spa","params":{"profile":"authors","m_min":2}}),
+                "selection.spa",
+            ),
+        ] {
+            let pipeline =
+                admit_portable_pipeline(&json!([step, {"model":{"class":"n4m.PLS"}}])).unwrap();
+            assert_eq!(pipeline.recipe[0]["methodId"], exact);
+        }
+        for steps in [
+            json!([{"model":{"class":"n4m.SparsePLS"}}]),
+            json!([{"model":{"class":"n4m.ContinuumRegression","params":{"tau":0.2}}}]),
+            json!([{"class":"n4m.VSN"}, {"model":{"class":"n4m.PLS"}}]),
+            json!([{"class":"n4m.Selector","params":{"method":"spa_select","n_components":2}}, {"model":{"class":"n4m.PLS"}}]),
+        ] {
+            assert!(admit_portable_pipeline(&steps)
+                .unwrap_err()
+                .to_string()
+                .contains("ambiguous"));
+        }
+    }
+
+    #[test]
     fn selector_and_generic_native_steps_stay_admitted_before_the_classifier() {
         // Width is the Methods classifier's admission on its actual terminal
         // input; the owner neither whitelists transforms nor infers widths.
         let admitted = admit_portable_pipeline(&json!({"pipeline":[{"class":"n4m.SNV"},
-            {"class":"n4m.Selector","params":{"method":"spa_select","n_components":4}},
+            {"class":"n4m.Selector","params":{"method_id":"selection.spa","n_components":4}},
             {"class":"n4m:preprocessing.scatter.msc"},
             {"model":{"class":"n4m.SparsePLSDA"},"_range_":[1,6,1],"param":"n_components"}]}))
         .unwrap();
@@ -1755,7 +1862,7 @@ mod feature_graph_admission_tests {
         }
         let group = admit_portable_pipeline(
             &json!([{"class":"n4m.SNV"},{"model":{"class":"n4m.GroupSparsePLS",
-            "params":{"group_assignment":[0, 0, 1, 1],"group_lambda":0.2,"n_components":2}}}]),
+            "params":{"group_assignment":[0, 0, 1, 1],"keep_groups":[1],"n_components":2}}}]),
         )
         .unwrap();
         assert_eq!(group.profile, PORTABLE_FEATURE_PROFILE);
@@ -1764,7 +1871,7 @@ mod feature_graph_admission_tests {
             group.candidates[0]["fit_inputs_v1"],
             json!({"feature_groups":[0, 0, 1, 1]})
         );
-        assert_eq!(group.candidates[0]["group_lambda"], json!(0.2));
+        assert_eq!(group.candidates[0]["keep_groups"], json!([1]));
         // Without the aliases both entry points keep the linear admission.
         let plain = json!([{"model":{"class":"n4m.MBPLS","params":{"n_components":2}}}]);
         assert_eq!(
@@ -1794,7 +1901,7 @@ mod feature_graph_admission_tests {
                 "$.pipeline[0].train_augmentation: train augmentation + feature_branch",
             ),
             (
-                json!([gaussian, {"class":"n4m.Selector","params":{"method":"spa_select","n_components":4}}, pls]),
+                json!([gaussian, {"class":"n4m.Selector","params":{"method_id":"selection.spa","n_components":4}}, pls]),
                 "$.pipeline[1]: train augmentation + feature selector",
             ),
             (
