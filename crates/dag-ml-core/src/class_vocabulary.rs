@@ -101,7 +101,7 @@ pub(crate) fn classification_for_node(
 }
 
 /// Every row scope used to train this node, including nested and refit OOF fits.
-pub(crate) fn classification_training_scopes<'a>(
+pub fn classification_training_scopes<'a>(
     folds: &'a crate::FoldSet,
     nested: &'a [crate::runtime::NestedStackingCampaignPlan],
     node: &NodeId,
@@ -198,10 +198,8 @@ pub fn validate_class_vocabulary_plan(plan: &ExecutionPlan) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn validate_classification_block(
-    plan: &ExecutionPlan,
-    block: &PredictionBlock,
-) -> Result<()> {
+/// Check the declared class domain, order and prediction surface of a classifier.
+pub fn validate_classification_block(plan: &ExecutionPlan, block: &PredictionBlock) -> Result<()> {
     let Some(vocabulary) = classification_for_node(plan, &block.producer_node)? else {
         return Ok(());
     };

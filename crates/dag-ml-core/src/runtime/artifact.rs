@@ -1142,7 +1142,7 @@ pub fn generated_sample_id(
 
 /// Generated identities of an appending augmentation observation over its
 /// ordered fit view: one row per origin, in origin order.
-pub(crate) fn generated_sample_ids(
+pub fn generated_sample_ids(
     node_id: &NodeId,
     origins: &[SampleId],
     mixing: Option<&[AugmentationMix]>,

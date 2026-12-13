@@ -179,9 +179,7 @@ pub(crate) fn auxiliary_prediction_ports_for_node(
 /// Classifiers score labels and route distributions to OOF consumers. The DSL
 /// retains its historical reserved `oof` declaration; it is not a classifier
 /// output alias, and the signed classifier result validator refuses to emit it.
-pub(crate) fn classifier_auxiliary_prediction_ports(
-    declared: &[String],
-) -> Result<BTreeSet<String>> {
+pub fn classifier_auxiliary_prediction_ports(declared: &[String]) -> Result<BTreeSet<String>> {
     if !declared
         .iter()
         .map(String::as_str)

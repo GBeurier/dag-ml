@@ -528,7 +528,7 @@ pub fn validate_methods_abi_compatibility(
 /// from HPO provenance so a package can resume the exact same campaign while
 /// every graph, fold, controller, study and search-space binding remains
 /// attested independently.
-pub(crate) fn campaign_provenance_fingerprint(campaign: &CampaignSpec) -> crate::Result<String> {
+pub fn campaign_provenance_fingerprint(campaign: &CampaignSpec) -> crate::Result<String> {
     let mut canonical = campaign.clone();
     if let Some(serde_json::Value::Object(operation)) =
         canonical.metadata.get_mut("native_hpo_operation")
@@ -2385,12 +2385,12 @@ mod pls_controller {
     use super::*;
     use crate::runtime::{
         ArtifactBackend, ArtifactRef, HandleKind, HandleRef, LineageRecord, NodeResult, NodeTask,
-        NumericViewData, NumericViewRequest, PredictionBlock, PredictionInputSpec,
-        PredictionPartition, RegressionTargetBlock, RuntimeController, RuntimeDataProvider,
+        NumericViewData, NumericViewRequest, PredictionInputSpec, RuntimeController,
+        RuntimeDataProvider,
     };
     use crate::{
-        ArtifactId, ControllerId, DagMlError, LineageId, Phase, PredictionLevel, PredictionUnitId,
-        Result,
+        ArtifactId, ControllerId, DagMlError, LineageId, Phase, PredictionBlock, PredictionLevel,
+        PredictionPartition, PredictionUnitId, RegressionTargetBlock, Result,
     };
     use n4m::{Config, Context, MatrixRef, Model};
 

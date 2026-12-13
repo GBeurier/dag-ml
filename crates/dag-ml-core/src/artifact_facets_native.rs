@@ -131,7 +131,7 @@ fn native_records(
         }
         if artifact.backend != Some(ArtifactBackend::Raw)
             || artifact.size_bytes != Some(bytes.len() as u64)
-            || artifact.content_fingerprint.as_deref() != Some(sha256(bytes).as_str())
+            || artifact.content_fingerprint.as_deref() != Some(facet_sha256(bytes).as_str())
         {
             return Err(mismatch("native raw payload, size or fingerprint mismatch"));
         }
@@ -322,33 +322,7 @@ pub fn build_native_refit_facets(package_bytes: &[u8]) -> FacetResult<ArtifactFa
         .refit_package()
         .ok_or_else(|| error("expected refit package"))?;
     native_refit(package)?;
-    let mut export = ArtifactFacetExport::new();
-    export.add(
-        "recipe",
-        ArtifactFacetKind::Recipe,
-        owner_object(
-            FACET_GRAPH_SPEC,
-            1,
-            &package.outcome.effective_plan.graph_plan.graph,
-        )?,
-        Some("dagml/recipe.json"),
-    )?;
-    export.add(
-        "full_refit",
-        ArtifactFacetKind::FullRefit,
-        proof.clone(),
-        Some("dagml/full_refit.json"),
-    )?;
-    export.add("refit_run", ArtifactFacetKind::Run, proof.clone(), None)?;
-    export.add_raw_members(
-        "full_refit",
-        &package.outcome.execution_bundle.raw_artifact_payloads,
-    )?;
-    export.link(ArtifactFacetRelation::RecipeOf, "recipe", "full_refit");
-    export.link(ArtifactFacetRelation::RecipeOf, "recipe", "refit_run");
-    export.link(ArtifactFacetRelation::ProducedBy, "full_refit", "refit_run");
-    export.validate()?;
-    Ok(export)
+    build_standalone_refit_proofs(proof)
 }
 
 fn native_proof(id: &str, version: u32, bytes: &[u8]) -> FacetResult<ValidatedOwnerArtifact> {
@@ -445,7 +419,6 @@ pub fn validate_selected_native_closure(
                         .ok_or_else(|| unsupported_payload(actual.content_type.id.clone()))?;
                 &actual_proof
             };
-            matches_proof(actual, proof)?;
             // Root/evidence bytes are exactly those supplied to the rebuilding
             // gate. Derived companions compare by owner identity, not JSON order.
             validate_facet_members(actual, proof, &members)?;
@@ -478,9 +451,15 @@ pub fn validate_selected_native_closure(
         .remove(root_id)
         .ok_or_else(|| error("missing rebuilt root proof"))?;
     let evidence = proofs.remove("evidence");
-    let (_, records, raw_artifact_payloads) =
-        model_closure(&root.payload).ok_or_else(|| error("expected native package"))?;
-    let runtime_requirements = native_requirements(records, raw_artifact_payloads)?;
+    let records = root
+        .predictor_package()
+        .map(|package| &package.execution_bundle.refit_artifacts)
+        .or_else(|| {
+            root.refit_package()
+                .map(|package| &package.outcome.execution_bundle.refit_artifacts)
+        })
+        .ok_or_else(|| error("expected native package"))?;
+    let runtime_requirements = native_requirements(records, raw_model_payloads(&root)?)?;
     let state_members = expected_facet_state_members(root_id, &root)?;
     Ok(NativePackageClosure {
         root,
@@ -504,7 +483,7 @@ mod tests {
             state.extend(value.to_le_bytes());
         }
         let raw = serde_json::to_vec(&json!({"state": state})).unwrap();
-        let digest = sha256(&raw);
+        let digest = facet_sha256(&raw);
         let record: crate::RefitArtifactRecord = serde_json::from_value(json!({
             "node_id":"model:n4mc", "controller_id":"controller:methods.python.multimodal.classification",
             "params_fingerprint":"a".repeat(64),
@@ -597,8 +576,8 @@ mod legacy_semantics_tests {
         package: &PortablePredictorPackage,
     ) -> FacetResult<ArtifactFacetExport> {
         build_native_predictor_facets(
-            &crate::stable_json::to_vec(outcome).unwrap(),
-            &crate::stable_json::to_vec(package).unwrap(),
+            &crate::stable_json_bytes(outcome).unwrap(),
+            &crate::stable_json_bytes(package).unwrap(),
         )
     }
 
@@ -652,7 +631,7 @@ mod legacy_semantics_tests {
             } else {
                 format!("opaque N4MM transport witness {index}").into_bytes()
             };
-            let fingerprint = sha256(&payload);
+            let fingerprint = facet_sha256(&payload);
             record.artifact.kind = if role {
                 "methods_role_pipeline"
             } else {
@@ -823,11 +802,11 @@ mod legacy_semantics_tests {
             let closure = selected(&export).unwrap();
             assert_eq!(
                 closure.root().original_bytes(),
-                crate::stable_json::to_vec(&package).unwrap()
+                crate::stable_json_bytes(&package).unwrap()
             );
             assert_eq!(
                 closure.evidence().unwrap().original_bytes(),
-                crate::stable_json::to_vec(&outcome).unwrap()
+                crate::stable_json_bytes(&outcome).unwrap()
             );
             assert_eq!(
                 closure.state_members().len(),
@@ -850,7 +829,7 @@ mod legacy_semantics_tests {
                     bytes,
                     &package.execution_bundle.raw_artifact_payloads[&state.artifact_id]
                 );
-                assert_eq!(state.sha256, sha256(bytes));
+                assert_eq!(state.sha256, facet_sha256(bytes));
                 assert_eq!(state.byte_length, bytes.len() as u64);
             }
             let mut missing = Members(export.members.clone());
@@ -919,7 +898,7 @@ mod legacy_semantics_tests {
             }
             let modified = serde_json::to_vec(&wrapper).unwrap();
             let mut record = original.clone();
-            let raw = sha256(&modified);
+            let raw = facet_sha256(&modified);
             record.artifact.uri = Some(format!("artifacts/{raw}.json"));
             record.artifact.content_fingerprint = Some(raw);
             record.artifact.size_bytes = Some(modified.len() as u64);
@@ -932,7 +911,7 @@ mod legacy_semantics_tests {
         wrapper["unexpected"] = json!(true);
         let modified = serde_json::to_vec(&wrapper).unwrap();
         let mut record = original.clone();
-        let raw = sha256(&modified);
+        let raw = facet_sha256(&modified);
         record.artifact.uri = Some(format!("artifacts/{raw}.json"));
         record.artifact.content_fingerprint = Some(raw);
         record.artifact.size_bytes = Some(modified.len() as u64);
@@ -1007,7 +986,7 @@ mod legacy_semantics_tests {
                 wrapper["steps"][0]["params"]["unplanned_alpha"] = json!(9);
             }
             let bytes = serde_json::to_vec(&wrapper).unwrap();
-            let raw = sha256(&bytes);
+            let raw = facet_sha256(&bytes);
             record.artifact.uri = Some(format!("artifacts/{raw}.json"));
             record.artifact.content_fingerprint = Some(raw);
             record.artifact.size_bytes = Some(bytes.len() as u64);
@@ -1205,8 +1184,8 @@ mod legacy_semantics_tests {
                 ArtifactLoadMode::NativePortable,
             )
             .unwrap();
-        let outcome_bytes = crate::stable_json::to_vec(&outcome).unwrap();
-        let package_bytes = crate::stable_json::to_vec(&package).unwrap();
+        let outcome_bytes = crate::stable_json_bytes(&outcome).unwrap();
+        let package_bytes = crate::stable_json_bytes(&package).unwrap();
         let error =
             crate::build_native_predictor_facets(&outcome_bytes, &package_bytes).unwrap_err();
         assert!(error.to_string().contains("OOF cache dependency"));
@@ -1253,7 +1232,7 @@ mod legacy_semantics_tests {
             .enumerate()
         {
             let payload = format!("n4mm retained-cache fixture {index}").into_bytes();
-            let fingerprint = sha256(&payload);
+            let fingerprint = facet_sha256(&payload);
             record.artifact.kind = "n4m_model".to_string();
             record.artifact.backend = Some(ArtifactBackend::Raw);
             record.artifact.uri = Some(format!("methods/retained-cache-{index}.n4mm"));
@@ -1303,7 +1282,7 @@ mod legacy_semantics_tests {
                 && entry.abi_min_minor == crate::hpo::METHODS_PLS_N4MM_MIN_ABI_MINOR));
         assert_eq!(
             export.members.get("dagml/prediction.json").unwrap(),
-            crate::stable_json::to_vec(outcome.portable_prediction_caches.as_ref().unwrap())
+            crate::stable_json_bytes(outcome.portable_prediction_caches.as_ref().unwrap())
                 .unwrap()
                 .as_slice(),
             "Some(nonempty) retains the exact historical owner cache JSON bytes"

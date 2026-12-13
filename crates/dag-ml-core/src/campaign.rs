@@ -50,7 +50,8 @@ pub fn campaign_fingerprint(spec: &CampaignFingerprintSpec) -> Result<String> {
     stable_json_fingerprint(spec)
 }
 
-pub(crate) fn stable_json_fingerprint<T: Serialize + ?Sized>(value: &T) -> Result<String> {
+/// Hash the same stable JSON bytes used for campaign and plan provenance.
+pub fn stable_json_fingerprint<T: Serialize + ?Sized>(value: &T) -> Result<String> {
     let json = crate::stable_json::to_vec(value)?;
     let digest = Sha256::digest(json);
     Ok(to_hex(&digest))

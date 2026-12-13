@@ -668,27 +668,28 @@ impl HpoExecutionContext<'_> {
     }
 }
 
+/// Typed campaign operation for a study controller's native HPO admission.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct NativeHpoDescriptor {
+pub struct NativeHpoDescriptor {
     #[serde(default = "native_hpo_v1")]
-    pub(crate) schema_version: u32,
+    pub schema_version: u32,
     #[serde(default)]
-    pub(crate) native_profile: Option<String>,
+    pub native_profile: Option<String>,
     operation_id: String,
-    pub(crate) study: HpoStudyConfig,
+    pub study: HpoStudyConfig,
     trials: u32,
     /// Optional complete portable predictor package from a previous,
     /// compatible campaign. A resume is accepted only after the package's
     /// cross-links validate through the replay-owned loader; callers cannot
     /// inject a free checkpoint, report, or proposal list here.
     #[serde(default)]
-    pub(crate) resume_package_json: Option<String>,
-    pub(crate) target_node_id: NodeId,
+    pub resume_package_json: Option<String>,
+    pub target_node_id: NodeId,
     /// Native parameter name -> direct model parameter key.  Nested paths are
     /// deliberately not accepted in v1: a candidate patch must remain a
     /// replayable ordinary model parameter override.
-    pub(crate) parameter_paths: BTreeMap<String, String>,
+    pub parameter_paths: BTreeMap<String, String>,
     #[serde(default)]
     scope: Option<String>,
     #[serde(default)]

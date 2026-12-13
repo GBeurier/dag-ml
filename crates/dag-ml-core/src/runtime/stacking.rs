@@ -20,27 +20,27 @@ pub(crate) enum NestedMetaKind {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct NestedStackingOuterScope {
+pub struct NestedStackingOuterScope {
     pub(crate) outer_fold_id: FoldId,
-    pub(crate) inner: crate::fold::NestedFoldSet,
+    pub inner: crate::fold::NestedFoldSet,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct NestedStackingCampaignPlan {
+pub struct NestedStackingCampaignPlan {
     pub(crate) meta_node_id: NodeId,
     pub(crate) kind: NestedMetaKind,
     /// The resolved policy used by every nested scope in this campaign.
     pub(crate) inner_cv: crate::fold::NestedCvSpec,
     /// Every dependency needed to produce base predictions for either the
     /// inner or outer scope. The meta node itself is deliberately excluded.
-    pub(crate) base_node_ids: BTreeSet<NodeId>,
+    pub base_node_ids: BTreeSet<NodeId>,
     /// Data-only dependencies to materialize again when a residual learner is
     /// scheduled separately from its base OOF producer.
     pub(crate) meta_data_node_ids: BTreeSet<NodeId>,
-    pub(crate) outer_scopes: Vec<NestedStackingOuterScope>,
+    pub outer_scopes: Vec<NestedStackingOuterScope>,
     /// Explicit, independently partitioned OOF preparation for meta REFIT.
     /// These folds never contribute to report-grade outer CV scores.
-    pub(crate) refit_fold_set: Option<FoldSet>,
+    pub refit_fold_set: Option<FoldSet>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -443,7 +443,7 @@ pub(crate) fn nested_stacking_campaign_plan(
 /// Independent terminal meta nodes are separate report-grade outputs of one
 /// graph. Each keeps its own nested OOF campaign and REFIT preparation; a
 /// terminal never silently wins merely because it appears last in the DSL.
-pub(crate) fn nested_stacking_campaign_plans(
+pub fn nested_stacking_campaign_plans(
     plan: &ExecutionPlan,
 ) -> Result<Vec<NestedStackingCampaignPlan>> {
     let mut requested = Vec::new();

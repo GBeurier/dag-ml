@@ -292,7 +292,7 @@ fn refusal(message: impl Into<String>) -> DagMlError {
 }
 
 /// Resolve the declared step parameters without interpreting the estimator.
-pub(crate) fn effective_pipeline_recipe(
+pub fn effective_pipeline_recipe(
     operator: &serde_json::Value,
     params: &BTreeMap<String, serde_json::Value>,
 ) -> Result<Vec<serde_json::Value>> {

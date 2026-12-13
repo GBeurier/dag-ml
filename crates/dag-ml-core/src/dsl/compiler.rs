@@ -2771,7 +2771,9 @@ pub(crate) fn apply_prediction_unit_contract(
     port.alignment_key = contract.alignment_key.clone();
     port.target_level = contract.target_level;
 }
-pub(crate) fn validate_branch_id(branch_id: &str) -> Result<()> {
+
+/// Validate a DSL branch identifier before constructing a branch.
+pub fn validate_branch_id(branch_id: &str) -> Result<()> {
     if branch_id.trim().is_empty() {
         return Err(DagMlError::GraphValidation(
             "pipeline DSL branch id must not be empty".to_string(),

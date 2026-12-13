@@ -161,35 +161,42 @@ impl From<DagMlError> for FacetRefusal {
 
 pub type FacetResult<T> = std::result::Result<T, FacetRefusal>;
 
-fn error(message: impl Into<String>) -> FacetRefusal {
-    FacetRefusal::InvalidStructure {
-        detail: message.into(),
+/// Construct the same structural, identity and payload refusals in external facet owners.
+pub mod facet_refusal {
+    use super::FacetRefusal;
+    pub fn error(message: impl Into<String>) -> FacetRefusal {
+        FacetRefusal::InvalidStructure {
+            detail: message.into(),
+        }
+    }
+    pub fn mismatch(message: impl Into<String>) -> FacetRefusal {
+        FacetRefusal::Mismatch {
+            detail: message.into(),
+        }
+    }
+    pub fn invalid_payload(message: impl Into<String>) -> FacetRefusal {
+        FacetRefusal::InvalidPayload {
+            detail: message.into(),
+        }
+    }
+    pub fn unsupported_payload(content_type: impl Into<String>) -> FacetRefusal {
+        FacetRefusal::UnsupportedPayload {
+            content_type: content_type.into(),
+        }
     }
 }
-fn mismatch(message: impl Into<String>) -> FacetRefusal {
-    FacetRefusal::Mismatch {
-        detail: message.into(),
-    }
-}
-fn invalid_payload(message: impl Into<String>) -> FacetRefusal {
-    FacetRefusal::InvalidPayload {
-        detail: message.into(),
-    }
-}
-fn unsupported_payload(content_type: impl Into<String>) -> FacetRefusal {
-    FacetRefusal::UnsupportedPayload {
-        content_type: content_type.into(),
-    }
-}
+use facet_refusal::*;
 
-fn nonempty(value: &str) -> FacetResult<()> {
+/// Require a nonempty identifier at the facet boundary.
+pub fn validate_facet_identifier(value: &str) -> FacetResult<()> {
     if value.trim().is_empty() {
         return Err(error("identifiers must not be empty"));
     }
     Ok(())
 }
 
-fn sha256(bytes: &[u8]) -> String {
+/// Return the lowercase SHA-256 digest used for physical facet members.
+pub fn facet_sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -222,7 +229,7 @@ impl FacetContentType {
     }
 
     pub fn validate(&self) -> FacetResult<()> {
-        nonempty(&self.id)?;
+        validate_facet_identifier(&self.id)?;
         if self.version == 0 {
             return Err(error("content type version must be positive"));
         }
@@ -249,7 +256,7 @@ impl OwnerIdentity {
             &self.fingerprint_profile,
             &self.fingerprint,
         ] {
-            nonempty(value)?;
+            validate_facet_identifier(value)?;
         }
         if self.schema_version == 0 {
             return Err(error("owner schema_version must be positive"));
@@ -438,8 +445,8 @@ impl ArtifactFacetGraph {
         let mut artifacts = BTreeMap::new();
         let mut members = BTreeSet::new();
         for artifact in &self.artifacts {
-            nonempty(&artifact.id)?;
-            nonempty(&artifact.owner)?;
+            validate_facet_identifier(&artifact.id)?;
+            validate_facet_identifier(&artifact.owner)?;
             artifact.content_type.validate()?;
             artifact.identity.validate()?;
             if artifact.owner != artifact.identity.owner {
@@ -457,7 +464,7 @@ impl ArtifactFacetGraph {
                         return Err(error("embedded root must occur in member_paths"));
                     }
                     for path in member_paths {
-                        nonempty(path)?;
+                        validate_facet_identifier(path)?;
                         if !members.insert(path) {
                             return Err(error("a member must belong to exactly one facet"));
                         }
@@ -471,7 +478,7 @@ impl ArtifactFacetGraph {
         }
         for artifact in &self.artifacts {
             if let Some(reference) = &artifact.requirements {
-                nonempty(&reference.artifact_id)?;
+                validate_facet_identifier(&reference.artifact_id)?;
                 if !artifacts.contains_key(reference.artifact_id.as_str()) {
                     return Err(error("undeclared requirements artifact"));
                 }
@@ -480,8 +487,8 @@ impl ArtifactFacetGraph {
         let mut ids = BTreeSet::new();
         let mut edges = BTreeSet::new();
         for link in &self.links {
-            nonempty(&link.id)?;
-            nonempty(&link.owner)?;
+            validate_facet_identifier(&link.id)?;
+            validate_facet_identifier(&link.owner)?;
             if !ids.insert(&link.id) {
                 return Err(error("duplicate link ID"));
             }
@@ -773,7 +780,7 @@ pub fn validate_owner_facet_bytes(
     Ok(Some(ValidatedOwnerArtifact {
         bytes: bytes.to_vec(),
         content_type: content.clone(),
-        raw_sha256: sha256(bytes),
+        raw_sha256: facet_sha256(bytes),
         identity: OwnerIdentity {
             owner: "dag-ml".into(),
             schema: content.id.clone(),
@@ -824,7 +831,7 @@ impl FacetLinkVerdict {
             reason: reason.into(),
         }
     }
-    fn comparison(equal: bool, reason: &str) -> Self {
+    pub fn comparison(equal: bool, reason: &str) -> Self {
         Self {
             status: if equal {
                 FacetSemanticStatus::Validated
@@ -915,7 +922,7 @@ fn payload_accepts_kind(payload: &OwnerPayload, kind: ArtifactFacetKind) -> bool
 }
 
 fn check_candidate_bytes(artifact: &ArtifactFacet, bytes: &[u8]) -> FacetResult<()> {
-    let raw = sha256(bytes);
+    let raw = facet_sha256(bytes);
     if artifact.identity.fingerprint_profile == "sha256.raw.v1" {
         check_sha256(&artifact.identity.fingerprint)?;
         if artifact.identity.fingerprint != raw {
@@ -1448,12 +1455,13 @@ pub struct FacetStateMember {
 fn raw_state_path(facet_id: &str, bytes: &[u8]) -> String {
     format!(
         "dagml/facets/{}/states/{}.bin",
-        sha256(facet_id.as_bytes()),
-        sha256(bytes)
+        facet_sha256(facet_id.as_bytes()),
+        facet_sha256(bytes)
     )
 }
 
-fn raw_model_payloads(
+/// Borrow the original fitted-state payloads of a validated outcome or package.
+pub fn raw_model_payloads(
     proof: &ValidatedOwnerArtifact,
 ) -> FacetResult<&BTreeMap<crate::ArtifactId, Vec<u8>>> {
     if let Some((_, _, raw)) = model_closure(&proof.payload) {
@@ -1475,14 +1483,14 @@ pub fn expected_facet_state_members(
     facet_id: &str,
     proof: &ValidatedOwnerArtifact,
 ) -> FacetResult<Vec<FacetStateMember>> {
-    nonempty(facet_id)?;
+    validate_facet_identifier(facet_id)?;
     raw_model_payloads(proof)?
         .iter()
         .map(|(id, bytes)| {
             Ok(FacetStateMember {
                 artifact_id: id.clone(),
                 member_path: raw_state_path(facet_id, bytes),
-                sha256: sha256(bytes),
+                sha256: facet_sha256(bytes),
                 byte_length: u64::try_from(bytes.len())
                     .map_err(|cause| error(cause.to_string()))?,
             })
@@ -1607,7 +1615,44 @@ pub fn build_training_artifact_facets_from_bytes(
     build_training_proofs(outcome, package)
 }
 
-fn build_training_proofs(
+/// Export a standalone child from its validated refit proof without a parent link.
+pub fn build_standalone_refit_proofs(
+    proof: ValidatedOwnerArtifact,
+) -> FacetResult<ArtifactFacetExport> {
+    let package = proof
+        .refit_package()
+        .ok_or_else(|| error("expected refit package"))?;
+    let mut export = ArtifactFacetExport::new();
+    export.add(
+        "recipe",
+        ArtifactFacetKind::Recipe,
+        owner_object(
+            FACET_GRAPH_SPEC,
+            1,
+            &package.outcome.effective_plan.graph_plan.graph,
+        )?,
+        Some("dagml/recipe.json"),
+    )?;
+    export.add(
+        "full_refit",
+        ArtifactFacetKind::FullRefit,
+        proof.clone(),
+        Some("dagml/full_refit.json"),
+    )?;
+    export.add("refit_run", ArtifactFacetKind::Run, proof.clone(), None)?;
+    export.add_raw_members(
+        "full_refit",
+        &package.outcome.execution_bundle.raw_artifact_payloads,
+    )?;
+    export.link(ArtifactFacetRelation::RecipeOf, "recipe", "full_refit");
+    export.link(ArtifactFacetRelation::RecipeOf, "recipe", "refit_run");
+    export.link(ArtifactFacetRelation::ProducedBy, "full_refit", "refit_run");
+    export.validate()?;
+    Ok(export)
+}
+
+/// Export a training outcome and its matched package from validated proofs.
+pub fn build_training_proofs(
     outcome_proof: ValidatedOwnerArtifact,
     package_proof: ValidatedOwnerArtifact,
 ) -> FacetResult<ArtifactFacetExport> {
@@ -2283,7 +2328,7 @@ pub(crate) mod role_payload {
                 "Python Methods RAW plugin requires its exact Python controller owner",
             );
         }
-        let raw = sha256(bytes);
+        let raw = facet_sha256(bytes);
         if artifact.content_fingerprint.as_deref() != Some(raw.as_str())
             || artifact.size_bytes != Some(bytes.len() as u64)
             || artifact.uri.as_deref() != Some(format!("artifacts/{raw}.json").as_str())
@@ -2445,7 +2490,7 @@ pub struct FacetModelStateInspection {
 pub fn inspect_facet_model_states(
     proof: &ValidatedOwnerArtifact,
 ) -> FacetResult<Vec<FacetModelStateInspection>> {
-    let records = model_records(&proof.payload)?;
+    let records = facet_model_records(proof)?;
     Ok(records
         .into_iter()
         .map(|record| FacetModelStateInspection {
@@ -2458,7 +2503,11 @@ pub fn inspect_facet_model_states(
         .collect())
 }
 
-fn model_records(payload: &OwnerPayload) -> FacetResult<Vec<&crate::RefitArtifactRecord>> {
+/// Borrow the fitted-state records in their validated model order.
+pub fn facet_model_records(
+    proof: &ValidatedOwnerArtifact,
+) -> FacetResult<Vec<&crate::RefitArtifactRecord>> {
+    let payload = &proof.payload;
     if let Some((_, records, _)) = model_closure(payload) {
         return Ok(records.iter().collect());
     }
@@ -2485,14 +2534,8 @@ pub fn inspect_facet_model_states_with_methods(
             source: Box::new(source),
         })?;
     let mut report = inspect_facet_model_states(proof)?;
-    let raw = if let Some((_, _, raw)) = model_closure(&proof.payload) {
-        raw
-    } else if let OwnerPayload::InitialRefit(package) = &proof.payload {
-        &package.raw_artifact_payloads
-    } else {
-        return Err(unsupported_payload("raw model closure"));
-    };
-    for (item, record) in report.iter_mut().zip(model_records(&proof.payload)?) {
+    let raw = raw_model_payloads(proof)?;
+    for (item, record) in report.iter_mut().zip(facet_model_records(proof)?) {
         if record.artifact.kind != "n4m_model" {
             item.verdict=FacetLinkVerdict::unverified("native facet inspector does not support this owner state family; bytes remain opaque");
             continue;
@@ -2775,6 +2818,19 @@ pub struct AdmittedFacetReplay<C> {
 }
 
 impl<C> AdmittedFacetReplay<C> {
+    /// Transfer the admitted proof, request, frozen inputs and envelope snapshot
+    /// together to an owner executor. There is no inverse public constructor.
+    pub fn into_parts(
+        self,
+    ) -> (
+        ValidatedOwnerArtifact,
+        FacetPredictRequest,
+        C,
+        BTreeMap<String, crate::ExternalDataPlanEnvelope>,
+    ) {
+        (self.root, self.request, self.cohort, self.envelopes)
+    }
+
     pub fn root_identity(&self) -> &OwnerIdentity {
         self.root.identity()
     }
@@ -3002,7 +3058,7 @@ mod facet_methods {
         let mut envelopes = BTreeMap::new();
         let mut datasets = BTreeMap::new();
         for (key, binding) in bindings {
-            nonempty(&key)?;
+            validate_facet_identifier(&key)?;
             binding.envelope.validate()?;
             binding
                 .dataset
@@ -3059,20 +3115,22 @@ mod facet_methods {
                 source: Box::new(source),
             })?;
         let native = crate::hpo::methods_native_controller_ids();
-        let plan = match &admitted.root.payload {
-            OwnerPayload::Predictor(package) => {
-                if package
-                    .artifact_bindings
-                    .iter()
-                    .any(|binding| binding.load_mode != ArtifactLoadMode::NativePortable)
-                {
-                    return Err(FacetRefusal::MissingTrust);
-                }
-                &package.effective_plan
+        let (root, request, cohort, envelopes) = admitted.into_parts();
+        let plan = if let Some(package) = root.predictor_package() {
+            if package
+                .artifact_bindings
+                .iter()
+                .any(|binding| binding.load_mode != ArtifactLoadMode::NativePortable)
+            {
+                return Err(FacetRefusal::MissingTrust);
             }
-            OwnerPayload::ChildRefit(package) => &package.outcome.effective_plan,
-            OwnerPayload::InitialRefit(package) => &package.effective_plan,
-            _ => return Err(unsupported_payload("native PREDICT root")),
+            &package.effective_plan
+        } else if let Some(package) = root.refit_package() {
+            &package.outcome.effective_plan
+        } else if let Some(package) = root.initial_refit_package() {
+            &package.effective_plan
+        } else {
+            return Err(unsupported_payload("native PREDICT root"));
         };
         for node in plan.node_plans.values() {
             if !native.contains(&node.controller_id) {
@@ -3082,15 +3140,20 @@ mod facet_methods {
                 )));
             }
         }
-        match (&admitted.root.payload, &admitted.request) {
-            (OwnerPayload::Predictor(package), FacetPredictRequest::Replay(request)) => {
+        match (
+            root.predictor_package(),
+            root.refit_package(),
+            root.initial_refit_package(),
+            &request,
+        ) {
+            (Some(package), _, _, FacetPredictRequest::Replay(request)) => {
                 Ok(FacetMethodsReplayOutcome::Predictor(Box::new(
                     crate::execute_loaded_methods_predictor_replay(
                         crate::MethodsPortablePredictorReplayInput {
                             package,
                             request,
-                            data_envelopes: &admitted.envelopes,
-                            methods_inputs: &admitted.cohort.datasets,
+                            data_envelopes: &envelopes,
+                            methods_inputs: &cohort.datasets,
                             runtime,
                             outcome_id,
                             run_id,
@@ -3100,14 +3163,14 @@ mod facet_methods {
                     )?,
                 )))
             }
-            (OwnerPayload::ChildRefit(package), FacetPredictRequest::Replay(request)) => {
+            (_, Some(package), _, FacetPredictRequest::Replay(request)) => {
                 Ok(FacetMethodsReplayOutcome::ChildRefit(Box::new(
                     crate::execute_loaded_methods_portable_refit_replay_v3(
                         crate::MethodsPortableRefitReplayInputV3 {
                             package,
                             request,
-                            data_envelopes: &admitted.envelopes,
-                            methods_inputs: &admitted.cohort.datasets,
+                            data_envelopes: &envelopes,
+                            methods_inputs: &cohort.datasets,
                             runtime,
                             outcome_id,
                             run_id,
@@ -3118,13 +3181,10 @@ mod facet_methods {
                     )?,
                 )))
             }
-            (
-                OwnerPayload::InitialRefit(package),
-                FacetPredictRequest::InitialRefit { output_ids },
-            ) => {
+            (_, _, Some(package), FacetPredictRequest::InitialRefit { output_ids }) => {
                 let provider = crate::runtime::MethodsPortableReplayProvider::new(
-                    admitted.envelopes.clone(),
-                    admitted.cohort.datasets,
+                    envelopes.clone(),
+                    cohort.datasets,
                 )?;
                 let mut controllers = RuntimeControllerRegistry::new();
                 crate::hpo::register_methods_native_controllers(&mut controllers, runtime)?;
@@ -3132,7 +3192,7 @@ mod facet_methods {
                 Ok(FacetMethodsReplayOutcome::InitialRefit(Box::new(
                     crate::execute_initial_full_refit_prediction(crate::InitialRefitReplayInput {
                         package,
-                        envelope: admitted.envelopes.values().next().expect("admitted cohort"),
+                        envelope: envelopes.values().next().expect("admitted cohort"),
                         output_ids,
                         run_id,
                         controllers: &controllers,
@@ -3172,7 +3232,7 @@ mod wrapper_limits_tests {
     }
 
     fn bind_bytes(record: &mut RefitArtifactRecord, bytes: &[u8]) {
-        let digest = sha256(bytes);
+        let digest = facet_sha256(bytes);
         record.artifact.uri = Some(format!("artifacts/{digest}.json"));
         record.artifact.content_fingerprint = Some(digest);
         record.artifact.size_bytes = Some(bytes.len() as u64);

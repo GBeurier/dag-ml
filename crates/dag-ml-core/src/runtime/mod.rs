@@ -102,6 +102,9 @@ pub use scoring::finalize_variant_scores;
 pub(crate) use scoring::*;
 pub use single_holdout::*;
 pub(crate) use stacking::*;
+pub use stacking::{
+    nested_stacking_campaign_plans, NestedStackingCampaignPlan, NestedStackingOuterScope,
+};
 pub use task::*;
 
 pub struct BundleReplayExecution<'a> {

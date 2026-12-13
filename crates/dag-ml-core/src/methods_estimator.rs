@@ -48,13 +48,13 @@ use crate::runtime::{
     refit_artifact_input_key, ArtifactBackend, ArtifactMaterializationRequest, ArtifactRef,
     AugmentationMix, ClassificationProbabilityBlock, FitObservation, HandleKind, HandleRef,
     LineageRecord, NativeEstimatorDescriptorV1, NodeResult, NodeTask, NumericMatrix, NumericView,
-    PredictionBlock, PredictionPartition, RegressionTargetBlock, RuntimeController,
-    RuntimeControllerRegistry, RuntimeDataProvider, NATIVE_ESTIMATOR_DESCRIPTOR_SCHEMA_VERSION_V1,
-    NATIVE_ESTIMATOR_DESCRIPTOR_TYPE_V1,
+    RuntimeController, RuntimeControllerRegistry, RuntimeDataProvider,
+    NATIVE_ESTIMATOR_DESCRIPTOR_SCHEMA_VERSION_V1, NATIVE_ESTIMATOR_DESCRIPTOR_TYPE_V1,
 };
 use crate::{
-    ArtifactId, ControllerId, DagMlError, LineageId, Phase, PredictionLevel, PredictionUnitId,
-    Result, RunId, ESTIMATOR_METHOD_PARAM,
+    ArtifactId, ControllerId, DagMlError, LineageId, Phase, PredictionBlock, PredictionLevel,
+    PredictionPartition, PredictionUnitId, RegressionTargetBlock, Result, RunId,
+    ESTIMATOR_METHOD_PARAM,
 };
 
 /// Reserved node parameter carrying explicit, lineage-recorded unsafe opt-ins.
@@ -2877,7 +2877,6 @@ mod tests {
         let controllers = controllers();
         let mut cv = RunContext::new(RunId::new("run:n4m.holdout").unwrap(), Some(7));
         cv.variant_id = Some(plan.variants[0].variant_id.clone());
-        cv.configure_global_oof_aggregation(plan, provider).unwrap();
         SequentialScheduler
             .execute_campaign_phase_with_data_provider(
                 plan,

@@ -1236,9 +1236,8 @@ fn stabilize_calibration_for_tcv1(
     ))
 }
 
-pub(crate) fn point_prediction_fingerprint_for_runtime(
-    predictions: &PredictionBlock,
-) -> Result<String> {
+/// Bind a validated point prediction to its content independently of its local ID.
+pub fn point_prediction_fingerprint_for_runtime(predictions: &PredictionBlock) -> Result<String> {
     predictions.validate_content()?;
     fingerprint_without(predictions, "prediction_id", "conformal point prediction")
 }

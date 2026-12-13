@@ -37,7 +37,7 @@ pub enum NodeKind {
 }
 
 impl NodeKind {
-    pub(crate) fn is_data_refit_step(&self) -> bool {
+    pub fn is_data_refit_step(&self) -> bool {
         matches!(self, Self::Transform | Self::Exclude | Self::Augmentation)
     }
 }

@@ -311,8 +311,8 @@ impl RuntimeDataProvider for MethodsPortableReplayProvider {
 #[cfg(all(test, feature = "methods-optimizer"))]
 mod cohort_identity_tests {
     use super::*;
-    use crate::data::{DataBinding, DataViewPolicy};
-    use crate::runtime::{DataProviderViewSpec, DataRequestPartition};
+    use crate::data::{DataBinding, DataRequestPartition, DataViewPolicy};
+    use crate::runtime::DataProviderViewSpec;
     use crate::{NodeId, ObservationId, SampleRelation, SampleRelationSet};
 
     fn fixture() -> (MethodsPortableReplayProvider, NumericViewRequest) {

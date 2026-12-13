@@ -13,7 +13,8 @@ pub mod canonical;
 pub mod chain_effect;
 pub mod class_vocabulary;
 pub use class_vocabulary::{
-    operator_classification, validate_class_vocabulary_plan, ClassVocabulary,
+    classification_training_scopes, operator_classification, validate_class_vocabulary_plan,
+    validate_classification_block, ClassVocabulary,
 };
 pub mod conformal;
 pub mod conformal_runtime;
@@ -135,6 +136,7 @@ pub use methods_phase_controls::*;
 pub use methods_role_pipeline::*;
 
 mod stable_json;
+pub use stable_json::to_vec as stable_json_bytes;
 
 pub mod public_robustness;
 

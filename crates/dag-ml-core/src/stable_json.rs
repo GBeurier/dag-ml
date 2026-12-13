@@ -4,7 +4,8 @@
 //! directly into the final buffer; only maps buffer fields for key sorting.
 use serde::ser::{self, Serialize, SerializeMap, SerializeSeq, SerializeStruct};
 
-pub(crate) fn to_vec<T: Serialize + ?Sized>(value: &T) -> serde_json::Result<Vec<u8>> {
+/// Serialize with sorted map keys while preserving struct field order.
+pub fn to_vec<T: Serialize + ?Sized>(value: &T) -> serde_json::Result<Vec<u8>> {
     let mut output = Vec::with_capacity(128);
     value.serialize(Serializer {
         output: &mut output,
