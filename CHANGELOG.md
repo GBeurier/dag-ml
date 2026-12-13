@@ -2,11 +2,15 @@
 
 ## Unreleased
 
-## [0.9.0] - 2026-12-12
+## [0.10.0] - 2026-12-13
 
 Generic role execution on the general DSL route. Wire formats change, so this
 is a minor release: 0.8 readers refuse documents that carry the new fields.
 
+- Breaking: `RuntimeDataProvider` numeric view methods and types renamed to
+  generic names (`numeric_view*`, `NumericView*`, `NumericMatrix`).
+- Exact operator references match any reference declared by a registered
+  controller manifest.
 - **Splitter nodes.** A campaign `split_invocation` naming a controller is
   materialized by `materialize_training_split`: the controller returns fold
   indices through the generic `invoke_split` contract, DAG-ML maps them to
