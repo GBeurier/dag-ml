@@ -30,4 +30,4 @@ sha2.workspace = true
 # targets use the dynamic runtime. A linked CLI binary is built without
 # dev-dependencies: `--features dag-ml-core/methods-runtime-linked` (without
 # this crate's `methods-runtime-dynamic` feature).
-n4m = { version = "0.6", default-features = false, features = ["dynamic"] }
+n4m = { version = "0.7", default-features = false, features = ["dynamic"] }

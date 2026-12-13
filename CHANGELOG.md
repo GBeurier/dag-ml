@@ -11,6 +11,7 @@ is a minor release: 0.8 readers refuse documents that carry the new fields.
   generic names (`numeric_view*`, `NumericView*`, `NumericMatrix`).
 - Exact operator references match any reference declared by a registered
   controller manifest.
+- Depends on n4m 0.7 (Methods 1.7, ABI 2.29)
 - **Splitter nodes.** A campaign `split_invocation` naming a controller is
   materialized by `materialize_training_split`: the controller returns fold
   indices through the generic `invoke_split` contract, DAG-ML maps them to

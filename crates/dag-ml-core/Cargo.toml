@@ -14,7 +14,7 @@ readme = "README.md"
 default = []
 # Methods-backed controllers, independent of how libn4m is reached. Enable it
 # through exactly one runtime feature below. Alone, or with both (Cargo unifies
-# features across the graph), n4m 0.6 stops the build with a compile error.
+# features across the graph), n4m 0.7 stops the build with a compile error.
 methods-optimizer = ["dep:n4m"]
 # Maintained route: callers configure one exact absolute libn4m file at run
 # time through `MethodsRuntime::configure`.
@@ -37,8 +37,8 @@ sha2.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 unicode-normalization.workspace = true
-# Runtime features are exclusive in n4m 0.6; select one through the features above.
-n4m = { version = "0.6", default-features = false, optional = true }
+# Runtime features are exclusive in n4m 0.7; select one through the features above.
+n4m = { version = "0.7", default-features = false, optional = true }
 
 # The exact historical Core 0.4.3 archive oracle runs through the bounded
 # tools/historical-core-oracle subprocess, never linked into this workspace.

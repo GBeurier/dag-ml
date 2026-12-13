@@ -815,9 +815,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "n4m"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b4a5682b0fc307e8f8e03a262031f33b682b67af0359cf79bb79ac6e645e0e42"
+version = "0.7.0"
 dependencies = [
  "cc",
  "libloading",
