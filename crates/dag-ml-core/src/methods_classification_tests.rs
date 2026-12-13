@@ -1,4 +1,7 @@
 use super::*;
+use crate::class_vocabulary::{
+    operator_classification, validate_classification_block, ClassVocabulary,
+};
 use crate::controller_adapter::HostControllerSpec;
 use serde_json::json;
 
@@ -130,9 +133,9 @@ fn classifier_dsl_declares_both_real_outputs_and_reserved_oof_is_not_a_label_ali
     for branches in [0, 2, 3, 4] {
         let plan = fixed_plan(branches);
         for node in plan.graph_plan.graph.nodes.iter().filter(|node| {
-            node.operator.as_ref().is_some_and(|operator| {
-                methods_operator_classification(operator).unwrap().is_some()
-            })
+            node.operator
+                .as_ref()
+                .is_some_and(|operator| operator_classification(operator).unwrap().is_some())
         }) {
             let mut ports = node
                 .ports
@@ -157,10 +160,10 @@ fn classifier_dsl_declares_both_real_outputs_and_reserved_oof_is_not_a_label_ali
                 values: vec![vec![0.0]],
                 target_names: vec!["y".into()],
             };
-            validate_methods_classification_block(&plan, &label).unwrap();
+            validate_classification_block(&plan, &label).unwrap();
             let mut legacy_alias = label;
             legacy_alias.producer_port = Some("oof".into());
-            assert!(validate_methods_classification_block(&plan, &legacy_alias).is_err());
+            assert!(validate_classification_block(&plan, &legacy_alias).is_err());
         }
     }
     let direct_ports = vec!["probabilities".to_string(), "y_hat".to_string()];
@@ -231,13 +234,13 @@ fn classifier_oof_join_rejects_permuted_columns_and_foreign_recipe() {
         values: vec![vec![0.8, 0.2]],
         target_names: vec!["class:0".into(), "class:1".into()],
     };
-    validate_methods_classification_block(&plan, &block).unwrap();
+    validate_classification_block(&plan, &block).unwrap();
     let mut permutation = block.clone();
     permutation.target_names.reverse();
-    assert!(validate_methods_classification_block(&plan, &permutation).is_err());
+    assert!(validate_classification_block(&plan, &permutation).is_err());
     let mut invalid = block;
     invalid.values[0] = vec![0.8, 0.3];
-    assert!(validate_methods_classification_block(&plan, &invalid).is_err());
+    assert!(validate_classification_block(&plan, &invalid).is_err());
     let mut port = plan.clone();
     port.graph_plan
         .graph
@@ -264,7 +267,7 @@ fn classifier_components_and_typed_labels_refuse_before_execution() {
     node.operator.as_mut().unwrap()["recipe"]["model"]["params"]["n_components"] = json!(9);
     reseal_graph(&mut plan);
     assert!(plan.validate().is_err());
-    let valid = MethodsClassVocabulary {
+    let valid = ClassVocabulary {
         schema_version: 1,
         class_labels: vec![0, 1],
         label_names: vec![json!(""), json!("named")],

@@ -1975,10 +1975,8 @@ pub(crate) fn filter_prediction_blocks_for_edge_source_port<'a>(
         .filter_map(
             |block| match prediction_block_matches_edge_source_port(plan, edge, block) {
                 Ok(true) => Some(
-                    crate::methods_classification::validate_methods_classification_block(
-                        plan, block,
-                    )
-                    .map(|()| block),
+                    crate::class_vocabulary::validate_classification_block(plan, block)
+                        .map(|()| block),
                 ),
                 Ok(false) => None,
                 Err(error) => Some(Err(error)),

@@ -115,6 +115,7 @@ fn native_records(
     for record in records {
         let artifact = &record.artifact;
         artifact.validate_portable()?;
+        crate::hpo::validate_methods_artifact(artifact)?;
         if !ids.insert(&artifact.id) {
             return Err(mismatch("duplicate native refit artifact ID"));
         }

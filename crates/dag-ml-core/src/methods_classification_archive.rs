@@ -136,7 +136,7 @@ pub fn validate_methods_classifier_payload(
     {
         return refuse("classifier wrapper differs from its exact signed selected graph identity");
     }
-    let vocabulary = crate::methods_operator_classification(operator)?
+    let vocabulary = crate::operator_classification(operator)?
         .ok_or_else(|| DagMlError::RuntimeValidation("classifier class identity missing".into()))?;
     let recipe =
         crate::methods_classification::methods_classifier_recipe(operator, &node_plan.params)?;

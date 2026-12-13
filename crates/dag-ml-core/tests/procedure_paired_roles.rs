@@ -123,7 +123,7 @@ fn manifest(roles: Value) -> ControllerManifest {
         "input_ports": [port("x", "data", "tabular_numeric"),
             port("x_labels", "data", "sample_metadata"), port("x_groups", "data", "sample_metadata")],
         "output_ports": [port("x_out", "data", "tabular_numeric"),
-            json!({"name": "procedures", "kind": "metric", "representation": "n4m_procedure_result",
+            json!({"name": "procedures", "kind": "metric", "representation": "procedure_result",
                 "cardinality": "many", "description": ""})],
         "data_requirements": null, "capabilities": ["deterministic"], "fit_scope": "stateless",
         "rng_policy": "ignores_seed", "artifact_policy": "host_only",

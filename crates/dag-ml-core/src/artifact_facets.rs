@@ -2504,7 +2504,7 @@ pub fn inspect_facet_model_states_with_methods(
             continue;
         };
         let descriptor =
-            crate::inspect_methods_native_predictor_descriptor_v1(&record.controller_id, bytes)?;
+            crate::inspect_methods_native_predictor_descriptor_v1(&record.artifact, bytes)?;
         if record
             .artifact
             .native_predictor_descriptor

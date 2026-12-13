@@ -145,7 +145,7 @@ pub(crate) fn auxiliary_prediction_ports_for_node(
     if node
         .operator
         .as_ref()
-        .map(crate::methods_operator_classification)
+        .map(crate::operator_classification)
         .transpose()?
         .flatten()
         .is_some()
@@ -257,7 +257,7 @@ pub(crate) fn normalize_result_prediction_ports(
         && result.aggregated_predictions.is_empty()
         && result.explanations.is_empty()
     {
-        crate::methods_classification::validate_methods_classification_result(plan, task, result)?;
+        crate::class_vocabulary::validate_classification_result(plan, task, result)?;
         return Ok(());
     }
     let prediction_ports = prediction_output_ports_for_node(plan, &task.node_plan.node_id)?;
@@ -302,7 +302,7 @@ pub(crate) fn normalize_result_prediction_ports(
         )?;
     }
     let primary_port =
-        if crate::methods_classification::classification_for_node(plan, &task.node_plan.node_id)?
+        if crate::class_vocabulary::classification_for_node(plan, &task.node_plan.node_id)?
             .is_some()
         {
             "y_hat"
@@ -316,7 +316,7 @@ pub(crate) fn normalize_result_prediction_ports(
                 .expect("normalized node is in its execution graph");
             primary_prediction_port(node, &prediction_ports)
         };
-    crate::methods_classification::validate_methods_classification_result(plan, task, result)?;
+    crate::class_vocabulary::validate_classification_result(plan, task, result)?;
     let auxiliary = auxiliary_prediction_ports_for_node(plan, &task.node_plan.node_id)?;
     for block in &result.predictions {
         if !block

@@ -551,7 +551,17 @@ fn presentation_native_predictor<'a>(
         .execution_bundle
         .refit_artifacts
         .iter()
-        .filter(|record| record.node_id == binding.node_id && record.artifact.kind == "n4m_model")
+        .filter(|record| {
+            record.node_id == binding.node_id
+                && (record.artifact.native_predictor_descriptor.is_some()
+                    // Format 1 may only have a descriptor attested from the original bytes.
+                    || native_predictors.iter().any(|descriptor| {
+                        descriptor.format_version == 1
+                            && descriptor.owner_controller == record.controller_id
+                            && record.artifact.content_fingerprint.as_deref()
+                                == Some(descriptor.artifact_sha256.as_str())
+                    }))
+        })
         .collect::<Vec<_>>();
     let [record] = records.as_slice() else {
         return Err(DagMlError::RuntimeValidation(

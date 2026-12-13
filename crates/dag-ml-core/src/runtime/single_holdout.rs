@@ -5,6 +5,7 @@ use super::*;
 use crate::metrics::{PopulationRmseRatiosReport, RegressionReportProfile};
 
 pub const SINGLE_HOLDOUT_BANK_PROFILE: &str = "single_resampled_holdout_bank.v1";
+pub const GRAPH_BANK_RECIPE_METADATA_KEY: &str = "portable_graph_recipe_v1";
 pub const PIPELINE_STEPS_V1_PARAM: &str = "pipeline_steps_v1";
 /// Classification sibling: native accuracy, maximized, over ClassLabel ids.
 pub const SINGLE_HOLDOUT_BANK_V2_PROFILE: &str = "single_resampled_holdout_bank.v2";
@@ -76,39 +77,6 @@ impl BankMetric {
     }
     fn is_classification(self) -> bool {
         matches!(self, Self::Accuracy | Self::GraphAccuracy)
-    }
-    fn controller_admitted(self, id: &ControllerId, version: &str) -> bool {
-        match self {
-            Self::Rmse => version == "1.1.0",
-            Self::GraphRmse => {
-                id.as_str()
-                    == crate::n4m_roles::N4mRole::Regressor
-                        .controller_id()
-                        .expect("regressor id")
-                    && version.starts_with("n4m-abi-")
-            }
-            Self::GraphAccuracy => {
-                id.as_str()
-                    == crate::n4m_roles::N4mRole::Classifier
-                        .controller_id()
-                        .expect("classifier id")
-                    && version.starts_with("n4m-abi-")
-            }
-            Self::Accuracy => {
-                id.as_str() == crate::PORTABLE_CLASSIFIER_CONTROLLER
-                    && version == crate::PORTABLE_CLASSIFIER_VERSION
-            }
-        }
-    }
-    fn controller_refusal(self) -> &'static str {
-        match self {
-            Self::GraphRmse => "graph bank requires the native per-estimator regressor controller",
-            Self::Rmse => "holdout bank requires the pipeline_steps_v1 controller version 1.1.0",
-            Self::GraphAccuracy => "graph classification bank requires the native per-estimator classifier controller",
-            Self::Accuracy => {
-                "classification bank requires the pipeline_steps_classifier controller version 1.0.0"
-            }
-        }
     }
     fn training_profile(self) -> &'static str {
         match self {
@@ -184,7 +152,7 @@ pub struct HoldoutVariantIdentity {
     /// Optional PLS convenience metadata; never required by bank selection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub n_components: Option<u64>,
-    /// Effective Methods steps, including the scalar model parameters.
+    /// Effective pipeline steps, including the scalar model parameters.
     pub recipe: Vec<serde_json::Value>,
 }
 
@@ -323,15 +291,11 @@ fn refusal(message: impl Into<String>) -> DagMlError {
     DagMlError::RuntimeValidation(message.into())
 }
 
-/// Validate the reserved recipe at the adapter boundary. Methods still owns
-/// method/role/parameter capability validation and all numerical operations.
+/// Resolve the declared step parameters without interpreting the estimator.
 pub(crate) fn effective_pipeline_recipe(
     operator: &serde_json::Value,
     params: &BTreeMap<String, serde_json::Value>,
 ) -> Result<Vec<serde_json::Value>> {
-    if operator.get("type").and_then(serde_json::Value::as_str) != Some("N4mRolePipeline") {
-        return Err(refusal("holdout bank target requires N4mRolePipeline"));
-    }
     let steps = params
         .get(PIPELINE_STEPS_V1_PARAM)
         .and_then(serde_json::Value::as_array)
@@ -472,10 +436,8 @@ fn bank_identities_core(
         .node_plans
         .get(target_node)
         .ok_or_else(|| refusal("holdout bank score target is absent"))?;
-    if node.kind != NodeKind::Model
-        || !metric.controller_admitted(&node.controller_id, &node.controller_version)
-    {
-        return Err(refusal(metric.controller_refusal()));
+    if node.kind != NodeKind::Model {
+        return Err(refusal("holdout bank score target must be a model"));
     }
     let graph_node = plan
         .graph_plan
@@ -505,8 +467,8 @@ fn bank_identities_core(
             if index == 0 {
                 if graph_profile {
                     if binding.params.len() != 1
-                        || binding.params.get(crate::METHODS_ESTIMATOR_METHOD_PARAM)
-                            != node.params.get(crate::METHODS_ESTIMATOR_METHOD_PARAM)
+                        || binding.params.get(crate::ESTIMATOR_METHOD_PARAM)
+                            != node.params.get(crate::ESTIMATOR_METHOD_PARAM)
                     {
                         return Err(refusal(
                             "graph bank chain must fix only the terminal method_id",
@@ -519,10 +481,7 @@ fn bank_identities_core(
                 }
             } else if binding.params.is_empty()
                 || binding.params.contains_key(PIPELINE_STEPS_V1_PARAM)
-                || (graph_profile
-                    && binding
-                        .params
-                        .contains_key(crate::METHODS_ESTIMATOR_METHOD_PARAM))
+                || (graph_profile && binding.params.contains_key(crate::ESTIMATOR_METHOD_PARAM))
             {
                 return Err(refusal("model parameter axis requires nonempty target parameters excluding pipeline_steps_v1"));
             }
@@ -577,7 +536,7 @@ where
 }
 
 /// `fitted` returns the fitted class domain of the candidate that just ran
-/// on `fold` (the controller's `RolePipeline::classes()`).
+/// on `fold` (reported by the controller).
 pub(super) fn select_classification_holdout_with_runner<F, D>(
     plan: &ExecutionPlan,
     request: &ClassificationBankRequest,
@@ -1145,20 +1104,20 @@ fn effective_graph_recipe(
         plan.graph_plan
             .graph
             .metadata
-            .get(crate::PORTABLE_GRAPH_RECIPE_PARAM)
+            .get(GRAPH_BANK_RECIPE_METADATA_KEY)
             .cloned()
             .ok_or_else(|| refusal("graph bank requires canonical portable graph recipe"))?,
     )?;
     let terminal = recipe
         .last_mut()
         .ok_or_else(|| refusal("graph recipe requires a terminal model"))?;
-    if terminal["methodId"] != params[crate::METHODS_ESTIMATOR_METHOD_PARAM] {
+    if terminal["methodId"] != params[crate::ESTIMATOR_METHOD_PARAM] {
         return Err(refusal("graph recipe terminal disagrees with native model"));
     }
     terminal["params"] = serde_json::to_value(
         params
             .iter()
-            .filter(|(key, _)| key.as_str() != crate::METHODS_ESTIMATOR_METHOD_PARAM)
+            .filter(|(key, _)| key.as_str() != crate::ESTIMATOR_METHOD_PARAM)
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect::<BTreeMap<_, _>>(),
     )?;
@@ -1168,9 +1127,6 @@ fn effective_graph_recipe(
 fn feature_blocks(results: &[NodeResult]) -> BTreeMap<String, serde_json::Value> {
     results
         .iter()
-        .filter(|result| {
-            result.lineage.controller_id.as_str() == crate::METHODS_FEATURE_JOIN_CONTROLLER
-        })
         .filter_map(|result| {
             result
                 .shape_deltas
@@ -1443,8 +1399,7 @@ mod training_contract_tests {
         invalid.metrics.insert("rmse".into(), f64::INFINITY);
         assert!(select_training_scores(&[invalid]).is_err());
     }
-    #[test]
-    fn training_v2_admits_only_the_classifier_and_maximizes_accuracy_first_tie() {
+    fn training_classifier_plan() -> (ExecutionPlan, NodeId) {
         let admission = crate::admit_portable_pipeline(&json!({"pipeline":[{"class":"n4m.SNV"},
             {"model":{"class":"n4m.SparsePLSDA"},"param":"n_components","_range_":[1,3,1]}]}))
         .unwrap();
@@ -1470,6 +1425,22 @@ mod training_contract_tests {
         )
         .unwrap();
         let target = NodeId::new("model:portable").unwrap();
+        (plan, target)
+    }
+
+    #[test]
+    #[ignore = "MOVE-B5: owner admission is asserted by Core"]
+    fn regression_bank_refuses_classifier_controller() {
+        let (plan, target) = training_classifier_plan();
+        let error = bank_identities_core(&plan, "chain", &target, false, None, BankMetric::Rmse)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("controller version 1.1.0"), "{error}");
+    }
+
+    #[test]
+    fn training_v2_maximizes_accuracy_first_tie() {
+        let (plan, target) = training_classifier_plan();
         let identities =
             bank_identities_core(&plan, "chain", &target, false, None, BankMetric::Accuracy)
                 .unwrap();
@@ -1480,10 +1451,6 @@ mod training_contract_tests {
         );
         assert_eq!(identities[1].recipe[1]["params"]["n_components"], 2);
         assert_eq!(identities[1].recipe[1]["params"]["sparsity_lambda"], 0.05);
-        let error = bank_identities_core(&plan, "chain", &target, false, None, BankMetric::Rmse)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("controller version 1.1.0"), "{error}");
         let score = |ordinal: &str, accuracy: f64| CandidateScore {
             candidate_id: ordinal.into(),
             metrics: BTreeMap::from([("accuracy".into(), accuracy)]),

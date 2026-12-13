@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/GBeurier/dag-ml/schemas/native_predictor_descriptor.v1.schema.json",
   "title": "DAG-ML native predictor descriptor v1",
-  "description": "TCV1-self-fingerprinted metadata derived from authoritative inspection of one complete N4MM predictor payload.",
+  "description": "TCV1-self-fingerprinted metadata for one native predictor. The owner validates the format and capabilities.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -22,17 +22,15 @@
     "descriptor_type": { "const": "dagml.native_predictor_descriptor.v1" },
     "schema_version": { "const": 1 },
     "artifact_sha256": { "$ref": "#/$defs/sha256" },
-    "owner_controller": {
-      "enum": ["controller:methods.pls", "controller:methods.ridge"]
-    },
-    "format": { "const": "N4MM" },
-    "format_version": { "enum": [1, 2, 3] },
+    "owner_controller": { "type": "string", "minLength": 1 },
+    "format": { "type": "string", "pattern": "[^ ]" },
+    "format_version": { "type": "integer", "minimum": 1 },
     "writer_abi": {
       "type": "object",
       "additionalProperties": false,
       "required": ["major", "minor", "patch"],
       "properties": {
-        "major": { "const": 2 },
+        "major": { "type": "integer", "minimum": 1 },
         "minor": { "type": "integer", "minimum": 0 },
         "patch": { "type": "integer", "minimum": 0 }
       }
@@ -53,53 +51,6 @@
     "pipeline": { "$ref": "#/$defs/pipeline" },
     "descriptor_fingerprint": { "$ref": "#/$defs/sha256" }
   },
-  "allOf": [
-    {
-      "if": { "properties": { "format_version": { "const": 3 } } },
-      "then": { "properties": { "writer_abi": { "properties": { "minor": { "minimum": 20 } } } } }
-    },
-    {
-      "if": { "properties": { "owner_controller": { "const": "controller:methods.pls" } } },
-      "then": {
-        "properties": {
-          "storage_algorithm": { "const": 0 },
-          "dimensions": {
-            "properties": { "n_components": { "minimum": 1 } }
-          }
-        },
-        "oneOf": [
-          {
-            "properties": {
-              "format_version": { "enum": [1, 3] },
-              "capabilities": { "enum": [1, 3, 5, 7] }
-            },
-            "not": { "required": ["pipeline"] }
-          },
-          {
-            "required": ["pipeline"],
-            "properties": {
-              "format_version": { "enum": [2, 3] },
-              "capabilities": { "enum": [9, 11, 13, 15] }
-            }
-          }
-        ]
-      }
-    },
-    {
-      "if": { "properties": { "owner_controller": { "const": "controller:methods.ridge" } } },
-      "then": {
-        "properties": {
-          "storage_algorithm": { "const": 11 },
-          "format_version": { "const": 1 },
-          "capabilities": { "enum": [5, 7] },
-          "dimensions": {
-            "properties": { "n_components": { "const": 0 } }
-          }
-        },
-        "not": { "required": ["pipeline"] }
-      }
-    }
-  ],
   "$defs": {
     "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "pipeline": {
@@ -117,15 +68,15 @@
         "savgol_poly_degree"
       ],
       "properties": {
-        "pipeline_type": { "const": "n4m.snv_savgol_smooth.v1" },
+        "pipeline_type": { "type": "string", "minLength": 1 },
         "schema_version": { "const": 1 },
-        "operator_count": { "const": 2 },
+        "operator_count": { "type": "integer", "minimum": 1 },
         "raw_n_features": { "type": "integer", "minimum": 1 },
         "model_n_features": { "type": "integer", "minimum": 1 },
         "fingerprint_algorithm": { "const": "fnv1a64.v1" },
         "native_fingerprint": { "type": "string", "pattern": "^[0-9a-f]{16}$" },
-        "savgol_window": { "type": "integer", "minimum": 3, "maximum": 501 },
-        "savgol_poly_degree": { "type": "integer", "minimum": 0 }
+        "savgol_window": { "type": "integer" },
+        "savgol_poly_degree": { "type": "integer" }
       }
     }
   }

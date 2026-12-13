@@ -1,4 +1,4 @@
-export declare const N4M_PROCEDURE_REPRESENTATION: "n4m_procedure_result";
+export declare const N4M_PROCEDURE_REPRESENTATION: "procedure_result";
 export declare const N4M_PROCEDURE_CHART_CONTROLLER_ID: "controller:methods.wasm.diagnostic-chart";
 
 export interface HostMatrix {

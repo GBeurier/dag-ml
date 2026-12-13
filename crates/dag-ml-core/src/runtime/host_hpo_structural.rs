@@ -96,6 +96,7 @@ pub fn prepare_host_hpo_structural_catalogue(
     let mut covered = BTreeSet::new();
     for variant in variants {
         let candidate = pruned_plan_for_operator_models(&plan, &models, &variant)?;
+        // MOVE-B9: becomes validate_class_vocabulary_plan
         crate::methods_classification::validate_methods_classification_plan(&candidate)?;
         let targets = candidate
             .node_plans

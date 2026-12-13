@@ -725,10 +725,10 @@ impl ExecutionPlan {
                             edge.target.node_id == *node_id && edge.target.port_name == port.name
                         })
                         .count();
-                    // The signed Methods classifier validates raw multimodal views
+                    // The signed classifier validates its input views
                     // and its virtual OOF lane against its recipe, below.
                     if (direction == "input" || port.name == "oof")
-                        && crate::methods_classification::methods_operator_classification(
+                        && crate::operator_classification(
                             graph_node
                                 .operator
                                 .as_ref()
@@ -989,6 +989,7 @@ impl ExecutionPlan {
                 )));
             }
         }
+        // MOVE-B9: becomes validate_class_vocabulary_plan
         crate::methods_classification::validate_methods_classification_plan(self)?;
         crate::python_torch_profile::validate_torch_plan(self)?;
         self.validate_prediction_availability()?;

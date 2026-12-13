@@ -76,7 +76,7 @@
           "split_invocation": null
         },
         "campaign_fingerprint": "c756d58eaf21036c0de5298fde729369ccfba785546d861d7834d85424c3f898",
-        "controller_fingerprint": "690ad1d3753132c2c96121e583b6e643ed3b72c20cf07823ea82f60922cb2fae",
+        "controller_fingerprint": "cc8ecf182adc5d048e91f5d949b6008d94dd2e39ca29c03b34e8bb0f71e5821c",
         "controller_manifests": {
           "controller:methods.python.procedure-host": {
             "artifact_policy": "serializable",
@@ -121,7 +121,7 @@
                 "description": "",
                 "kind": "metric",
                 "name": "procedures",
-                "representation": "n4m_procedure_result"
+                "representation": "procedure_result"
               }
             ],
             "priority": 0,
@@ -136,7 +136,7 @@
           }
         },
         "fold_set": null,
-        "graph_fingerprint": "a90d6588c0e5ec6068f0e53b707fcd76f38cca160f652006bd60892d14611fa3",
+        "graph_fingerprint": "661d973cf80bcc707767cbc97a15b57842eb319ec62c51306ca9af4de609a55c",
         "graph_plan": {
           "graph": {
             "edges": [],
@@ -214,7 +214,7 @@
                       "description": "",
                       "kind": "metric",
                       "name": "summary",
-                      "representation": "n4m_procedure_result"
+                      "representation": "procedure_result"
                     }
                   ]
                 },
@@ -296,8 +296,8 @@
           }
         ]
       },
-      "effective_plan_fingerprint": "53b43424db4d498510a2e1be117e1b2f07cb090dff1082faa3dc5f704f2641ab",
-      "package_fingerprint": "5f3cf8674e59c06861a9c98a1b572297f7ebd1fe80a1f60c619f63a546a8709f",
+      "effective_plan_fingerprint": "be9ccfa2578dc6db58e49567fff7477c05492b8302999f4c818d240f3e4cd623",
+      "package_fingerprint": "33ab7f6b1ae0aae06e340c9a99cd60528bb48915c2cb9400aa441ec8402650cb",
       "package_id": "package:fixture.procedure",
       "procedure_results": [
         {
@@ -381,7 +381,7 @@
           ]
         }
       ],
-      "record_fingerprint": "9bb6822877d0e66cd85ef7a9b2884abdba3ae53ea798d932b325b0a3670c8c8b",
+      "record_fingerprint": "9c91c95f3c3bf01186a9b235ccb42c914a804feeea1f6182f7cbfb5da5775574",
       "run_id": "run:dsl:qualification.terminal-procedures:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -467,7 +467,7 @@
           "split_invocation": null
         },
         "campaign_fingerprint": "c756d58eaf21036c0de5298fde729369ccfba785546d861d7834d85424c3f898",
-        "controller_fingerprint": "690ad1d3753132c2c96121e583b6e643ed3b72c20cf07823ea82f60922cb2fae",
+        "controller_fingerprint": "cc8ecf182adc5d048e91f5d949b6008d94dd2e39ca29c03b34e8bb0f71e5821c",
         "controller_manifests": {
           "controller:methods.python.procedure-host": {
             "artifact_policy": "serializable",
@@ -512,7 +512,7 @@
                 "description": "",
                 "kind": "metric",
                 "name": "procedures",
-                "representation": "n4m_procedure_result"
+                "representation": "procedure_result"
               }
             ],
             "priority": 0,
@@ -527,7 +527,7 @@
           }
         },
         "fold_set": null,
-        "graph_fingerprint": "a90d6588c0e5ec6068f0e53b707fcd76f38cca160f652006bd60892d14611fa3",
+        "graph_fingerprint": "661d973cf80bcc707767cbc97a15b57842eb319ec62c51306ca9af4de609a55c",
         "graph_plan": {
           "graph": {
             "edges": [],
@@ -605,7 +605,7 @@
                       "description": "",
                       "kind": "metric",
                       "name": "summary",
-                      "representation": "n4m_procedure_result"
+                      "representation": "procedure_result"
                     }
                   ]
                 },
@@ -687,8 +687,8 @@
           }
         ]
       },
-      "effective_plan_fingerprint": "53b43424db4d498510a2e1be117e1b2f07cb090dff1082faa3dc5f704f2641ab",
-      "package_fingerprint": "5f3cf8674e59c06861a9c98a1b572297f7ebd1fe80a1f60c619f63a546a8709f",
+      "effective_plan_fingerprint": "be9ccfa2578dc6db58e49567fff7477c05492b8302999f4c818d240f3e4cd623",
+      "package_fingerprint": "33ab7f6b1ae0aae06e340c9a99cd60528bb48915c2cb9400aa441ec8402650cb",
       "package_id": "package:fixture.procedure",
       "procedure_results": [
         {
@@ -772,7 +772,7 @@
           ]
         }
       ],
-      "record_fingerprint": "3635d0f4d00db066c7c20a2f205dcaf7369912539f75d7e5c3b88d9ad3e9c0a9",
+      "record_fingerprint": "7bf009d3c7c3b3d79dadeff0d2a420f6e285babdeb19781ef8e6fdbad71daf2d",
       "run_id": "run:dsl:qualification.terminal-procedures:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -858,7 +858,7 @@
           "split_invocation": null
         },
         "campaign_fingerprint": "c756d58eaf21036c0de5298fde729369ccfba785546d861d7834d85424c3f898",
-        "controller_fingerprint": "690ad1d3753132c2c96121e583b6e643ed3b72c20cf07823ea82f60922cb2fae",
+        "controller_fingerprint": "cc8ecf182adc5d048e91f5d949b6008d94dd2e39ca29c03b34e8bb0f71e5821c",
         "controller_manifests": {
           "controller:methods.python.procedure-host": {
             "artifact_policy": "serializable",
@@ -903,7 +903,7 @@
                 "description": "",
                 "kind": "metric",
                 "name": "procedures",
-                "representation": "n4m_procedure_result"
+                "representation": "procedure_result"
               }
             ],
             "priority": 0,
@@ -918,7 +918,7 @@
           }
         },
         "fold_set": null,
-        "graph_fingerprint": "a90d6588c0e5ec6068f0e53b707fcd76f38cca160f652006bd60892d14611fa3",
+        "graph_fingerprint": "661d973cf80bcc707767cbc97a15b57842eb319ec62c51306ca9af4de609a55c",
         "graph_plan": {
           "graph": {
             "edges": [],
@@ -996,7 +996,7 @@
                       "description": "",
                       "kind": "metric",
                       "name": "summary",
-                      "representation": "n4m_procedure_result"
+                      "representation": "procedure_result"
                     }
                   ]
                 },
@@ -1078,8 +1078,8 @@
           }
         ]
       },
-      "effective_plan_fingerprint": "53b43424db4d498510a2e1be117e1b2f07cb090dff1082faa3dc5f704f2641ab",
-      "package_fingerprint": "5f3cf8674e59c06861a9c98a1b572297f7ebd1fe80a1f60c619f63a546a8709f",
+      "effective_plan_fingerprint": "be9ccfa2578dc6db58e49567fff7477c05492b8302999f4c818d240f3e4cd623",
+      "package_fingerprint": "33ab7f6b1ae0aae06e340c9a99cd60528bb48915c2cb9400aa441ec8402650cb",
       "package_id": "package:fixture.procedure",
       "procedure_results": [
         {
@@ -1163,7 +1163,7 @@
           ]
         }
       ],
-      "record_fingerprint": "86c8b5b6cdd87b8e1cf9c6dc0636dcc663952f486183473be8919888e6b42ddc",
+      "record_fingerprint": "5c936973c149625af7294d99f9e62e88a993919a3d2e0a45dd439e3b663ea016",
       "run_id": "run:dsl:qualification.terminal-procedures:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -1249,7 +1249,7 @@
           "split_invocation": null
         },
         "campaign_fingerprint": "c756d58eaf21036c0de5298fde729369ccfba785546d861d7834d85424c3f898",
-        "controller_fingerprint": "690ad1d3753132c2c96121e583b6e643ed3b72c20cf07823ea82f60922cb2fae",
+        "controller_fingerprint": "cc8ecf182adc5d048e91f5d949b6008d94dd2e39ca29c03b34e8bb0f71e5821c",
         "controller_manifests": {
           "controller:methods.python.procedure-host": {
             "artifact_policy": "serializable",
@@ -1294,7 +1294,7 @@
                 "description": "",
                 "kind": "metric",
                 "name": "procedures",
-                "representation": "n4m_procedure_result"
+                "representation": "procedure_result"
               }
             ],
             "priority": 0,
@@ -1309,7 +1309,7 @@
           }
         },
         "fold_set": null,
-        "graph_fingerprint": "a90d6588c0e5ec6068f0e53b707fcd76f38cca160f652006bd60892d14611fa3",
+        "graph_fingerprint": "661d973cf80bcc707767cbc97a15b57842eb319ec62c51306ca9af4de609a55c",
         "graph_plan": {
           "graph": {
             "edges": [],
@@ -1387,7 +1387,7 @@
                       "description": "",
                       "kind": "metric",
                       "name": "summary",
-                      "representation": "n4m_procedure_result"
+                      "representation": "procedure_result"
                     }
                   ]
                 },
@@ -1469,8 +1469,8 @@
           }
         ]
       },
-      "effective_plan_fingerprint": "53b43424db4d498510a2e1be117e1b2f07cb090dff1082faa3dc5f704f2641ab",
-      "package_fingerprint": "5f3cf8674e59c06861a9c98a1b572297f7ebd1fe80a1f60c619f63a546a8709f",
+      "effective_plan_fingerprint": "be9ccfa2578dc6db58e49567fff7477c05492b8302999f4c818d240f3e4cd623",
+      "package_fingerprint": "33ab7f6b1ae0aae06e340c9a99cd60528bb48915c2cb9400aa441ec8402650cb",
       "package_id": "package:fixture.procedure",
       "procedure_results": [
         {
@@ -1499,7 +1499,7 @@
           ]
         }
       ],
-      "record_fingerprint": "c7cf1a41cb801150299bd984fd0a0c9ddee78601ef7e3a85a5617453f06d5606",
+      "record_fingerprint": "27af8627dcebe904d499acc4b6404b058252e27995742c75c93818a0dde28f65",
       "run_id": "run:dsl:qualification.terminal-procedures:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -1585,7 +1585,7 @@
           "split_invocation": null
         },
         "campaign_fingerprint": "c756d58eaf21036c0de5298fde729369ccfba785546d861d7834d85424c3f898",
-        "controller_fingerprint": "690ad1d3753132c2c96121e583b6e643ed3b72c20cf07823ea82f60922cb2fae",
+        "controller_fingerprint": "cc8ecf182adc5d048e91f5d949b6008d94dd2e39ca29c03b34e8bb0f71e5821c",
         "controller_manifests": {
           "controller:methods.python.procedure-host": {
             "artifact_policy": "serializable",
@@ -1630,7 +1630,7 @@
                 "description": "",
                 "kind": "metric",
                 "name": "procedures",
-                "representation": "n4m_procedure_result"
+                "representation": "procedure_result"
               }
             ],
             "priority": 0,
@@ -1645,7 +1645,7 @@
           }
         },
         "fold_set": null,
-        "graph_fingerprint": "a90d6588c0e5ec6068f0e53b707fcd76f38cca160f652006bd60892d14611fa3",
+        "graph_fingerprint": "661d973cf80bcc707767cbc97a15b57842eb319ec62c51306ca9af4de609a55c",
         "graph_plan": {
           "graph": {
             "edges": [],
@@ -1723,7 +1723,7 @@
                       "description": "",
                       "kind": "metric",
                       "name": "summary",
-                      "representation": "n4m_procedure_result"
+                      "representation": "procedure_result"
                     }
                   ]
                 },
@@ -1805,8 +1805,8 @@
           }
         ]
       },
-      "effective_plan_fingerprint": "53b43424db4d498510a2e1be117e1b2f07cb090dff1082faa3dc5f704f2641ab",
-      "package_fingerprint": "5f3cf8674e59c06861a9c98a1b572297f7ebd1fe80a1f60c619f63a546a8709f",
+      "effective_plan_fingerprint": "be9ccfa2578dc6db58e49567fff7477c05492b8302999f4c818d240f3e4cd623",
+      "package_fingerprint": "33ab7f6b1ae0aae06e340c9a99cd60528bb48915c2cb9400aa441ec8402650cb",
       "package_id": "package:fixture.procedure",
       "procedure_results": [
         {
@@ -1890,7 +1890,7 @@
           ]
         }
       ],
-      "record_fingerprint": "840c85aa36f28b0783b7505382f946e28f75c7889dabce5d41de4f65defe59d3",
+      "record_fingerprint": "8f6041bea6d8bccfe5c8ae039cf92f86ae864aedb6ae90487eb75917b2a2d5d7",
       "run_id": "run:dsl:qualification.terminal-procedures:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -1976,7 +1976,7 @@
           "split_invocation": null
         },
         "campaign_fingerprint": "c756d58eaf21036c0de5298fde729369ccfba785546d861d7834d85424c3f898",
-        "controller_fingerprint": "690ad1d3753132c2c96121e583b6e643ed3b72c20cf07823ea82f60922cb2fae",
+        "controller_fingerprint": "cc8ecf182adc5d048e91f5d949b6008d94dd2e39ca29c03b34e8bb0f71e5821c",
         "controller_manifests": {
           "controller:methods.python.procedure-host": {
             "artifact_policy": "serializable",
@@ -2021,7 +2021,7 @@
                 "description": "",
                 "kind": "metric",
                 "name": "procedures",
-                "representation": "n4m_procedure_result"
+                "representation": "procedure_result"
               }
             ],
             "priority": 0,
@@ -2036,7 +2036,7 @@
           }
         },
         "fold_set": null,
-        "graph_fingerprint": "a90d6588c0e5ec6068f0e53b707fcd76f38cca160f652006bd60892d14611fa3",
+        "graph_fingerprint": "661d973cf80bcc707767cbc97a15b57842eb319ec62c51306ca9af4de609a55c",
         "graph_plan": {
           "graph": {
             "edges": [],
@@ -2114,7 +2114,7 @@
                       "description": "",
                       "kind": "metric",
                       "name": "summary",
-                      "representation": "n4m_procedure_result"
+                      "representation": "procedure_result"
                     }
                   ]
                 },
@@ -2196,8 +2196,8 @@
           }
         ]
       },
-      "effective_plan_fingerprint": "53b43424db4d498510a2e1be117e1b2f07cb090dff1082faa3dc5f704f2641ab",
-      "package_fingerprint": "5f3cf8674e59c06861a9c98a1b572297f7ebd1fe80a1f60c619f63a546a8709f",
+      "effective_plan_fingerprint": "be9ccfa2578dc6db58e49567fff7477c05492b8302999f4c818d240f3e4cd623",
+      "package_fingerprint": "33ab7f6b1ae0aae06e340c9a99cd60528bb48915c2cb9400aa441ec8402650cb",
       "package_id": "package:fixture.procedure",
       "procedure_results": [
         {
@@ -2281,7 +2281,7 @@
           ]
         }
       ],
-      "record_fingerprint": "86c8b5b6cdd87b8e1cf9c6dc0636dcc663952f486183473be8919888e6b42ddc",
+      "record_fingerprint": "5c936973c149625af7294d99f9e62e88a993919a3d2e0a45dd439e3b663ea016",
       "run_id": "run:dsl:qualification.terminal-procedures:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -2398,7 +2398,7 @@
         "split_invocation": null
       },
       "campaign_fingerprint": "c756d58eaf21036c0de5298fde729369ccfba785546d861d7834d85424c3f898",
-      "controller_fingerprint": "690ad1d3753132c2c96121e583b6e643ed3b72c20cf07823ea82f60922cb2fae",
+      "controller_fingerprint": "cc8ecf182adc5d048e91f5d949b6008d94dd2e39ca29c03b34e8bb0f71e5821c",
       "controller_manifests": {
         "controller:methods.python.procedure-host": {
           "artifact_policy": "serializable",
@@ -2443,7 +2443,7 @@
               "description": "",
               "kind": "metric",
               "name": "procedures",
-              "representation": "n4m_procedure_result"
+              "representation": "procedure_result"
             }
           ],
           "priority": 0,
@@ -2458,7 +2458,7 @@
         }
       },
       "fold_set": null,
-      "graph_fingerprint": "a90d6588c0e5ec6068f0e53b707fcd76f38cca160f652006bd60892d14611fa3",
+      "graph_fingerprint": "661d973cf80bcc707767cbc97a15b57842eb319ec62c51306ca9af4de609a55c",
       "graph_plan": {
         "graph": {
           "edges": [],
@@ -2536,7 +2536,7 @@
                     "description": "",
                     "kind": "metric",
                     "name": "summary",
-                    "representation": "n4m_procedure_result"
+                    "representation": "procedure_result"
                   }
                 ]
               },
@@ -2618,7 +2618,7 @@
         }
       ]
     },
-    "effective_plan_fingerprint": "53b43424db4d498510a2e1be117e1b2f07cb090dff1082faa3dc5f704f2641ab",
+    "effective_plan_fingerprint": "be9ccfa2578dc6db58e49567fff7477c05492b8302999f4c818d240f3e4cd623",
     "execution_root_seed": 7,
     "outputs": [
       {
@@ -2627,7 +2627,7 @@
         "port_name": "oof"
       }
     ],
-    "package_fingerprint": "5f3cf8674e59c06861a9c98a1b572297f7ebd1fe80a1f60c619f63a546a8709f",
+    "package_fingerprint": "33ab7f6b1ae0aae06e340c9a99cd60528bb48915c2cb9400aa441ec8402650cb",
     "package_id": "package:fixture.procedure",
     "procedure_outputs": [
       {
@@ -2897,7 +2897,7 @@
           "split_invocation": null
         },
         "campaign_fingerprint": "51368d5e4b0e2a8efec678aba43a360a95d9465a323834647d096470100b6ec7",
-        "controller_fingerprint": "dd4efb9343e386de327b349a08611d9a4884339637aad77aa438a2712237abd6",
+        "controller_fingerprint": "354851b732b53c9ffef1b72f2ce0666c852270ac7e9197762e4a9b70fafed445",
         "controller_manifests": {
           "controller:methods.python.diagnostic-chart": {
             "artifact_policy": "host_only",
@@ -2931,7 +2931,7 @@
                 "description": "",
                 "kind": "metric",
                 "name": "procedures",
-                "representation": "n4m_procedure_result"
+                "representation": "procedure_result"
               }
             ],
             "priority": 0,
@@ -2946,7 +2946,7 @@
           }
         },
         "fold_set": null,
-        "graph_fingerprint": "67f0e508a9680ae03e7b07cd17188d08476018c0df0ab1b7bdbd0afa8b736f51",
+        "graph_fingerprint": "68abbece8288370aab51388cd19ec546a74e6c73ce582764c6187f18efde2412",
         "graph_plan": {
           "graph": {
             "edges": [],
@@ -3015,7 +3015,7 @@
                       "description": "",
                       "kind": "metric",
                       "name": "diagnostic",
-                      "representation": "n4m_procedure_result"
+                      "representation": "procedure_result"
                     }
                   ]
                 },
@@ -3090,7 +3090,7 @@
           }
         ]
       },
-      "effective_plan_fingerprint": "145024424105c56fda0b26ea61520942d93e935cf8577889d52779e0afc16fd4",
+      "effective_plan_fingerprint": "bf107120d46750d8c6b6afd0c21cc4222ef68a50da2d272c425eecaae7510e90",
       "input_data_identities": [
         {
           "data_content_fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
@@ -3102,7 +3102,7 @@
           "target_content_fingerprint": null
         }
       ],
-      "package_fingerprint": "74ca7dc91132766f37f1fdc41220e3c55332dff42136fcc1d5c3e4cfaa0179c9",
+      "package_fingerprint": "7b9713185fba903d2e75b43b45bd76b9565ed294029eae42ffb0fc75226d71b9",
       "package_id": "package:fixture.procedure.chart",
       "procedure_results": [
         {
@@ -3186,7 +3186,7 @@
           ]
         }
       ],
-      "record_fingerprint": "36b89dbef63186ad023b5a336e1eead20e632b2935c0fb08ef3ea6a3a1a196f9",
+      "record_fingerprint": "d1ced365f504676ca7c27ab99534c8063fe14a9704d4424ec158741c546bd86f",
       "run_id": "run:dsl:qualification.raw-procedure:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -3263,7 +3263,7 @@
           "split_invocation": null
         },
         "campaign_fingerprint": "51368d5e4b0e2a8efec678aba43a360a95d9465a323834647d096470100b6ec7",
-        "controller_fingerprint": "dd4efb9343e386de327b349a08611d9a4884339637aad77aa438a2712237abd6",
+        "controller_fingerprint": "354851b732b53c9ffef1b72f2ce0666c852270ac7e9197762e4a9b70fafed445",
         "controller_manifests": {
           "controller:methods.python.diagnostic-chart": {
             "artifact_policy": "host_only",
@@ -3297,7 +3297,7 @@
                 "description": "",
                 "kind": "metric",
                 "name": "procedures",
-                "representation": "n4m_procedure_result"
+                "representation": "procedure_result"
               }
             ],
             "priority": 0,
@@ -3312,7 +3312,7 @@
           }
         },
         "fold_set": null,
-        "graph_fingerprint": "67f0e508a9680ae03e7b07cd17188d08476018c0df0ab1b7bdbd0afa8b736f51",
+        "graph_fingerprint": "68abbece8288370aab51388cd19ec546a74e6c73ce582764c6187f18efde2412",
         "graph_plan": {
           "graph": {
             "edges": [],
@@ -3381,7 +3381,7 @@
                       "description": "",
                       "kind": "metric",
                       "name": "diagnostic",
-                      "representation": "n4m_procedure_result"
+                      "representation": "procedure_result"
                     }
                   ]
                 },
@@ -3456,7 +3456,7 @@
           }
         ]
       },
-      "effective_plan_fingerprint": "145024424105c56fda0b26ea61520942d93e935cf8577889d52779e0afc16fd4",
+      "effective_plan_fingerprint": "bf107120d46750d8c6b6afd0c21cc4222ef68a50da2d272c425eecaae7510e90",
       "execution_root_seed": 7,
       "input_data_identities": [
         {
@@ -3470,7 +3470,7 @@
         }
       ],
       "outputs": [],
-      "package_fingerprint": "74ca7dc91132766f37f1fdc41220e3c55332dff42136fcc1d5c3e4cfaa0179c9",
+      "package_fingerprint": "7b9713185fba903d2e75b43b45bd76b9565ed294029eae42ffb0fc75226d71b9",
       "package_id": "package:fixture.procedure.chart",
       "procedure_outputs": [
         {
@@ -3702,7 +3702,7 @@
           "split_invocation": null
         },
         "campaign_fingerprint": "51368d5e4b0e2a8efec678aba43a360a95d9465a323834647d096470100b6ec7",
-        "controller_fingerprint": "dd4efb9343e386de327b349a08611d9a4884339637aad77aa438a2712237abd6",
+        "controller_fingerprint": "354851b732b53c9ffef1b72f2ce0666c852270ac7e9197762e4a9b70fafed445",
         "controller_manifests": {
           "controller:methods.python.diagnostic-chart": {
             "artifact_policy": "host_only",
@@ -3736,7 +3736,7 @@
                 "description": "",
                 "kind": "metric",
                 "name": "procedures",
-                "representation": "n4m_procedure_result"
+                "representation": "procedure_result"
               }
             ],
             "priority": 0,
@@ -3751,7 +3751,7 @@
           }
         },
         "fold_set": null,
-        "graph_fingerprint": "67f0e508a9680ae03e7b07cd17188d08476018c0df0ab1b7bdbd0afa8b736f51",
+        "graph_fingerprint": "68abbece8288370aab51388cd19ec546a74e6c73ce582764c6187f18efde2412",
         "graph_plan": {
           "graph": {
             "edges": [],
@@ -3820,7 +3820,7 @@
                       "description": "",
                       "kind": "metric",
                       "name": "diagnostic",
-                      "representation": "n4m_procedure_result"
+                      "representation": "procedure_result"
                     }
                   ]
                 },
@@ -3895,7 +3895,7 @@
           }
         ]
       },
-      "effective_plan_fingerprint": "145024424105c56fda0b26ea61520942d93e935cf8577889d52779e0afc16fd4",
+      "effective_plan_fingerprint": "bf107120d46750d8c6b6afd0c21cc4222ef68a50da2d272c425eecaae7510e90",
       "input_data_identities": [
         {
           "data_content_fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
@@ -3907,7 +3907,7 @@
           "target_content_fingerprint": null
         }
       ],
-      "package_fingerprint": "74ca7dc91132766f37f1fdc41220e3c55332dff42136fcc1d5c3e4cfaa0179c9",
+      "package_fingerprint": "7b9713185fba903d2e75b43b45bd76b9565ed294029eae42ffb0fc75226d71b9",
       "package_id": "package:fixture.procedure.chart",
       "procedure_results": [
         {
@@ -3991,7 +3991,7 @@
           ]
         }
       ],
-      "record_fingerprint": "c5bb03b38a116578cd07a7cd56a5c5e375c8160c3dca9b8abde6b845701d6ce0",
+      "record_fingerprint": "cab940a47db7ad5432673fb7badfde9362ff3efcb69bad3318384549554f2ca3",
       "run_id": "run:dsl:qualification.raw-procedure:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -4067,7 +4067,7 @@
           "split_invocation": null
         },
         "campaign_fingerprint": "51368d5e4b0e2a8efec678aba43a360a95d9465a323834647d096470100b6ec7",
-        "controller_fingerprint": "dd4efb9343e386de327b349a08611d9a4884339637aad77aa438a2712237abd6",
+        "controller_fingerprint": "354851b732b53c9ffef1b72f2ce0666c852270ac7e9197762e4a9b70fafed445",
         "controller_manifests": {
           "controller:methods.python.diagnostic-chart": {
             "artifact_policy": "host_only",
@@ -4101,7 +4101,7 @@
                 "description": "",
                 "kind": "metric",
                 "name": "procedures",
-                "representation": "n4m_procedure_result"
+                "representation": "procedure_result"
               }
             ],
             "priority": 0,
@@ -4116,7 +4116,7 @@
           }
         },
         "fold_set": null,
-        "graph_fingerprint": "67f0e508a9680ae03e7b07cd17188d08476018c0df0ab1b7bdbd0afa8b736f51",
+        "graph_fingerprint": "68abbece8288370aab51388cd19ec546a74e6c73ce582764c6187f18efde2412",
         "graph_plan": {
           "graph": {
             "edges": [],
@@ -4185,7 +4185,7 @@
                       "description": "",
                       "kind": "metric",
                       "name": "diagnostic",
-                      "representation": "n4m_procedure_result"
+                      "representation": "procedure_result"
                     }
                   ]
                 },
@@ -4260,7 +4260,7 @@
           }
         ]
       },
-      "effective_plan_fingerprint": "145024424105c56fda0b26ea61520942d93e935cf8577889d52779e0afc16fd4",
+      "effective_plan_fingerprint": "bf107120d46750d8c6b6afd0c21cc4222ef68a50da2d272c425eecaae7510e90",
       "input_data_identities": [
         {
           "data_content_fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
@@ -4272,7 +4272,7 @@
           "target_content_fingerprint": null
         }
       ],
-      "package_fingerprint": "b0d5d9f8d04632e7f3f8ffc07dfc2f3b65c6cd012913b646be81fc53be0ca4ac",
+      "package_fingerprint": "ee7eebe10cc9a5394bcb794d26dae34c1192b488edb9acb9ad866a6eefe5bc19",
       "package_id": "package:fixture.procedure.chart.refit",
       "procedure_results": [
         {
@@ -4356,7 +4356,7 @@
           ]
         }
       ],
-      "record_fingerprint": "02729e1d98169816e70500196ee6e9b73a4e915b835ed027ed96b75ec6013b43",
+      "record_fingerprint": "a9cf2a447bc8c9613dc1f3bfb90ee220ec1a1abf502945fed03927d37573bd3c",
       "run_id": "run:dsl:qualification.raw-procedure:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -4458,7 +4458,7 @@
           "split_invocation": null
         },
         "campaign_fingerprint": "ec91ed75b2cc6773aa7132b1af9cc3c0bcb0b68ba9afb7b8c3a83a81b301b55e",
-        "controller_fingerprint": "8070cf525901a57e9dabb91d7288667083d040af32a3970d8ce5a6f49e9b63f8",
+        "controller_fingerprint": "c922be079a5dd52cbcae0c1daa0bc78ad8f445a2793456c69eda101dc0e5a65e",
         "controller_manifests": {
           "controller:methods.python.diagnostic-chart": {
             "artifact_policy": "host_only",
@@ -4499,7 +4499,7 @@
                 "description": "",
                 "kind": "metric",
                 "name": "procedures",
-                "representation": "n4m_procedure_result"
+                "representation": "procedure_result"
               }
             ],
             "priority": 0,
@@ -4516,7 +4516,7 @@
           }
         },
         "fold_set": null,
-        "graph_fingerprint": "8a1162f2c6042fecb90adf9680d484d33c45da59db7e8ebe056475f2e2d2935d",
+        "graph_fingerprint": "13109bca1f6644f208285dc099162105b440e2f461dd3a1caafb758247d48557",
         "graph_plan": {
           "graph": {
             "edges": [],
@@ -4596,7 +4596,7 @@
                       "description": "",
                       "kind": "metric",
                       "name": "diagnostic",
-                      "representation": "n4m_procedure_result"
+                      "representation": "procedure_result"
                     }
                   ]
                 },
@@ -4694,7 +4694,7 @@
           }
         ]
       },
-      "effective_plan_fingerprint": "57c0924eea37e19eb75ee06148d3f364dbfa55998fa0271cc2027b88c8997271",
+      "effective_plan_fingerprint": "a02d861e16a3b19625c92e2f36ae22ae037b9ae148cf6844b67643417f3db7dd",
       "execution_root_seed": 7,
       "input_data_identities": [
         {
@@ -4717,7 +4717,7 @@
         }
       ],
       "outputs": [],
-      "package_fingerprint": "be77781e2f718e2f3a13685443bae2c70662e70f7d0a857f525309ce70ee3fa7",
+      "package_fingerprint": "acfa1248c47136b663ccd661123d37cba776b5858dbc26df0091a160943eb5b8",
       "package_id": "package:fixture.procedure.reference",
       "procedure_outputs": [
         {
@@ -5034,7 +5034,7 @@
           "split_invocation": null
         },
         "campaign_fingerprint": "ec91ed75b2cc6773aa7132b1af9cc3c0bcb0b68ba9afb7b8c3a83a81b301b55e",
-        "controller_fingerprint": "8070cf525901a57e9dabb91d7288667083d040af32a3970d8ce5a6f49e9b63f8",
+        "controller_fingerprint": "c922be079a5dd52cbcae0c1daa0bc78ad8f445a2793456c69eda101dc0e5a65e",
         "controller_manifests": {
           "controller:methods.python.diagnostic-chart": {
             "artifact_policy": "host_only",
@@ -5075,7 +5075,7 @@
                 "description": "",
                 "kind": "metric",
                 "name": "procedures",
-                "representation": "n4m_procedure_result"
+                "representation": "procedure_result"
               }
             ],
             "priority": 0,
@@ -5092,7 +5092,7 @@
           }
         },
         "fold_set": null,
-        "graph_fingerprint": "8a1162f2c6042fecb90adf9680d484d33c45da59db7e8ebe056475f2e2d2935d",
+        "graph_fingerprint": "13109bca1f6644f208285dc099162105b440e2f461dd3a1caafb758247d48557",
         "graph_plan": {
           "graph": {
             "edges": [],
@@ -5172,7 +5172,7 @@
                       "description": "",
                       "kind": "metric",
                       "name": "diagnostic",
-                      "representation": "n4m_procedure_result"
+                      "representation": "procedure_result"
                     }
                   ]
                 },
@@ -5270,7 +5270,7 @@
           }
         ]
       },
-      "effective_plan_fingerprint": "57c0924eea37e19eb75ee06148d3f364dbfa55998fa0271cc2027b88c8997271",
+      "effective_plan_fingerprint": "a02d861e16a3b19625c92e2f36ae22ae037b9ae148cf6844b67643417f3db7dd",
       "input_data_identities": [
         {
           "data_content_fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
@@ -5291,7 +5291,7 @@
           "target_content_fingerprint": null
         }
       ],
-      "package_fingerprint": "be77781e2f718e2f3a13685443bae2c70662e70f7d0a857f525309ce70ee3fa7",
+      "package_fingerprint": "acfa1248c47136b663ccd661123d37cba776b5858dbc26df0091a160943eb5b8",
       "package_id": "package:fixture.procedure.reference",
       "procedure_references": [
         {
@@ -5448,7 +5448,7 @@
           ]
         }
       ],
-      "record_fingerprint": "7effff6571edd92be36d8a0184e4f223a41356e010ced30978662eca51a0600d",
+      "record_fingerprint": "7ee438a967476f692faf7b8f5b15a1a2d5e912c8612980ef2aba07b12684462c",
       "run_id": "run:dsl:qualification.reference-procedure:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -5547,7 +5547,7 @@
           "split_invocation": null
         },
         "campaign_fingerprint": "ec91ed75b2cc6773aa7132b1af9cc3c0bcb0b68ba9afb7b8c3a83a81b301b55e",
-        "controller_fingerprint": "8070cf525901a57e9dabb91d7288667083d040af32a3970d8ce5a6f49e9b63f8",
+        "controller_fingerprint": "c922be079a5dd52cbcae0c1daa0bc78ad8f445a2793456c69eda101dc0e5a65e",
         "controller_manifests": {
           "controller:methods.python.diagnostic-chart": {
             "artifact_policy": "host_only",
@@ -5588,7 +5588,7 @@
                 "description": "",
                 "kind": "metric",
                 "name": "procedures",
-                "representation": "n4m_procedure_result"
+                "representation": "procedure_result"
               }
             ],
             "priority": 0,
@@ -5605,7 +5605,7 @@
           }
         },
         "fold_set": null,
-        "graph_fingerprint": "8a1162f2c6042fecb90adf9680d484d33c45da59db7e8ebe056475f2e2d2935d",
+        "graph_fingerprint": "13109bca1f6644f208285dc099162105b440e2f461dd3a1caafb758247d48557",
         "graph_plan": {
           "graph": {
             "edges": [],
@@ -5685,7 +5685,7 @@
                       "description": "",
                       "kind": "metric",
                       "name": "diagnostic",
-                      "representation": "n4m_procedure_result"
+                      "representation": "procedure_result"
                     }
                   ]
                 },
@@ -5783,7 +5783,7 @@
           }
         ]
       },
-      "effective_plan_fingerprint": "57c0924eea37e19eb75ee06148d3f364dbfa55998fa0271cc2027b88c8997271",
+      "effective_plan_fingerprint": "a02d861e16a3b19625c92e2f36ae22ae037b9ae148cf6844b67643417f3db7dd",
       "input_data_identities": [
         {
           "data_content_fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
@@ -5804,7 +5804,7 @@
           "target_content_fingerprint": null
         }
       ],
-      "package_fingerprint": "be77781e2f718e2f3a13685443bae2c70662e70f7d0a857f525309ce70ee3fa7",
+      "package_fingerprint": "acfa1248c47136b663ccd661123d37cba776b5858dbc26df0091a160943eb5b8",
       "package_id": "package:fixture.procedure.reference",
       "procedure_references": [
         {
@@ -5961,7 +5961,7 @@
           ]
         }
       ],
-      "record_fingerprint": "aa3ff19c41ba1125caa6041a3861ebc980bafe48d5234e6a59ed8b624e32d580",
+      "record_fingerprint": "0df166b94a1f776557f8f9de21c7bbaba5819becf63465d3d3ae6b1516990e47",
       "run_id": "run:dsl:qualification.reference-procedure:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -6060,7 +6060,7 @@
           "split_invocation": null
         },
         "campaign_fingerprint": "ec91ed75b2cc6773aa7132b1af9cc3c0bcb0b68ba9afb7b8c3a83a81b301b55e",
-        "controller_fingerprint": "8070cf525901a57e9dabb91d7288667083d040af32a3970d8ce5a6f49e9b63f8",
+        "controller_fingerprint": "c922be079a5dd52cbcae0c1daa0bc78ad8f445a2793456c69eda101dc0e5a65e",
         "controller_manifests": {
           "controller:methods.python.diagnostic-chart": {
             "artifact_policy": "host_only",
@@ -6101,7 +6101,7 @@
                 "description": "",
                 "kind": "metric",
                 "name": "procedures",
-                "representation": "n4m_procedure_result"
+                "representation": "procedure_result"
               }
             ],
             "priority": 0,
@@ -6118,7 +6118,7 @@
           }
         },
         "fold_set": null,
-        "graph_fingerprint": "8a1162f2c6042fecb90adf9680d484d33c45da59db7e8ebe056475f2e2d2935d",
+        "graph_fingerprint": "13109bca1f6644f208285dc099162105b440e2f461dd3a1caafb758247d48557",
         "graph_plan": {
           "graph": {
             "edges": [],
@@ -6198,7 +6198,7 @@
                       "description": "",
                       "kind": "metric",
                       "name": "diagnostic",
-                      "representation": "n4m_procedure_result"
+                      "representation": "procedure_result"
                     }
                   ]
                 },
@@ -6296,7 +6296,7 @@
           }
         ]
       },
-      "effective_plan_fingerprint": "57c0924eea37e19eb75ee06148d3f364dbfa55998fa0271cc2027b88c8997271",
+      "effective_plan_fingerprint": "a02d861e16a3b19625c92e2f36ae22ae037b9ae148cf6844b67643417f3db7dd",
       "input_data_identities": [
         {
           "data_content_fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
@@ -6317,7 +6317,7 @@
           "target_content_fingerprint": null
         }
       ],
-      "package_fingerprint": "be77781e2f718e2f3a13685443bae2c70662e70f7d0a857f525309ce70ee3fa7",
+      "package_fingerprint": "acfa1248c47136b663ccd661123d37cba776b5858dbc26df0091a160943eb5b8",
       "package_id": "package:fixture.procedure.reference",
       "procedure_references": [
         {
@@ -6474,7 +6474,7 @@
           ]
         }
       ],
-      "record_fingerprint": "7effff6571edd92be36d8a0184e4f223a41356e010ced30978662eca51a0600d",
+      "record_fingerprint": "7ee438a967476f692faf7b8f5b15a1a2d5e912c8612980ef2aba07b12684462c",
       "run_id": "run:dsl:qualification.reference-procedure:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -6561,7 +6561,7 @@
         "split_invocation": null
       },
       "campaign_fingerprint": "c756d58eaf21036c0de5298fde729369ccfba785546d861d7834d85424c3f898",
-      "controller_fingerprint": "690ad1d3753132c2c96121e583b6e643ed3b72c20cf07823ea82f60922cb2fae",
+      "controller_fingerprint": "cc8ecf182adc5d048e91f5d949b6008d94dd2e39ca29c03b34e8bb0f71e5821c",
       "controller_manifests": {
         "controller:methods.python.procedure-host": {
           "artifact_policy": "serializable",
@@ -6606,7 +6606,7 @@
               "description": "",
               "kind": "metric",
               "name": "procedures",
-              "representation": "n4m_procedure_result"
+              "representation": "procedure_result"
             }
           ],
           "priority": 0,
@@ -6621,7 +6621,7 @@
         }
       },
       "fold_set": null,
-      "graph_fingerprint": "a90d6588c0e5ec6068f0e53b707fcd76f38cca160f652006bd60892d14611fa3",
+      "graph_fingerprint": "661d973cf80bcc707767cbc97a15b57842eb319ec62c51306ca9af4de609a55c",
       "graph_plan": {
         "graph": {
           "edges": [],
@@ -6699,7 +6699,7 @@
                     "description": "",
                     "kind": "metric",
                     "name": "summary",
-                    "representation": "n4m_procedure_result"
+                    "representation": "procedure_result"
                   }
                 ]
               },
@@ -6781,8 +6781,8 @@
         }
       ]
     },
-    "effective_plan_fingerprint": "53b43424db4d498510a2e1be117e1b2f07cb090dff1082faa3dc5f704f2641ab",
-    "package_fingerprint": "5f3cf8674e59c06861a9c98a1b572297f7ebd1fe80a1f60c619f63a546a8709f",
+    "effective_plan_fingerprint": "be9ccfa2578dc6db58e49567fff7477c05492b8302999f4c818d240f3e4cd623",
+    "package_fingerprint": "33ab7f6b1ae0aae06e340c9a99cd60528bb48915c2cb9400aa441ec8402650cb",
     "package_id": "package:fixture.procedure",
     "procedure_results": [
       {
@@ -6866,7 +6866,7 @@
         ]
       }
     ],
-    "record_fingerprint": "86c8b5b6cdd87b8e1cf9c6dc0636dcc663952f486183473be8919888e6b42ddc",
+    "record_fingerprint": "5c936973c149625af7294d99f9e62e88a993919a3d2e0a45dd439e3b663ea016",
     "run_id": "run:dsl:qualification.terminal-procedures:REFIT:in-process",
     "schema_version": 1,
     "training_sample_ids": [
@@ -6952,7 +6952,7 @@
         "split_invocation": null
       },
       "campaign_fingerprint": "c756d58eaf21036c0de5298fde729369ccfba785546d861d7834d85424c3f898",
-      "controller_fingerprint": "690ad1d3753132c2c96121e583b6e643ed3b72c20cf07823ea82f60922cb2fae",
+      "controller_fingerprint": "cc8ecf182adc5d048e91f5d949b6008d94dd2e39ca29c03b34e8bb0f71e5821c",
       "controller_manifests": {
         "controller:methods.python.procedure-host": {
           "artifact_policy": "serializable",
@@ -6997,7 +6997,7 @@
               "description": "",
               "kind": "metric",
               "name": "procedures",
-              "representation": "n4m_procedure_result"
+              "representation": "procedure_result"
             }
           ],
           "priority": 0,
@@ -7012,7 +7012,7 @@
         }
       },
       "fold_set": null,
-      "graph_fingerprint": "a90d6588c0e5ec6068f0e53b707fcd76f38cca160f652006bd60892d14611fa3",
+      "graph_fingerprint": "661d973cf80bcc707767cbc97a15b57842eb319ec62c51306ca9af4de609a55c",
       "graph_plan": {
         "graph": {
           "edges": [],
@@ -7090,7 +7090,7 @@
                     "description": "",
                     "kind": "metric",
                     "name": "summary",
-                    "representation": "n4m_procedure_result"
+                    "representation": "procedure_result"
                   }
                 ]
               },
@@ -7172,8 +7172,8 @@
         }
       ]
     },
-    "effective_plan_fingerprint": "53b43424db4d498510a2e1be117e1b2f07cb090dff1082faa3dc5f704f2641ab",
-    "package_fingerprint": "b8f7cf1710a1cb8b198f0102076d57d18381606f8947bcac1e842179ed2fb948",
+    "effective_plan_fingerprint": "be9ccfa2578dc6db58e49567fff7477c05492b8302999f4c818d240f3e4cd623",
+    "package_fingerprint": "c875b71b1d0a160faaad9a6b8fea51cd6d3b4b5bf3d2d426e49c52edc82c3d49",
     "package_id": "package:fixture.procedure.refit",
     "procedure_results": [
       {
@@ -7257,7 +7257,7 @@
         ]
       }
     ],
-    "record_fingerprint": "47ac39285d63f30785467b0adfd28f65514ef3757ef7765acf84a3c0aae08cf3",
+    "record_fingerprint": "4cb080ac1de96f988d3628e9d1c34f487a4488042dcfb759ad0e3b75e9510a6c",
     "run_id": "run:dsl:qualification.terminal-procedures:REFIT:in-process",
     "schema_version": 1,
     "training_sample_ids": [

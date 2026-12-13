@@ -21,7 +21,7 @@
  * role inputs' identities).
  */
 
-export const N4M_PROCEDURE_REPRESENTATION = "n4m_procedure_result";
+export const N4M_PROCEDURE_REPRESENTATION = "procedure_result";
 export const N4M_PROCEDURE_CHART_CONTROLLER_ID = "controller:methods.wasm.diagnostic-chart";
 
 const SAFE_INTEGER = BigInt(Number.MAX_SAFE_INTEGER);

@@ -1,21 +1,21 @@
 //! Terminal generic procedures (V1).
 //!
-//! A node may declare named, stateless generic procedures, such as a Methods
+//! A node may declare named, stateless generic procedures, such as a
 //! diagnostic, that run once on one Data port:
 //! - a `model` node runs them on one of its terminal Data output ports;
 //! - a `chart` node, which fits nothing, runs them on its declared Data input.
 //!   That input must be directly bound by a data binding and fed by no edge,
 //!   so a chart procedure observes the raw named input only.
 //!
-//! A chart procedure may also bind named Methods input roles (`role_inputs`).
-//! Two role classes are routed:
+//! A chart procedure may also bind named input roles (`role_inputs`).
+//! The following roles are supported.
 //! - a reference role ([`PROCEDURE_REFERENCE_ROLES`]: `target_domain`, the
-//!   Methods `X_target` reference population) names another Data input port
+//!   `X_target` reference population) names another Data input port
 //!   of the chart. That port obeys the same raw-input rule, holds its own
 //!   explicitly bound population (its own envelope, identity and ordered
 //!   sample IDs) and is disjoint from the procedure rows: it is never a
 //!   predict cohort and is never pooled with the rows the procedure describes;
-//! - a target role ([`PROCEDURE_TARGET_ROLES`]: `y`, the Methods supervised
+//! - a target role ([`PROCEDURE_TARGET_ROLES`]: `y`, the supervised
 //!   target) names the procedure's own input port: the targets of exactly the
 //!   procedure rows, in the same order. Its proof is the target content
 //!   fingerprint attested by that port's data envelope (REFIT) or by an
@@ -52,9 +52,8 @@
 //! or model is produced or retained for a procedure.
 //!
 //! Admission happens before dispatch: the operator must follow the portable
-//! [`is_portable_method_id`] grammar, and the node's controller manifest must
-//! list it in `terminal_procedures`. [`n4m_terminal_procedure_refs`] derives
-//! that list from the native Methods manifest.
+//! [`is_portable_procedure_id`] grammar, and the node's controller manifest must
+//! list its exact namespaced reference in `terminal_procedures`.
 //!
 //! [`hash_procedure_outputs`] digests the ordered typed outputs losslessly:
 //! raw binary64 bits (signed zero kept, one canonical NaN), exact integers and
@@ -72,29 +71,26 @@ use crate::data::DataBinding;
 use crate::error::{DagMlError, Result};
 use crate::graph::{GraphSpec, NodeKind, NodeSpec, PortKind};
 use crate::ids::SampleId;
-use crate::n4m_roles::{N4mManifest, N4mRole, N4M_OPERATOR_REF_PREFIX};
 
 /// Reserved node metadata key holding the procedure declarations of a node,
 /// keyed by their output port name.
 pub const TERMINAL_PROCEDURES_METADATA_KEY: &str = "terminal_procedures";
 /// Representation of the `metric` output port of a terminal procedure.
-pub const TERMINAL_PROCEDURE_REPRESENTATION: &str = "n4m_procedure_result";
+pub const TERMINAL_PROCEDURE_REPRESENTATION: &str = "procedure_result";
 /// Largest magnitude of an integer that a binary64 (JSON in JavaScript and R)
 /// represents exactly: 2^53 - 1.
 pub const PROCEDURE_SAFE_INTEGER: i64 = (1 << 53) - 1;
 const PORTABLE_ID_MAX_LEN: usize = 128;
 
-/// Portable Methods method ID: ASCII dot-separated lowercase segments, each
-/// `[a-z][a-z0-9_]*`, at least two, at most 128 bytes (`utilities.hotelling_t2`).
-/// The grammar excludes paths, whitespace, separators and any non-ASCII alias.
-pub fn is_portable_method_id(method_id: &str) -> bool {
-    method_id.len() <= PORTABLE_ID_MAX_LEN
-        && method_id.split('.').count() >= 2
-        && method_id.split('.').all(|segment| {
-            let mut chars = segment.chars();
-            chars.next().is_some_and(|c| c.is_ascii_lowercase())
-                && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-        })
+fn is_portable_segment(segment: &str) -> bool {
+    let mut chars = segment.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// At least two lowercase ASCII segments, dot-separated, at most 128 bytes.
+pub fn is_portable_procedure_id(id: &str) -> bool {
+    id.len() <= PORTABLE_ID_MAX_LEN && id.contains('.') && id.split('.').all(is_portable_segment)
 }
 
 /// Portable procedure output name: ASCII `[A-Za-z_][A-Za-z0-9_.]*`, at most
@@ -109,13 +105,13 @@ pub fn is_portable_output_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
 }
 
-/// Methods input roles a chart procedure can bind to another raw Data input
-/// port of its chart. `target_domain` is the Methods `X_target` reference
+/// Input roles a chart procedure can bind to another raw Data input
+/// port of its chart. `target_domain` is the `X_target` reference
 /// population: a matrix in the feature space of the procedure input whose rows
 /// are a separate, explicitly bound population.
 pub const PROCEDURE_REFERENCE_ROLES: &[&str] = &["target_domain"];
 
-/// Methods input roles a chart procedure binds to its own input port: `y`,
+/// Input roles a chart procedure binds to its own input port: `y`,
 /// the supervised target of the procedure rows, read by sample identity in
 /// the row order of the procedure input and proven by the attested target
 /// content of that input.
@@ -124,7 +120,7 @@ pub const PROCEDURE_TARGET_ROLES: &[&str] = &["y"];
 /// Feature coordinates carried by the procedure's own input in column order.
 pub const PROCEDURE_AXIS_ROLE: &str = "axis";
 
-/// Methods input roles a chart procedure binds to another raw Data input port
+/// Input roles a chart procedure binds to another raw Data input port
 /// whose rows are exactly the procedure rows, in order: `labels` (the first
 /// categorical operand: a class, factor, term or partition) and `groups` (the
 /// second: a group, stratum, condition or partition), or `fold_ids` (the
@@ -133,7 +129,7 @@ pub const PROCEDURE_AXIS_ROLE: &str = "axis";
 /// procedure row. The host reads both by sample identity.
 pub const PROCEDURE_PAIRED_ROLES: &[&str] = &["labels", "groups", "fold_ids", PAIRED_DOMAIN_ROLE];
 
-/// The Methods `X_target` matrix when the algorithm requires samples paired
+/// The `X_target` matrix when the algorithm requires samples paired
 /// by identity instead of a separate reference population.
 pub const PAIRED_DOMAIN_ROLE: &str = "paired_target_domain";
 
@@ -170,7 +166,7 @@ pub(crate) fn is_procedure_input_role(role: &str) -> bool {
     is_procedure_target_role(role) || role == PROCEDURE_AXIS_ROLE
 }
 
-/// Whether `role` is a Methods input role that a chart procedure can bind:
+/// Whether `role` is an input role that a chart procedure can bind:
 /// a reference, target, row-paired or feature-axis role.
 pub fn is_procedure_routable_role(role: &str) -> bool {
     is_procedure_reference_role(role)
@@ -178,7 +174,7 @@ pub fn is_procedure_routable_role(role: &str) -> bool {
         || is_procedure_paired_role(role)
 }
 
-/// Usage of a procedure input role, copied from the native Methods manifest.
+/// Usage of a procedure input role, copied from the controller manifest.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProcedureRoleUsage {
@@ -186,113 +182,19 @@ pub enum ProcedureRoleUsage {
     Optional,
 }
 
-/// Role admission of the generic Methods procedures that need, or accept, a
-/// routable role ([`PROCEDURE_REFERENCE_ROLES`], [`PROCEDURE_TARGET_ROLES`],
-/// [`PROCEDURE_PAIRED_ROLES`]): `n4m:<method_id>` -> role -> usage. A
-/// procedure is listed when its kind is `procedure`, its role `generic`, at
-/// least one routable role is `required` or `optional`, and every other input
-/// is `none`. A procedure that also accepts an unroutable operand such as
-/// weights, even optionally, is excluded so a
-/// host never silently drops an input. [`n4m_terminal_procedure_refs`] keeps listing the X-only procedures,
-/// which run without any role.
-pub fn n4m_terminal_procedure_role_refs(
-    manifest_json: &str,
-) -> Result<BTreeMap<String, BTreeMap<String, ProcedureRoleUsage>>> {
-    let manifest = N4mManifest::from_json(manifest_json)?;
-    let mut refs = BTreeMap::new();
-    for method in &manifest.methods {
-        if method.kind.as_deref() != Some("procedure") || !method.roles.contains(&N4mRole::Generic)
-        {
-            continue;
-        }
-        let mut roles = BTreeMap::new();
-        let mut routable = true;
-        for (role, usage) in &method.inputs {
-            let usage = match usage.as_str() {
-                "none" => continue,
-                "required" => ProcedureRoleUsage::Required,
-                "optional" => ProcedureRoleUsage::Optional,
-                _ => {
-                    routable = false;
-                    break;
-                }
-            };
-            if !is_procedure_routable_role(role) {
-                routable = false;
-                break;
-            }
-            // These Methods operands have the same row identities as X.
-            let role = if role == "target_domain"
-                && matches!(
-                    method.method_id.as_str(),
-                    "utilities.transfer_metrics" | "model_selection.ranking"
-                ) {
-                PAIRED_DOMAIN_ROLE
-            } else {
-                role
-            };
-            roles.insert(role.to_owned(), usage);
-        }
-        if !routable || roles.is_empty() {
-            continue;
-        }
-        if !is_portable_method_id(&method.method_id) {
-            return Err(DagMlError::ControllerValidation(format!(
-                "n4m generic procedure `{}` violates the portable method ID grammar",
-                method.method_id
-            )));
-        }
-        refs.insert(
-            format!("{N4M_OPERATOR_REF_PREFIX}{}", method.method_id),
-            roles,
-        );
-    }
-    Ok(refs)
-}
-
-/// Operator references of the generic Methods procedures that run on the
-/// input matrix alone, derived from the native manifest: `kind` `procedure`,
-/// role `generic`, and no input other than X `required`. Optional inputs are
-/// not sent. A manifest without `kind` or `inputs` admits nothing.
-pub fn n4m_terminal_procedure_refs(manifest_json: &str) -> Result<Vec<String>> {
-    let manifest = N4mManifest::from_json(manifest_json)?;
-    let mut refs = Vec::new();
-    for method in &manifest.methods {
-        let x_only = !method.inputs.is_empty()
-            && method
-                .inputs
-                .values()
-                .all(|usage| matches!(usage.as_str(), "none" | "optional"));
-        if method.kind.as_deref() != Some("procedure")
-            || !method.roles.contains(&N4mRole::Generic)
-            || !x_only
-        {
-            continue;
-        }
-        if !is_portable_method_id(&method.method_id) {
-            return Err(DagMlError::ControllerValidation(format!(
-                "n4m generic procedure `{}` violates the portable method ID grammar",
-                method.method_id
-            )));
-        }
-        refs.push(format!("{N4M_OPERATOR_REF_PREFIX}{}", method.method_id));
-    }
-    Ok(refs)
-}
-
 /// Declaration of one terminal procedure, stored in node metadata.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TerminalProcedureSpec {
-    /// `n4m:<method_id>` of a generic Methods procedure.
+    /// `<namespace>:<procedure_id>` declared by the controller.
     pub operator: String,
     /// Data port of the same node whose rows the procedure receives: a Data
     /// output port of a `model` node, or the Data input port of a `chart` node.
     pub input_port: String,
-    /// Procedure parameters, forwarded unchanged; Methods types and checks them.
+    /// Procedure parameters, forwarded unchanged; the controller checks them.
     #[serde(default)]
     pub params: BTreeMap<String, serde_json::Value>,
-    /// Methods input role -> Data input port of the same chart that holds it:
+    /// Input role -> Data input port of the same chart that holds it:
     /// another raw input for a reference role ([`PROCEDURE_REFERENCE_ROLES`])
     /// or a row-paired role ([`PROCEDURE_PAIRED_ROLES`]), `input_port` itself
     /// for a target role ([`PROCEDURE_TARGET_ROLES`]) or the feature axis
@@ -303,23 +205,22 @@ pub struct TerminalProcedureSpec {
 }
 
 impl TerminalProcedureSpec {
-    /// The method ID after the `n4m:` prefix; it must be portable.
+    /// The portable ID after the namespace.
     pub fn method_id(&self) -> Result<&str> {
-        terminal_procedure_method_id(&self.operator)
+        terminal_procedure_id(&self.operator)
     }
 }
 
-/// The portable method ID of an `n4m:<method_id>` operator reference.
-pub fn terminal_procedure_method_id(operator: &str) -> Result<&str> {
-    operator
-        .strip_prefix(N4M_OPERATOR_REF_PREFIX)
-        .filter(|method| is_portable_method_id(method))
-        .ok_or_else(|| {
-            DagMlError::GraphValidation(format!(
-                "terminal procedure operator `{}` must be `{N4M_OPERATOR_REF_PREFIX}<method_id>` with a portable method ID",
-                operator.escape_debug()
-            ))
-        })
+/// Check the declared namespace and return the portable procedure ID.
+pub fn terminal_procedure_id(operator: &str) -> Result<&str> {
+    operator.split_once(':').filter(|(namespace, id)| {
+        is_portable_segment(namespace) && is_portable_procedure_id(id)
+    }).map(|(_, id)| id).ok_or_else(|| {
+        DagMlError::GraphValidation(format!(
+            "terminal procedure operator `{}` must be `<namespace>:<procedure_id>` with a portable procedure ID",
+            operator.escape_debug()
+        ))
+    })
 }
 
 /// One selected procedure, sent in `NodeTask.terminal_procedures`.
@@ -332,7 +233,7 @@ pub struct TerminalProcedureRequest {
     pub input_port: String,
     #[serde(default)]
     pub params: BTreeMap<String, serde_json::Value>,
-    /// Methods input role -> Data input port. Targets and feature coordinates
+    /// Input role -> Data input port. Targets and feature coordinates
     /// come from `input_port`. Row-paired roles use a separate port with the
     /// same rows. Absent when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -485,7 +386,7 @@ impl<'de> Deserialize<'de> for ProcedureI64 {
     }
 }
 
-/// One named output of a procedure. The kinds are the Methods result entry
+/// One named output of a procedure. The kinds are the result entry
 /// kinds; matrices keep their shape and row-major rows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -1109,7 +1010,7 @@ mod tests {
         let node = crate::ids::NodeId::new("model:m").unwrap();
         let request = TerminalProcedureRequest {
             port_name: "qc".into(),
-            operator: "n4m:utilities.hotelling_t2".into(),
+            operator: "example:utilities.hotelling_t2".into(),
             input_port: "x_transformed".into(),
             params: BTreeMap::new(),
             role_inputs: BTreeMap::new(),
@@ -1143,7 +1044,7 @@ mod tests {
     }
 
     #[test]
-    fn operator_must_name_one_methods_method() {
+    fn operator_requires_a_namespace_and_portable_procedure_id() {
         let spec = |operator: &str| TerminalProcedureSpec {
             operator: operator.into(),
             input_port: "x".into(),
@@ -1151,21 +1052,25 @@ mod tests {
             role_inputs: BTreeMap::new(),
         };
         assert_eq!(
-            spec("n4m:utilities.q_residuals").method_id().unwrap(),
+            spec("example:utilities.q_residuals").method_id().unwrap(),
             "utilities.q_residuals"
         );
         for operator in [
             "utilities.q_residuals",
-            "n4m:",
-            "n4m: a",
-            "n4m:a:b",
+            "example:",
+            "example: a",
+            "example:a:b",
             "sklearn:pca",
-            "n4m:not_dotted",
-            "n4m:../../etc/passwd",
-            "n4m:a\u{feff}b.c",
-            "n4m:Utilities.q",
-            "n4m:utilities..q",
-            "n4m:utilities.q ",
+            "Bad:valid.id",
+            "1bad:valid.id",
+            ":valid.id",
+            "bad-ns:valid.id",
+            "example:not_dotted",
+            "example:../../etc/passwd",
+            "example:a\u{feff}b.c",
+            "example:Utilities.q",
+            "example:utilities..q",
+            "example:utilities.q ",
         ] {
             assert!(spec(operator).method_id().is_err(), "{operator}");
         }
@@ -1217,88 +1122,6 @@ mod tests {
         let from_integer: ProcedureOutput =
             serde_json::from_value(json!({"kind": "scalar", "name": "v", "value": 15})).unwrap();
         assert_eq!(digest(&[from_integer]), digest(&scalar(15.0)));
-    }
-
-    #[test]
-    fn methods_manifest_admits_only_x_only_generic_procedures() {
-        let manifest = json!({"abi": "2.26.0", "methods": [
-            {"method_id": "utilities.hotelling_t2", "roles": ["generic"], "node_kinds": [],
-             "kind": "procedure", "inputs": {"y": "none", "target_domain": "none"}},
-            {"method_id": "diagnostics.local_density", "roles": ["generic"], "node_kinds": [],
-             "kind": "procedure", "inputs": {"y": "none", "target_domain": "optional"}},
-            {"method_id": "diagnostics.regression_metrics", "roles": ["generic"], "node_kinds": [],
-             "kind": "procedure", "inputs": {"y": "required"}},
-            {"method_id": "models.pls.pls_regression", "roles": ["regressor"],
-             "node_kinds": ["model"], "kind": "estimator", "inputs": {"y": "required"}},
-            {"method_id": "splitters.kfold", "roles": ["splitter"], "node_kinds": ["split"],
-             "kind": "procedure", "inputs": {"y": "none"}},
-            {"method_id": "utilities.future", "roles": ["generic"], "node_kinds": [],
-             "kind": "procedure", "inputs": {"y": "conditional"}}
-        ]})
-        .to_string();
-        assert_eq!(
-            n4m_terminal_procedure_refs(&manifest).unwrap(),
-            [
-                "n4m:utilities.hotelling_t2",
-                "n4m:diagnostics.local_density"
-            ]
-        );
-        // A manifest without kinds or inputs (before ABI 2.26) admits nothing.
-        let old = json!({"abi": "2.20.0", "methods": [
-            {"method_id": "utilities.hotelling_t2", "roles": ["generic"], "node_kinds": []}
-        ]})
-        .to_string();
-        assert!(n4m_terminal_procedure_refs(&old).unwrap().is_empty());
-        assert!(n4m_terminal_procedure_role_refs(&old).unwrap().is_empty());
-    }
-
-    #[test]
-    fn methods_manifest_admits_routable_roles_only_without_other_inputs() {
-        let manifest = json!({"abi": "2.26.0", "methods": [
-            {"method_id": "diagnostics.local_density", "roles": ["generic"], "node_kinds": [],
-             "kind": "procedure", "inputs": {"y": "none", "target_domain": "optional"}},
-            {"method_id": "diagnostics.pca_reference_qc", "roles": ["generic"], "node_kinds": [],
-             "kind": "procedure", "inputs": {"target_domain": "required", "axis": "none"}},
-            {"method_id": "diagnostics.pls_monitoring", "roles": ["generic"], "node_kinds": [],
-             "kind": "procedure", "inputs": {"y": "required", "target_domain": "required"}},
-            {"method_id": "diagnostics.regression_metrics", "roles": ["generic"], "node_kinds": [],
-             "kind": "procedure", "inputs": {"y": "required", "target_domain": "none"}},
-            {"method_id": "model_selection.ranking", "roles": ["generic"], "node_kinds": [],
-             "kind": "procedure", "inputs": {"target_domain": "optional"}},
-            {"method_id": "utilities.transfer_metrics", "roles": ["generic"], "node_kinds": [],
-             "kind": "procedure", "inputs": {"target_domain": "required"}},
-            {"method_id": "utilities.sweep", "roles": ["generic"], "node_kinds": [],
-             "kind": "procedure", "inputs": {"y": "required", "fold_ids": "optional"}},
-            {"method_id": "utilities.signal_type_detector", "roles": ["generic"], "node_kinds": [],
-             "kind": "procedure", "inputs": {"axis": "optional"}},
-            {"method_id": "diagnostics.permanova", "roles": ["generic"], "node_kinds": [],
-             "kind": "procedure", "inputs": {"labels": "required", "groups": "optional", "y": "none"}},
-            {"method_id": "diagnostics.factor_association_exact", "roles": ["generic"], "node_kinds": [],
-             "kind": "procedure", "inputs": {"y": "required", "labels": "required"}},
-            {"method_id": "diagnostics.weighted_groups", "roles": ["generic"], "node_kinds": [],
-             "kind": "procedure", "inputs": {"groups": "required", "sample_weight": "optional"}},
-            {"method_id": "utilities.hotelling_t2", "roles": ["generic"], "node_kinds": [],
-             "kind": "procedure", "inputs": {"y": "none", "target_domain": "none"}},
-            {"method_id": "models.dipls", "roles": ["regressor"], "node_kinds": ["model"],
-             "kind": "estimator", "inputs": {"target_domain": "required"}}
-        ]})
-        .to_string();
-        let refs = n4m_terminal_procedure_role_refs(&manifest).unwrap();
-        assert_eq!(
-            serde_json::to_value(&refs).unwrap(),
-            json!({
-                "n4m:diagnostics.factor_association_exact": {"labels": "required", "y": "required"},
-                "n4m:diagnostics.local_density": {"target_domain": "optional"},
-                "n4m:diagnostics.pca_reference_qc": {"target_domain": "required"},
-                "n4m:diagnostics.permanova": {"groups": "optional", "labels": "required"},
-                "n4m:diagnostics.pls_monitoring": {"target_domain": "required", "y": "required"},
-                "n4m:diagnostics.regression_metrics": {"y": "required"},
-                "n4m:model_selection.ranking": {"paired_target_domain": "optional"},
-                "n4m:utilities.signal_type_detector": {"axis": "optional"},
-                "n4m:utilities.transfer_metrics": {"paired_target_domain": "required"},
-                "n4m:utilities.sweep": {"fold_ids": "optional", "y": "required"}
-            })
-        );
     }
 
     #[test]
@@ -1370,7 +1193,7 @@ mod tests {
     #[test]
     fn feature_axis_uses_the_primary_port_and_never_reports_sample_ids() {
         let declaration = |port: &str| {
-            json!({"signal": {"operator": "n4m:utilities.signal_type_detector", "input_port": "x",
+            json!({"signal": {"operator": "example:utilities.signal_type_detector", "input_port": "x",
                 "role_inputs": {"axis": port}}})
         };
         let node = chart(declaration("x"), &["x"]);
@@ -1399,7 +1222,7 @@ mod tests {
     #[test]
     fn chart_role_inputs_name_distinct_raw_data_ports() {
         let lof = |roles: serde_json::Value| {
-            json!({"lof": {"operator": "n4m:diagnostics.local_density", "input_port": "x",
+            json!({"lof": {"operator": "example:diagnostics.local_density", "input_port": "x",
                 "params": {"mode": "novelty"}, "role_inputs": roles}})
         };
         let node = chart(
@@ -1490,7 +1313,7 @@ mod tests {
             PROCEDURE_PAIRED_REPRESENTATION,
         );
         let mut specs = two.metadata[TERMINAL_PROCEDURES_METADATA_KEY].clone();
-        specs["other"] = json!({"operator": "n4m:diagnostics.group_means", "input_port": "x",
+        specs["other"] = json!({"operator": "example:diagnostics.group_means", "input_port": "x",
             "params": {}, "role_inputs": {"groups": "x_labels"}});
         two.metadata
             .insert(TERMINAL_PROCEDURES_METADATA_KEY.to_string(), specs);
@@ -1513,9 +1336,9 @@ mod tests {
         }
         // A role port is never the rows another procedure describes.
         let mixed = json!({
-            "lof": {"operator": "n4m:diagnostics.local_density", "input_port": "x",
+            "lof": {"operator": "example:diagnostics.local_density", "input_port": "x",
                 "role_inputs": {"target_domain": "x_reference"}},
-            "t2": {"operator": "n4m:utilities.hotelling_t2", "input_port": "x_reference"}
+            "t2": {"operator": "example:utilities.hotelling_t2", "input_port": "x_reference"}
         });
         let error = terminal_procedure_specs(&chart(mixed, &["x", "x_reference"]))
             .unwrap_err()
@@ -1526,7 +1349,7 @@ mod tests {
         );
         // X-only declarations serialize without the field.
         let x_only: TerminalProcedureSpec = serde_json::from_value(
-            json!({"operator": "n4m:utilities.hotelling_t2", "input_port": "x"}),
+            json!({"operator": "example:utilities.hotelling_t2", "input_port": "x"}),
         )
         .unwrap();
         assert!(!serde_json::to_string(&x_only)

@@ -114,7 +114,7 @@ fn manifest(roles: Value) -> ControllerManifest {
         "priority": 0, "supported_phases": ["REFIT", "PREDICT"],
         "input_ports": [port("x", "data", "tabular_numeric"), port("x_reference", "data", "tabular_numeric")],
         "output_ports": [port("x_out", "data", "tabular_numeric"),
-            json!({"name": "procedures", "kind": "metric", "representation": "n4m_procedure_result",
+            json!({"name": "procedures", "kind": "metric", "representation": "procedure_result",
                 "cardinality": "many", "description": ""})],
         "data_requirements": null, "capabilities": ["deterministic"], "fit_scope": "stateless",
         "rng_policy": "ignores_seed", "artifact_policy": "host_only",

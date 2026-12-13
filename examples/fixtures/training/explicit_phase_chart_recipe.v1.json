@@ -55,7 +55,7 @@
         {
           "name": "procedures",
           "kind": "metric",
-          "representation": "n4m_procedure_result",
+          "representation": "procedure_result",
           "cardinality": "many",
           "unit_level": null,
           "alignment_key": null,

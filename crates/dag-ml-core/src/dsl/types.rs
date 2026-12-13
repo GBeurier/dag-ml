@@ -119,7 +119,7 @@ pub struct PipelineDslDataOutputPort {
 }
 /// Terminal generic procedure of a `model` step, run once on the rows of one
 /// of its `data_output_ports` in REFIT and PREDICT. `operator` names a generic
-/// Methods procedure as `n4m:<method_id>`; the controller owning the input
+/// procedure as `<namespace>:<procedure_id>`; the controller owning the input
 /// buffer runs it and returns its typed outputs. It has no fitted state.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

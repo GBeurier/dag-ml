@@ -26,7 +26,7 @@
     },
     {
       "path": "docs/contracts/controller_manifest.schema.json",
-      "sha256": "58780738040c9ea862b31853d2a4ad2278fa3fe62789d80f8fb683a0bddafae6",
+      "sha256": "19323eeefaa536a7f30556fad2411b7c0bd6d9d4ffcc62b6232864112a0feecf",
       "kind": "schema_dependency"
     },
     {
@@ -121,12 +121,12 @@
     },
     {
       "path": "docs/contracts/native_estimator_descriptor.v1.schema.json",
-      "sha256": "b7c378e4a89693a1229f02a3f27d5ba60f28c25f7bd1e5ded3599f4768168d9c",
+      "sha256": "50eff29f1df35618aa6f813f3f748c29f0f69851dcfcfbc2d495e8991ff12c70",
       "kind": "schema_dependency"
     },
     {
       "path": "docs/contracts/native_predictor_descriptor.v1.schema.json",
-      "sha256": "30201bf3efaca4d5ed0673dbcddceaf9a74ea6124d6d7386821d75b1ee5302f3",
+      "sha256": "045907d7be57a67991db1109d0e256bad87bb17ef7296e2203d09c04657ebebf",
       "kind": "schema_dependency"
     },
     {
@@ -136,7 +136,7 @@
     },
     {
       "path": "docs/contracts/node_task.schema.json",
-      "sha256": "0801642a35a292433fa85bfb8aea9f1c7a0737e92dc5bf09186c5a235711f86e",
+      "sha256": "1c0d326fd0fd9cebdb516e1406e4c26dee5f718e72262581b39d9ca31cd4b7f5",
       "kind": "schema_dependency"
     },
     {
@@ -156,7 +156,7 @@
     },
     {
       "path": "docs/contracts/pipeline_dsl.schema.json",
-      "sha256": "315f29ec85f71d3913d8d945ae4f25d91f2bea69aefb88d3a671c571a2503995",
+      "sha256": "671ba5d75a673326be42ee59896be7b45ac84c3dd6778ab8939392ae480773af",
       "kind": "schema_dependency"
     },
     {
@@ -394,5 +394,5 @@
     "d2_no_refit_without_refit_support",
     "d2_no_refit_missing_portable_oof_payload"
   ],
-  "pack_checksum": "06454cbfcb7a79e6ffeb317d775752ad6ca800f1e9bfc81799a0f13be46b72a9"
+  "pack_checksum": "98533ffa7e4c546765ba9bc6e51833c60520dc8593cf4312a61baae317277aba"
 }

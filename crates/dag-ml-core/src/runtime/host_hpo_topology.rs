@@ -133,7 +133,19 @@ pub fn prepare_host_hpo_topology_catalogue(
         // Building the native nested campaign validates grouped inner CV,
         // complete OOF scope and REFIT policy before any callback can execute.
         let nested = super::super::stacking::nested_stacking_campaign_plans(&candidate)?;
-        validate_pca_fit_scopes(&candidate, &nested)?;
+        if candidate
+            .fold_set
+            .as_ref()
+            .expect("validated explicit folds")
+            .sample_groups
+            .is_empty()
+        {
+            return Err(DagMlError::RuntimeValidation(
+                "topology HPO requires explicit cohort groups".into(),
+            ));
+        }
+        crate::methods_classification::validate_pca_fit_scopes(&candidate, &nested)?;
+        // MOVE-B9: becomes validate_class_vocabulary_plan
         crate::methods_classification::validate_methods_classification_plan(&candidate)?;
         if closure.len() > 1
             && (nested.len() != 1
@@ -219,76 +231,6 @@ pub fn prepare_host_hpo_topology_catalogue(
     };
     catalogue.catalogue_fingerprint = catalogue.compute_fingerprint()?;
     Ok(catalogue)
-}
-
-/// Encoder capacity is checked against the actual native scheduled folds,
-/// including every outer-train's inner folds and independent REFIT OOF folds.
-fn validate_pca_fit_scopes(
-    plan: &ExecutionPlan,
-    nested: &[super::super::stacking::NestedStackingCampaignPlan],
-) -> Result<()> {
-    let folds = plan.fold_set.as_ref().expect("validated explicit folds");
-    if folds.sample_groups.is_empty() {
-        return Err(DagMlError::RuntimeValidation(
-            "topology HPO requires explicit cohort groups".into(),
-        ));
-    }
-    for node in &plan.graph_plan.graph.nodes {
-        let Some(operator) = node.operator.as_ref().filter(|op| {
-            op["type"] == "N4mMultimodalPipeline" || op["type"] == crate::METHODS_RAW_CLASSIFIER
-        }) else {
-            continue;
-        };
-        let mut minimum = folds
-            .folds
-            .iter()
-            .map(|fold| fold.train_sample_ids.len())
-            .min()
-            .unwrap_or(0);
-        for campaign in nested
-            .iter()
-            .filter(|campaign| campaign.base_node_ids.contains(&node.id))
-        {
-            for scope in &campaign.outer_scopes {
-                for fold in &scope.inner.inner_fold_set.folds {
-                    minimum = minimum.min(fold.train_sample_ids.len());
-                }
-            }
-            if let Some(refit) = &campaign.refit_fold_set {
-                for fold in &refit.folds {
-                    minimum = minimum.min(fold.train_sample_ids.len());
-                }
-            }
-        }
-        let encoders = operator["recipe"]["encoders"].as_object().ok_or_else(|| {
-            DagMlError::RuntimeValidation(
-                "topology HPO raw predictor lacks declared encoders".into(),
-            )
-        })?;
-        for (source, encoder) in encoders {
-            if encoder["kind"] != "tensor_pca" {
-                continue;
-            }
-            let count = encoder["n_components"].as_u64().filter(|n| *n > 0);
-            let width = operator["source_schemas"][source]["input_shape"]
-                .as_array()
-                .and_then(|shape| {
-                    shape
-                        .iter()
-                        .try_fold(1_u64, |width, n| width.checked_mul(n.as_u64()?))
-                });
-            if count.is_none()
-                || width.is_none()
-                || count > width
-                || count.is_some_and(|n| n > minimum as u64)
-            {
-                return Err(DagMlError::RuntimeValidation(format!(
-                    "topology HPO node `{}` source `{source}` PCA components exceed raw width or native training scope", node.id,
-                )));
-            }
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -523,7 +465,9 @@ mod tests {
                 .iter_mut()
                 .find(|node| node.kind == crate::NodeKind::Model)
                 .unwrap();
-            node.operator = Some(json!({"type":kind}));
+            node.operator = Some(
+                json!({"type":kind, "classification":{"schema_version":1,"class_labels":[0,1],"label_names":["a","b"]}}),
+            );
             // Refuse the classifier declaration before interpreting its forged
             // catalogue, rather than allowing the regression metric to admit it.
             assert!(request

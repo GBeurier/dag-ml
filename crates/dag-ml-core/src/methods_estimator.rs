@@ -38,20 +38,23 @@ use sha2::{Digest, Sha256};
 use crate::controller_adapter::HostControllerSpec;
 use crate::hpo::{
     MethodsPlsController, MethodsRuntime, METHODS_ABI_MAJOR, METHODS_N4ME_MIN_ABI_MINOR,
+    NATIVE_ESTIMATOR_ARTIFACT_KIND, NATIVE_ESTIMATOR_FORMAT_N4ME,
 };
-use crate::n4m_roles::{n4m_host_controller_specs, N4mRole, METHODS_ESTIMATOR_FIT_INPUTS_PARAM};
+use crate::n4m_roles::{
+    n4m_controller_id, n4m_host_controller_specs, n4m_role_from_controller_id, N4mRole,
+    METHODS_ESTIMATOR_FIT_INPUTS_PARAM,
+};
 use crate::runtime::{
     refit_artifact_input_key, ArtifactBackend, ArtifactMaterializationRequest, ArtifactRef,
     AugmentationMix, ClassificationProbabilityBlock, FitObservation, HandleKind, HandleRef,
     LineageRecord, NativeEstimatorDescriptorV1, NodeResult, NodeTask, NumericMatrix, NumericView,
     PredictionBlock, PredictionPartition, RegressionTargetBlock, RuntimeController,
-    RuntimeControllerRegistry, RuntimeDataProvider, NATIVE_ESTIMATOR_ARTIFACT_KIND,
-    NATIVE_ESTIMATOR_DESCRIPTOR_SCHEMA_VERSION_V1, NATIVE_ESTIMATOR_DESCRIPTOR_TYPE_V1,
-    NATIVE_ESTIMATOR_FORMAT_N4ME,
+    RuntimeControllerRegistry, RuntimeDataProvider, NATIVE_ESTIMATOR_DESCRIPTOR_SCHEMA_VERSION_V1,
+    NATIVE_ESTIMATOR_DESCRIPTOR_TYPE_V1,
 };
 use crate::{
     ArtifactId, ControllerId, DagMlError, LineageId, Phase, PredictionLevel, PredictionUnitId,
-    Result, RunId,
+    Result, RunId, ESTIMATOR_METHOD_PARAM,
 };
 
 /// Reserved node parameter carrying explicit, lineage-recorded unsafe opt-ins.
@@ -60,10 +63,7 @@ pub const METHODS_ESTIMATOR_UNSAFE_FLAGS_PARAM: &str = "unsafe_flags";
 /// methods). Without it such methods are refused before any fit.
 pub const METHODS_ESTIMATOR_ALLOW_TRAINING_ROWS: &str = "allow_training_rows_in_artifact";
 
-pub use crate::n4m_roles::{
-    METHODS_ESTIMATOR_EXECUTABLE_ROLES, METHODS_ESTIMATOR_METHOD_PARAM,
-    METHODS_FEATURE_JOIN_CONTROLLER,
-};
+pub use crate::n4m_roles::{METHODS_ESTIMATOR_EXECUTABLE_ROLES, METHODS_FEATURE_JOIN_CONTROLLER};
 
 /// Native manifests, with the data-only join explicitly stateless. Generic
 /// host templates and host-owned feature joins retain their existing policy.
@@ -302,7 +302,7 @@ pub fn register_methods_estimator_controllers(
     });
     for role in METHODS_ESTIMATOR_EXECUTABLE_ROLES {
         registry.register(Box::new(MethodsEstimatorController {
-            id: ControllerId::new(role.controller_id().expect("executable roles have ids"))?,
+            id: ControllerId::new(n4m_controller_id(role).expect("executable roles have ids"))?,
             role,
             runtime: runtime.clone(),
             shared: Arc::clone(&shared),
@@ -313,7 +313,7 @@ pub fn register_methods_estimator_controllers(
     // campaign PLAN (`invoke_split`) and never as graph nodes.
     for role in [N4mRole::Augmenter, N4mRole::Splitter] {
         registry.register(Box::new(MethodsEstimatorController {
-            id: ControllerId::new(role.controller_id().expect("procedure roles have ids"))?,
+            id: ControllerId::new(n4m_controller_id(role).expect("procedure roles have ids"))?,
             role,
             runtime: runtime.clone(),
             shared: Arc::clone(&shared),
@@ -329,11 +329,34 @@ pub fn register_methods_estimator_controllers(
 /// Inspect complete N4ME bytes and derive their descriptor. The method id and
 /// capabilities come from the imported native state, the roles from the
 /// native manifest of that method.
-pub fn inspect_methods_native_estimator_descriptor_v1(
+pub fn inspect_methods_native_estimator_bytes_v1(
     owner_controller: &ControllerId,
     payload: &[u8],
 ) -> Result<NativeEstimatorDescriptorV1> {
     inspect_descriptor(&NativeCatalog::live()?, owner_controller, payload)
+}
+
+/// Inspect a declared estimator using its controller identity.
+pub fn inspect_methods_native_estimator_descriptor_v1(
+    artifact: &ArtifactRef,
+    payload: &[u8],
+) -> Result<NativeEstimatorDescriptorV1> {
+    inspect_estimator_artifact(&NativeCatalog::live()?, artifact, payload)
+}
+
+fn inspect_estimator_artifact(
+    catalog: &NativeCatalog,
+    artifact: &ArtifactRef,
+    payload: &[u8],
+) -> Result<NativeEstimatorDescriptorV1> {
+    crate::hpo::validate_methods_artifact(artifact)?;
+    if artifact.kind != NATIVE_ESTIMATOR_ARTIFACT_KIND {
+        return Err(DagMlError::RuntimeValidation(format!(
+            "artifact `{}` does not match its native estimator descriptor",
+            artifact.id
+        )));
+    }
+    inspect_descriptor(catalog, &artifact.controller_id, payload)
 }
 
 fn inspect_descriptor(
@@ -364,6 +387,7 @@ fn inspect_descriptor(
     };
     descriptor.descriptor_fingerprint = descriptor.compute_fingerprint()?;
     descriptor.validate()?;
+    crate::hpo::validate_methods_estimator_descriptor(&descriptor)?;
     Ok(descriptor)
 }
 
@@ -454,11 +478,11 @@ impl NodeMethod {
             ))
         };
         let method_id = params
-            .get(METHODS_ESTIMATOR_METHOD_PARAM)
+            .get(ESTIMATOR_METHOD_PARAM)
             .and_then(serde_json::Value::as_str)
             .ok_or_else(|| {
                 invalid(format!(
-                    "requires a string `{METHODS_ESTIMATOR_METHOD_PARAM}` parameter"
+                    "requires a string `{ESTIMATOR_METHOD_PARAM}` parameter"
                 ))
             })?
             .to_string();
@@ -541,7 +565,7 @@ impl NodeMethod {
         }
         let mut typed = Vec::new();
         for (name, value) in params {
-            if name == METHODS_ESTIMATOR_METHOD_PARAM
+            if name == ESTIMATOR_METHOD_PARAM
                 || name == METHODS_ESTIMATOR_UNSAFE_FLAGS_PARAM
                 || name == METHODS_ESTIMATOR_FIT_INPUTS_PARAM
                 || name == "native_target_index"
@@ -941,7 +965,7 @@ impl MethodsEstimatorController {
         params: &BTreeMap<String, serde_json::Value>,
     ) -> Result<Arc<NativeMethod>> {
         let method_id = params
-            .get(METHODS_ESTIMATOR_METHOD_PARAM)
+            .get(ESTIMATOR_METHOD_PARAM)
             .and_then(serde_json::Value::as_str)
             .ok_or_else(|| {
                 DagMlError::CampaignValidation("native split requires a method_id".into())
@@ -957,8 +981,7 @@ impl MethodsEstimatorController {
 
     fn terminal_procedures(&self, task: &NodeTask, result: &mut NodeResult) -> Result<()> {
         use crate::terminal_procedure::{
-            terminal_procedure_method_id, ProcedureF64, ProcedureI64, ProcedureOutput,
-            TerminalProcedureResult,
+            ProcedureF64, ProcedureI64, ProcedureOutput, TerminalProcedureResult,
         };
         use roles::ResultEntryKind;
 
@@ -966,7 +989,7 @@ impl MethodsEstimatorController {
             let method = self
                 .shared
                 .catalog
-                .method(terminal_procedure_method_id(&request.operator)?)?;
+                .method(crate::n4m_terminal_procedure_method_id(&request.operator)?)?;
             if !method.roles.contains(&N4mRole::Generic)
                 || !request.role_inputs.is_empty()
                 || method
@@ -1111,7 +1134,7 @@ impl MethodsEstimatorController {
             .get("data:x")
             .filter(|handle| {
                 handle.kind == HandleKind::Data
-                    && (N4mRole::from_controller_id(handle.owner_controller.as_str()).is_some()
+                    && (n4m_role_from_controller_id(handle.owner_controller.as_str()).is_some()
                         || handle.owner_controller.as_str() == METHODS_FEATURE_JOIN_CONTROLLER)
             })
             .ok_or_else(|| {
@@ -1513,11 +1536,11 @@ impl MethodsEstimatorController {
         };
         let params = &task.node_plan.params;
         let method_id = params
-            .get(METHODS_ESTIMATOR_METHOD_PARAM)
+            .get(ESTIMATOR_METHOD_PARAM)
             .and_then(serde_json::Value::as_str)
             .ok_or_else(|| {
                 invalid(format!(
-                    "requires a string `{METHODS_ESTIMATOR_METHOD_PARAM}` parameter"
+                    "requires a string `{ESTIMATOR_METHOD_PARAM}` parameter"
                 ))
             })?;
         let info = self
@@ -1568,7 +1591,7 @@ impl MethodsEstimatorController {
             )));
         }
         if let Some(name) = params.keys().find(|name| {
-            name.as_str() != METHODS_ESTIMATOR_METHOD_PARAM
+            name.as_str() != ESTIMATOR_METHOD_PARAM
                 && (info.param(name).is_none() || (mixes && name.as_str() == "return_lineage"))
         }) {
             return Err(invalid(format!(
@@ -2120,7 +2143,7 @@ impl RuntimeController for MethodsEstimatorController {
         }
         let context = Context::new().map_err(|error| native_error("context_create", error))?;
         let mut params = task.params.clone();
-        params.remove(METHODS_ESTIMATOR_METHOD_PARAM);
+        params.remove(ESTIMATOR_METHOD_PARAM);
         let params = method.procedure_params(&context, &params)?;
         let folds = operator_clock(|| {
             roles::run_procedure(&context, &method.method_id, Some(&params), &inputs)
@@ -2342,7 +2365,7 @@ impl RuntimeController for MethodsEstimatorController {
                 artifact.id
             )));
         }
-        let inspected = inspect_descriptor(&self.shared.catalog, &self.id, payload)?;
+        let inspected = inspect_estimator_artifact(&self.shared.catalog, artifact, payload)?;
         if artifact.native_estimator_descriptor.as_ref() != Some(&inspected) {
             return Err(DagMlError::RuntimeValidation(format!(
                 "N4ME payload `{}` does not match its inspected estimator descriptor",
@@ -4414,7 +4437,7 @@ mod tests {
         let registry = derive_host_controller_registry(&specs).unwrap();
         for role in crate::n4m_roles::N4M_GRAPH_ROLES {
             let manifest = registry
-                .get(&ControllerId::new(role.controller_id().unwrap()).unwrap())
+                .get(&ControllerId::new(n4m_controller_id(role).unwrap()).unwrap())
                 .unwrap();
             assert_eq!(Some(manifest.operator_kind.clone()), role.node_kind());
             let native = NativeCatalog::live()
@@ -4429,7 +4452,7 @@ mod tests {
         let controllers = controllers();
         for role in METHODS_ESTIMATOR_EXECUTABLE_ROLES {
             assert!(controllers
-                .get(&ControllerId::new(role.controller_id().unwrap()).unwrap())
+                .get(&ControllerId::new(n4m_controller_id(role).unwrap()).unwrap())
                 .is_some());
         }
     }
@@ -4880,7 +4903,7 @@ mod tests {
             assert_eq!(descriptor.format, "N4ME");
             assert_eq!(
                 descriptor,
-                &inspect_methods_native_estimator_descriptor_v1(&record.controller_id, &payload)
+                &inspect_methods_native_estimator_descriptor_v1(&record.artifact, &payload)
                     .unwrap()
             );
             payloads.insert(record.artifact.id.clone(), payload);
@@ -5402,7 +5425,7 @@ mod tests {
         let node = &plan.node_plans[&NodeId::new("model:cppls").unwrap()];
         let payload = base64(case["n4me_base64"].as_str().unwrap());
         let descriptor =
-            inspect_methods_native_estimator_descriptor_v1(&node.controller_id, &payload).unwrap();
+            inspect_methods_native_estimator_bytes_v1(&node.controller_id, &payload).unwrap();
         let artifact = ArtifactRef {
             id: ArtifactId::new("artifact:n4m:model:cppls:python").unwrap(),
             kind: NATIVE_ESTIMATOR_ARTIFACT_KIND.to_string(),
@@ -6403,10 +6426,7 @@ pub fn preflight_methods_feature_graph_for(
                     .into(),
             ));
         }
-        params.insert(
-            METHODS_ESTIMATOR_METHOD_PARAM.into(),
-            serde_json::json!(method),
-        );
+        params.insert(ESTIMATOR_METHOD_PARAM.into(), serde_json::json!(method));
         let node = NodeMethod::from_params(
             &params,
             &crate::NodeId::new("portable:preflight")?,
@@ -6736,7 +6756,7 @@ impl RuntimeController for MethodsFeatureJoinController {
             let handle = &task.input_handles[&format!("data:{}", input.input)];
             if handle.kind != HandleKind::Data
                 || !matches!(
-                    N4mRole::from_controller_id(handle.owner_controller.as_str()),
+                    n4m_role_from_controller_id(handle.owner_controller.as_str()),
                     Some(N4mRole::Transformer | N4mRole::Selector)
                 )
             {

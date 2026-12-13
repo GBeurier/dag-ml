@@ -21,7 +21,7 @@
     },
     {
       "path": "docs/contracts/controller_manifest.schema.json",
-      "sha256": "58780738040c9ea862b31853d2a4ad2278fa3fe62789d80f8fb683a0bddafae6",
+      "sha256": "19323eeefaa536a7f30556fad2411b7c0bd6d9d4ffcc62b6232864112a0feecf",
       "kind": "schema_dependency"
     },
     {
@@ -71,12 +71,12 @@
     },
     {
       "path": "docs/contracts/native_estimator_descriptor.v1.schema.json",
-      "sha256": "b7c378e4a89693a1229f02a3f27d5ba60f28c25f7bd1e5ded3599f4768168d9c",
+      "sha256": "50eff29f1df35618aa6f813f3f748c29f0f69851dcfcfbc2d495e8991ff12c70",
       "kind": "schema_dependency"
     },
     {
       "path": "docs/contracts/native_predictor_descriptor.v1.schema.json",
-      "sha256": "30201bf3efaca4d5ed0673dbcddceaf9a74ea6124d6d7386821d75b1ee5302f3",
+      "sha256": "045907d7be57a67991db1109d0e256bad87bb17ef7296e2203d09c04657ebebf",
       "kind": "schema_dependency"
     },
     {
@@ -86,7 +86,7 @@
     },
     {
       "path": "docs/contracts/node_task.schema.json",
-      "sha256": "0801642a35a292433fa85bfb8aea9f1c7a0737e92dc5bf09186c5a235711f86e",
+      "sha256": "1c0d326fd0fd9cebdb516e1406e4c26dee5f718e72262581b39d9ca31cd4b7f5",
       "kind": "schema_dependency"
     },
     {
@@ -185,5 +185,5 @@
   "runtime_only_negative_cases": [
     "provider_result_non_finite"
   ],
-  "pack_checksum": "c06ad366a10e1844fa7df8e0afce3786f0ac7c0dcc62f2cab3cdcc5005c56aa6"
+  "pack_checksum": "9282163d463c413e8017538948f6bc71c14b7afa2e29858524624d5dc309831f"
 }

@@ -76,11 +76,6 @@ pub enum ArtifactBackend {
 
 pub const NATIVE_PREDICTOR_DESCRIPTOR_TYPE_V1: &str = "dagml.native_predictor_descriptor.v1";
 pub const NATIVE_PREDICTOR_DESCRIPTOR_SCHEMA_VERSION_V1: u32 = 1;
-pub const NATIVE_PREDICTOR_FORMAT_N4MM: &str = "N4MM";
-pub const NATIVE_PREDICTOR_METHODS_PLS_OWNER: &str = "controller:methods.pls";
-pub const NATIVE_PREDICTOR_METHODS_RIDGE_OWNER: &str = "controller:methods.ridge";
-pub const NATIVE_PREDICTOR_ALGORITHM_PLS: i32 = 0;
-pub const NATIVE_PREDICTOR_ALGORITHM_IMPORTED_LINEAR: i32 = 11;
 pub const NATIVE_PREDICTOR_CAPABILITY_PREDICT: u64 = 1 << 0;
 pub const NATIVE_PREDICTOR_CAPABILITY_TRANSFORM: u64 = 1 << 1;
 pub const NATIVE_PREDICTOR_CAPABILITY_AFFINE: u64 = 1 << 2;
@@ -89,7 +84,6 @@ pub const NATIVE_PREDICTOR_CAPABILITIES_V1: u64 = NATIVE_PREDICTOR_CAPABILITY_PR
     | NATIVE_PREDICTOR_CAPABILITY_TRANSFORM
     | NATIVE_PREDICTOR_CAPABILITY_AFFINE
     | NATIVE_PREDICTOR_CAPABILITY_PIPELINE;
-pub const NATIVE_PREDICTOR_PIPELINE_TYPE_SNV_SAVGOL_V1: &str = "n4m.snv_savgol_smooth.v1";
 pub const NATIVE_PREDICTOR_PIPELINE_FINGERPRINT_FNV1A64_V1: &str = "fnv1a64.v1";
 
 /// Writer ABI recorded inside a native predictor payload.
@@ -111,13 +105,7 @@ pub struct NativePredictorDimensionsV1 {
     pub n_components: i32,
 }
 
-/// Opaque, Methods-attested description of the preprocessing embedded in N4MM.
-///
-/// DAG-ML does not decode operator numbers or reproduce their kernels. The
-/// public `n4m` inspector has already reduced the supported format-2/3
-/// pipeline to this typed contract. Window and polynomial degree are retained
-/// solely so replay can cross-check the signed controller parameters against
-/// the imported native payload.
+/// Preprocessing metadata attested by the predictor owner for replay.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativePredictorPipelineV1 {
@@ -134,9 +122,9 @@ pub struct NativePredictorPipelineV1 {
 
 impl NativePredictorPipelineV1 {
     pub fn validate(&self) -> Result<()> {
-        if self.pipeline_type != NATIVE_PREDICTOR_PIPELINE_TYPE_SNV_SAVGOL_V1
+        if self.pipeline_type.trim().is_empty()
             || self.schema_version != 1
-            || self.operator_count != 2
+            || self.operator_count == 0
         {
             return Err(DagMlError::RuntimeValidation(
                 "native predictor pipeline has an unsupported type or schema".to_string(),
@@ -157,26 +145,13 @@ impl NativePredictorPipelineV1 {
                 "native predictor pipeline has an invalid native fingerprint".to_string(),
             ));
         }
-        if !(3..=501).contains(&self.savgol_window)
-            || self.savgol_window % 2 == 0
-            || self.savgol_poly_degree < 0
-            || self.savgol_poly_degree >= self.savgol_window
-        {
-            return Err(DagMlError::RuntimeValidation(
-                "native predictor pipeline has invalid Savitzky-Golay parameters".to_string(),
-            ));
-        }
         Ok(())
     }
 }
 
 /// Content-bound descriptor for a predictor owned by a native controller.
 ///
-/// This contract deliberately records Methods' numeric algorithm and
-/// capability mask without translating them into host claims. For N4MM, the
-/// values are produced only from `n4m`'s model/pipeline serialization
-/// inspectors and the descriptor fingerprint is TCV1 over every field except
-/// itself.
+/// Algorithm and capability values are attested by the owning controller.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativePredictorDescriptorV1 {
@@ -221,7 +196,7 @@ impl NativePredictorDescriptorV1 {
         }
         validate_runtime_fingerprint("native predictor artifact", &self.artifact_sha256)?;
         validate_runtime_fingerprint("native predictor descriptor", &self.descriptor_fingerprint)?;
-        if self.format != NATIVE_PREDICTOR_FORMAT_N4MM || self.format_version == 0 {
+        if self.format.trim().is_empty() || self.format_version == 0 {
             return Err(DagMlError::RuntimeValidation(format!(
                 "native predictor descriptor has unsupported format `{}:{}`",
                 self.format, self.format_version
@@ -247,47 +222,8 @@ impl NativePredictorDescriptorV1 {
                 self.capabilities & !NATIVE_PREDICTOR_CAPABILITIES_V1
             )));
         }
-        let required_predict = self.capabilities & NATIVE_PREDICTOR_CAPABILITY_PREDICT != 0;
-        let has_pipeline_capability = self.capabilities & NATIVE_PREDICTOR_CAPABILITY_PIPELINE != 0;
-        let product_supported = match self.owner_controller.as_str() {
-            NATIVE_PREDICTOR_METHODS_PLS_OWNER => {
-                self.storage_algorithm == NATIVE_PREDICTOR_ALGORITHM_PLS
-                    && required_predict
-                    && self.dimensions.n_components > 0
-                    && match &self.pipeline {
-                        None => matches!(self.format_version, 1 | 3) && !has_pipeline_capability,
-                        Some(pipeline) => {
-                            matches!(self.format_version, 2 | 3)
-                                && has_pipeline_capability
-                                && pipeline.validate().is_ok()
-                                && pipeline.raw_n_features == self.dimensions.n_features
-                                && pipeline.model_n_features == self.dimensions.n_features
-                        }
-                    }
-                    && (self.format_version != 3
-                        || (self.writer_abi.major == crate::hpo::METHODS_ABI_MAJOR
-                            && self.writer_abi.minor
-                                >= crate::hpo::METHODS_COMPONENT_RESOLUTION_N4MM_MIN_ABI_MINOR))
-            }
-            NATIVE_PREDICTOR_METHODS_RIDGE_OWNER => {
-                self.storage_algorithm == NATIVE_PREDICTOR_ALGORITHM_IMPORTED_LINEAR
-                    && required_predict
-                    && self.capabilities & NATIVE_PREDICTOR_CAPABILITY_AFFINE != 0
-                    && self.dimensions.n_components == 0
-                    && self.format_version == 1
-                    && !has_pipeline_capability
-                    && self.pipeline.is_none()
-            }
-            _ => false,
-        };
-        if !product_supported {
-            return Err(DagMlError::RuntimeValidation(format!(
-                "native predictor storage algorithm {} with capabilities {:#x} and {} component(s) is not product-supported by `{}`",
-                self.storage_algorithm,
-                self.capabilities,
-                self.dimensions.n_components,
-                self.owner_controller
-            )));
+        if let Some(pipeline) = &self.pipeline {
+            pipeline.validate()?;
         }
         if self.descriptor_fingerprint != self.compute_fingerprint()? {
             return Err(DagMlError::RuntimeValidation(
@@ -300,10 +236,8 @@ impl NativePredictorDescriptorV1 {
 
 pub const NATIVE_ESTIMATOR_DESCRIPTOR_TYPE_V1: &str = "dagml.native_estimator_descriptor.v1";
 pub const NATIVE_ESTIMATOR_DESCRIPTOR_SCHEMA_VERSION_V1: u32 = 1;
-pub const NATIVE_ESTIMATOR_FORMAT_N4ME: &str = "N4ME";
-pub const NATIVE_ESTIMATOR_ARTIFACT_KIND: &str = "n4m_estimator";
 
-/// Content-bound descriptor of one fitted native estimator state (N4ME).
+/// Content-bound descriptor of one fitted native estimator state.
 ///
 /// `method_id`, `roles` and `capabilities` are read back from the native state
 /// by its owning controller, never supplied by a host. The fingerprint is TCV1
@@ -317,7 +251,7 @@ pub struct NativeEstimatorDescriptorV1 {
     pub owner_controller: ControllerId,
     pub format: String,
     pub method_id: String,
-    pub roles: Vec<crate::n4m_roles::N4mRole>,
+    pub roles: Vec<crate::EstimatorRole>,
     /// Native capability names of the fitted state, sorted and unique.
     pub capabilities: Vec<String>,
     pub descriptor_fingerprint: String,
@@ -338,7 +272,8 @@ impl NativeEstimatorDescriptorV1 {
     pub fn validate(&self) -> Result<()> {
         if self.descriptor_type != NATIVE_ESTIMATOR_DESCRIPTOR_TYPE_V1
             || self.schema_version != NATIVE_ESTIMATOR_DESCRIPTOR_SCHEMA_VERSION_V1
-            || self.format != NATIVE_ESTIMATOR_FORMAT_N4ME
+            || self.format.trim().is_empty()
+            || self.roles.is_empty()
         {
             return Err(DagMlError::RuntimeValidation(format!(
                 "unsupported native estimator descriptor `{}` schema_version {} format `{}`",
@@ -351,14 +286,6 @@ impl NativeEstimatorDescriptorV1 {
             return Err(DagMlError::RuntimeValidation(
                 "native estimator descriptor has a blank method id".to_string(),
             ));
-        }
-        let owner_role =
-            crate::n4m_roles::N4mRole::from_controller_id(self.owner_controller.as_str());
-        if !owner_role.is_some_and(|role| self.roles.contains(&role)) {
-            return Err(DagMlError::RuntimeValidation(format!(
-                "native estimator `{}` with roles {:?} cannot be owned by `{}`",
-                self.method_id, self.roles, self.owner_controller
-            )));
         }
         if self.capabilities.is_empty()
             || self.capabilities.windows(2).any(|pair| pair[0] >= pair[1])
@@ -398,7 +325,7 @@ pub struct ArtifactRef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_version: Option<String>,
     /// Native ABI family required to consume this payload.  Both ABI fields
-    /// are absent on historical non-native references; new native Methods
+    /// are absent on historical non-native references; new native
     /// writers always emit the pair.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub abi_major: Option<u32>,
@@ -407,11 +334,10 @@ pub struct ArtifactRef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub abi_min_minor: Option<u32>,
     /// Content-derived native predictor metadata. Historical and host-owned
-    /// artifacts omit it; new native Methods writers always emit it.
+    /// artifacts omit it; new native writers always emit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_predictor_descriptor: Option<NativePredictorDescriptorV1>,
-    /// Content-derived N4ME estimator metadata; present exactly on
-    /// `n4m_estimator` artifacts.
+    /// Content-derived fitted estimator metadata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_estimator_descriptor: Option<NativeEstimatorDescriptorV1>,
 }
@@ -446,7 +372,6 @@ impl ArtifactRef {
             descriptor.validate()?;
             if descriptor.owner_controller != self.controller_id
                 || self.backend != Some(ArtifactBackend::Raw)
-                || self.kind != "n4m_model"
                 || self.content_fingerprint.as_deref() != Some(descriptor.artifact_sha256.as_str())
                 || self.abi_major != Some(descriptor.writer_abi.major)
             {
@@ -455,14 +380,6 @@ impl ArtifactRef {
                     self.id
                 )));
             }
-        }
-        if (self.kind == NATIVE_ESTIMATOR_ARTIFACT_KIND)
-            != self.native_estimator_descriptor.is_some()
-        {
-            return Err(DagMlError::RuntimeValidation(format!(
-                "artifact `{}` must carry a native estimator descriptor exactly when its kind is `{NATIVE_ESTIMATOR_ARTIFACT_KIND}`",
-                self.id
-            )));
         }
         if let Some(descriptor) = &self.native_estimator_descriptor {
             descriptor.validate()?;
@@ -1177,214 +1094,6 @@ impl RuntimeArtifactStore for FileArtifactPayloadStore {
                 handle: handle.clone(),
             });
         Ok(handle)
-    }
-}
-
-#[cfg(test)]
-mod native_predictor_descriptor_tests {
-    use super::*;
-
-    fn signed_descriptor(
-        owner: &str,
-        algorithm: i32,
-        capabilities: u64,
-        n_components: i32,
-    ) -> NativePredictorDescriptorV1 {
-        let mut descriptor = NativePredictorDescriptorV1 {
-            descriptor_type: NATIVE_PREDICTOR_DESCRIPTOR_TYPE_V1.to_string(),
-            schema_version: NATIVE_PREDICTOR_DESCRIPTOR_SCHEMA_VERSION_V1,
-            artifact_sha256: "a".repeat(64),
-            owner_controller: ControllerId::new(owner).unwrap(),
-            format: NATIVE_PREDICTOR_FORMAT_N4MM.to_string(),
-            format_version: 1,
-            writer_abi: NativePredictorWriterAbiV1 {
-                major: 2,
-                minor: 4,
-                patch: 0,
-            },
-            storage_algorithm: algorithm,
-            capabilities,
-            dimensions: NativePredictorDimensionsV1 {
-                training_samples: 8,
-                n_features: 3,
-                n_targets: 1,
-                n_components,
-            },
-            pipeline: None,
-            descriptor_fingerprint: String::new(),
-        };
-        descriptor.descriptor_fingerprint = descriptor.compute_fingerprint().unwrap();
-        descriptor
-    }
-
-    #[test]
-    fn pure_descriptor_validation_rejects_controller_algorithm_capability_and_dimension_spoofs() {
-        signed_descriptor(
-            NATIVE_PREDICTOR_METHODS_PLS_OWNER,
-            NATIVE_PREDICTOR_ALGORITHM_PLS,
-            NATIVE_PREDICTOR_CAPABILITY_PREDICT | NATIVE_PREDICTOR_CAPABILITY_TRANSFORM,
-            1,
-        )
-        .validate()
-        .unwrap();
-        signed_descriptor(
-            NATIVE_PREDICTOR_METHODS_RIDGE_OWNER,
-            NATIVE_PREDICTOR_ALGORITHM_IMPORTED_LINEAR,
-            NATIVE_PREDICTOR_CAPABILITY_PREDICT | NATIVE_PREDICTOR_CAPABILITY_AFFINE,
-            0,
-        )
-        .validate()
-        .unwrap();
-
-        let invalid = [
-            signed_descriptor(
-                NATIVE_PREDICTOR_METHODS_RIDGE_OWNER,
-                NATIVE_PREDICTOR_ALGORITHM_PLS,
-                NATIVE_PREDICTOR_CAPABILITY_PREDICT | NATIVE_PREDICTOR_CAPABILITY_TRANSFORM,
-                1,
-            ),
-            signed_descriptor(
-                NATIVE_PREDICTOR_METHODS_PLS_OWNER,
-                NATIVE_PREDICTOR_ALGORITHM_IMPORTED_LINEAR,
-                NATIVE_PREDICTOR_CAPABILITY_PREDICT | NATIVE_PREDICTOR_CAPABILITY_AFFINE,
-                0,
-            ),
-            signed_descriptor(
-                NATIVE_PREDICTOR_METHODS_PLS_OWNER,
-                NATIVE_PREDICTOR_ALGORITHM_PLS,
-                NATIVE_PREDICTOR_CAPABILITY_TRANSFORM,
-                1,
-            ),
-            signed_descriptor(
-                NATIVE_PREDICTOR_METHODS_RIDGE_OWNER,
-                NATIVE_PREDICTOR_ALGORITHM_IMPORTED_LINEAR,
-                NATIVE_PREDICTOR_CAPABILITY_PREDICT,
-                0,
-            ),
-            signed_descriptor(
-                NATIVE_PREDICTOR_METHODS_PLS_OWNER,
-                NATIVE_PREDICTOR_ALGORITHM_PLS,
-                NATIVE_PREDICTOR_CAPABILITY_PREDICT,
-                0,
-            ),
-            signed_descriptor(
-                NATIVE_PREDICTOR_METHODS_RIDGE_OWNER,
-                NATIVE_PREDICTOR_ALGORITHM_IMPORTED_LINEAR,
-                NATIVE_PREDICTOR_CAPABILITY_PREDICT | NATIVE_PREDICTOR_CAPABILITY_AFFINE,
-                1,
-            ),
-        ];
-        for descriptor in invalid {
-            assert!(descriptor
-                .validate()
-                .unwrap_err()
-                .to_string()
-                .contains("not product-supported"));
-        }
-    }
-
-    #[test]
-    fn pipeline_descriptor_is_additive_and_keeps_historical_json_shape() {
-        let historical = signed_descriptor(
-            NATIVE_PREDICTOR_METHODS_PLS_OWNER,
-            NATIVE_PREDICTOR_ALGORITHM_PLS,
-            NATIVE_PREDICTOR_CAPABILITY_PREDICT | NATIVE_PREDICTOR_CAPABILITY_TRANSFORM,
-            1,
-        );
-        assert!(serde_json::to_value(&historical)
-            .unwrap()
-            .get("pipeline")
-            .is_none());
-        assert_eq!(
-            historical.descriptor_fingerprint,
-            historical.compute_fingerprint().unwrap()
-        );
-
-        let mut pipeline = historical;
-        pipeline.format_version = 2;
-        pipeline.capabilities |= NATIVE_PREDICTOR_CAPABILITY_PIPELINE;
-        pipeline.pipeline = Some(NativePredictorPipelineV1 {
-            pipeline_type: NATIVE_PREDICTOR_PIPELINE_TYPE_SNV_SAVGOL_V1.to_string(),
-            schema_version: 1,
-            operator_count: 2,
-            raw_n_features: 3,
-            model_n_features: 3,
-            fingerprint_algorithm: NATIVE_PREDICTOR_PIPELINE_FINGERPRINT_FNV1A64_V1.to_string(),
-            native_fingerprint: "0123456789abcdef".to_string(),
-            savgol_window: 3,
-            savgol_poly_degree: 2,
-        });
-        pipeline.descriptor_fingerprint = pipeline.compute_fingerprint().unwrap();
-        pipeline.validate().unwrap();
-
-        let mut missing_capability = pipeline.clone();
-        missing_capability.capabilities &= !NATIVE_PREDICTOR_CAPABILITY_PIPELINE;
-        missing_capability.descriptor_fingerprint =
-            missing_capability.compute_fingerprint().unwrap();
-        assert!(missing_capability.validate().is_err());
-
-        let mut wrong_format = pipeline;
-        wrong_format.format_version = 1;
-        wrong_format.descriptor_fingerprint = wrong_format.compute_fingerprint().unwrap();
-        assert!(wrong_format.validate().is_err());
-    }
-
-    #[test]
-    fn component_resolution_v3_keeps_pls_pipeline_and_abi_guards() {
-        let mut descriptor = signed_descriptor(
-            NATIVE_PREDICTOR_METHODS_PLS_OWNER,
-            NATIVE_PREDICTOR_ALGORITHM_PLS,
-            NATIVE_PREDICTOR_CAPABILITY_PREDICT | NATIVE_PREDICTOR_CAPABILITY_TRANSFORM,
-            1,
-        );
-        descriptor.format_version = 3;
-        descriptor.writer_abi.minor = crate::hpo::METHODS_COMPONENT_RESOLUTION_N4MM_MIN_ABI_MINOR;
-        descriptor.descriptor_fingerprint = descriptor.compute_fingerprint().unwrap();
-        descriptor.validate().unwrap();
-        let plain = descriptor.clone();
-
-        descriptor.capabilities |= NATIVE_PREDICTOR_CAPABILITY_PIPELINE;
-        descriptor.pipeline = Some(NativePredictorPipelineV1 {
-            pipeline_type: NATIVE_PREDICTOR_PIPELINE_TYPE_SNV_SAVGOL_V1.to_string(),
-            schema_version: 1,
-            operator_count: 2,
-            raw_n_features: 3,
-            model_n_features: 3,
-            fingerprint_algorithm: NATIVE_PREDICTOR_PIPELINE_FINGERPRINT_FNV1A64_V1.to_string(),
-            native_fingerprint: "0123456789abcdef".to_string(),
-            savgol_window: 3,
-            savgol_poly_degree: 2,
-        });
-        descriptor.descriptor_fingerprint = descriptor.compute_fingerprint().unwrap();
-        descriptor.validate().unwrap();
-
-        let mut missing_pipeline = descriptor.clone();
-        missing_pipeline.pipeline = None;
-        let mut missing_capability = descriptor.clone();
-        missing_capability.capabilities &= !NATIVE_PREDICTOR_CAPABILITY_PIPELINE;
-        let mut old_reader = plain.clone();
-        old_reader.writer_abi.minor -= 1;
-        let mut wrong_owner = plain.clone();
-        wrong_owner.owner_controller =
-            ControllerId::new(NATIVE_PREDICTOR_METHODS_RIDGE_OWNER).unwrap();
-        let mut future = plain.clone();
-        future.format_version = 4;
-        let mut wrong_dimensions = descriptor;
-        wrong_dimensions.pipeline.as_mut().unwrap().model_n_features = 4;
-        for mut invalid in [
-            missing_pipeline,
-            missing_capability,
-            old_reader,
-            wrong_owner,
-            future,
-            wrong_dimensions,
-        ] {
-            invalid.descriptor_fingerprint = invalid.compute_fingerprint().unwrap();
-            assert!(invalid.validate().is_err());
-        }
-        let mut tampered = plain;
-        tampered.dimensions.n_features += 1;
-        assert!(tampered.validate().is_err());
     }
 }
 

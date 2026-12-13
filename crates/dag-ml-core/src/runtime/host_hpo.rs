@@ -2,7 +2,7 @@
 //!
 //! The host proposes parameter values and receives native scores only. It never
 //! supplies predictions, folds, or scalar scores through the tuner interface.
-//! This contract deliberately has no Methods ABI or N4MOPT checkpoint claim.
+//! The host owns its optimizer and checkpoint format.
 
 use super::*;
 use crate::realization_evidence as realization;
@@ -76,6 +76,15 @@ struct HostHpoParallelExecutionProfile {
     build: HostHpoBuildProfile,
 }
 
+fn require_parallel_graph(graph: &crate::GraphSpec) -> Result<()> {
+    for operator in graph.nodes.iter().filter_map(|node| node.operator.as_ref()) {
+        if crate::operator_classification(operator)?.is_some() {
+            return Err(DagMlError::RuntimeValidation("classification requires serial candidate execution regardless of the objective metric".into()));
+        }
+    }
+    Ok(())
+}
+
 impl HostHpoSearchRequest {
     fn validated_phase_budgets(&self) -> Result<()> {
         if !self.phase_trial_budgets.is_empty()
@@ -124,7 +133,7 @@ impl HostHpoSearchRequest {
     }
 
     /// Admit only the declared bounded sequential-numerics profile for typed
-    /// Methods recipes. The host attests its actual library build; core signs
+    /// recipes. The host attests its library build. The runtime signs
     /// that declaration into the objective/checkpoint and enforces its budget.
     /// Historical serial descriptors and generic host parallelism stay intact.
     pub fn validate_parallel_execution(
@@ -143,43 +152,19 @@ impl HostHpoSearchRequest {
                 "Python Torch topology requires serial candidate execution".into(),
             ));
         }
-        if workers > 1
-            && self.structural_catalogue.as_ref().is_some_and(|catalogue| {
-                catalogue.entries.iter().any(|entry| {
-                    entry.graph.nodes.iter().any(|node| {
-                        node.operator.as_ref().is_some_and(|operator| {
-                            matches!(
-                                operator.get("type").and_then(serde_json::Value::as_str),
-                                Some(
-                                    crate::METHODS_RAW_CLASSIFIER | crate::METHODS_META_CLASSIFIER
-                                )
-                            )
-                        })
-                    })
-                })
-            })
-        {
-            return Err(DagMlError::RuntimeValidation("Methods classification requires serial candidate execution regardless of the objective metric".into()));
+        if workers > 1 {
+            if let Some(catalogue) = &self.structural_catalogue {
+                for entry in &catalogue.entries {
+                    require_parallel_graph(&entry.graph)?;
+                }
+            }
         }
-        let typed_methods = self.structural_catalogue.as_ref().is_some_and(|catalogue| {
-            catalogue.topology_contract.is_some()
-                || catalogue.entries.iter().any(|entry| {
-                    entry.graph.nodes.iter().any(|node| {
-                        node.operator
-                            .as_ref()
-                            .and_then(|operator| operator.get("type"))
-                            .and_then(serde_json::Value::as_str)
-                            .is_some_and(|kind| {
-                                matches!(
-                                    kind,
-                                    "N4mMultimodalPipeline" | crate::METHODS_RAW_CLASSIFIER
-                                )
-                            })
-                    })
-                })
-        });
+        let typed = self
+            .structural_catalogue
+            .as_ref()
+            .is_some_and(|catalogue| catalogue.topology_contract.is_some());
         let declaration = self.optimizer_descriptor.get("parallel_execution");
-        if typed_methods || declaration.is_some() {
+        if typed || declaration.is_some() {
             let declared_workers = match self.optimizer_descriptor.get("n_jobs") {
                 None => Some(1),
                 Some(value) => value.as_u64().and_then(|value| usize::try_from(value).ok()),
@@ -191,7 +176,7 @@ impl HostHpoSearchRequest {
             }
             if workers > 1 && declaration.is_none() {
                 return Err(DagMlError::RuntimeValidation(
-                    "typed parallel host HPO requires a sequential Methods build profile".into(),
+                    "typed parallel host HPO requires a sequential build profile".into(),
                 ));
             }
         }
@@ -236,7 +221,7 @@ impl HostHpoSearchRequest {
                 .contains_key("generated_view_mode")
         {
             return Err(DagMlError::RuntimeValidation(
-                "typed parallel host HPO requires regression, workers 2..4, random sampling, no pruning, and the sequential Methods CPU profile".into(),
+                "typed parallel host HPO requires regression, workers 2..4, random sampling, no pruning, and the sequential CPU profile".into(),
             ));
         }
         Ok(Some(crate::training::TrainingResourceLimits {
@@ -259,17 +244,8 @@ impl HostHpoSearchRequest {
                 "Python Torch topology requires serial candidate execution".into(),
             ));
         }
-        if workers > 1
-            && plan.graph_plan.graph.nodes.iter().any(|node| {
-                node.operator.as_ref().is_some_and(|operator| {
-                    matches!(
-                        operator.get("type").and_then(serde_json::Value::as_str),
-                        Some(crate::METHODS_RAW_CLASSIFIER | crate::METHODS_META_CLASSIFIER)
-                    )
-                })
-            })
-        {
-            return Err(DagMlError::RuntimeValidation("Methods classification requires serial candidate execution regardless of the objective metric".into()));
+        if workers > 1 {
+            require_parallel_graph(&plan.graph_plan.graph)?;
         }
         self.validate_parallel_execution(workers)
     }

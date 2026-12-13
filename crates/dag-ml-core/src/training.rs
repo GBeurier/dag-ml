@@ -223,7 +223,7 @@ impl TrainingOutputRequest {
         if let Some(classification) = node
             .operator
             .as_ref()
-            .map(crate::methods_operator_classification)
+            .map(crate::operator_classification)
             .transpose()?
             .flatten()
         {
@@ -238,7 +238,7 @@ impl TrainingOutputRequest {
                 || self.class_labels != vec![names]
                 || self.prediction_level != PredictionLevel::Sample
             {
-                return contract_error("Methods classifier deployment must bind its exact signed class-label output and vocabulary".into());
+                return contract_error("classifier deployment must bind its exact signed class-label output and vocabulary".into());
             }
         }
         Ok(ResolvedTrainingOutput {
@@ -2323,23 +2323,6 @@ impl PortablePredictorPackage {
                 })?,
             &self.execution_bundle,
         )?;
-        for record in &self.execution_bundle.refit_artifacts {
-            if matches!(
-                record.artifact.kind.as_str(),
-                "methods_multimodal_classifier_pipeline" | "methods_role_classifier_pipeline"
-            ) {
-                let bytes = self
-                    .execution_bundle
-                    .raw_artifact_payloads
-                    .get(&record.artifact.id)
-                    .ok_or_else(|| {
-                        DagMlError::RuntimeValidation(
-                            "portable classifier has no retained raw state payload".into(),
-                        )
-                    })?;
-                crate::validate_methods_classifier_payload(record, bytes, &self.effective_plan)?;
-            }
-        }
         if let Some(state) = &self.execution_bundle.native_fold_hpo_state {
             if self.schema_version != PORTABLE_PREDICTOR_PACKAGE_SCHEMA_VERSION
                 || state.provenance.data_identities_fingerprint

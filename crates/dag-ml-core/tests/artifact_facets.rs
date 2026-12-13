@@ -664,7 +664,7 @@ fn actual_methods_inspector_reports_n4mm3_without_generic_dag_decoding() {
     .export_n4mm()
     .unwrap();
     let owner = ControllerId::new(hpo::METHODS_PLS_CONTROLLER_ID).unwrap();
-    let descriptor = inspect_methods_native_predictor_descriptor_v1(&owner, &state).unwrap();
+    let descriptor = inspect_methods_native_predictor_bytes_v1(&owner, &state).unwrap();
     assert_eq!(descriptor.format_version, 3);
     assert_eq!(descriptor.dimensions.n_features, 4);
     assert_eq!(descriptor.dimensions.n_targets, 1);
@@ -677,7 +677,7 @@ fn actual_methods_inspector_reports_n4mm3_without_generic_dag_decoding() {
     );
     let mut corrupt = state;
     corrupt[0] ^= 0xff;
-    assert!(inspect_methods_native_predictor_descriptor_v1(&owner, &corrupt).is_err());
+    assert!(inspect_methods_native_predictor_bytes_v1(&owner, &corrupt).is_err());
 }
 
 #[test]

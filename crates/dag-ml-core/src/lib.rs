@@ -11,6 +11,10 @@ pub mod bundle;
 pub mod campaign;
 pub mod canonical;
 pub mod chain_effect;
+pub mod class_vocabulary;
+pub use class_vocabulary::{
+    operator_classification, validate_class_vocabulary_plan, ClassVocabulary,
+};
 pub mod conformal;
 pub mod conformal_runtime;
 pub mod controller;
@@ -20,6 +24,8 @@ pub mod criteria;
 pub mod data;
 pub mod dsl;
 pub mod error;
+pub mod estimator_role;
+pub use estimator_role::{EstimatorRole, ESTIMATOR_METHOD_PARAM};
 pub mod fold;
 pub mod fold_hpo;
 pub mod generation;

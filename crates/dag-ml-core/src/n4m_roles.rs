@@ -11,17 +11,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::controller::{ControllerCapability, OperatorSelector, RngPolicy};
 use crate::controller_adapter::{manifest_kind_template, HostControllerSpec};
 use crate::error::{DagMlError, Result};
 use crate::graph::{NodeKind, PortCardinality, PortKind, PortSpec};
+use crate::terminal_procedure::{
+    is_portable_procedure_id, is_procedure_routable_role, ProcedureRoleUsage, PAIRED_DOMAIN_ROLE,
+};
 
 /// Operator reference prefix naming one native method: `n4m:<method_id>`.
 pub const N4M_OPERATOR_REF_PREFIX: &str = "n4m:";
-/// Reserved node parameter naming the native method.
-pub const METHODS_ESTIMATOR_METHOD_PARAM: &str = "method_id";
 /// Reserved, fingerprinted model-node parameter carrying declared per-column
 /// fit inputs (`{"blocks": [...]}` or `{"feature_groups": [...]}`). It is never
 /// an ordinary native parameter; Methods validates widths at the actual fit.
@@ -29,66 +30,26 @@ pub const METHODS_ESTIMATOR_FIT_INPUTS_PARAM: &str = "fit_inputs_v1";
 /// Data-only native feature join; available to pure compilation as well.
 pub const METHODS_FEATURE_JOIN_CONTROLLER: &str = "controller:n4m.feature_join";
 
-/// Generic role of a native method, as named by the n4m manifest.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum N4mRole {
-    Transformer,
-    Selector,
-    Regressor,
-    Classifier,
-    SampleFilter,
-    Splitter,
-    Augmenter,
-    Generic,
+pub use crate::estimator_role::EstimatorRole as N4mRole;
+
+/// Stable controller id serving every method of this role.
+pub fn n4m_controller_id(role: N4mRole) -> Option<&'static str> {
+    match role {
+        N4mRole::Transformer => Some("controller:n4m.transformer"),
+        N4mRole::Selector => Some("controller:n4m.selector"),
+        N4mRole::Regressor => Some("controller:n4m.regressor"),
+        N4mRole::Classifier => Some("controller:n4m.classifier"),
+        N4mRole::SampleFilter => Some("controller:n4m.sample_filter"),
+        N4mRole::Splitter => Some("controller:n4m.splitter"),
+        N4mRole::Augmenter => Some("controller:n4m.augmenter"),
+        N4mRole::Generic => None,
+    }
 }
 
-impl N4mRole {
-    /// Node kind a method of this role lowers to; generic procedures have no
-    /// graph node.
-    pub fn node_kind(self) -> Option<NodeKind> {
-        match self {
-            Self::Transformer | Self::Selector => Some(NodeKind::Transform),
-            Self::Regressor | Self::Classifier => Some(NodeKind::Model),
-            Self::SampleFilter => Some(NodeKind::Exclude),
-            Self::Splitter => Some(NodeKind::Split),
-            Self::Augmenter => Some(NodeKind::Augmentation),
-            Self::Generic => None,
-        }
-    }
-
-    /// Stable controller id serving every method of this role.
-    pub fn controller_id(self) -> Option<&'static str> {
-        match self {
-            Self::Transformer => Some("controller:n4m.transformer"),
-            Self::Selector => Some("controller:n4m.selector"),
-            Self::Regressor => Some("controller:n4m.regressor"),
-            Self::Classifier => Some("controller:n4m.classifier"),
-            Self::SampleFilter => Some("controller:n4m.sample_filter"),
-            Self::Splitter => Some("controller:n4m.splitter"),
-            Self::Augmenter => Some("controller:n4m.augmenter"),
-            Self::Generic => None,
-        }
-    }
-
-    pub fn from_controller_id(controller_id: &str) -> Option<Self> {
-        N4M_GRAPH_ROLES
-            .into_iter()
-            .find(|role| role.controller_id() == Some(controller_id))
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Transformer => "transformer",
-            Self::Selector => "selector",
-            Self::Regressor => "regressor",
-            Self::Classifier => "classifier",
-            Self::SampleFilter => "sample_filter",
-            Self::Splitter => "splitter",
-            Self::Augmenter => "augmenter",
-            Self::Generic => "generic",
-        }
-    }
+pub fn n4m_role_from_controller_id(controller_id: &str) -> Option<N4mRole> {
+    N4M_GRAPH_ROLES
+        .into_iter()
+        .find(|role| n4m_controller_id(*role) == Some(controller_id))
 }
 
 /// Roles that lower to a graph node, in controller derivation order.
@@ -203,7 +164,7 @@ pub fn n4m_host_controller_specs(manifest_json: &str) -> Result<Vec<HostControll
     let mut specs = Vec::new();
     let mut claimed = BTreeMap::<&str, Vec<(NodeKind, N4mRole)>>::new();
     for role in N4M_GRAPH_ROLES {
-        let (Some(kind), Some(controller_id)) = (role.node_kind(), role.controller_id()) else {
+        let (Some(kind), Some(controller_id)) = (role.node_kind(), n4m_controller_id(role)) else {
             continue;
         };
         let method_ids = manifest.method_ids(role).collect::<Vec<_>>();
@@ -283,6 +244,113 @@ pub fn n4m_host_controller_specs(manifest_json: &str) -> Result<Vec<HostControll
     Ok(specs)
 }
 
+/// The portable method ID of an `n4m:<method_id>` operator reference.
+pub fn n4m_terminal_procedure_method_id(operator: &str) -> Result<&str> {
+    operator
+        .strip_prefix(N4M_OPERATOR_REF_PREFIX)
+        .filter(|method| is_portable_procedure_id(method))
+        .ok_or_else(|| {
+            DagMlError::GraphValidation(format!(
+                "terminal procedure operator `{}` must be `{N4M_OPERATOR_REF_PREFIX}<method_id>` with a portable method ID",
+                operator.escape_debug()
+            ))
+        })
+}
+
+/// Role admission of the generic Methods procedures that need, or accept, a
+/// routable role ([`PROCEDURE_REFERENCE_ROLES`], [`PROCEDURE_TARGET_ROLES`],
+/// [`PROCEDURE_PAIRED_ROLES`]): `n4m:<method_id>` -> role -> usage. A
+/// procedure is listed when its kind is `procedure`, its role `generic`, at
+/// least one routable role is `required` or `optional`, and every other input
+/// is `none`. A procedure that also accepts an unroutable operand such as
+/// weights, even optionally, is excluded so a
+/// host never silently drops an input. [`n4m_terminal_procedure_refs`] keeps listing the X-only procedures,
+/// which run without any role.
+pub fn n4m_terminal_procedure_role_refs(
+    manifest_json: &str,
+) -> Result<BTreeMap<String, BTreeMap<String, ProcedureRoleUsage>>> {
+    let manifest = N4mManifest::from_json(manifest_json)?;
+    let mut refs = BTreeMap::new();
+    for method in &manifest.methods {
+        if method.kind.as_deref() != Some("procedure") || !method.roles.contains(&N4mRole::Generic)
+        {
+            continue;
+        }
+        let mut roles = BTreeMap::new();
+        let mut routable = true;
+        for (role, usage) in &method.inputs {
+            let usage = match usage.as_str() {
+                "none" => continue,
+                "required" => ProcedureRoleUsage::Required,
+                "optional" => ProcedureRoleUsage::Optional,
+                _ => {
+                    routable = false;
+                    break;
+                }
+            };
+            if !is_procedure_routable_role(role) {
+                routable = false;
+                break;
+            }
+            // These Methods operands have the same row identities as X.
+            let role = if role == "target_domain"
+                && matches!(
+                    method.method_id.as_str(),
+                    "utilities.transfer_metrics" | "model_selection.ranking"
+                ) {
+                PAIRED_DOMAIN_ROLE
+            } else {
+                role
+            };
+            roles.insert(role.to_owned(), usage);
+        }
+        if !routable || roles.is_empty() {
+            continue;
+        }
+        if !is_portable_procedure_id(&method.method_id) {
+            return Err(DagMlError::ControllerValidation(format!(
+                "n4m generic procedure `{}` violates the portable method ID grammar",
+                method.method_id
+            )));
+        }
+        refs.insert(
+            format!("{N4M_OPERATOR_REF_PREFIX}{}", method.method_id),
+            roles,
+        );
+    }
+    Ok(refs)
+}
+
+/// Operator references of the generic Methods procedures that run on the
+/// input matrix alone, derived from the native manifest: `kind` `procedure`,
+/// role `generic`, and no input other than X `required`. Optional inputs are
+/// not sent. A manifest without `kind` or `inputs` admits nothing.
+pub fn n4m_terminal_procedure_refs(manifest_json: &str) -> Result<Vec<String>> {
+    let manifest = N4mManifest::from_json(manifest_json)?;
+    let mut refs = Vec::new();
+    for method in &manifest.methods {
+        let x_only = !method.inputs.is_empty()
+            && method
+                .inputs
+                .values()
+                .all(|usage| matches!(usage.as_str(), "none" | "optional"));
+        if method.kind.as_deref() != Some("procedure")
+            || !method.roles.contains(&N4mRole::Generic)
+            || !x_only
+        {
+            continue;
+        }
+        if !is_portable_procedure_id(&method.method_id) {
+            return Err(DagMlError::ControllerValidation(format!(
+                "n4m generic procedure `{}` violates the portable method ID grammar",
+                method.method_id
+            )));
+        }
+        refs.push(format!("{N4M_OPERATOR_REF_PREFIX}{}", method.method_id));
+    }
+    Ok(refs)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -293,6 +361,95 @@ mod tests {
     use crate::graph::{NodeSpec, PortSchema};
     use crate::ids::NodeId;
     use crate::phase::Phase;
+
+    #[test]
+    fn methods_procedure_requires_its_own_namespace() {
+        let operator = "example:utilities.hotelling_t2";
+        assert!(crate::terminal_procedure_id(operator).is_ok());
+        assert!(n4m_terminal_procedure_method_id(operator).is_err());
+    }
+
+    #[test]
+    fn methods_manifest_admits_only_x_only_generic_procedures() {
+        let manifest = json!({"abi": "2.26.0", "methods": [
+            {"method_id": "utilities.hotelling_t2", "roles": ["generic"], "node_kinds": [],
+             "kind": "procedure", "inputs": {"y": "none", "target_domain": "none"}},
+            {"method_id": "diagnostics.local_density", "roles": ["generic"], "node_kinds": [],
+             "kind": "procedure", "inputs": {"y": "none", "target_domain": "optional"}},
+            {"method_id": "diagnostics.regression_metrics", "roles": ["generic"], "node_kinds": [],
+             "kind": "procedure", "inputs": {"y": "required"}},
+            {"method_id": "models.pls.pls_regression", "roles": ["regressor"],
+             "node_kinds": ["model"], "kind": "estimator", "inputs": {"y": "required"}},
+            {"method_id": "splitters.kfold", "roles": ["splitter"], "node_kinds": ["split"],
+             "kind": "procedure", "inputs": {"y": "none"}},
+            {"method_id": "utilities.future", "roles": ["generic"], "node_kinds": [],
+             "kind": "procedure", "inputs": {"y": "conditional"}}
+        ]})
+        .to_string();
+        assert_eq!(
+            n4m_terminal_procedure_refs(&manifest).unwrap(),
+            [
+                "n4m:utilities.hotelling_t2",
+                "n4m:diagnostics.local_density"
+            ]
+        );
+        // A manifest without kinds or inputs (before ABI 2.26) admits nothing.
+        let old = json!({"abi": "2.20.0", "methods": [
+            {"method_id": "utilities.hotelling_t2", "roles": ["generic"], "node_kinds": []}
+        ]})
+        .to_string();
+        assert!(n4m_terminal_procedure_refs(&old).unwrap().is_empty());
+        assert!(n4m_terminal_procedure_role_refs(&old).unwrap().is_empty());
+    }
+
+    #[test]
+    fn methods_manifest_admits_routable_roles_only_without_other_inputs() {
+        let manifest = json!({"abi": "2.26.0", "methods": [
+            {"method_id": "diagnostics.local_density", "roles": ["generic"], "node_kinds": [],
+             "kind": "procedure", "inputs": {"y": "none", "target_domain": "optional"}},
+            {"method_id": "diagnostics.pca_reference_qc", "roles": ["generic"], "node_kinds": [],
+             "kind": "procedure", "inputs": {"target_domain": "required", "axis": "none"}},
+            {"method_id": "diagnostics.pls_monitoring", "roles": ["generic"], "node_kinds": [],
+             "kind": "procedure", "inputs": {"y": "required", "target_domain": "required"}},
+            {"method_id": "diagnostics.regression_metrics", "roles": ["generic"], "node_kinds": [],
+             "kind": "procedure", "inputs": {"y": "required", "target_domain": "none"}},
+            {"method_id": "model_selection.ranking", "roles": ["generic"], "node_kinds": [],
+             "kind": "procedure", "inputs": {"target_domain": "optional"}},
+            {"method_id": "utilities.transfer_metrics", "roles": ["generic"], "node_kinds": [],
+             "kind": "procedure", "inputs": {"target_domain": "required"}},
+            {"method_id": "utilities.sweep", "roles": ["generic"], "node_kinds": [],
+             "kind": "procedure", "inputs": {"y": "required", "fold_ids": "optional"}},
+            {"method_id": "utilities.signal_type_detector", "roles": ["generic"], "node_kinds": [],
+             "kind": "procedure", "inputs": {"axis": "optional"}},
+            {"method_id": "diagnostics.permanova", "roles": ["generic"], "node_kinds": [],
+             "kind": "procedure", "inputs": {"labels": "required", "groups": "optional", "y": "none"}},
+            {"method_id": "diagnostics.factor_association_exact", "roles": ["generic"], "node_kinds": [],
+             "kind": "procedure", "inputs": {"y": "required", "labels": "required"}},
+            {"method_id": "diagnostics.weighted_groups", "roles": ["generic"], "node_kinds": [],
+             "kind": "procedure", "inputs": {"groups": "required", "sample_weight": "optional"}},
+            {"method_id": "utilities.hotelling_t2", "roles": ["generic"], "node_kinds": [],
+             "kind": "procedure", "inputs": {"y": "none", "target_domain": "none"}},
+            {"method_id": "models.dipls", "roles": ["regressor"], "node_kinds": ["model"],
+             "kind": "estimator", "inputs": {"target_domain": "required"}}
+        ]})
+        .to_string();
+        let refs = n4m_terminal_procedure_role_refs(&manifest).unwrap();
+        assert_eq!(
+            serde_json::to_value(&refs).unwrap(),
+            json!({
+                "n4m:diagnostics.factor_association_exact": {"labels": "required", "y": "required"},
+                "n4m:diagnostics.local_density": {"target_domain": "optional"},
+                "n4m:diagnostics.pca_reference_qc": {"target_domain": "required"},
+                "n4m:diagnostics.permanova": {"groups": "optional", "labels": "required"},
+                "n4m:diagnostics.pls_monitoring": {"target_domain": "required", "y": "required"},
+                "n4m:diagnostics.regression_metrics": {"y": "required"},
+                "n4m:model_selection.ranking": {"paired_target_domain": "optional"},
+                "n4m:utilities.signal_type_detector": {"axis": "optional"},
+                "n4m:utilities.transfer_metrics": {"paired_target_domain": "required"},
+                "n4m:utilities.sweep": {"fold_ids": "optional", "y": "required"}
+            })
+        );
+    }
 
     fn method(id: &str, roles: &[&str], node_kinds: &[&str]) -> serde_json::Value {
         json!({
@@ -383,13 +540,13 @@ mod tests {
             .added_capabilities
             .contains(&ControllerCapability::EmitsArtifacts));
         for role in N4M_GRAPH_ROLES {
-            let spec = by_id[role.controller_id().unwrap()];
+            let spec = by_id[n4m_controller_id(role).unwrap()];
             assert_eq!(Some(spec.operator_kind.clone()), role.node_kind());
             assert_eq!(spec.controller_version, "n4m-abi-2.13.0");
-            assert_eq!(N4mRole::from_controller_id(&spec.controller_id), Some(role));
+            assert_eq!(n4m_role_from_controller_id(&spec.controller_id), Some(role));
         }
         let refs = |role: N4mRole| {
-            by_id[role.controller_id().unwrap()].operator_selectors[0]
+            by_id[n4m_controller_id(role).unwrap()].operator_selectors[0]
                 .refs
                 .iter()
                 .cloned()

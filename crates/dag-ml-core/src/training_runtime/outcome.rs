@@ -454,7 +454,8 @@ impl TrainingOutcome {
         )?;
         validate_sha256("training outcome", &self.outcome_fingerprint)?;
         self.effective_plan.validate()?;
-        crate::methods_classification::validate_methods_classification_plan(&self.effective_plan)?;
+        // MOVE-B9: becomes validate_class_vocabulary_plan
+crate::methods_classification::validate_methods_classification_plan(&self.effective_plan)?;
         if self.effective_plan_fingerprint
             != tcv1_fingerprint(&self.effective_plan, "training outcome effective plan")?
         {

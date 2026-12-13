@@ -5410,7 +5410,7 @@ fn terminal_procedures_refuse_invalid_declarations_before_planning() {
     );
     refused(
         &|step| step["terminal_procedures"][0]["operator"] = serde_json::json!("sklearn:PCA"),
-        "must be `n4m:<method_id>`",
+        "must be `<namespace>:<procedure_id>`",
     );
     refused(
         &|step| step["terminal_procedures"][0]["input_port"] = serde_json::json!("x"),

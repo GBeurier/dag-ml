@@ -67,7 +67,7 @@ from typing import Any
 
 import numpy as np
 
-PROCEDURE_REPRESENTATION = "n4m_procedure_result"
+PROCEDURE_REPRESENTATION = "procedure_result"
 STATE_SCHEMA = "dagml.methods.procedure_host.v1"
 TRANSFORMED_PORT = "x_transformed"
 SAFE_INTEGER = (1 << 53) - 1

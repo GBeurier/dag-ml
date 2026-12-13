@@ -1,13 +1,7 @@
-//! Signed class identities for the additive Methods structural profile.
-//! No features or fitting enter this module: only labels, folds and predictions.
-use std::collections::{BTreeMap, BTreeSet};
-
-use serde::{Deserialize, Serialize};
+//! Recipe, search and fit feasibility for the Methods classification profile.
+use crate::{DagMlError, ExecutionPlan, NodeId, Result};
 use serde_json::Value;
-
-use crate::{
-    DagMlError, ExecutionPlan, NodeId, PredictionBlock, PredictionPartition, Result, SampleId,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const METHODS_RAW_CLASSIFIER: &str = "N4mMultimodalClassifierPipeline";
 pub const METHODS_META_CLASSIFIER: &str = "N4mRoleClassifierPipeline";
@@ -22,7 +16,7 @@ pub(crate) fn methods_classifier_recipe(
     let keys = operator.as_object().ok_or_else(|| {
         DagMlError::RuntimeValidation("classifier operator must be an object".into())
     })?;
-    if keys.len() != 4 || methods_operator_classification(operator)?.is_none() {
+    if keys.len() != 4 || classifier_vocabulary(operator)?.is_none() {
         return refuse("closed signed classifier operator required");
     }
     let (mut recipe, allowed) = if raw {
@@ -123,14 +117,6 @@ pub(crate) fn methods_classifier_recipe(
         )?;
     }
     Ok(recipe)
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MethodsClassVocabulary {
-    pub schema_version: u32,
-    pub class_labels: Vec<usize>,
-    pub label_names: Vec<Value>,
 }
 
 fn refuse<T>(message: &str) -> Result<T> {
@@ -326,7 +312,7 @@ pub(crate) fn validate_methods_classifier_search(
             let Some(operator) = &node.operator else {
                 continue;
             };
-            let Some(vocabulary) = methods_operator_classification(operator)? else {
+            let Some(vocabulary) = classifier_vocabulary(operator)? else {
                 continue;
             };
             let recipe = methods_classifier_recipe(operator, &node.params)?;
@@ -378,94 +364,17 @@ pub(crate) fn validate_methods_classifier_search(
     Ok(())
 }
 
-impl MethodsClassVocabulary {
-    pub fn validate(&self) -> Result<()> {
-        let count = self.class_labels.len();
-        if self.schema_version != 1
-            || !(2..=65_536).contains(&count)
-            || self.class_labels != (0..count).collect::<Vec<_>>()
-            || self.label_names.len() != count
-        {
-            return refuse(
-                "Methods classification requires a complete ordered contiguous vocabulary",
-            );
-        }
-        let strings = self
-            .label_names
-            .iter()
-            .all(|v| v.as_str().is_some_and(|s| s.len() <= 1_048_576));
-        let integers = self.label_names.iter().all(|v| v.as_i64().is_some());
-        if (!strings && !integers)
-            || self.label_names.windows(2).any(|pair| {
-                if strings {
-                    pair[0].as_str() >= pair[1].as_str()
-                } else {
-                    pair[0].as_i64() >= pair[1].as_i64()
-                }
-            })
-        {
-            return refuse(
-                "Methods class names must be sorted unique homogeneous strings or int64 values",
-            );
-        }
-        Ok(())
-    }
-
-    pub fn probability_names(&self) -> Vec<String> {
-        self.class_labels
-            .iter()
-            .map(|id| format!("class:{id}"))
-            .collect()
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ClassificationTargets {
-    schema_version: u32,
-    class_labels: Vec<usize>,
-    label_names: Vec<Value>,
-    sample_labels: BTreeMap<SampleId, usize>,
-}
-
-impl ClassificationTargets {
-    fn vocabulary(&self) -> MethodsClassVocabulary {
-        MethodsClassVocabulary {
-            schema_version: self.schema_version,
-            class_labels: self.class_labels.clone(),
-            label_names: self.label_names.clone(),
-        }
-    }
-}
-
-pub fn methods_operator_classification(operator: &Value) -> Result<Option<MethodsClassVocabulary>> {
+fn classifier_vocabulary(operator: &Value) -> Result<Option<crate::ClassVocabulary>> {
     if !matches!(
         operator.get("type").and_then(Value::as_str),
         Some(METHODS_RAW_CLASSIFIER | METHODS_META_CLASSIFIER)
     ) {
         return Ok(None);
     }
-    let vocabulary: MethodsClassVocabulary =
-        serde_json::from_value(operator.get("classification").cloned().ok_or_else(|| {
-            DagMlError::RuntimeValidation("Methods classifier lacks its signed vocabulary".into())
-        })?)?;
-    vocabulary.validate()?;
+    let vocabulary = crate::operator_classification(operator)?.ok_or_else(|| {
+        DagMlError::RuntimeValidation("Methods classifier lacks its signed vocabulary".into())
+    })?;
     Ok(Some(vocabulary))
-}
-
-pub(crate) fn classification_for_node(
-    plan: &ExecutionPlan,
-    node: &NodeId,
-) -> Result<Option<MethodsClassVocabulary>> {
-    plan.graph_plan
-        .graph
-        .nodes
-        .iter()
-        .find(|n| &n.id == node)
-        .and_then(|n| n.operator.as_ref())
-        .map(methods_operator_classification)
-        .transpose()
-        .map(Option::flatten)
 }
 
 pub(crate) fn classifier_input_nodes(plan: &ExecutionPlan, node: &NodeId) -> Result<Vec<NodeId>> {
@@ -477,7 +386,7 @@ pub(crate) fn classifier_input_nodes(plan: &ExecutionPlan, node: &NodeId) -> Res
         .find(|n| &n.id == node)
         .and_then(|n| n.operator.as_ref())
         .ok_or_else(|| DagMlError::RuntimeValidation("classifier meta operator missing".into()))?;
-    let vocabulary = methods_operator_classification(operator)?
+    let vocabulary = classifier_vocabulary(operator)?
         .ok_or_else(|| DagMlError::RuntimeValidation("classifier vocabulary missing".into()))?;
     let order: Vec<String> = serde_json::from_value(operator["source_order"].clone())?;
     let edges = plan
@@ -510,7 +419,7 @@ pub(crate) fn classifier_input_nodes(plan: &ExecutionPlan, node: &NodeId) -> Res
         if raw["type"] != METHODS_RAW_CLASSIFIER
             || !edge.contract.requires_oof
             || edge.source.port_name != "probabilities"
-            || methods_operator_classification(raw)?.as_ref() != Some(&vocabulary)
+            || classifier_vocabulary(raw)?.as_ref() != Some(&vocabulary)
             || names.len() != 1
         {
             return refuse("classifier meta requires class-identical single-source native probability OOF edges");
@@ -540,6 +449,7 @@ pub(crate) fn classifier_input_nodes(plan: &ExecutionPlan, node: &NodeId) -> Res
 /// All scopes come from the native plan, including independent full-REFIT OOF.
 /// A caller cannot make a deficient inner scope valid by supplying a flat outer scope.
 pub(crate) fn validate_methods_classification_plan(plan: &ExecutionPlan) -> Result<()> {
+    crate::validate_class_vocabulary_plan(plan)?;
     let classifiers = plan
         .graph_plan
         .graph
@@ -557,40 +467,14 @@ pub(crate) fn validate_methods_classification_plan(plan: &ExecutionPlan) -> Resu
                 .map(|op| (node, op))
         })
         .collect::<Vec<_>>();
-    let evidence = plan.graph_plan.graph.metadata.get("classification_targets");
+
     if classifiers.is_empty() {
-        if evidence.is_some() {
-            return refuse("classification targets require active signed Methods classifiers");
-        }
         return Ok(());
-    }
-    let targets: ClassificationTargets =
-        serde_json::from_value(evidence.cloned().ok_or_else(|| {
-            DagMlError::RuntimeValidation(
-                "Methods classifiers require signed train-only class targets".into(),
-            )
-        })?)?;
-    let vocabulary = targets.vocabulary();
-    vocabulary.validate()?;
-    let folds = plan.fold_set.as_ref().ok_or_else(|| {
-        DagMlError::RuntimeValidation("Methods classification requires native grouped folds".into())
-    })?;
-    if folds.sample_groups.keys().collect::<BTreeSet<_>>()
-        != folds.sample_ids.iter().collect::<BTreeSet<_>>()
-        || targets.sample_labels.keys().collect::<BTreeSet<_>>()
-            != folds.sample_ids.iter().collect::<BTreeSet<_>>()
-        || targets
-            .sample_labels
-            .values()
-            .any(|id| !vocabulary.class_labels.contains(id))
-    {
-        return refuse("classification target evidence must exactly cover the signed Train universe, never Test");
     }
     let nested = crate::runtime::nested_stacking_campaign_plans(plan)?;
     for (node, operator) in classifiers {
-        if methods_operator_classification(operator)?.as_ref() != Some(&vocabulary) {
-            return refuse("classifier vocabulary differs from signed train-only targets");
-        }
+        let vocabulary = classifier_vocabulary(operator)?.expect("filtered classifier");
+        let folds = plan.fold_set.as_ref().expect("validated class targets");
         let raw = operator["type"] == METHODS_RAW_CLASSIFIER;
         let node_plan = &plan.node_plans[&node.id];
         let owner = if raw {
@@ -703,37 +587,10 @@ pub(crate) fn validate_methods_classification_plan(plan: &ExecutionPlan) -> Resu
         {
             return refuse("closed positive integer PLS-logistic classifier parameters required");
         }
-        let mut scopes = vec![folds.sample_ids.as_slice()];
-        scopes.extend(
-            folds
-                .folds
-                .iter()
-                .map(|fold| fold.train_sample_ids.as_slice()),
-        );
-        for campaign in nested
-            .iter()
-            .filter(|campaign| campaign.base_node_ids.contains(&node.id))
+
+        for samples in
+            crate::class_vocabulary::classification_training_scopes(folds, &nested, &node.id)
         {
-            for outer in &campaign.outer_scopes {
-                scopes.extend(
-                    outer
-                        .inner
-                        .inner_fold_set
-                        .folds
-                        .iter()
-                        .map(|fold| fold.train_sample_ids.as_slice()),
-                );
-            }
-            if let Some(refit) = &campaign.refit_fold_set {
-                scopes.extend(
-                    refit
-                        .folds
-                        .iter()
-                        .map(|fold| fold.train_sample_ids.as_slice()),
-                );
-            }
-        }
-        for samples in scopes {
             let columns = if raw {
                 vocabulary.class_labels.len() as u64
             } else {
@@ -745,14 +602,6 @@ pub(crate) fn validate_methods_classification_plan(plan: &ExecutionPlan) -> Resu
                 vocabulary.class_labels.len() as u64,
                 effective("n_components").expect("validated classifier parameter"),
             )?;
-            let classes = samples
-                .iter()
-                .filter_map(|sample| targets.sample_labels.get(sample))
-                .copied()
-                .collect::<BTreeSet<_>>();
-            if classes != vocabulary.class_labels.iter().copied().collect() {
-                return refuse("native classifier training scope is missing a declared class");
-            }
             if effective("n_components").is_some_and(|count| count >= samples.len() as u64) {
                 return refuse("PLS-logistic components exceed a native training scope");
             }
@@ -774,167 +623,66 @@ pub(crate) fn validate_methods_classification_plan(plan: &ExecutionPlan) -> Resu
     Ok(())
 }
 
-pub(crate) fn validate_methods_classification_block(
+/// Encoder capacity is checked against the actual native scheduled folds,
+/// including every outer-train's inner folds and independent REFIT OOF folds.
+pub(crate) fn validate_pca_fit_scopes(
     plan: &ExecutionPlan,
-    block: &PredictionBlock,
+    nested: &[crate::runtime::NestedStackingCampaignPlan],
 ) -> Result<()> {
-    let Some(vocabulary) = classification_for_node(plan, &block.producer_node)? else {
-        return Ok(());
-    };
-    block.validate_shape()?;
-    match block.producer_port.as_deref() {
-        Some("y_hat") if block.target_names == ["y"] => {
-            if block.values.iter().any(|row| row.len() != 1 || row[0].fract() != 0.0 || row[0] < 0.0 || row[0] >= vocabulary.class_labels.len() as f64) {
-                return refuse("class-label output is outside its signed vocabulary");
-            }
-        }
-        Some("probabilities") if block.target_names == vocabulary.probability_names() => {
-            if block.values.iter().any(|row| row.len() != vocabulary.class_labels.len() || row.iter().any(|p| !p.is_finite() || !(0.0..=1.0).contains(p)) || (row.iter().sum::<f64>() - 1.0).abs() > 1e-6) {
-                return refuse("signed class probability columns require complete normalized distributions");
-            }
-        }
-        _ => return refuse("classifier prediction port or ordered class-column identity differs from its signed declaration"),
-    }
-    Ok(())
-}
-
-/// Validate complete paired label/distribution surfaces before persistence or OOF joins.
-pub(crate) fn validate_methods_classification_result(
-    plan: &ExecutionPlan,
-    task: &crate::NodeTask,
-    result: &crate::NodeResult,
-) -> Result<()> {
-    let Some(vocabulary) = classification_for_node(plan, &result.node_id)? else {
-        return Ok(());
-    };
-    let targets: ClassificationTargets =
-        serde_json::from_value(plan.graph_plan.graph.metadata["classification_targets"].clone())?;
-    for target in &result.regression_targets {
-        target.validate_shape()?;
-        if target.target_names != ["y"]
-            || target.level != crate::PredictionLevel::Sample
-            || target.validity_masks.is_some()
-        {
-            return refuse("classifier targets require complete observed sample-level class IDs");
-        }
-        for (unit, values) in target.unit_ids.iter().zip(&target.values) {
-            let crate::PredictionUnitId::Sample(sample) = unit else {
-                return refuse("classifier target unit must be a sample");
-            };
-            if values.len() != 1
-                || !values[0].is_finite()
-                || values[0].fract() != 0.0
-                || values[0] < 0.0
-                || values[0] >= vocabulary.class_labels.len() as f64
-                || targets
-                    .sample_labels
-                    .get(sample)
-                    .is_some_and(|signed| values[0] != *signed as f64)
-                || !result.predictions.iter().any(|block| {
-                    block.producer_port.as_deref() == Some("y_hat")
-                        && block.sample_ids.contains(sample)
-                })
-            {
-                return refuse("classifier target differs from signed training label or genuine prediction scope");
-            }
-        }
-    }
-    if result.predictions.is_empty() {
-        let meta = plan
-            .graph_plan
-            .graph
-            .nodes
-            .iter()
-            .find(|n| n.id == result.node_id)
-            .and_then(|n| n.operator.as_ref())
-            .is_some_and(|op| op["type"] == METHODS_META_CLASSIFIER);
-        if task.phase != crate::Phase::Refit
-            || !meta
-            || result.artifacts.len() != 1
-            || !result.classification_probabilities.is_empty()
-            || !result.regression_targets.is_empty()
-        {
-            return refuse(
-                "only a selected OOF classifier REFIT may have an artifact-only surface",
-            );
-        }
-        return Ok(());
-    }
-    for block in &result.predictions {
-        validate_methods_classification_block(plan, block)?;
-        if block.producer_port.as_deref() != Some("y_hat") {
+    let folds = plan.fold_set.as_ref().expect("validated explicit folds");
+    for node in &plan.graph_plan.graph.nodes {
+        let Some(operator) = node.operator.as_ref().filter(|op| {
+            op["type"] == "N4mMultimodalPipeline" || op["type"] == crate::METHODS_RAW_CLASSIFIER
+        }) else {
             continue;
-        }
-        let paired = result
-            .predictions
+        };
+        let mut minimum = folds
+            .folds
             .iter()
-            .filter(|p| {
-                p.producer_port.as_deref() == Some("probabilities")
-                    && p.partition == block.partition
-                    && p.fold_id == block.fold_id
-            })
-            .collect::<Vec<_>>();
-        if paired.len() != 1 || paired[0].sample_ids != block.sample_ids {
-            return refuse(
-                "classifier labels need one distribution with exact ordered sample scope",
-            );
-        }
-        for (label, distribution) in block.values.iter().zip(&paired[0].values) {
-            let best = distribution
-                .iter()
-                .enumerate()
-                .max_by(|a, b| a.1.total_cmp(b.1).then_with(|| b.0.cmp(&a.0)))
-                .map(|(i, _)| i)
-                .expect("validated distribution");
-            if label[0] != best as f64 {
-                return refuse("class-label output differs from the signed probability argmax");
+            .map(|fold| fold.train_sample_ids.len())
+            .min()
+            .unwrap_or(0);
+        for campaign in nested
+            .iter()
+            .filter(|campaign| campaign.base_node_ids.contains(&node.id))
+        {
+            for scope in &campaign.outer_scopes {
+                for fold in &scope.inner.inner_fold_set.folds {
+                    minimum = minimum.min(fold.train_sample_ids.len());
+                }
+            }
+            if let Some(refit) = &campaign.refit_fold_set {
+                for fold in &refit.folds {
+                    minimum = minimum.min(fold.train_sample_ids.len());
+                }
             }
         }
-        if matches!(
-            block.partition,
-            PredictionPartition::Validation | PredictionPartition::Test
-        ) && task.phase != crate::Phase::Predict
-        {
-            let evidence = result
-                .classification_probabilities
-                .iter()
-                .filter(|p| {
-                    p.producer_port.as_deref() == Some("y_hat")
-                        && p.partition == block.partition
-                        && p.fold_id == block.fold_id
-                })
-                .collect::<Vec<_>>();
-            if evidence.len() != 1
-                || evidence[0].sample_ids != block.sample_ids
-                || evidence[0].class_labels
-                    != vocabulary
-                        .class_labels
+        let encoders = operator["recipe"]["encoders"].as_object().ok_or_else(|| {
+            DagMlError::RuntimeValidation(
+                "topology HPO raw predictor lacks declared encoders".into(),
+            )
+        })?;
+        for (source, encoder) in encoders {
+            if encoder["kind"] != "tensor_pca" {
+                continue;
+            }
+            let count = encoder["n_components"].as_u64().filter(|n| *n > 0);
+            let width = operator["source_schemas"][source]["input_shape"]
+                .as_array()
+                .and_then(|shape| {
+                    shape
                         .iter()
-                        .map(|id| *id as f64)
-                        .collect::<Vec<_>>()
-                || evidence[0].values != paired[0].values
+                        .try_fold(1_u64, |width, n| width.checked_mul(n.as_u64()?))
+                });
+            if count.is_none()
+                || width.is_none()
+                || count > width
+                || count.is_some_and(|n| n > minimum as u64)
             {
-                return refuse("class score evidence must exactly attest the signed distribution and class order");
+                return Err(DagMlError::RuntimeValidation(format!(
+                    "topology HPO node `{}` source `{source}` PCA components exceed raw width or native training scope", node.id,
+                )));
             }
-        }
-    }
-    for distribution in result
-        .predictions
-        .iter()
-        .filter(|p| p.producer_port.as_deref() == Some("probabilities"))
-    {
-        if result
-            .predictions
-            .iter()
-            .filter(|p| {
-                p.producer_port.as_deref() == Some("y_hat")
-                    && p.partition == distribution.partition
-                    && p.fold_id == distribution.fold_id
-            })
-            .count()
-            != 1
-        {
-            return refuse("orphan classification probability surface");
         }
     }
     Ok(())

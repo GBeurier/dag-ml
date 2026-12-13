@@ -127,13 +127,14 @@ selection described above.
 
 - **Compile and plan.** Each entry becomes a `metric` output port named after
   the procedure, with cardinality `one` and representation
-  `n4m_procedure_result`. The full declaration is stored under the reserved
+  `procedure_result`. The full declaration is stored under the reserved
   node metadata key `terminal_procedures`, so the graph and plan fingerprints
   cover the operator, the input port and the parameters. Compilation refuses:
   - a step that is not a `model` or `chart` step;
   - a blank or duplicate name;
   - a user-supplied `terminal_procedures` metadata key;
-  - an operator other than `n4m:<method_id>`, where the portable method ID
+  - an operator outside `<namespace>:<procedure_id>`, where the namespace
+    matches `^[a-z][a-z0-9_]*$` and the portable procedure ID
     matches `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$` and has at most 128
     bytes (no path, whitespace, uppercase or non-ASCII character);
   - an `input_port` that is not a declared Data output port of a model step,
@@ -145,9 +146,9 @@ selection described above.
   and the input port. It refuses any edge that leaves a procedure port or its
   input port, because both are terminal. When a controller manifest declares output ports, it must
   implement each procedure port. One `metric` port with cardinality `many` and
-  representation `n4m_procedure_result` admits all of them.
+  representation `procedure_result` admits all of them.
 - **Admission.** `ControllerManifest.terminal_procedures` lists the
-  `n4m:<method_id>` references that the controller runs. Plan validation
+  `<namespace>:<procedure_id>` references that the controller runs. Plan validation
   refuses a declared procedure that its node controller does not admit, before
   any task is dispatched (`terminal procedure ... is not admitted by
   controller`). The field is omitted when empty, so a controller admits

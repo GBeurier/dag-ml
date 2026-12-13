@@ -312,13 +312,12 @@ pub struct HostControllerSpec {
     /// Override the kind template's output ports. `None` keeps the default.
     #[serde(default)]
     pub output_ports: Option<Vec<PortSpec>>,
-    /// X-only generic procedures this controller runs, as `n4m:<method_id>`;
-    /// copied to the manifest. See `n4m_terminal_procedure_refs`.
+    /// Namespaced X-only procedure references this controller runs,
+    /// copied to the manifest.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub terminal_procedures: BTreeSet<String>,
     /// Chart procedures this controller runs with bound reference roles, and
-    /// each role's usage; copied to the manifest. See
-    /// `n4m_terminal_procedure_role_refs`.
+    /// each role's usage, copied to the manifest.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub terminal_procedure_roles:
         BTreeMap<String, BTreeMap<String, crate::terminal_procedure::ProcedureRoleUsage>>,

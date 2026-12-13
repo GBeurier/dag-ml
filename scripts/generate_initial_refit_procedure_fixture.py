@@ -53,7 +53,7 @@ AGGREGATION = {"aggregation_level": "sample", "method": "mean", "weights": "none
                "emit_parallel_metrics": True, "selection_metric_level": "sample",
                "store_raw_predictions": True, "store_aggregated_predictions": True}
 
-PROCEDURE_REPRESENTATION = "n4m_procedure_result"
+PROCEDURE_REPRESENTATION = "procedure_result"
 
 CHART_CONTROLLER = "controller:methods.python.diagnostic-chart"
 CHART_NODE = "chart:diagnostic"

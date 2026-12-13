@@ -133,7 +133,7 @@ fn method(class: &str) -> Option<&str> {
         "n4m.NPLS" => "models.specialized.tensor_pls",
         "n4m.MBPLS" => "models.multiblock.mb_pls",
         "n4m.GroupSparsePLS" => "models.sparse.group_sparse_pls",
-        _ => canonical_method(class).filter(|id| crate::is_portable_method_id(id))?,
+        _ => canonical_method(class).filter(|id| crate::is_portable_procedure_id(id))?,
     })
 }
 
@@ -1120,7 +1120,7 @@ mod portable_tests {
 /// Regression topology profile; linear/classifier contracts remain separate.
 pub const PORTABLE_FEATURE_PROFILE: &str = "portable_feature_regression.v1";
 pub const PORTABLE_FEATURE_CLASSIFICATION_PROFILE: &str = "portable_feature_classification.v1";
-pub const PORTABLE_GRAPH_RECIPE_PARAM: &str = "portable_graph_recipe_v1";
+use crate::GRAPH_BANK_RECIPE_METADATA_KEY;
 
 fn portable_ks(class: &str) -> bool {
     matches!(
@@ -1488,7 +1488,7 @@ pub fn admit_portable_feature_graph(value: &Value) -> Result<PortableLinearAdmis
         // parameters. In particular, never overwrite a declared method_id.
         // Selector.method_id was already consumed by the common alias lowering.
         for key in [
-            crate::METHODS_ESTIMATOR_METHOD_PARAM,
+            crate::ESTIMATOR_METHOD_PARAM,
             crate::METHODS_ESTIMATOR_FIT_INPUTS_PARAM,
             "unsafe_flags",
             "native_target_index",
@@ -1682,7 +1682,7 @@ pub fn compile_portable_feature_graph(
     let spec: PipelineDslSpec = serde_json::from_value(
         json!({"id":"portable:feature_graph","campaign_id":"portable:campaign","root_seed":admission.root_seed,
         "input":{"name":"x","representation":"tabular_numeric"},"generation_strategy":"cartesian","max_variants":admission.candidates.len(),"generation_dimensions":dimensions,
-        "leakage_policy":policy,"data_bindings":bindings,"metadata":{(PORTABLE_GRAPH_RECIPE_PARAM):canonical},
+        "leakage_policy":policy,"data_bindings":bindings,"metadata":{(GRAPH_BANK_RECIPE_METADATA_KEY):canonical},
         "split_invocation":fold_set.map(|fold|json!({"id":"portable:ks","controller_id":null,"params":{},"fold_set":fold,"leakage_policy":policy})),"steps":steps}),
     )?;
     let mut compiled =
@@ -2100,7 +2100,7 @@ mod feature_graph_admission_tests {
             crate::AugmentationScope::TrainOnly
         );
         assert_eq!(
-            compiled.graph.metadata[PORTABLE_GRAPH_RECIPE_PARAM],
+            compiled.graph.metadata[GRAPH_BANK_RECIPE_METADATA_KEY],
             json!(canonical)
         );
     }
