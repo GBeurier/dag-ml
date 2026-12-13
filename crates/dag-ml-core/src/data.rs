@@ -1765,6 +1765,15 @@ impl PredictCohort {
             _ => {}
         }
         self.relations.validate()?;
+        // Synthetic rows are never scored as external test evidence.
+        if self.role == PredictCohortRole::ExternalTest {
+            if let Some(record) = self.relations.records.iter().find(|r| r.is_augmented) {
+                return Err(DagMlError::CampaignValidation(format!(
+                    "external_test predict cohort contains augmented relation `{}`",
+                    record.observation_id
+                )));
+            }
+        }
         let relation_fingerprint = self.relations.fingerprint()?;
         if self.relation_fingerprint != relation_fingerprint {
             return Err(DagMlError::CampaignValidation(
@@ -3795,5 +3804,35 @@ mod tests {
         let encoded = serde_json::to_string(&manifest).unwrap();
         let decoded: RepresentationReplayManifest = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded, manifest);
+    }
+
+    #[test]
+    fn external_test_cohort_refuses_augmented_members() {
+        let mut row = crate::relation::SampleRelation::new(
+            crate::ids::ObservationId::new("obs:external:1").unwrap(),
+            SampleId::new("external:1").unwrap(),
+        );
+        row.is_augmented = true;
+        row.origin_sample_id = Some(SampleId::new("external:0").unwrap());
+        let relations = SampleRelationSet { records: vec![row] };
+        let error = PredictCohort::from_relations(
+            PredictCohortRole::ExternalTest,
+            relations.clone(),
+            vec!["y".into()],
+            "1".repeat(64),
+            Some("2".repeat(64)),
+        )
+        .err()
+        .expect("synthetic rows must not be scored as external test");
+        assert!(error.to_string().contains("augmented"), "{error}");
+        // Inference predicts rows without scoring them.
+        PredictCohort::from_relations(
+            PredictCohortRole::Inference,
+            relations,
+            vec!["y".into()],
+            "1".repeat(64),
+            None,
+        )
+        .unwrap();
     }
 }
