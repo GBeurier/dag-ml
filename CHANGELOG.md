@@ -78,6 +78,27 @@ is a minor release: 0.8 readers refuse documents that carry the new fields.
   adapter. Builds without the feature refuse explicitly.
 - **JS controller.** `sourceOrder` is removed: Methods sees the fitting rows in
   scheduler view order.
+- **One FoldSet admission.** New `admit_fold_set(fold_set, relations,
+  policies)` admits every materialized, supplied or derived FoldSet once: at
+  split materialization, data-envelope validation, every FIT_CV campaign
+  entry, the native and host HPO entries, phase-scope overrides and inner CV.
+  It merges the campaign and split leakage policies strictly (an unsafe
+  allowance holds only when every policy grants it), requires a relation
+  record for every fold sample when relations are present, checks groups
+  against the relations, and separates every origin's descendants even when
+  the origin itself is outside the fold. The capi/CLI host-HPO front-door
+  checks and the duplicate Methods HPO checks are removed.
+  `fold_set_from_split_result` takes the campaign policy.
+  `SampleRelationSet::validate_against_fold_set` delegates to it.
+- **External-test cohorts** refuse augmented members.
+- **Masked targets.** Native role pipelines fit only rows whose targets are
+  all observed and report target validity masks; supervised native sample
+  filters judge observed rows only and pass masked rows unchanged. Prediction
+  and transforms still cover every row.
+- **R².** A constant target scores 1 for an exact prediction and 0 otherwise;
+  every other metric value is unchanged.
+- **Exact native references.** An exact Methods catalog reference never
+  resolves to another controller.
 
 ## [0.8.3] - 2026-12-10
 
