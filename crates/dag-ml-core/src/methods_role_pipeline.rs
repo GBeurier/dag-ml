@@ -542,8 +542,30 @@ impl RuntimeController for MethodsNativeRegressionController {
         let mut artifact = None;
         match task.phase {
             Phase::FitCv | Phase::Refit => {
-                let y = data
+                // Masked placeholder targets are never observations: fit on
+                // the rows whose every target is observed. Prediction below
+                // still covers every row.
+                let observed;
+                let fit_rows = match data
                     .fit
+                    .y_validity_masks
+                    .as_ref()
+                    .filter(|masks| masks.iter().any(|row| row.contains(&false)))
+                {
+                    Some(masks) => {
+                        let keep = masks
+                            .iter()
+                            .map(|row| !row.contains(&false))
+                            .collect::<Vec<_>>();
+                        if !keep.contains(&true) {
+                            return Err(failure("fit has no row with observed targets"));
+                        }
+                        observed = crate::methods_estimator::keep_rows(&data.fit, &keep);
+                        &observed
+                    }
+                    None => &data.fit,
+                };
+                let y = fit_rows
                     .y
                     .as_ref()
                     .ok_or_else(|| failure("fit requires target-bound training rows"))?;
@@ -553,11 +575,11 @@ impl RuntimeController for MethodsNativeRegressionController {
                         .last()
                         .and_then(|step| step["methodId"].as_str())
                         .expect("validated recipe");
-                    let labels = crate::methods_estimator::class_labels(&data.fit, method)?;
+                    let labels = crate::methods_estimator::class_labels(fit_rows, method)?;
                     model
                         .fit(
                             &context,
-                            &FitInputs::new(matrix(&data.fit.x)?).labels(&labels),
+                            &FitInputs::new(matrix(&fit_rows.x)?).labels(&labels),
                         )
                         .map_err(failure)?;
                     // The learned domain, after intermediate roles and sample
@@ -575,7 +597,7 @@ impl RuntimeController for MethodsNativeRegressionController {
                     model
                         .fit(
                             &context,
-                            &FitInputs::new(matrix(&data.fit.x)?).y(matrix(y)?),
+                            &FitInputs::new(matrix(&fit_rows.x)?).y(matrix(y)?),
                         )
                         .map_err(failure)?;
                 }
@@ -692,7 +714,7 @@ impl RuntimeController for MethodsNativeRegressionController {
             };
             if let Some(y) = &rows.y {
                 targets.push(RegressionTargetBlock {
-                    validity_masks: None,
+                    validity_masks: rows.y_validity_masks.clone(),
                     level: PredictionLevel::Sample,
                     unit_ids: rows
                         .sample_ids

@@ -874,7 +874,7 @@ fn with_features(dataset: &MethodsPlsDataset, x: MethodsPlsMatrix) -> MethodsPls
     }
 }
 
-fn keep_rows(dataset: &MethodsPlsDataset, keep: &[bool]) -> MethodsPlsDataset {
+pub(crate) fn keep_rows(dataset: &MethodsPlsDataset, keep: &[bool]) -> MethodsPlsDataset {
     let select = |matrix: &MethodsPlsMatrix| MethodsPlsMatrix {
         values: matrix
             .values
@@ -1407,14 +1407,46 @@ impl MethodsEstimatorController {
                 let context =
                     Context::new().map_err(|error| native_error("context_create", error))?;
                 let estimator = method.fit(&context, &features.fit)?;
-                let y = if method.info.uses("y") {
-                    features.fit.y.as_ref().map(matrix).transpose()?
-                } else {
-                    None
+                // Masked placeholder targets are never observations. As in
+                // `fit`, a required target restricts judgement to observed
+                // rows (masked rows pass unchanged; the downstream fit omits
+                // them) and an optional target is omitted when partial.
+                let partial = features
+                    .fit
+                    .y_validity_masks
+                    .as_ref()
+                    .filter(|masks| masks.iter().any(|row| row.contains(&false)));
+                let y_required = method.info.inputs.get("y").is_some_and(|v| v == "required");
+                let apply = |rows: &MethodsPlsDataset, with_y: bool| -> Result<Vec<bool>> {
+                    let y = if with_y {
+                        rows.y.as_ref().map(matrix).transpose()?
+                    } else {
+                        None
+                    };
+                    let x = matrix(&rows.x)?;
+                    operator_clock(|| estimator.apply_mask(&context, x, y))
+                        .map_err(|error| native_error("apply_mask", error))
                 };
-                let x = matrix(&features.fit.x)?;
-                let keep = operator_clock(|| estimator.apply_mask(&context, x, y))
-                    .map_err(|error| native_error("apply_mask", error))?;
+                let keep = match partial {
+                    Some(masks) if y_required => {
+                        let observed = masks.iter().map(|row| row[0]).collect::<Vec<_>>();
+                        let rows = keep_rows(&features.fit, &observed);
+                        let judged = apply(&rows, true)?;
+                        if judged.len() != rows.sample_ids.len() {
+                            return Err(DagMlError::RuntimeValidation(format!(
+                                "native Methods sample filter `{}` returned a mask of the wrong length",
+                                task.node_plan.node_id
+                            )));
+                        }
+                        let mut judged = judged.into_iter();
+                        observed
+                            .iter()
+                            .map(|&is_observed| !is_observed || judged.next().unwrap_or(false))
+                            .collect()
+                    }
+                    Some(_) => apply(&features.fit, false)?,
+                    None => apply(&features.fit, method.info.uses("y"))?,
+                };
                 if !keep.contains(&true) {
                     return Err(DagMlError::RuntimeValidation(format!(
                         "native Methods sample filter `{}` removed every training row",
@@ -2507,6 +2539,8 @@ mod tests {
         refit_envelope: Option<ExternalDataPlanEnvelope>,
         /// Serve fit rows in reverse view order (a misbehaving provider).
         reverse_fit: std::sync::atomic::AtomicBool,
+        /// Samples whose stored target is a masked placeholder.
+        masked: BTreeSet<SampleId>,
     }
 
     impl Provider {
@@ -2526,6 +2560,7 @@ mod tests {
                 next: AtomicU64::new(0),
                 refit_envelope: None,
                 reverse_fit: std::sync::atomic::AtomicBool::new(false),
+                masked: BTreeSet::new(),
             }
         }
 
@@ -2540,7 +2575,11 @@ mod tests {
         fn dataset(&self, ids: &[SampleId]) -> MethodsPlsDataset {
             let rows = ids.iter().map(|id| &self.train[id]).collect::<Vec<_>>();
             MethodsPlsDataset {
-                y_validity_masks: None,
+                y_validity_masks: ids.iter().any(|id| self.masked.contains(id)).then(|| {
+                    ids.iter()
+                        .map(|id| vec![!self.masked.contains(id)])
+                        .collect()
+                }),
                 sample_ids: ids.to_vec(),
                 x: MethodsPlsMatrix {
                     values: rows.iter().flat_map(|(x, _)| x.iter().copied()).collect(),
@@ -4581,6 +4620,64 @@ mod tests {
             error.to_string().contains("one concrete no-splitter plan"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn supervised_filter_judges_observed_rows_and_passes_masked_placeholders() {
+        let fixture = fixture();
+        let x = rows(&fixture["x_train"]);
+        let mut y = rows(&fixture["y_train"]).concat();
+        // A genuine observed outlier, and a masked placeholder that would be
+        // one if it were (wrongly) taken as an observation.
+        y[5] = 1.0e3;
+        y[7] = -1.0e3;
+        let mut provider = Provider::new(&x, &y, &rows(&fixture["x_test"]));
+        provider.masked = BTreeSet::from([sample("", 7)]);
+        let data = json!({"name": "x_out", "kind": "data", "representation": "tabular_numeric", "cardinality": "one", "description": ""});
+        let plan = plan(
+            vec![
+                node(SOURCE, "exclude", "filters.y_outlier", json!({}), data),
+                node(
+                    "model:cppls",
+                    "model",
+                    "models.pls.cppls",
+                    json!({"n_components": 3}),
+                    json!({"name": "oof", "kind": "prediction", "representation": null, "cardinality": "one", "description": ""}),
+                ),
+            ],
+            vec![data_edge(SOURCE, "model:cppls")],
+            3,
+            x.len(),
+        );
+        let (_, results) = fit_cv(&plan, &provider).unwrap();
+        let mut judged = 0;
+        for result in results
+            .iter()
+            .filter(|result| result.node_id.as_str() == SOURCE)
+        {
+            let Some(FitObservation::SampleFilter { removed_sample_ids }) =
+                &result.lineage.fit_observation
+            else {
+                panic!("missing filter evidence")
+            };
+            assert!(
+                !removed_sample_ids.contains(&sample("", 7)),
+                "a masked placeholder target must never be judged: {removed_sample_ids:?}"
+            );
+            let fold = plan
+                .fold_set
+                .as_ref()
+                .unwrap()
+                .folds
+                .iter()
+                .find(|fold| Some(&fold.fold_id) == result.lineage.fold_id.as_ref())
+                .unwrap();
+            if fold.train_sample_ids.contains(&sample("", 5)) {
+                assert!(removed_sample_ids.contains(&sample("", 5)));
+                judged += 1;
+            }
+        }
+        assert!(judged > 0);
     }
 
     #[test]

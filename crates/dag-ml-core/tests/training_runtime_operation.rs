@@ -327,6 +327,8 @@ struct AttestedProvider {
     /// variant identity. It qualifies failed-trial/resume paths without
     /// relying on obsolete model-rank errors or fabricating optimizer states.
     fail_methods_hpo_trial_id: Option<i64>,
+    /// Samples whose target is a masked placeholder with this value.
+    masked_targets: BTreeMap<SampleId, f64>,
 }
 
 impl RuntimeDataProvider for AttestedProvider {
@@ -401,6 +403,7 @@ impl RuntimeDataProvider for AttestedProvider {
                 .unwrap_or_else(|| self.methods_rows.keys().cloned().collect::<Vec<SampleId>>());
             let mut x = Vec::with_capacity(sample_ids.len() * self.methods_pls_feature_count);
             let mut y = Vec::with_capacity(sample_ids.len());
+            let mut observed = Vec::with_capacity(sample_ids.len());
             for sample_id in &sample_ids {
                 let row = self.methods_rows.get(sample_id).ok_or_else(|| {
                     DagMlError::RuntimeValidation(format!(
@@ -410,7 +413,15 @@ impl RuntimeDataProvider for AttestedProvider {
                 // These values are provider-owned source rows.  DAG-ML only
                 // supplies the scheduler-selected identity view.
                 x.extend_from_slice(&row[..self.methods_pls_feature_count]);
-                if include_targets {
+                if let Some(placeholder) = self
+                    .masked_targets
+                    .get(sample_id)
+                    .filter(|_| include_targets)
+                {
+                    y.push(*placeholder);
+                    observed.push(false);
+                } else if include_targets {
+                    observed.push(true);
                     y.push(match hpo_target_offset {
                         // A small non-constant native fit target keeps Methods
                         // PLS numerically well-posed. The provider then
@@ -431,7 +442,9 @@ impl RuntimeDataProvider for AttestedProvider {
             }
             let row_count = sample_ids.len();
             Ok(MethodsPlsDataset {
-                y_validity_masks: None,
+                y_validity_masks: observed
+                    .contains(&false)
+                    .then(|| observed.iter().map(|&value| vec![value]).collect()),
                 sample_ids,
                 x: MethodsPlsMatrix {
                     values: x,
@@ -1424,6 +1437,47 @@ fn use_native_pls_phase_profile(fixture: &mut Fixture, trials: Option<u32>) {
 
 #[cfg(feature = "methods-optimizer-local")]
 #[test]
+fn masked_placeholder_targets_never_reach_the_native_role_pipeline_fit() {
+    let mut fixture = fixture(true, false);
+    use_native_pls_phase_profile(&mut fixture, None);
+    give_methods_hpo_four_train_rows(&mut fixture);
+    rebuild(&mut fixture);
+    // One masked target per fold: only its placeholder value differs.
+    let outcome = |placeholder: f64| {
+        let mut provider = provider(&fixture);
+        provider.masked_targets = BTreeMap::from([
+            (sample("sample:2"), placeholder),
+            (sample("sample:6"), placeholder),
+        ]);
+        let mut store = InMemoryArtifactStore::new();
+        run(
+            &fixture,
+            Arc::new(CallState::default()),
+            &provider,
+            &mut store,
+        )
+        .unwrap()
+    };
+    let low = outcome(-1.0e6);
+    let high = outcome(1.0e6);
+    let predictions = |outcome: &TrainingOutcome| {
+        outcome
+            .oof_averages
+            .iter()
+            .map(|block| block.predictions.clone())
+            .collect::<Vec<_>>()
+    };
+    assert!(!low.oof_averages.is_empty());
+    // Masked rows are still transformed and predicted, but never fitted on.
+    assert_eq!(predictions(&low), predictions(&high));
+    assert_eq!(
+        low.execution_bundle.raw_artifact_payloads, high.execution_bundle.raw_artifact_payloads,
+        "the refit state must not depend on a masked placeholder target"
+    );
+}
+
+#[cfg(feature = "methods-optimizer-local")]
+#[test]
 fn native_pls_fixed_phase_controls_validate_without_hpo_selection_influence() {
     let mut fixture = fixture(true, false);
     use_native_pls_phase_profile(&mut fixture, None);
@@ -2066,6 +2120,7 @@ fn provider(fixture: &Fixture) -> AttestedProvider {
         methods_pls_feature_count: 2,
         methods_hpo_oof_target_offsets: BTreeMap::new(),
         fail_methods_hpo_trial_id: None,
+        masked_targets: BTreeMap::new(),
     }
 }
 
@@ -6232,6 +6287,7 @@ fn provider_identity_and_relation_mismatches_fail_before_controllers() {
         methods_pls_feature_count: 2,
         methods_hpo_oof_target_offsets: BTreeMap::new(),
         fail_methods_hpo_trial_id: None,
+        masked_targets: BTreeMap::new(),
     };
     let mut store = InMemoryArtifactStore::new();
     assert!(run(&fixture, state.clone(), &bad_identity_provider, &mut store).is_err());
@@ -6250,6 +6306,7 @@ fn provider_identity_and_relation_mismatches_fail_before_controllers() {
         methods_pls_feature_count: 2,
         methods_hpo_oof_target_offsets: BTreeMap::new(),
         fail_methods_hpo_trial_id: None,
+        masked_targets: BTreeMap::new(),
     };
     assert!(run(&fixture, state.clone(), &bad_relations_provider, &mut store).is_err());
     assert_eq!(state.total(), 0);
