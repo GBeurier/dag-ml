@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::aggregation::{AggregatedPredictionBlock, ObservationPredictionBlock, PredictionUnitId};
-#[cfg(feature = "methods-optimizer")]
 use crate::bundle::NativeHpoResumeSelection;
 use crate::bundle::{
     build_aggregated_prediction_cache_payload, build_aggregated_prediction_cache_record,
@@ -29,7 +28,7 @@ use crate::data::data_binding_requirement_key;
 use crate::error::{DagMlError, Result};
 use crate::fold::fold_set_fingerprint;
 use crate::graph::{NodeKind, PortKind};
-use crate::hpo::{methods_optimizer_preflight, HpoStudyConfig};
+use crate::hpo::HpoStudyConfig;
 use crate::ids::{ArtifactId, BundleId, FoldId, LineageId, NodeId, RunId, SampleId, VariantId};
 use crate::metrics::{
     score_regression_aggregated_block, OofAverageBlock, RegressionMetricKind,
@@ -39,7 +38,6 @@ use crate::oof::{PredictionBlock, PredictionPartition};
 use crate::phase::Phase;
 use crate::plan::ExecutionPlan;
 use crate::policy::PredictionLevel;
-#[cfg(feature = "methods-optimizer")]
 use crate::replay::native_hpo_resume_state_from_package_json;
 use crate::replay::{replay_request_from_outcome, TrainingReplayOutcome};
 use crate::runtime::{
@@ -49,7 +47,6 @@ use crate::runtime::{
     SequentialScheduler, VariantExecutionSpec, VariantSelection, VariantSelectionOutcome,
     SCORE_METRICS,
 };
-#[cfg(feature = "methods-optimizer")]
 use crate::runtime::{RuntimeHpoExecutionContext, RuntimeHpoProvenance, RuntimeHpoSelectionTarget};
 use crate::selection::{
     select_candidate, EvaluationScope, RefitStrategy, SelectionDecision, SelectionMetric,

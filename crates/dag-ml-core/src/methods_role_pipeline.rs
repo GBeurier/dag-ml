@@ -505,6 +505,36 @@ impl MethodsNativeRegressionController {
     }
 }
 impl RuntimeController for MethodsNativeRegressionController {
+    fn admit_training_request(
+        &self,
+        plan: &mut crate::ExecutionPlan,
+        request: &crate::TrainingRequest,
+    ) -> Result<std::collections::BTreeSet<crate::NodeId>> {
+        use crate::ParameterNamespace;
+        for patch in &request.parameter_patches {
+            if patch.namespace == ParameterNamespace::Operator
+                && plan.node_plans[&patch.node_id].controller_id == self.id
+                && (patch.path.len() != 1
+                    || !matches!(patch.path[0].as_str(), "n_components" | "scale"))
+            {
+                return Err(DagMlError::RuntimeValidation(
+                    "native PLS operator patches accept n_components/scale only".into(),
+                ));
+            }
+        }
+        crate::methods_phase_controls::materialize_native_pls_phase_controls(plan, request)?;
+        let mut consumed = std::collections::BTreeSet::new();
+        for patch in &request.parameter_patches {
+            if patch.namespace == ParameterNamespace::Fit {
+                crate::methods_phase_controls::validate_native_pls_materialized_fit_patch(
+                    plan, patch,
+                )?;
+                consumed.insert(patch.node_id.clone());
+            }
+        }
+        Ok(consumed)
+    }
+
     fn controller_id(&self) -> &ControllerId {
         &self.id
     }

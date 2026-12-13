@@ -1,10 +1,15 @@
 //! Closed, additive PLS RolePipeline phase contract. No numerical operations.
 use crate::plan::ExecutionPlan;
-use crate::training::{ParameterNamespace, ParameterPatch, TrainingRequest};
-use crate::{DagMlError, NodeId, Phase, Result};
+use crate::training::{ParameterNamespace, ParameterPatch};
+use crate::{DagMlError, Phase, Result};
+#[cfg(any(
+    feature = "methods-optimizer",
+    all(test, dag_ml_workspace_contract_fixtures)
+))]
+use crate::{NodeId, TrainingRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 pub const METHODS_PLS_ROLE_PROFILE: &str = "n4m.pls_role_pipeline.v1";
 pub const METHODS_NATIVE_REGRESSION_CONTROLLER: &str = "controller:methods.native.regression";
@@ -204,6 +209,10 @@ pub fn methods_pls_role_pipeline_contract(params: &BTreeMap<String, Value>) -> R
 /// Materialize only the signed fit namespace owned by this closed profile.
 /// Keep phase controls in node params and campaign provenance, so CV caches,
 /// REFIT bytes and resumed optimizers are all bound to the same scientific recipe.
+#[cfg(any(
+    feature = "methods-optimizer",
+    all(test, dag_ml_workspace_contract_fixtures)
+))]
 pub(crate) fn materialize_native_pls_phase_controls(
     plan: &mut ExecutionPlan,
     request: &TrainingRequest,
@@ -218,7 +227,7 @@ pub(crate) fn materialize_native_pls_phase_controls(
         ));
     }
     let mut all = BTreeMap::<NodeId, NativePlsPhaseControls>::new();
-    let mut seen = BTreeSet::new();
+    let mut seen = std::collections::BTreeSet::new();
     for patch in &request.parameter_patches {
         if patch.namespace != ParameterNamespace::Fit {
             continue;
@@ -358,6 +367,47 @@ pub(crate) fn validate_native_pls_hpo_space(
         return Err(refuse("HPOv2 parameter_paths must map each public key identically; scale has an atomic native projection"));
     }
     Ok(())
+}
+
+/// The optimizer winner exists only after a study. Check it on archive admission
+/// and resume, in addition to the pre-data search-space check.
+pub(crate) fn validate_methods_fold_studies(state: &crate::NativeFoldHpoState) -> Result<()> {
+    let plan = &state.base_plan;
+    let raw = plan
+        .campaign
+        .metadata
+        .get("native_hpo_operation")
+        .ok_or_else(|| refuse("base plan lacks operation"))?;
+    if raw["native_profile"] != METHODS_PLS_ROLE_PROFILE {
+        return Err(refuse("unsupported state/base-plan identity"));
+    }
+    if plan
+        .node_plans
+        .get(&state.target_node_id)
+        .is_none_or(|target| target.controller_id.as_str() != METHODS_NATIVE_REGRESSION_CONTROLLER)
+    {
+        return Err(refuse(
+            "scope target is not the closed native PLS controller",
+        ));
+    }
+    validate_native_pls_phase_plan(plan)?;
+    let study: crate::HpoStudyConfig = serde_json::from_value(raw["study"].clone())?;
+    let paths = serde_json::from_value(raw["parameter_paths"].clone())?;
+    validate_native_pls_hpo_space(&study.search_space, &paths)?;
+    for scope in state.outer_scopes.iter().chain([&state.refit_scope]) {
+        validate_native_pls_model_controls(&scope.winner_params)?;
+    }
+    Ok(())
+}
+
+/// Validate the native phase controls after generic outcome validation.
+pub fn validate_methods_training_controls(outcome: &crate::TrainingOutcome) -> Result<()> {
+    for patch in &outcome.parameter_patches {
+        if patch.namespace == ParameterNamespace::Fit {
+            validate_native_pls_materialized_fit_patch(&outcome.effective_plan, patch)?;
+        }
+    }
+    crate::runtime::validate_methods_bundle_controls(&outcome.execution_bundle)
 }
 
 #[cfg(test)]

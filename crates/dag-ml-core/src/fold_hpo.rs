@@ -247,14 +247,6 @@ impl NativeFoldHpoScopeState {
         let study: crate::hpo::HpoStudyConfig = serde_json::from_value(raw["study"].clone())?;
         let paths: BTreeMap<String, String> =
             serde_json::from_value(raw["parameter_paths"].clone())?;
-        if target.controller_id.as_str()
-            != crate::methods_phase_controls::METHODS_NATIVE_REGRESSION_CONTROLLER
-        {
-            return Err(invalid(
-                "scope target is not the closed native PLS controller",
-            ));
-        }
-        crate::methods_phase_controls::validate_native_pls_hpo_space(&study.search_space, &paths)?;
         let provenance = &self.resume_state.provenance;
         if self.resume_state.operation_id != scope_id
             || self.resume_state.target_node_id != state.target_node_id
@@ -275,10 +267,10 @@ impl NativeFoldHpoScopeState {
             .search_space
             .fingerprint()
             .map_err(|e| invalid(e.to_string()))?;
-        let optimizer_fingerprint =
-            crate::canonical::parse_typed_json(&serde_json::to_string(&study.optimizer)?)
-                .and_then(|v| v.fingerprint())
-                .map_err(|e| invalid(e.to_string()))?;
+        let optimizer_fingerprint = study
+            .optimizer
+            .fingerprint()
+            .map_err(|e| invalid(e.to_string()))?;
         if self
             .resume_state
             .checkpoint
@@ -389,7 +381,6 @@ impl NativeFoldHpoScopeState {
                 "winner parameters or effective parameter fingerprint differs",
             ));
         }
-        crate::methods_phase_controls::validate_native_pls_model_controls(&self.winner_params)?;
         let report = self
             .resume_state
             .completed_reports
@@ -479,7 +470,6 @@ impl NativeFoldHpoState {
         if self.schema_version != 1
             || raw["schema_version"] != 3
             || raw["scope"] != "fold"
-            || raw["native_profile"] != crate::methods_phase_controls::METHODS_PLS_ROLE_PROFILE
             || raw["operation_id"].as_str() != Some(self.operation_id.as_str())
             || raw["target_node_id"].as_str() != Some(self.target_node_id.as_str())
             || self.base_plan.variants.len() != 1
@@ -490,7 +480,6 @@ impl NativeFoldHpoState {
             .node_plans
             .get(&self.target_node_id)
             .ok_or_else(|| invalid("root target is absent from the base plan"))?;
-        crate::methods_phase_controls::validate_native_pls_phase_plan(&self.base_plan)?;
         let inner: BTreeMap<FoldId, NestedFoldSet> =
             serde_json::from_value(raw["inner_fold_sets"].clone())?;
         let refit: FoldSet = serde_json::from_value(raw["refit_inner_fold_set"].clone())?;

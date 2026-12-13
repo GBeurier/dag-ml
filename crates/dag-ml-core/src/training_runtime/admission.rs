@@ -41,6 +41,7 @@ fn validate_native_training_options(request: &TrainingRequest) -> Result<()> {
 fn materialize_request_parameter_patches(
     mut plan: ExecutionPlan,
     request: &TrainingRequest,
+    controllers: &RuntimeControllerRegistry,
 ) -> Result<ExecutionPlan> {
     for patch in &request.parameter_patches {
         match patch.namespace {
@@ -51,14 +52,8 @@ fn materialize_request_parameter_patches(
                         .to_string(),
                 ));
             }
-            ParameterNamespace::Fit
-                if plan.node_plans.get(&patch.node_id).is_some_and(|n| {
-                    n.controller_id.as_str() == crate::METHODS_NATIVE_REGRESSION_CONTROLLER
-                }) =>
-            {
-                continue;
-            }
-            ParameterNamespace::Fit | ParameterNamespace::Control => {
+            ParameterNamespace::Fit => continue,
+            ParameterNamespace::Control => {
                 return Err(DagMlError::RuntimeValidation(format!(
                     "native training does not expose {:?} parameter patches to controllers yet; refusing to ignore them",
                     patch.namespace
@@ -71,14 +66,6 @@ fn materialize_request_parameter_patches(
                 patch.node_id
             ))
         })?;
-        if node_plan.controller_id.as_str() == crate::METHODS_NATIVE_REGRESSION_CONTROLLER
-            && (patch.path.len() != 1
-                || !matches!(patch.path[0].as_str(), "n_components" | "scale"))
-        {
-            return Err(DagMlError::RuntimeValidation(
-                "native PLS operator patches accept n_components/scale only".into(),
-            ));
-        }
         deep_set_plan_param(
             &mut node_plan.params,
             &patch.path,
@@ -87,7 +74,24 @@ fn materialize_request_parameter_patches(
         )?;
         node_plan.params_fingerprint = stable_json_fingerprint(&node_plan.params)?;
     }
-    crate::methods_phase_controls::materialize_native_pls_phase_controls(&mut plan, request)?;
+    let controller_ids = plan
+        .node_plans
+        .values()
+        .map(|node| node.controller_id.clone())
+        .collect::<BTreeSet<_>>();
+    let mut consumed = BTreeSet::new();
+    for id in controller_ids {
+        if let Some(controller) = controllers.get(&id) {
+            consumed.extend(controller.admit_training_request(&mut plan, request)?);
+        }
+    }
+    if request.parameter_patches.iter().any(|patch| {
+        patch.namespace == ParameterNamespace::Fit && !consumed.contains(&patch.node_id)
+    }) {
+        return Err(DagMlError::RuntimeValidation(
+            "native training does not expose Fit parameter patches to controllers yet; refusing to ignore them".into(),
+        ));
+    }
     plan.validate()?;
     Ok(plan)
 }

@@ -212,6 +212,7 @@ fn native_predictor(
     outcome: &TrainingOutcome,
     package: &PortablePredictorPackage,
 ) -> FacetResult<()> {
+    crate::validate_methods_training_controls(outcome)?;
     // Both values come from current owner proofs. build_training_proofs below
     // additionally enforces their exact cross-links before publishing facets.
     if package.schema_version != 2 || outcome.schema_version != 2 {

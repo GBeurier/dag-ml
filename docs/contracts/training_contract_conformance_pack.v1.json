@@ -46,7 +46,7 @@
     },
     {
       "path": "docs/contracts/execution_bundle.schema.json",
-      "sha256": "b51cbb8d031f9fe67e68839171831b7a40242cc40e9e81338d9af9a8901fad80",
+      "sha256": "27c85b126bf14f71cb302cb141b6c7385a27bbe43ff6aadc9c54826056715b9d",
       "kind": "schema_dependency"
     },
     {
@@ -394,5 +394,5 @@
     "d2_no_refit_without_refit_support",
     "d2_no_refit_missing_portable_oof_payload"
   ],
-  "pack_checksum": "98533ffa7e4c546765ba9bc6e51833c60520dc8593cf4312a61baae317277aba"
+  "pack_checksum": "1f886a2361756b97f349e6cdc2b565f2350e192e55c29fee2e468e9c23567449"
 }

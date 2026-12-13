@@ -83,6 +83,7 @@ pub fn execute_loaded_methods_predictor_replay(
     input: MethodsPortablePredictorReplayInput<'_>,
 ) -> Result<TrainingReplayOutcome> {
     input.package.validate()?;
+    validate_methods_bundle_controls(&input.package.execution_bundle)?;
     input.request.validate()?;
     if input.request.phase != Phase::Predict {
         return Err(DagMlError::RuntimeValidation(
@@ -425,4 +426,49 @@ mod cohort_identity_tests {
         assert_eq!(subset.x.values, vec![3.0]);
         assert_eq!(subset.sample_ids, request.fit_view.sample_ids.unwrap());
     }
+}
+
+/// Read a Methods optimizer reference after checking its portable envelope.
+pub fn validate_methods_checkpoint_reference(
+    reference: &crate::HpoCheckpointReference,
+) -> crate::HpoResult<()> {
+    use crate::hpo::{
+        HpoError, METHODS_ABI_MAJOR, METHODS_N4MOPT_MIN_ABI_MINOR, N4MOPT_ARTIFACT_KIND,
+    };
+    reference.validate()?;
+    if reference.abi_major != METHODS_ABI_MAJOR
+        || reference.abi_min_minor != METHODS_N4MOPT_MIN_ABI_MINOR
+    {
+        return Err(HpoError::InvalidCheckpoint {
+                reason: format!(
+                    "checkpoint reference must declare Methods ABI {METHODS_ABI_MAJOR}.{METHODS_N4MOPT_MIN_ABI_MINOR}+ on both envelope and artifact"
+                ),
+            });
+    }
+    if reference.artifact.kind != N4MOPT_ARTIFACT_KIND {
+        return Err(HpoError::InvalidCheckpoint {
+            reason: "checkpoint reference must be a raw Methods-owned N4MOPT artifact".to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// Owner checks applied to a structurally validated archive on read and export.
+pub(crate) fn validate_methods_bundle_controls(
+    bundle: &crate::ExecutionBundle,
+) -> crate::Result<()> {
+    let check = |state: &crate::NativeHpoResumeState| {
+        crate::hpo::validate_methods_checkpoint(&state.checkpoint)
+            .map_err(|error| crate::DagMlError::RuntimeValidation(error.to_string()))
+    };
+    if let Some(state) = &bundle.native_hpo_resume_state {
+        check(state)?;
+    }
+    if let Some(state) = &bundle.native_fold_hpo_state {
+        crate::methods_phase_controls::validate_methods_fold_studies(state)?;
+        for scope in state.outer_scopes.iter().chain([&state.refit_scope]) {
+            check(&scope.resume_state)?;
+        }
+    }
+    Ok(())
 }

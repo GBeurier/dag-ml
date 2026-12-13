@@ -489,6 +489,26 @@ struct TrainingController {
 }
 
 impl RuntimeController for TrainingController {
+    fn admit_training_request(
+        &self,
+        plan: &mut ExecutionPlan,
+        request: &TrainingRequest,
+    ) -> Result<BTreeSet<NodeId>> {
+        let mut consumed = BTreeSet::new();
+        for patch in &request.parameter_patches {
+            if patch.namespace == ParameterNamespace::Fit && patch.path == ["fit_bias"] {
+                let node = plan.node_plans.get_mut(&patch.node_id).unwrap();
+                if node.controller_id == self.id {
+                    node.params
+                        .insert("patched_bias".into(), patch.value.clone());
+                    node.params_fingerprint = legacy_serde_fingerprint(&node.params);
+                    consumed.insert(patch.node_id.clone());
+                }
+            }
+        }
+        Ok(consumed)
+    }
+
     fn controller_id(&self) -> &ControllerId {
         &self.id
     }
@@ -1511,6 +1531,7 @@ fn native_pls_fixed_phase_controls_validate_without_hpo_selection_influence() {
     )
     .unwrap();
     outcome.validate().unwrap();
+    validate_methods_training_controls(&outcome).unwrap();
     assert!(outcome.native_hpo_resume_state.is_none());
     // Generic SELECT records selection influence even for a fixed recipe.
     // A Fit-only patch does not independently require an HPO attestation.
@@ -1542,7 +1563,7 @@ fn native_pls_fixed_phase_controls_validate_without_hpo_selection_influence() {
         .unwrap()
         .value["scale"] = serde_json::json!(true);
     resign_outcome(&mut tampered);
-    assert!(tampered.validate().is_err());
+    assert!(validate_methods_training_controls(&tampered).is_err());
 }
 
 #[cfg(feature = "methods-optimizer-local")]
@@ -3129,33 +3150,88 @@ fn native_training_refit_and_no_refit_are_deterministic_and_auditable() {
     assert_eq!(no_refit_state.count(Phase::Refit, "model:base"), 0);
 }
 
-#[cfg(not(feature = "methods-optimizer"))]
-#[test]
-fn native_methods_hpo_fails_closed_without_the_local_methods_overlay() {
+fn fit_patch_fixture(path: &str) -> Fixture {
     let mut fixture = fixture(true, false);
-    add_portable_methods_hpo(&mut fixture);
+    fixture.request.parameter_patches = vec![ParameterPatch {
+        schema_version: PARAMETER_PATCH_SCHEMA_VERSION,
+        node_id: node("model:base"),
+        namespace: ParameterNamespace::Fit,
+        path: vec![path.into()],
+        value: serde_json::json!(17),
+    }];
+    fixture.request.patch_policies = vec![NodePatchPolicy {
+        node_id: node("model:base"),
+        allowed_namespaces: [ParameterNamespace::Fit].into_iter().collect(),
+    }];
+    rebuild(&mut fixture);
+    fixture
+}
+
+#[test]
+fn fit_patch_without_consuming_controller_is_refused() {
+    let fixture = fit_patch_fixture("unrecognized");
     let state = Arc::new(CallState::default());
     let mut store = InMemoryArtifactStore::new();
-
-    let error = run(&fixture, state.clone(), &provider(&fixture), &mut store).unwrap_err();
-
+    let provider = provider(&fixture);
+    let error = run(&fixture, state.clone(), &provider, &mut store).unwrap_err();
     assert!(
         error
             .to_string()
-            .contains("Methods optimizer support is disabled"),
-        "unexpected error: {error}"
+            .contains("does not expose Fit parameter patches"),
+        "{error}"
     );
-    assert_eq!(
-        state.total(),
-        0,
-        "HPO preflight must precede task execution"
-    );
-    assert!(store.is_empty());
+    assert_eq!(provider.next_handle.load(Ordering::SeqCst), 0);
+    assert_eq!(state.total(), 0);
 }
 
-#[cfg(not(feature = "methods-optimizer-local"))]
 #[test]
-fn native_methods_hpo_refuses_a_non_v1_search_space_before_overlay_preflight() {
+fn fit_patch_consumed_by_controller_is_admitted() {
+    let fixture = fit_patch_fixture("fit_bias");
+    let state = Arc::new(CallState::default());
+    let mut store = InMemoryArtifactStore::new();
+    let outcome = run(&fixture, state.clone(), &provider(&fixture), &mut store).unwrap();
+    let observations = state.observed_model_patch_values.lock().unwrap();
+    assert!(!observations.is_empty());
+    assert!(observations
+        .iter()
+        .all(|value| value.as_ref() == Some(&serde_json::json!(17))));
+    assert!(outcome
+        .parameter_patches
+        .contains(&fixture.request.parameter_patches[0]));
+    outcome.validate().unwrap();
+}
+
+#[test]
+fn native_hpo_requires_controller_admission() {
+    for (controller, expected) in [
+        ("controller:model.mock", "does not implement native HPO"),
+        ("controller:absent", "is not registered"),
+    ] {
+        let mut fixture = fixture(true, false);
+        fixture.request.campaign.metadata.insert("native_hpo_operation".into(), serde_json::json!({
+            "operation_id":"hpo:stub", "study":{
+                "controller_id":controller,"study_id":"study:example","backend_abi":"example-v1",
+                "search_space":{"parameters":[{"kind":"int","name":"bias","low":1,"high":2,"step":1,"log":false}]},
+                "optimizer":{"sampler":"random","pruner":"none","direction":"minimize",
+                    "metric":"rmse","seed":7,"n_startup_trials":0,"max_resource":0,"reduction_factor":0}
+            },
+            "trials":2, "target_node_id":"model:base","parameter_paths":{"bias":"bias"}
+        }));
+        rebuild(&mut fixture);
+        let state = Arc::new(CallState::default());
+        let provider = provider(&fixture);
+        let mut store = InMemoryArtifactStore::new();
+        let error = run(&fixture, state.clone(), &provider, &mut store).unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
+        assert_eq!(provider.next_handle.load(Ordering::SeqCst), 0);
+        assert_eq!(state.total(), 0);
+        assert!(store.is_empty());
+    }
+}
+
+#[cfg(feature = "methods-optimizer-local")]
+#[test]
+fn native_methods_hpo_refuses_a_non_v1_search_space_before_execution() {
     let mut fixture = fixture(true, false);
     add_portable_methods_hpo(&mut fixture);
     let descriptor = methods_hpo_descriptor_mut(&mut fixture);
@@ -4683,9 +4759,7 @@ fn native_training_refuses_methods_hpo_before_provider_data_work() {
     let mut store = InMemoryArtifactStore::new();
     let error = run(&fixture, state.clone(), &provider, &mut store).unwrap_err();
 
-    assert!(error
-        .to_string()
-        .contains("native Methods HPO availability check failed before data access"));
+    assert!(error.to_string().contains("does not implement native HPO"));
     assert_eq!(provider.next_handle.load(Ordering::SeqCst), 0);
     assert_eq!(state.total(), 0);
     assert!(store.is_empty());

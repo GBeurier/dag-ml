@@ -1256,6 +1256,27 @@ impl<P: RuntimeDataProvider> RuntimeDataProvider for EnvelopeAttestedRuntimeData
 }
 
 pub trait RuntimeController: Send + Sync {
+    /// Materialize owned training controls once per controller in the plan.
+    /// Return the nodes whose Fit patches were consumed.
+    fn admit_training_request(
+        &self,
+        _plan: &mut ExecutionPlan,
+        _request: &crate::TrainingRequest,
+    ) -> Result<BTreeSet<NodeId>> {
+        Ok(BTreeSet::new())
+    }
+
+    /// Admit a native HPO operation before provider access.
+    fn admit_native_hpo(
+        &self,
+        _plan: &ExecutionPlan,
+        _operation: &serde_json::Value,
+    ) -> Result<()> {
+        Err(DagMlError::RuntimeValidation(
+            "this controller does not implement native HPO".to_string(),
+        ))
+    }
+
     fn controller_id(&self) -> &ControllerId;
     fn invoke(&self, task: &NodeTask) -> Result<NodeResult>;
     /// Retain controller-local transient buffers for the run context's lifetime.

@@ -94,7 +94,6 @@ pub(crate) use experimental_units::*;
 pub use host_hpo::*;
 pub use host_hpo_structural::*;
 pub(crate) use merge::*;
-#[cfg(feature = "methods-optimizer")]
 pub use methods_replay::*;
 pub use oof::*;
 pub use prediction_store::*;

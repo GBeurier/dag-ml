@@ -72,11 +72,8 @@ fn sort_and_validate_training_parameter_patch_keys(
     for patch in patches.iter() {
         patch.validate()?;
         match patch.namespace {
-            ParameterNamespace::Operator => {},
-            ParameterNamespace::Fit => {
-                crate::methods_phase_controls::native_pls_fit_patch_values(patch)?;
-            },
-            _ => return contract_error("training outcome parameter_patches must use operator or closed native PLS fit namespace"),
+            ParameterNamespace::Operator | ParameterNamespace::Fit => {},
+            _ => return contract_error("training outcome parameter_patches must use operator or fit namespace"),
         }
     }
     let original = patches.to_vec();
@@ -137,9 +134,10 @@ fn append_parameter_leaves(
 fn validate_materialized_patch(plan: &ExecutionPlan, patch: &ParameterPatch) -> Result<()> {
     patch.validate()?;
     if patch.namespace == ParameterNamespace::Fit {
-        return crate::methods_phase_controls::validate_native_pls_materialized_fit_patch(
-            plan, patch,
-        );
+        if !plan.node_plans.contains_key(&patch.node_id) {
+            return contract_error("fit patch names an absent node");
+        }
+        return Ok(());
     }
     if patch.namespace != ParameterNamespace::Operator {
         return contract_error("selected variant patches must use operator namespace");

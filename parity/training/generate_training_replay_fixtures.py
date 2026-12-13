@@ -45,8 +45,8 @@ PACK_PATH = (
 BASE_PACK_ID = "dag-ml.training-contracts.v1"
 # Derived from the current base pack by generate_fixtures.py.  Keep the replay
 # pack pinned to those bytes/checksum; do not edit a replay artifact hash by hand.
-BASE_PACK_SHA256 = "c7752fadfafa71e318a2183b45d1ffcda677edd80b263bb4292e1e9a324f50fe"
-BASE_PACK_CHECKSUM = "98533ffa7e4c546765ba9bc6e51833c60520dc8593cf4312a61baae317277aba"
+BASE_PACK_SHA256 = "4b96e81710f9fdaec8728b49571d8e28de3fa3f57f175ef4137d94c2702169dd"
+BASE_PACK_CHECKSUM = "1f886a2361756b97f349e6cdc2b565f2350e192e55c29fee2e468e9c23567449"
 serde_json_sha256 = _serde_sha256
 LEGACY_AUTHORITY_SHA256 = {
     "docs/contracts/replay_outcome.schema.json": "c57279e8c76e4e2467af0eca5eb59804a2f7bb97bec6cce9d8b23975f223c36a",

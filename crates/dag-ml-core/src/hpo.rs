@@ -21,7 +21,7 @@ use crate::selection::{RefitStrategy, SelectionPolicy};
 use crate::training::{TrainingInfluenceKind, TrainingInfluenceManifest};
 
 pub const HPO_MANIFEST_SCHEMA_VERSION: u32 = 1;
-pub const N4MOPT_CHECKPOINT_SCHEMA_VERSION: u32 = 1;
+pub const HPO_CHECKPOINT_SCHEMA_VERSION: u32 = 1;
 pub const N4MOPT_ARTIFACT_KIND: &str = "n4m_optimizer_checkpoint";
 pub const N4MOPT_FORMAT: &str = "N4MOPT";
 pub const METHODS_ABI_MAJOR: u32 = 2;
@@ -34,13 +34,14 @@ pub const METHODS_N4MOPT_MIN_ABI_MINOR: u32 = 2;
 pub const METHODS_IMPORTED_LINEAR_N4MM_MIN_ABI_MINOR: u32 = 3;
 pub const METHODS_N4ME_MIN_ABI_MINOR: u32 = 13;
 
-const fn methods_abi_major_default() -> u32 {
-    METHODS_ABI_MAJOR
+// Historical v1 envelopes omitted both fields. Keep their wire defaults fixed.
+const fn checkpoint_v1_major_default() -> u32 {
+    2
+}
+const fn checkpoint_v1_minor_default() -> u32 {
+    2
 }
 
-const fn methods_n4mopt_min_abi_minor_default() -> u32 {
-    METHODS_N4MOPT_MIN_ABI_MINOR
-}
 /// This mirrors the bound enforced by the official Rust binding and native
 /// decoder. Check it before any checkpoint is passed to a native loader.
 pub const MAX_HPO_CHECKPOINT_BYTES: usize = 64 * 1024 * 1024;
@@ -565,7 +566,6 @@ pub struct HpoNativeError {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum HpoError {
-    OptimizerUnavailable,
     RuntimeConfiguration {
         reason: String,
     },
@@ -600,19 +600,31 @@ pub enum HpoError {
 impl std::fmt::Display for HpoError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::OptimizerUnavailable => f.write_str(
-                "Methods optimizer support is disabled; enable the `methods-runtime-dynamic` or `methods-runtime-linked` feature",
-            ),
             Self::RuntimeConfiguration { reason } => {
                 write!(f, "invalid Methods runtime configuration: {reason}")
             }
             Self::InvalidManifest { reason } => write!(f, "invalid HPO manifest: {reason}"),
             Self::InvalidSearchSpace { reason } => write!(f, "invalid HPO search space: {reason}"),
             Self::InvalidTrial { reason } => write!(f, "invalid native HPO trial: {reason}"),
-            Self::InvalidCheckpoint { reason } => write!(f, "invalid N4MOPT checkpoint: {reason}"),
-            Self::CheckpointBindingMismatch { reason } => write!(f, "checkpoint binding mismatch: {reason}"),
-            Self::Native { operation, error } => write!(f, "n4m {operation} failed ({}/{}): {}", error.kind, error.status, error.message),
-            Self::PartialBatch { committed, error } => write!(f, "n4m ask_batch committed {} trial(s), then failed ({}/{}): {}", committed.len(), error.kind, error.status, error.message),
+            Self::InvalidCheckpoint { reason } => {
+                write!(f, "invalid optimizer checkpoint: {reason}")
+            }
+            Self::CheckpointBindingMismatch { reason } => {
+                write!(f, "checkpoint binding mismatch: {reason}")
+            }
+            Self::Native { operation, error } => write!(
+                f,
+                "n4m {operation} failed ({}/{}): {}",
+                error.kind, error.status, error.message
+            ),
+            Self::PartialBatch { committed, error } => write!(
+                f,
+                "n4m ask_batch committed {} trial(s), then failed ({}/{}): {}",
+                committed.len(),
+                error.kind,
+                error.status,
+                error.message
+            ),
             Self::Evaluation { reason } => write!(f, "HPO evaluation failed: {reason}"),
         }
     }
@@ -898,8 +910,8 @@ pub struct HpoOptimizerConfig {
 }
 
 impl HpoOptimizerConfig {
-    #[cfg(feature = "methods-optimizer")]
-    fn fingerprint(&self) -> HpoResult<String> {
+    /// Stable TCV1 identity used by checkpoint bindings.
+    pub fn fingerprint(&self) -> HpoResult<String> {
         let json = serde_json::to_string(self).map_err(|error| HpoError::InvalidManifest {
             reason: error.to_string(),
         })?;
@@ -1236,14 +1248,28 @@ pub struct HpoCheckpointArtifact {
     pub schema_version: u32,
     pub artifact_kind: String,
     pub format: String,
-    #[serde(default = "methods_abi_major_default")]
+    #[serde(default = "checkpoint_v1_major_default")]
     pub abi_major: u32,
-    #[serde(default = "methods_n4mopt_min_abi_minor_default")]
+    #[serde(default = "checkpoint_v1_minor_default")]
     pub abi_min_minor: u32,
     pub binding: HpoStudyBinding,
     pub backend_abi: String,
     pub opaque_payload: Vec<u8>,
     pub payload_sha256: String,
+}
+
+pub(crate) fn validate_methods_checkpoint(checkpoint: &HpoCheckpointArtifact) -> HpoResult<()> {
+    if checkpoint.schema_version != HPO_CHECKPOINT_SCHEMA_VERSION
+        || checkpoint.artifact_kind != N4MOPT_ARTIFACT_KIND
+        || checkpoint.format != N4MOPT_FORMAT
+        || checkpoint.abi_major != METHODS_ABI_MAJOR
+        || checkpoint.abi_min_minor != METHODS_N4MOPT_MIN_ABI_MINOR
+    {
+        return Err(HpoError::InvalidCheckpoint {
+            reason: "checkpoint schema, kind, or format is invalid".to_string(),
+        });
+    }
+    Ok(())
 }
 
 impl HpoCheckpointArtifact {
@@ -1254,7 +1280,7 @@ impl HpoCheckpointArtifact {
         opaque_payload: Vec<u8>,
     ) -> HpoResult<Self> {
         let value = Self {
-            schema_version: N4MOPT_CHECKPOINT_SCHEMA_VERSION,
+            schema_version: HPO_CHECKPOINT_SCHEMA_VERSION,
             artifact_kind: N4MOPT_ARTIFACT_KIND.to_string(),
             format: N4MOPT_FORMAT.to_string(),
             abi_major: METHODS_ABI_MAJOR,
@@ -1268,12 +1294,7 @@ impl HpoCheckpointArtifact {
         Ok(value)
     }
     pub fn validate(&self) -> HpoResult<()> {
-        if self.schema_version != N4MOPT_CHECKPOINT_SCHEMA_VERSION
-            || self.artifact_kind != N4MOPT_ARTIFACT_KIND
-            || self.format != N4MOPT_FORMAT
-            || self.abi_major != METHODS_ABI_MAJOR
-            || self.abi_min_minor != METHODS_N4MOPT_MIN_ABI_MINOR
-        {
+        if self.schema_version != HPO_CHECKPOINT_SCHEMA_VERSION {
             return Err(HpoError::InvalidCheckpoint {
                 reason: "checkpoint schema, kind, or format is invalid".to_string(),
             });
@@ -1296,7 +1317,7 @@ impl HpoCheckpointArtifact {
     }
 }
 
-/// Durable archive-member reference for a Methods-owned N4MOPT payload.
+/// Durable archive-member reference for an opaque optimizer payload.
 ///
 /// The inline envelope is for a live study only. Training bundles persist this
 /// reference so native checkpoint bytes are a raw archive member rather than
@@ -1307,9 +1328,9 @@ pub struct HpoCheckpointReference {
     pub artifact: crate::runtime::ArtifactRef,
     pub binding: HpoStudyBinding,
     pub backend_abi: String,
-    #[serde(default = "methods_abi_major_default")]
+    #[serde(default = "checkpoint_v1_major_default")]
     pub abi_major: u32,
-    #[serde(default = "methods_n4mopt_min_abi_minor_default")]
+    #[serde(default = "checkpoint_v1_minor_default")]
     pub abi_min_minor: u32,
 }
 
@@ -1318,18 +1339,14 @@ impl HpoCheckpointReference {
         self.binding.validate()?;
         if self.backend_abi.trim().is_empty() {
             return Err(HpoError::InvalidCheckpoint {
-                reason: "checkpoint reference has no Methods ABI identity".to_string(),
+                reason: "checkpoint reference has no backend ABI identity".to_string(),
             });
         }
-        if self.abi_major != METHODS_ABI_MAJOR
-            || self.abi_min_minor != METHODS_N4MOPT_MIN_ABI_MINOR
-            || self.artifact.abi_major != Some(self.abi_major)
+        if self.artifact.abi_major != Some(self.abi_major)
             || self.artifact.abi_min_minor != Some(self.abi_min_minor)
         {
             return Err(HpoError::InvalidCheckpoint {
-                reason: format!(
-                    "checkpoint reference must declare Methods ABI {METHODS_ABI_MAJOR}.{METHODS_N4MOPT_MIN_ABI_MINOR}+ on both envelope and artifact"
-                ),
+                reason: "checkpoint reference ABI differs from its artifact".into(),
             });
         }
         self.artifact
@@ -1337,13 +1354,12 @@ impl HpoCheckpointReference {
             .map_err(|error| HpoError::InvalidCheckpoint {
                 reason: format!("checkpoint archive reference is invalid: {error}"),
             })?;
-        if self.artifact.kind != N4MOPT_ARTIFACT_KIND
-            || self.artifact.controller_id.as_str() != self.binding.controller_id
+        if self.artifact.controller_id.as_str() != self.binding.controller_id
             || self.artifact.backend != Some(crate::runtime::ArtifactBackend::Raw)
         {
             return Err(HpoError::InvalidCheckpoint {
-                reason: "checkpoint reference must be a raw Methods-owned N4MOPT artifact"
-                    .to_string(),
+                reason: "checkpoint reference must be a raw artifact of its study controller"
+                    .into(),
             });
         }
         Ok(())
@@ -1352,19 +1368,6 @@ impl HpoCheckpointReference {
 
 fn payload_sha256(payload: &[u8]) -> String {
     format!("{:x}", Sha256::digest(payload))
-}
-
-/// A default-build preflight that fails before allocation, host data work, or
-/// any attempted replacement optimizer.
-pub fn methods_optimizer_preflight() -> HpoResult<()> {
-    #[cfg(feature = "methods-optimizer")]
-    {
-        Ok(())
-    }
-    #[cfg(not(feature = "methods-optimizer"))]
-    {
-        Err(HpoError::OptimizerUnavailable)
-    }
 }
 
 /// Stable controller identity for the only portable numerical model admitted
@@ -1848,6 +1851,112 @@ impl MethodsHpoController {
 
 #[cfg(feature = "methods-optimizer")]
 impl crate::runtime::RuntimeController for MethodsHpoController {
+    fn admit_native_hpo(
+        &self,
+        plan: &crate::ExecutionPlan,
+        operation: &serde_json::Value,
+    ) -> crate::Result<()> {
+        use crate::DagMlError;
+        let descriptor: crate::training_runtime::NativeHpoDescriptor =
+            serde_json::from_value(operation.clone())?;
+        let target = plan
+            .node_plans
+            .get(&descriptor.target_node_id)
+            .ok_or_else(|| DagMlError::RuntimeValidation("native HPO target is absent".into()))?;
+        if descriptor.schema_version == 1
+            && target.controller_id.as_str() != crate::hpo::METHODS_PLS_CONTROLLER_ID
+        {
+            return Err(DagMlError::RuntimeValidation(format!(
+                "native Methods HPO target `{}` must resolve to `{}`; host/plugin model controllers are refused",
+                descriptor.target_node_id,
+                crate::hpo::METHODS_PLS_CONTROLLER_ID,
+            )));
+        }
+
+        if matches!(descriptor.schema_version, 2 | 3) {
+            use crate::methods_phase_controls::*;
+            if descriptor.native_profile.as_deref() != Some(METHODS_PLS_ROLE_PROFILE)
+                || target.controller_id.as_str() != METHODS_NATIVE_REGRESSION_CONTROLLER
+            {
+                return Err(DagMlError::RuntimeValidation("native Methods HPOv2 requires the explicit closed PLS RolePipeline profile/controller".into()));
+            }
+            validate_native_pls_phase_plan(plan)?;
+            validate_native_pls_hpo_space(
+                &descriptor.study.search_space,
+                &descriptor.parameter_paths,
+            )?;
+            let parsed = NativePlsRoleParams::from_params(&target.params)?;
+            if parsed.phase_controls.as_ref().is_some_and(|p| {
+                p.train_params
+                    .keys()
+                    .any(|key| descriptor.parameter_paths.contains_key(key))
+            }) {
+                return Err(DagMlError::RuntimeValidation("native PLS train/search parameter ownership collision before optimizer/data access".into()));
+            }
+
+            if descriptor.schema_version == 3 {
+                if let Some(json) = descriptor.resume_package_json.as_deref() {
+                    let state = crate::replay::native_fold_hpo_state_from_package_json(json)?;
+                    validate_methods_fold_studies(&state)?;
+                }
+            }
+            return Ok(());
+        }
+        let graph_node = plan
+            .graph_plan
+            .graph
+            .nodes
+            .iter()
+            .find(|node| node.id == descriptor.target_node_id)
+            .ok_or_else(|| {
+                DagMlError::RuntimeValidation("native HPO graph target is absent".into())
+            })?;
+        let portable_pls = graph_node
+            .operator
+            .as_ref()
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|operator| operator.eq_ignore_ascii_case("pls"));
+        if !portable_pls {
+            return Err(DagMlError::RuntimeValidation(format!(
+                "native Methods HPO v1 supports only a portable `pls` target; `{}` is not one",
+                descriptor.target_node_id
+            )));
+        }
+        // This is an intentionally narrow portable projection.  The Methods PLS
+        // controller and its execution-local tuner session can attest only the
+        // direct `n_components` model parameter today; accepting an arbitrary
+        // native search space here would create variants whose parameter effects
+        // cannot be proven in the normal scheduler task/lineage path.
+        let [crate::hpo::HpoParameter::Int {
+            name,
+            low,
+            high,
+            step,
+            log,
+        }] = descriptor.study.search_space.parameters.as_slice()
+        else {
+            return Err(DagMlError::RuntimeValidation(
+            "native Methods HPO v1 supports exactly one integer `n_components` search parameter"
+                .to_string(),
+        ));
+        };
+        if name != "n_components" || *low != 1 || *high != 3 || *step != 1 || *log {
+            return Err(DagMlError::RuntimeValidation(
+            "native Methods HPO v1 requires active `n_components` integer bounds 1..=3, step=1, log=false"
+                .to_string(),
+        ));
+        }
+        if descriptor.parameter_paths
+            != BTreeMap::from([("n_components".to_string(), "n_components".to_string())])
+        {
+            return Err(DagMlError::RuntimeValidation(
+                "native Methods HPO v1 requires parameter_paths {`n_components`: `n_components`}"
+                    .to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     fn controller_id(&self) -> &crate::ControllerId {
         &self.id
     }
@@ -1874,6 +1983,11 @@ impl crate::runtime::RuntimeController for MethodsHpoController {
             ));
         }
         if let Some(profile) = &context.portable_profile {
+            if task.target_controller_id.as_str() != crate::METHODS_NATIVE_REGRESSION_CONTROLLER {
+                return Err(crate::DagMlError::RuntimeValidation(
+                    "runtime HPO portable profile/target controller mismatch".into(),
+                ));
+            }
             if profile != crate::METHODS_PLS_ROLE_PROFILE {
                 return Err(crate::DagMlError::RuntimeValidation(
                     "unsupported native Methods HPO profile".into(),
@@ -3640,7 +3754,6 @@ mod native {
 
     impl MethodsHpoStudy {
         pub(super) fn create(config: HpoStudyConfig) -> HpoResult<Self> {
-            methods_optimizer_preflight()?;
             let backend_abi = config.methods_abi_identity()?;
             let fingerprint = config.search_space.fingerprint()?;
             let optimizer_fingerprint = config.optimizer.fingerprint()?;
@@ -3672,7 +3785,6 @@ mod native {
             config: HpoStudyConfig,
             checkpoint: &HpoCheckpointArtifact,
         ) -> HpoResult<Self> {
-            methods_optimizer_preflight()?;
             let backend_abi = config.methods_abi_identity()?;
             let fingerprint = config.search_space.fingerprint()?;
             let optimizer_fingerprint = config.optimizer.fingerprint()?;
@@ -3683,6 +3795,7 @@ mod native {
                 optimizer_fingerprint,
             };
             checkpoint.validate()?;
+            validate_methods_checkpoint(checkpoint)?;
             if checkpoint.binding != binding || checkpoint.backend_abi != backend_abi {
                 return Err(HpoError::CheckpointBindingMismatch {
                     reason: "study/search-space or Methods ABI differs from checkpoint".to_string(),
@@ -4268,18 +4381,6 @@ mod tests {
         MethodsRuntime::configure(library_path).expect("configure explicit Methods test runtime")
     }
 
-    #[test]
-    fn default_build_refuses_before_any_native_or_host_work() {
-        assert_eq!(
-            methods_optimizer_preflight(),
-            if cfg!(feature = "methods-optimizer") {
-                Ok(())
-            } else {
-                Err(HpoError::OptimizerUnavailable)
-            }
-        );
-    }
-
     #[cfg(feature = "methods-optimizer")]
     #[test]
     fn methods_runtime_refuses_relative_library_paths_before_native_loading() {
@@ -4772,7 +4873,7 @@ mod tests {
     fn historical_n4mopt_defaults_to_first_implemented_abi_and_new_writer_emits_it() {
         let payload = vec![1_u8, 2, 3];
         let historical = serde_json::json!({
-            "schema_version": N4MOPT_CHECKPOINT_SCHEMA_VERSION,
+            "schema_version": HPO_CHECKPOINT_SCHEMA_VERSION,
             "artifact_kind": N4MOPT_ARTIFACT_KIND,
             "format": N4MOPT_FORMAT,
             "binding": {
@@ -4789,6 +4890,18 @@ mod tests {
         assert_eq!(checkpoint.abi_major, METHODS_ABI_MAJOR);
         assert_eq!(checkpoint.abi_min_minor, METHODS_N4MOPT_MIN_ABI_MINOR);
         checkpoint.validate().unwrap();
+        validate_methods_checkpoint(&checkpoint).unwrap();
+        for field in ["artifact_kind", "format", "abi_major", "abi_min_minor"] {
+            let mut foreign = serde_json::to_value(&checkpoint).unwrap();
+            foreign[field] = if field.starts_with("abi_") {
+                serde_json::json!(99)
+            } else {
+                serde_json::json!("other")
+            };
+            let foreign: HpoCheckpointArtifact = serde_json::from_value(foreign).unwrap();
+            foreign.validate().unwrap();
+            assert!(validate_methods_checkpoint(&foreign).is_err());
+        }
 
         let emitted = serde_json::to_value(checkpoint).unwrap();
         assert_eq!(emitted["abi_major"], METHODS_ABI_MAJOR);
@@ -4861,7 +4974,9 @@ mod tests {
     }
 
     #[cfg(feature = "methods-optimizer-local")]
-    fn attested_native_hpo_context() -> (
+    fn attested_native_hpo_context(
+        target_controller: &str,
+    ) -> (
         ExecutionPlan,
         RuntimeHpoExecutionContext,
         crate::runtime::RuntimeHpoCampaignTask,
@@ -4870,10 +4985,7 @@ mod tests {
         let controller_id = crate::ControllerId::new("controller:methods-hpo").unwrap();
         let mut registry = ControllerRegistry::new();
         registry
-            .register(native_hpo_manifest(
-                "controller:methods-pls",
-                NodeKind::Model,
-            ))
+            .register(native_hpo_manifest(target_controller, NodeKind::Model))
             .unwrap();
         let plan = build_execution_plan(
             "plan:methods-hpo-checkpoint",
@@ -4938,6 +5050,7 @@ mod tests {
             run_id: crate::RunId::new("run:methods-hpo-checkpoint").unwrap(),
             operation_id: "hpo:methods".to_string(),
             controller_id: controller_id.clone(),
+            target_controller_id: plan.node_plans[&target_node_id].controller_id.clone(),
             target_node_id,
             seed: Some(17),
         };
@@ -4963,7 +5076,8 @@ mod tests {
     fn role_profile_native_boolean_projection_survives_checkpoint_restore() {
         // Exercise the real optimizer codec, independently of model fitting.
         // Full plan/preflight/REFIT qualification lives in the public SDK campaign.
-        let (_, mut context, task) = attested_native_hpo_context();
+        let (_, mut context, task) =
+            attested_native_hpo_context(crate::METHODS_NATIVE_REGRESSION_CONTROLLER);
         context.portable_profile = Some(crate::METHODS_PLS_ROLE_PROFILE.into());
         context
             .study
@@ -4977,6 +5091,12 @@ mod tests {
             .parameter_paths
             .insert("scale".into(), "scale".into());
         let controller = MethodsHpoController::new(task.controller_id.clone(), native_runtime());
+        let (_, _, wrong_target) = attested_native_hpo_context("controller:methods-pls");
+        assert!(matches!(
+            controller.create_tuner_session(&wrong_target, &context),
+            Err(crate::DagMlError::RuntimeValidation(message))
+                if message == "runtime HPO portable profile/target controller mismatch"
+        ));
         let mut session = controller.create_tuner_session(&task, &context).unwrap();
         let first = session.ask().unwrap().unwrap();
         let projected = &first.variant.choices["native_hpo"].param_overrides[0].params;
@@ -5027,7 +5147,7 @@ mod tests {
     #[test]
     fn registered_methods_session_checkpoints_restores_and_refuses_tampering() {
         let runtime = native_runtime();
-        let (plan, context, task) = attested_native_hpo_context();
+        let (plan, context, task) = attested_native_hpo_context("controller:methods-pls");
         let controller_id = task.controller_id.clone();
         let mut controllers = RuntimeControllerRegistry::new();
         controllers

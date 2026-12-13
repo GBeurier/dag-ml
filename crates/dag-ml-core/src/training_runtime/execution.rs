@@ -1,7 +1,6 @@
 /// Consume only the request's ephemeral package transport before any native
 /// execution or durable plan/outcome is sealed. The parsed descriptor retains
 /// the original package for all replay-owned resume/provenance validations.
-#[cfg(feature = "methods-optimizer")]
 fn consume_native_hpo_resume_transport(plan: &mut ExecutionPlan) -> Result<()> {
     let operation = plan
         .campaign
@@ -9,11 +8,11 @@ fn consume_native_hpo_resume_transport(plan: &mut ExecutionPlan) -> Result<()> {
         .get_mut("native_hpo_operation")
         .ok_or_else(|| {
             DagMlError::RuntimeValidation(
-                "native Methods HPO lacks its validated descriptor".into(),
+                "native HPO lacks its validated descriptor".into(),
             )
         })?;
     let raw = operation.as_object_mut().ok_or_else(|| {
-        DagMlError::RuntimeValidation("native Methods HPO descriptor must be an object".into())
+        DagMlError::RuntimeValidation("native HPO descriptor must be an object".into())
     })?;
     raw.remove("resume_package_json");
     // Preserve the dynamic JSON contract when serde uses preserve_order:
@@ -54,7 +53,7 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
 
     input.request.campaign.require_materialized_split()?;
     let mut projection = input.request.project()?;
-    projection.plan = materialize_request_parameter_patches(projection.plan, input.request)?;
+    projection.plan = materialize_request_parameter_patches(projection.plan, input.request, input.controllers)?;
     projection.validate()?;
     validate_native_training_options(input.request)?;
     crate::python_torch_profile::validate_torch_outputs(&projection.plan, input.request)?;
@@ -94,14 +93,12 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
         selection: &input.request.options.selection,
     }
     .preflight()?;
-    #[cfg(feature = "methods-optimizer")]
-    let methods_hpo_parent_package_fingerprint = native_hpo_descriptor
+    let native_hpo_parent_package_fingerprint = native_hpo_descriptor
         .as_ref()
         .and_then(|descriptor| descriptor.resume_package_json.as_deref())
         .map(PortablePredictorPackage::from_json)
         .transpose()?
         .map(|package| package.package_fingerprint);
-    #[cfg(feature = "methods-optimizer")]
     if native_hpo_descriptor.is_some() {
         consume_native_hpo_resume_transport(&mut projection.plan)?;
         projection.validate()?;
@@ -115,7 +112,7 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
         )?;
         if normalized_influence != runtime_training_influence {
             return Err(DagMlError::RuntimeValidation(
-                "native Methods HPO transport normalization changes training influence".into(),
+                "native HPO transport normalization changes training influence".into(),
             ));
         }
     }
@@ -207,14 +204,8 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
             }
             Ok(())
         };
-    #[cfg(feature = "methods-optimizer")]
     let mut native_hpo_resume_state = None;
-    #[cfg(feature = "methods-optimizer")]
     let mut native_fold_hpo_state = None;
-    #[cfg(not(feature = "methods-optimizer"))]
-    let native_fold_hpo_state: Option<crate::fold_hpo::NativeFoldHpoState> = None;
-    #[cfg(feature = "methods-optimizer")]
-    #[cfg(feature = "methods-optimizer")]
     let selection = if let Some(descriptor) = native_hpo_descriptor.as_ref() {
         let hpo_execution = HpoExecutionContext {
             request: input.request,
@@ -273,17 +264,6 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
             "native training SELECT received no scored candidate; controllers must emit targets".to_string(),
         ))?
     };
-    #[cfg(not(feature = "methods-optimizer"))]
-    let selection = {
-        let _ = native_hpo_descriptor;
-        select_training_variants(&projection.plan, &input.run_id, input.request.options.seed,
-            selection_metric, &selection_producer, selection_producer_port.as_str(), metric_level,
-            &mut run_candidate_fit_cv)?
-        .ok_or_else(|| DagMlError::RuntimeValidation(
-            "native training SELECT received no scored candidate; controllers must emit targets".to_string(),
-        ))?
-    };
-
     if crate::training::training_operator_union_plan(&projection.plan)?.is_none() {
         validate_selection_report_levels(
             &selection.selection.validation_reports,
@@ -457,7 +437,7 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
     // SELECT owns the validation reports across all candidates. The selected
     // run owns the actual REFIT final/test reports; attach those only after
     // REFIT has executed so the outcome retains the same scored partitions as
-    // a normal native CV+refit campaign. Methods HPO has a strict terminal-OOF
+    // a normal native CV+refit campaign. Native HPO has a strict terminal-OOF
     // score contract and keeps its existing validation-only ScoreSet.
     let mut reports = selection.selection.validation_reports;
     if native_hpo_descriptor.is_none() {
@@ -495,12 +475,11 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
         prediction_requirements,
         prediction_caches,
     )?;
-    #[cfg(feature = "methods-optimizer")]
     {
         execution_bundle.native_hpo_resume_state = native_hpo_resume_state.clone();
         // The final sealed bundle retains the exact validated parent's
         // identity without nesting its bytes in the normalized campaign.
-        if let Some(parent) = methods_hpo_parent_package_fingerprint {
+        if let Some(parent) = native_hpo_parent_package_fingerprint {
             execution_bundle.metadata.insert(
                 "native_hpo_resumed_from_package_fingerprint".into(),
                 serde_json::Value::String(parent),
@@ -514,7 +493,7 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
             serde_json::json!(input.request.options.seed),
         );
     }
-    // RAW is a generic portable-artifact contract, not a Methods feature.
+    // RAW is a generic portable-artifact contract.
     // Host controllers (including WASM) must transfer these payloads before
     // the bundle's mandatory exact-coverage/hash validation.
     for record in &execution_bundle.refit_artifacts {
@@ -599,7 +578,7 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
         &execution_bundle,
         portable_prediction_caches.as_ref(),
     )?;
-    // Methods HPO persists only the terminal OOF report for each completed
+    // Native HPO persists only the terminal OOF report for each completed
     // trial. The selected rerun may also compute weighted averages, but those
     // are not part of that signed terminal score transcript. Expose only OOF
     // blocks with an exact selected-variant score report in the outcome.
@@ -709,10 +688,7 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
         execution_bundle,
         conformal_calibration: None,
         conformal_calibration_replay: None,
-        #[cfg(feature = "methods-optimizer")]
         native_hpo_resume_state,
-        #[cfg(not(feature = "methods-optimizer"))]
-        native_hpo_resume_state: None,
         native_fold_hpo_state,
         replayable_phases,
         warnings: input.warnings,

@@ -1,7 +1,7 @@
-/// Training-owned state for a native Methods HPO invocation.
+/// Training-owned state for a native HPO invocation.
 ///
 /// This object is deliberately constructed by [`execute_training`] and never
-/// stored in [`RuntimeControllerRegistry`].  A Methods `Context`/`Optimizer`
+/// stored in [`RuntimeControllerRegistry`].  A native optimizer
 /// is thread-affine, while the registry is long-lived and `Send + Sync`.  The
 /// context therefore gives the eventual native session the exact invocation
 /// evidence it is allowed to use without making any of it controller-global.
@@ -19,7 +19,6 @@ struct HpoExecutionContext<'a> {
     selection: &'a SelectionPolicy,
 }
 
-#[cfg(feature = "methods-optimizer")]
 impl HpoExecutionContext<'_> {
     /// Assemble the explicit, attested scheduler contract for one native HPO
     /// campaign.  This is deliberately the only route from training into an
@@ -34,13 +33,13 @@ impl HpoExecutionContext<'_> {
     ) -> Result<(RuntimeHpoExecutionContext, Option<NativeHpoResumeState>)> {
         if self.projection.plan.variants.len() != 1 {
             return Err(DagMlError::RuntimeValidation(
-                "native Methods HPO v1 requires a single unexpanded base variant".to_string(),
+                "native HPO v1 requires a single unexpanded base variant".to_string(),
             ));
         }
         let controller_id = crate::ControllerId::new(descriptor.study.controller_id.clone())
             .map_err(|error| {
                 DagMlError::RuntimeValidation(format!(
-                    "native Methods HPO has an invalid controller id: {error}"
+                    "native HPO has an invalid controller id: {error}"
                 ))
             })?;
         let provenance = RuntimeHpoProvenance {
@@ -51,7 +50,7 @@ impl HpoExecutionContext<'_> {
             controller_fingerprint: self.projection.plan.controller_fingerprint.clone(),
             data_identities_fingerprint: tcv1_fingerprint(
                 &self.request.data_identities,
-                "native Methods HPO data identities",
+                "native HPO data identities",
             )?,
             fold_set_fingerprint: self
                 .projection
@@ -163,12 +162,12 @@ impl HpoExecutionContext<'_> {
             || campaign.target_node_id != context.target_node_id
         {
             return Err(DagMlError::RuntimeValidation(
-                "native Methods HPO campaign operation identity mismatch".to_string(),
+                "native HPO campaign operation identity mismatch".to_string(),
             ));
         }
         if campaign.checkpoint.provenance != context.provenance {
             return Err(DagMlError::RuntimeValidation(
-                "native Methods HPO campaign checkpoint provenance does not match attested training evidence"
+                "native HPO campaign checkpoint provenance does not match attested training evidence"
                     .to_string(),
             ));
         }
@@ -199,7 +198,7 @@ impl HpoExecutionContext<'_> {
         variants.sort_by(|left, right| left.variant_id.cmp(&right.variant_id));
         if variants.is_empty() {
             return Err(DagMlError::RuntimeValidation(
-                "native Methods HPO campaign completed no selectable candidates".to_string(),
+                "native HPO campaign completed no selectable candidates".to_string(),
             ));
         }
         let mut candidate_scores = resume_state
@@ -224,7 +223,7 @@ impl HpoExecutionContext<'_> {
                     .collect::<BTreeSet<_>>()
         {
             return Err(DagMlError::RuntimeValidation(
-                "native Methods HPO completed reports do not exactly cover scheduler candidate variants"
+                "native HPO completed reports do not exactly cover scheduler candidate variants"
                     .to_string(),
             ));
         }
@@ -232,7 +231,7 @@ impl HpoExecutionContext<'_> {
         let selected_variant_id =
             VariantId::new(decision.selected_candidate_id.clone()).map_err(|error| {
                 DagMlError::RuntimeValidation(format!(
-                    "native Methods HPO selected invalid candidate variant: {error}"
+                    "native HPO selected invalid candidate variant: {error}"
                 ))
             })?;
         let incumbent = &resume_state.incumbent;
@@ -249,7 +248,7 @@ impl HpoExecutionContext<'_> {
             || (descriptor.schema_version != 2 && incumbent.variant_id != selected_variant_id)
         {
             return Err(DagMlError::RuntimeValidation(
-                "native Methods HPO incumbent does not exactly match DAG-ML selection metric, direction, and variant"
+                "native HPO incumbent does not exactly match DAG-ML selection metric, direction, and variant"
                     .to_string(),
             ));
         }
@@ -259,7 +258,7 @@ impl HpoExecutionContext<'_> {
             .find(|report| report.trial_id == incumbent.trial_id)
             .ok_or_else(|| {
                 DagMlError::RuntimeValidation(
-                    "native Methods HPO incumbent has no completed scheduler report".to_string(),
+                    "native HPO incumbent has no completed scheduler report".to_string(),
                 )
             })?;
         if incumbent_report.variant_id != incumbent.variant_id
@@ -277,7 +276,7 @@ impl HpoExecutionContext<'_> {
                     != 1)
         {
             return Err(DagMlError::RuntimeValidation(
-                "native Methods HPO incumbent score is tied, drifted, or not uniquely attested by scheduler evidence"
+                "native HPO incumbent score is tied, drifted, or not uniquely attested by scheduler evidence"
                     .to_string(),
             ));
         }
@@ -291,12 +290,12 @@ impl HpoExecutionContext<'_> {
                 .find(|report| report.variant_id == selected_variant_id)
                 .ok_or_else(|| {
                     DagMlError::RuntimeValidation(
-                        "native Methods HPO selected variant has no completed report".into(),
+                        "native HPO selected variant has no completed report".into(),
                     )
                 })?;
             if selected_report.score.to_bits() != incumbent.score.to_bits() {
                 return Err(DagMlError::RuntimeValidation(
-                    "native Methods HPO DAG winner differs from the native best score".into(),
+                    "native HPO DAG winner differs from the native best score".into(),
                 ));
             }
         }
@@ -328,7 +327,6 @@ impl HpoExecutionContext<'_> {
     }
 }
 
-#[cfg(feature = "methods-optimizer")]
 #[allow(clippy::too_many_arguments)]
 fn validate_native_hpo_resume_state(
     state: &NativeHpoResumeState,
@@ -345,7 +343,7 @@ fn validate_native_hpo_resume_state(
     state.validate_against_plan(plan)?;
     let expected_fold = provenance.fold_set_fingerprint.as_deref().ok_or_else(|| {
         DagMlError::RuntimeValidation(
-            "native Methods HPO resume requires an attested execution-plan fold set".to_string(),
+            "native HPO resume requires an attested execution-plan fold set".to_string(),
         )
     })?;
     if state.operation_id != operation_id
@@ -367,14 +365,13 @@ fn validate_native_hpo_resume_state(
         || state.provenance.selection.metric != selection_metric.name()
     {
         return Err(DagMlError::RuntimeValidation(
-            "native Methods HPO resume state does not match this attested plan, data, fold, influence, or selection identity"
+            "native HPO resume state does not match this attested plan, data, fold, influence, or selection identity"
                 .to_string(),
         ));
     }
     Ok(())
 }
 
-#[cfg(feature = "methods-optimizer")]
 impl HpoExecutionContext<'_> {
     fn execute_fold_studies(
         &self,
@@ -673,26 +670,25 @@ impl HpoExecutionContext<'_> {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct NativeHpoDescriptor {
+pub(crate) struct NativeHpoDescriptor {
     #[serde(default = "native_hpo_v1")]
-    schema_version: u32,
+    pub(crate) schema_version: u32,
     #[serde(default)]
-    native_profile: Option<String>,
+    pub(crate) native_profile: Option<String>,
     operation_id: String,
-    study: HpoStudyConfig,
+    pub(crate) study: HpoStudyConfig,
     trials: u32,
     /// Optional complete portable predictor package from a previous,
     /// compatible campaign. A resume is accepted only after the package's
     /// cross-links validate through the replay-owned loader; callers cannot
     /// inject a free checkpoint, report, or proposal list here.
     #[serde(default)]
-    #[cfg_attr(not(feature = "methods-optimizer"), allow(dead_code))]
-    resume_package_json: Option<String>,
-    target_node_id: NodeId,
+    pub(crate) resume_package_json: Option<String>,
+    pub(crate) target_node_id: NodeId,
     /// Native parameter name -> direct model parameter key.  Nested paths are
     /// deliberately not accepted in v1: a candidate patch must remain a
     /// replayable ordinary model parameter override.
-    parameter_paths: BTreeMap<String, String>,
+    pub(crate) parameter_paths: BTreeMap<String, String>,
     #[serde(default)]
     scope: Option<String>,
     #[serde(default)]
@@ -734,46 +730,21 @@ impl HpoExecutionContext<'_> {
             ));
         }
 
-        // Check the feature-owned native runtime before consulting controller
-        // registration or any provider capability.  A portable HPO descriptor
-        // must fail closed when the local Methods overlay is absent, and that
-        // refusal must not be masked by unrelated host state.
-        methods_optimizer_preflight().map_err(|error| {
-            DagMlError::RuntimeValidation(format!(
-                "native Methods HPO availability check failed before data access: {error}"
-            ))
-        })?;
-
         let controller_id = crate::ControllerId::new(descriptor.study.controller_id.clone())
             .map_err(|error| {
                 DagMlError::RuntimeValidation(format!(
-                    "native Methods HPO descriptor has invalid controller id: {error}"
+                    "native HPO descriptor has invalid controller id: {error}"
                 ))
             })?;
-        if self.controllers.get(&controller_id).is_none() {
-            return Err(DagMlError::RuntimeValidation(format!(
-                "native Methods HPO campaign controller `{controller_id}` is not registered",
-            )));
-        }
-
-        let target = self
-            .projection
-            .plan
-            .node_plans
-            .get(&descriptor.target_node_id)
-            .expect("portable Methods HPO descriptor target was validated");
-        if descriptor.schema_version == 1
-            && target.controller_id.as_str() != crate::hpo::METHODS_PLS_CONTROLLER_ID
-        {
-            return Err(DagMlError::RuntimeValidation(format!(
-                "native Methods HPO target `{}` must resolve to `{}`; host/plugin model controllers are refused",
-                descriptor.target_node_id,
-                crate::hpo::METHODS_PLS_CONTROLLER_ID,
-            )));
-        }
+        let controller = self.controllers.get(&controller_id).ok_or_else(|| {
+            DagMlError::RuntimeValidation(format!(
+                "native HPO campaign controller `{controller_id}` is not registered",
+            ))
+        })?;
+        controller.admit_native_hpo(&self.projection.plan, raw)?;
         if self.request.options.scheduler.kind != TrainingSchedulerKind::Sequential {
             return Err(DagMlError::RuntimeValidation(
-                "native Methods HPO v1 requires the sequential scheduler because its approved provider numerical view is not Sync".to_string(),
+                "native HPO v1 requires the sequential scheduler because its approved provider numerical view is not Sync".to_string(),
             ));
         }
         self.data_provider.numeric_view_capability()?;
@@ -808,17 +779,17 @@ fn validate_native_hpo_descriptor(
     }
     if descriptor.trials == 0 {
         return Err(DagMlError::RuntimeValidation(
-            "native Methods HPO descriptor trials must be positive".to_string(),
+            "native HPO descriptor trials must be positive".to_string(),
         ));
     }
     if descriptor.operation_id.trim().is_empty() {
         return Err(DagMlError::RuntimeValidation(
-            "native Methods HPO operation_id must be non-empty".to_string(),
+            "native HPO operation_id must be non-empty".to_string(),
         ));
     }
     descriptor.study.search_space.validate().map_err(|error| {
         DagMlError::RuntimeValidation(format!(
-            "native Methods HPO search space is invalid: {error}"
+            "native HPO search space is invalid: {error}"
         ))
     })?;
     let target = plan
@@ -826,17 +797,17 @@ fn validate_native_hpo_descriptor(
         .get(&descriptor.target_node_id)
         .ok_or_else(|| {
             DagMlError::RuntimeValidation(format!(
-                "native Methods HPO target model `{}` is absent from the execution plan",
+                "native HPO target model `{}` is absent from the execution plan",
                 descriptor.target_node_id
             ))
         })?;
     if target.kind != NodeKind::Model {
         return Err(DagMlError::RuntimeValidation(format!(
-            "native Methods HPO target `{}` must be a model node",
+            "native HPO target `{}` must be a model node",
             descriptor.target_node_id
         )));
     }
-    let graph_node = plan
+    plan
         .graph_plan
         .graph
         .nodes
@@ -844,19 +815,11 @@ fn validate_native_hpo_descriptor(
         .find(|node| node.id == descriptor.target_node_id)
         .ok_or_else(|| {
             DagMlError::RuntimeValidation(format!(
-                "native Methods HPO target `{}` is absent from the graph",
+                "native HPO target `{}` is absent from the graph",
                 descriptor.target_node_id
             ))
         })?;
     if matches!(descriptor.schema_version, 2 | 3) {
-        use crate::methods_phase_controls::*;
-        if descriptor.native_profile.as_deref() != Some(METHODS_PLS_ROLE_PROFILE)
-            || target.controller_id.as_str() != METHODS_NATIVE_REGRESSION_CONTROLLER
-        {
-            return Err(DagMlError::RuntimeValidation("native Methods HPOv2 requires the explicit closed PLS RolePipeline profile/controller".into()));
-        }
-        validate_native_pls_phase_plan(plan)?;
-        validate_native_pls_hpo_space(&descriptor.study.search_space, &descriptor.parameter_paths)?;
         if descriptor.schema_version == 3 {
             if descriptor.trials > 256 || plan.variants.len() != 1 {
                 return Err(DagMlError::RuntimeValidation(
@@ -884,62 +847,11 @@ fn validate_native_hpo_descriptor(
                 "campaign HPO cannot carry fold-scope fields".into(),
             ));
         }
-        let parsed = NativePlsRoleParams::from_params(&target.params)?;
-        if parsed.phase_controls.as_ref().is_some_and(|p| {
-            p.train_params
-                .keys()
-                .any(|key| descriptor.parameter_paths.contains_key(key))
-        }) {
-            return Err(DagMlError::RuntimeValidation("native PLS train/search parameter ownership collision before optimizer/data access".into()));
-        }
         return Ok(());
     }
     if descriptor.schema_version != 1 || descriptor.native_profile.is_some() {
         return Err(DagMlError::RuntimeValidation(
-            "unsupported portable Methods HPO descriptor version/profile".into(),
-        ));
-    }
-    let portable_pls = graph_node
-        .operator
-        .as_ref()
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|operator| operator.eq_ignore_ascii_case("pls"));
-    if !portable_pls {
-        return Err(DagMlError::RuntimeValidation(format!(
-            "native Methods HPO v1 supports only a portable `pls` target; `{}` is not one",
-            descriptor.target_node_id
-        )));
-    }
-    // This is an intentionally narrow portable projection.  The Methods PLS
-    // controller and its execution-local tuner session can attest only the
-    // direct `n_components` model parameter today; accepting an arbitrary
-    // native search space here would create variants whose parameter effects
-    // cannot be proven in the normal scheduler task/lineage path.
-    let [crate::hpo::HpoParameter::Int {
-        name,
-        low,
-        high,
-        step,
-        log,
-    }] = descriptor.study.search_space.parameters.as_slice()
-    else {
-        return Err(DagMlError::RuntimeValidation(
-            "native Methods HPO v1 supports exactly one integer `n_components` search parameter"
-                .to_string(),
-        ));
-    };
-    if name != "n_components" || *low != 1 || *high != 3 || *step != 1 || *log {
-        return Err(DagMlError::RuntimeValidation(
-            "native Methods HPO v1 requires active `n_components` integer bounds 1..=3, step=1, log=false"
-                .to_string(),
-        ));
-    }
-    if descriptor.parameter_paths
-        != BTreeMap::from([("n_components".to_string(), "n_components".to_string())])
-    {
-        return Err(DagMlError::RuntimeValidation(
-            "native Methods HPO v1 requires parameter_paths {`n_components`: `n_components`}"
-                .to_string(),
+            "unsupported portable native HPO descriptor version/profile".into(),
         ));
     }
     Ok(())
@@ -958,13 +870,13 @@ fn validate_native_hpo_selection_alignment(
         "balanced_accuracy" => crate::hpo::HpoMetric::BalancedAccuracy,
         other => {
             return Err(DagMlError::RuntimeValidation(format!(
-                "native Methods HPO cannot align unsupported selection metric `{other}`"
+                "native HPO cannot align unsupported selection metric `{other}`"
             )))
         }
     };
     if descriptor.study.optimizer.metric != expected_metric {
         return Err(DagMlError::RuntimeValidation(format!(
-            "native Methods HPO metric {:?} disagrees with selection metric `{}`",
+            "native HPO metric {:?} disagrees with selection metric `{}`",
             descriptor.study.optimizer.metric, selection.metric.name
         )));
     }
@@ -978,7 +890,7 @@ fn validate_native_hpo_selection_alignment(
     ) && descriptor.study.optimizer.direction != expected_direction
     {
         return Err(DagMlError::RuntimeValidation(format!(
-            "native Methods HPO direction {:?} disagrees with selection objective {:?}",
+            "native HPO direction {:?} disagrees with selection objective {:?}",
             descriptor.study.optimizer.direction, selection.metric.objective
         )));
     }

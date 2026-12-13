@@ -3737,7 +3737,7 @@ mod tests {
         NativeHpoResumeState {
             schema_version: NATIVE_HPO_RESUME_STATE_SCHEMA_VERSION,
             checkpoint: crate::hpo::HpoCheckpointArtifact {
-                schema_version: crate::hpo::N4MOPT_CHECKPOINT_SCHEMA_VERSION,
+                schema_version: crate::hpo::HPO_CHECKPOINT_SCHEMA_VERSION,
                 artifact_kind: crate::hpo::N4MOPT_ARTIFACT_KIND.to_string(),
                 format: crate::hpo::N4MOPT_FORMAT.to_string(),
                 abi_major: crate::hpo::METHODS_ABI_MAJOR,

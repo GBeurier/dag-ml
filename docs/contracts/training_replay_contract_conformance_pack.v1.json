@@ -3,8 +3,8 @@
   "pack_id": "dag-ml.training-replay-contracts.v1",
   "mode": "current",
   "base_pack_id": "dag-ml.training-contracts.v1",
-  "base_pack_sha256": "c7752fadfafa71e318a2183b45d1ffcda677edd80b263bb4292e1e9a324f50fe",
-  "base_pack_checksum": "98533ffa7e4c546765ba9bc6e51833c60520dc8593cf4312a61baae317277aba",
+  "base_pack_sha256": "4b96e81710f9fdaec8728b49571d8e28de3fa3f57f175ef4137d94c2702169dd",
+  "base_pack_checksum": "1f886a2361756b97f349e6cdc2b565f2350e192e55c29fee2e468e9c23567449",
   "base_pack_mode": "current",
   "hash_algorithm": "sha256-file-bytes",
   "canonical_profile": "DAG-ML TCV1",
@@ -81,12 +81,12 @@
     },
     {
       "path": "docs/contracts/execution_bundle.schema.json",
-      "sha256": "b51cbb8d031f9fe67e68839171831b7a40242cc40e9e81338d9af9a8901fad80",
+      "sha256": "27c85b126bf14f71cb302cb141b6c7385a27bbe43ff6aadc9c54826056715b9d",
       "kind": "base_schema_dependency"
     },
     {
       "path": "docs/contracts/execution_bundle.v2.schema.json",
-      "sha256": "e00fdfe18b0e602a57aee085ebb8639d97b7b481b1585ae91b54b661836fc6ed",
+      "sha256": "48f958cf04da93875c0b06006dfb1caecd829c472788e88f6b411150f35ec709",
       "kind": "schema"
     },
     {
@@ -281,7 +281,7 @@
     },
     {
       "path": "docs/contracts/training_contract_conformance_pack.v1.json",
-      "sha256": "c7752fadfafa71e318a2183b45d1ffcda677edd80b263bb4292e1e9a324f50fe",
+      "sha256": "4b96e81710f9fdaec8728b49571d8e28de3fa3f57f175ef4137d94c2702169dd",
       "kind": "base_conformance_pack"
     },
     {
@@ -506,7 +506,7 @@
     },
     {
       "path": "parity/training/generate_training_replay_fixtures.py",
-      "sha256": "7f8563a7f40643049621bac4a730b598bf094babb0b39ea5bd418b78384a2132",
+      "sha256": "61f581155cc2f349f6bb5353122b69f7efcbc6abea06fb2aed89dcd771238592",
       "kind": "generator"
     },
     {
@@ -521,7 +521,7 @@
     },
     {
       "path": "parity/training/tests/test_training_replay_contracts.py",
-      "sha256": "0a2f7146f8127ba529cf3a4497a126fef81a9ed4fd1ca1ba740fafc1b892c506",
+      "sha256": "42c51ad1e245ae8ea7092781481df028dfb4716e70d5a0061670bf613d918f10",
       "kind": "test"
     },
     {
@@ -606,5 +606,5 @@
     "d4_replay_legacy_wrapper_rejects_explicit_port",
     "d4_score_set_v2_duplicate_port_aware_key"
   ],
-  "pack_checksum": "fd8333c356283be5487e7c2eddba58af7b7fc021320040e2eab003d2adb9974d"
+  "pack_checksum": "fe12df6dd16571e4a9773f1f75058440d75e183174c899b97ff0c37f517e4d57"
 }

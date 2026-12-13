@@ -70,7 +70,7 @@
     },
     {
       "path": "docs/contracts/execution_bundle.schema.json",
-      "sha256": "b51cbb8d031f9fe67e68839171831b7a40242cc40e9e81338d9af9a8901fad80",
+      "sha256": "27c85b126bf14f71cb302cb141b6c7385a27bbe43ff6aadc9c54826056715b9d",
       "kind": "schema_dependency"
     },
     {
@@ -473,5 +473,5 @@
       ]
     }
   ],
-  "pack_checksum": "5d12a1226bb9683c2434477d4ba698463a55951edcc6f7682f319115ccf3d5da"
+  "pack_checksum": "8cf93cc47ec4aa1fee3937a5155db212aad19bc8f6d20e8e94a2aa32092e6cdd"
 }

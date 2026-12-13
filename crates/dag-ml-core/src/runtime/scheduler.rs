@@ -471,6 +471,7 @@ impl SequentialScheduler {
             operation_id: hpo.operation_id.clone(),
             controller_id: hpo.controller_id.clone(),
             target_node_id: hpo.target_node_id.clone(),
+            target_controller_id: plan.node_plans[&hpo.target_node_id].controller_id.clone(),
             seed: ctx.root_seed,
         };
         let mut session = controller.create_tuner_session(&task, hpo)?;
@@ -4021,7 +4022,7 @@ mod hpo_scheduler_tests {
     use crate::hpo::{
         HpoCheckpointArtifact, HpoDirection, HpoMetric, HpoOptimizerConfig, HpoParameter,
         HpoPruner, HpoSampler, HpoSearchSpace, HpoStudyBinding, HpoStudyConfig,
-        N4MOPT_ARTIFACT_KIND, N4MOPT_CHECKPOINT_SCHEMA_VERSION, N4MOPT_FORMAT,
+        HPO_CHECKPOINT_SCHEMA_VERSION, N4MOPT_ARTIFACT_KIND, N4MOPT_FORMAT,
     };
     #[cfg(feature = "methods-optimizer-local")]
     use crate::hpo::{MethodsHpoController, MethodsRuntime};
@@ -4227,7 +4228,7 @@ mod hpo_scheduler_tests {
                 pruned: BTreeSet::new(),
                 intermediates: BTreeMap::new(),
                 checkpoint: HpoCheckpointArtifact {
-                    schema_version: N4MOPT_CHECKPOINT_SCHEMA_VERSION,
+                    schema_version: HPO_CHECKPOINT_SCHEMA_VERSION,
                     artifact_kind: N4MOPT_ARTIFACT_KIND.to_string(),
                     format: N4MOPT_FORMAT.to_string(),
                     abi_major: crate::hpo::METHODS_ABI_MAJOR,

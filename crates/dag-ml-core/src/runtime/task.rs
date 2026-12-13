@@ -419,6 +419,8 @@ pub struct RuntimeHpoCampaignTask {
     pub operation_id: String,
     pub controller_id: ControllerId,
     pub target_node_id: NodeId,
+    /// Resolved from the validated plan, including direct scheduler invocations.
+    pub target_controller_id: ControllerId,
     pub seed: Option<u64>,
 }
 
@@ -432,7 +434,7 @@ pub struct RuntimeHpoCampaignTask {
 pub struct RuntimeHpoExecutionContext {
     /// Optional additive identity namespace for independent local studies.
     pub proposal_namespace: Option<String>,
-    /// Explicit additive closed Methods profile; None retains HPOv1.
+    /// Explicit controller profile; None retains HPOv1.
     pub portable_profile: Option<String>,
     /// Stable identity of this scheduler-owned campaign operation.  This is
     /// deliberately not a graph node: HPO controls variants of a predictor,
@@ -581,15 +583,6 @@ impl RuntimeHpoExecutionContext {
                 self.target_node_id
             ))
         })?;
-        if let Some(profile) = &self.portable_profile {
-            if profile != crate::METHODS_PLS_ROLE_PROFILE
-                || target.controller_id.as_str() != crate::METHODS_NATIVE_REGRESSION_CONTROLLER
-            {
-                return Err(DagMlError::RuntimeValidation(
-                    "runtime HPO portable profile/target controller mismatch".into(),
-                ));
-            }
-        }
         if target.kind != crate::graph::NodeKind::Model {
             return Err(DagMlError::RuntimeValidation(format!(
                 "runtime HPO target `{}` must be a model node",
