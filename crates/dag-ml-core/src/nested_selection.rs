@@ -2204,7 +2204,7 @@ mod tests {
         mixup["id"] = json!(augmenter);
         mixup["kind"] = json!("augmentation");
         mixup["operator"] = json!("n4m:augmentation.mixup.mixup");
-        mixup["params"] = json!({"method_id": "augmentation.mixup.mixup", "alpha": 0.4, "seed": 3});
+        mixup["params"] = json!({"method_id": "augmentation.mixup.mixup", "alpha": 0.4, "seed": 3, "per_batch": false});
         mixup["ports"]["outputs"] = json!([{"name": "x_out", "kind": "data", "representation": "tabular_numeric", "cardinality": "one", "description": ""}]);
         model["ports"]["inputs"][0]["name"] = json!("x");
         graph["nodes"] = json!([mixup, model]);

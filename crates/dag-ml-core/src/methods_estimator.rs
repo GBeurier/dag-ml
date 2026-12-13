@@ -3437,7 +3437,12 @@ mod tests {
         let y = rows(&fixture["y_train"]).concat();
         let n = x.len();
         let provider = Provider::new(&x, &y, &rows(&fixture["x_test"]));
-        let mixup = || ("augmentation.mixup.mixup", json!({"alpha": 0.4, "seed": 3}));
+        let mixup = || {
+            (
+                "augmentation.mixup.mixup",
+                json!({"alpha": 0.4, "seed": 3, "per_batch": false}),
+            )
+        };
         let plan =
             augmented_plan(Some(mixup()), Some(("train_only", "none")), cppls(), 3, n).unwrap();
         let (_, results) = fit_cv(&plan, &provider).unwrap();
@@ -3751,7 +3756,7 @@ mod tests {
             AUGMENTER,
             "augmentation",
             "augmentation.mixup.mixup",
-            json!({"alpha": 0.4, "seed": 3}),
+            json!({"alpha": 0.4, "seed": 3, "per_batch": false}),
             data_port(),
         );
         let steps = [
@@ -5578,8 +5583,8 @@ mod tests {
             {"class":"n4m.KennardStone"},
             {"branch":[
                 {"name":"z_msc","steps":[{"class":"n4m.MSC"}]},
-                {"name":"a_spa","steps":[{"class":"n4m.SPA","params":{"n_components":2,"top_k":2}}]},
-                {"name":"m_selector","steps":[{"class":"n4m.Selector","params":{"method":"spa_select","n_components":2,"method_params":{"top_k":2}}}]}
+                {"name":"a_spa","steps":[{"class":"n4m.SPA","params":{"n_components":2,"top_k":2,"profile":"auswahl_0_9"}}]},
+                {"name":"m_selector","steps":[{"class":"n4m.Selector","params":{"method":"spa_select","n_components":2,"method_params":{"top_k":2,"profile":"auswahl_0_9"}}}]}
             ]}, {"merge":"features"},
             {"model":{"class":"n4m.PLS","params":{"n_components":1,"scale":false}}}
         ])).unwrap();
@@ -5687,6 +5692,7 @@ mod tests {
             if method == "selection.spa" {
                 params.set_int("n_components", 2).unwrap();
                 params.set_int("top_k", 2).unwrap();
+                params.set_enum("profile", "auswahl_0_9").unwrap();
             }
             let mut estimator = Estimator::new(&context, method, Some(&params)).unwrap();
             estimator
@@ -6132,7 +6138,7 @@ mod tests {
             .map(|v| v.as_i64().unwrap())
             .collect::<Vec<_>>();
         let context = Context::new().unwrap();
-        for (model, method, extra, inputs) in [
+        for (model, method, keep_groups, inputs) in [
             (
                 json!({"class":"n4m.MBPLS","params":{"n_components":2,"block_sizes":blocks}}),
                 "models.multiblock.mb_pls",
@@ -6140,9 +6146,9 @@ mod tests {
                 FitInputs::new(matrix(&fit.x).unwrap()).blocks(&blocks),
             ),
             (
-                json!({"class":"n4m.GroupSparsePLS","params":{"n_components":2,"group_lambda":0.2,"group_assignment":groups}}),
+                json!({"class":"n4m.GroupSparsePLS","params":{"n_components":2,"keep_groups":[1],"mode":"regression","group_assignment":groups}}),
                 "models.sparse.group_sparse_pls",
-                Some(0.2),
+                Some([1]),
                 FitInputs::new(matrix(&fit.x).unwrap()).feature_groups(&groups),
             ),
         ] {
@@ -6156,8 +6162,9 @@ mod tests {
                 run_portable_graph_fold(&admission, &provider, &ids, nfit, 0, 7).unwrap();
             let mut params = Params::new(&context, method).unwrap();
             params.set_int("n_components", 2).unwrap();
-            if let Some(lambda) = extra {
-                params.set_double("group_lambda", lambda).unwrap();
+            if let Some(groups) = keep_groups {
+                params.set_int_array("keep_groups", &groups).unwrap();
+                params.set_enum("mode", "regression").unwrap();
             }
             let mut estimator = Estimator::new(&context, method, Some(&params)).unwrap();
             estimator
