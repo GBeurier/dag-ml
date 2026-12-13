@@ -22,7 +22,7 @@ use crate::runtime::{ArtifactBackend, ArtifactRef};
 use crate::selection::SelectionDecision;
 
 /// Schema version for the durable, self-contained Methods HPO resume state.
-pub const METHODS_HPO_RESUME_STATE_SCHEMA_VERSION: u32 = 1;
+pub const NATIVE_HPO_RESUME_STATE_SCHEMA_VERSION: u32 = 1;
 
 /// The scalar selection identity bound into a persisted Methods HPO campaign.
 ///
@@ -32,7 +32,7 @@ pub const METHODS_HPO_RESUME_STATE_SCHEMA_VERSION: u32 = 1;
 /// history to be applied to a different decision boundary.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MethodsHpoResumeSelection {
+pub struct NativeHpoResumeSelection {
     pub selection_id: String,
     pub target_node_id: NodeId,
     pub producer_port: String,
@@ -42,7 +42,7 @@ pub struct MethodsHpoResumeSelection {
 /// Exact coordinator provenance bound to an N4MOPT checkpoint.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MethodsHpoResumeProvenance {
+pub struct NativeHpoResumeProvenance {
     pub graph_fingerprint: String,
     pub campaign_fingerprint: String,
     pub controller_fingerprint: String,
@@ -50,14 +50,14 @@ pub struct MethodsHpoResumeProvenance {
     pub fold_set_fingerprint: String,
     pub training_influence_fingerprint: String,
     pub relation_fingerprint: String,
-    pub selection: MethodsHpoResumeSelection,
+    pub selection: NativeHpoResumeSelection,
 }
 
 /// A completed native proposal paired with its exact, scheduler-owned plan
 /// variant.  Native checkpoints alone cannot reconstruct this value.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MethodsHpoCompletedProposal {
+pub struct NativeHpoCompletedProposal {
     pub trial_id: i64,
     pub variant: crate::generation::VariantPlan,
 }
@@ -66,19 +66,19 @@ pub struct MethodsHpoCompletedProposal {
 /// cross-fold validation OOF average used by SELECT.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MethodsHpoCompletedReport {
+pub struct NativeHpoCompletedReport {
     pub trial_id: i64,
     pub variant_id: VariantId,
     /// Only terminally completed trials may carry report-grade OOF evidence.
     /// `failed` and `pruned` are deliberately not representable here.
-    pub terminal_state: MethodsHpoCompletedState,
+    pub terminal_state: NativeHpoCompletedState,
     pub score: f64,
     pub report: RegressionMetricReport,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum MethodsHpoCompletedState {
+pub enum NativeHpoCompletedState {
     Completed,
 }
 
@@ -86,7 +86,7 @@ pub enum MethodsHpoCompletedState {
 /// serializable equivalent of the transient `OofAverageBlock`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MethodsHpoOofAverage {
+pub struct NativeHpoOofAverage {
     pub predictions: AggregatedPredictionBlock,
     pub y_true: RegressionTargetBlock,
 }
@@ -95,14 +95,14 @@ pub struct MethodsHpoOofAverage {
 /// selection decision.  It is report-grade only and never a training input.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MethodsHpoCandidateEvidence {
+pub struct NativeHpoCandidateEvidence {
     pub trial_id: i64,
     pub variant_id: VariantId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant_label: Option<String>,
     pub predictions: Vec<PredictionBlock>,
     pub regression_targets: Vec<RegressionTargetBlock>,
-    pub oof_average: MethodsHpoOofAverage,
+    pub oof_average: NativeHpoOofAverage,
     pub lineage: Vec<crate::runtime::LineageRecord>,
 }
 
@@ -110,7 +110,7 @@ pub struct MethodsHpoCandidateEvidence {
 /// only portable assertion that DAG-ML's SELECT agrees with Methods `best()`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MethodsHpoNativeIncumbent {
+pub struct NativeHpoIncumbent {
     pub trial_id: i64,
     pub score: f64,
     pub metric: String,
@@ -120,7 +120,7 @@ pub struct MethodsHpoNativeIncumbent {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MethodsHpoTerminalEvidence {
+pub struct NativeHpoTerminalEvidence {
     pub trial: crate::hpo::HpoTrial,
     pub variant_id: Option<VariantId>,
 }
@@ -133,32 +133,32 @@ pub struct MethodsHpoTerminalEvidence {
 /// and lineage remain inseparable from their native optimizer state.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MethodsHpoResumeState {
+pub struct NativeHpoResumeState {
     pub schema_version: u32,
-    pub checkpoint: crate::hpo::N4moptCheckpointArtifact,
-    pub provenance: MethodsHpoResumeProvenance,
+    pub checkpoint: crate::hpo::HpoCheckpointArtifact,
+    pub provenance: NativeHpoResumeProvenance,
     /// Scheduler campaign operation identity. HPO is not a graph node.
     pub operation_id: String,
     pub controller_id: ControllerId,
     pub target_node_id: NodeId,
-    pub incumbent: MethodsHpoNativeIncumbent,
+    pub incumbent: NativeHpoIncumbent,
     /// Total terminal/native-history cardinality, including failed and pruned
     /// trials which deliberately have no selectable OOF candidate payload.
     pub trial_history_len: u32,
-    pub terminal_trials: Vec<MethodsHpoTerminalEvidence>,
-    pub completed_proposals: Vec<MethodsHpoCompletedProposal>,
-    pub completed_reports: Vec<MethodsHpoCompletedReport>,
-    pub candidates: Vec<MethodsHpoCandidateEvidence>,
+    pub terminal_trials: Vec<NativeHpoTerminalEvidence>,
+    pub completed_proposals: Vec<NativeHpoCompletedProposal>,
+    pub completed_reports: Vec<NativeHpoCompletedReport>,
+    pub candidates: Vec<NativeHpoCandidateEvidence>,
 }
 
-impl MethodsHpoResumeState {
+impl NativeHpoResumeState {
     /// Materialize the portable state from scheduler-owned campaign evidence.
     /// This is intentionally the only conversion from the non-serializable
     /// runtime checkpoint result: callers must supply every candidate's OOF
     /// predictions and lineage, rather than serializing a bare checkpoint.
     pub fn from_runtime_checkpoint(
         checkpoint: crate::runtime::RuntimeHpoCheckpointResult,
-        selection: MethodsHpoResumeSelection,
+        selection: NativeHpoResumeSelection,
         candidates: Vec<crate::runtime::RuntimeHpoCandidateEvaluation>,
         incumbent: crate::runtime::RuntimeHpoIncumbent,
         terminal_trials: Vec<crate::runtime::RuntimeHpoTerminalSnapshot>,
@@ -180,7 +180,7 @@ impl MethodsHpoResumeState {
     /// join must precede the state's exact-coverage validation.
     pub(crate) fn from_runtime_checkpoint_with_previous(
         checkpoint: crate::runtime::RuntimeHpoCheckpointResult,
-        selection: MethodsHpoResumeSelection,
+        selection: NativeHpoResumeSelection,
         candidates: Vec<crate::runtime::RuntimeHpoCandidateEvaluation>,
         incumbent: crate::runtime::RuntimeHpoIncumbent,
         terminal_trials: Vec<crate::runtime::RuntimeHpoTerminalSnapshot>,
@@ -193,7 +193,7 @@ impl MethodsHpoResumeState {
         let completed_proposals = checkpoint
             .completed_proposals
             .iter()
-            .map(|proposal| MethodsHpoCompletedProposal {
+            .map(|proposal| NativeHpoCompletedProposal {
                 trial_id: proposal.trial_id,
                 variant: proposal.variant.clone(),
             })
@@ -218,10 +218,10 @@ impl MethodsHpoResumeState {
                             completed.trial_id
                         ))
                     })?;
-                Ok(MethodsHpoCompletedReport {
+                Ok(NativeHpoCompletedReport {
                     trial_id: completed.trial_id,
                     variant_id: completed.variant_id.clone(),
-                    terminal_state: MethodsHpoCompletedState::Completed,
+                    terminal_state: NativeHpoCompletedState::Completed,
                     score,
                     report: completed.report.clone(),
                 })
@@ -239,13 +239,13 @@ impl MethodsHpoResumeState {
                             candidate.proposal.trial_id
                         ))
                     })?;
-                Ok(MethodsHpoCandidateEvidence {
+                Ok(NativeHpoCandidateEvidence {
                     trial_id: candidate.proposal.trial_id,
                     variant_id: candidate.proposal.variant.variant_id.clone(),
                     variant_label: candidate.validation_predictions.variant_label,
                     predictions: candidate.validation_predictions.predictions,
                     regression_targets: candidate.validation_predictions.regression_targets,
-                    oof_average: MethodsHpoOofAverage {
+                    oof_average: NativeHpoOofAverage {
                         predictions: average.predictions,
                         y_true: average.y_true,
                     },
@@ -254,9 +254,9 @@ impl MethodsHpoResumeState {
             })
             .collect::<Result<Vec<_>>>()?;
         let mut state = Self {
-            schema_version: METHODS_HPO_RESUME_STATE_SCHEMA_VERSION,
+            schema_version: NATIVE_HPO_RESUME_STATE_SCHEMA_VERSION,
             checkpoint: checkpoint.artifact,
-            provenance: MethodsHpoResumeProvenance {
+            provenance: NativeHpoResumeProvenance {
                 graph_fingerprint: checkpoint.provenance.graph_fingerprint,
                 campaign_fingerprint: checkpoint.provenance.campaign_fingerprint,
                 controller_fingerprint: checkpoint.provenance.controller_fingerprint,
@@ -278,7 +278,7 @@ impl MethodsHpoResumeState {
             operation_id: checkpoint.operation_id,
             controller_id: checkpoint.controller_id,
             target_node_id: checkpoint.target_node_id,
-            incumbent: MethodsHpoNativeIncumbent {
+            incumbent: NativeHpoIncumbent {
                 trial_id: incumbent.trial_id,
                 score: incumbent.score,
                 metric: incumbent.metric,
@@ -288,7 +288,7 @@ impl MethodsHpoResumeState {
             trial_history_len: checkpoint.trial_history_len,
             terminal_trials: terminal_trials
                 .into_iter()
-                .map(|snapshot| MethodsHpoTerminalEvidence {
+                .map(|snapshot| NativeHpoTerminalEvidence {
                     trial: snapshot.trial,
                     variant_id: snapshot.variant_id,
                 })
@@ -339,7 +339,7 @@ impl MethodsHpoResumeState {
 
     /// Validate internal one-to-one coverage and report-grade OOF evidence.
     pub fn validate(&self) -> Result<()> {
-        if self.schema_version != METHODS_HPO_RESUME_STATE_SCHEMA_VERSION {
+        if self.schema_version != NATIVE_HPO_RESUME_STATE_SCHEMA_VERSION {
             return Err(DagMlError::RuntimeValidation(format!(
                 "Methods HPO resume state has unsupported schema_version {}",
                 self.schema_version
@@ -517,10 +517,8 @@ impl MethodsHpoResumeState {
                     completed.trial_id
                 )));
             };
-            if !matches!(
-                completed.terminal_state,
-                MethodsHpoCompletedState::Completed
-            ) || variant.variant_id != completed.variant_id
+            if !matches!(completed.terminal_state, NativeHpoCompletedState::Completed)
+                || variant.variant_id != completed.variant_id
                 || !completed.score.is_finite()
             {
                 return Err(DagMlError::RuntimeValidation(format!(
@@ -654,8 +652,8 @@ fn validate_resume_sha256(label: &str, value: &str) -> Result<()> {
 }
 
 fn validate_resume_report(
-    completed: &MethodsHpoCompletedReport,
-    selection: &MethodsHpoResumeSelection,
+    completed: &NativeHpoCompletedReport,
+    selection: &NativeHpoResumeSelection,
 ) -> Result<()> {
     completed.report.validate()?;
     let report = &completed.report;
@@ -682,8 +680,8 @@ fn validate_resume_report(
 }
 
 fn validate_resume_candidate(
-    candidate: &MethodsHpoCandidateEvidence,
-    selection: &MethodsHpoResumeSelection,
+    candidate: &NativeHpoCandidateEvidence,
+    selection: &NativeHpoResumeSelection,
 ) -> Result<()> {
     if candidate.predictions.is_empty()
         || candidate.predictions.len() != candidate.regression_targets.len()
@@ -1835,9 +1833,9 @@ pub struct ExecutionBundle {
     #[serde(default)]
     pub prediction_caches: Vec<BundlePredictionCacheRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub methods_hpo_resume_state: Option<MethodsHpoResumeState>,
+    pub native_hpo_resume_state: Option<NativeHpoResumeState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub methods_hpo_fold_state: Option<crate::methods_fold_hpo::MethodsFoldHpoState>,
+    pub native_fold_hpo_state: Option<crate::fold_hpo::NativeFoldHpoState>,
     /// Typed reference to the outcome-owned conformal state.  Keeping only a
     /// reference here prevents stale duplicate quantiles in a replay package.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1888,9 +1886,9 @@ impl ExecutionBundle {
     pub fn validate(&self) -> Result<()> {
         execution_bundle_schema_migration_policy()
             .validate_read_version(self.schema_version, &format!("bundle `{}`", self.bundle_id))?;
-        if let Some(state) = &self.methods_hpo_fold_state {
+        if let Some(state) = &self.native_fold_hpo_state {
             if self.schema_version != EXECUTION_BUNDLE_SCHEMA_VERSION
-                || self.methods_hpo_resume_state.is_some()
+                || self.native_hpo_resume_state.is_some()
             {
                 return Err(DagMlError::RuntimeValidation(
                     "fold HPO requires V2 bundle and excludes campaign HPO state".into(),
@@ -1914,11 +1912,10 @@ impl ExecutionBundle {
         validate_fingerprint("controller", &self.controller_fingerprint)?;
         if let Some(parent) = self
             .metadata
-            .get("methods_hpo_resumed_from_package_fingerprint")
+            .get("native_hpo_resumed_from_package_fingerprint")
         {
             if self.schema_version != EXECUTION_BUNDLE_SCHEMA_VERSION
-                || (self.methods_hpo_resume_state.is_none()
-                    && self.methods_hpo_fold_state.is_none())
+                || (self.native_hpo_resume_state.is_none() && self.native_fold_hpo_state.is_none())
             {
                 return Err(DagMlError::RuntimeValidation(
                     "Methods HPO parent identity requires V2 bundle resume state".into(),
@@ -1931,7 +1928,7 @@ impl ExecutionBundle {
             })?;
             validate_resume_sha256("parent package", parent)?;
         }
-        if let Some(state) = &self.methods_hpo_resume_state {
+        if let Some(state) = &self.native_hpo_resume_state {
             state.validate().map_err(|error| {
                 DagMlError::RuntimeValidation(format!(
                     "bundle `{}` has invalid Methods HPO resume state: {error}",
@@ -2182,20 +2179,20 @@ impl ExecutionBundle {
             None => None,
         };
         self.validate_selections_against_plan(plan)?;
-        if let Some(state) = &self.methods_hpo_resume_state {
+        if let Some(state) = &self.native_hpo_resume_state {
             state.validate_against_plan(plan)?;
         }
         let declared_fold = plan
             .campaign
             .metadata
-            .get("methods_hpo_operation")
+            .get("native_hpo_operation")
             .is_some_and(|raw| raw["schema_version"] == 3 && raw["scope"] == "fold");
-        if declared_fold != self.methods_hpo_fold_state.is_some() {
+        if declared_fold != self.native_fold_hpo_state.is_some() {
             return Err(DagMlError::RuntimeValidation(
                 "signed fold HPO descriptor and scoped evidence presence disagree".into(),
             ));
         }
-        if let Some(state) = &self.methods_hpo_fold_state {
+        if let Some(state) = &self.native_fold_hpo_state {
             state.validate_against_plan(plan)?;
         }
         let expected_requirements = collect_data_requirements(plan)?;
@@ -2988,8 +2985,8 @@ pub fn build_execution_bundle_with_prediction_contracts(
         refit_artifacts,
         prediction_requirements,
         prediction_caches,
-        methods_hpo_resume_state: None,
-        methods_hpo_fold_state: None,
+        native_hpo_resume_state: None,
+        native_fold_hpo_state: None,
         conformal_calibration: None,
         raw_artifact_payloads: BTreeMap::new(),
         scores: None,
@@ -3701,7 +3698,7 @@ mod tests {
         build_execution_plan("plan:bundle", graph, campaign, &registry).unwrap()
     }
 
-    fn methods_hpo_resume_state() -> MethodsHpoResumeState {
+    fn native_hpo_resume_state() -> NativeHpoResumeState {
         let node = NodeId::new("model:hpo").unwrap();
         let variant = crate::generation::VariantPlan {
             variant_id: VariantId::new("hpo:trial:1").unwrap(),
@@ -3736,9 +3733,9 @@ mod tests {
             metrics: BTreeMap::from([("rmse".to_string(), 0.25)]),
         };
         let payload = vec![1_u8, 2, 3];
-        MethodsHpoResumeState {
-            schema_version: METHODS_HPO_RESUME_STATE_SCHEMA_VERSION,
-            checkpoint: crate::hpo::N4moptCheckpointArtifact {
+        NativeHpoResumeState {
+            schema_version: NATIVE_HPO_RESUME_STATE_SCHEMA_VERSION,
+            checkpoint: crate::hpo::HpoCheckpointArtifact {
                 schema_version: crate::hpo::N4MOPT_CHECKPOINT_SCHEMA_VERSION,
                 artifact_kind: crate::hpo::N4MOPT_ARTIFACT_KIND.to_string(),
                 format: crate::hpo::N4MOPT_FORMAT.to_string(),
@@ -3750,11 +3747,11 @@ mod tests {
                     search_space_fingerprint: "a".repeat(64),
                     optimizer_fingerprint: "b".repeat(64),
                 },
-                methods_abi: "n4m:1".to_string(),
+                backend_abi: "n4m:1".to_string(),
                 payload_sha256: format!("{:x}", sha2::Sha256::digest(&payload)),
                 opaque_payload: payload,
             },
-            provenance: MethodsHpoResumeProvenance {
+            provenance: NativeHpoResumeProvenance {
                 graph_fingerprint: "d".repeat(64),
                 campaign_fingerprint: "e".repeat(64),
                 controller_fingerprint: "f".repeat(64),
@@ -3762,7 +3759,7 @@ mod tests {
                 fold_set_fingerprint: "2".repeat(64),
                 training_influence_fingerprint: "3".repeat(64),
                 relation_fingerprint: "4".repeat(64),
-                selection: MethodsHpoResumeSelection {
+                selection: NativeHpoResumeSelection {
                     selection_id: "selection:hpo".to_string(),
                     target_node_id: node.clone(),
                     producer_port: "prediction".to_string(),
@@ -3772,7 +3769,7 @@ mod tests {
             operation_id: "hpo:bundle-test".to_string(),
             controller_id: ControllerId::new("controller:hpo").unwrap(),
             target_node_id: node.clone(),
-            incumbent: MethodsHpoNativeIncumbent {
+            incumbent: NativeHpoIncumbent {
                 trial_id: 1,
                 score: 0.25,
                 metric: "rmse".to_string(),
@@ -3780,7 +3777,7 @@ mod tests {
                 variant_id: variant.variant_id.clone(),
             },
             trial_history_len: 1,
-            terminal_trials: vec![MethodsHpoTerminalEvidence {
+            terminal_trials: vec![NativeHpoTerminalEvidence {
                 trial: crate::hpo::HpoTrial {
                     id: 1,
                     ask_sequence: 1,
@@ -3796,18 +3793,18 @@ mod tests {
                 },
                 variant_id: Some(variant.variant_id.clone()),
             }],
-            completed_proposals: vec![MethodsHpoCompletedProposal {
+            completed_proposals: vec![NativeHpoCompletedProposal {
                 trial_id: 1,
                 variant: variant.clone(),
             }],
-            completed_reports: vec![MethodsHpoCompletedReport {
+            completed_reports: vec![NativeHpoCompletedReport {
                 trial_id: 1,
                 variant_id: variant.variant_id.clone(),
-                terminal_state: MethodsHpoCompletedState::Completed,
+                terminal_state: NativeHpoCompletedState::Completed,
                 score: 0.25,
                 report,
             }],
-            candidates: vec![MethodsHpoCandidateEvidence {
+            candidates: vec![NativeHpoCandidateEvidence {
                 trial_id: 1,
                 variant_id: variant.variant_id.clone(),
                 variant_label: None,
@@ -3822,7 +3819,7 @@ mod tests {
                     target_names: vec!["y".to_string()],
                 }],
                 regression_targets: vec![target.clone()],
-                oof_average: MethodsHpoOofAverage {
+                oof_average: NativeHpoOofAverage {
                     predictions: AggregatedPredictionBlock {
                         prediction_id: Some("prediction:model:hpo.avg".to_string()),
                         producer_node: node.clone(),
@@ -5773,10 +5770,10 @@ mod tests {
 
     #[test]
     fn methods_hpo_resume_state_round_trips_and_rejects_orphan_or_score_drift() {
-        let state = methods_hpo_resume_state();
+        let state = native_hpo_resume_state();
         state.validate().unwrap();
         let json = serde_json::to_string(&state).unwrap();
-        let parsed: MethodsHpoResumeState = serde_json::from_str(&json).unwrap();
+        let parsed: NativeHpoResumeState = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, state);
 
         let mut orphan = state.clone();
@@ -5795,11 +5792,11 @@ mod tests {
             .to_string()
             .contains("score/intermediate evidence is inconsistent"));
 
-        let mut failed = serde_json::to_value(methods_hpo_resume_state()).unwrap();
+        let mut failed = serde_json::to_value(native_hpo_resume_state()).unwrap();
         failed["completed_reports"][0]["terminal_state"] = serde_json::json!("failed");
-        assert!(serde_json::from_value::<MethodsHpoResumeState>(failed).is_err());
+        assert!(serde_json::from_value::<NativeHpoResumeState>(failed).is_err());
 
-        let mut uppercase_binding = methods_hpo_resume_state();
+        let mut uppercase_binding = native_hpo_resume_state();
         uppercase_binding.checkpoint.binding.optimizer_fingerprint = "A".repeat(64);
         assert!(uppercase_binding
             .validate()
@@ -5836,12 +5833,56 @@ mod tests {
             .to_string();
         assert!(error.contains("duplicate JSON object key"), "{error}");
 
-        let mut state = serde_json::to_value(methods_hpo_resume_state()).unwrap();
+        let mut state = serde_json::to_value(native_hpo_resume_state()).unwrap();
         state.as_object_mut().unwrap().insert(
             "unexpected_candidate_side_channel".to_string(),
             serde_json::json!(true),
         );
-        assert!(serde_json::from_value::<MethodsHpoResumeState>(state).is_err());
+        assert!(serde_json::from_value::<NativeHpoResumeState>(state).is_err());
+    }
+
+    #[test]
+    fn pre_move_native_hpo_keys_are_refused() {
+        let mut bundle = build_execution_bundle(
+            BundleId::new("bundle:hpo.pre-move").unwrap(),
+            &plan(),
+            None,
+            BTreeMap::new(),
+            Vec::new(),
+        )
+        .unwrap();
+        bundle.native_hpo_resume_state = Some(native_hpo_resume_state());
+        let json = serde_json::to_string(&bundle).unwrap();
+        ExecutionBundle::from_json(&json).unwrap();
+        let old_json = json.replacen(
+            "\"native_hpo_resume_state\":",
+            "\"methods_hpo_resume_state\":",
+            1,
+        );
+        let error = ExecutionBundle::from_json(&old_json)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("unknown field") && error.contains("methods_hpo_resume_state"),
+            "{error}"
+        );
+
+        let fixture =
+            include_str!("../tests/fixtures/package/archive/training_outcome_port_explicit.json");
+        let json = fixture.replacen('{', "{\"native_fold_hpo_state\":null,", 1);
+        serde_json::from_str::<crate::TrainingOutcome>(&json).unwrap();
+        let old_json = json.replacen(
+            "\"native_fold_hpo_state\":",
+            "\"methods_hpo_fold_state\":",
+            1,
+        );
+        let error = crate::TrainingOutcome::from_json(&old_json)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("unknown field") && error.contains("methods_hpo_fold_state"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -5878,7 +5919,7 @@ mod tests {
         .unwrap();
         // Older bundles without this optional metadata stay readable.
         bundle.validate().unwrap();
-        let key = "methods_hpo_resumed_from_package_fingerprint";
+        let key = "native_hpo_resumed_from_package_fingerprint";
         bundle
             .metadata
             .insert(key.into(), serde_json::json!("a".repeat(64)));
@@ -5887,7 +5928,7 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("requires V2 bundle resume state"));
-        bundle.methods_hpo_resume_state = Some(methods_hpo_resume_state());
+        bundle.native_hpo_resume_state = Some(native_hpo_resume_state());
         bundle.validate().unwrap();
         for invalid in [
             serde_json::Value::Null,

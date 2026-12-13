@@ -29,7 +29,7 @@ source override (see below). The runtime ABI check, not the crate version,
 accepts a library. Default builds leave
 that feature disabled and refuse HPO before an
 objective can be called, with the typed
-`HpoError::MethodsOptimizerFeatureDisabled`. The integration helper enables
+`HpoError::OptimizerUnavailable`. The integration helper enables
 that published feature and supplies a compiler-only native-test selector; the
 selector is not a Cargo dependency or a production route. There is no sibling
 manifest or sibling source dependency, and the registered official adapter
@@ -38,7 +38,7 @@ remains mandatory.
 ## Native PLS fold scope
 
 The explicit `n4m.pls_role_pipeline.v1` profile accepts an additive
-`metadata.methods_hpo_operation` schema 3 descriptor with `scope: "fold"`.
+`metadata.native_hpo_operation` schema 3 descriptor with `scope: "fold"`.
 Existing schema 1/2 campaign operations remain unchanged. This first fold
 slice requires REFIT and partition CV. The descriptor attests one
 `inner_fold_sets[outer_fold_id]` entry, with an explicit parent ID and complete
@@ -58,8 +58,8 @@ and indices, while `winner_params` exposes actual bool/int values for searched
 axes only.
 
 Outcome V2 and Bundle V2 carry the same optional
-[`methods_hpo_fold_state`](contracts/methods_hpo_fold_state.v1.schema.json).
-Campaign `methods_hpo_resume_state` is absent in fold mode. The state preserves
+[`native_fold_hpo_state`](contracts/native_fold_hpo_state.v1.schema.json).
+Campaign `native_hpo_resume_state` is absent in fold mode. The state preserves
 the unexpanded `base_plan`, root provenance, coordinator `relations` and
 `selected_variant_id`, plus
 `outer_scopes` sorted by outer fold ID and a required `refit_scope`. Each scope
@@ -70,18 +70,18 @@ The root selected variant names the independent REFIT winner; outer OOF rows
 retain their own fold-local effective parameter fingerprints. The root
 ScoreSet evaluates honest outer OOF, not the REFIT study's inner score.
 
-The Python JSON functions `validate_methods_hpo_fold_state_json` and
-`methods_hpo_fold_state_from_package_json` delegate validation to Rust.
+The Python JSON functions `validate_native_fold_hpo_state_json` and
+`native_fold_hpo_state_from_package_json` delegate validation to Rust.
 The typed facade supports:
 
 ```python
-state = dag_ml.methods_hpo_fold_state_from_package(package)
+state = dag_ml.native_fold_hpo_state_from_package(package)
 outer = state.to_dict()["outer_scopes"]
 refit = state.to_dict()["refit_scope"]
 ```
 
 The reader validates the containing package before returning a
-`MethodsFoldHpoState`; a missing state is an error. Its snapshots are independent
+`NativeFoldHpoState`; a missing state is an error. Its snapshots are independent
 copies, and reading performs neither FIT nor HPO. Direct standalone state
 validation is useful for metadata checks but cannot authorize resume. Resume
 requires the complete Package V2 and unchanged data, fold, group, controller,
@@ -176,7 +176,7 @@ training influence and selection policy before it asks Methods for a trial.
 
 The initial executable route is intentionally strict:
 
-- one typed `methods_hpo_operation` campaign metadata descriptor with an
+- one typed `native_hpo_operation` campaign metadata descriptor with an
   explicit operation id, target node and registered controller;
 - one portable graph operator exactly named `pls` as the target;
 - that target must resolve to `controller:methods.pls`; plugin/host model
@@ -325,14 +325,14 @@ are sorted before plan construction, while string, path and `JsonContract`
 inputs preserve their supplied representation. Increasing a trial budget does
 not authorize any change to those scientific identities.
 
-`N4moptCheckpointArtifact` is a live-session envelope for an opaque byte payload.
+`HpoCheckpointArtifact` is a live-session envelope for an opaque byte payload.
 It records a schema version, `n4m_optimizer_checkpoint` kind, `N4MOPT` format,
 and the payload-derived minimum ABI 2.2,
 the DAG-ML study/search-space binding, the Methods ABI identity, and a SHA-256
 digest. DAG-ML never decodes or mutates the payload. Restore validates the
 digest, study binding, search-space fingerprint, and Methods ABI before asking
 Methods to replay it. There is no checkpoint migration or fallback replay in
-DAG-ML. `N4moptCheckpointReference` remains a proposed archive-member
+DAG-ML. `HpoCheckpointReference` remains a proposed archive-member
 reference for future externalized checkpoint artifacts. Current bundles retain
 the validated opaque checkpoint envelope and raw N4MM model members; resume is
 performed by the official binding from that envelope.

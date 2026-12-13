@@ -43,7 +43,7 @@ final recipe. Derived campaign controls also bind checkpoint provenance.
 
 ## Native HPO version 2
 
-Campaign metadata `methods_hpo_operation` uses the existing descriptor fields
+Campaign metadata `native_hpo_operation` uses the existing descriptor fields
 plus `schema_version: 2` and the explicit `native_profile`. Parameter mappings
 are identity mappings for a nonempty subset of n_components/scale. The
 versioned profile owns the atomic scale projection; arbitrary paths are refused.

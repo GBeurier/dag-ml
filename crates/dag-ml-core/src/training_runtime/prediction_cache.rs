@@ -268,7 +268,7 @@ fn attach_oof_prediction_cache_namespaces(
         &mut [BundlePredictionCacheRecord],
         &mut [BundlePredictionCachePayload],
     ),
-    fold_hpo: Option<&crate::methods_fold_hpo::MethodsFoldHpoState>,
+    fold_hpo: Option<&crate::fold_hpo::NativeFoldHpoState>,
 ) -> Result<()> {
     let (records, payloads) = caches;
     let requirements_by_key = requirements
@@ -342,7 +342,7 @@ pub(crate) fn validate_oof_cache_namespaces(
                 seed,
                 requirement,
                 cache,
-                bundle.methods_hpo_fold_state.as_ref(),
+                bundle.native_fold_hpo_state.as_ref(),
             )?
         {
             return contract_error(
@@ -360,7 +360,7 @@ fn oof_cache_namespace_fingerprints(
     seed: u64,
     requirement: &BundlePredictionRequirement,
     record: &BundlePredictionCacheRecord,
-    fold_hpo: Option<&crate::methods_fold_hpo::MethodsFoldHpoState>,
+    fold_hpo: Option<&crate::fold_hpo::NativeFoldHpoState>,
 ) -> Result<Vec<String>> {
     let producer_plan = plan
         .node_plans

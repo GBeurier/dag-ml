@@ -617,7 +617,7 @@ mod native {
             .unwrap();
         }
         let relations: SampleRelationSet = serde_json::from_slice(RELATIONS).unwrap();
-        let x_fingerprint = methods_pls_predict_feature_content_fingerprint(&data.x).unwrap();
+        let x_fingerprint = numeric_predict_feature_content_fingerprint(&data.x).unwrap();
         // Test-provider target content is the actual serialized named target
         // matrix. TrainingDataIdentity is then built by the public owner API.
         let y_fingerprint = format!(
@@ -730,7 +730,7 @@ mod native {
                 })
                 .collect(),
         };
-        let content = methods_pls_predict_feature_content_fingerprint(&rows.x).unwrap();
+        let content = numeric_predict_feature_content_fingerprint(&rows.x).unwrap();
         let cohort = PredictCohortConstructionRequest {
             role: PredictCohortRole::Inference,
             relations: relations.clone(),
@@ -1231,7 +1231,7 @@ mod native {
         data.x.values = vec![
             3.0, 9.0, 2.0, 1.0, 5.0, 2.0, 4.0, 8.0, 1.0, 1.0, 4.0, 3.0, 2.0, 6.0, 7.0, 2.0,
         ];
-        let content = methods_pls_predict_feature_content_fingerprint(&data.x).unwrap();
+        let content = numeric_predict_feature_content_fingerprint(&data.x).unwrap();
         let relations = SampleRelationSet {
             records: data
                 .sample_ids

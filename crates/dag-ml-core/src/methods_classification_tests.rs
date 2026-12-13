@@ -413,7 +413,7 @@ fn unsafe_classifier_axes_and_forced_counts_refuse_before_optimizer_callbacks() 
 fn effective_only_classifier_parallelism_refuses_rmse_before_all_callbacks() {
     for branches in [0, 2] {
         let plan = fixed_plan(branches);
-        let request: crate::HostHpoSearchRequest = serde_json::from_value(json!({"target_node":if branches == 0 {"early"} else {"meta"},"trial_budget":2,"metric":"rmse","direction":"minimize","optimizer_descriptor":{"sampler":"random","n_jobs":2,"pruner":null,"parallel_execution":{"schema_version":1,"profile":"methods_sequential_cpu_v1","workers":2,"cpu_threads":1,"gpu_devices":[],"methods_build":{"schema_version":1,"blas":false,"openmp":false,"cuda":false}}}})).unwrap();
+        let request: crate::HostHpoSearchRequest = serde_json::from_value(json!({"target_node":if branches == 0 {"early"} else {"meta"},"trial_budget":2,"metric":"rmse","direction":"minimize","optimizer_descriptor":{"sampler":"random","n_jobs":2,"pruner":null,"parallel_execution":{"schema_version":1,"profile":"sequential_cpu_v1","workers":2,"cpu_threads":1,"gpu_devices":[],"build":{"schema_version":1,"blas":false,"openmp":false,"cuda":false}}}})).unwrap();
         // The descriptor alone is admitted: the effective graph is essential.
         assert!(request.validate_parallel_execution(2).is_ok());
         let error = crate::SequentialScheduler

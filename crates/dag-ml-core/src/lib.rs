@@ -21,6 +21,7 @@ pub mod data;
 pub mod dsl;
 pub mod error;
 pub mod fold;
+pub mod fold_hpo;
 pub mod generation;
 pub mod graph;
 pub mod hpo;
@@ -32,7 +33,6 @@ mod methods_classification_archive;
 mod methods_classification_state;
 #[cfg(feature = "methods-optimizer")]
 pub mod methods_estimator;
-pub mod methods_fold_hpo;
 #[cfg(feature = "methods-runtime-linked")]
 mod methods_linkage;
 pub mod methods_multimodal;
@@ -120,9 +120,9 @@ pub use terminal_procedure::*;
 pub use training::*;
 pub use training_runtime::*;
 
+pub use fold_hpo::*;
 pub use methods_classification::*;
 pub use methods_classification_archive::*;
-pub use methods_fold_hpo::*;
 pub use methods_multimodal::*;
 pub use methods_phase_controls::*;
 #[cfg(feature = "methods-optimizer")]

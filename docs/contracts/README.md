@@ -18,8 +18,8 @@ are omitted, preserving existing fixed-topology fingerprints. See
 
 ## Native PLS Fold HPO State V1
 
-`methods_hpo_fold_state.v1.schema.json` defines the optional closed
-`methods_hpo_fold_state` carried identically by TrainingOutcome V2 and
+`native_fold_hpo_state.v1.schema.json` defines the optional closed
+`native_fold_hpo_state` carried identically by TrainingOutcome V2 and
 ExecutionBundle V2. Existing V1 contracts and campaign HPO readers keep their
 wire shapes. The new state retains the root plan/provenance and each independent
 outer/REFIT study's complete checkpoint, trial ledger, inner folds and selected

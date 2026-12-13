@@ -57,12 +57,7 @@ fn adaptive_plan(namespace: Option<&str>, host: bool) -> ExecutionPlan {
     let trial = 3_i64;
     let objective = "a".repeat(64);
     variant.choices.insert(
-        if host {
-            "host_hpo"
-        } else {
-            "native_methods_hpo"
-        }
-        .into(),
+        if host { "host_hpo" } else { "native_hpo" }.into(),
         GenerationChoice {
             label: format!("trial:{trial}"),
             value: if host {
@@ -114,11 +109,7 @@ fn adaptive_trials_bind_their_seed_fingerprint_choices_and_trial_identity() {
         forged.variants[0].fingerprint = "f".repeat(64);
         assert!(forged.validate().is_err());
         let mut forged = original.clone();
-        let dimension = if host {
-            "host_hpo"
-        } else {
-            "native_methods_hpo"
-        };
+        let dimension = if host { "host_hpo" } else { "native_hpo" };
         forged.variants[0].choices.get_mut(dimension).unwrap().label = "trial:4".into();
         assert!(forged.validate().is_err());
         let mut forged = original;

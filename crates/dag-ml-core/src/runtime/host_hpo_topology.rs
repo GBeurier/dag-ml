@@ -427,9 +427,9 @@ mod tests {
         serde_json::from_value(json!({
             "sampler":"random", "pruner":null, "n_jobs":workers,
             "parallel_execution": {
-                "schema_version":1, "profile":"methods_sequential_cpu_v1",
+                "schema_version":1, "profile":"sequential_cpu_v1",
                 "workers":workers, "cpu_threads":1, "gpu_devices":[],
-                "methods_build":{"schema_version":1, "blas":false, "openmp":false, "cuda":false}
+                "build":{"schema_version":1, "blas":false, "openmp":false, "cuda":false}
             }
         }))
         .unwrap()
@@ -466,11 +466,11 @@ mod tests {
             ("/parallel_execution/workers", json!(true)),
             ("/parallel_execution/cpu_threads", json!(2)),
             ("/parallel_execution/gpu_devices", json!(["0"])),
-            ("/parallel_execution/methods_build/schema_version", json!(2)),
-            ("/parallel_execution/methods_build/blas", json!(true)),
-            ("/parallel_execution/methods_build/openmp", json!(true)),
-            ("/parallel_execution/methods_build/cuda", json!(true)),
-            ("/parallel_execution/methods_build/blas", json!(0)),
+            ("/parallel_execution/build/schema_version", json!(2)),
+            ("/parallel_execution/build/blas", json!(true)),
+            ("/parallel_execution/build/openmp", json!(true)),
+            ("/parallel_execution/build/cuda", json!(true)),
+            ("/parallel_execution/build/blas", json!(0)),
         ] {
             let mut document = serde_json::to_value(&valid).unwrap();
             *document.pointer_mut(path).unwrap() = value;
@@ -480,7 +480,7 @@ mod tests {
                 "accepted {path}"
             );
         }
-        for object in ["/parallel_execution", "/parallel_execution/methods_build"] {
+        for object in ["/parallel_execution", "/parallel_execution/build"] {
             let mut document = serde_json::to_value(&valid).unwrap();
             document
                 .pointer_mut(object)

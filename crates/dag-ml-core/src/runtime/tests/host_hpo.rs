@@ -1266,12 +1266,15 @@ mod typed_parallel_profile_tests {
     fn run_case(budget: u32, workers: usize, cancel: bool, failure: Option<&'static str>) {
         let (plan, _, _, mut request) = durable_host_fixture(false);
         request.trial_budget = budget;
-        request.optimizer_descriptor.extend(serde_json::from_value::<BTreeMap<String, serde_json::Value>>(json!({
-            "n_jobs":workers, "sampler":"random", "pruner":null,
-            "parallel_execution":{"schema_version":1, "profile":"methods_sequential_cpu_v1",
-                "workers":workers, "cpu_threads":1, "gpu_devices":[],
-                "methods_build":{"schema_version":1, "blas":false, "openmp":false, "cuda":false}}
-        })).unwrap());
+        request.optimizer_descriptor.extend(
+            serde_json::from_value::<BTreeMap<String, serde_json::Value>>(json!({
+                "n_jobs":workers, "sampler":"random", "pruner":null,
+                "parallel_execution":{"schema_version":1, "profile":"sequential_cpu_v1",
+                    "workers":workers, "cpu_threads":1, "gpu_devices":[],
+                    "build":{"schema_version":1, "blas":false, "openmp":false, "cuda":false}}
+            }))
+            .unwrap(),
+        );
         let first_wave = workers.min(budget as usize);
         let factory = ControllerFactory {
             barrier: Arc::new(std::sync::Barrier::new(first_wave)),

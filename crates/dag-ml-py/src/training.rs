@@ -2029,7 +2029,7 @@ fn validate_strict_methods_terminal_facade_contract(
         ));
     }
     let actual_predict_fingerprint =
-        dag_ml_core::methods_pls_predict_feature_content_fingerprint(&predict_dataset.x)?;
+        dag_ml_core::numeric_predict_feature_content_fingerprint(&predict_dataset.x)?;
     if predict_envelope.data_content_fingerprint.as_deref()
         != Some(actual_predict_fingerprint.as_str())
         || cohort.data_content_fingerprint != actual_predict_fingerprint
@@ -2105,16 +2105,16 @@ fn execute_attached_methods_terminal_prediction(
     let binding_key =
         dag_ml_core::data_binding_requirement_key(&binding.node_id, &binding.input_name);
     let data_content_fingerprint =
-        dag_ml_core::methods_pls_predict_feature_content_fingerprint(&predict_dataset.x)
+        dag_ml_core::numeric_predict_feature_content_fingerprint(&predict_dataset.x)
             .map_err(py_core_error)?;
-    let provider = dag_ml_core::MethodsPlsPredictDataProvider::new(
+    let provider = dag_ml_core::NumericPredictDataProvider::new(
         provider_controller_id().map_err(py_core_error)?,
         bindings,
         BTreeMap::from([(binding_key.clone(), predict_envelope.clone())]),
         BTreeMap::from([(
             binding_key,
-            dag_ml_core::MethodsPlsPredictInput {
-                data_content_profile: dag_ml_core::METHODS_PLS_PREDICT_CONTENT_PROFILE.to_string(),
+            dag_ml_core::NumericPredictInput {
+                data_content_profile: dag_ml_core::NUMERIC_PREDICT_CONTENT_PROFILE.to_string(),
                 data_content_fingerprint,
                 dataset: predict_dataset,
             },
@@ -2486,7 +2486,7 @@ pub(crate) fn require_native_methods_controllers(
 fn methods_hpo_controller_id(
     metadata: &BTreeMap<String, serde_json::Value>,
 ) -> dag_ml_core::Result<Option<dag_ml_core::ControllerId>> {
-    let Some(value) = metadata.get("methods_hpo_operation") else {
+    let Some(value) = metadata.get("native_hpo_operation") else {
         return Ok(None);
     };
     let controller_id = value
@@ -2964,7 +2964,7 @@ mod tests {
 
     #[cfg(feature = "methods-optimizer")]
     use dag_ml_core::{
-        methods_pls_predict_feature_content_fingerprint, NodeId, NumericMatrix, NumericView,
+        numeric_predict_feature_content_fingerprint, NodeId, NumericMatrix, NumericView,
         PortablePredictorPackage, PredictCohort, PredictCohortRole, TerminalPredictionSelector,
         TrainingReplayRequest, EXTERNAL_DATA_PLAN_ENVELOPE_SCHEMA_VERSION_V2,
         PORTABLE_PREDICTOR_PACKAGE_SCHEMA_VERSION, TRAINING_REPLAY_REQUEST_SCHEMA_VERSION,
@@ -3796,7 +3796,7 @@ mod tests {
                 cols: 3,
             };
             let wide_fingerprint =
-                methods_pls_predict_feature_content_fingerprint(&wide_matrix).unwrap();
+                numeric_predict_feature_content_fingerprint(&wide_matrix).unwrap();
             let mut wide_predict_envelope = fixture.predict_envelope.clone();
             wide_predict_envelope.data_content_fingerprint = Some(wide_fingerprint.clone());
             let cohort = wide_predict_envelope.predict_cohort.as_mut().unwrap();
@@ -4330,7 +4330,7 @@ mod tests {
         assert!(methods_hpo_controller_id(&absent).unwrap().is_none());
 
         let valid = BTreeMap::from([(
-            "methods_hpo_operation".to_string(),
+            "native_hpo_operation".to_string(),
             serde_json::json!({"study": {"controller_id": "controller:methods.hpo"}}),
         )]);
         assert_eq!(
@@ -4343,7 +4343,7 @@ mod tests {
             serde_json::json!({"study": {}}),
             serde_json::json!({"study": {"controller_id": "not canonical"}}),
         ] {
-            let metadata = BTreeMap::from([("methods_hpo_operation".to_string(), descriptor)]);
+            let metadata = BTreeMap::from([("native_hpo_operation".to_string(), descriptor)]);
             assert!(
                 methods_hpo_controller_id(&metadata).is_err(),
                 "partial or non-canonical Methods HPO descriptor must fail before registration"
@@ -5017,7 +5017,7 @@ mod tests {
             target_names: vec!["protein".to_string()],
         };
         let predict_fingerprint =
-            methods_pls_predict_feature_content_fingerprint(&predict_dataset.x).unwrap();
+            numeric_predict_feature_content_fingerprint(&predict_dataset.x).unwrap();
         let predict_relations = SampleRelationSet {
             records: vec![
                 SampleRelation::new(

@@ -2340,7 +2340,7 @@ impl PortablePredictorPackage {
                 crate::validate_methods_classifier_payload(record, bytes, &self.effective_plan)?;
             }
         }
-        if let Some(state) = &self.execution_bundle.methods_hpo_fold_state {
+        if let Some(state) = &self.execution_bundle.native_fold_hpo_state {
             if self.schema_version != PORTABLE_PREDICTOR_PACKAGE_SCHEMA_VERSION
                 || state.provenance.data_identities_fingerprint
                     != tcv1_fingerprint(&self.data_identities, "fold HPO package data identities")?

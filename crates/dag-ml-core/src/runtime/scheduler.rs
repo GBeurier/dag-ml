@@ -1261,7 +1261,7 @@ impl SequentialScheduler {
     pub fn execute_fold_hpo_fit_cv(
         &self,
         plan: &ExecutionPlan,
-        state: &crate::methods_fold_hpo::MethodsFoldHpoState,
+        state: &crate::fold_hpo::NativeFoldHpoState,
         controllers: &RuntimeControllerRegistry,
         data_provider: &dyn RuntimeDataProvider,
         ctx: &mut RunContext,
@@ -1288,14 +1288,9 @@ impl SequentialScheduler {
             node.params = scope.effective_params(&state.base_plan, &state.target_node_id)?;
             node.params_fingerprint = scope.params_fingerprint.clone();
             let mut execution = VariantExecutionSpec::from_plan(variant);
-            let choice = execution
-                .choices
-                .get_mut("native_methods_hpo")
-                .ok_or_else(|| {
-                    DagMlError::RuntimeValidation(
-                        "local HPO selected variant lacks proposal".into(),
-                    )
-                })?;
+            let choice = execution.choices.get_mut("native_hpo").ok_or_else(|| {
+                DagMlError::RuntimeValidation("local HPO selected variant lacks proposal".into())
+            })?;
             let [proposal_override] = choice.param_overrides.as_mut_slice() else {
                 return Err(DagMlError::RuntimeValidation(
                     "local HPO requires exactly one target override".into(),
@@ -3867,7 +3862,7 @@ fn validate_hpo_checkpoint_result(
     if checkpoint.artifact.binding.controller_id != hpo.controller_id.as_str()
         || checkpoint.artifact.binding.controller_id != hpo.study.controller_id
         || checkpoint.artifact.binding.study_id != hpo.study.study_id
-        || checkpoint.artifact.methods_abi != hpo.study.methods_abi
+        || checkpoint.artifact.backend_abi != hpo.study.backend_abi
     {
         return Err(DagMlError::RuntimeValidation(
             "runtime HPO checkpoint binding/controller/study does not match the active tuner"
@@ -4024,8 +4019,8 @@ mod hpo_scheduler_tests {
         EdgeContract, EdgeSpec, GraphInterface, GraphSpec, NodeSpec, PortRef, PortSchema, PortSpec,
     };
     use crate::hpo::{
-        HpoDirection, HpoMetric, HpoOptimizerConfig, HpoParameter, HpoPruner, HpoSampler,
-        HpoSearchSpace, HpoStudyBinding, MethodsHpoStudyConfig, N4moptCheckpointArtifact,
+        HpoCheckpointArtifact, HpoDirection, HpoMetric, HpoOptimizerConfig, HpoParameter,
+        HpoPruner, HpoSampler, HpoSearchSpace, HpoStudyBinding, HpoStudyConfig,
         N4MOPT_ARTIFACT_KIND, N4MOPT_CHECKPOINT_SCHEMA_VERSION, N4MOPT_FORMAT,
     };
     #[cfg(feature = "methods-optimizer-local")]
@@ -4159,7 +4154,7 @@ mod hpo_scheduler_tests {
     struct HpoTestSession {
         proposals: Vec<RuntimeHpoProposal>,
         trace: Arc<Mutex<Vec<String>>>,
-        checkpoint: N4moptCheckpointArtifact,
+        checkpoint: HpoCheckpointArtifact,
         history_len: u32,
         completed: BTreeMap<i64, f64>,
         failed: BTreeMap<i64, RuntimeHpoFailure>,
@@ -4199,7 +4194,7 @@ mod hpo_scheduler_tests {
                         variant.variant_id = VariantId::new(format!("hpo:trial:{trial_id}"))
                             .map_err(|error| DagMlError::RuntimeValidation(error.to_string()))?;
                         variant.choices.insert(
-                            "native_methods_hpo".into(),
+                            "native_hpo".into(),
                             crate::generation::GenerationChoice {
                                 label: format!("trial:{trial_id}"),
                                 value: serde_json::json!({"trial_id": trial_id}),
@@ -4231,7 +4226,7 @@ mod hpo_scheduler_tests {
                 prune_at: self.prune_at,
                 pruned: BTreeSet::new(),
                 intermediates: BTreeMap::new(),
-                checkpoint: N4moptCheckpointArtifact {
+                checkpoint: HpoCheckpointArtifact {
                     schema_version: N4MOPT_CHECKPOINT_SCHEMA_VERSION,
                     artifact_kind: N4MOPT_ARTIFACT_KIND.to_string(),
                     format: N4MOPT_FORMAT.to_string(),
@@ -4247,7 +4242,7 @@ mod hpo_scheduler_tests {
                             .map_err(|error| DagMlError::RuntimeValidation(error.to_string()))?,
                         optimizer_fingerprint: "optimizer:test".to_string(),
                     },
-                    methods_abi: context.study.methods_abi.clone(),
+                    backend_abi: context.study.backend_abi.clone(),
                     payload_sha256: format!("{:x}", Sha256::digest(&payload)),
                     opaque_payload: payload,
                 },
@@ -4316,7 +4311,7 @@ mod hpo_scheduler_tests {
             Ok(())
         }
 
-        fn checkpoint(&self) -> Result<N4moptCheckpointArtifact> {
+        fn checkpoint(&self) -> Result<HpoCheckpointArtifact> {
             self.trace.lock().unwrap().push("checkpoint".to_string());
             Ok(self.checkpoint.clone())
         }
@@ -4556,10 +4551,10 @@ mod hpo_scheduler_tests {
             target_node_id: target.clone(),
             base_variant: plan.variants[0].clone(),
             trial_budget_total: 1,
-            study: MethodsHpoStudyConfig {
+            study: HpoStudyConfig {
                 controller_id: "controller:tuner".to_string(),
                 study_id: "study:hpo.scheduler".to_string(),
-                methods_abi: "test-abi".to_string(),
+                backend_abi: "test-abi".to_string(),
                 search_space: HpoSearchSpace {
                     parameters: vec![HpoParameter::Int {
                         name: "n_components".to_string(),
@@ -5078,7 +5073,7 @@ mod hpo_scheduler_tests {
             let mut native_hpo = hpo.clone();
             native_hpo.trial_budget_total = 3;
             native_hpo.study.study_id = "study:hpo.scheduler.native".to_string();
-            native_hpo.study.methods_abi = "n4m-abi-2.2".to_string();
+            native_hpo.study.backend_abi = "n4m-abi-2.2".to_string();
             native_hpo.study.optimizer.sampler = HpoSampler::Tpe;
             native_hpo.study.optimizer.pruner = HpoPruner::Median;
             native_hpo.study.optimizer.n_startup_trials = 2;

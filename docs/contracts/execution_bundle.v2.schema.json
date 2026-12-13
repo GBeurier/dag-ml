@@ -83,17 +83,17 @@
       "default": [],
       "description": "Exactly one cache record for every prediction requirement, with complete per-fold validation coverage."
     },
-    "methods_hpo_resume_state": {
+    "native_hpo_resume_state": {
       "anyOf": [
-        { "$ref": "#/$defs/methods_hpo_resume_state" },
+        { "$ref": "#/$defs/native_hpo_resume_state" },
         { "type": "null" }
       ],
       "default": null
     },
-    "methods_hpo_fold_state": {
-      "description": "Optional complete native fold-HPO state; identical in the containing outcome and bundle. Mutually exclusive with campaign methods_hpo_resume_state under native semantic validation.",
+    "native_fold_hpo_state": {
+      "description": "Optional complete native fold-HPO state; identical in the containing outcome and bundle. Mutually exclusive with campaign native_hpo_resume_state under native semantic validation.",
       "anyOf": [
-        { "$ref": "https://github.com/GBeurier/dag-ml/schemas/methods_hpo_fold_state.v1.schema.json" },
+        { "$ref": "https://github.com/GBeurier/dag-ml/schemas/native_fold_hpo_state.v1.schema.json" },
         { "type": "null" }
       ],
       "default": null
@@ -171,9 +171,9 @@
         "calibration_fingerprint": { "$ref": "#/$defs/sha256" }
       }
     },
-    "n4mopt_checkpoint": {
+    "hpo_checkpoint": {
       "type": "object", "additionalProperties": false,
-      "required": ["schema_version", "artifact_kind", "format", "binding", "methods_abi", "opaque_payload", "payload_sha256"],
+      "required": ["schema_version", "artifact_kind", "format", "binding", "backend_abi", "opaque_payload", "payload_sha256"],
       "properties": {
         "schema_version": { "type": "integer", "const": 1 },
         "artifact_kind": { "const": "n4m_optimizer_checkpoint" },
@@ -181,7 +181,7 @@
         "abi_major": { "const": 2 },
         "abi_min_minor": { "const": 2 },
         "binding": { "$ref": "#/$defs/hpo_binding" },
-        "methods_abi": { "$ref": "#/$defs/non_empty_string" },
+        "backend_abi": { "$ref": "#/$defs/non_empty_string" },
         "opaque_payload": { "type": "array", "minItems": 1, "items": { "type": "integer", "minimum": 0, "maximum": 255 } },
         "payload_sha256": { "$ref": "#/$defs/sha256" }
       }
@@ -196,11 +196,11 @@
         "optimizer_fingerprint": { "$ref": "#/$defs/sha256" }
       }
     },
-    "methods_hpo_resume_state": {
+    "native_hpo_resume_state": {
       "type": "object", "additionalProperties": false,
       "required": ["schema_version", "checkpoint", "provenance", "operation_id", "controller_id", "target_node_id", "incumbent", "trial_history_len", "terminal_trials", "completed_proposals", "completed_reports", "candidates"],
       "properties": {
-        "schema_version": { "type": "integer", "const": 1 }, "checkpoint": { "$ref": "#/$defs/n4mopt_checkpoint" }, "provenance": { "$ref": "#/$defs/methods_hpo_resume_provenance" },
+        "schema_version": { "type": "integer", "const": 1 }, "checkpoint": { "$ref": "#/$defs/hpo_checkpoint" }, "provenance": { "$ref": "#/$defs/native_hpo_resume_provenance" },
         "operation_id": { "$ref": "#/$defs/non_empty_string" }, "controller_id": { "$ref": "#/$defs/identifier" }, "target_node_id": { "$ref": "#/$defs/identifier" }, "incumbent": { "$ref": "#/$defs/methods_hpo_native_incumbent" }, "trial_history_len": { "type": "integer", "minimum": 1 }, "terminal_trials": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/methods_hpo_terminal_evidence" } },
         "completed_proposals": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/methods_hpo_completed_proposal" } },
         "completed_reports": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/methods_hpo_completed_report" } },
@@ -240,15 +240,15 @@
       "type": "object", "additionalProperties": false, "required": ["code", "message", "retryable"],
       "properties": { "code": { "$ref": "#/$defs/non_empty_string" }, "message": { "$ref": "#/$defs/non_empty_string" }, "retryable": { "type": "boolean" } }
     },
-    "methods_hpo_resume_provenance": {
+    "native_hpo_resume_provenance": {
       "type": "object", "additionalProperties": false,
       "required": ["graph_fingerprint", "campaign_fingerprint", "controller_fingerprint", "data_identities_fingerprint", "fold_set_fingerprint", "training_influence_fingerprint", "relation_fingerprint", "selection"],
       "properties": {
         "graph_fingerprint": { "$ref": "#/$defs/sha256" }, "campaign_fingerprint": { "$ref": "#/$defs/sha256" }, "controller_fingerprint": { "$ref": "#/$defs/sha256" }, "data_identities_fingerprint": { "$ref": "#/$defs/sha256" }, "fold_set_fingerprint": { "$ref": "#/$defs/sha256" }, "training_influence_fingerprint": { "$ref": "#/$defs/sha256" }, "relation_fingerprint": { "$ref": "#/$defs/sha256" },
-        "selection": { "$ref": "#/$defs/methods_hpo_resume_selection" }
+        "selection": { "$ref": "#/$defs/native_hpo_resume_selection" }
       }
     },
-    "methods_hpo_resume_selection": {
+    "native_hpo_resume_selection": {
       "type": "object", "additionalProperties": false,
       "required": ["selection_id", "target_node_id", "producer_port", "metric"],
       "properties": { "selection_id": { "$ref": "#/$defs/identifier" }, "target_node_id": { "$ref": "#/$defs/identifier" }, "producer_port": { "$ref": "#/$defs/non_empty_string" }, "metric": { "$ref": "#/$defs/non_empty_string" } }

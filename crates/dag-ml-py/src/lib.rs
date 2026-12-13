@@ -414,17 +414,17 @@ fn validate_initial_full_refit_procedure_record_json(
 
 /// Validate complete scope evidence in Rust, without Methods execution.
 #[pyfunction]
-fn validate_methods_hpo_fold_state_json(json: &str) -> PyResult<()> {
-    validate_json::<dag_ml_core::MethodsFoldHpoState>(
+fn validate_native_fold_hpo_state_json(json: &str) -> PyResult<()> {
+    validate_json::<dag_ml_core::NativeFoldHpoState>(
         json,
-        dag_ml_core::MethodsFoldHpoState::validate,
+        dag_ml_core::NativeFoldHpoState::validate,
     )
 }
 
 /// Read scope evidence after complete containing-package validation.
 #[pyfunction]
-fn methods_hpo_fold_state_from_package_json(package_json: &str) -> PyResult<String> {
-    let state = dag_ml_core::methods_hpo_fold_state_from_package_json(package_json)
+fn native_fold_hpo_state_from_package_json(package_json: &str) -> PyResult<String> {
+    let state = dag_ml_core::native_fold_hpo_state_from_package_json(package_json)
         .map_err(py_core_error)?;
     serde_json::to_string(&state).map_err(py_serde_error)
 }
@@ -805,11 +805,11 @@ fn _dag_ml(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
         module
     )?)?;
     module.add_function(wrap_pyfunction!(
-        validate_methods_hpo_fold_state_json,
+        validate_native_fold_hpo_state_json,
         module
     )?)?;
     module.add_function(wrap_pyfunction!(
-        methods_hpo_fold_state_from_package_json,
+        native_fold_hpo_state_from_package_json,
         module
     )?)?;
     module.add_function(wrap_pyfunction!(validate_training_outcome_json, module)?)?;
@@ -965,7 +965,7 @@ fn contract_manifest() -> serde_json::Value {
             {"id": "cache_namespace", "version": 1},
             {"id": "portable_predictor_package", "version": 1},
             {"id": "training_outcome", "version": 1},
-            {"id": "methods_hpo_fold_state", "version": 1},
+            {"id": "native_fold_hpo_state", "version": 1},
             {"id": "training_replay_request", "version": 1},
             {"id": "training_replay_outcome", "version": 1},
             {"id": "conformal_presentation", "version": 1},
@@ -983,8 +983,8 @@ fn contract_manifest() -> serde_json::Value {
             "fold_set_fingerprint",
             "project_training_request",
             "validate_portable_predictor_package",
-            "validate_methods_hpo_fold_state",
-            "read_methods_hpo_fold_state",
+            "validate_native_fold_hpo_state",
+            "read_native_fold_hpo_state",
             "execute_training",
             "execute_training_replay",
             "execute_loaded_predictor_replay",
@@ -1042,8 +1042,8 @@ fn contract_manifest() -> serde_json::Value {
             "validate_initial_full_refit_package_json",
             "validate_initial_full_refit_procedure_record_json",
             "validate_training_outcome_json",
-            "validate_methods_hpo_fold_state_json",
-            "methods_hpo_fold_state_from_package_json",
+            "validate_native_fold_hpo_state_json",
+            "native_fold_hpo_state_from_package_json",
             "validate_training_replay_request_json",
             "validate_training_replay_outcome_json",
             "validate_fold_set_json",

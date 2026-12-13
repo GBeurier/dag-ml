@@ -52,11 +52,11 @@ fn genuine_role_predictor_and_standalone_child_preserve_exact_roots_and_requirem
         closure.state_members().len(),
         package.execution_bundle.refit_artifacts.len()
     );
-    for requirement in closure.methods_requirements() {
+    for requirement in closure.runtime_requirements() {
         assert_eq!(requirement.artifact_kind, "methods_role_pipeline");
         assert_eq!((requirement.abi_major, requirement.abi_min_minor), (2, 14));
     }
-    assert!(!closure.methods_requirements().is_empty());
+    assert!(!closure.runtime_requirements().is_empty());
     for state in closure.state_members() {
         let record = package
             .execution_bundle

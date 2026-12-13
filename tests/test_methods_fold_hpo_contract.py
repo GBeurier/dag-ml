@@ -14,7 +14,7 @@ from scripts.validate_contracts import build_local_schema_registry
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "https://github.com/GBeurier/dag-ml/schemas/"
-STATE_ID = BASE + "methods_hpo_fold_state.v1.schema.json"
+STATE_ID = BASE + "native_fold_hpo_state.v1.schema.json"
 
 
 @pytest.fixture(scope="module")
@@ -104,12 +104,12 @@ def test_v2_optional_state_links_are_closed_and_v1_reader_shape_is_preserved(con
     registry, schemas = contracts
     for family in ("execution_bundle", "training_outcome"):
         schema = schemas[BASE + family + ".v2.schema.json"]
-        field = schema["properties"]["methods_hpo_fold_state"]
+        field = schema["properties"]["native_fold_hpo_state"]
         assert field["anyOf"][0]["$ref"] == STATE_ID
         Draft202012Validator(field, registry=registry).validate(None)
         with pytest.raises(ValidationError):
             Draft202012Validator(field, registry=registry).validate({"schema_version": 1})
-        assert "methods_hpo_fold_state" not in schemas[BASE + family + ".v1.schema.json"]["properties"]
+        assert "native_fold_hpo_state" not in schemas[BASE + family + ".v1.schema.json"]["properties"]
     schema = schemas[STATE_ID]
     assert schema["additionalProperties"] is False
     assert {"relations", "base_plan", "provenance", "outer_scopes", "refit_scope"} <= set(schema["required"])

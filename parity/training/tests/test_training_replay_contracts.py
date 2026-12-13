@@ -52,10 +52,10 @@ def test_base_pack_remains_byte_current() -> None:
     # Current W1 bytes and its 64 artifacts are pinned independently of D4.
     pack = load_json(BASE_PACK)
     assert _sha256(BASE_PACK) == (
-        "6f2b844d1df87ce7da69aac6cfd39f501d29cb461c713896de02d5930eedff2c"
+        "4190804f7945cfc38fb37d58261784054c90dcc4f496aaeccf47d0c230ecc8e8"
     )
     assert pack["pack_checksum"] == (
-        "408539427ab9fd51ea7c844de1e22beaf5ba32362333b65d901d9d6e4ce2b139"
+        "06454cbfcb7a79e6ffeb317d775752ad6ca800f1e9bfc81799a0f13be46b72a9"
     )
     assert len(pack["artifacts"]) == 64
     assert all(
@@ -408,12 +408,12 @@ def test_all_v2_schema_families_preserve_v1_constraints_exactly() -> None:
         }:
             # This additive evidence stays optional so existing V2 payloads
             # retain their meaning, and non-null state uses the complete DTO.
-            field = "methods_hpo_fold_state"
+            field = "native_fold_hpo_state"
             assert field not in v1_root["properties"]
             assert field not in v2_document["required"]
             assert v2_document["properties"][field]["anyOf"] == [
                 {
-                    "$ref": "https://github.com/GBeurier/dag-ml/schemas/methods_hpo_fold_state.v1.schema.json"
+                    "$ref": "https://github.com/GBeurier/dag-ml/schemas/native_fold_hpo_state.v1.schema.json"
                 },
                 {"type": "null"},
             ]
@@ -899,7 +899,7 @@ def _normalize_v2_schema_delta(value: Any) -> Any:
         "schema_version",
         "producer_port",
         "cache_namespace_fingerprints",
-        "methods_hpo_fold_state",
+        "native_fold_hpo_state",
         "conformal_calibration",
         "conformal_calibration_replay",
         "node_timings",

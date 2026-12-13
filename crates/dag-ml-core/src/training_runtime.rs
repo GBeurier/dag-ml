@@ -11,13 +11,13 @@ use sha2::{Digest, Sha256};
 
 use crate::aggregation::{AggregatedPredictionBlock, ObservationPredictionBlock, PredictionUnitId};
 #[cfg(feature = "methods-optimizer")]
-use crate::bundle::MethodsHpoResumeSelection;
+use crate::bundle::NativeHpoResumeSelection;
 use crate::bundle::{
     build_aggregated_prediction_cache_payload, build_aggregated_prediction_cache_record,
     build_execution_bundle_with_prediction_contracts, build_prediction_cache_payload,
     build_prediction_cache_record, validate_prediction_cache_payload_matches_record,
     BundlePredictionCachePayload, BundlePredictionCachePayloadSet, BundlePredictionCacheRecord,
-    BundlePredictionRequirement, ExecutionBundle, MethodsHpoResumeState, RefitArtifactRecord,
+    BundlePredictionRequirement, ExecutionBundle, NativeHpoResumeState, RefitArtifactRecord,
     EXECUTION_BUNDLE_SCHEMA_VERSION, LEGACY_EXECUTION_BUNDLE_SCHEMA_VERSION,
     LEGACY_PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION, PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION,
 };
@@ -29,7 +29,7 @@ use crate::data::data_binding_requirement_key;
 use crate::error::{DagMlError, Result};
 use crate::fold::fold_set_fingerprint;
 use crate::graph::{NodeKind, PortKind};
-use crate::hpo::{methods_optimizer_preflight, MethodsHpoStudyConfig};
+use crate::hpo::{methods_optimizer_preflight, HpoStudyConfig};
 use crate::ids::{ArtifactId, BundleId, FoldId, LineageId, NodeId, RunId, SampleId, VariantId};
 use crate::metrics::{
     score_regression_aggregated_block, OofAverageBlock, RegressionMetricKind,
@@ -40,7 +40,7 @@ use crate::phase::Phase;
 use crate::plan::ExecutionPlan;
 use crate::policy::PredictionLevel;
 #[cfg(feature = "methods-optimizer")]
-use crate::replay::methods_hpo_resume_state_from_package_json;
+use crate::replay::native_hpo_resume_state_from_package_json;
 use crate::replay::{replay_request_from_outcome, TrainingReplayOutcome};
 use crate::runtime::{
     is_nested_stacking_meta_node, nested_stacking_campaign_plan, plan_oof_partition_mode,
@@ -165,9 +165,9 @@ pub struct TrainingOutcome {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conformal_calibration_replay: Option<TrainingReplayOutcome>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub methods_hpo_resume_state: Option<MethodsHpoResumeState>,
+    pub native_hpo_resume_state: Option<NativeHpoResumeState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub methods_hpo_fold_state: Option<crate::methods_fold_hpo::MethodsFoldHpoState>,
+    pub native_fold_hpo_state: Option<crate::fold_hpo::NativeFoldHpoState>,
     pub replayable_phases: Vec<Phase>,
     pub warnings: Vec<String>,
     pub diagnostics: BTreeMap<String, serde_json::Value>,
@@ -255,7 +255,7 @@ pub struct TrainingExecutionInput<'a> {
 }
 
 // Keep these implementation sections in this module's privacy scope.
-include!("training_runtime/methods_hpo.rs");
+include!("training_runtime/native_hpo.rs");
 include!("training_runtime/scheduler.rs");
 include!("training_runtime/portable_refit.rs");
 include!("training_runtime/execution.rs");

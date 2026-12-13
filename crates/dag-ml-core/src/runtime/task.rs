@@ -449,7 +449,7 @@ pub struct RuntimeHpoExecutionContext {
     pub trial_budget_total: u32,
     /// Typed native-study configuration owned by the registered tuner
     /// controller.  The scheduler never constructs or restores this study.
-    pub study: crate::hpo::MethodsHpoStudyConfig,
+    pub study: crate::hpo::HpoStudyConfig,
     /// Native search-space output name -> direct target-model parameter key.
     /// The controller converts each proposal through this explicit mapping;
     /// the scheduler only receives the resulting normal [`VariantPlan`].
@@ -457,7 +457,7 @@ pub struct RuntimeHpoExecutionContext {
     /// Optional opaque native state from a prior compatible campaign.  It is
     /// consumed only by the controller-local session factory and is never
     /// sent to scheduler workers.
-    pub resume_checkpoint: Option<crate::hpo::N4moptCheckpointArtifact>,
+    pub resume_checkpoint: Option<crate::hpo::HpoCheckpointArtifact>,
     /// Completed scheduler proposals restored with the opaque optimizer. They
     /// give a native `best()` result its stable variant identity on resume.
     pub resume_variants: BTreeMap<i64, VariantId>,
@@ -510,7 +510,7 @@ impl RuntimeHpoExecutionContext {
         }
         if self.study.controller_id.trim().is_empty()
             || self.study.study_id.trim().is_empty()
-            || self.study.methods_abi.trim().is_empty()
+            || self.study.backend_abi.trim().is_empty()
         {
             return Err(DagMlError::RuntimeValidation(
                 "runtime HPO study identity must not be empty".to_string(),
@@ -724,7 +724,7 @@ pub struct RuntimeHpoCompletedReport {
 /// native Context or Optimizer object crosses this boundary.
 #[derive(Clone, Debug)]
 pub struct RuntimeHpoCheckpointResult {
-    pub artifact: crate::hpo::N4moptCheckpointArtifact,
+    pub artifact: crate::hpo::HpoCheckpointArtifact,
     pub provenance: RuntimeHpoProvenance,
     pub operation_id: String,
     pub controller_id: ControllerId,

@@ -1019,13 +1019,13 @@ fn add_portable_methods_hpo(fixture: &mut Fixture) {
         .unwrap()
         .params = BTreeMap::from([("n_components".to_string(), serde_json::json!(1))]);
     fixture.request.campaign.metadata.insert(
-        "methods_hpo_operation".to_string(),
+        "native_hpo_operation".to_string(),
         serde_json::json!({
             "operation_id": "hpo:methods",
             "study": {
                 "controller_id": "controller:tuner.methods",
                 "study_id": "study:training.test",
-                "methods_abi": "libn4m:dev-debug",
+                "backend_abi": "libn4m:dev-debug",
                 "search_space": {
                     "parameters": [{
                         "kind": "int",
@@ -1150,7 +1150,7 @@ fn methods_hpo_descriptor_mut(fixture: &mut Fixture) -> &mut serde_json::Value {
         .request
         .campaign
         .metadata
-        .get_mut("methods_hpo_operation")
+        .get_mut("native_hpo_operation")
         .expect("portable Methods HPO fixture has its campaign operation")
 }
 
@@ -1417,14 +1417,14 @@ fn use_native_pls_phase_profile(fixture: &mut Fixture, trials: Option<u32>) {
         operation["schema_version"] = serde_json::json!(2);
         operation["native_profile"] = serde_json::json!(METHODS_PLS_ROLE_PROFILE);
         operation["trials"] = serde_json::json!(trials);
-        operation["study"]["methods_abi"] = serde_json::json!("n4m-abi-2.14");
+        operation["study"]["backend_abi"] = serde_json::json!("n4m-abi-2.14");
         operation["study"]["search_space"] = serde_json::json!({"parameters":[{"kind":"categorical","name":"scale","values":[false,true]}]});
         operation["parameter_paths"] = serde_json::json!({"scale":"scale"});
         fixture
             .request
             .campaign
             .metadata
-            .insert("methods_hpo_operation".into(), operation);
+            .insert("native_hpo_operation".into(), operation);
         let mut tuner = manifest;
         tuner.controller_id = ControllerId::new("controller:tuner.methods").unwrap();
         tuner.operator_kind = NodeKind::Tuner;
@@ -1511,7 +1511,7 @@ fn native_pls_fixed_phase_controls_validate_without_hpo_selection_influence() {
     )
     .unwrap();
     outcome.validate().unwrap();
-    assert!(outcome.methods_hpo_resume_state.is_none());
+    assert!(outcome.native_hpo_resume_state.is_none());
     // Generic SELECT records selection influence even for a fixed recipe.
     // A Fit-only patch does not independently require an HPO attestation.
     let mut without_hpo = outcome.clone();
@@ -1616,8 +1616,8 @@ fn native_fold_hpo_uses_distinct_outer_winners_and_independent_refit_raw() {
     )
     .unwrap();
     outcome.validate().unwrap();
-    let state = outcome.methods_hpo_fold_state.as_ref().unwrap();
-    assert!(outcome.methods_hpo_resume_state.is_none());
+    let state = outcome.native_fold_hpo_state.as_ref().unwrap();
+    assert!(outcome.native_hpo_resume_state.is_none());
     assert_eq!(state.outer_scopes.len(), 2);
     assert_eq!(
         state.outer_scopes[0].winner_params["scale"],
@@ -1681,12 +1681,12 @@ fn native_fold_hpo_uses_distinct_outer_winners_and_independent_refit_raw() {
     TrainingOutcome::from_json(&serde_json::to_string(&outcome).unwrap()).unwrap();
     let mut tampered = outcome.clone();
     tampered
-        .methods_hpo_fold_state
+        .native_fold_hpo_state
         .as_mut()
         .unwrap()
         .outer_scopes[0]
         .params_fingerprint = "0".repeat(64);
-    tampered.execution_bundle.methods_hpo_fold_state = tampered.methods_hpo_fold_state.clone();
+    tampered.execution_bundle.native_fold_hpo_state = tampered.native_fold_hpo_state.clone();
     resign_outcome(&mut tampered);
     assert!(tampered.validate().is_err());
 }
@@ -1714,8 +1714,8 @@ fn native_fold_hpo_outer_validation_targets_cannot_choose_its_inner_winner() {
             .unwrap()[3] += 10000.0;
     }
     let second = execute(&provider);
-    let a = &first.methods_hpo_fold_state.as_ref().unwrap().outer_scopes[0];
-    let b = &second.methods_hpo_fold_state.as_ref().unwrap().outer_scopes[0];
+    let a = &first.native_fold_hpo_state.as_ref().unwrap().outer_scopes[0];
+    let b = &second.native_fold_hpo_state.as_ref().unwrap().outer_scopes[0];
     assert_eq!(a.winner_params, b.winner_params);
     assert_eq!(
         a.resume_state.completed_reports,
@@ -1740,7 +1740,7 @@ fn native_fold_hpo_refit_override_changes_raw_recipe_without_changing_inner_sele
     };
     let baseline = execute(&fixture);
     let winner = baseline
-        .methods_hpo_fold_state
+        .native_fold_hpo_state
         .as_ref()
         .unwrap()
         .refit_scope
@@ -1760,7 +1760,7 @@ fn native_fold_hpo_refit_override_changes_raw_recipe_without_changing_inner_sele
     }];
     rebuild(&mut fixture);
     let overridden = execute(&fixture);
-    let state = overridden.methods_hpo_fold_state.as_ref().unwrap();
+    let state = overridden.native_fold_hpo_state.as_ref().unwrap();
     assert_eq!(
         state.refit_scope.winner_params["scale"],
         serde_json::json!(winner)
@@ -1803,7 +1803,7 @@ fn native_fold_hpo_missing_root_target_is_a_contract_error_without_panicking() {
         .unwrap();
     let state = package
         .execution_bundle
-        .methods_hpo_fold_state
+        .native_fold_hpo_state
         .as_mut()
         .unwrap();
     state.target_node_id = node("model:absent");
@@ -1811,7 +1811,7 @@ fn native_fold_hpo_missing_root_target_is_a_contract_error_without_panicking() {
         .base_plan
         .campaign
         .metadata
-        .get_mut("methods_hpo_operation")
+        .get_mut("native_hpo_operation")
         .unwrap()["target_node_id"] = serde_json::json!("model:absent");
     state.base_plan.campaign_fingerprint = legacy_serde_fingerprint(&state.base_plan.campaign);
     state.provenance.selection.target_node_id = state.target_node_id.clone();
@@ -1822,7 +1822,7 @@ fn native_fold_hpo_missing_root_target_is_a_contract_error_without_panicking() {
         let mut campaign = plan.campaign.clone();
         let operation = campaign
             .metadata
-            .get_mut("methods_hpo_operation")
+            .get_mut("native_hpo_operation")
             .unwrap()
             .as_object_mut()
             .unwrap();
@@ -1837,7 +1837,7 @@ fn native_fold_hpo_missing_root_target_is_a_contract_error_without_panicking() {
         .chain(std::iter::once(&mut state.refit_scope))
     {
         let plan =
-            methods_fold_hpo_study_plan(&state.base_plan, &scope.scope_id, &scope.inner_fold_set)
+            native_fold_hpo_study_plan(&state.base_plan, &scope.scope_id, &scope.inner_fold_set)
                 .unwrap();
         scope.scope_plan_fingerprint = legacy_serde_fingerprint(&plan);
         scope.resume_state.provenance.campaign_fingerprint = campaign_fingerprint(&plan);
@@ -1850,7 +1850,7 @@ fn native_fold_hpo_missing_root_target_is_a_contract_error_without_panicking() {
     assert!(error.contains("root target is absent"), "{error}");
     package.package_fingerprint = package.compute_fingerprint().unwrap();
     let json = serde_json::to_string(&package).unwrap();
-    let read = std::panic::catch_unwind(|| methods_hpo_fold_state_from_package_json(&json));
+    let read = std::panic::catch_unwind(|| native_fold_hpo_state_from_package_json(&json));
     let error = read
         .expect("public package reader must not panic")
         .unwrap_err()
@@ -1896,33 +1896,33 @@ fn native_fold_hpo_complete_package_resume_matches_fresh_studies_and_refuses_sco
     let mut wire = serde_json::to_value(&package).unwrap();
     wire.sort_all_objects();
     let package: PortablePredictorPackage = serde_json::from_value(wire).unwrap();
-    methods_hpo_fold_state_from_package_json(&serde_json::to_string(&package).unwrap()).unwrap();
+    native_fold_hpo_state_from_package_json(&serde_json::to_string(&package).unwrap()).unwrap();
     let resumed = execute(8, Some(&package));
     assert_eq!(
-        resumed.execution_bundle.metadata["methods_hpo_resumed_from_package_fingerprint"],
+        resumed.execution_bundle.metadata["native_hpo_resumed_from_package_fingerprint"],
         serde_json::json!(package.package_fingerprint)
     );
     let fresh = execute(8, None);
     assert_eq!(resumed.selected_variant_id, fresh.selected_variant_id);
     assert_eq!(resumed.oof_averages, fresh.oof_averages);
     for (a, b) in resumed
-        .methods_hpo_fold_state
+        .native_fold_hpo_state
         .as_ref()
         .unwrap()
         .outer_scopes
         .iter()
         .chain(std::iter::once(
-            &resumed.methods_hpo_fold_state.as_ref().unwrap().refit_scope,
+            &resumed.native_fold_hpo_state.as_ref().unwrap().refit_scope,
         ))
         .zip(
             fresh
-                .methods_hpo_fold_state
+                .native_fold_hpo_state
                 .as_ref()
                 .unwrap()
                 .outer_scopes
                 .iter()
                 .chain(std::iter::once(
-                    &fresh.methods_hpo_fold_state.as_ref().unwrap().refit_scope,
+                    &fresh.native_fold_hpo_state.as_ref().unwrap().refit_scope,
                 )),
         )
     {
@@ -1937,14 +1937,14 @@ fn native_fold_hpo_complete_package_resume_matches_fresh_studies_and_refuses_sco
     let mut swapped = package.clone();
     let state = swapped
         .execution_bundle
-        .methods_hpo_fold_state
+        .native_fold_hpo_state
         .as_mut()
         .unwrap();
     let previous = state.outer_scopes[0].resume_state.clone();
     state.outer_scopes[0].resume_state = state.outer_scopes[1].resume_state.clone();
     state.outer_scopes[1].resume_state = previous;
     swapped.package_fingerprint = swapped.compute_fingerprint().unwrap();
-    let error = methods_hpo_fold_state_from_package_json(&serde_json::to_string(&swapped).unwrap())
+    let error = native_fold_hpo_state_from_package_json(&serde_json::to_string(&swapped).unwrap())
         .unwrap_err()
         .to_string();
     assert!(
@@ -1963,11 +1963,11 @@ fn native_fold_hpo_explicit_folds_refuse_leak_group_drift_and_identity_collision
     fixture.request = serde_json::from_value(wire).unwrap();
     rebuild(&mut fixture);
     let plan = fixture.request.project().unwrap().plan;
-    let raw = &plan.campaign.metadata["methods_hpo_operation"];
+    let raw = &plan.campaign.metadata["native_hpo_operation"];
     let inner: BTreeMap<FoldId, NestedFoldSet> =
         serde_json::from_value(raw["inner_fold_sets"].clone()).unwrap();
     let refit: FoldSet = serde_json::from_value(raw["refit_inner_fold_set"].clone()).unwrap();
-    validate_methods_fold_hpo_folds(&plan, &inner, &refit).unwrap();
+    validate_native_fold_hpo_folds(&plan, &inner, &refit).unwrap();
     let mut leaking = inner.clone();
     leaking
         .values_mut()
@@ -1976,13 +1976,13 @@ fn native_fold_hpo_explicit_folds_refuse_leak_group_drift_and_identity_collision
         .inner_fold_set
         .sample_ids
         .push(sample("sample:1"));
-    assert!(validate_methods_fold_hpo_folds(&plan, &leaking, &refit).is_err());
+    assert!(validate_native_fold_hpo_folds(&plan, &leaking, &refit).is_err());
     let mut collision = inner.clone();
     let existing = collision.values().next().unwrap().inner_fold_set.folds[0]
         .fold_id
         .clone();
     collision.values_mut().nth(1).unwrap().inner_fold_set.folds[0].fold_id = existing;
-    assert!(validate_methods_fold_hpo_folds(&plan, &collision, &refit).is_err());
+    assert!(validate_native_fold_hpo_folds(&plan, &collision, &refit).is_err());
     let mut grouped = plan.clone();
     let root = grouped.fold_set.as_mut().unwrap();
     root.sample_groups = root
@@ -1991,13 +1991,13 @@ fn native_fold_hpo_explicit_folds_refuse_leak_group_drift_and_identity_collision
         .enumerate()
         .map(|(i, id)| (id.clone(), GroupId::new(format!("group:{i}")).unwrap()))
         .collect();
-    assert!(validate_methods_fold_hpo_folds(&grouped, &inner, &refit).is_err());
+    assert!(validate_native_fold_hpo_folds(&grouped, &inner, &refit).is_err());
     let first = inner.values().next().unwrap();
-    let scope_id = methods_fold_hpo_scope_id(
+    let scope_id = native_fold_hpo_scope_id(
         raw["operation_id"].as_str().unwrap(),
         Some(&first.parent_outer_fold_id),
     );
-    let scoped = methods_fold_hpo_study_plan(&plan, &scope_id, &first.inner_fold_set).unwrap();
+    let scoped = native_fold_hpo_study_plan(&plan, &scope_id, &first.inner_fold_set).unwrap();
     scoped.validate().unwrap();
     let mut wire = serde_json::to_value(&scoped).unwrap();
     wire.sort_all_objects();
@@ -2040,7 +2040,7 @@ fn native_pls_scale_ties_preserve_native_incumbent_and_resume_matches_full_budge
     let full = execute(6, None);
     for outcome in [&resumed, &full] {
         outcome.validate().unwrap();
-        let state = outcome.methods_hpo_resume_state.as_ref().unwrap();
+        let state = outcome.native_hpo_resume_state.as_ref().unwrap();
         state.validate().unwrap();
         assert_eq!(state.trial_history_len, 6);
         assert_eq!(state.completed_reports.len(), 6);
@@ -2069,10 +2069,10 @@ fn native_pls_scale_ties_preserve_native_incumbent_and_resume_matches_full_budge
     }
     assert_eq!(resumed.selected_variant_id, full.selected_variant_id);
     assert_eq!(resumed.oof_averages, full.oof_averages);
-    let resumed_state = resumed.methods_hpo_resume_state.as_ref().unwrap();
-    let full_state = full.methods_hpo_resume_state.as_ref().unwrap();
+    let resumed_state = resumed.native_hpo_resume_state.as_ref().unwrap();
+    let full_state = full.native_hpo_resume_state.as_ref().unwrap();
     assert_eq!(resumed_state.incumbent, full_state.incumbent);
-    let normalize_durations = |entries: &[MethodsHpoTerminalEvidence]| {
+    let normalize_durations = |entries: &[NativeHpoTerminalEvidence]| {
         let mut entries = entries.to_vec();
         for entry in &mut entries {
             assert!(entry.trial.duration.is_finite() && entry.trial.duration >= 0.0);
@@ -2129,7 +2129,7 @@ fn target_free_methods_provider(
     fixture: &Fixture,
     source: &TrainingOutcome,
     mut envelopes: BTreeMap<String, ExternalDataPlanEnvelope>,
-) -> MethodsPlsPredictDataProvider {
+) -> NumericPredictDataProvider {
     let source_provider = provider(fixture);
     let binding = source
         .effective_plan
@@ -2182,20 +2182,20 @@ fn target_free_methods_provider(
         y: None,
         target_names: vec!["protein".to_string()],
     };
-    let data_content_fingerprint = methods_pls_predict_feature_content_fingerprint(&dataset.x)
+    let data_content_fingerprint = numeric_predict_feature_content_fingerprint(&dataset.x)
         .expect("target-free Methods PLS rows have a canonical content fingerprint");
     envelopes
         .get_mut(&key)
         .expect("target-free replay envelope covers the Methods x binding")
         .data_content_fingerprint = Some(data_content_fingerprint.clone());
-    MethodsPlsPredictDataProvider::new(
+    NumericPredictDataProvider::new(
         ControllerId::new("controller:data.provider").unwrap(),
         bindings,
         envelopes,
         BTreeMap::from([(
             key,
-            MethodsPlsPredictInput {
-                data_content_profile: METHODS_PLS_PREDICT_CONTENT_PROFILE.to_string(),
+            NumericPredictInput {
+                data_content_profile: NUMERIC_PREDICT_CONTENT_PROFILE.to_string(),
                 data_content_fingerprint,
                 dataset,
             },
@@ -3291,7 +3291,7 @@ fn native_methods_hpo_runs_inside_training_and_refits_the_selected_pls_once() {
         .iter()
         .any(|record| record.artifact.kind == "n4m_model"));
     let resume_state = outcome
-        .methods_hpo_resume_state
+        .native_hpo_resume_state
         .as_ref()
         .expect("native HPO persists its complete resumable state in the outcome");
     resume_state.validate().unwrap();
@@ -3333,7 +3333,7 @@ fn native_methods_hpo_runs_inside_training_and_refits_the_selected_pls_once() {
     assert_eq!(resume_state.operation_id, "hpo:methods");
     assert_eq!(resume_state.target_node_id, node("model:base"));
     assert_eq!(
-        outcome.execution_bundle.methods_hpo_resume_state.as_ref(),
+        outcome.execution_bundle.native_hpo_resume_state.as_ref(),
         Some(resume_state)
     );
     assert!(outcome
@@ -3345,8 +3345,8 @@ fn native_methods_hpo_runs_inside_training_and_refits_the_selected_pls_once() {
     // durable outcome rather than any in-memory optimizer state.
     let replayed = TrainingOutcome::from_json(&serde_json::to_string(&outcome).unwrap()).unwrap();
     assert_eq!(
-        replayed.methods_hpo_resume_state,
-        outcome.methods_hpo_resume_state
+        replayed.native_hpo_resume_state,
+        outcome.native_hpo_resume_state
     );
     assert_eq!(
         outcome.effective_plan.node_plans[&node("model:base")].params["n_components"],
@@ -3376,7 +3376,7 @@ fn native_methods_hpo_training_resume_keeps_selected_rerun_reports_identical() {
         )
         .unwrap();
     let first_resume_state = first
-        .methods_hpo_resume_state
+        .native_hpo_resume_state
         .as_ref()
         .expect("initial native HPO outcome must persist resume state");
     assert_eq!(
@@ -3415,7 +3415,7 @@ fn native_methods_hpo_training_resume_keeps_selected_rerun_reports_identical() {
     )
     .expect("checkpoint resume must preserve selected rerun evidence");
     let resumed_resume_state = resumed
-        .methods_hpo_resume_state
+        .native_hpo_resume_state
         .as_ref()
         .expect("resumed native HPO outcome must persist resume state");
     assert_eq!(
@@ -3528,7 +3528,7 @@ fn native_methods_hpo_training_resume_keeps_selected_rerun_reports_identical() {
         &mut uninterrupted_store,
     )
     .unwrap();
-    let uninterrupted_resume_state = uninterrupted.methods_hpo_resume_state.as_ref().unwrap();
+    let uninterrupted_resume_state = uninterrupted.native_hpo_resume_state.as_ref().unwrap();
     assert_eq!(
         resumed_resume_state.trial_history_len,
         uninterrupted_resume_state.trial_history_len
@@ -3574,7 +3574,7 @@ fn native_methods_hpo_resume_merges_new_completed_evidence_before_validation() {
     )
     .expect("initial two-trial TPE/Median campaign");
     let initial_resume = initial
-        .methods_hpo_resume_state
+        .native_hpo_resume_state
         .as_ref()
         .expect("initial campaign persists resume evidence")
         .clone();
@@ -3619,7 +3619,7 @@ fn native_methods_hpo_resume_merges_new_completed_evidence_before_validation() {
     )
     .expect("resumed campaign merges old and fresh completed evidence");
     let resumed_resume = resumed
-        .methods_hpo_resume_state
+        .native_hpo_resume_state
         .as_ref()
         .expect("resumed campaign persists merged evidence");
     resumed_resume.validate().unwrap();
@@ -3708,7 +3708,7 @@ fn native_methods_hpo_tpe_median_operation_preserves_terminal_ledger_through_pac
     )
     .expect("unpruned TPE baseline evaluates the third PLS component");
     let baseline_trials = &baseline
-        .methods_hpo_resume_state
+        .native_hpo_resume_state
         .as_ref()
         .expect("baseline preserves native terminal evidence")
         .terminal_trials;
@@ -3828,7 +3828,7 @@ fn native_methods_hpo_tpe_median_operation_preserves_terminal_ledger_through_pac
     .expect("TPE/Median package resume must execute through the scheduler");
     resumed.validate().unwrap();
     let resumed_ledger = &resumed
-        .methods_hpo_resume_state
+        .native_hpo_resume_state
         .as_ref()
         .expect("resumed operation persists its terminal native ledger")
         .terminal_trials;
@@ -3858,7 +3858,7 @@ fn native_methods_hpo_tpe_median_operation_preserves_terminal_ledger_through_pac
     // the selected variant is refit once after (never inside) optimization.
     assert_eq!(resumed.execution_bundle.selections.len(), 1);
     let decision = resumed.execution_bundle.selections.values().next().unwrap();
-    let incumbent = &resumed.methods_hpo_resume_state.as_ref().unwrap().incumbent;
+    let incumbent = &resumed.native_hpo_resume_state.as_ref().unwrap().incumbent;
     assert_eq!(
         decision.selected_candidate_id,
         incumbent.variant_id.as_str()
@@ -3889,15 +3889,15 @@ fn native_methods_hpo_tpe_median_operation_preserves_terminal_ledger_through_pac
         &mut uninterrupted_store,
     )
     .expect("uninterrupted TPE/Median native HPO operation");
-    let uninterrupted_resume = uninterrupted.methods_hpo_resume_state.as_ref().unwrap();
-    let resumed_resume = resumed.methods_hpo_resume_state.as_ref().unwrap();
+    let uninterrupted_resume = uninterrupted.native_hpo_resume_state.as_ref().unwrap();
+    let resumed_resume = resumed.native_hpo_resume_state.as_ref().unwrap();
     // Native wall-clock duration is observability rather than semantic optimizer
     // identity: two independently executed, otherwise identical TPE runs have
     // distinct elapsed times. Every durable trial is still required to carry a
     // finite non-negative duration; compare all remaining terminal evidence
     // exactly, including IDs, ordering, parameters, statuses, scores,
     // intermediates, structured failures, and variant identity.
-    let semantic_ledger = |ledger: &Vec<dag_ml_core::MethodsHpoTerminalEvidence>| {
+    let semantic_ledger = |ledger: &Vec<dag_ml_core::NativeHpoTerminalEvidence>| {
         let mut semantic = ledger.clone();
         for entry in &mut semantic {
             assert!(
@@ -4187,8 +4187,8 @@ fn native_methods_hpo_replay_hydrates_n4mm_from_json_bundle_in_fresh_controller(
         .unwrap()
         .portable_prediction_caches
         .is_none());
-    assert!(!closure.methods_requirements().is_empty());
-    for requirement in closure.methods_requirements() {
+    assert!(!closure.runtime_requirements().is_empty());
+    for requirement in closure.runtime_requirements() {
         assert_eq!(requirement.artifact_kind, "n4m_model");
         assert_eq!(requirement.abi_major, 2);
     }
@@ -4334,7 +4334,7 @@ fn native_methods_pipeline_round_trips_native_facets_into_fresh_predict() {
     let facets = native_training_facets(&source, &package)
         .expect("pipeline Package V2 closes its native scientific facets");
     let closure = native_fixture_closure(&facets, "model");
-    let requirement = closure.methods_requirements().first().unwrap();
+    let requirement = closure.runtime_requirements().first().unwrap();
     assert_eq!(requirement.artifact_kind, "n4m_model");
     assert_eq!(
         requirement.abi_min_minor,
@@ -8011,8 +8011,8 @@ fn standalone_contract_readers_reject_serde_positional_struct_wires() {
         ("refit_artifacts", serde_json::json!([])),
         ("prediction_requirements", serde_json::json!([])),
         ("prediction_caches", serde_json::json!([])),
-        ("methods_hpo_resume_state", serde_json::Value::Null),
-        ("methods_hpo_fold_state", serde_json::Value::Null),
+        ("native_hpo_resume_state", serde_json::Value::Null),
+        ("native_fold_hpo_state", serde_json::Value::Null),
         ("conformal_calibration", serde_json::Value::Null),
         ("raw_artifact_payloads", serde_json::json!({})),
         ("scores", serde_json::Value::Null),
@@ -8528,7 +8528,7 @@ mod xl03_native_refit_families {
         assert_eq!(&facets.members[&state.member_path], raw);
         assert_eq!(state.sha256, content_hash_bytes(raw));
         let requirement = closure
-            .methods_requirements()
+            .runtime_requirements()
             .iter()
             .find(|requirement| requirement.artifact_id == record.artifact.id)
             .unwrap();
@@ -8562,7 +8562,7 @@ mod xl03_native_refit_families {
             values: vec![3.25, 8.0, 6.25, 28.0],
         };
         envelopes.get_mut(&key).unwrap().data_content_fingerprint =
-            Some(methods_pls_predict_feature_content_fingerprint(&x).unwrap());
+            Some(numeric_predict_feature_content_fingerprint(&x).unwrap());
         envelopes.get_mut(&key).unwrap().target_content_fingerprint = None;
         let inputs = BTreeMap::from([(
             key,
@@ -8734,7 +8734,7 @@ mod xl03_native_refit_families {
 #[cfg(feature = "methods-optimizer-local")]
 #[test]
 fn native_methods_hpo_chained_resume_binds_immediate_parent_without_nested_packages() {
-    let key = "methods_hpo_resumed_from_package_fingerprint";
+    let key = "native_hpo_resumed_from_package_fingerprint";
     let mut parent: Option<PortablePredictorPackage> = None;
     let mut baseline_size = 0;
     for (generation, budget) in (2_u32..=5).enumerate() {
@@ -8757,7 +8757,7 @@ fn native_methods_hpo_chained_resume_binds_immediate_parent_without_nested_packa
             &mut store,
         )
         .unwrap();
-        let state = outcome.methods_hpo_resume_state.as_ref().unwrap();
+        let state = outcome.native_hpo_resume_state.as_ref().unwrap();
         assert_eq!(state.trial_history_len, budget);
         if let Some(previous) = &parent {
             assert_eq!(
@@ -8766,7 +8766,7 @@ fn native_methods_hpo_chained_resume_binds_immediate_parent_without_nested_packa
             );
             let old = previous
                 .execution_bundle
-                .methods_hpo_resume_state
+                .native_hpo_resume_state
                 .as_ref()
                 .unwrap();
             assert_eq!(

@@ -495,8 +495,8 @@ pub(crate) fn validate_domain_outcome(
         || !outcome.ensemble_averages.is_empty()
         || outcome.conformal_calibration.is_some()
         || outcome.conformal_calibration_replay.is_some()
-        || outcome.methods_hpo_resume_state.is_some()
-        || outcome.methods_hpo_fold_state.is_some()
+        || outcome.native_hpo_resume_state.is_some()
+        || outcome.native_fold_hpo_state.is_some()
         || outcome.outputs.len() != 1
         || outcome.outputs[0].binding.prediction_source
             != crate::training::PredictionSource::FinalRefit

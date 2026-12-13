@@ -1,6 +1,6 @@
 //! Portable, scope-bound evidence for native local HPO. No numerical work lives here.
 
-use crate::bundle::{MethodsHpoResumeProvenance, MethodsHpoResumeState};
+use crate::bundle::{NativeHpoResumeProvenance, NativeHpoResumeState};
 use crate::campaign::stable_json_fingerprint;
 use crate::error::{DagMlError, Result};
 use crate::fold::{FoldPartitionMode, FoldSet, NestedFoldSet};
@@ -16,7 +16,7 @@ fn invalid(message: impl Into<String>) -> DagMlError {
 }
 
 /// Immutable input folds, supplied structurally by the public splitter adapter.
-pub fn validate_methods_fold_hpo_folds(
+pub fn validate_native_fold_hpo_folds(
     plan: &ExecutionPlan,
     inner: &BTreeMap<FoldId, NestedFoldSet>,
     refit: &FoldSet,
@@ -93,7 +93,7 @@ fn validate_study_universe(
 }
 
 /// Scope identities are explicit; readers never infer parents from fold names.
-pub fn methods_fold_hpo_scope_id(operation: &str, outer: Option<&FoldId>) -> String {
+pub fn native_fold_hpo_scope_id(operation: &str, outer: Option<&FoldId>) -> String {
     match outer {
         Some(fold) => format!("{operation}:scope:fit_cv:{fold}"),
         None => format!("{operation}:scope:refit"),
@@ -101,7 +101,7 @@ pub fn methods_fold_hpo_scope_id(operation: &str, outer: Option<&FoldId>) -> Str
 }
 
 /// Coordinator identities only. Numerical buffers remain provider-owned.
-pub fn methods_fold_hpo_scope_relations(
+pub fn native_fold_hpo_scope_relations(
     root: &crate::relation::SampleRelationSet,
     folds: &FoldSet,
 ) -> crate::relation::SampleRelationSet {
@@ -117,7 +117,7 @@ pub fn methods_fold_hpo_scope_relations(
 }
 
 /// Reconstruct the exact inner-study plan from the attested root plan.
-pub fn methods_fold_hpo_study_plan(
+pub fn native_fold_hpo_study_plan(
     base: &ExecutionPlan,
     scope_id: &str,
     folds: &FoldSet,
@@ -134,7 +134,7 @@ pub fn methods_fold_hpo_study_plan(
     let operation = plan
         .campaign
         .metadata
-        .get_mut("methods_hpo_operation")
+        .get_mut("native_hpo_operation")
         .ok_or_else(|| invalid("missing signed operation"))?;
     let raw = operation
         .as_object_mut()
@@ -168,7 +168,7 @@ pub fn methods_fold_hpo_study_plan(
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MethodsFoldHpoScopeState {
+pub struct NativeFoldHpoScopeState {
     pub scope_id: String,
     pub phase: Phase,
     pub outer_fold_id: Option<FoldId>,
@@ -177,24 +177,24 @@ pub struct MethodsFoldHpoScopeState {
     pub winner_variant_id: VariantId,
     pub winner_params: BTreeMap<String, Value>,
     pub params_fingerprint: String,
-    pub resume_state: MethodsHpoResumeState,
+    pub resume_state: NativeHpoResumeState,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MethodsFoldHpoState {
+pub struct NativeFoldHpoState {
     pub schema_version: u32,
     pub operation_id: String,
     pub target_node_id: NodeId,
     pub base_plan: ExecutionPlan,
     pub selected_variant_id: VariantId,
-    pub provenance: MethodsHpoResumeProvenance,
+    pub provenance: NativeHpoResumeProvenance,
     pub relations: crate::relation::SampleRelationSet,
-    pub outer_scopes: Vec<MethodsFoldHpoScopeState>,
-    pub refit_scope: MethodsFoldHpoScopeState,
+    pub outer_scopes: Vec<NativeFoldHpoScopeState>,
+    pub refit_scope: NativeFoldHpoScopeState,
 }
 
-impl MethodsFoldHpoScopeState {
+impl NativeFoldHpoScopeState {
     pub fn effective_params(
         &self,
         base: &ExecutionPlan,
@@ -211,7 +211,7 @@ impl MethodsFoldHpoScopeState {
     }
     fn validate_for(
         &self,
-        state: &MethodsFoldHpoState,
+        state: &NativeFoldHpoState,
         folds: &FoldSet,
         outer: Option<&FoldId>,
     ) -> Result<()> {
@@ -223,8 +223,8 @@ impl MethodsFoldHpoScopeState {
             .node_plans
             .get(&state.target_node_id)
             .ok_or_else(|| invalid("root target is absent from the base plan"))?;
-        let scope_id = methods_fold_hpo_scope_id(&state.operation_id, outer);
-        let plan = methods_fold_hpo_study_plan(&state.base_plan, &scope_id, folds)?;
+        let scope_id = native_fold_hpo_scope_id(&state.operation_id, outer);
+        let plan = native_fold_hpo_study_plan(&state.base_plan, &scope_id, folds)?;
         if self.scope_id != scope_id
             || self.outer_fold_id.as_ref() != outer
             || self.phase
@@ -241,11 +241,10 @@ impl MethodsFoldHpoScopeState {
             ));
         }
         self.resume_state.validate_against_plan(&plan)?;
-        let relations = methods_fold_hpo_scope_relations(&state.relations, folds);
+        let relations = native_fold_hpo_scope_relations(&state.relations, folds);
         crate::admit_fold_set(folds, Some(&relations), &plan.campaign.leakage_policies())?;
-        let raw = &plan.campaign.metadata["methods_hpo_operation"];
-        let study: crate::hpo::MethodsHpoStudyConfig =
-            serde_json::from_value(raw["study"].clone())?;
+        let raw = &plan.campaign.metadata["native_hpo_operation"];
+        let study: crate::hpo::HpoStudyConfig = serde_json::from_value(raw["study"].clone())?;
         let paths: BTreeMap<String, String> =
             serde_json::from_value(raw["parameter_paths"].clone())?;
         if target.controller_id.as_str()
@@ -287,7 +286,7 @@ impl MethodsFoldHpoScopeState {
             .search_space_fingerprint
             != search_fingerprint
             || self.resume_state.checkpoint.binding.optimizer_fingerprint != optimizer_fingerprint
-            || self.resume_state.checkpoint.methods_abi != study.methods_abi
+            || self.resume_state.checkpoint.backend_abi != study.backend_abi
             || u64::from(self.resume_state.trial_history_len) > raw["trials"].as_u64().unwrap_or(0)
         {
             return Err(invalid(
@@ -339,7 +338,7 @@ impl MethodsFoldHpoScopeState {
             }
             let mut expected = base_variant.clone();
             expected.choices.insert(
-                "native_methods_hpo".into(),
+                "native_hpo".into(),
                 crate::generation::GenerationChoice {
                     label: format!("trial:{}", proposal.trial_id),
                     value: serde_json::json!({"trial_id":proposal.trial_id}),
@@ -373,7 +372,7 @@ impl MethodsFoldHpoScopeState {
         let choice = proposal
             .variant
             .choices
-            .get("native_methods_hpo")
+            .get("native_hpo")
             .ok_or_else(|| invalid("winner lacks typed native parameters"))?;
         let [overrides] = choice.param_overrides.as_slice() else {
             return Err(invalid("winner parameter ownership is ambiguous"));
@@ -414,7 +413,7 @@ impl MethodsFoldHpoScopeState {
                 .iter()
                 .find(|p| p.trial_id == candidate.trial_id)
                 .ok_or_else(|| invalid("candidate is orphaned"))?;
-            let params = proposed.variant.choices["native_methods_hpo"].param_overrides[0]
+            let params = proposed.variant.choices["native_hpo"].param_overrides[0]
                 .params
                 .clone();
             let mut effective = target.params.clone();
@@ -468,14 +467,14 @@ impl MethodsFoldHpoScopeState {
     }
 }
 
-impl MethodsFoldHpoState {
+impl NativeFoldHpoState {
     pub fn validate(&self) -> Result<()> {
         self.base_plan.validate()?;
         let raw = self
             .base_plan
             .campaign
             .metadata
-            .get("methods_hpo_operation")
+            .get("native_hpo_operation")
             .ok_or_else(|| invalid("base plan lacks operation"))?;
         if self.schema_version != 1
             || raw["schema_version"] != 3
@@ -495,7 +494,7 @@ impl MethodsFoldHpoState {
         let inner: BTreeMap<FoldId, NestedFoldSet> =
             serde_json::from_value(raw["inner_fold_sets"].clone())?;
         let refit: FoldSet = serde_json::from_value(raw["refit_inner_fold_set"].clone())?;
-        validate_methods_fold_hpo_folds(&self.base_plan, &inner, &refit)?;
+        validate_native_fold_hpo_folds(&self.base_plan, &inner, &refit)?;
         if self.relations.fingerprint()? != self.provenance.relation_fingerprint {
             return Err(invalid(
                 "durable coordinator relation table differs from root authority",
@@ -645,7 +644,7 @@ mod tests {
         }
         .split("scope:inner", &ids[..4])
         .unwrap();
-        let mut scoped = methods_fold_hpo_scope_relations(&root, &folds);
+        let mut scoped = native_fold_hpo_scope_relations(&root, &folds);
         assert_eq!(scoped.records.len(), 4);
         let policy = crate::LeakageUnitPolicy::default();
         scoped.validate_against_fold_set(&folds, &policy).unwrap();
@@ -695,7 +694,7 @@ mod tests {
             .iter()
             .map(|r| (r.sample_id.clone(), r.group_id.clone().unwrap()))
             .collect();
-        let scoped = methods_fold_hpo_scope_relations(&root, &folds);
+        let scoped = native_fold_hpo_scope_relations(&root, &folds);
         assert!(scoped.records[0].excluded);
         let policy = crate::LeakageUnitPolicy {
             split_unit: crate::SplitUnit::Group,
@@ -704,7 +703,7 @@ mod tests {
         };
         scoped.validate_against_fold_set(&folds, &policy).unwrap();
         root.records[0].group_id = None;
-        let invalid = methods_fold_hpo_scope_relations(&root, &folds);
+        let invalid = native_fold_hpo_scope_relations(&root, &folds);
         assert!(invalid.validate_against_fold_set(&folds, &policy).is_err());
     }
 }

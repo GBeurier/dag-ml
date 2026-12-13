@@ -2,11 +2,11 @@
 /// execution or durable plan/outcome is sealed. The parsed descriptor retains
 /// the original package for all replay-owned resume/provenance validations.
 #[cfg(feature = "methods-optimizer")]
-fn consume_methods_hpo_resume_transport(plan: &mut ExecutionPlan) -> Result<()> {
+fn consume_native_hpo_resume_transport(plan: &mut ExecutionPlan) -> Result<()> {
     let operation = plan
         .campaign
         .metadata
-        .get_mut("methods_hpo_operation")
+        .get_mut("native_hpo_operation")
         .ok_or_else(|| {
             DagMlError::RuntimeValidation(
                 "native Methods HPO lacks its validated descriptor".into(),
@@ -102,7 +102,7 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
         .map(|package| package.package_fingerprint);
     #[cfg(feature = "methods-optimizer")]
     if native_hpo_descriptor.is_some() {
-        consume_methods_hpo_resume_transport(&mut projection.plan)?;
+        consume_native_hpo_resume_transport(&mut projection.plan)?;
         projection.validate()?;
         // Removing transport must never change which scientific rows can
         // influence fitting, selection or refitting. Keep the original signed
@@ -207,11 +207,11 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
             Ok(())
         };
     #[cfg(feature = "methods-optimizer")]
-    let mut methods_hpo_resume_state = None;
+    let mut native_hpo_resume_state = None;
     #[cfg(feature = "methods-optimizer")]
-    let mut methods_hpo_fold_state = None;
+    let mut native_fold_hpo_state = None;
     #[cfg(not(feature = "methods-optimizer"))]
-    let methods_hpo_fold_state: Option<crate::methods_fold_hpo::MethodsFoldHpoState> = None;
+    let native_fold_hpo_state: Option<crate::fold_hpo::NativeFoldHpoState> = None;
     #[cfg(feature = "methods-optimizer")]
     #[cfg(feature = "methods-optimizer")]
     let selection = if let Some(descriptor) = native_hpo_descriptor.as_ref() {
@@ -233,7 +233,7 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
                 &input.run_id,
             )?;
             projection.plan = plan;
-            methods_hpo_fold_state = Some(state);
+            native_fold_hpo_state = Some(state);
             selection
         } else {
             let (context, previous_resume_state) = hpo_execution.runtime_context(
@@ -261,7 +261,7 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
                 campaign,
             )?;
             projection.plan = plan;
-            methods_hpo_resume_state = Some(resume_state);
+            native_hpo_resume_state = Some(resume_state);
             selection
         }
     } else {
@@ -372,7 +372,7 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
         ctx.training_score_kinds =
             crate::runtime::training_score_kinds(&input.request.graph, &projection.outputs);
         ctx.variant_id = Some(selected_variant_id.clone());
-        let results = if let Some(state) = &methods_hpo_fold_state {
+        let results = if let Some(state) = &native_fold_hpo_state {
             SequentialScheduler.execute_fold_hpo_fit_cv(
                 &effective_plan,
                 state,
@@ -427,7 +427,7 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
             input.request.options.seed,
             &prediction_requirements,
             (&mut records, &mut payloads),
-            methods_hpo_fold_state.as_ref(),
+            native_fold_hpo_state.as_ref(),
         )?;
         (
             records,
@@ -496,17 +496,17 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
     )?;
     #[cfg(feature = "methods-optimizer")]
     {
-        execution_bundle.methods_hpo_resume_state = methods_hpo_resume_state.clone();
+        execution_bundle.native_hpo_resume_state = native_hpo_resume_state.clone();
         // The final sealed bundle retains the exact validated parent's
         // identity without nesting its bytes in the normalized campaign.
         if let Some(parent) = methods_hpo_parent_package_fingerprint {
             execution_bundle.metadata.insert(
-                "methods_hpo_resumed_from_package_fingerprint".into(),
+                "native_hpo_resumed_from_package_fingerprint".into(),
                 serde_json::Value::String(parent),
             );
         }
     }
-    execution_bundle.methods_hpo_fold_state = methods_hpo_fold_state.clone();
+    execution_bundle.native_fold_hpo_state = native_fold_hpo_state.clone();
     if !execution_bundle.prediction_caches.is_empty() {
         execution_bundle.metadata.insert(
             "oof_cache_namespace_seed".into(),
@@ -709,10 +709,10 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
         conformal_calibration: None,
         conformal_calibration_replay: None,
         #[cfg(feature = "methods-optimizer")]
-        methods_hpo_resume_state,
+        native_hpo_resume_state,
         #[cfg(not(feature = "methods-optimizer"))]
-        methods_hpo_resume_state: None,
-        methods_hpo_fold_state,
+        native_hpo_resume_state: None,
+        native_fold_hpo_state,
         replayable_phases,
         warnings: input.warnings,
         diagnostics: input.diagnostics,

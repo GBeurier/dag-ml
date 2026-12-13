@@ -43,7 +43,7 @@ const fn methods_n4mopt_min_abi_minor_default() -> u32 {
 }
 /// This mirrors the bound enforced by the official Rust binding and native
 /// decoder. Check it before any checkpoint is passed to a native loader.
-pub const MAX_N4MOPT_CHECKPOINT_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_HPO_CHECKPOINT_BYTES: usize = 64 * 1024 * 1024;
 
 /// Resolve the minimum Methods ABI encoded by an N4MM reference.
 ///
@@ -128,7 +128,7 @@ pub fn validate_methods_abi_compatibility(
 pub(crate) fn campaign_provenance_fingerprint(campaign: &CampaignSpec) -> crate::Result<String> {
     let mut canonical = campaign.clone();
     if let Some(serde_json::Value::Object(operation)) =
-        canonical.metadata.get_mut("methods_hpo_operation")
+        canonical.metadata.get_mut("native_hpo_operation")
     {
         operation.remove("resume_package_json");
         // The requested total is a scheduler budget. It may legitimately grow
@@ -163,7 +163,7 @@ pub struct HpoNativeError {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum HpoError {
-    MethodsOptimizerFeatureDisabled,
+    OptimizerUnavailable,
     RuntimeConfiguration {
         reason: String,
     },
@@ -198,7 +198,7 @@ pub enum HpoError {
 impl std::fmt::Display for HpoError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::MethodsOptimizerFeatureDisabled => f.write_str(
+            Self::OptimizerUnavailable => f.write_str(
                 "Methods optimizer support is disabled; enable the `methods-runtime-dynamic` or `methods-runtime-linked` feature",
             ),
             Self::RuntimeConfiguration { reason } => {
@@ -458,27 +458,27 @@ impl HpoSearchSpace {
 /// path; it never links to a sibling checkout at build time.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MethodsHpoStudyConfig {
+pub struct HpoStudyConfig {
     pub controller_id: String,
     pub study_id: String,
     /// Runtime identity obtained from the ABI-matched Methods deployment.
     /// The current n4m binding validates compatibility during Context creation
     /// but does not expose the negotiated identity as a public accessor.
-    pub methods_abi: String,
+    pub backend_abi: String,
     pub search_space: HpoSearchSpace,
     pub optimizer: HpoOptimizerConfig,
 }
 
-impl MethodsHpoStudyConfig {
+impl HpoStudyConfig {
     #[cfg(feature = "methods-optimizer")]
     fn methods_abi_identity(&self) -> HpoResult<String> {
-        if self.methods_abi.trim().is_empty() {
+        if self.backend_abi.trim().is_empty() {
             return Err(HpoError::InvalidManifest {
                 reason: "Methods ABI identity must be supplied by the native controller"
                     .to_string(),
             });
         }
-        Ok(self.methods_abi.clone())
+        Ok(self.backend_abi.clone())
     }
 }
 
@@ -830,7 +830,7 @@ pub struct HpoBatch {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct N4moptCheckpointArtifact {
+pub struct HpoCheckpointArtifact {
     pub schema_version: u32,
     pub artifact_kind: String,
     pub format: String,
@@ -839,16 +839,16 @@ pub struct N4moptCheckpointArtifact {
     #[serde(default = "methods_n4mopt_min_abi_minor_default")]
     pub abi_min_minor: u32,
     pub binding: HpoStudyBinding,
-    pub methods_abi: String,
+    pub backend_abi: String,
     pub opaque_payload: Vec<u8>,
     pub payload_sha256: String,
 }
 
-impl N4moptCheckpointArtifact {
+impl HpoCheckpointArtifact {
     #[cfg(feature = "methods-optimizer")]
     fn new(
         binding: HpoStudyBinding,
-        methods_abi: String,
+        backend_abi: String,
         opaque_payload: Vec<u8>,
     ) -> HpoResult<Self> {
         let value = Self {
@@ -858,7 +858,7 @@ impl N4moptCheckpointArtifact {
             abi_major: METHODS_ABI_MAJOR,
             abi_min_minor: METHODS_N4MOPT_MIN_ABI_MINOR,
             binding,
-            methods_abi,
+            backend_abi,
             payload_sha256: payload_sha256(&opaque_payload),
             opaque_payload,
         };
@@ -877,9 +877,9 @@ impl N4moptCheckpointArtifact {
             });
         }
         self.binding.validate()?;
-        if self.methods_abi.trim().is_empty()
+        if self.backend_abi.trim().is_empty()
             || self.opaque_payload.is_empty()
-            || self.opaque_payload.len() > MAX_N4MOPT_CHECKPOINT_BYTES
+            || self.opaque_payload.len() > MAX_HPO_CHECKPOINT_BYTES
         {
             return Err(HpoError::InvalidCheckpoint {
                 reason: "checkpoint ABI/payload is invalid or exceeds the maximum size".to_string(),
@@ -901,20 +901,20 @@ impl N4moptCheckpointArtifact {
 /// JSON-inline-only data owned by DAG-ML.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct N4moptCheckpointReference {
+pub struct HpoCheckpointReference {
     pub artifact: crate::runtime::ArtifactRef,
     pub binding: HpoStudyBinding,
-    pub methods_abi: String,
+    pub backend_abi: String,
     #[serde(default = "methods_abi_major_default")]
     pub abi_major: u32,
     #[serde(default = "methods_n4mopt_min_abi_minor_default")]
     pub abi_min_minor: u32,
 }
 
-impl N4moptCheckpointReference {
+impl HpoCheckpointReference {
     pub fn validate(&self) -> HpoResult<()> {
         self.binding.validate()?;
-        if self.methods_abi.trim().is_empty() {
+        if self.backend_abi.trim().is_empty() {
             return Err(HpoError::InvalidCheckpoint {
                 reason: "checkpoint reference has no Methods ABI identity".to_string(),
             });
@@ -961,7 +961,7 @@ pub fn methods_optimizer_preflight() -> HpoResult<()> {
     }
     #[cfg(not(feature = "methods-optimizer"))]
     {
-        Err(HpoError::MethodsOptimizerFeatureDisabled)
+        Err(HpoError::OptimizerUnavailable)
     }
 }
 
@@ -1603,7 +1603,7 @@ impl crate::runtime::RuntimeTunerSession for MethodsHpoSession {
                 }
                 let mut variant = self.context.base_variant.clone();
                 variant.choices.insert(
-                    "native_methods_hpo".into(),
+                    "native_hpo".into(),
                     crate::generation::GenerationChoice {
                         label: format!("trial:{}", trial.id),
                         value: serde_json::json!({"trial_id":trial.id}),
@@ -1655,7 +1655,7 @@ impl crate::runtime::RuntimeTunerSession for MethodsHpoSession {
             }
             let mut variant = self.context.base_variant.clone();
             variant.choices.insert(
-                "native_methods_hpo".to_string(),
+                "native_hpo".to_string(),
                 crate::generation::GenerationChoice {
                     label: format!("trial:{}", trial.id),
                     value: serde_json::json!({"trial_id": trial.id}),
@@ -1740,7 +1740,7 @@ impl crate::runtime::RuntimeTunerSession for MethodsHpoSession {
         Ok(())
     }
 
-    fn checkpoint(&self) -> crate::Result<N4moptCheckpointArtifact> {
+    fn checkpoint(&self) -> crate::Result<HpoCheckpointArtifact> {
         let checkpoint = self.study.save_checkpoint().map_err(|error| {
             crate::DagMlError::RuntimeValidation(format!(
                 "cannot save native Methods HPO checkpoint: {error}"
@@ -1754,7 +1754,7 @@ impl crate::runtime::RuntimeTunerSession for MethodsHpoSession {
         if checkpoint.binding.controller_id != self.controller_id.as_str()
             || checkpoint.binding.controller_id != self.context.study.controller_id
             || checkpoint.binding.study_id != self.context.study.study_id
-            || checkpoint.methods_abi != self.context.study.methods_abi
+            || checkpoint.backend_abi != self.context.study.backend_abi
         {
             return Err(crate::DagMlError::RuntimeValidation(
                 "native Methods HPO checkpoint binding/ABI does not match its scheduler context"
@@ -3196,7 +3196,7 @@ mod native {
 
     pub(super) struct MethodsHpoStudy {
         manifest: MethodsHpoControllerManifest,
-        methods_abi: String,
+        backend_abi: String,
         _context: n4m::Context,
         optimizer: Optimizer,
         events: Vec<HpoEvent>,
@@ -3234,9 +3234,9 @@ mod native {
     }
 
     impl MethodsHpoStudy {
-        pub(super) fn create(config: MethodsHpoStudyConfig) -> HpoResult<Self> {
+        pub(super) fn create(config: HpoStudyConfig) -> HpoResult<Self> {
             methods_optimizer_preflight()?;
-            let methods_abi = config.methods_abi_identity()?;
+            let backend_abi = config.methods_abi_identity()?;
             let fingerprint = config.search_space.fingerprint()?;
             let optimizer_fingerprint = config.optimizer.fingerprint()?;
             let manifest = MethodsHpoControllerManifest {
@@ -3257,18 +3257,18 @@ mod native {
                 .map_err(|error| native_error("optimizer_create", error))?;
             Ok(Self {
                 manifest,
-                methods_abi,
+                backend_abi,
                 _context: context,
                 optimizer,
                 events: Vec::new(),
             })
         }
         pub(super) fn restore(
-            config: MethodsHpoStudyConfig,
-            checkpoint: &N4moptCheckpointArtifact,
+            config: HpoStudyConfig,
+            checkpoint: &HpoCheckpointArtifact,
         ) -> HpoResult<Self> {
             methods_optimizer_preflight()?;
-            let methods_abi = config.methods_abi_identity()?;
+            let backend_abi = config.methods_abi_identity()?;
             let fingerprint = config.search_space.fingerprint()?;
             let optimizer_fingerprint = config.optimizer.fingerprint()?;
             let binding = HpoStudyBinding {
@@ -3278,7 +3278,7 @@ mod native {
                 optimizer_fingerprint,
             };
             checkpoint.validate()?;
-            if checkpoint.binding != binding || checkpoint.methods_abi != methods_abi {
+            if checkpoint.binding != binding || checkpoint.backend_abi != backend_abi {
                 return Err(HpoError::CheckpointBindingMismatch {
                     reason: "study/search-space or Methods ABI differs from checkpoint".to_string(),
                 });
@@ -3294,7 +3294,7 @@ mod native {
                     schema_version: HPO_MANIFEST_SCHEMA_VERSION,
                     binding,
                 },
-                methods_abi,
+                backend_abi,
                 _context: context,
                 optimizer,
                 events: Vec::new(),
@@ -3506,19 +3506,19 @@ mod native {
                 .map(snapshot_trial)
                 .collect()
         }
-        pub fn save_checkpoint(&self) -> HpoResult<N4moptCheckpointArtifact> {
+        pub fn save_checkpoint(&self) -> HpoResult<HpoCheckpointArtifact> {
             let payload = self
                 .optimizer
                 .save_n4mopt()
                 .map_err(|error| native_error("save_n4mopt", error))?;
-            if payload.len() > MAX_N4MOPT_CHECKPOINT_BYTES {
+            if payload.len() > MAX_HPO_CHECKPOINT_BYTES {
                 return Err(HpoError::InvalidCheckpoint {
                     reason: "native checkpoint exceeds configured limit".to_string(),
                 });
             }
-            N4moptCheckpointArtifact::new(
+            HpoCheckpointArtifact::new(
                 self.manifest.binding.clone(),
-                self.methods_abi.clone(),
+                self.backend_abi.clone(),
                 payload,
             )
         }
@@ -3815,7 +3815,7 @@ mod tests {
         let first: CampaignSpec = serde_json::from_str(
             r#"{
             "id":"hpo:ordering", "root_seed":42,
-            "metadata":{"methods_hpo_operation":{
+            "metadata":{"native_hpo_operation":{
                 "trials":2,"study":{"z":1,"a":{"last":2,"first":1}},
                 "operation_id":"hpo:run"},"extra":{"z":2,"a":1}}
         }"#,
@@ -3824,7 +3824,7 @@ mod tests {
         let resumed: CampaignSpec = serde_json::from_str(
             r#"{
             "id":"hpo:ordering", "root_seed":42,
-            "metadata":{"extra":{"a":1,"z":2},"methods_hpo_operation":{
+            "metadata":{"extra":{"a":1,"z":2},"native_hpo_operation":{
                 "operation_id":"hpo:run","resume_package_json":"opaque transport",
                 "study":{"a":{"first":1,"last":2},"z":1},"trials":4}}
         }"#,
@@ -3835,7 +3835,7 @@ mod tests {
             campaign_provenance_fingerprint(&resumed).unwrap()
         );
         let mut changed = resumed.clone();
-        changed.metadata.get_mut("methods_hpo_operation").unwrap()["study"]["z"] =
+        changed.metadata.get_mut("native_hpo_operation").unwrap()["study"]["z"] =
             serde_json::json!(2);
         assert_ne!(
             campaign_provenance_fingerprint(&first).unwrap(),
@@ -3870,7 +3870,7 @@ mod tests {
             if cfg!(feature = "methods-optimizer") {
                 Ok(())
             } else {
-                Err(HpoError::MethodsOptimizerFeatureDisabled)
+                Err(HpoError::OptimizerUnavailable)
             }
         );
     }
@@ -4346,15 +4346,15 @@ mod tests {
             search_space_fingerprint: "a".into(),
             optimizer_fingerprint: "b".into(),
         };
-        let checkpoint = N4moptCheckpointArtifact {
+        let checkpoint = HpoCheckpointArtifact {
             schema_version: 1,
             artifact_kind: N4MOPT_ARTIFACT_KIND.into(),
             format: N4MOPT_FORMAT.into(),
             abi_major: METHODS_ABI_MAJOR,
             abi_min_minor: METHODS_N4MOPT_MIN_ABI_MINOR,
             binding,
-            methods_abi: "n4m-abi-2.2".into(),
-            opaque_payload: vec![0; MAX_N4MOPT_CHECKPOINT_BYTES + 1],
+            backend_abi: "n4m-abi-2.2".into(),
+            opaque_payload: vec![0; MAX_HPO_CHECKPOINT_BYTES + 1],
             payload_sha256: "x".into(),
         };
         assert!(matches!(
@@ -4376,11 +4376,11 @@ mod tests {
                 "search_space_fingerprint": "a",
                 "optimizer_fingerprint": "b"
             },
-            "methods_abi": "n4m-abi-2.2",
+            "backend_abi": "n4m-abi-2.2",
             "opaque_payload": payload,
             "payload_sha256": payload_sha256(&[1, 2, 3])
         });
-        let checkpoint: N4moptCheckpointArtifact = serde_json::from_value(historical).unwrap();
+        let checkpoint: HpoCheckpointArtifact = serde_json::from_value(historical).unwrap();
         assert_eq!(checkpoint.abi_major, METHODS_ABI_MAJOR);
         assert_eq!(checkpoint.abi_min_minor, METHODS_N4MOPT_MIN_ABI_MINOR);
         checkpoint.validate().unwrap();
@@ -4391,11 +4391,11 @@ mod tests {
     }
 
     #[cfg(feature = "methods-optimizer-local")]
-    fn native_config() -> MethodsHpoStudyConfig {
-        MethodsHpoStudyConfig {
+    fn native_config() -> HpoStudyConfig {
+        HpoStudyConfig {
             controller_id: "controller:methods-hpo".into(),
             study_id: "study:native-lifecycle".into(),
-            methods_abi: "n4m-abi-2.2".into(),
+            backend_abi: "n4m-abi-2.2".into(),
             search_space: HpoSearchSpace {
                 parameters: vec![HpoParameter::Int {
                     name: "n_components".into(),
@@ -4542,7 +4542,7 @@ mod tests {
 
     #[cfg(feature = "methods-optimizer-local")]
     fn proposal_components(proposal: &crate::runtime::RuntimeHpoProposal) -> i64 {
-        let choice = proposal.variant.choices.get("native_methods_hpo").unwrap();
+        let choice = proposal.variant.choices.get("native_hpo").unwrap();
         let override_ = choice.param_overrides.first().unwrap();
         assert_eq!(override_.params.len(), 1);
         override_.params["n_components"].as_i64().unwrap()
@@ -4574,7 +4574,7 @@ mod tests {
         let controller = MethodsHpoController::new(task.controller_id.clone(), native_runtime());
         let mut session = controller.create_tuner_session(&task, &context).unwrap();
         let first = session.ask().unwrap().unwrap();
-        let projected = &first.variant.choices["native_methods_hpo"].param_overrides[0].params;
+        let projected = &first.variant.choices["native_hpo"].param_overrides[0].params;
         assert_eq!(projected.len(), 2);
         assert!((1..=3).contains(&projected["n_components"].as_i64().unwrap()));
         assert!(projected["scale"].is_boolean());
@@ -4599,7 +4599,7 @@ mod tests {
         }];
         let mut restored = controller.create_tuner_session(&task, &context).unwrap();
         let next = restored.ask().unwrap().unwrap();
-        let actual = &next.variant.choices["native_methods_hpo"].param_overrides[0].params;
+        let actual = &next.variant.choices["native_hpo"].param_overrides[0].params;
         assert_eq!(next.trial_id, expected.id);
         assert_eq!(
             actual["n_components"].as_i64(),
@@ -4653,7 +4653,7 @@ mod tests {
         checkpoint.validate().unwrap();
         assert_eq!(checkpoint.binding.controller_id, controller_id.as_str());
         assert_eq!(checkpoint.binding.study_id, context.study.study_id);
-        assert_eq!(checkpoint.methods_abi, context.study.methods_abi);
+        assert_eq!(checkpoint.backend_abi, context.study.backend_abi);
 
         // Inspect the native N4MOPT trace rather than a synthetic session
         // record: the checkpoint is the only state crossing this boundary.
@@ -4743,7 +4743,7 @@ mod tests {
         );
 
         let mut wrong_abi = resumed_context.clone();
-        wrong_abi.study.methods_abi = "n4m-abi-wrong".to_string();
+        wrong_abi.study.backend_abi = "n4m-abi-wrong".to_string();
         wrong_abi.validate_for_plan(&plan).unwrap();
         let error = match controller.create_tuner_session(&task, &wrong_abi) {
             Err(error) => error,
@@ -4887,7 +4887,7 @@ mod tests {
         // The bundle stores the opaque N4MOPT member through serde JSON, so
         // make the resume assertion cross that durable public boundary rather
         // than restoring from the same in-memory envelope.
-        let checkpoint: N4moptCheckpointArtifact =
+        let checkpoint: HpoCheckpointArtifact =
             serde_json::from_str(&serde_json::to_string(&checkpoint).unwrap()).unwrap();
         let mut resumed = MethodsHpoStudy::restore(config, &checkpoint).unwrap();
         for _ in 0..4 {

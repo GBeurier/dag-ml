@@ -499,12 +499,12 @@ fn structural_v1_browser_refuses_native_parallel_descriptor_before_callbacks() {
     let controllers = structural_score_controllers(calls.clone());
     let provider = InMemoryDataProvider::new(ControllerId::new("controller:data").unwrap());
     let valid = json!({
-        "schema_version": 1, "profile": "methods_sequential_cpu_v1", "workers": 2,
+        "schema_version": 1, "profile": "sequential_cpu_v1", "workers": 2,
         "cpu_threads": 1, "gpu_devices": [],
-        "methods_build": {"schema_version": 1, "blas": false, "openmp": false, "cuda": false}
+        "build": {"schema_version": 1, "blas": false, "openmp": false, "cuda": false}
     });
     let mut accelerated = valid.clone();
-    accelerated["methods_build"]["blas"] = json!(true);
+    accelerated["build"]["blas"] = json!(true);
     let mut oversized = valid.clone();
     oversized["workers"] = json!(5);
     for (index, (descriptor, workers)) in [

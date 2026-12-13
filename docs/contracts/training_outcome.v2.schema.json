@@ -123,17 +123,17 @@
     "execution_bundle": {
       "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json"
     },
-    "methods_hpo_resume_state": {
+    "native_hpo_resume_state": {
       "anyOf": [
-        { "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/$defs/methods_hpo_resume_state" },
+        { "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/$defs/native_hpo_resume_state" },
         { "type": "null" }
       ],
       "default": null
     },
-    "methods_hpo_fold_state": {
-      "description": "Optional complete native fold-HPO state; identical in the containing outcome and bundle. Mutually exclusive with campaign methods_hpo_resume_state under native semantic validation.",
+    "native_fold_hpo_state": {
+      "description": "Optional complete native fold-HPO state; identical in the containing outcome and bundle. Mutually exclusive with campaign native_hpo_resume_state under native semantic validation.",
       "anyOf": [
-        { "$ref": "https://github.com/GBeurier/dag-ml/schemas/methods_hpo_fold_state.v1.schema.json" },
+        { "$ref": "https://github.com/GBeurier/dag-ml/schemas/native_fold_hpo_state.v1.schema.json" },
         { "type": "null" }
       ],
       "default": null

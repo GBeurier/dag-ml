@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/GBeurier/dag-ml/schemas/methods_hpo_fold_state.v1.schema.json",
-  "title": "DAG-ML MethodsFoldHpoState v1",
+  "$id": "https://github.com/GBeurier/dag-ml/schemas/native_fold_hpo_state.v1.schema.json",
+  "title": "DAG-ML NativeFoldHpoState v1",
   "description": "Complete, closed native PLS fold-HPO evidence. Native validation additionally verifies root/scope provenance, exact training universes and groups, global fold identity, every terminal ledger and REFIT selection. Resume requires the complete validated Package V2, not this state alone.",
   "type": "object",
   "additionalProperties": false,
@@ -34,7 +34,7 @@
       "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/$defs/identifier"
     },
     "provenance": {
-      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/$defs/methods_hpo_resume_provenance"
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/$defs/native_hpo_resume_provenance"
     },
     "outer_scopes": {
       "type": "array",
@@ -130,7 +130,7 @@
           "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/$defs/sha256"
         },
         "resume_state": {
-          "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/$defs/methods_hpo_resume_state"
+          "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/$defs/native_hpo_resume_state"
         }
       }
     },

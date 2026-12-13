@@ -1,7 +1,7 @@
 //! Common HPO evidence shapes share the same closed owner DTOs.
 use dag_ml_core::{
     HostHpoPrunedTrialEvidence, HostHpoSearchResult, HostHpoTrialEvidence,
-    MethodsHpoCompletedReport, RegressionMetricReport, ScoreSet,
+    NativeHpoCompletedReport, RegressionMetricReport, ScoreSet,
 };
 use serde_json::{json, Value};
 
@@ -65,7 +65,7 @@ fn complete_pruned_scores_reports_and_open_maps() {
     assert!(serde_json::from_value::<RegressionMetricReport>(report.clone()).is_ok());
     report["unknown_probe"] = json!(1);
     let wrapper = json!({"trial_id": 1, "variant_id": "variant:one", "terminal_state": "completed", "score": 1.0, "report": report});
-    assert!(serde_json::from_value::<MethodsHpoCompletedReport>(wrapper)
+    assert!(serde_json::from_value::<NativeHpoCompletedReport>(wrapper)
         .unwrap_err()
         .to_string()
         .contains("unknown field"));

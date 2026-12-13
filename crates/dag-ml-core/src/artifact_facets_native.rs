@@ -13,7 +13,7 @@ pub trait FacetMemberSource {
 /// N4MC's importer also makes its producer minor a runtime admission minimum;
 /// other wire families retain their declared capability floors.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct NativeMethodsRequirement {
+pub struct NativeRuntimeRequirement {
     pub artifact_id: crate::ArtifactId,
     pub artifact_kind: String,
     pub abi_major: u32,
@@ -27,7 +27,7 @@ pub struct NativePackageClosure {
     root: ValidatedOwnerArtifact,
     evidence: Option<ValidatedOwnerArtifact>,
     state_members: Vec<FacetStateMember>,
-    methods_requirements: Vec<NativeMethodsRequirement>,
+    runtime_requirements: Vec<NativeRuntimeRequirement>,
 }
 
 impl NativePackageClosure {
@@ -40,8 +40,8 @@ impl NativePackageClosure {
     pub fn state_members(&self) -> &[FacetStateMember] {
         &self.state_members
     }
-    pub fn methods_requirements(&self) -> &[NativeMethodsRequirement] {
-        &self.methods_requirements
+    pub fn runtime_requirements(&self) -> &[NativeRuntimeRequirement] {
+        &self.runtime_requirements
     }
 }
 
@@ -57,7 +57,7 @@ fn native_path(path: &str, extension: &str) -> bool {
 fn native_requirements(
     records: &[crate::RefitArtifactRecord],
     raw_artifact_payloads: &BTreeMap<crate::ArtifactId, Vec<u8>>,
-) -> FacetResult<Vec<NativeMethodsRequirement>> {
+) -> FacetResult<Vec<NativeRuntimeRequirement>> {
     let mut requirements = Vec::new();
     for record in records {
         let artifact = &record.artifact;
@@ -91,7 +91,7 @@ fn native_requirements(
             _ => None,
         };
         if let Some((abi_major, abi_min_minor)) = abi {
-            requirements.push(NativeMethodsRequirement {
+            requirements.push(NativeRuntimeRequirement {
                 artifact_id: artifact.id.clone(),
                 artifact_kind: artifact.kind.clone(),
                 abi_major,
@@ -478,13 +478,13 @@ pub fn validate_selected_native_closure(
     let evidence = proofs.remove("evidence");
     let (_, records, raw_artifact_payloads) =
         model_closure(&root.payload).ok_or_else(|| error("expected native package"))?;
-    let methods_requirements = native_requirements(records, raw_artifact_payloads)?;
+    let runtime_requirements = native_requirements(records, raw_artifact_payloads)?;
     let state_members = expected_facet_state_members(root_id, &root)?;
     Ok(NativePackageClosure {
         root,
         evidence,
         state_members,
-        methods_requirements,
+        runtime_requirements,
     })
 }
 
@@ -516,7 +516,7 @@ mod tests {
             native_requirements(std::slice::from_ref(&record), &raw_payloads).unwrap();
         assert_eq!(
             requirements,
-            vec![NativeMethodsRequirement {
+            vec![NativeRuntimeRequirement {
                 artifact_id: record.artifact.id.clone(),
                 artifact_kind: record.artifact.kind.clone(),
                 abi_major: 2,
@@ -832,12 +832,12 @@ mod legacy_semantics_tests {
                 package.artifact_bindings.len()
             );
             assert!(closure
-                .methods_requirements()
+                .runtime_requirements()
                 .iter()
                 .any(|item| item.artifact_kind == "methods_role_pipeline"));
             assert_eq!(
                 closure
-                    .methods_requirements()
+                    .runtime_requirements()
                     .iter()
                     .any(|item| item.artifact_kind == "n4m_model"),
                 mixed
@@ -1294,7 +1294,7 @@ mod legacy_semantics_tests {
             .expect("native facets preserve an existing retained nonempty cache set");
         let closure = selected(&export).unwrap();
         assert!(closure
-            .methods_requirements()
+            .runtime_requirements()
             .iter()
             .all(|entry| entry.artifact_kind == "n4m_model"
                 && entry.abi_major == crate::hpo::METHODS_ABI_MAJOR

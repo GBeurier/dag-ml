@@ -1800,9 +1800,7 @@ fn validate_variant_identity(
         if trial_id < 0 || trial != trial_id.to_string() {
             return Err(invalid());
         }
-        let choice = base_choices
-            .remove("native_methods_hpo")
-            .ok_or_else(invalid)?;
+        let choice = base_choices.remove("native_hpo").ok_or_else(invalid)?;
         if choice.label != format!("trial:{trial_id}")
             || choice.value != serde_json::json!({"trial_id": trial_id})
             || choice.active_subsequence.is_some()

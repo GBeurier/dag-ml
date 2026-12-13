@@ -32,11 +32,11 @@ def _parallel_request(budget: int, workers: int) -> dict:
         pruner=None,
         parallel_execution={
             "schema_version": 1,
-            "profile": "methods_sequential_cpu_v1",
+            "profile": "sequential_cpu_v1",
             "workers": workers,
             "cpu_threads": 1,
             "gpu_devices": [],
-            "methods_build": {
+            "build": {
                 "schema_version": 1, "blas": False, "openmp": False, "cuda": False,
             },
         },
@@ -69,7 +69,7 @@ class HostHpoParallelProfileTests(unittest.TestCase):
                            ("cuda", True), ("blas", 0), ("unknown", False)):
             with self.subTest(build_key=key, value=value):
                 request = _parallel_request(1, 2)
-                request["optimizer_descriptor"]["parallel_execution"]["methods_build"][key] = value
+                request["optimizer_descriptor"]["parallel_execution"]["build"][key] = value
                 with self.assertRaises(ValidationError):
                     validator.validate(request)
         for key, value in (("n_jobs", -1), ("n_jobs", 3), ("sampler", "tpe"), ("pruner", "median"),
@@ -94,7 +94,7 @@ class HostHpoParallelProfileTests(unittest.TestCase):
                 descriptor = request["optimizer_descriptor"]
                 profile = descriptor["parallel_execution"]
                 if mutation in ("blas", "cuda"):
-                    profile["methods_build"][mutation] = True
+                    profile["build"][mutation] = True
                 elif mutation == "unknown":
                     profile["unknown"] = False
                 elif mutation == "budget":

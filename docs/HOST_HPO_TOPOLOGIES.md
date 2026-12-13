@@ -56,11 +56,11 @@ Parallel requests add a closed `optimizer_descriptor.parallel_execution`:
 ```json
 {
   "schema_version": 1,
-  "profile": "methods_sequential_cpu_v1",
+  "profile": "sequential_cpu_v1",
   "workers": 2,
   "cpu_threads": 1,
   "gpu_devices": [],
-  "methods_build": {"schema_version": 1, "blas": false, "openmp": false, "cuda": false}
+  "build": {"schema_version": 1, "blas": false, "openmp": false, "cuda": false}
 }
 ```
 

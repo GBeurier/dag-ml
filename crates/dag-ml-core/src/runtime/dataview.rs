@@ -690,7 +690,7 @@ impl NumericViewData {
 /// the production IO provider remains the authority that derives it from its
 /// source bytes. This runtime layer neither synthesizes targets nor invents a
 /// feature-content hash.
-pub const METHODS_PLS_PREDICT_CONTENT_PROFILE: &str = "n4a-matrix-f64-le.v1";
+pub const NUMERIC_PREDICT_CONTENT_PROFILE: &str = "n4a-matrix-f64-le.v1";
 
 /// Compute the published X-only content identity for a Methods PLS cohort.
 ///
@@ -698,7 +698,7 @@ pub const METHODS_PLS_PREDICT_CONTENT_PROFILE: &str = "n4a-matrix-f64-le.v1";
 /// dimensions and each finite IEEE-754 `f64` bit-pattern in row-major order.
 /// It deliberately does not include sample identities or targets: those have
 /// their own signed envelope/relation proofs.
-pub fn methods_pls_predict_feature_content_fingerprint(matrix: &NumericMatrix) -> Result<String> {
+pub fn numeric_predict_feature_content_fingerprint(matrix: &NumericMatrix) -> Result<String> {
     matrix.validate("PREDICT feature fingerprint")?;
     let rows = u64::try_from(matrix.rows).map_err(|_| {
         DagMlError::RuntimeValidation(
@@ -713,7 +713,7 @@ pub fn methods_pls_predict_feature_content_fingerprint(matrix: &NumericMatrix) -
         )
     })?;
     let mut hasher = Sha256::new();
-    hasher.update(METHODS_PLS_PREDICT_CONTENT_PROFILE.as_bytes());
+    hasher.update(NUMERIC_PREDICT_CONTENT_PROFILE.as_bytes());
     hasher.update([0]);
     hasher.update(rows.to_le_bytes());
     hasher.update(cols.to_le_bytes());
@@ -724,8 +724,8 @@ pub fn methods_pls_predict_feature_content_fingerprint(matrix: &NumericMatrix) -
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct MethodsPlsPredictInput {
-    /// Must be [`METHODS_PLS_PREDICT_CONTENT_PROFILE`].
+pub struct NumericPredictInput {
+    /// Must be [`NUMERIC_PREDICT_CONTENT_PROFILE`].
     pub data_content_profile: String,
     pub data_content_fingerprint: String,
     pub dataset: NumericView,
@@ -739,17 +739,17 @@ pub struct MethodsPlsPredictInput {
 /// it delegates data/view handles and envelope identity checks to the normal
 /// runtime provider rather than bypassing the scheduler.
 #[derive(Debug)]
-pub struct MethodsPlsPredictDataProvider {
+pub struct NumericPredictDataProvider {
     inner: EnvelopeAttestedRuntimeDataProvider<crate::data::InMemoryDataProvider>,
-    inputs: BTreeMap<String, MethodsPlsPredictInput>,
+    inputs: BTreeMap<String, NumericPredictInput>,
 }
 
-impl MethodsPlsPredictDataProvider {
+impl NumericPredictDataProvider {
     pub fn new<I>(
         owner_controller: ControllerId,
         bindings: I,
         envelopes: BTreeMap<String, ExternalDataPlanEnvelope>,
-        inputs: BTreeMap<String, MethodsPlsPredictInput>,
+        inputs: BTreeMap<String, NumericPredictInput>,
     ) -> Result<Self>
     where
         I: IntoIterator<Item = DataBinding>,
@@ -772,14 +772,13 @@ impl MethodsPlsPredictDataProvider {
         }
         for (key, input) in &inputs {
             input.dataset.validate("predict input", false)?;
-            if input.data_content_profile != METHODS_PLS_PREDICT_CONTENT_PROFILE {
+            if input.data_content_profile != NUMERIC_PREDICT_CONTENT_PROFILE {
                 return Err(DagMlError::RuntimeValidation(format!(
                     "portable Methods PLS PREDICT input `{key}` has unsupported feature content profile `{}`",
                     input.data_content_profile,
                 )));
             }
-            let actual_fingerprint =
-                methods_pls_predict_feature_content_fingerprint(&input.dataset.x)?;
+            let actual_fingerprint = numeric_predict_feature_content_fingerprint(&input.dataset.x)?;
             if input.data_content_fingerprint != actual_fingerprint {
                 return Err(DagMlError::RuntimeValidation(format!(
                     "portable Methods PLS PREDICT input `{key}` feature content fingerprint does not match its row-major f64 values"
@@ -821,7 +820,7 @@ impl MethodsPlsPredictDataProvider {
         Ok(Self { inner, inputs })
     }
 
-    fn input_for(&self, request: &NumericViewRequest) -> Result<&MethodsPlsPredictInput> {
+    fn input_for(&self, request: &NumericViewRequest) -> Result<&NumericPredictInput> {
         request.validate()?;
         if request.phase != Phase::Predict || request.identity.is_some() {
             return Err(DagMlError::RuntimeValidation(
@@ -854,7 +853,7 @@ impl MethodsPlsPredictDataProvider {
     }
 }
 
-impl RuntimeDataProvider for MethodsPlsPredictDataProvider {
+impl RuntimeDataProvider for NumericPredictDataProvider {
     fn discard_view(&self, handle: &HandleRef) -> Result<()> {
         self.inner.discard_view(handle)
     }
@@ -1429,7 +1428,7 @@ pub trait RuntimeTunerSession {
     /// Export the current durable native checkpoint after all scheduler-owned
     /// trial transitions have completed. The scheduler validates its binding
     /// against the explicit HPO context before exposing it to training.
-    fn checkpoint(&self) -> Result<crate::hpo::N4moptCheckpointArtifact>;
+    fn checkpoint(&self) -> Result<crate::hpo::HpoCheckpointArtifact>;
 }
 pub(crate) struct CollectedInputs {
     pub(crate) handles: BTreeMap<String, HandleRef>,
@@ -2631,15 +2630,13 @@ mod envelope_attested_provider_tests {
         envelope.target_content_fingerprint = None;
         let binding = binding_for("model:base", "x", &envelope);
         let key = data_binding_requirement_key(&binding.node_id, &binding.input_name);
-        let input = MethodsPlsPredictInput {
-            data_content_profile: METHODS_PLS_PREDICT_CONTENT_PROFILE.to_string(),
-            data_content_fingerprint: methods_pls_predict_feature_content_fingerprint(
-                &NumericMatrix {
-                    values: vec![1.0, 2.0],
-                    rows: 1,
-                    cols: 2,
-                },
-            )
+        let input = NumericPredictInput {
+            data_content_profile: NUMERIC_PREDICT_CONTENT_PROFILE.to_string(),
+            data_content_fingerprint: numeric_predict_feature_content_fingerprint(&NumericMatrix {
+                values: vec![1.0, 2.0],
+                rows: 1,
+                cols: 2,
+            })
             .unwrap(),
             dataset: NumericView {
                 y_validity_masks: None,
@@ -2653,7 +2650,7 @@ mod envelope_attested_provider_tests {
                 target_names: vec!["protein".to_string()],
             },
         };
-        let provider = MethodsPlsPredictDataProvider::new(
+        let provider = NumericPredictDataProvider::new(
             ControllerId::new("controller:data.methods.predict").unwrap(),
             vec![binding.clone()],
             envelopes_for(
@@ -2690,13 +2687,13 @@ mod envelope_attested_provider_tests {
 
         let mut wrong_fingerprint = input;
         wrong_fingerprint.data_content_fingerprint = "f".repeat(64);
-        let error = MethodsPlsPredictDataProvider::new(
+        let error = NumericPredictDataProvider::new(
             ControllerId::new("controller:data.methods.predict").unwrap(),
             vec![request.binding.clone()],
             envelopes_for(
                 &request.binding,
                 complete_envelope_with_target_free_fingerprint(
-                    methods_pls_predict_feature_content_fingerprint(&wrong_fingerprint.dataset.x)
+                    numeric_predict_feature_content_fingerprint(&wrong_fingerprint.dataset.x)
                         .unwrap(),
                 ),
             ),
@@ -2711,13 +2708,13 @@ mod envelope_attested_provider_tests {
 
     #[test]
     fn methods_pls_predict_content_profile_matches_the_python_reference_vector() {
-        let fingerprint = methods_pls_predict_feature_content_fingerprint(&NumericMatrix {
+        let fingerprint = numeric_predict_feature_content_fingerprint(&NumericMatrix {
             values: vec![1.0, 2.0, 3.0, 4.0],
             rows: 2,
             cols: 2,
         })
         .unwrap();
-        assert_eq!(METHODS_PLS_PREDICT_CONTENT_PROFILE, "n4a-matrix-f64-le.v1");
+        assert_eq!(NUMERIC_PREDICT_CONTENT_PROFILE, "n4a-matrix-f64-le.v1");
         assert_eq!(
             fingerprint,
             "ca93722602866b81462d63044d1857ea9acb31ee9532e1a891dcb69a2fd41981"

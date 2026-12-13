@@ -70,7 +70,7 @@
     },
     {
       "path": "docs/contracts/execution_bundle.schema.json",
-      "sha256": "e12d9394fac01fdfd7336b8f3823daa10b851bb72832ec5fe4c2c52850954105",
+      "sha256": "b51cbb8d031f9fe67e68839171831b7a40242cc40e9e81338d9af9a8901fad80",
       "kind": "schema_dependency"
     },
     {
@@ -190,7 +190,7 @@
     },
     {
       "path": "docs/contracts/training_outcome.schema.json",
-      "sha256": "884a55016d4a3504fe67012084e90f202c46060eceabfd58f9d3122aeb847436",
+      "sha256": "a16fb20fb88066561cb63a49dfd10787d84e1c3c20dccb2b9f2e1e964334e43e",
       "kind": "schema"
     },
     {
@@ -473,5 +473,5 @@
       ]
     }
   ],
-  "pack_checksum": "61da02102f61e626dfca95f21c10e20c2613522f6e98dbff9712a10d22e4debc"
+  "pack_checksum": "6b68a75c7ae359bb5878e0984b7c0ec98ae31e9495bd10494bf2eedce46c316a"
 }

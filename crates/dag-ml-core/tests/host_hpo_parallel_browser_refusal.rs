@@ -143,12 +143,12 @@ fn public_browser_worker_apis_refuse_all_native_profile_declarations_before_call
     assert_eq!(calls.proposals.swap(0, Ordering::SeqCst), 2);
     let provider = Provider(calls.clone());
     let valid = json!({
-        "schema_version": 1, "profile": "methods_sequential_cpu_v1", "workers": 2,
+        "schema_version": 1, "profile": "sequential_cpu_v1", "workers": 2,
         "cpu_threads": 1, "gpu_devices": [],
-        "methods_build": {"schema_version": 1, "blas": false, "openmp": false, "cuda": false}
+        "build": {"schema_version": 1, "blas": false, "openmp": false, "cuda": false}
     });
     let mut accelerated = valid.clone();
-    accelerated["methods_build"]["openmp"] = json!(true);
+    accelerated["build"]["openmp"] = json!(true);
     let mut oversized = valid.clone();
     oversized["workers"] = json!(5);
     for (name, descriptor, workers) in [

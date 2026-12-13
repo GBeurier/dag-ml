@@ -597,15 +597,15 @@ impl TrainingOutcome {
                 "training outcome execution bundle scores do not equal score_set",
             );
         }
-        if self.execution_bundle.methods_hpo_resume_state != self.methods_hpo_resume_state {
+        if self.execution_bundle.native_hpo_resume_state != self.native_hpo_resume_state {
             return contract_error(
                 "training outcome Methods HPO resume state does not equal execution bundle state",
             );
         }
-        if self.execution_bundle.methods_hpo_fold_state != self.methods_hpo_fold_state {
+        if self.execution_bundle.native_fold_hpo_state != self.native_fold_hpo_state {
             return contract_error("training outcome fold HPO state differs from execution bundle");
         }
-        if let Some(state) = &self.methods_hpo_fold_state {
+        if let Some(state) = &self.native_fold_hpo_state {
             if self.schema_version != TRAINING_OUTCOME_SCHEMA_VERSION || !self.refit.requested {
                 return contract_error("native fold HPO requires V2 completed REFIT outcome");
             }
@@ -730,7 +730,7 @@ impl TrainingOutcome {
                 )
             }
         }
-        if let Some(state) = &self.methods_hpo_resume_state {
+        if let Some(state) = &self.native_hpo_resume_state {
             let terminal_reports = state
                 .completed_reports
                 .iter()
@@ -1321,7 +1321,7 @@ impl TrainingOutcome {
                 return contract_error("training outcome lineage contains a non-training phase");
             }
             let plan = &self.effective_plan.node_plans[&record.node_id];
-            let expected_params = match &self.methods_hpo_fold_state {
+            let expected_params = match &self.native_fold_hpo_state {
                 Some(state)
                     if record.phase == Phase::FitCv && record.node_id == state.target_node_id =>
                 {

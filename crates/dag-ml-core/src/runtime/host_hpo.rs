@@ -58,7 +58,7 @@ pub struct HostHpoSearchRequest {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct HostHpoMethodsBuildProfile {
+struct HostHpoBuildProfile {
     schema_version: u32,
     blas: bool,
     openmp: bool,
@@ -73,7 +73,7 @@ struct HostHpoParallelExecutionProfile {
     workers: usize,
     cpu_threads: u32,
     gpu_devices: Vec<String>,
-    methods_build: HostHpoMethodsBuildProfile,
+    build: HostHpoBuildProfile,
 }
 
 impl HostHpoSearchRequest {
@@ -205,15 +205,15 @@ impl HostHpoSearchRequest {
                 ))
             })?;
         if profile.schema_version != 1
-            || profile.profile != "methods_sequential_cpu_v1"
+            || profile.profile != "sequential_cpu_v1"
             || !(2..=4).contains(&workers)
             || profile.workers != workers
             || profile.cpu_threads != 1
             || !profile.gpu_devices.is_empty()
-            || profile.methods_build.schema_version != 1
-            || profile.methods_build.blas
-            || profile.methods_build.openmp
-            || profile.methods_build.cuda
+            || profile.build.schema_version != 1
+            || profile.build.blas
+            || profile.build.openmp
+            || profile.build.cuda
             || !matches!(
                 self.metric,
                 RegressionMetricKind::Mse

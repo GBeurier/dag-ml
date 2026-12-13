@@ -145,14 +145,14 @@
       "description": "Host-attested bounded Methods sequential CPU profile, signed into the native objective and checkpoint. Native validation also requires workers equal n_jobs and the actual worker budget.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["schema_version", "profile", "workers", "cpu_threads", "gpu_devices", "methods_build"],
+      "required": ["schema_version", "profile", "workers", "cpu_threads", "gpu_devices", "build"],
       "properties": {
         "schema_version": { "type": "integer", "const": 1 },
-        "profile": { "const": "methods_sequential_cpu_v1" },
+        "profile": { "const": "sequential_cpu_v1" },
         "workers": { "type": "integer", "minimum": 2, "maximum": 4 },
         "cpu_threads": { "type": "integer", "const": 1 },
         "gpu_devices": { "type": "array", "maxItems": 0, "items": { "type": "string" } },
-        "methods_build": {
+        "build": {
           "type": "object",
           "additionalProperties": false,
           "required": ["schema_version", "blas", "openmp", "cuda"],

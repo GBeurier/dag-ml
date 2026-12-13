@@ -46,7 +46,7 @@
     },
     {
       "path": "docs/contracts/execution_bundle.schema.json",
-      "sha256": "e12d9394fac01fdfd7336b8f3823daa10b851bb72832ec5fe4c2c52850954105",
+      "sha256": "b51cbb8d031f9fe67e68839171831b7a40242cc40e9e81338d9af9a8901fad80",
       "kind": "schema_dependency"
     },
     {
@@ -76,7 +76,7 @@
     },
     {
       "path": "docs/contracts/host_hpo_search_request.schema.json",
-      "sha256": "8e4c4a84f77790d2affb8031fd1e629354b7e9006ac1f026a0b93494942ebbb4",
+      "sha256": "383ae8b2670f708fc724c12a5c801ae0974f554fe0ba95548c666c5cd028ffe7",
       "kind": "host_hpo_search_schema"
     },
     {
@@ -216,7 +216,7 @@
     },
     {
       "path": "docs/contracts/training_outcome.schema.json",
-      "sha256": "884a55016d4a3504fe67012084e90f202c46060eceabfd58f9d3122aeb847436",
+      "sha256": "a16fb20fb88066561cb63a49dfd10787d84e1c3c20dccb2b9f2e1e964334e43e",
       "kind": "schema_dependency"
     },
     {
@@ -394,5 +394,5 @@
     "d2_no_refit_without_refit_support",
     "d2_no_refit_missing_portable_oof_payload"
   ],
-  "pack_checksum": "408539427ab9fd51ea7c844de1e22beaf5ba32362333b65d901d9d6e4ce2b139"
+  "pack_checksum": "06454cbfcb7a79e6ffeb317d775752ad6ca800f1e9bfc81799a0f13be46b72a9"
 }

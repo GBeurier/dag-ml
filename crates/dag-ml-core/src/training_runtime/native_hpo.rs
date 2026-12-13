@@ -27,11 +27,11 @@ impl HpoExecutionContext<'_> {
     /// by training itself.
     fn runtime_context(
         &self,
-        descriptor: &PortableMethodsHpoDescriptor,
+        descriptor: &NativeHpoDescriptor,
         selection_metric: RegressionMetricKind,
         producer: &NodeId,
         producer_port: &str,
-    ) -> Result<(RuntimeHpoExecutionContext, Option<MethodsHpoResumeState>)> {
+    ) -> Result<(RuntimeHpoExecutionContext, Option<NativeHpoResumeState>)> {
         if self.projection.plan.variants.len() != 1 {
             return Err(DagMlError::RuntimeValidation(
                 "native Methods HPO v1 requires a single unexpanded base variant".to_string(),
@@ -66,10 +66,10 @@ impl HpoExecutionContext<'_> {
         let resume_state = descriptor
             .resume_package_json
             .as_deref()
-            .map(methods_hpo_resume_state_from_package_json)
+            .map(native_hpo_resume_state_from_package_json)
             .transpose()?;
         if let Some(state) = &resume_state {
-            validate_methods_hpo_resume_state(
+            validate_native_hpo_resume_state(
                 state,
                 &self.projection.plan,
                 descriptor.operation_id.as_str(),
@@ -150,13 +150,13 @@ impl HpoExecutionContext<'_> {
     fn selection_from_campaign(
         &self,
         context: &RuntimeHpoExecutionContext,
-        descriptor: &PortableMethodsHpoDescriptor,
-        previous_resume_state: Option<MethodsHpoResumeState>,
+        descriptor: &NativeHpoDescriptor,
+        previous_resume_state: Option<NativeHpoResumeState>,
         campaign: crate::runtime::RuntimeHpoCampaignResult,
     ) -> Result<(
         ExecutionPlan,
         VariantSelectionOutcome,
-        MethodsHpoResumeState,
+        NativeHpoResumeState,
     )> {
         if campaign.operation_id != context.operation_id
             || campaign.controller_id != context.controller_id
@@ -172,7 +172,7 @@ impl HpoExecutionContext<'_> {
                     .to_string(),
             ));
         }
-        let resume_selection = MethodsHpoResumeSelection {
+        let resume_selection = NativeHpoResumeSelection {
             selection_id: self.selection.id.clone(),
             target_node_id: context.target_node_id.clone(),
             producer_port: context.selection.producer_port.clone(),
@@ -183,7 +183,7 @@ impl HpoExecutionContext<'_> {
         // only for this invocation. Join both halves before enforcing exact
         // completed-trial coverage; the constructor retains the strict final
         // validation and rejects incompatible or non-prefix prior state.
-        let resume_state = MethodsHpoResumeState::from_runtime_checkpoint_with_previous(
+        let resume_state = NativeHpoResumeState::from_runtime_checkpoint_with_previous(
             campaign.checkpoint.clone(),
             resume_selection,
             campaign.candidates.clone(),
@@ -330,12 +330,12 @@ impl HpoExecutionContext<'_> {
 
 #[cfg(feature = "methods-optimizer")]
 #[allow(clippy::too_many_arguments)]
-fn validate_methods_hpo_resume_state(
-    state: &MethodsHpoResumeState,
+fn validate_native_hpo_resume_state(
+    state: &NativeHpoResumeState,
     plan: &ExecutionPlan,
     operation_id: &str,
     controller_id: &crate::ControllerId,
-    descriptor: &PortableMethodsHpoDescriptor,
+    descriptor: &NativeHpoDescriptor,
     selection_id: &str,
     selection_metric: RegressionMetricKind,
     producer: &NodeId,
@@ -378,7 +378,7 @@ fn validate_methods_hpo_resume_state(
 impl HpoExecutionContext<'_> {
     fn execute_fold_studies(
         &self,
-        descriptor: &PortableMethodsHpoDescriptor,
+        descriptor: &NativeHpoDescriptor,
         metric: RegressionMetricKind,
         producer: &NodeId,
         port: &str,
@@ -386,11 +386,11 @@ impl HpoExecutionContext<'_> {
     ) -> Result<(
         ExecutionPlan,
         VariantSelectionOutcome,
-        crate::methods_fold_hpo::MethodsFoldHpoState,
+        crate::fold_hpo::NativeFoldHpoState,
     )> {
-        use crate::methods_fold_hpo::*;
+        use crate::fold_hpo::*;
         let mut base_plan = self.projection.plan.clone();
-        if let Some(operation) = base_plan.campaign.metadata.get_mut("methods_hpo_operation") {
+        if let Some(operation) = base_plan.campaign.metadata.get_mut("native_hpo_operation") {
             if let Some(raw) = operation.as_object_mut() {
                 raw.remove("resume_package_json");
             }
@@ -409,7 +409,7 @@ impl HpoExecutionContext<'_> {
         clean_descriptor.resume_package_json = None;
         let (root_context, _) =
             base_execution.runtime_context(&clean_descriptor, metric, producer, port)?;
-        let provenance = crate::bundle::MethodsHpoResumeProvenance {
+        let provenance = crate::bundle::NativeHpoResumeProvenance {
             graph_fingerprint: root_context.provenance.graph_fingerprint.clone(),
             campaign_fingerprint: root_context.provenance.campaign_fingerprint.clone(),
             controller_fingerprint: root_context.provenance.controller_fingerprint.clone(),
@@ -429,7 +429,7 @@ impl HpoExecutionContext<'_> {
                 .training_influence_fingerprint
                 .clone(),
             relation_fingerprint: root_context.provenance.relation_fingerprint.clone(),
-            selection: MethodsHpoResumeSelection {
+            selection: NativeHpoResumeSelection {
                 selection_id: self.selection.id.clone(),
                 target_node_id: producer.clone(),
                 producer_port: port.into(),
@@ -439,12 +439,12 @@ impl HpoExecutionContext<'_> {
         let previous = descriptor
             .resume_package_json
             .as_deref()
-            .map(crate::replay::methods_hpo_fold_state_from_package_json)
+            .map(crate::replay::native_fold_hpo_state_from_package_json)
             .transpose()?;
         if let Some(previous) = &previous {
             let normalized = |plan: &ExecutionPlan| -> Result<String> {
                 let mut plan = plan.clone();
-                if let Some(operation) = plan.campaign.metadata.get_mut("methods_hpo_operation") {
+                if let Some(operation) = plan.campaign.metadata.get_mut("native_hpo_operation") {
                     if let Some(raw) = operation.as_object_mut() {
                         raw.remove("trials");
                         raw.remove("resume_package_json");
@@ -465,7 +465,7 @@ impl HpoExecutionContext<'_> {
         }
         let mut outer_scopes = Vec::new();
         for (outer_id, nested) in &descriptor.inner_fold_sets {
-            let scope_id = methods_fold_hpo_scope_id(&descriptor.operation_id, Some(outer_id));
+            let scope_id = native_fold_hpo_scope_id(&descriptor.operation_id, Some(outer_id));
             let prior = previous.as_ref().and_then(|p| {
                 p.outer_scopes
                     .iter()
@@ -487,7 +487,7 @@ impl HpoExecutionContext<'_> {
                     .1,
             );
         }
-        let scope_id = methods_fold_hpo_scope_id(&descriptor.operation_id, None);
+        let scope_id = native_fold_hpo_scope_id(&descriptor.operation_id, None);
         let (mut plan, refit_scope) = base_execution.execute_fold_study(
             &clean_descriptor,
             &scope_id,
@@ -513,7 +513,7 @@ impl HpoExecutionContext<'_> {
         }
         plan.variants
             .retain(|v| v.variant_id == selected_variant_id);
-        let state = MethodsFoldHpoState {
+        let state = NativeFoldHpoState {
             schema_version: 1,
             operation_id: descriptor.operation_id.clone(),
             target_node_id: descriptor.target_node_id.clone(),
@@ -561,25 +561,25 @@ impl HpoExecutionContext<'_> {
     #[allow(clippy::too_many_arguments)]
     fn execute_fold_study(
         &self,
-        descriptor: &PortableMethodsHpoDescriptor,
+        descriptor: &NativeHpoDescriptor,
         scope_id: &str,
         outer: Option<&FoldId>,
         folds: &crate::fold::FoldSet,
-        previous: Option<&crate::methods_fold_hpo::MethodsFoldHpoScopeState>,
+        previous: Option<&crate::fold_hpo::NativeFoldHpoScopeState>,
         metric: RegressionMetricKind,
         producer: &NodeId,
         port: &str,
         run_id: &RunId,
     ) -> Result<(
         ExecutionPlan,
-        crate::methods_fold_hpo::MethodsFoldHpoScopeState,
+        crate::fold_hpo::NativeFoldHpoScopeState,
     )> {
-        use crate::methods_fold_hpo::*;
+        use crate::fold_hpo::*;
         // The derived FoldSet is admitted at the HPO campaign entry below.
-        let study_plan = methods_fold_hpo_study_plan(&self.projection.plan, scope_id, folds)?;
+        let study_plan = native_fold_hpo_study_plan(&self.projection.plan, scope_id, folds)?;
         let scope_plan_fingerprint = stable_json_fingerprint(&study_plan)?;
-        let local_descriptor: PortableMethodsHpoDescriptor =
-            serde_json::from_value(study_plan.campaign.metadata["methods_hpo_operation"].clone())?;
+        let local_descriptor: NativeHpoDescriptor =
+            serde_json::from_value(study_plan.campaign.metadata["native_hpo_operation"].clone())?;
         let mut projection = self.projection.clone();
         projection.plan = study_plan;
         let execution = HpoExecutionContext {
@@ -593,7 +593,7 @@ impl HpoExecutionContext<'_> {
             &self.projection.plan.variants[0].variant_id,
         ))?);
         if let Some(previous) = previous {
-            validate_methods_hpo_resume_state(
+            validate_native_hpo_resume_state(
                 &previous.resume_state,
                 &projection.plan,
                 scope_id,
@@ -645,14 +645,14 @@ impl HpoExecutionContext<'_> {
             .iter()
             .find(|v| v.variant_id == winner_variant_id)
             .expect("selected proposal present");
-        let winner_params = variant.choices["native_methods_hpo"].param_overrides[0]
+        let winner_params = variant.choices["native_hpo"].param_overrides[0]
             .params
             .clone();
         let mut params = self.projection.plan.node_plans[&descriptor.target_node_id]
             .params
             .clone();
         params.extend(winner_params.clone());
-        let state = MethodsFoldHpoScopeState {
+        let state = NativeFoldHpoScopeState {
             scope_id: scope_id.into(),
             phase: if outer.is_some() {
                 Phase::FitCv
@@ -673,13 +673,13 @@ impl HpoExecutionContext<'_> {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PortableMethodsHpoDescriptor {
-    #[serde(default = "portable_methods_hpo_v1")]
+struct NativeHpoDescriptor {
+    #[serde(default = "native_hpo_v1")]
     schema_version: u32,
     #[serde(default)]
     native_profile: Option<String>,
     operation_id: String,
-    study: MethodsHpoStudyConfig,
+    study: HpoStudyConfig,
     trials: u32,
     /// Optional complete portable predictor package from a previous,
     /// compatible campaign. A resume is accepted only after the package's
@@ -701,7 +701,7 @@ struct PortableMethodsHpoDescriptor {
     refit_inner_fold_set: Option<crate::fold::FoldSet>,
 }
 
-fn portable_methods_hpo_v1() -> u32 {
+fn native_hpo_v1() -> u32 {
     1
 }
 
@@ -710,24 +710,24 @@ impl HpoExecutionContext<'_> {
     /// view can be requested.  This is a hard preflight, not a soft fallback:
     /// an unsupported tuner must never be silently delegated to generic
     /// controller state.
-    fn preflight(&self) -> Result<Option<PortableMethodsHpoDescriptor>> {
+    fn preflight(&self) -> Result<Option<NativeHpoDescriptor>> {
         let Some(raw) = self
             .projection
             .plan
             .campaign
             .metadata
-            .get("methods_hpo_operation")
+            .get("native_hpo_operation")
         else {
             return Ok(None);
         };
-        let descriptor: PortableMethodsHpoDescriptor = serde_json::from_value(raw.clone())
+        let descriptor: NativeHpoDescriptor = serde_json::from_value(raw.clone())
             .map_err(|error| {
                 DagMlError::RuntimeValidation(format!(
-                    "campaign methods_hpo_operation descriptor is invalid: {error}",
+                    "campaign native_hpo_operation descriptor is invalid: {error}",
                 ))
             })?;
-        validate_portable_methods_hpo_descriptor(&descriptor, &self.projection.plan)?;
-        validate_methods_hpo_selection_alignment(&descriptor, self.selection)?;
+        validate_native_hpo_descriptor(&descriptor, &self.projection.plan)?;
+        validate_native_hpo_selection_alignment(&descriptor, self.selection)?;
         if descriptor.schema_version == 3 && !self.request.options.refit {
             return Err(DagMlError::RuntimeValidation(
                 "native fold HPO requires independent REFIT".into(),
@@ -793,8 +793,8 @@ impl HpoExecutionContext<'_> {
     }
 }
 
-fn validate_portable_methods_hpo_descriptor(
-    descriptor: &PortableMethodsHpoDescriptor,
+fn validate_native_hpo_descriptor(
+    descriptor: &NativeHpoDescriptor,
     plan: &ExecutionPlan,
 ) -> Result<()> {
     if descriptor.schema_version != 3
@@ -869,7 +869,7 @@ fn validate_portable_methods_hpo_descriptor(
                     "native HPOv3 requires scope=fold".into(),
                 ));
             }
-            crate::methods_fold_hpo::validate_methods_fold_hpo_folds(
+            crate::fold_hpo::validate_native_fold_hpo_folds(
                 plan,
                 &descriptor.inner_fold_sets,
                 descriptor.refit_inner_fold_set.as_ref().ok_or_else(|| {
@@ -945,8 +945,8 @@ fn validate_portable_methods_hpo_descriptor(
     Ok(())
 }
 
-fn validate_methods_hpo_selection_alignment(
-    descriptor: &PortableMethodsHpoDescriptor,
+fn validate_native_hpo_selection_alignment(
+    descriptor: &NativeHpoDescriptor,
     selection: &SelectionPolicy,
 ) -> Result<()> {
     let expected_metric = match selection.metric.name.as_str() {

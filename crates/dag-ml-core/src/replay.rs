@@ -10,7 +10,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
-use crate::bundle::{ExecutionBundle, MethodsHpoResumeState, ReplayPhaseRequest};
+use crate::bundle::{ExecutionBundle, NativeHpoResumeState, ReplayPhaseRequest};
 use crate::campaign::stable_json_fingerprint;
 use crate::canonical::{deserialize_external_contract, parse_typed_json};
 use crate::conformal::{ConformalMultiTargetPolicy, ConformalSmallSamplePolicy};
@@ -52,13 +52,13 @@ pub const MIN_READABLE_TRAINING_REPLAY_OUTCOME_SCHEMA_VERSION: u32 = 1;
 /// operation/controller/target identity, incumbent, and terminal native trace
 /// are atomic with the N4MOPT checkpoint. In particular, a historical
 /// `tuner_node_id` sentinel is an unknown member, not an alias.
-pub fn methods_hpo_resume_state_from_json(json: &str) -> Result<MethodsHpoResumeState> {
+pub fn native_hpo_resume_state_from_json(json: &str) -> Result<NativeHpoResumeState> {
     parse_typed_json(json).map_err(|error| {
         DagMlError::RuntimeValidation(format!(
             "Methods HPO resume state is not strict TCV1 JSON: {error}"
         ))
     })?;
-    let state: MethodsHpoResumeState = deserialize_external_contract(
+    let state: NativeHpoResumeState = deserialize_external_contract(
         json,
         "Methods HPO resume state",
         DagMlError::RuntimeValidation,
@@ -71,11 +71,11 @@ pub fn methods_hpo_resume_state_from_json(json: &str) -> Result<MethodsHpoResume
 /// HPO resume state.  This deliberately accepts package JSON rather than a
 /// checkpoint/descriptor value: a resume is authorized only by state that has
 /// survived the package's strict deserialization and cross-link validation.
-pub fn methods_hpo_resume_state_from_package_json(json: &str) -> Result<MethodsHpoResumeState> {
+pub fn native_hpo_resume_state_from_package_json(json: &str) -> Result<NativeHpoResumeState> {
     let package = PortablePredictorPackage::from_json(json)?;
     let state = package
         .execution_bundle
-        .methods_hpo_resume_state
+        .native_hpo_resume_state
         .ok_or_else(|| {
             DagMlError::RuntimeValidation(
                 "portable predictor package has no typed Methods HPO resume state; legacy checkpoint fields are not resumable"
@@ -90,13 +90,13 @@ pub fn methods_hpo_resume_state_from_package_json(json: &str) -> Result<MethodsH
 }
 
 /// Fold HPO restores only complete package-validated scoped state.
-pub fn methods_hpo_fold_state_from_package_json(
+pub fn native_fold_hpo_state_from_package_json(
     json: &str,
-) -> Result<crate::methods_fold_hpo::MethodsFoldHpoState> {
+) -> Result<crate::fold_hpo::NativeFoldHpoState> {
     let package = PortablePredictorPackage::from_json(json)?;
     let state = package
         .execution_bundle
-        .methods_hpo_fold_state
+        .native_fold_hpo_state
         .ok_or_else(|| {
             DagMlError::RuntimeValidation("package has no typed native fold HPO state".into())
         })?;
@@ -2467,23 +2467,20 @@ fn replay_plan_and_bundle_for_current_cohort(
     // state is resume-only and remains valid only in the source package used
     // by the training descriptor; it must never be carried into this derived
     // replay bundle or validated against a different cohort.
-    replay_bundle.methods_hpo_resume_state = None;
+    replay_bundle.native_hpo_resume_state = None;
     // This inference-only projection drops optimizer state and its parent
     // link together; the original validated package remains immutable.
     replay_bundle
         .metadata
-        .remove("methods_hpo_resumed_from_package_fingerprint");
-    replay_bundle.methods_hpo_fold_state = None;
+        .remove("native_hpo_resumed_from_package_fingerprint");
+    replay_bundle.native_fold_hpo_state = None;
     if replay_plan
         .campaign
         .metadata
-        .get("methods_hpo_operation")
+        .get("native_hpo_operation")
         .is_some_and(|raw| raw["schema_version"] == 3 && raw["scope"] == "fold")
     {
-        replay_plan
-            .campaign
-            .metadata
-            .remove("methods_hpo_operation");
+        replay_plan.campaign.metadata.remove("native_hpo_operation");
     }
     for requirement in &mut replay_bundle.data_requirements {
         let key = requirement.key();
@@ -3176,12 +3173,12 @@ mod methods_hpo_resume_state_tests {
     #[test]
     fn methods_hpo_resume_state_reader_refuses_unknown_legacy_and_noncanonical_json() {
         let unknown = r#"{"schema_version":1,"unknown_resume_side_channel":true}"#;
-        assert!(methods_hpo_resume_state_from_json(unknown).is_err());
+        assert!(native_hpo_resume_state_from_json(unknown).is_err());
 
         // Duplicate members are non-canonical TCV1 JSON and must fail before
         // serde could choose one duplicate value.
         let duplicate = r#"{"schema_version":1,"schema_version":1}"#;
-        let error = methods_hpo_resume_state_from_json(duplicate)
+        let error = native_hpo_resume_state_from_json(duplicate)
             .unwrap_err()
             .to_string();
         assert!(error.contains("duplicate JSON object key"), "{error}");
@@ -3190,13 +3187,13 @@ mod methods_hpo_resume_state_tests {
         // operation identity. Even before full state validation, strict serde
         // refuses the free legacy field.
         let legacy = r#"{"schema_version":1,"tuner_node_id":"tuner:legacy"}"#;
-        assert!(methods_hpo_resume_state_from_json(legacy).is_err());
+        assert!(native_hpo_resume_state_from_json(legacy).is_err());
     }
 
     #[test]
     fn methods_hpo_resume_state_reader_refuses_tampered_schema_version() {
         let tampered = r#"{"schema_version":2,"operation_id":"campaign:hpo"}"#;
-        assert!(methods_hpo_resume_state_from_json(tampered).is_err());
+        assert!(native_hpo_resume_state_from_json(tampered).is_err());
     }
 }
 
