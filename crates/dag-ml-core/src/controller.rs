@@ -779,6 +779,41 @@ mod tests {
     }
 
     #[test]
+    fn exact_native_reference_never_resolves_to_another_controller() {
+        let mut registry = ControllerRegistry::new();
+        registry
+            .register(manifest("controller:generic", NodeKind::Model, 1))
+            .unwrap();
+        let mut native = manifest("controller:native", NodeKind::Model, 10);
+        native.operator_selectors = vec![OperatorSelector {
+            refs: BTreeSet::from(["n4m:models.pls.pls_regression".to_string()]),
+            ..OperatorSelector::default()
+        }];
+        registry.register(native).unwrap();
+
+        let declared = node_with_operator(
+            NodeKind::Model,
+            json!({"ref": "n4m:models.pls.pls_regression"}),
+        );
+        assert_eq!(
+            registry
+                .resolve_for_node(&declared)
+                .unwrap()
+                .controller_id
+                .as_str(),
+            "controller:native"
+        );
+        // An exact reference no controller declares is refused, not served
+        // by the generic kind controller.
+        let undeclared = node_with_operator(NodeKind::Model, json!({"ref": "n4m:models.pls.opls"}));
+        let error = registry.resolve_for_node(&undeclared).unwrap_err();
+        assert!(
+            error.to_string().contains("exact native reference"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn registry_resolves_lowest_priority_manifest() {
         let mut registry = ControllerRegistry::new();
         registry
