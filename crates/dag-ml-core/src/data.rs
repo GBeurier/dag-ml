@@ -3822,8 +3822,7 @@ mod tests {
             "1".repeat(64),
             Some("2".repeat(64)),
         )
-        .err()
-        .expect("synthetic rows must not be scored as external test");
+        .expect_err("synthetic rows must not be scored as external test");
         assert!(error.to_string().contains("augmented"), "{error}");
         // Inference predicts rows without scoring them.
         PredictCohort::from_relations(
