@@ -454,21 +454,26 @@ impl ControllerRegistry {
             return Ok(manifest.clone());
         }
 
-        let native_reference = node
+        let declares_reference = |manifest: &ControllerManifest, reference: &str| {
+            manifest
+                .operator_selectors
+                .iter()
+                .any(|selector| selector.refs.contains(reference))
+        };
+        let exact_reference = node
             .operator
             .as_ref()
             .and_then(|operator| OperatorDescriptor::from_value(operator).reference)
-            .filter(|reference| reference.starts_with(crate::N4M_OPERATOR_REF_PREFIX));
+            .filter(|reference| {
+                self.manifests
+                    .values()
+                    .any(|manifest| declares_reference(manifest, reference))
+            });
         let mut candidates = self
             .manifests
             .values()
             .filter(|manifest| {
-                native_reference.is_none_or(|reference| {
-                    manifest
-                        .operator_selectors
-                        .iter()
-                        .any(|selector| selector.refs.contains(reference))
-                })
+                exact_reference.is_none_or(|reference| declares_reference(manifest, reference))
             })
             .filter_map(|manifest| controller_candidate(manifest, node))
             .collect::<Vec<_>>();
@@ -483,7 +488,7 @@ impl ControllerRegistry {
                 })
         });
         let Some(first) = candidates.first() else {
-            if let Some(reference) = native_reference {
+            if let Some(reference) = exact_reference {
                 return Err(DagMlError::Planning(format!(
                     "node `{}` has no controller for exact native reference `{reference}` and kind {:?}",
                     node.id, node.kind
@@ -803,13 +808,50 @@ mod tests {
                 .as_str(),
             "controller:native"
         );
-        // An exact reference no controller declares is refused, not served
-        // by the generic kind controller.
+        registry
+            .register(manifest("controller:transform", NodeKind::Transform, 1))
+            .unwrap();
+        let wrong_kind = node_with_operator(
+            NodeKind::Transform,
+            json!({"ref": "n4m:models.pls.pls_regression"}),
+        );
+        let error = registry.resolve_for_node(&wrong_kind).unwrap_err();
+        assert!(error.to_string().contains(
+            "has no controller for exact native reference `n4m:models.pls.pls_regression` and kind Transform"
+        ), "{error}");
+
         let undeclared = node_with_operator(NodeKind::Model, json!({"ref": "n4m:models.pls.opls"}));
-        let error = registry.resolve_for_node(&undeclared).unwrap_err();
-        assert!(
-            error.to_string().contains("exact native reference"),
-            "{error}"
+        assert_eq!(
+            registry
+                .resolve_for_node(&undeclared)
+                .unwrap()
+                .controller_id
+                .as_str(),
+            "controller:generic"
+        );
+    }
+
+    #[test]
+    fn declared_non_native_reference_takes_precedence_over_alias() {
+        let mut registry = ControllerRegistry::new();
+        let mut alias = manifest("controller:alias", NodeKind::Model, 1);
+        alias.operator_selectors = vec![alias_selector("regression")];
+        registry.register(alias).unwrap();
+        let mut exact = manifest("controller:exact", NodeKind::Model, 10);
+        exact.operator_selectors = vec![OperatorSelector {
+            refs: BTreeSet::from(["example:regression".to_string()]),
+            ..OperatorSelector::default()
+        }];
+        registry.register(exact).unwrap();
+
+        let declared = node_with_operator(NodeKind::Model, json!({"ref": "example:regression"}));
+        assert_eq!(
+            registry
+                .resolve_for_node(&declared)
+                .unwrap()
+                .controller_id
+                .as_str(),
+            "controller:exact"
         );
     }
 
