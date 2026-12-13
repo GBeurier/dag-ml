@@ -4054,7 +4054,14 @@ mod tests {
         }))
         .unwrap();
         let folds = |result| {
-            crate::fold_set_from_split_result(&task, result, &relations, &invocation).unwrap()
+            crate::fold_set_from_split_result(
+                &task,
+                result,
+                &relations,
+                &Default::default(),
+                &invocation,
+            )
+            .unwrap()
         };
         assert_eq!(folds(&host_result), folds(&native_result));
     }

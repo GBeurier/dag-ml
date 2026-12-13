@@ -306,111 +306,13 @@ impl SampleRelationSet {
         stable_json_fingerprint(&canonical)
     }
 
+    /// Admit `fold_set` under one policy. See [`admit_fold_set`].
     pub fn validate_against_fold_set(
         &self,
         fold_set: &FoldSet,
         policy: &LeakageUnitPolicy,
     ) -> Result<()> {
-        self.validate()?;
-        fold_set.validate()?;
-        policy.validate()?;
-
-        let universe = fold_set.sample_ids.iter().collect::<BTreeSet<_>>();
-        // Declared target-missing samples sit outside the CV universe by construction.
-        let target_missing = fold_set
-            .target_missing_sample_ids
-            .iter()
-            .collect::<BTreeSet<_>>();
-        for record in &self.records {
-            if !universe.contains(&record.sample_id) && !target_missing.contains(&record.sample_id)
-            {
-                return Err(DagMlError::CampaignValidation(format!(
-                    "relation `{}` references sample `{}` outside fold set",
-                    record.observation_id, record.sample_id
-                )));
-            }
-            if let Some(origin_sample_id) = &record.origin_sample_id {
-                if !universe.contains(origin_sample_id)
-                    && !target_missing.contains(origin_sample_id)
-                {
-                    return Err(DagMlError::CampaignValidation(format!(
-                        "relation `{}` references origin sample `{}` outside fold set",
-                        record.observation_id, origin_sample_id
-                    )));
-                }
-            }
-            if policy.forbid_origin_cross_fold
-                && record.is_augmented
-                && record.origin_sample_id.is_none()
-                && !policy.unsafe_flags.contains(
-                    crate::policy::AugmentationPolicy::ALLOW_SAMPLE_AUGMENTATION_WITHOUT_ORIGIN,
-                )
-            {
-                return Err(DagMlError::CampaignValidation(format!(
-                    "augmented relation `{}` requires origin_sample_id",
-                    record.observation_id
-                )));
-            }
-            if policy.require_group_ids && record.group_id.is_none() {
-                return Err(DagMlError::CampaignValidation(format!(
-                    "relation `{}` is missing required group id",
-                    record.observation_id
-                )));
-            }
-        }
-
-        let sample_to_target = self.sample_targets();
-        let sample_to_group = self.sample_groups();
-        validate_fold_set_groups_match_relations(fold_set, &sample_to_group)?;
-
-        for fold in &fold_set.folds {
-            let partitions = fold
-                .train_sample_ids
-                .iter()
-                .map(|sample_id| (sample_id, FoldPartition::Train))
-                .chain(
-                    fold.validation_sample_ids
-                        .iter()
-                        .map(|sample_id| (sample_id, FoldPartition::Validation)),
-                )
-                .collect::<BTreeMap<_, _>>();
-
-            if policy.forbid_origin_cross_fold {
-                for record in &self.records {
-                    if let Some(origin_sample_id) = &record.origin_sample_id {
-                        let (Some(sample_partition), Some(origin_partition)) = (
-                            partitions.get(&record.sample_id),
-                            partitions.get(origin_sample_id),
-                        ) else {
-                            continue;
-                        };
-                        if sample_partition != origin_partition {
-                            return Err(DagMlError::CampaignValidation(format!(
-                                "fold `{}` leaks origin sample `{}` into {:?} sample `{}`",
-                                fold.fold_id, origin_sample_id, sample_partition, record.sample_id
-                            )));
-                        }
-                    }
-                }
-            }
-
-            match policy.split_unit {
-                SplitUnit::PhysicalSample | SplitUnit::Observation | SplitUnit::Sample => {}
-                SplitUnit::Target => validate_unit_partitions(
-                    &fold.fold_id.to_string(),
-                    "target",
-                    &partitions,
-                    &sample_to_target,
-                )?,
-                SplitUnit::Group => validate_unit_partitions(
-                    &fold.fold_id.to_string(),
-                    "group",
-                    &partitions,
-                    &sample_to_group,
-                )?,
-            }
-        }
-        Ok(())
+        admit_fold_set(fold_set, Some(self), &[policy])
     }
 
     pub fn sample_for_observation(&self, observation_id: &ObservationId) -> Option<&SampleId> {
@@ -476,6 +378,170 @@ impl SampleRelationSet {
             })
             .collect()
     }
+}
+
+/// The strictest combination of the declared leakage policies. Target and
+/// group units are not nested, so each declared unit is enforced.
+struct MergedLeakagePolicy {
+    target_unit: bool,
+    group_unit: bool,
+    forbid_origin_cross_fold: bool,
+    require_group_ids: bool,
+    allow_augmentation_without_origin: bool,
+}
+
+impl MergedLeakagePolicy {
+    fn merge(policies: &[&LeakageUnitPolicy]) -> Result<Self> {
+        let default = LeakageUnitPolicy::default();
+        let policies = if policies.is_empty() {
+            &[&default][..]
+        } else {
+            policies
+        };
+        for policy in policies {
+            policy.validate()?;
+        }
+        Ok(Self {
+            target_unit: policies.iter().any(|p| p.split_unit == SplitUnit::Target),
+            group_unit: policies.iter().any(|p| p.split_unit == SplitUnit::Group),
+            forbid_origin_cross_fold: policies.iter().any(|p| p.forbid_origin_cross_fold),
+            require_group_ids: policies.iter().any(|p| p.require_group_ids),
+            allow_augmentation_without_origin: policies.iter().all(|p| {
+                p.unsafe_flags.contains(
+                    crate::policy::AugmentationPolicy::ALLOW_SAMPLE_AUGMENTATION_WITHOUT_ORIGIN,
+                )
+            }),
+        })
+    }
+}
+
+/// Admit one materialized, supplied or derived FoldSet before any fit.
+///
+/// `policies` are the campaign policy and, when present, the split policy;
+/// their strictest combination applies. With relations, every fold sample
+/// needs a relation record, relation groups are the authority for the
+/// FoldSet groups, target/group units may not cross train and validation,
+/// and every origin stays in one partition of each fold: its descendants
+/// and the origin itself, whether or not the origin is a member of the fold.
+pub fn admit_fold_set(
+    fold_set: &FoldSet,
+    relations: Option<&SampleRelationSet>,
+    policies: &[&LeakageUnitPolicy],
+) -> Result<()> {
+    fold_set.validate()?;
+    let policy = MergedLeakagePolicy::merge(policies)?;
+    let Some(relations) = relations else {
+        return Ok(());
+    };
+    relations.validate()?;
+
+    let universe = fold_set.sample_ids.iter().collect::<BTreeSet<_>>();
+    // Declared target-missing samples sit outside the CV universe by construction.
+    let target_missing = fold_set
+        .target_missing_sample_ids
+        .iter()
+        .collect::<BTreeSet<_>>();
+    let mut covered = BTreeSet::new();
+    for record in &relations.records {
+        covered.insert(&record.sample_id);
+        if !universe.contains(&record.sample_id) && !target_missing.contains(&record.sample_id) {
+            return Err(DagMlError::CampaignValidation(format!(
+                "relation `{}` references sample `{}` outside fold set",
+                record.observation_id, record.sample_id
+            )));
+        }
+        if let Some(origin_sample_id) = &record.origin_sample_id {
+            if !universe.contains(origin_sample_id) && !target_missing.contains(origin_sample_id) {
+                return Err(DagMlError::CampaignValidation(format!(
+                    "relation `{}` references origin sample `{}` outside fold set",
+                    record.observation_id, origin_sample_id
+                )));
+            }
+        }
+        if policy.forbid_origin_cross_fold
+            && record.is_augmented
+            && record.origin_sample_id.is_none()
+            && !policy.allow_augmentation_without_origin
+        {
+            return Err(DagMlError::CampaignValidation(format!(
+                "augmented relation `{}` requires origin_sample_id",
+                record.observation_id
+            )));
+        }
+        if policy.require_group_ids && record.group_id.is_none() {
+            return Err(DagMlError::CampaignValidation(format!(
+                "relation `{}` is missing required group id",
+                record.observation_id
+            )));
+        }
+    }
+
+    let sample_to_target = relations.sample_targets();
+    let sample_to_group = relations.sample_groups();
+    validate_fold_set_groups_match_relations(fold_set, &sample_to_group)?;
+
+    for fold in &fold_set.folds {
+        let partitions = fold
+            .train_sample_ids
+            .iter()
+            .map(|sample_id| (sample_id, FoldPartition::Train))
+            .chain(
+                fold.validation_sample_ids
+                    .iter()
+                    .map(|sample_id| (sample_id, FoldPartition::Validation)),
+            )
+            .collect::<BTreeMap<_, _>>();
+        if let Some(sample_id) = partitions.keys().find(|id| !covered.contains(*id)) {
+            return Err(DagMlError::CampaignValidation(format!(
+                "fold `{}` sample `{sample_id}` has no relation record",
+                fold.fold_id
+            )));
+        }
+
+        if policy.forbid_origin_cross_fold {
+            let mut origin_partitions = BTreeMap::<&SampleId, FoldPartition>::new();
+            for record in &relations.records {
+                let Some(origin_sample_id) = &record.origin_sample_id else {
+                    continue;
+                };
+                for partition in [
+                    partitions.get(&record.sample_id),
+                    partitions.get(origin_sample_id),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if origin_partitions
+                        .insert(origin_sample_id, *partition)
+                        .is_some_and(|previous| previous != *partition)
+                    {
+                        return Err(DagMlError::CampaignValidation(format!(
+                            "fold `{}` leaks origin sample `{origin_sample_id}` across train/validation",
+                            fold.fold_id
+                        )));
+                    }
+                }
+            }
+        }
+
+        if policy.target_unit {
+            validate_unit_partitions(
+                &fold.fold_id.to_string(),
+                "target",
+                &partitions,
+                &sample_to_target,
+            )?;
+        }
+        if policy.group_unit {
+            validate_unit_partitions(
+                &fold.fold_id.to_string(),
+                "group",
+                &partitions,
+                &sample_to_group,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn non_empty_optional<'a>(
@@ -983,5 +1049,94 @@ mod tests {
         assert!(relations
             .validate_against_fold_set(&fold_set(), &LeakageUnitPolicy::default())
             .is_err());
+    }
+
+    #[test]
+    fn every_fold_sample_requires_a_relation_record() {
+        let relations = SampleRelationSet {
+            records: vec![
+                relation("obs:1", "s1", "t1", "g1"),
+                relation("obs:2", "s2", "t2", "g2"),
+                relation("obs:3", "s3", "t3", "g3"),
+            ],
+        };
+        let error = relations
+            .validate_against_fold_set(&fold_set(), &LeakageUnitPolicy::default())
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("`s4` has no relation record"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn descendants_of_an_origin_absent_from_the_fold_stay_on_one_side() {
+        let mut folds = fold_set();
+        folds.sample_ids.push(sid("s5"));
+        folds.folds.truncate(1);
+        folds.partition_mode = FoldPartitionMode::Resampled;
+        let child = |observation: &str, sample: &str| {
+            let mut record = relation(observation, sample, sample, sample);
+            record.origin_sample_id = Some(sid("s5"));
+            record.is_augmented = true;
+            record
+        };
+        let relations = SampleRelationSet {
+            records: vec![
+                child("obs:1", "s1"),
+                relation("obs:2", "s2", "t2", "g2"),
+                child("obs:3", "s3"),
+                relation("obs:4", "s4", "t4", "g4"),
+                relation("obs:5", "s5", "t5", "g5"),
+            ],
+        };
+        let error = relations
+            .validate_against_fold_set(&folds, &LeakageUnitPolicy::default())
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("leaks origin sample `s5`"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn admission_applies_the_strictest_of_all_declared_policies() {
+        let relations = SampleRelationSet {
+            records: vec![
+                relation("obs:1", "s1", "same_target", "g1"),
+                relation("obs:2", "s2", "t2", "g2"),
+                relation("obs:3", "s3", "same_target", "g3"),
+                relation("obs:4", "s4", "t4", "g4"),
+            ],
+        };
+        let lenient = LeakageUnitPolicy::default();
+        let target = LeakageUnitPolicy {
+            split_unit: SplitUnit::Target,
+            ..LeakageUnitPolicy::default()
+        };
+        admit_fold_set(&fold_set(), Some(&relations), &[&lenient, &lenient]).unwrap();
+        for policies in [[&lenient, &target], [&target, &lenient]] {
+            let error = admit_fold_set(&fold_set(), Some(&relations), &policies).unwrap_err();
+            assert!(error.to_string().contains("leaks target"), "{error}");
+        }
+        // An unsafe allowance holds only when every policy grants it.
+        let mut generated = relation("obs:aug", "s1", "t1", "g1");
+        generated.is_augmented = true;
+        let augmented = SampleRelationSet {
+            records: vec![
+                generated,
+                relation("obs:2", "s2", "t2", "g2"),
+                relation("obs:3", "s3", "t3", "g3"),
+                relation("obs:4", "s4", "t4", "g4"),
+            ],
+        };
+        let mut unsafe_policy = LeakageUnitPolicy::default();
+        unsafe_policy.unsafe_flags.insert(
+            crate::policy::AugmentationPolicy::ALLOW_SAMPLE_AUGMENTATION_WITHOUT_ORIGIN.to_string(),
+        );
+        admit_fold_set(&fold_set(), Some(&augmented), &[&unsafe_policy]).unwrap();
+        assert!(
+            admit_fold_set(&fold_set(), Some(&augmented), &[&unsafe_policy, &lenient]).is_err()
+        );
     }
 }

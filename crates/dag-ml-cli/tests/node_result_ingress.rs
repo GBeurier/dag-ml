@@ -30,7 +30,7 @@ fn campaign(case: &str, persistent: bool, retries: usize, once: bool) -> (Output
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--adapter",
             "crates/dag-ml-cli/tests/fixtures/node_result_ingress/ingress_adapter.py",
             "--plan-id",

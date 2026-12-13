@@ -9235,6 +9235,54 @@ fn splitter_materialized_holdout_trains_end_to_end_on_its_training_rows_only() {
     assert_eq!(state.count(Phase::Refit, "model:base"), 1);
 }
 
+#[test]
+fn materialized_split_is_admitted_under_the_campaign_policy() {
+    let mut fixture = unmaterialized_holdout_fixture();
+    // Samples 1 (validation) and 3 (training) share one target.
+    let mut relations = fixture.relations.clone();
+    for record in &mut relations.records {
+        let target = match record.sample_id.as_str() {
+            "sample:1" | "sample:3" => "target:shared".to_string(),
+            other => format!("target:{other}"),
+        };
+        record.target_id = Some(TargetId::new(target).unwrap());
+    }
+    let digest = relations.fingerprint().unwrap();
+    for binding in fixture
+        .request
+        .campaign
+        .data_bindings
+        .values_mut()
+        .flatten()
+    {
+        binding.relation_fingerprint = Some(digest.clone());
+    }
+    for identity in &mut fixture.request.data_identities {
+        identity.relation_fingerprint = digest.clone();
+        identity.identity_fingerprint = "0".repeat(64);
+        identity.identity_fingerprint = identity.compute_fingerprint().unwrap();
+    }
+    fixture.relations = relations;
+    // Only the campaign declares target splitting; the split invocation keeps
+    // the sample default. The stricter campaign policy still governs.
+    fixture.request.campaign.leakage_policy.split_unit = SplitUnit::Target;
+    resign_request(&mut fixture.request);
+    let mut splitters = RuntimeControllerRegistry::new();
+    splitters
+        .register(Box::new(GroupHoldoutSplitter(
+            ControllerId::new("controller:split.group_holdout").unwrap(),
+        )))
+        .unwrap();
+    let error = materialize_training_split(
+        &fixture.request,
+        &fixture.relations,
+        &provider(&fixture),
+        &splitters,
+    )
+    .expect_err("a target-crossing split must be refused under the campaign policy");
+    assert!(error.to_string().contains("leaks target"), "{error}");
+}
+
 type ObservedViews = Arc<Mutex<Vec<(Phase, Option<FoldId>, Vec<SampleId>)>>>;
 
 /// A mock controller recording its fit views; as an augmenter declaring

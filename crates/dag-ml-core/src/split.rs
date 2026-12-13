@@ -14,9 +14,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     data_binding_requirement_key, fold_set_fingerprint, tcv1_fingerprint_without, ControllerId,
-    DagMlError, DataBinding, FoldAssignment, FoldId, FoldPartitionMode, FoldSet, Result,
-    RuntimeControllerRegistry, RuntimeDataProvider, SampleId, SampleRelationSet, SplitInvocation,
-    TrainingDataIdentity, TrainingRequest,
+    DagMlError, DataBinding, FoldAssignment, FoldId, FoldPartitionMode, FoldSet, LeakageUnitPolicy,
+    Result, RuntimeControllerRegistry, RuntimeDataProvider, SampleId, SampleRelationSet,
+    SplitInvocation, TrainingDataIdentity, TrainingRequest,
 };
 
 /// Schema tag of a split controller task.
@@ -80,6 +80,7 @@ pub fn fold_set_from_split_result(
     task: &SplitControllerTask,
     result: &SplitControllerResult,
     relations: &SampleRelationSet,
+    campaign_policy: &LeakageUnitPolicy,
     invocation: &SplitInvocation,
 ) -> Result<FoldSet> {
     if result.schema != SPLIT_CONTROLLER_RESULT_SCHEMA || result.folds.is_empty() {
@@ -139,9 +140,14 @@ pub fn fold_set_from_split_result(
         train_exclusion: Default::default(),
         target_missing_sample_ids: Vec::new(),
     };
-    // The declared-fold-set checks: duplicates, overlap, groups, origins,
-    // repetitions and relation coverage, whatever the controller returned.
-    relations.validate_against_fold_set(&fold_set, &invocation.leakage_policy)?;
+    // The declared-fold-set checks under the campaign and split policies:
+    // duplicates, overlap, groups, origins, repetitions and relation coverage,
+    // whatever the controller returned.
+    crate::admit_fold_set(
+        &fold_set,
+        Some(relations),
+        &[campaign_policy, &invocation.leakage_policy],
+    )?;
     Ok(fold_set)
 }
 
@@ -263,7 +269,13 @@ pub fn materialize_training_split(
     task.task_fingerprint =
         tcv1_fingerprint_without(&task, "task_fingerprint", "split controller task")?;
     let result = controller.invoke_split(&task, data_provider)?;
-    let fold_set = fold_set_from_split_result(&task, &result, relations, invocation)?;
+    let fold_set = fold_set_from_split_result(
+        &task,
+        &result,
+        relations,
+        &request.campaign.leakage_policy,
+        invocation,
+    )?;
     let mut materialized = request.clone();
     let split = materialized
         .campaign
@@ -401,8 +413,14 @@ mod tests {
             serde_json::from_value(stored["result"].clone()).unwrap();
         let mut holdout = invocation();
         holdout.refit_scope = crate::plan::RefitScope::HoldoutTrain;
-        let fold_set =
-            fold_set_from_split_result(&stored_task, &stored_result, &relations, &holdout).unwrap();
+        let fold_set = fold_set_from_split_result(
+            &stored_task,
+            &stored_result,
+            &relations,
+            &Default::default(),
+            &holdout,
+        )
+        .unwrap();
         assert_eq!(fold_set.partition_mode, FoldPartitionMode::Resampled);
         assert_eq!(
             fold_set.folds[0].train_sample_ids,
@@ -418,6 +436,7 @@ mod tests {
             &task,
             &result(&[(&[2, 3], &[0, 1]), (&[0, 1], &[2, 3])]),
             &relations,
+            &Default::default(),
             &invocation(),
         )
         .unwrap();
@@ -432,6 +451,7 @@ mod tests {
             &task,
             &result(&[(&[0, 1], &[2, 3])]),
             &relations,
+            &Default::default(),
             &invocation(),
         )
         .unwrap();
@@ -444,6 +464,7 @@ mod tests {
                     &task,
                     &result(&[(&[0, 1], &[2, 3])]),
                     &relations,
+                    &Default::default(),
                     &invocation(),
                 )
                 .unwrap()
@@ -461,6 +482,7 @@ mod tests {
             &task_grouped,
             &result(&[(&[0, 2], &[1, 3])]),
             &grouped,
+            &Default::default(),
             &invocation(),
         )
         .is_err());
@@ -472,6 +494,7 @@ mod tests {
             &task_derived,
             &result(&[(&[0, 2], &[1, 3])]),
             &derived,
+            &Default::default(),
             &invocation(),
         )
         .is_err());
@@ -485,7 +508,14 @@ mod tests {
             result(&[]),                   // no fold
         ] {
             assert!(
-                fold_set_from_split_result(&task_plain, &bad, &plain, &invocation()).is_err(),
+                fold_set_from_split_result(
+                    &task_plain,
+                    &bad,
+                    &plain,
+                    &Default::default(),
+                    &invocation()
+                )
+                .is_err(),
                 "{bad:?}"
             );
         }

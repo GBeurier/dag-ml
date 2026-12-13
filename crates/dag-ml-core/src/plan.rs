@@ -160,6 +160,18 @@ pub struct CampaignSpec {
 }
 
 impl CampaignSpec {
+    /// The campaign leakage policy and, when present, the split policy. FoldSet
+    /// admission applies their strictest combination.
+    pub(crate) fn leakage_policies(&self) -> Vec<&LeakageUnitPolicy> {
+        std::iter::once(&self.leakage_policy)
+            .chain(
+                self.split_invocation
+                    .iter()
+                    .map(|split| &split.leakage_policy),
+            )
+            .collect()
+    }
+
     /// Require the declared split before fitting. Planning can precede materialization.
     pub(crate) fn require_materialized_split(&self) -> Result<()> {
         if let Some(split) = &self.split_invocation {
@@ -245,8 +257,7 @@ impl CampaignSpec {
         let Some(fold_set) = &split.fold_set else {
             return Ok(());
         };
-        relations.validate_against_fold_set(fold_set, &self.leakage_policy)?;
-        relations.validate_against_fold_set(fold_set, &split.leakage_policy)?;
+        crate::relation::admit_fold_set(fold_set, Some(relations), &self.leakage_policies())?;
         if let Some(predict_cohort) = &envelope.predict_cohort {
             predict_cohort.validate_against_cv_fold_set(fold_set)?;
             predict_cohort.validate_against_cv_relations(relations)?;

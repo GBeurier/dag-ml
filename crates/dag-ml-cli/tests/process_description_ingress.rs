@@ -48,7 +48,7 @@ fn scenario(raw: &[u8], persistent: bool, parallel: bool, exit: Option<i32>) -> 
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--adapter",
             "crates/dag-ml-cli/tests/fixtures/process_description_ingress/ingress_adapter.py",
             "--plan-id",

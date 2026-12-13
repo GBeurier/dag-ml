@@ -46,6 +46,20 @@ fn nested_cv_refuses_group_erasure_and_retains_group_boundaries() {
     inner.inner_fold_set.validate().unwrap();
 }
 
+/// `records` plus one plain relation record for every other fold sample, as
+/// admission requires a record for each sample a fold carries.
+fn covering(set: &FoldSet, mut records: Vec<SampleRelation>) -> SampleRelationSet {
+    for sample in &set.sample_ids {
+        if records.iter().all(|row| &row.sample_id != sample) {
+            records.push(SampleRelation::new(
+                ObservationId::new(format!("obs:{sample}")).unwrap(),
+                sample.clone(),
+            ));
+        }
+    }
+    SampleRelationSet { records }
+}
+
 #[test]
 fn augmented_rows_need_origins_but_self_origin_observations_remain_valid() {
     let mut row = SampleRelation::new(
@@ -53,7 +67,7 @@ fn augmented_rows_need_origins_but_self_origin_observations_remain_valid() {
         SampleId::new("a").unwrap(),
     );
     row.is_augmented = true;
-    let mut relations = SampleRelationSet { records: vec![row] };
+    let mut relations = covering(&folds(false), vec![row]);
     assert!(relations
         .validate_against_fold_set(&folds(false), &LeakageUnitPolicy::default())
         .is_err());
@@ -77,7 +91,7 @@ fn resampling_can_omit_an_origin_pair_from_an_individual_fold() {
     );
     row.is_augmented = true;
     row.origin_sample_id = Some(SampleId::new("a").unwrap());
-    SampleRelationSet { records: vec![row] }
+    covering(&set, vec![row])
         .validate_against_fold_set(&set, &LeakageUnitPolicy::default())
         .unwrap();
 }

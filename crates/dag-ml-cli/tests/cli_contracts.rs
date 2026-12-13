@@ -816,7 +816,7 @@ fn cli_selects_builds_and_validates_replay_bundle() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--bundle-id",
             "bundle:cli.refit.capture",
             "--output",
@@ -862,7 +862,7 @@ fn cli_selects_builds_and_validates_replay_bundle() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--adapter",
             "examples/adapters/python_process_controller.py",
             "--persistent",
@@ -911,7 +911,7 @@ fn cli_selects_builds_and_validates_replay_bundle() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--adapter",
             "examples/adapters/python_process_controller.py",
             "--plan-id",
@@ -943,7 +943,7 @@ fn cli_selects_builds_and_validates_replay_bundle() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--adapter",
             "examples/adapters/python_process_controller.py",
             "--persistent",
@@ -977,7 +977,7 @@ fn cli_selects_builds_and_validates_replay_bundle() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--adapter",
             "examples/adapters/python_process_controller.py",
             "--persistent",
@@ -1013,7 +1013,7 @@ fn cli_selects_builds_and_validates_replay_bundle() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--adapter",
             "examples/adapters/python_process_controller.py",
             "--persistent",
@@ -1053,7 +1053,7 @@ fn cli_selects_builds_and_validates_replay_bundle() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--adapter",
             "examples/adapters/python_process_controller.py",
             "--persistent",
@@ -1091,7 +1091,7 @@ fn cli_selects_builds_and_validates_replay_bundle() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--adapter",
             "examples/adapters/python_process_controller.py",
             "--persistent",
@@ -1220,7 +1220,7 @@ fn cli_selects_builds_and_validates_replay_bundle() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--adapter",
             "examples/adapters/python_process_controller.py",
             "--persistent",
@@ -1445,11 +1445,11 @@ fn cli_selects_builds_and_validates_replay_bundle() {
                 .to_str()
                 .expect("temp path is valid utf-8"),
             "--envelope",
-            "branch:b0.model:ridge.x=examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "branch:b0.model:ridge.x=examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--envelope",
-            "branch:b1.model:rf.x=examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "branch:b1.model:rf.x=examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--envelope",
-            "merge:stack.pred_plus_original.meta:ridge.x_original=examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "merge:stack.pred_plus_original.meta:ridge.x_original=examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--output-dir",
             temp_branch_merge_provenance_dir
                 .to_str()
@@ -1621,11 +1621,11 @@ fn cli_selects_builds_and_validates_replay_bundle() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "branch:b0.model:ridge.x=examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "branch:b0.model:ridge.x=examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--envelope",
-            "branch:b1.model:rf.x=examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "branch:b1.model:rf.x=examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--envelope",
-            "merge:stack.pred_plus_original.meta:ridge.x_original=examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "merge:stack.pred_plus_original.meta:ridge.x_original=examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--replay-request",
             temp_branch_merge_replay_request
                 .to_str()
@@ -1684,11 +1684,11 @@ fn cli_selects_builds_and_validates_replay_bundle() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "branch:b0.model:ridge.x=examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "branch:b0.model:ridge.x=examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--envelope",
-            "branch:b1.model:rf.x=examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "branch:b1.model:rf.x=examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--envelope",
-            "merge:stack.pred_plus_original.meta:ridge.x_original=examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "merge:stack.pred_plus_original.meta:ridge.x_original=examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--replay-request",
             temp_branch_merge_replay_request
                 .to_str()
@@ -1725,11 +1725,11 @@ fn cli_selects_builds_and_validates_replay_bundle() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "branch:b0.model:ridge.x=examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "branch:b0.model:ridge.x=examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--envelope",
-            "branch:b1.model:rf.x=examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "branch:b1.model:rf.x=examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--envelope",
-            "merge:stack.pred_plus_original.meta:ridge.x_original=examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "merge:stack.pred_plus_original.meta:ridge.x_original=examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--replay-request",
             temp_branch_merge_replay_request
                 .to_str()
@@ -1772,11 +1772,11 @@ fn cli_selects_builds_and_validates_replay_bundle() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "branch:b0.model:ridge.x=examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "branch:b0.model:ridge.x=examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--envelope",
-            "branch:b1.model:rf.x=examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "branch:b1.model:rf.x=examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--envelope",
-            "merge:stack.pred_plus_original.meta:ridge.x_original=examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "merge:stack.pred_plus_original.meta:ridge.x_original=examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--replay-request",
             temp_branch_merge_replay_request
                 .to_str()
@@ -1821,11 +1821,11 @@ fn cli_selects_builds_and_validates_replay_bundle() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "branch:b0.model:ridge.x=examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "branch:b0.model:ridge.x=examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--envelope",
-            "branch:b1.model:rf.x=examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "branch:b1.model:rf.x=examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--envelope",
-            "merge:stack.pred_plus_original.meta:ridge.x_original=examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "merge:stack.pred_plus_original.meta:ridge.x_original=examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--replay-request",
             temp_branch_merge_replay_request
                 .to_str()
@@ -1873,7 +1873,7 @@ fn cli_selects_builds_and_validates_replay_bundle() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--adapter",
             "examples/adapters/sklearn_process_controller.py",
             "--process-workers",
@@ -1918,7 +1918,7 @@ fn cli_selects_builds_and_validates_replay_bundle() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--adapter",
             "examples/adapters/sklearn_process_controller.py",
             "--process-workers",
@@ -1968,7 +1968,7 @@ fn cli_selects_builds_and_validates_replay_bundle() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "model:base.x=examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "model:base.x=examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--replay-request",
             "examples/fixtures/bundle/replay_request_predict.json",
             "--plan-id",
@@ -2003,7 +2003,7 @@ fn cli_selects_builds_and_validates_replay_bundle() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "model:base.x=examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "model:base.x=examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--replay-request",
             temp_refit_request
                 .to_str()
@@ -2040,7 +2040,7 @@ fn cli_selects_builds_and_validates_replay_bundle() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "model:base.x=examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "model:base.x=examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--replay-request",
             temp_process_refit_request
                 .to_str()
@@ -2076,7 +2076,7 @@ fn cli_selects_builds_and_validates_replay_bundle() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "model:base.x=examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "model:base.x=examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--replay-request",
             "examples/fixtures/bundle/replay_request_predict.json",
             "--plan-id",
@@ -2108,7 +2108,7 @@ fn cli_selects_builds_and_validates_replay_bundle() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "model:base.x=examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "model:base.x=examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--replay-request",
             "examples/fixtures/bundle/replay_request_predict.json",
             "--adapter",
@@ -2142,7 +2142,7 @@ fn cli_selects_builds_and_validates_replay_bundle() {
                 "--controllers",
                 "examples/controller_manifests.json",
                 "--envelope",
-                "examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+                "examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
                 "--adapter",
                 "examples/adapters/sklearn_process_controller.py",
                 "--bundle-id",
@@ -2685,7 +2685,7 @@ fn cli_exports_and_validates_artifact_manifest() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "model:base.x=examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "model:base.x=examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--replay-request",
             "examples/fixtures/bundle/replay_request_predict.json",
             "--artifact-payload-store",
@@ -2723,7 +2723,7 @@ fn cli_exports_and_validates_artifact_manifest() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "model:base.x=examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "model:base.x=examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--replay-request",
             "examples/fixtures/bundle/replay_request_predict.json",
             "--artifact-manifest",
@@ -2762,7 +2762,7 @@ fn cli_exports_and_validates_artifact_manifest() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--bundle-id",
             "bundle:cli.artifact.manifest.legacy",
             "--output",
@@ -5148,7 +5148,7 @@ fn cli_executes_mixed_branch_merge_with_minimal_aliases() {
             "--controllers",
             "examples/controller_manifests_alias_registry.json",
             "--envelope",
-            "examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--adapter",
             "examples/adapters/sklearn_process_controller.py",
             "--persistent",
@@ -5301,6 +5301,28 @@ fn cli_refuses_process_tuner_operator_without_native_hpo_context() {
         "tuner"
     );
 
+    // The tuner DSL folds reach sample:6; every fold sample needs a relation.
+    let temp_envelope = temp_plan.with_extension("envelope.json");
+    let mut envelope: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(
+            root.join("examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let records = envelope["coordinator_relations"]["records"]
+        .as_array_mut()
+        .unwrap();
+    for index in 5..=6 {
+        records.push(json!({
+            "observation_id": format!("observation:{index}"),
+            "sample_id": format!("sample:{index}"),
+            "target_id": format!("target:{index}"),
+            "source_id": "nir",
+        }));
+    }
+    std::fs::write(&temp_envelope, envelope.to_string()).unwrap();
+
     let run = Command::new(cli())
         .current_dir(&root)
         .args([
@@ -5310,7 +5332,7 @@ fn cli_refuses_process_tuner_operator_without_native_hpo_context() {
             "--controllers",
             "examples/controller_manifests_alias_registry.json",
             "--envelope",
-            "examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            temp_envelope.to_str().unwrap(),
             "--adapter",
             "examples/adapters/python_process_controller.py",
             "--persistent",
@@ -5350,6 +5372,7 @@ fn cli_refuses_process_tuner_operator_without_native_hpo_context() {
         "process adapter tuner refusal unexpectedly wrote a prediction cache"
     );
 
+    let _ = std::fs::remove_file(temp_envelope);
     let _ = std::fs::remove_file(temp_plan);
     let _ = std::fs::remove_file(temp_bundle);
     let _ = std::fs::remove_file(temp_lineage);
@@ -5439,7 +5462,7 @@ fn cli_executes_runtime_data_generation_operator() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--adapter",
             "examples/adapters/python_process_controller.py",
             "--persistent",
@@ -5558,7 +5581,7 @@ fn cli_enforces_process_timeouts_and_restarts_persistent_workers() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--adapter",
             "examples/adapters/flaky_process_controller.py",
             "--persistent",
@@ -5598,7 +5621,7 @@ fn cli_enforces_process_timeouts_and_restarts_persistent_workers() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--adapter",
             "examples/adapters/flaky_process_controller.py",
             "--persistent",
@@ -5647,7 +5670,7 @@ fn cli_enforces_process_timeouts_and_restarts_persistent_workers() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--adapter",
             "examples/adapters/flaky_process_controller.py",
             "--persistent",
@@ -5687,7 +5710,7 @@ fn cli_enforces_process_timeouts_and_restarts_persistent_workers() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--adapter",
             "examples/adapters/flaky_process_controller.py",
             "--persistent",
@@ -5727,7 +5750,7 @@ fn cli_enforces_process_timeouts_and_restarts_persistent_workers() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--adapter",
             "examples/adapters/flaky_process_controller.py",
             "--process-timeout-ms",
@@ -5763,7 +5786,7 @@ fn cli_enforces_process_timeouts_and_restarts_persistent_workers() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--adapter",
             "examples/adapters/flaky_process_controller.py",
             "--persistent",
@@ -5795,7 +5818,7 @@ fn cli_enforces_process_timeouts_and_restarts_persistent_workers() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--adapter",
             "examples/adapters/flaky_process_controller.py",
             "--plan-id",
@@ -5836,7 +5859,7 @@ fn cli_parallel_scheduler_runs_branch_merge_process_campaign() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--adapter",
             "examples/adapters/python_process_controller.py",
             "--persistent",
@@ -6009,7 +6032,7 @@ fn cli_runs_nested_cv_and_explain_smokes() {
             "--controllers",
             "examples/controller_manifests.json",
             "--envelope",
-            "examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--plan-id",
             "plan:cli.nested.cv",
         ])
@@ -6076,7 +6099,7 @@ fn cli_runs_nested_cv_and_explain_smokes() {
             "--controllers",
             "examples/controller_manifests_explain.json",
             "--envelope",
-            "model:base.x=examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "model:base.x=examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--replay-request",
             "examples/fixtures/bundle/replay_request_explain.json",
             "--plan-id",
@@ -6132,7 +6155,7 @@ fn cli_process_dsl_fit_cv_scores_one_precomputed_fold_and_never_selects() {
                 "--controllers",
                 "examples/controller_manifests.json",
                 "--envelope",
-                "examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+                "examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
                 "--adapter",
                 "examples/adapters/python_process_controller.py",
                 "--output",
