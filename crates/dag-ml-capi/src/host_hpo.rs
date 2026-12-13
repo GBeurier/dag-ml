@@ -546,10 +546,8 @@ unsafe fn dagml_host_hpo_search_json_impl(
             Ok(value) => value,
             Err(status) => return status,
         };
-    if let Err(error) = envelope
-        .validate()
-        .and_then(|()| plan.campaign.validate_data_envelope_relations(&envelope))
-    {
+    // The core HPO entry admits the FoldSet against the provider relations.
+    if let Err(error) = envelope.validate() {
         return validation_error(error_out, error);
     }
     let request: HostHpoSearchRequest =
@@ -725,10 +723,8 @@ unsafe fn dagml_host_hpo_search_json_v2_impl(
             Ok(value) => value,
             Err(status) => return status,
         };
-    if let Err(error) = envelope
-        .validate()
-        .and_then(|()| plan.campaign.validate_data_envelope_relations(&envelope))
-    {
+    // The core HPO entry admits the FoldSet against the provider relations.
+    if let Err(error) = envelope.validate() {
         return validation_error(error_out, error);
     }
     let request: HostHpoSearchRequest =

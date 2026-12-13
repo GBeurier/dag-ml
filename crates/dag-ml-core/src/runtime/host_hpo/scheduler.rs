@@ -115,6 +115,7 @@ impl SequentialScheduler {
     ) -> Result<HostHpoSearchOutcome> {
         request.validate_parallel_execution_for_plan(1, plan)?;
         plan.validate()?;
+        crate::runtime::scheduler::admit_plan_fold_set(plan, provider)?;
         if request.trial_budget == 0 || request.optimizer_descriptor.is_empty() {
             return Err(DagMlError::RuntimeValidation(
                 "host HPO requires a positive budget and explicit optimizer descriptor".into(),

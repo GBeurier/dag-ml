@@ -694,6 +694,21 @@ pub(super) fn two_fold_set() -> FoldSet {
     }
 }
 
+/// Two folds over the samples attested by the `sample12` data envelope.
+pub(super) fn attested_data_fold_set() -> FoldSet {
+    let ids = [
+        SampleId::new("sample:1").unwrap(),
+        SampleId::new("sample:2").unwrap(),
+    ];
+    let mut folds = two_fold_set();
+    folds.sample_ids = ids.to_vec();
+    for (index, fold) in folds.folds.iter_mut().enumerate() {
+        fold.train_sample_ids = vec![ids[1 - index].clone()];
+        fold.validation_sample_ids = vec![ids[index].clone()];
+    }
+    folds
+}
+
 pub(super) fn three_fold_stress_set() -> FoldSet {
     let samples = (0..6)
         .map(|idx| SampleId::new(format!("s{idx}")).unwrap())

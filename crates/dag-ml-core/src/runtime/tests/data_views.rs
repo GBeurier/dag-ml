@@ -74,7 +74,7 @@ fn campaign_data_bindings_create_fold_train_views() {
                 controller_id: None,
                 leakage_policy: Default::default(),
                 params: BTreeMap::new(),
-                fold_set: Some(two_fold_set()),
+                fold_set: Some(attested_data_fold_set()),
             }),
             generation: Default::default(),
             shape_plans: BTreeMap::new(),
@@ -129,19 +129,19 @@ fn campaign_data_bindings_create_fold_train_views() {
     assert_eq!(validation_views.len(), 2);
     assert_eq!(
         train_views[0].view.sample_ids,
-        Some(vec![SampleId::new("s2").unwrap()])
+        Some(vec![SampleId::new("sample:2").unwrap()])
     );
     assert_eq!(
         validation_views[0].view.sample_ids,
-        Some(vec![SampleId::new("s1").unwrap()])
+        Some(vec![SampleId::new("sample:1").unwrap()])
     );
     assert_eq!(
         train_views[1].view.sample_ids,
-        Some(vec![SampleId::new("s1").unwrap()])
+        Some(vec![SampleId::new("sample:1").unwrap()])
     );
     assert_eq!(
         validation_views[1].view.sample_ids,
-        Some(vec![SampleId::new("s2").unwrap()])
+        Some(vec![SampleId::new("sample:2").unwrap()])
     );
 }
 
@@ -229,7 +229,7 @@ fn data_edges_propagate_fold_views_from_data_producing_nodes() {
                 controller_id: None,
                 leakage_policy: Default::default(),
                 params: BTreeMap::new(),
-                fold_set: Some(two_fold_set()),
+                fold_set: Some(attested_data_fold_set()),
             }),
             generation: Default::default(),
             shape_plans: BTreeMap::from([(augment_id.clone(), shape_plan)]),
@@ -322,11 +322,11 @@ fn data_edges_propagate_fold_views_from_data_producing_nodes() {
         .collect::<BTreeMap<_, _>>();
     assert_eq!(
         samples_by_fold["fold:0"],
-        vec![SampleId::new("s1").unwrap()]
+        vec![SampleId::new("sample:1").unwrap()]
     );
     assert_eq!(
         samples_by_fold["fold:1"],
-        vec![SampleId::new("s2").unwrap()]
+        vec![SampleId::new("sample:2").unwrap()]
     );
 
     let mut bad_controllers = RuntimeControllerRegistry::new();
@@ -608,6 +608,7 @@ fn campaign_data_bindings_require_unsafe_flags_for_full_train_cv_views() {
         BTreeSet::from([DataViewPolicy::ALLOW_FIT_CV_FULL_TRAIN_VIEW.to_string()]);
 
     let mut unsafe_campaign = oof_edge_campaign();
+    unsafe_campaign.split_invocation.as_mut().unwrap().fold_set = Some(attested_data_fold_set());
     unsafe_campaign.data_bindings =
         BTreeMap::from([(model_id.clone(), vec![unsafe_binding.clone()])]);
     let plan = build_execution_plan(
@@ -699,6 +700,7 @@ fn all_observations_fit_scope_is_explicit_and_visible_in_cv_and_refit_views() {
     binding.view_policy.unsafe_flags =
         BTreeSet::from([DataViewPolicy::ALLOW_FIT_CV_ALL_OBSERVATIONS_VIEW.to_string()]);
     let mut campaign = oof_edge_campaign();
+    campaign.split_invocation.as_mut().unwrap().fold_set = Some(attested_data_fold_set());
     campaign.data_bindings = BTreeMap::from([(model_id, vec![binding.clone()])]);
     let plan = build_execution_plan(
         "plan:data.all-observations.opt-in",
@@ -1585,7 +1587,11 @@ fn refit_issues_an_attested_external_test_companion_view() {
         }
     }
     override_fold_set.validate().unwrap();
-    let override_provider = make_candidate(cohort.clone(), provider.train_relations.clone());
+    // The override relations cover its samples, so the external-test overlap
+    // itself is what refuses the view.
+    let mut override_relations = provider.train_relations.clone();
+    override_relations.records[1].sample_id = test_id.clone();
+    let override_provider = make_candidate(cohort.clone(), override_relations);
     let error = collect_input_handles(
         &plan,
         plan.node_plans.get(&model_id).unwrap(),
@@ -1871,8 +1877,9 @@ fn refit_issues_an_attested_external_test_companion_view() {
         assert!(candidate.materializations.borrow().is_empty(), "{label}");
         assert!(candidate.views.borrow().is_empty(), "{label}");
     }
-    let raw_override_provider =
-        make_raw_candidate(cohort.clone(), provider.train_relations.clone());
+    let mut raw_override_relations = provider.train_relations.clone();
+    raw_override_relations.records[1].sample_id = test_id.clone();
+    let raw_override_provider = make_raw_candidate(cohort.clone(), raw_override_relations);
     let error = collect_raw(&raw_plan, &raw_override_provider, Some(&override_fold_set))
         .err()
         .expect("raw external test overlapping the effective FoldSet must fail")

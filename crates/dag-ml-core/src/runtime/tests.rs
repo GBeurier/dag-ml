@@ -54,6 +54,7 @@ use serde_json::json;
 #[path = "tests/structural_source_subsets/tests.rs"]
 mod structural_source_subsets;
 
+mod admission;
 mod aggregation;
 mod artifacts;
 mod branch_concat;
@@ -112,11 +113,11 @@ use self::oof_fixtures::{
     ObservationPredictionRuntimeController, OofEdgeController,
 };
 use self::plan_fixtures::{
-    aggregation_dispatch_plan, controller_manifest, custom_aggregation_policy, data_binding,
-    expected_refit_oof_runtime_controllers, fixture_plan, grouped_leakage_policy,
-    grouped_oof_campaign, grouped_repetition_fold_set, grouped_repetition_relations,
-    independent_parallel_graph, live_group_oof_runtime_plan, manifests, node,
-    observation_prediction_runtime_plan, oof_edge_campaign, oof_edge_graph,
+    aggregation_dispatch_plan, attested_data_fold_set, controller_manifest,
+    custom_aggregation_policy, data_binding, expected_refit_oof_runtime_controllers, fixture_plan,
+    grouped_leakage_policy, grouped_oof_campaign, grouped_repetition_fold_set,
+    grouped_repetition_relations, independent_parallel_graph, live_group_oof_runtime_plan,
+    manifests, node, observation_prediction_runtime_plan, oof_edge_campaign, oof_edge_graph,
     oof_edge_graph_with_ambiguous_prediction_port, oof_edge_graph_with_auxiliary_port,
     oof_edge_graph_with_refit_policy, oof_edge_manifests, oof_edge_runtime_controllers,
     parallel_stress_campaign, parallel_stress_graph, parallel_stress_manifests, port,

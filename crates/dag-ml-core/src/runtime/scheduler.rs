@@ -459,6 +459,7 @@ impl SequentialScheduler {
         plan.validate()?;
         hpo.validate_for_plan(plan)?;
         validate_hpo_progressive_fold_topology(plan)?;
+        admit_plan_fold_set(plan, data_provider)?;
         let controller = controllers.get(&hpo.controller_id).ok_or_else(|| {
             DagMlError::RuntimeValidation(format!(
                 "runtime HPO campaign controller `{}` is not registered",
@@ -1341,6 +1342,9 @@ impl SequentialScheduler {
         phase: Phase,
     ) -> Result<Vec<NodeResult>> {
         plan.validate()?;
+        if phase == Phase::FitCv {
+            admit_plan_fold_set(plan, data_provider)?;
+        }
         if plan.variants.len() > 1
             && ctx.variant_id.is_none()
             && (plan
@@ -1434,6 +1438,9 @@ impl SequentialScheduler {
         phase: Phase,
     ) -> Result<Vec<NodeResult>> {
         plan.validate()?;
+        if phase == Phase::FitCv {
+            admit_plan_fold_set(plan, data_provider)?;
+        }
         if plan.variants.len() > 1
             && ctx.variant_id.is_none()
             && (plan
@@ -3142,6 +3149,9 @@ impl ParallelScheduler {
         phase: Phase,
     ) -> Result<Vec<NodeResult>> {
         plan.validate()?;
+        if phase == Phase::FitCv {
+            admit_plan_fold_set(plan, data_provider)?;
+        }
         if plan.variants.len() > 1
             && ctx.variant_id.is_none()
             && (plan
@@ -3221,6 +3231,9 @@ impl ParallelScheduler {
         phase: Phase,
     ) -> Result<Vec<NodeResult>> {
         plan.validate()?;
+        if phase == Phase::FitCv {
+            admit_plan_fold_set(plan, data_provider)?;
+        }
         if plan.variants.len() > 1
             && ctx.variant_id.is_none()
             && (plan
@@ -5307,20 +5320,57 @@ fn data_output_scope_key(
     )
 }
 
-pub(crate) fn validate_nested_relation_scope(
+/// Admit a FoldSet against relations that may describe a wider cohort, as
+/// for a nested or derived FoldSet: only the records of its own universe
+/// take part.
+pub(crate) fn admit_scoped_fold_set(
     relations: &crate::SampleRelationSet,
     folds: &FoldSet,
-    policy: &crate::LeakageUnitPolicy,
+    policies: &[&crate::LeakageUnitPolicy],
 ) -> Result<()> {
-    let universe = folds.sample_ids.iter().collect::<BTreeSet<_>>();
+    let universe = folds
+        .sample_ids
+        .iter()
+        .chain(&folds.target_missing_sample_ids)
+        .collect::<BTreeSet<_>>();
     let mut scoped = relations.clone();
     scoped
         .records
         .retain(|record| universe.contains(&record.sample_id));
-    if !scoped.records.is_empty() {
-        scoped.validate_against_fold_set(folds, policy)?;
+    crate::admit_fold_set(folds, Some(&scoped), policies)
+}
+
+/// Admit the plan FoldSet once at a FIT_CV entry, before any data is
+/// materialized, against every relation set the plan's bindings resolve.
+pub(crate) fn admit_plan_fold_set(
+    plan: &ExecutionPlan,
+    data_provider: &dyn RuntimeDataProvider,
+) -> Result<()> {
+    let Some(folds) = plan.fold_set.as_ref() else {
+        return Ok(());
+    };
+    let policies = plan.campaign.leakage_policies();
+    let resources = PhaseScopeResources {
+        data_provider: Some(data_provider),
+        ..Default::default()
+    };
+    let mut relation_sets = Vec::new();
+    for node_plan in plan.node_plans.values() {
+        let procedure_role_ports = procedure_role_ports_for_node(plan, node_plan)?;
+        if let Some(relations) =
+            coordinator_relations_for_node_excluding(node_plan, &resources, &procedure_role_ports)?
+        {
+            if !relation_sets.contains(&relations) {
+                relation_sets.push(relations);
+            }
+        }
     }
-    Ok(())
+    if relation_sets.is_empty() {
+        return crate::admit_fold_set(folds, None, &policies);
+    }
+    relation_sets
+        .iter()
+        .try_for_each(|relations| admit_scoped_fold_set(relations, folds, &policies))
 }
 
 pub(crate) fn collect_input_handles(
@@ -5548,22 +5598,18 @@ pub(crate) fn collect_input_handles(
             .map(|relations| relations.excluded_sample_ids())
             .unwrap_or_default();
         let scope_fold_set = resources.fold_set_override.or(plan.fold_set.as_ref());
+        // The plan FoldSet is admitted once at the FIT_CV campaign entry;
+        // nested and per-scope inner FoldSets are derived here.
         if let (Some(relations), Some(folds)) = (&coordinator_relations, scope_fold_set) {
-            if fitting_opaque && resources.fold_set_override.is_none() {
-                relations.validate_against_fold_set(folds, &plan.campaign.leakage_policy)?;
-            }
+            let policies = plan.campaign.leakage_policies();
             if resources.fold_set_override.is_some() {
-                validate_nested_relation_scope(relations, folds, &plan.campaign.leakage_policy)?;
+                admit_scoped_fold_set(relations, folds, &policies)?;
             }
             if !resources.suppress_inner_cv {
                 if let Some(inner) =
                     inner_fold_set_for_scope(&plan.campaign, scope_fold_set, node_plan, scope)?
                 {
-                    validate_nested_relation_scope(
-                        relations,
-                        &inner,
-                        &plan.campaign.leakage_policy,
-                    )?;
+                    admit_scoped_fold_set(relations, &inner, &policies)?;
                 }
             }
         }

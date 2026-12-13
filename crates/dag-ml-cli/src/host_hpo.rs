@@ -291,8 +291,8 @@ pub(super) fn run_host_hpo_cli(
     plan.validate()?;
     let envelope: ExternalDataPlanEnvelope =
         read_json(&envelope_path.to_path_buf(), "HPO data envelope")?;
+    // The core HPO entry admits the FoldSet against the provider relations.
     envelope.validate()?;
-    plan.campaign.validate_data_envelope_relations(&envelope)?;
     let request: HostHpoSearchRequest = read_json(&request_path.to_path_buf(), "HPO request")?;
     let provider_factory = CliHpoProviderFactory {
         envelope: envelope.clone(),

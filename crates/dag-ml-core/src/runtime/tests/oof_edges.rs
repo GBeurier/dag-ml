@@ -377,12 +377,11 @@ fn aggregated_oof_edge_rejects_relation_level_train_validation_overlap() {
         )
         .unwrap_err();
 
-    assert!(matches!(&error, DagMlError::OofValidation(_)));
-    let message = error.to_string();
-    assert!(
-        message.contains("both train and validation partitions"),
-        "unexpected overlap error: {message}"
-    );
+    // FoldSet admission refuses the contradicting relation group before any
+    // data is materialized.
+    assert!(matches!(&error, DagMlError::CampaignValidation(_)));
+    assert!(error.to_string().contains("in relations but"), "{error}");
+    assert!(data_provider.handle_records().is_empty());
 }
 
 #[test]

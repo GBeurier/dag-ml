@@ -242,10 +242,7 @@ impl MethodsFoldHpoScopeState {
         }
         self.resume_state.validate_against_plan(&plan)?;
         let relations = methods_fold_hpo_scope_relations(&state.relations, folds);
-        relations.validate_against_fold_set(folds, &plan.campaign.leakage_policy)?;
-        if let Some(split) = &plan.campaign.split_invocation {
-            relations.validate_against_fold_set(folds, &split.leakage_policy)?;
-        }
+        crate::admit_fold_set(folds, Some(&relations), &plan.campaign.leakage_policies())?;
         let raw = &plan.campaign.metadata["methods_hpo_operation"];
         let study: crate::hpo::MethodsHpoStudyConfig =
             serde_json::from_value(raw["study"].clone())?;
@@ -505,12 +502,11 @@ impl MethodsFoldHpoState {
             ));
         }
         let outer = self.base_plan.fold_set.as_ref().expect("validated folds");
-        self.relations
-            .validate_against_fold_set(outer, &self.base_plan.campaign.leakage_policy)?;
-        if let Some(split) = &self.base_plan.campaign.split_invocation {
-            self.relations
-                .validate_against_fold_set(outer, &split.leakage_policy)?;
-        }
+        crate::admit_fold_set(
+            outer,
+            Some(&self.relations),
+            &self.base_plan.campaign.leakage_policies(),
+        )?;
         if self.provenance.graph_fingerprint != self.base_plan.graph_fingerprint
             || self.provenance.campaign_fingerprint
                 != crate::hpo::campaign_provenance_fingerprint(&self.base_plan.campaign)?

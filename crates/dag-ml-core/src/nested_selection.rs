@@ -1431,6 +1431,8 @@ mod tests {
         rows: BTreeMap<SampleId, (Vec<f64>, f64)>,
         /// A sample whose reference is transported as 0 with a false mask.
         masked: Option<SampleId>,
+        /// Coordinator relations attested for the binding, if any.
+        relations: Option<crate::SampleRelationSet>,
         views: Mutex<Vec<View>>,
         next: AtomicU64,
     }
@@ -1511,6 +1513,13 @@ mod tests {
             Ok(())
         }
 
+        fn coordinator_relations(
+            &self,
+            _binding: &DataBinding,
+        ) -> Result<Option<crate::SampleRelationSet>> {
+            Ok(self.relations.clone())
+        }
+
         fn methods_pls_data(&self, request: &MethodsPlsDataRequest) -> Result<MethodsPlsData> {
             let fit = request.fit_view.sample_ids.clone().unwrap();
             let predict = request
@@ -1555,6 +1564,7 @@ mod tests {
         Provider {
             rows,
             masked: None,
+            relations: None,
             views: Mutex::default(),
             next: AtomicU64::new(0),
         }
@@ -1916,6 +1926,7 @@ mod tests {
                     })
                     .collect(),
                 masked: None,
+                relations: None,
                 views: Mutex::default(),
                 next: AtomicU64::new(0),
             };
@@ -2070,6 +2081,49 @@ mod tests {
             assert_ne!(scope.decision.selected_candidate_id, "n_components:001");
         }
         assert!(outcome.model_metrics["rmse"] < 0.05);
+    }
+
+    #[test]
+    fn derived_selection_folds_take_their_groups_from_the_relations() {
+        let groups = request().sample_groups;
+        let relations = |moved: Option<usize>| crate::SampleRelationSet {
+            records: groups
+                .iter()
+                .enumerate()
+                .map(|(index, (id, group))| {
+                    let mut record = crate::SampleRelation::new(
+                        crate::ObservationId::new(format!("obs:{index:02}")).unwrap(),
+                        id.clone(),
+                    );
+                    record.group_id = Some(if moved == Some(index) {
+                        GroupId::new("group:moved").unwrap()
+                    } else {
+                        group.clone()
+                    });
+                    record
+                })
+                .collect(),
+        };
+        let runtime = runtime();
+        let registry = derive_host_controller_registry(
+            &methods_estimator_host_controller_specs(&runtime).unwrap(),
+        )
+        .unwrap();
+        let mut controllers = RuntimeControllerRegistry::new();
+        register_methods_estimator_controllers(&mut controllers, runtime).unwrap();
+
+        let mut agreeing = provider(&[]);
+        agreeing.relations = Some(relations(None));
+        execute_nested_selection(&request(), &registry, &controllers, &agreeing).unwrap();
+
+        // The declared groups disagree with the attested relation group of
+        // one sample: every derived FoldSet is refused before any fit.
+        let mut disagreeing = provider(&[]);
+        disagreeing.relations = Some(relations(Some(4)));
+        let error = execute_nested_selection(&request(), &registry, &controllers, &disagreeing)
+            .expect_err("derived folds must follow the relation groups");
+        assert!(error.to_string().contains("in relations but"), "{error}");
+        assert!(disagreeing.views.lock().unwrap().is_empty());
     }
 
     /// Delegates to one native registration (whose controllers share their

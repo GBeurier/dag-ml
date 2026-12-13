@@ -575,12 +575,8 @@ impl HpoExecutionContext<'_> {
         crate::methods_fold_hpo::MethodsFoldHpoScopeState,
     )> {
         use crate::methods_fold_hpo::*;
+        // The derived FoldSet is admitted at the HPO campaign entry below.
         let study_plan = methods_fold_hpo_study_plan(&self.projection.plan, scope_id, folds)?;
-        let relations = methods_fold_hpo_scope_relations(self.relations, folds);
-        relations.validate_against_fold_set(folds, &study_plan.campaign.leakage_policy)?;
-        if let Some(split) = &study_plan.campaign.split_invocation {
-            relations.validate_against_fold_set(folds, &split.leakage_policy)?;
-        }
         let scope_plan_fingerprint = stable_json_fingerprint(&study_plan)?;
         let local_descriptor: PortableMethodsHpoDescriptor =
             serde_json::from_value(study_plan.campaign.metadata["methods_hpo_operation"].clone())?;
