@@ -759,9 +759,14 @@ pub fn validate_owner_facet_bytes(
         };
         facet_domain(profile, content, typed(&projection)?)?
     } else {
-        match self_field {
-            Some(field) => raw.fingerprint_without(field),
-            None => raw.fingerprint(),
+        match (&payload, self_field) {
+            // A training outcome has one identity: the owner fingerprint,
+            // which excludes the variable `node_timings` member.
+            (OwnerPayload::Outcome(_), _) => {
+                crate::training_runtime::training_outcome_fingerprint(raw)
+            }
+            (_, Some(field)) => raw.fingerprint_without(field),
+            (_, None) => raw.fingerprint(),
         }
         .map_err(|cause| error(cause.to_string()))?
     };

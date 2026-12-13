@@ -226,7 +226,7 @@ impl std::ops::Deref for NodeTimings {
 
 /// Self-fingerprint of a training outcome: its TCV1 preimage without the
 /// fingerprint itself and without the non-deterministic `node_timings`.
-fn training_outcome_fingerprint(
+pub(crate) fn training_outcome_fingerprint(
     mut typed: crate::canonical::TypedCanonicalValue,
 ) -> std::result::Result<String, crate::canonical::Tcv1Error> {
     if let crate::canonical::TypedCanonicalValue::Object(entries) = &mut typed {
