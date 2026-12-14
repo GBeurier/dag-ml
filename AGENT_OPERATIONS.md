@@ -38,6 +38,18 @@ Use this guide to take a contribution from a fresh clone to a pull request.
 
 ## Implement and verify
 
+For a fold search, trace `native_fold_hpo_state` from the declared search
+dimensions through [winner validation](crates/dag-ml-core/src/fold_hpo.rs).
+A completed depth trial must retain its integer value and declared target
+path. A changed path or an out-of-range value must fail on replay. Keep the
+controller's model-specific admission outside the generic scheduler.
+
+```sh
+cargo test --locked -p dag-ml-core --test training_runtime_operation
+cargo test --locked -p dag-ml-core --test procedure_paired_roles --test procedure_reference_roles --test procedure_target_roles
+python -m pytest -q tests/test_native_fold_hpo_contract.py
+```
+
 1. Keep feature buffers and fitted models opaque at the coordinator boundary.
    Align all views, targets and predictions by stable IDs. Retain fold, group,
    repetition and augmentation-origin separation. Resolve OOF inputs from

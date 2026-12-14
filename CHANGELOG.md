@@ -4,6 +4,12 @@
 
 ### Breaking changes to native execution
 
+Fold HPO winners now carry a nonempty scalar parameter map. Replay checks
+the declared dimensions, target paths, types and allowed values for each
+completed proposal. Recreate studies whose evidence fails these checks.
+Validation and refit keep separate training identities and winners.
+See [native fold state](docs/contracts/README.md#native-fold-hpo-state-v1).
+
 [Core 0.8](https://github.com/GBeurier/nirs4all-core) supplies the Methods
 controllers, library selection, fitted-state inspection, replay and adapters.
 Migrate Python calls to `nirs4all_core.methods`, Rust calls to

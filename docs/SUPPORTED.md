@@ -1,5 +1,12 @@
 # Supported operations
 
+In 0.10, the coordinator validates fold membership and search evidence
+for registered controllers. A nested stack trains its next stage on
+identity-aligned out-of-fold predictions. A retained test row cannot
+supply selection evidence. For terminal procedures, distinguish paired
+inputs from disjoint reference populations. See the [state contract](contracts/README.md)
+and [verification commands](../AGENT_OPERATIONS.md).
+
 Read this matrix by operation and binding. A supported entry covers the
 named route with its declared versions, profiles and controller capabilities.
 Conformance entries exercise contracts with reference adapters or fixtures.
