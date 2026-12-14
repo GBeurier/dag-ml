@@ -22,6 +22,7 @@ pub mod controller;
 pub mod controller_adapter;
 pub mod controller_registry;
 pub mod criteria;
+pub mod cv_refit;
 pub mod data;
 pub mod dsl;
 pub mod error;
