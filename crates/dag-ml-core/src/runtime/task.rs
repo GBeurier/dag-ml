@@ -705,7 +705,7 @@ pub struct RuntimeHpoCandidateEvaluation {
 
 /// The one cross-fold OOF report which terminalized a completed native trial.
 /// Keeping the native trial id beside report-grade scheduler evidence makes a
-/// checkpoint resumable without asking libn4m to invent coordinator scores.
+/// checkpoint resumable without asking the backend to invent coordinator scores.
 #[derive(Clone, Debug)]
 pub struct RuntimeHpoCompletedReport {
     pub trial_id: i64,
@@ -1023,7 +1023,7 @@ impl VariantExecutionSpec {
     }
 
     pub fn validate(&self) -> Result<()> {
-        crate::campaign::refuse_retired_wire_keys(&self.choices, "variant execution choices")?;
+        crate::campaign::refuse_retired_variant_key(&self.choices, "variant execution choices")?;
         if self.fingerprint.trim().is_empty() {
             return Err(DagMlError::RuntimeValidation(format!(
                 "variant `{}` has an empty fingerprint in task context",

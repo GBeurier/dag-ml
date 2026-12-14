@@ -460,7 +460,7 @@ pub struct VariantPlan {
 
 impl VariantPlan {
     pub fn validate(&self) -> Result<()> {
-        crate::campaign::refuse_retired_wire_keys(&self.choices, "variant choices")?;
+        crate::campaign::refuse_retired_variant_key(&self.choices, "variant choices")?;
         if self.fingerprint.trim().is_empty() {
             return Err(DagMlError::Planning(format!(
                 "variant `{}` has an empty fingerprint",
@@ -792,6 +792,25 @@ mod tests {
         assert_eq!(variants[0].variant_id.as_str(), "variant:base");
         assert!(variants[0].choices.is_empty());
         assert!(variants[0].seed.is_some());
+    }
+
+    #[test]
+    fn retired_metadata_names_remain_ordinary_grid_dimensions() {
+        for &(name, replacement) in crate::campaign::RETIRED_WIRE_KEYS {
+            let mut variant = enumerate_variants(&GenerationSpec::default(), Some(11))
+                .unwrap()
+                .remove(0);
+            variant
+                .choices
+                .insert(name.into(), choice("first", json!(1)));
+            let execution = crate::runtime::VariantExecutionSpec::from_plan(&variant);
+            let reserved = replacement == "native_hpo";
+            assert_eq!(variant.validate().is_err(), reserved, "{name}");
+            assert_eq!(execution.validate().is_err(), reserved, "{name}");
+            assert!(
+                crate::campaign::refuse_retired_wire_keys(&variant.choices, "metadata").is_err()
+            );
+        }
     }
 
     #[test]
