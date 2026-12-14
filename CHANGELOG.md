@@ -1,14 +1,48 @@
 # Changelog
 
-## Unreleased
-
-- DAG-ML 0.10 refuses retired native HPO keys in requests, outcomes and
-  archives. Parallel host HPO checkpoints created before the rename of
-  `methods_build` to `build` and `methods_sequential_cpu_v1` to
-  `sequential_cpu_v1` fail the objective binding check on resume.
-  Start a new study with the current profile.
-
 ## [0.10.0] - 2026-12-13
+
+### Breaking changes to native execution
+
+[Core 0.8](https://github.com/GBeurier/nirs4all-core) supplies the Methods
+controllers, library selection, fitted-state inspection, replay and adapters.
+Migrate Python calls to `nirs4all_core.methods`, Rust calls to
+`nirs4all::methods` and JS imports to the `nirs4all/methods/` subpaths.
+DAG-ML removes the native Cargo features, the C entry point
+`dagml_methods_runtime_configure` and the CLI option `--methods-library`.
+Use the Core CLI for native workflows. The staged selection entry points in
+Python, WASM, C and the CLI accept generic requests only. Submit AOM recipes
+to Core for lowering.
+
+| Former spelling | DAG-ML 0.10 contract |
+| --- | --- |
+| `methods_hpo_resume_state` | `native_hpo_resume_state` |
+| `methods_hpo_fold_state` | `native_fold_hpo_state` including the schema filename |
+| `methods_abi` | `backend_abi` in studies and checkpoints, with the same ABI values |
+| `methods_hpo_resumed_from_package_fingerprint` | `native_hpo_resumed_from_package_fingerprint` |
+| `methods_hpo_operation` | `native_hpo_operation` in campaign metadata |
+| `native_methods_hpo` | `native_hpo` in variant choices |
+| `methods_build` and `methods_sequential_cpu_v1` | `build` and `sequential_cpu_v1` in parallel profiles |
+| `methods_optimizer_feature_disabled` | The feature-specific error is gone. The retired-key diagnostic names `optimizer_unavailable`. |
+| `n4m_procedure_result` | `procedure_result` on terminal ports |
+| Procedure references restricted to `n4m:` | Namespaced `<namespace>:<id>` references admitted by the controller |
+
+Native HPO runs and plans with terminal procedures have new fingerprints.
+Readers reject retired fields in requests, outcomes and archives. Earlier
+parallel checkpoints fail objective binding on resume. Start a new study.
+Generic diagnostics no longer name Methods. Rust constructors for
+`RuntimeHpoCampaignTask` must supply `target_controller_id`.
+
+- Parallel host HPO no longer infers a declaration requirement from a typed
+  operator alone when there is no topology contract. Manifest concurrency
+  limits still apply. The SDK supplies a parallel declaration.
+- In generic host HPO, Core controllers reject infeasible classifier and
+  tensor PCA proposals at fit entry before fitting or scoring. Fixed plans
+  retain preflight checks.
+- Core verifies controller identity, version and operator before calling the
+  single-holdout bank. WASM hosts supply their own controllers.
+
+### Generic execution
 
 Generic role execution on the general DSL route. Wire formats change, so this
 is a minor release: 0.8 readers refuse documents that carry the new fields.
@@ -17,12 +51,11 @@ is a minor release: 0.8 readers refuse documents that carry the new fields.
   generic names (`numeric_view*`, `NumericView*`, `NumericMatrix`).
 - Exact operator references match any reference declared by a registered
   controller manifest.
-- Depends on n4m 0.7 (Methods 1.7, ABI 2.29)
 - **Splitter nodes.** A campaign `split_invocation` naming a controller is
   materialized by `materialize_training_split`: the controller returns fold
   indices through the generic `invoke_split` contract, DAG-ML maps them to
   sample identities, builds the FoldSet, refuses group, origin, overlap,
-  duplicate and out-of-range leaks, and records a `split_record`. The native
+  duplicate and out-of-range leaks, and records a `split_record`. Core’s native
   `controller:n4m.splitter` requires an explicit seed where the method has one,
   and refuses grouped relations for a method without a groups input. The task
   and result wire formats are published as
@@ -58,7 +91,7 @@ is a minor release: 0.8 readers refuse documents that carry the new fields.
   second appending augmenter or a merge with non-augmented rows downstream of
   an appending augmenter is refused at plan time; the rule does not apply to
   in-place augmenters. The shared fixture
-  `examples/fixtures/augmentation/append_population.v1.json` proves the same
+  in Core’s Methods test suite proves the same
   fitted population in Rust and JS/WASM.
 - **Behaviour change for the native Methods augmenter.** The native
   `controller:n4m.augmenter` declares `appends_samples`, and its policy pair is
@@ -82,11 +115,6 @@ is a minor release: 0.8 readers refuse documents that carry the new fields.
 - **Conditional inputs.** Native Methods controllers read the ABI 2.29
   manifest `required_when` conditions and refuse a missing required target
   before routing.
-- **C ABI and CLI.** New `dagml_methods_runtime_configure` (feature
-  `methods-runtime-dynamic` of `dag-ml-capi`) and the CLI global
-  `--methods-library` (feature `methods-runtime-dynamic` of `dag-ml-cli`)
-  serve the native Methods controllers beside host bindings or the process
-  adapter. Builds without the feature refuse explicitly.
 - **JS controller.** `sourceOrder` is removed: Methods sees the fitting rows in
   scheduler view order.
 - **One FoldSet admission.** New `admit_fold_set(fold_set, relations,
