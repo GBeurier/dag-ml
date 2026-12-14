@@ -67,7 +67,7 @@ states are not silently converted to the narrow N4MM descriptor profile.
 The authored Octave adapter uses the same wrapper through the public Methods
 RolePipeline MEX. Its plugin is bound to `controller:methods.octave.regression`;
 its native runtime qualification remains pending. See
-[the adapter guide](../OCTAVE_METHODS_ROLE_ADAPTER.md).
+[the adapter guide](https://github.com/GBeurier/dag-ml/blob/9b71ec0ec741292d12a781c273fbae87f30b44ae/docs/OCTAVE_METHODS_ROLE_ADAPTER.md).
 Published package versions and tags remain immutable.
 
 

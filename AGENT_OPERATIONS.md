@@ -28,8 +28,12 @@ Use this guide to take a contribution from a fresh clone to a pull request.
   portable fitted state. DAG-ML owns metric semantics and their selection
   scope, plus the identity-aligned conformal operations in
   [ADR-20](docs/adr/ADR-20-conformal-calibration-ownership.md).
-- **Hosts** own controller implementations, feature buffers, local fitted
-  objects and serializers. **Core** owns the portable container and inventory.
+- **[Core](https://github.com/GBeurier/nirs4all-core)** owns the portable
+  container, inventory, Methods controllers, native replay and AOM lowering.
+  Follow native requests through `nirs4all_core.methods` in Python,
+  `nirs4all::methods` in Rust or the `nirs4all/methods/` npm subpaths.
+  Keep generic controller admission and fold scheduling in DAG-ML.
+- **Hosts** supply their own controllers, feature buffers and serializers.
   See [artifact and workspace boundaries](docs/WORKSPACE_ARTIFACTS.md).
 
 ## Implement and verify
@@ -63,7 +67,7 @@ the drift validator from the DAG-ML repository root:
 python scripts/validate_contracts.py --require-sibling --sibling-root ../dag-ml-data
 ```
 
-The [IO provider example](tools/io-provider-example/README.md) shows how a
+The [IO provider example](https://github.com/GBeurier/nirs4all-core/tree/main/tools/io-provider-example) shows how a
 host supplies six typed inputs through one runtime interface. The
 [research workflow](docs/RESEARCH.md) exercises branch selection, export and replay.
 
