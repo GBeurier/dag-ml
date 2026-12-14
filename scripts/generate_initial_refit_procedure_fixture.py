@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate the synthetic initial full-refit procedure record fixture.
 
-A deterministic pure-Python host controller (no Methods library) runs two
+A deterministic pure-Python host controller (no backend library) runs two
 initial full refits of the same declared recipe through DAG-ML. Its procedure
 outputs cover every typed kind and the values a lossy encoding would change:
 ``0.1 + 0.2``, a signed zero, an int64 above 2^53, and NFC/NFD text. The
@@ -19,7 +19,7 @@ procedure binds the ``target_domain`` reference role to a second raw input
 (``x_reference``): package and record carry the reference identity and its
 ordered rows, disjoint from the procedure rows.
 
-The values are synthetic contract evidence, not Methods results.
+The values are synthetic contract evidence, not backend results.
 
 Usage: PYTHONPATH=<dag_ml wheel> generate_initial_refit_procedure_fixture.py [--check]
 """
@@ -41,7 +41,7 @@ REPO = Path(__file__).resolve().parents[1]
 
 import dag_ml  # noqa: E402
 
-CONTROLLER = "controller:methods.python.procedure-host"
+CONTROLLER = "controller:example.python.procedure-host"
 
 NODE = "model:snv_pls"
 
@@ -55,7 +55,7 @@ AGGREGATION = {"aggregation_level": "sample", "method": "mean", "weights": "none
 
 PROCEDURE_REPRESENTATION = "procedure_result"
 
-CHART_CONTROLLER = "controller:methods.python.diagnostic-chart"
+CHART_CONTROLLER = "controller:example.python.diagnostic-chart"
 CHART_NODE = "chart:diagnostic"
 ROLE, PORT = "target_domain", "x_reference"
 REFERENCE_KEY = f"{CHART_NODE}.{PORT}"
@@ -150,7 +150,7 @@ def build_dsl(envelope: dict[str, Any], procedures: list[dict[str, Any]]) -> dic
             "source_ids": ["nir"], "require_relations": True,
         }],
         "steps": [{
-            "kind": "model", "id": NODE, "operator": {"type": "MethodsSnvPls"},
+            "kind": "model", "id": NODE, "operator": {"type": "backendSnvPls"},
             "params": {"n_components": 5}, "metadata": {"controller_id": CONTROLLER},
             "data_output_ports": [{"name": "x_transformed", "representation": "tabular_numeric"}],
             "terminal_procedures": procedures,
@@ -190,9 +190,9 @@ def chart_dsl(envelope: dict[str, Any], method: str, params: dict[str, Any]) -> 
             "source_ids": ["x"], "require_relations": True,
         }],
         "steps": [{
-            "kind": "chart", "id": CHART_NODE, "operator": {"type": "MethodsDiagnosticChart"},
+            "kind": "chart", "id": CHART_NODE, "operator": {"type": "backendDiagnosticChart"},
             "metadata": {"controller_id": CHART_CONTROLLER},
-            "terminal_procedures": [{"name": "diagnostic", "operator": f"n4m:{method}",
+            "terminal_procedures": [{"name": "diagnostic", "operator": f"example:{method}",
                                      "input_port": "x", "params": params}],
         }],
     }
@@ -223,7 +223,7 @@ def binding(input_name: str, request_id: str, envelope: dict[str, Any]) -> dict[
 
 def reference_dsl(envelope: dict[str, Any], reference: dict[str, Any] | None, method: str,
               params: dict[str, Any], roles: dict[str, str] | None = None) -> dict[str, Any]:
-    procedure = {"name": "diagnostic", "operator": f"n4m:{method}", "input_port": "x", "params": params}
+    procedure = {"name": "diagnostic", "operator": f"example:{method}", "input_port": "x", "params": params}
     roles = {ROLE: PORT} if roles is None else roles
     if roles:
         procedure["role_inputs"] = roles
@@ -237,7 +237,7 @@ def reference_dsl(envelope: dict[str, Any], reference: dict[str, Any] | None, me
         "root_seed": 7, "leakage_policy": LEAKAGE, "aggregation_policy": AGGREGATION,
         "data_bindings": bindings,
         "steps": [{
-            "kind": "chart", "id": CHART_NODE, "operator": {"type": "MethodsDiagnosticChart"},
+            "kind": "chart", "id": CHART_NODE, "operator": {"type": "backendDiagnosticChart"},
             "metadata": {"controller_id": CHART_CONTROLLER},
             "terminal_procedures": [procedure],
         }],
@@ -252,7 +252,7 @@ def role_manifest(dsl: dict[str, Any], controller_version: str, admitted: list[s
 
 FIXTURE = REPO / "examples/fixtures/training/initial_full_refit_procedure_record.v1.json"
 CONTROLLER_VERSION = "synthetic-procedure-host+fixture.1"
-OPERATOR = "n4m:utilities.hotelling_t2"
+OPERATOR = "example:utilities.hotelling_t2"
 IDS = [f"sample:{i}" for i in range(1, 5)]
 PROCEDURES = [{"name": "summary", "operator": OPERATOR, "input_port": "x_transformed",
                "params": {"n_components": 2}}]
@@ -384,7 +384,7 @@ def run_procedure_only(package_id: str) -> dict[str, Any]:
         artifact_callback=host.artifact_callback))
 
 
-REFERENCE_OPERATOR = "n4m:diagnostics.local_density"
+REFERENCE_OPERATOR = "example:diagnostics.local_density"
 REFERENCE_IDS = [f"reference:{i}" for i in range(1, 4)]
 
 
@@ -449,7 +449,7 @@ def build() -> dict[str, Any]:
         },
         "description": "Synthetic initial full-refit procedure record: package, results-only record, "
                        "second re-fit record and TCV1-re-fingerprinted counterexamples. Generated by "
-                       "scripts/generate_initial_refit_procedure_fixture.py; values are not Methods results.",
+                       "scripts/generate_initial_refit_procedure_fixture.py; values are not backend results.",
         "package": first["initial_full_refit_package"],
         "record": record,
         "reproduction": second["procedure_record"],

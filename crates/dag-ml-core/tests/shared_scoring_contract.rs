@@ -6,7 +6,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 const FIXTURE: &str = include_str!("fixtures/shared_scoring_numerical.v1.json");
-const FIXTURE_SHA256: &str = "bb6e5650505f44d9e529d46f3f051d848d9a35fbc4552ea72e785d1ccd4e9d94";
+const FIXTURE_SHA256: &str = "2e94561cb4c794d4cdb8f4a2eeff43a92b03212f6f9cfbcc89ec630079eca8f4";
 
 #[derive(Deserialize)]
 struct Fixture {

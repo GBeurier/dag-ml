@@ -1,7 +1,7 @@
 """Parallel profile wire guards and the real native Python worker bridge.
 
-These callbacks qualify orchestration, not Methods numerical thread behavior;
-the SDK and Methods suites supply the actual native-model overlap/oracle cases.
+These callbacks qualify orchestration, not backend numerical thread behavior;
+the SDK and backend suites supply the actual native-model overlap/oracle cases.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ import unittest
 import dag_ml
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
-from scripts.validate_archive_v2_contract import contract_schema_registry
+from scripts.contract_validation.common import build_local_schema_registry
 from test_host_hpo_resume import _Operators, _Proposals, _request
 from test_terminal_predict_facade import (
     REPO,
@@ -46,7 +46,7 @@ def _parallel_request(budget: int, workers: int) -> dict:
 
 class HostHpoParallelProfileTests(unittest.TestCase):
     def test_profile_schema_is_closed_and_legacy_descriptor_is_unchanged(self) -> None:
-        schemas, registry = contract_schema_registry(REPO)
+        registry, schemas = build_local_schema_registry(REPO)
         validator = Draft202012Validator(
             schemas["https://github.com/GBeurier/dag-ml/schemas/host_hpo_search_request.v1.schema.json"],
             registry=registry,

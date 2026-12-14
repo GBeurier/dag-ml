@@ -284,14 +284,6 @@ from scripts.contract_validation.wire_encoding import (  # noqa: E402
     replay_outcome_fingerprint as replay_outcome_fingerprint,
     training_outcome_fingerprint as training_outcome_fingerprint,
 )
-from scripts.validate_archive_v1_contract import (  # noqa: E402
-    ArchiveContractError,
-    validate_archive_v1_contract,
-)
-from scripts.validate_archive_v2_contract import (  # noqa: E402
-    ArchiveV2ContractError,
-    validate_archive_v2_contract,
-)
 
 
 # The CLI and importing replay/oracle callers share the same repository root.
@@ -354,16 +346,6 @@ def sibling_root(explicit_root: Path | None = None) -> Path | None:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
-        try:
-            validate_archive_v1_contract(ROOT)
-        except ArchiveContractError as exc:
-            raise ContractError(f"SAVE-001 archive/workspace V1: {exc}") from exc
-        try:
-            validate_archive_v2_contract(ROOT)
-        except ArchiveV2ContractError as exc:
-            raise ContractError(
-                f"Archive V2 native-portable contract: {exc}"
-            ) from exc
         local_schema = load_json(ROOT / SCHEMA_REL)
         local_predict_cohort_envelope_v2_schema = load_json(
             ROOT / PREDICT_COHORT_ENVELOPE_V2_SCHEMA_REL

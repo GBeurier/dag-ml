@@ -1,6 +1,6 @@
 //! Campaign splits produced by a split controller.
 //!
-//! A split controller (native Methods splitter or host controller) receives
+//! A split controller (native native splitter or host controller) receives
 //! one [`SplitControllerTask`] over the attested training samples and returns
 //! row indices into that task's ordered `sample_ids`. DAG-ML alone maps those
 //! indices to sample identities, derives the partition mode and validates the
@@ -176,7 +176,7 @@ fn split_binding(request: &TrainingRequest) -> Result<&DataBinding> {
 /// Excluded or augmented relations are refused in this version. A
 /// materialized fold set declares no target-missing samples: a split
 /// controller that reads targets must refuse rows whose targets are missing
-/// (the native Methods splitter does, through its validity masks), and
+/// (the native native splitter does, through its validity masks), and
 /// campaigns with target-missing samples declare their fold set.
 pub fn materialize_training_split(
     request: &TrainingRequest,

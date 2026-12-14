@@ -162,7 +162,7 @@
           }
         },
         "outputs": {
-          "description": "Named outputs in the order the procedure returned them; the kinds are the Methods result entry kinds.",
+          "description": "Named outputs in the order the procedure returned them; the kinds are the backend result entry kinds.",
           "type": "array",
           "minItems": 1,
           "items": {

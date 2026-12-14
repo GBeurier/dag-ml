@@ -1,6 +1,6 @@
 import init, * as dagMl from "/pkg/dag_ml_wasm.js";
 import {ridgeNodeResult} from "/ridge_operator.js";
-import {strictJson} from "/n4m_multimodal_controller.mjs";
+import {strictJson} from "/strict_json.mjs";
 
 const ready = init();
 

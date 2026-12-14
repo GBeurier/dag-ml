@@ -1078,7 +1078,4 @@ adapter must validate matching trial identities, parameters, terminal states and
 scores in both histories. This provides restart between terminal trials; it does
 not checkpoint a running operator or recover a partial optimizer callback.
 Search never refits; the caller explicitly refits the selected parameters.
-This profile remains nonportable and is not Methods HPO, a portable predictor
-package or a resumable training archive. The existing Methods session/checkpoint
-ABI and published package validation remain unchanged. Progressive pruning and
-multi-phase host search are not claimed.
+This profile remains nonportable. Core handles native checkpoint continuation.

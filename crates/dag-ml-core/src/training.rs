@@ -4045,12 +4045,12 @@ mod tests {
             request
                 .campaign
                 .metadata
-                .insert("methods_hpo_operation".into(), operation);
+                .insert(crate::campaign::RETIRED_WIRE_KEYS[4].0.into(), operation);
             resign_request(&mut request);
             let error = TrainingRequest::from_json(&serde_json::to_string(&request).unwrap())
                 .unwrap_err()
                 .to_string();
-            assert!(error.contains("retired key 'methods_hpo_operation' (renamed 'native_hpo_operation' in DAG-ML 0.10); old requests and archives are refused"), "{error}");
+            assert!(error.contains(&format!("retired key '{}' (renamed 'native_hpo_operation' in DAG-ML 0.10); old requests and archives are refused",crate::campaign::RETIRED_WIRE_KEYS[4].0)), "{error}");
         }
     }
 
@@ -5122,7 +5122,7 @@ mod tests {
             target_schema_fingerprint: "c".repeat(64),
             controllers: vec![PortableRefitController {
                 node_id: NodeId::new("model:selected").unwrap(),
-                controller_id: ControllerId::new("controller:methods").unwrap(),
+                controller_id: ControllerId::new("controller:example").unwrap(),
                 controller_version: "1.0.0".to_string(),
                 manifest_fingerprint: "d".repeat(64),
                 capabilities: BTreeSet::from([

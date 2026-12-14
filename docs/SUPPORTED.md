@@ -19,8 +19,8 @@ indicates no standalone route documented here.
 | EXPLAIN through host adapters | Experimental | Experimental | Experimental | Experimental | Experimental | — | — |
 
 The source references are the [C ABI](ABI.md), [training contracts](TRAINING_CONTRACTS.md),
-[replay contracts](TRAINING_REPLAY_CONTRACTS.md), [R guide](R_BINDING_PARITY_AND_INTEROP.md)
-and [Octave role adapter](OCTAVE_METHODS_ROLE_ADAPTER.md). A binding that can
+[replay contracts](TRAINING_REPLAY_CONTRACTS.md), [R guide](https://github.com/GBeurier/dag-ml/blob/main/docs/migration-nirs4all/R_BINDING_PARITY_AND_INTEROP.md)
+and [Core](https://github.com/GBeurier/nirs4all-core). A binding that can
 parse a contract or invoke a phase requires its own compatible data provider,
 controller and artifact implementation to run an estimator.
 
@@ -54,14 +54,7 @@ remain provider-specific at runtime:
   and worker pools. Task execution has no timeout by default.
   `--process-timeout-ms` sets a limit, with 0 disabling it. The sklearn and
   selected R operator adapters are conformance profiles.
-- Native Methods HPO sessions and checkpoint continuation are experimental.
-  Methods restores the opaque `N4MOPT` state. DAG-ML validates the trial
-  prefix and prevents duplicate terminal transitions.
-- Archive V2 Methods replay is scoped to N4MM format 1 raw PLS and format 2
-  SNV → Savitzky–Golay → PLS with a matching typed descriptor. Closed
-  terminal PREDICT and callback-free Methods routes have narrower graph and
-  cohort requirements. Consult the [replay contracts](TRAINING_REPLAY_CONTRACTS.md)
-  before choosing a profile.
+- DAG-ML validates the trial prefix and prevents duplicate terminal transitions. [Core](https://github.com/GBeurier/nirs4all-core) owns native controllers, binary inspection and numerical execution.
 - Provenance export and archive inspection validate evidence independently of
   execution. A fresh replay must also resolve controllers, feature views and
   fitted state for the requested operation.
@@ -81,9 +74,7 @@ The pure control runtime, C ABI, Arrow IPC, WASM and validation CLI support Rust
 Arrow/Parquet 60 with patched ZSTD dependencies. ZSTD decoding remains supported;
 it is not silently removed to make a security audit pass. Native Results JSON,
 Parquet columns, prediction identities and public binding signatures are unchanged.
-The exact historical Core 0.4.3 archive conformance oracle is non-publishable and
-runs through `tools/historical-core-oracle` with trusted generated fixtures only.
-Its legacy security audit is separate from, and does not qualify, the runtime graph.
+The isolated historical archive [oracle](https://github.com/GBeurier/nirs4all-core/tree/main/tools/historical-core-oracle) and its legacy audit live in Core.
 
 ## Ranking stored scores
 

@@ -19,11 +19,14 @@ import sys
 import unicodedata
 
 
+from jsonschema import Draft202012Validator
+from referencing import Registry, Resource
+
+
+# After the schema engine is initialized, source validation must not load
+# any further external packages, including optional numerical backends.
 def _audit(event, args):
-    if event == "import" and args[0].split(".")[0] in {
-        "nirs4all", "dag_ml", "dag_ml_data", "n4m", "pls4all", "numpy",
-        "scipy", "sklearn", "pandas", "torch", "tensorflow", "jax",
-    }:
+    if event == "import" and args[0].split(".")[0] not in sys.stdlib_module_names:
         raise RuntimeError("scientific/product import prohibited by source-only gate")
     if event in {"ctypes.dlopen", "subprocess.Popen", "socket.connect", "os.system"}:
         raise RuntimeError("runtime operation prohibited by source-only gate")
@@ -31,8 +34,6 @@ def _audit(event, args):
 
 sys.addaudithook(_audit)
 
-from jsonschema import Draft202012Validator  # noqa: E402
-from referencing import Registry, Resource  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = "docs/contracts/realization_evidence.v1.schema.json"

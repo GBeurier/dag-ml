@@ -1,7 +1,7 @@
 //! Captured host HPO through the actual coordinator, Recorder and `verify_stream`.
 //!
 //! The proposal source is a scripted owner. These tests qualify coordinator
-//! stream, cleanup, pairing and resume decisions; real n4m/Optuna behavior needs
+//! stream, cleanup, pairing and resume decisions; real example/Optuna behavior needs
 //! its own production-path probes.
 
 use std::collections::{BTreeMap, BTreeSet};

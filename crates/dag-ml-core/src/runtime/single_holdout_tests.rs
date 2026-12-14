@@ -1,4 +1,4 @@
-//! Bounded selector tests; production-path WASM/Methods bank parity belongs to Root.
+//! Bounded selector tests; production-path WASM/native bank parity belongs to Root.
 use super::*;
 use crate::metrics::RegressionReportProfile;
 use crate::runtime::single_holdout::{
@@ -10,7 +10,7 @@ fn bank() -> (ExecutionPlan, SingleHoldoutBankRequest) {
     graph.nodes.retain(|node| node.kind == NodeKind::Model);
     graph.edges.clear();
     graph.nodes[0].ports.inputs.clear();
-    graph.nodes[0].operator = Some(json!({"type":"N4mRolePipeline"}));
+    graph.nodes[0].operator = Some(json!({"type":"ExamplePipeline"}));
     let target = graph.nodes[0].id.clone();
     let mut manifest = controller_manifest("controller:model", NodeKind::Model);
     manifest.controller_version = "1.1.0".into();
@@ -38,7 +38,10 @@ fn bank() -> (ExecutionPlan, SingleHoldoutBankRequest) {
             "chain",
             PIPELINE_STEPS_V1_PARAM,
             vec![
-                ("z:first", json!([{"class":"n4m:models.pls","params":{}}])),
+                (
+                    "z:first",
+                    json!([{"class":"example:models.pls","params":{}}]),
+                ),
                 ("a:second", json!([{"methodId":"models.pls","params":{}}])),
             ],
         ),
@@ -302,7 +305,7 @@ fn zero_rmse_winner_keeps_undefined_reports_and_generic_params() {
     for choice in &mut campaign.generation.dimensions[0].choices {
         choice.param_overrides[0].params.insert(
             PIPELINE_STEPS_V1_PARAM.into(),
-            json!([{"class":"n4m:models.regularized.ridge","params":{}}]),
+            json!([{"class":"example:models.regularized.ridge","params":{}}]),
         );
     }
     for (choice, alpha) in campaign.generation.dimensions[1]
@@ -419,7 +422,7 @@ fn duplicate_failure_group_labels_refuse_before_callbacks() {
 
 // ---- Classification bank v2: accuracy, maximized, over ClassLabel ids ----
 
-const V2_CLASSIFIER: &str = "controller:methods.native.pipeline_steps_classifier";
+const V2_CLASSIFIER: &str = "controller:example.native.pipeline_steps_classifier";
 
 fn classification_bank() -> (ExecutionPlan, ClassificationBankRequest) {
     let (base, v1) = bank();
@@ -675,22 +678,18 @@ fn v2_profile_is_closed_and_v1_bytes_are_unchanged() {
 
 #[test]
 fn feature_graph_compile_and_bank_keep_declared_ports_native_ordinals_and_first_tie() {
-    let (legacy, _) = bank();
     let mut registry = crate::ControllerRegistry::new();
     for (id, kind) in [
-        ("controller:n4m.transformer", NodeKind::Transform),
-        ("controller:n4m.regressor", NodeKind::Model),
-        (
-            crate::METHODS_FEATURE_JOIN_CONTROLLER,
-            NodeKind::FeatureJoin,
-        ),
+        ("controller:example.transformer", NodeKind::Transform),
+        ("controller:example.regressor", NodeKind::Model),
+        ("controller:example.feature_join", NodeKind::FeatureJoin),
     ] {
         let mut spec = crate::HostControllerSpec::new(
             id,
             if kind == NodeKind::FeatureJoin {
                 "1.0.0"
             } else {
-                "n4m-abi-2.14.0"
+                "example-abi-2.14.0"
             },
             kind.clone(),
         );
@@ -702,11 +701,11 @@ fn feature_graph_compile_and_bank_keep_declared_ports_native_ordinals_and_first_
         if kind != NodeKind::FeatureJoin {
             let refs = if kind == NodeKind::Transform {
                 vec![
-                    "n4m:preprocessing.scatter.snv",
-                    "n4m:preprocessing.scatter.msc",
+                    "example:preprocessing.scatter.snv",
+                    "example:preprocessing.scatter.msc",
                 ]
             } else {
-                vec!["n4m:models.pls.pls_regression"]
+                vec!["example:models.pls.pls_regression"]
             };
             spec.operator_selectors = vec![crate::OperatorSelector {
                 refs: refs.into_iter().map(str::to_owned).collect(),
@@ -715,21 +714,16 @@ fn feature_graph_compile_and_bank_keep_declared_ports_native_ordinals_and_first_
         }
         registry.register(spec.derive().unwrap()).unwrap();
     }
-    let admitted = crate::admit_portable_pipeline(&json!([
-        {"class":"n4m.KennardStone"},
-        {"branch":[{"name":"z_first","steps":[{"class":"n4m.SNV"}]},
-            {"name":"a_second","steps":[{"class":"n4m.MSC"}]}]}, {"merge":"features"},
-        {"model":{"class":"n4m.PLS"},"param":"n_components","_range_":[1,2,1]}]))
+    let (graph, campaign, recipe): (
+        crate::GraphSpec,
+        crate::CampaignSpec,
+        Vec<serde_json::Value>,
+    ) = serde_json::from_str(include_str!(
+        "../../tests/fixtures/bank/single_holdout_testsreg.json"
+    ))
     .unwrap();
-    let binding = serde_json::from_value(json!({"node_id":"model:portable","input_name":"x","request_id":"io:test",
-        "schema_fingerprint":"a".repeat(64),"plan_fingerprint":"b".repeat(64),"relation_fingerprint":"c".repeat(64),
-        "output_representation":"tabular_numeric","feature_set_id":"x","source_ids":["nir"],"require_relations":false})).unwrap();
-    let compiled =
-        crate::compile_portable_linear(&admitted, binding, legacy.fold_set.clone(), &registry)
-            .unwrap();
     assert_eq!(
-        compiled
-            .graph
+        graph
             .nodes
             .iter()
             .map(|node| node.kind.clone())
@@ -741,24 +735,18 @@ fn feature_graph_compile_and_bank_keep_declared_ports_native_ordinals_and_first_
             NodeKind::Model
         ]
     );
-    let join = &compiled.graph.nodes[2];
+    let join = &graph.nodes[2];
     assert_eq!(
         join.params["branch_inputs_v1"],
         json!([
         {"branch_id":"z_first","input":"z_first_x"},{"branch_id":"a_second","input":"a_second_x"}])
     );
     assert_eq!(
-        compiled.data_bindings.len(),
+        campaign.data_bindings.len(),
         2,
         "each branch root reads the same provider population"
     );
-    let plan = build_execution_plan(
-        "plan:graph.bank",
-        compiled.graph,
-        compiled.campaign_template,
-        &registry,
-    )
-    .unwrap();
+    let plan = build_execution_plan("plan:graph.bank", graph, campaign, &registry).unwrap();
     let target = NodeId::new("model:portable").unwrap();
     let request = SingleHoldoutBankRequest {
         schema_version: 1,
@@ -795,7 +783,7 @@ fn feature_graph_compile_and_bank_keep_declared_ports_native_ordinals_and_first_
     for (index, entry) in result.variants.iter().enumerate() {
         assert_eq!(entry.identity.ordinal, format!("ord:{index:05}"));
         assert_eq!(entry.identity.variant_id, plan.variants[index].variant_id);
-        assert_eq!(entry.identity.recipe[0], admitted.recipe[0]);
+        assert_eq!(entry.identity.recipe[0], recipe[0]);
         assert_eq!(
             entry.identity.recipe.last().unwrap()["params"]["n_components"],
             json!(index + 1)
@@ -823,22 +811,18 @@ fn feature_graph_compile_and_bank_keep_declared_ports_native_ordinals_and_first_
 
 #[test]
 fn graph_accuracy_uses_fitted_domain_first_tie_and_canonical_graph_identity() {
-    let (legacy, _) = bank();
     let mut registry = crate::ControllerRegistry::new();
     for (id, kind) in [
-        ("controller:n4m.transformer", NodeKind::Transform),
-        ("controller:n4m.classifier", NodeKind::Model),
-        (
-            crate::METHODS_FEATURE_JOIN_CONTROLLER,
-            NodeKind::FeatureJoin,
-        ),
+        ("controller:example.transformer", NodeKind::Transform),
+        ("controller:example.classifier", NodeKind::Model),
+        ("controller:example.feature_join", NodeKind::FeatureJoin),
     ] {
         let mut spec = crate::HostControllerSpec::new(
             id,
             if kind == NodeKind::FeatureJoin {
                 "1.0.0"
             } else {
-                "n4m-abi-2.14.0"
+                "example-abi-2.14.0"
             },
             kind.clone(),
         );
@@ -850,11 +834,11 @@ fn graph_accuracy_uses_fitted_domain_first_tie_and_canonical_graph_identity() {
         if kind != NodeKind::FeatureJoin {
             let refs = if kind == NodeKind::Transform {
                 vec![
-                    "n4m:preprocessing.scatter.snv",
-                    "n4m:preprocessing.scatter.msc",
+                    "example:preprocessing.scatter.snv",
+                    "example:preprocessing.scatter.msc",
                 ]
             } else {
-                vec!["n4m:models.sparse.sparse_pls_da"]
+                vec!["example:models.sparse.sparse_pls_da"]
             };
             spec.operator_selectors = vec![crate::OperatorSelector {
                 refs: refs.into_iter().map(str::to_owned).collect(),
@@ -863,26 +847,16 @@ fn graph_accuracy_uses_fitted_domain_first_tie_and_canonical_graph_identity() {
         }
         registry.register(spec.derive().unwrap()).unwrap();
     }
-    let admission = crate::admit_portable_pipeline(&json!([
-        {"class":"n4m.KennardStone"},
-        {"branch":[{"name":"z_msc","steps":[{"class":"n4m.MSC"}]},
-            {"name":"a_snv","steps":[{"class":"n4m.SNV"}]}]}, {"merge":"features"},
-        {"model":{"class":"n4m.SparsePLSDA"},"param":"n_components","_range_":[1,2,1]}
-    ]))
+    let (graph, campaign, recipe): (
+        crate::GraphSpec,
+        crate::CampaignSpec,
+        Vec<serde_json::Value>,
+    ) = serde_json::from_str(include_str!(
+        "../../tests/fixtures/bank/single_holdout_testscls.json"
+    ))
     .unwrap();
-    let binding = serde_json::from_value(json!({"node_id":"model:portable","input_name":"x","request_id":"io:classgraph",
-        "schema_fingerprint":"a".repeat(64),"plan_fingerprint":"b".repeat(64),"relation_fingerprint":"c".repeat(64),
-        "output_representation":"tabular_numeric","feature_set_id":"x","source_ids":["nir"],"require_relations":false})).unwrap();
-    let compiled =
-        crate::compile_portable_linear(&admission, binding, legacy.fold_set.clone(), &registry)
-            .unwrap();
-    let plan = build_execution_plan(
-        "plan:graph.classification",
-        compiled.graph,
-        compiled.campaign_template,
-        &registry,
-    )
-    .unwrap();
+    let plan =
+        build_execution_plan("plan:graph.classification", graph, campaign, &registry).unwrap();
     let request = ClassificationBankRequest {
         schema_version: 1,
         profile: SINGLE_HOLDOUT_GRAPH_CLASSIFICATION_BANK_PROFILE.into(),
@@ -942,7 +916,7 @@ fn graph_accuracy_uses_fitted_domain_first_tie_and_canonical_graph_identity() {
         );
         for (i, evidence) in result.variants.iter().enumerate() {
             assert_eq!(evidence.identity.variant_id, plan.variants[i].variant_id);
-            assert_eq!(evidence.identity.recipe[0], admission.recipe[0]);
+            assert_eq!(evidence.identity.recipe[0], recipe[0]);
             assert_eq!(
                 evidence.selection_report.as_ref().unwrap().metrics["accuracy"],
                 expected_accuracy

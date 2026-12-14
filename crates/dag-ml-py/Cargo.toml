@@ -29,8 +29,6 @@ crate-type = ["cdylib", "rlib"]
 [features]
 default = []
 extension-module = ["pyo3/extension-module"]
-# Python wheels keep the dynamic Methods runtime: the host selects libn4m.
-methods-optimizer = ["dag-ml-core/methods-runtime-dynamic"]
 
 [dependencies]
 dag-ml-core = { path = "../dag-ml-core", version = "0.10.0" }

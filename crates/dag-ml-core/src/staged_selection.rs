@@ -130,7 +130,7 @@ fn validate_request(request: &StagedSelectionRequest) -> Result<BTreeMap<&str, &
         return Err(invalid("unsupported schema version"));
     }
     request.fold_set.validate()?;
-    // The Methods batch ABI can express one validation fold per calibration row.
+    // This profile can express one validation fold per calibration row.
     // It cannot express a per-fold train subset other than its complement.
     if request.fold_set.folds.len() < 2
         || request.fold_set.partition_mode != FoldPartitionMode::Partition
@@ -396,4 +396,13 @@ pub fn execute_staged_selection(
         winner,
         model,
     })
+}
+
+/// Decode only the coordinator request. Hosts lower domain recipes before dispatch.
+pub fn parse_staged_selection_request(payload: &str) -> crate::Result<StagedSelectionRequest> {
+    crate::deserialize_external_contract(
+        payload,
+        "staged selection request",
+        crate::DagMlError::CampaignValidation,
+    )
 }

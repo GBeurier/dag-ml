@@ -556,7 +556,7 @@ def self_test() -> int:
         git(repo, "commit", "-q", "-m", "initial with so", ts=1_000_000)
         lock.write_text(lock.read_text().replace(
             'dependencies = ["dag-ml-core"]',
-            'dependencies = ["dag-ml-core", "n4m"]',
+            'dependencies = ["dag-ml-core", "example-cli-dep"]',
         ))
         git(repo, "add", "Cargo.lock")
         git(repo, "commit", "-q", "-m", "CLI dev dependency", ts=2_000_000)

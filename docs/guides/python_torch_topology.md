@@ -51,8 +51,8 @@ The trusted joblib ZIP byte digest remains separate; this is no cryptographic
 security claim against a malicious Python archive producer. Loaded-package replay uses the existing native sequential
 scheduler to PREDICT every retained branch and meta-model on the new cohort;
 it reads no targets and performs no FIT/HPO. This is a Python host-sidecar
-profile (`allow_host_sidecar`), with no numeric Core/N4MF/N4ME/R/WASM portability
-claim. Historical generic Torch defaults and prior serial/parallel Methods
+profile (`allow_host_sidecar`), with no native model, R or WASM portability
+claim. Historical generic Torch defaults and prior serial/parallel native
 contracts remain unchanged when this profile is absent.
 
 Sources and witnesses are authored but remain unqualified until the complete

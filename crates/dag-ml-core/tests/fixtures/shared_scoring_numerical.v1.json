@@ -10,8 +10,8 @@
   "implementations": {
     "dag_coordinator": "Public score_regression_prediction_block / score_prediction_with_class_probabilities; owns identities, observed-cell filtering and macro reduction.",
     "dag_builtin_provider": "Public builtin_metric_registry with MetricEvaluationTask; per-output decomposition and macro reduction.",
-    "methods_scalar_abi": "n4m_metrics_regression_metrics_*; unweighted finite one-dimensional kernels only; no identity, masks or classification API.",
-    "methods_stats_abi": "n4m_stats_regression_scores; separate context ABI: four outputs RMSE, MAE, R2 significand, R2 exponent. Constant targets yield NaN R2. Only small finite domain cases here.",
+    "methods_scalar_abi": "unweighted finite one-dimensional kernels only; no identity, masks or classification API.",
+    "methods_stats_abi": "separate context ABI: four outputs RMSE, MAE, R2 significand, R2 exponent. Constant targets yield NaN R2. Only small finite domain cases here.",
     "methods_scalar_per_output_adapter": "Test adapter extracts each output and filters observed cells if masked before calling scalar kernels; no full-case ABI parity claim.",
     "methods_stats_per_output_adapter": "Same test-only extraction/filtering for the separate stats ABI; no matrix or mask ABI support."
   },

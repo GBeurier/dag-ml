@@ -1,6 +1,6 @@
 //! Browser nested grouped selection. Every loop, selection and score stays in
 //! dag-ml-core; JavaScript owns operators through the synchronous controller
-//! callback (for example `N4mWasmRegressionController`), and numeric rows
+//! callback (for example `ExampleWasmRegressionController`), and numeric rows
 //! never cross this boundary.
 
 use super::*;

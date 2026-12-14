@@ -17,13 +17,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use dag_ml_core::{
     build_execution_plan, compile_pipeline_dsl, compile_pipeline_dsl_with_generation,
     compile_pipeline_dsl_with_generation_and_controller_registry, deserialize_external_contract,
-    fold_set_fingerprint, n4m_host_controller_specs, parse_pipeline_dsl_json, select_candidate,
-    select_candidate_groups, validate_runtime_controller_manifests, CampaignSpec, CandidateScore,
-    ControllerManifest, ControllerRegistry, DagMlError as CoreDagMlError, ExecutionBundle,
-    ExecutionPlan, FoldSet, GraphSpec, GroupId, GroupKFoldSpec, HostControllerSpec,
-    InitialFullRefitPackage, KFoldSpec, PortablePredictorPackage, PredictCohortConstructionRequest,
-    SampleId, SelectionPolicy, StackingFoldSelectionRequest, StackingProducerSelectionRequest,
-    StratifiedKFoldSpec, TrainingLossRoleReference,
+    fold_set_fingerprint, parse_pipeline_dsl_json, select_candidate, select_candidate_groups,
+    validate_runtime_controller_manifests, CampaignSpec, CandidateScore, ControllerManifest,
+    ControllerRegistry, DagMlError as CoreDagMlError, ExecutionBundle, ExecutionPlan, FoldSet,
+    GraphSpec, GroupId, GroupKFoldSpec, HostControllerSpec, InitialFullRefitPackage, KFoldSpec,
+    PortablePredictorPackage, PredictCohortConstructionRequest, SampleId, SelectionPolicy,
+    StackingFoldSelectionRequest, StackingProducerSelectionRequest, StratifiedKFoldSpec,
+    TrainingLossRoleReference,
 };
 use dag_ml_core::{
     ArtifactId, ArtifactMaterializationRequest, ControllerId, HandleRef, NodeResult, NodeTask,
@@ -161,7 +161,7 @@ fn derive_controller_manifest_list_json_impl(
 }
 
 /// Sign a descriptor whose native facts were inspected by the owning bridge.
-/// Consumers must reinspect N4ME bytes before accepting this descriptor.
+/// Consumers must reinspect estimator bytes before accepting this descriptor.
 #[wasm_bindgen]
 pub fn native_estimator_descriptor_json(json: &js_sys::JsString) -> Result<String, JsValue> {
     let json = crate::js_text::text_argument(json, "json")?;
@@ -174,47 +174,6 @@ fn native_estimator_descriptor_json_impl(json: &str) -> Result<String, JsValue> 
     descriptor.descriptor_fingerprint = descriptor.compute_fingerprint().map_err(js_core_error)?;
     descriptor.validate().map_err(js_core_error)?;
     serde_json::to_string(&descriptor).map_err(js_serde_error)
-}
-
-/// One HostControllerSpec per graph role of an n4m method manifest
-/// (`n4m_method_manifest_json`).
-#[wasm_bindgen]
-pub fn n4m_host_controller_specs_json(manifest_json: &js_sys::JsString) -> Result<String, JsValue> {
-    let manifest_json = crate::js_text::text_argument(manifest_json, "manifest_json")?;
-    n4m_host_controller_specs_json_impl(&manifest_json)
-}
-
-fn n4m_host_controller_specs_json_impl(manifest_json: &str) -> Result<String, JsValue> {
-    let specs = n4m_host_controller_specs(manifest_json).map_err(js_core_error)?;
-    serde_json::to_string(&specs).map_err(js_serde_error)
-}
-
-/// `n4m:<method_id>` references of the X-only generic procedures of an n4m
-/// method manifest, for a controller manifest's `terminal_procedures`.
-#[wasm_bindgen]
-pub fn n4m_terminal_procedure_refs_json(
-    manifest_json: &js_sys::JsString,
-) -> Result<String, JsValue> {
-    let manifest_json = crate::js_text::text_argument(manifest_json, "manifest_json")?;
-    n4m_terminal_procedure_refs_json_impl(&manifest_json)
-}
-
-fn n4m_terminal_procedure_refs_json_impl(manifest_json: &str) -> Result<String, JsValue> {
-    let refs = dag_ml_core::n4m_terminal_procedure_refs(manifest_json).map_err(js_core_error)?;
-    serde_json::to_string(&refs).map_err(js_serde_error)
-}
-
-/// Role admission (`operator -> role -> usage`) of the generic procedures of
-/// an n4m method manifest whose inputs are only routable roles, for a
-/// controller manifest's `terminal_procedure_roles`.
-#[wasm_bindgen]
-pub fn n4m_terminal_procedure_role_refs_json(
-    manifest_json: &js_sys::JsString,
-) -> Result<String, JsValue> {
-    let manifest_json = crate::js_text::text_argument(manifest_json, "manifest_json")?;
-    let refs =
-        dag_ml_core::n4m_terminal_procedure_role_refs(&manifest_json).map_err(js_core_error)?;
-    serde_json::to_string(&refs).map_err(js_serde_error)
 }
 
 #[wasm_bindgen]
@@ -931,7 +890,6 @@ fn contract_manifest() -> serde_json::Value {
             "compile_pipeline_dsl_with_controller_registry",
             "derive_controller_manifest_from_host_spec",
             "derive_controller_manifest_registry_from_host_specs",
-            "derive_n4m_host_controller_specs",
             "build_execution_plan",
             "bind_training_losses_to_execution_plan",
             "execute_execution_plan_phase",
@@ -960,7 +918,6 @@ fn contract_manifest() -> serde_json::Value {
             "validate_controller_manifest_list_json",
             "derive_controller_manifest_json",
             "derive_controller_manifest_list_json",
-            "n4m_host_controller_specs_json",
             "validate_pipeline_dsl_json",
             "validate_execution_plan_json",
             "validate_execution_bundle_json",
@@ -980,8 +937,6 @@ fn contract_manifest() -> serde_json::Value {
             "validate_controller_manifest_list_json",
             "derive_controller_manifest_json",
             "derive_controller_manifest_list_json",
-            "n4m_host_controller_specs_json",
-            "n4m_terminal_procedure_refs_json",
             "validate_pipeline_dsl_json",
             "validate_execution_plan_json",
             "validate_execution_bundle_json",
@@ -1561,15 +1516,9 @@ mod tests {
         )
         .unwrap();
         let exports = &contract_manifest()["wasm_exports"];
-        for name in [
-            "validate_initial_full_refit_procedure_record_json",
-            "n4m_terminal_procedure_refs_json",
-        ] {
-            assert!(exports
-                .as_array()
-                .unwrap()
-                .contains(&serde_json::json!(name)));
-        }
+        assert!(exports.as_array().unwrap().contains(&serde_json::json!(
+            "validate_initial_full_refit_procedure_record_json"
+        )));
     }
 
     #[test]
@@ -1726,37 +1675,6 @@ mod tests {
             .as_array()
             .unwrap()
             .contains(&serde_json::json!("derive_controller_manifest_list_json")));
-    }
-
-    #[test]
-    fn derives_n4m_role_controller_specs_for_wasm_surface() {
-        let manifest_json = r#"{"abi": "2.13.0", "methods": [
-            {"method_id": "models.pls.pls_regression", "roles": ["transformer", "regressor"], "node_kinds": ["model", "transform"]},
-            {"method_id": "filters.y_outlier", "roles": ["sample_filter"], "node_kinds": ["exclude"]}
-        ]}"#;
-        let specs_json =
-            n4m_host_controller_specs_json_impl(manifest_json).expect("n4m manifest derives specs");
-        let manifests_json =
-            derive_controller_manifest_list_json_impl(&specs_json).expect("specs derive manifests");
-        let manifests: Vec<ControllerManifest> =
-            serde_json::from_str(&manifests_json).expect("manifest list decodes");
-        assert_eq!(
-            manifests
-                .iter()
-                .map(|manifest| manifest.controller_id.as_str())
-                .collect::<Vec<_>>(),
-            vec![
-                "controller:n4m.transformer",
-                "controller:n4m.regressor",
-                "controller:n4m.sample_filter",
-                // The data-only native feature join is always derived.
-                dag_ml_core::METHODS_FEATURE_JOIN_CONTROLLER,
-            ]
-        );
-        assert!(contract_manifest()["wasm_exports"]
-            .as_array()
-            .unwrap()
-            .contains(&serde_json::json!("n4m_host_controller_specs_json")));
     }
 
     #[test]

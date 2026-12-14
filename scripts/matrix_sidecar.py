@@ -1,4 +1,4 @@
-"""Little-endian matrix files for local Methods process workers."""
+"""Little-endian matrix files for local generic process workers."""
 
 import hashlib
 import math

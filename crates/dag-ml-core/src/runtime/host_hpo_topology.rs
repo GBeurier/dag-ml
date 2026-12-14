@@ -144,9 +144,7 @@ pub fn prepare_host_hpo_topology_catalogue(
                 "topology HPO requires explicit cohort groups".into(),
             ));
         }
-        crate::methods_classification::validate_pca_fit_scopes(&candidate, &nested)?;
-        // MOVE-B9: becomes validate_class_vocabulary_plan
-        crate::methods_classification::validate_methods_classification_plan(&candidate)?;
+        crate::class_vocabulary::validate_class_vocabulary_plan(&candidate)?;
         if closure.len() > 1
             && (nested.len() != 1
                 || nested[0].meta_node_id != *sink
@@ -255,7 +253,7 @@ mod tests {
         })).collect::<Vec<_>>();
         let raw = |id: &str| {
             json!({"kind":"model", "id":id,
-            "operator":{"type":"N4mMultimodalPipeline", "recipe":{"encoders":{"image":{"kind":"tensor_pca", "n_components":2}}},
+            "operator":{"type":"ExampleModel", "recipe":{"encoders":{"image":{"kind":"projection", "n_components":2}}},
                         "source_schemas":{"image":{"input_shape":[8]}}},
             "params":{"alpha":1.0}})
         };
@@ -269,7 +267,7 @@ mod tests {
             json!({"id":format!("late{index}"), "steps":[
                 {"kind":"branch", "branches":ids.iter().map(|id| json!({"id":id, "steps":[raw(id)]})).collect::<Vec<_>>()},
                 {"kind":"merge_model", "id":format!("a{index}:meta"), "sources":ids,
-                 "include_original_data":false, "operator":{"type":"N4mRolePipeline"}, "params":{"alpha":1.0},
+                 "include_original_data":false, "operator":{"type":"ExamplePipeline"}, "params":{"alpha":1.0},
                  "metadata":{"stacking_oof_execution":"nested_oof_v1", "stacking_refit_oof":"partitioned_inner_v1"},
                  "inner_cv":{"kind":"group_kfold", "n_splits":2}}
             ]})
@@ -452,10 +450,7 @@ mod tests {
         let (dsl, registry, bindings, sinks) = fixture();
         let catalogue = prepare(&dsl, &registry, bindings, sinks).unwrap();
         let effective = plan(&catalogue, &registry);
-        for kind in [
-            crate::METHODS_RAW_CLASSIFIER,
-            crate::METHODS_META_CLASSIFIER,
-        ] {
+        for kind in ["ExampleClassifier", "ExampleMetaClassifier"] {
             let mut request = request(catalogue.clone());
             request.optimizer_descriptor = parallel_descriptor(2);
             let entry = &mut request.structural_catalogue.as_mut().unwrap().entries[0];
@@ -797,10 +792,7 @@ mod tests {
             .find(|node| &node.id == actual)
             .unwrap();
         assert_eq!(producer.kind, NodeKind::Model);
-        assert_eq!(
-            producer.operator.as_ref().unwrap()["type"],
-            "N4mMultimodalPipeline"
-        );
+        assert_eq!(producer.operator.as_ref().unwrap()["type"], "ExampleModel");
         catalogue
             .validate_for_plan(&plan(&catalogue, &registry))
             .unwrap();
@@ -893,17 +885,9 @@ mod tests {
     }
 
     #[test]
-    fn topology_pca_capacity_uses_native_inner_train_and_pruning_refuses_upfront() {
+    fn topology_pruning_refuses_upfront() {
         let (dsl, registry, bindings, sinks) = fixture();
         let catalogue = prepare(&dsl, &registry, bindings.clone(), sinks.clone()).unwrap();
-        let mut document = serde_json::to_value(&dsl).unwrap();
-        document["steps"][0]["stages"][0]["branches"][1]["steps"][0]["branches"][0]["steps"][0]
-            ["operator"]["recipe"]["encoders"]["image"]["n_components"] = json!(5);
-        let oversized: PipelineDslSpec = serde_json::from_value(document).unwrap();
-        assert!(prepare(&oversized, &registry, bindings, sinks)
-            .unwrap_err()
-            .to_string()
-            .contains("native training scope"));
         let plan = plan(&catalogue, &registry);
         let mut request = request(catalogue);
         request.progressive_pruning = true;

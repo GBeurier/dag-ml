@@ -119,3 +119,5 @@ extension or ownership boundary.
 
 This ADR must land before native conformal Rust types, estimator outcomes, bundle fields,
 binding exposure or public calibration entry points.
+
+> 2026-12-14 ownership update for DAG-ML 0.10. [Core](https://github.com/GBeurier/nirs4all-core) owns native controllers, binary inspection and numerical execution. The decision above records the architecture at the time.

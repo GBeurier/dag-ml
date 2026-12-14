@@ -229,7 +229,7 @@ root-only or state-closure policy; inventory alone never authorizes admission.
 `validate_facet_state_members(artifact, proof, members)` verifies exact root bytes,
 membership and external state bytes against that root. A later Core bridge must
 perform this owner-root comparison rather than trust a stored inventory. No
-separate Methods facet duplicates ownership of the package's native children.
+separate backend facet duplicates ownership of the package's native children.
 No owner-fingerprinted JSON is stripped or rewritten to remove raw state duplication inside
 its own contract. External consumers can resolve the reference from exact owner
 bytes. No legacy archive builder or reader is called.
@@ -241,22 +241,7 @@ actual child plus its parent recipe/package/outcome. It retains distinct source
 and target evidence and links the child `refit_of` the source evidence. Source
 scores remain source scores. No evaluation is inherited by the refit.
 
-Current RolePipeline declarative validation is a shared internal helper reused
-by the old assembler and the new byte proof path. Existing multimodal and
-classifier owner validators are reused. The facet layer adds no Methods binary
-decoder. `inspect_facet_model_states` explicitly returns unverified state facts.
-With `methods-optimizer`, `inspect_facet_model_states_with_methods` requires an
-actual configured `MethodsRuntime`, explicitly calls
-`runtime.ensure_process_binding()` (dynamic: `n4m::configure_library` on the
-configured path; linked: re-attest the single mapped image without loading
-anything), then invokes the unchanged
-owner `inspect_n4mm` adapter for supported N4MM artifacts and refuses descriptor
-mismatches. n4m 0.4.1 uses an immutable process-wide OnceLock: same canonical
-path is an idempotent check; a different path is refused and cannot switch the
-library. MethodsRuntime stores a canonical path and ABI, not a captured Context
-or per-instance inspector. Inspection and replay ABI acceptance remain separate.
-These are facts reported by the actual owner inspector, not code authentication. Other state
-families stay opaque/unverified. Native inspection never hydrates.
+DAG-ML treats fitted state bytes as opaque. [Core](https://github.com/GBeurier/nirs4all-core) owns native controllers, binary inspection and numerical execution.
 
 `check_facet_hydration_requirements` only checks prerequisites: declared
 controller, serializer and versioned plugin capabilities, explicit caller trust
@@ -272,16 +257,7 @@ missing evidence nor an archive-declared boolean bypasses this boundary.
 ## Exact owner export and validation
 
 The package-local fixtures under `crates/dag-ml-core/tests/fixtures/artifact_facets`
-include host/mock control fixtures plus genuine native `native_role/` owner
-exports. The latter were produced by actual native RolePipeline fitting and a
-fresh target-bound child refit, with exact raw N4ME closure and generator
-provenance. Current-source default tests validate these bytes and execute the
-training/refit facet builders, resolver and composite checks. Neither family
-qualifies IO logical identity or evaluation population parity. The optional
-native test additionally executes current `execute_training` and invokes
-`inspect_facet_model_states_with_methods` on its validated N4MM3 package proof,
-then tests an owner-structurally-valid descriptor mismatch and opaque RolePipeline
-status. Runtime path refusals are boundary tests, not successful executions.
+include host control fixtures and two graphs for structural checks. [Core](https://github.com/GBeurier/nirs4all-core) owns native controllers, binary inspection and numerical execution.
 The example accepts actual direct producer outputs and creates a new immutable
 capture directory containing `facets.json`, `links.json`, `inventory.json` and
 exact original owner members. `links.json` is explicitly tagged
@@ -314,11 +290,8 @@ New owner functions return `FacetResult<T>` with `FacetRefusal` variants:
 `UnverifiedEvidence`, `InvalidPayload`, `InvalidStructure`, `Json`, and
 `OwnerValidation`. Existing owner errors are retained as typed sources inside
 `OwnerValidation`; JSON errors retain their source. Callers must match variants,
-not parse RuntimeValidation message strings. The historical extracted
-RolePipeline helper retains its existing DagMlError result for the old wrapper.
-`configure_facet_methods_runtime` and native inspection map actual owner library
-configuration failures to `RuntimeUnavailable`. Caller-supplied capability
-strings remain declared prerequisites and never grant execution admission.
+not parse RuntimeValidation message strings.
+Caller-supplied capability strings remain declared prerequisites and never grant execution admission.
 
 ## Exact proven physical closure and cross-run refusals
 
@@ -406,38 +379,6 @@ not authentication or a defense against malicious Rust/interior-mutability lies.
 Preflight checks metadata compatibility; it cannot attest actual numeric values
 against an arbitrary claimed fingerprint.
 
-With `methods-optimizer`, the trusted IO/DMD snapshot adapter implements
-`MethodsFacetCohortOwner::into_bindings(self)`. Each `MethodsFacetBinding` pairs
-an actual dataset and actual envelope derived from ONE immutable owner snapshot.
-The adapter must validate IO identity and numerical projection, source/feature
-order, target order, masks and binding coordinates. Public adapter-input fields
-are not admission. `freeze_methods_facet_cohort` consumes this owner, validates
-its structural projection/cohort agreement, and privately retains owned numeric
-vectors. There are no setters, serde, Clone or loose-map constructor on
-`FrozenMethodsFacetCohort`. Generic DAG gains no IO dependency or IO decoder.
-IO raw SHA, IO logical identity and TrainingDataIdentity are not equated.
-
-`execute_admitted_methods_facet_replay(admitted, runtime, outcome_id, run_id)`
-consumes only `AdmittedFacetReplay<FrozenMethodsFacetCohort>`; no later buffers,
-envelopes, provider or controller registry can replace the frozen values. It
-checks the actual immutable Methods loader path and compiled native controller
-set before dispatch. Host-sidecar mode refuses with `MissingTrust`; this native
-port accepts no trust-string override. Missing/unsupported owners stay typed
-refusals. Actual existing replay/refit scheduler/provider loops reindex retained
-rows by stable sample IDs and perform all numerical work. Predictor and child
-refit replay use their current typed Methods APIs; initial-refit PREDICT uses its
-own current owner executor. Merely compiling this dispatch does not qualify every
-state/controller combination. Active unsupported/unqualified families and their
-working client routes are retained.
-
-This port does not authorize FIT, refit training, EXPLAIN, compilation, browser
-controller dispatch or any host facade/cutover. Existing WASM single-node
-restrictions and controllers are unchanged. Default/WASM builds contain no native
-dynamic loader code. Actual IO/DMD same-snapshot qualification is separate from
-metadata-only/synthetic test adapters and must project both identity and numerical
-inputs from the same actual IO snapshot. Retained native fixtures prove their
-recorded producer run, not that new adapter or installed platform parity. Owner
-consistency proofs do not authenticate producer identity.
 
 For predictor/child-refit requests, admission validates target coverage and relative
 order for explicitly selected current OutputBindings grouped by their actual owner
@@ -509,51 +450,6 @@ requirements. A reference root or anchor is unresolved.
 existence as the action before replay; it returns no admission token. The action
 repeats these checks and retains the later replay validation.
 
-The combined manifest fixture is the exact Core qualification producer manifest
+The combined manifest fixture lives with the Core qualification producer manifest
 `nirs4all-core/bindings/rust/nirs4all/tests/parity/fixtures/n4a_v1/combined/manifest.json`,
 SHA-256 `4b2cd88270436433955fc9ba8f4851934c4079f534452cdc0c195d6aa5bafa4d`.
-
-
-## Finite JS RolePipeline v2 semantic readability (2026-11-08)
-
-The existing facet reader also recognizes one existing JS controller profile:
-`methods_role_pipeline`, RAW, `dagml.methods.wasm.regression@1.1.0`, with both
-record and artifact owned by `controller:methods.wasm.regression` and the same
-controller/version in the effective node plan. The strict private wrapper must
-use `dagml.methods.regression.v2`, `controller_version: "1.1.0"` and
-`recipe_profile: "pipeline_steps.v1"`; unknown fields and other versions refuse.
-The existing 1.0.0/v1 profiles retain their current validation and producer rules.
-
-This v2 profile requires `N4mRolePipeline` and a nonempty, explicit
-`node.params.pipeline_steps_v1`. Each step declares exactly one nonempty `class`
-or `methodId`, with optional object parameters and no nested reserved recipe key.
-If `operator.steps` is present, it must equal that base recipe. Only the reserved
-node parameter is removed before the remaining selected parameters overlay the
-last step. The complete saved recipe and effective parameter fingerprint must
-then agree. A 1.1.0 wrapper produced from `operator.steps` alone or `n4m:<id>` is
-unsupported here; the wrapper label does not establish recipe provenance.
-
-The raw wrapper SHA-256, size, URI, strict TCV1, node and parameter identity,
-unique feature/target names and absence of foreign native descriptors remain
-mandatory. The byte validator retains the original package bytes; the existing
-builder may reserialize the owner package while preserving its identity and the
-exact raw wrapper and state bytes. The pinned public synthetic run02 fixture
-retains base PLS component count 2,
-selected count 6, untouched SNV/SG declarations, 28 ordered training IDs and the
-genuine distinct source-table S and canonical-relation C fingerprints.
-
-There must be exactly one nonempty N4ME-marked buffer per declared step, with the
-existing i32 step-count bound. Filter recipes with fewer states remain
-unsupported in this profile. Buffers stay opaque: this check establishes no
-native state validity, width, role association, retention, replay, executability
-or portability. `inspect_facet_model_states` continues to return unverified
-state claims. The shared native caller gains only this declarative coverage;
-its Package3, controller and runtime gates are unchanged. No wire, public API,
-ABI, schema, version or numerical change is introduced.
-
-Qualification is deferred to the three `js_v2`/`genuine_js_v2` integration cases
-in `tests/artifact_facets.rs` and the existing v1/native regressions. Source
-preparation alone is not a successful gate. Native owner facet acceptance is
-required before the Core ignored producer, the measured old3377 refusal and any
-conditional Core WASM relink. The old reader may refuse relations or the codec
-first; that baseline does not isolate S/C from the changed reader coverage.

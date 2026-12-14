@@ -6,7 +6,7 @@
   "artifacts": [
     {
       "path": "docs/contracts/abi_snapshot.v1.json",
-      "sha256": "700c3d1193b7887ca36a5a335b7cb4344d3b928499183c6e9c2a110d10d086c9",
+      "sha256": "3f71bb05185e8643394f14404eaf4a7be6b7b5a2965f649b41e2001aa95305f5",
       "kind": "c_abi_snapshot"
     },
     {
@@ -46,7 +46,7 @@
     },
     {
       "path": "docs/contracts/execution_bundle.schema.json",
-      "sha256": "27c85b126bf14f71cb302cb141b6c7385a27bbe43ff6aadc9c54826056715b9d",
+      "sha256": "6716747d52bd328da1ba6096857990251e5d58ea8f64d7b74f610fdc216ebad5",
       "kind": "schema_dependency"
     },
     {
@@ -76,7 +76,7 @@
     },
     {
       "path": "docs/contracts/host_hpo_search_request.schema.json",
-      "sha256": "383ae8b2670f708fc724c12a5c801ae0974f554fe0ba95548c666c5cd028ffe7",
+      "sha256": "112524b04237727c5887529442325db4eca6005fde63b43f4f7302a0c2ea24bd",
       "kind": "host_hpo_search_schema"
     },
     {
@@ -131,12 +131,12 @@
     },
     {
       "path": "docs/contracts/node_result.schema.json",
-      "sha256": "b6b3cac5fbcb2311ddc06aa30c7b81816dbd4de04224f057ce478739fe81f521",
+      "sha256": "fac9b5095a88b887a08828d4191138e7b6e8693aaf601137799c8fb33befcba3",
       "kind": "schema_dependency"
     },
     {
       "path": "docs/contracts/node_task.schema.json",
-      "sha256": "1c0d326fd0fd9cebdb516e1406e4c26dee5f718e72262581b39d9ca31cd4b7f5",
+      "sha256": "31507806e35ded270ff06d35edea0be67b1e6b0fe56234a3f6c11b8f4c3b1ea7",
       "kind": "schema_dependency"
     },
     {
@@ -156,7 +156,7 @@
     },
     {
       "path": "docs/contracts/pipeline_dsl.schema.json",
-      "sha256": "671ba5d75a673326be42ee59896be7b45ac84c3dd6778ab8939392ae480773af",
+      "sha256": "4175260bdd9c394407d7f3ec30b9873313fb9824f1df314ed26794c6b7caeb21",
       "kind": "schema_dependency"
     },
     {
@@ -171,7 +171,7 @@
     },
     {
       "path": "docs/contracts/realization_evidence.v1.schema.json",
-      "sha256": "86c19511b6409f237cca7e81c22f68b418cd7d1f0897338c24e032d7fdfd0070",
+      "sha256": "ef1a16d1d7b58c13ad7b11eec61caa598587e57e29d0736f108c5704f47ff2a3",
       "kind": "schema_dependency"
     },
     {
@@ -394,5 +394,5 @@
     "d2_no_refit_without_refit_support",
     "d2_no_refit_missing_portable_oof_payload"
   ],
-  "pack_checksum": "1f886a2361756b97f349e6cdc2b565f2350e192e55c29fee2e468e9c23567449"
+  "pack_checksum": "d55de1b7fead419c4c9c5f2312d231785709dd4928665f5e03bb552473976a9b"
 }

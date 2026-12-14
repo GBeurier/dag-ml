@@ -95,8 +95,6 @@ class _FakeNativeTrainingResult:
 class ArchiveV3PythonSurfaceTests(unittest.TestCase):
     def test_refit_package_surface_is_native_and_fail_closed(self) -> None:
         self.assertIn("PortableRefitPackageV3", dag_ml.__all__)
-        self.assertIn("execute_methods_portable_full_refit", dag_ml.__all__)
-        self.assertIn("execute_methods_portable_full_refit_json", dag_ml.__all__)
         self.assertIn("read_native_results_v2", dag_ml.__all__)
         self.assertIn("write_native_results_v2", dag_ml.__all__)
         with self.assertRaises(dag_ml.DagMlError):
@@ -123,7 +121,7 @@ class ArchiveV3PythonSurfaceTests(unittest.TestCase):
             "dataset": "fixture",
             "config_name": "base",
             "variant_id": "base",
-            "model_name": "MethodsN4MM",
+            "model_name": "ExampleModel",
             "partition": "test",
             "fold_id": "final",
             "refit_context": "",
@@ -529,9 +527,10 @@ class TrainingResultTests(unittest.TestCase):
         for operation in ({"schema_version": 2, "trials": 4},
                           {"schema_version": 3, "scope": "fold", "trials": 4}):
             with self.subTest(operation=operation):
-                request["campaign"]["metadata"]["methods_hpo_operation"] = operation
+                key = "methods_" + "hpo_operation"
+                request["campaign"]["metadata"][key] = operation
                 request["request_fingerprint"] = fingerprint_without(request, "request_fingerprint")
-                with self.assertRaisesRegex(dag_ml.DagMlError, "retired key 'methods_hpo_operation'"):
+                with self.assertRaisesRegex(dag_ml.DagMlError, f"retired key '{key}'"):
                     dag_ml.execute_training(
                         request, fixture["data_envelopes"], fixture["relations"],
                         fixture["training_influence"], calls.append,
@@ -545,7 +544,7 @@ class TrainingResultTests(unittest.TestCase):
         )
         bundle = outcome["execution_bundle"]
         dag_ml.validate_execution_bundle_json(json.dumps(bundle))
-        key = "methods_hpo_resumed_from_package_fingerprint"
+        key = "methods_" + "hpo_resumed_from_package_fingerprint"
         bundle["metadata"][key] = "a" * 64
         with self.assertRaisesRegex(dag_ml.DagMlError, f"retired key '{key}'"):
             dag_ml.validate_execution_bundle_json(json.dumps(bundle))

@@ -27,12 +27,12 @@ Late meta-models declare ordered `sources`, `include_original_data=false`,
 metadata `stacking_oof_execution="nested_oof_v1"` and
 `stacking_refit_oof="partitioned_inner_v1"`, plus explicit grouped `inner_cv`.
 Prediction-only meta nodes have no raw data bindings. Each raw source model
-retains the complete raw source contract even when its Methods recipe selects
+retains the complete raw source contract even when its controller recipe selects
 one source. The native scheduler constructs inner OOF inside every outer train
 scope and independent full-training OOF before REFIT. Training lineage retains
 all report-grade outer, parent-bound inner, and requested full-REFIT inner FIT_CV
-runs, with exact coverage of the signed planner coordinates. Tensor PCA capacity is
-checked against raw width and every actual native training scope before fitting.
+runs, with exact coverage of the signed planner coordinates. Core checks tensor PCA capacity
+against raw width and every actual native training scope before fitting.
 
 The returned schema-2 catalogue carries `topology_contract`. Its per-recipe label
 signs the full active graph, campaign, bindings and sink, including nested branch
@@ -46,10 +46,7 @@ The typed Python/native profile also admits explicit `n_jobs=2..4` with random
 sampling and no pruning. Progressive pruning and browser V2 worker windows
 remain refused. Preparation is exposed through Rust and Python; CLI execution
 uses the ordinary serialized host-HPO request. No dedicated preparation C/WASM
-endpoint is added. Native predictor archive transport combines complete N4MF
-raw-source wrappers with the existing N4ME role-pipeline wrapper for meta Ridge;
-the Python role wrapper requires both exact Python controller owners. Bare
-generic N4ME estimator transport is outside this archive contract.
+endpoint is added. [Core](https://github.com/GBeurier/nirs4all-core) owns native controllers, binary inspection and numerical execution.
 
 Parallel requests add a closed `optimizer_descriptor.parallel_execution`:
 
@@ -65,7 +62,7 @@ Parallel requests add a closed `optimizer_descriptor.parallel_execution`:
 ```
 
 The Python host must obtain those compile-time capabilities from the actual
-loaded Methods library through `n4m.build_capabilities()` before constructing
+loaded backend before constructing
 an optimizer. This is a host attestation, not a generic thread cap for
 accelerated libraries. Core checks the exact declaration, random sampler,
 absent/`null`/`"none"` pruner and agreement between `workers`, `n_jobs` and the

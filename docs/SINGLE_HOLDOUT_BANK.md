@@ -1,7 +1,7 @@
 # Single resampled holdout bank, version 1
 
 This opt-in DAG operation owns an ordered Cartesian FIT_CV bank and one native
-SELECT. It adds no Methods algorithm and changes no existing training, O1,
+SELECT. It preserves the existing training, O1,
 metric, or cross-fold-average selection default. Its qualification is limited to
 the named PLS banks and fixtures measured by the integrating host; source tests
 alone do not establish numerical parity.
@@ -41,8 +41,8 @@ node. Every second-axis choice overrides a nonempty parameter map on that same
 node, excluding the reserved recipe key. Model parameter names and values stay
 with the operator/controller: `n_components` is not a global requirement; an
 `alpha` axis uses the same owner API.
-The target is a model with an `N4mRolePipeline` operator and controller version
-`1.1.0`. Labels are opaque and never parsed. Failure-group chain labels must be
+The target is a model. Core checks the native controller, operator and version.
+Labels are opaque and never parsed. Failure-group chain labels must be
 unique; the bank refuses duplicates before controller callbacks or grouping so
 distinct chains cannot cross-exclude each other or merge their issues. Host
 capability refusals, including unsupported MSC/Detrend chains, remain host policy
@@ -205,7 +205,7 @@ execution plan from this graph and a campaign with `generation` set to its
 no-generation default and `split_invocation: null`, using data bindings from a
 **KS-train-only envelope**. Do not reuse full-bank relation/content attestations
 for that smaller cohort. Pass `selected.training_sample_ids` to
-`execute_initial_full_refit_json`, unchanged and in Methods' greedy KS order.
+`execute_initial_full_refit_json`, unchanged and in the declared greedy KS order.
 Then use `replay_initial_full_refit_json` on the held-out validation cohort.
 The initial-full-refit operation already checks the provider's exact training
 identity order and train-only relations. This batch operation performs no REFIT.

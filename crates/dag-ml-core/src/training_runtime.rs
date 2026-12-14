@@ -190,7 +190,7 @@ pub struct TrainingOutcome {
 pub struct HoldoutEvaluation {
     pub fold_id: FoldId,
     pub independent_test: bool,
-    /// Methods splitter that produced the holdout, when one did.
+    /// native splitter that produced the holdout, when one did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split_method_id: Option<String>,
 }

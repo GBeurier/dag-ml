@@ -87,7 +87,7 @@ pub struct ConformalPresentationGuaranteeV2 {
 
 /// Content-bound native identity for the exact model which produced the point
 /// predictions. The model digest and descriptor are independently retained so
-/// a host cannot substitute another N4MM with compatible dimensions.
+/// a host cannot substitute another binary with compatible dimensions.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConformalPresentationPredictorV2 {

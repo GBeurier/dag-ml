@@ -65,5 +65,5 @@
       "output:b"
     ]
   },
-  "qualification": "SYNTHETIC HOST/MOCK; no Methods/IO/scientific qualification"
+  "qualification": "SYNTHETIC HOST/MOCK; no backend/IO/scientific qualification"
 }

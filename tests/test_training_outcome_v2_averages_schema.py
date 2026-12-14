@@ -10,7 +10,7 @@ from pathlib import Path
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 
-from scripts.validate_archive_v2_contract import contract_schema_registry
+from scripts.contract_validation.common import build_local_schema_registry
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,7 +21,7 @@ AVERAGE_FIELDS = ("oof_averages", "ensemble_averages")
 class TrainingOutcomeV2AveragesSchemaTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.schemas, cls.registry = contract_schema_registry(ROOT)
+        cls.registry, cls.schemas = build_local_schema_registry(ROOT)
         cls.schema = cls.schemas[BASE + "training_outcome.v2.schema.json"]
         fixtures = ROOT / "examples/fixtures/training/replay"
         cls.outcome = json.loads(

@@ -1,4 +1,4 @@
-// Actual wasm32/Node public binding replay. SYNTHETIC HOST/MOCK; no Methods/IO qualification.
+// Actual wasm32/Node public binding replay. SYNTHETIC HOST/MOCK; no backend qualification.
 // Build wasm-bindgen --target nodejs into scratch and set DAG_ML_WASM_PKG to its .js file.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

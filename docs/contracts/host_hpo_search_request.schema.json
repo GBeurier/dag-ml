@@ -142,7 +142,7 @@
   ],
   "$defs": {
     "parallel_execution": {
-      "description": "Host-attested bounded Methods sequential CPU profile, signed into the native objective and checkpoint. Native validation also requires workers equal n_jobs and the actual worker budget.",
+      "description": "Host-attested bounded backend sequential CPU profile, signed into the native objective and checkpoint. Native validation also requires workers equal n_jobs and the actual worker budget.",
       "type": "object",
       "additionalProperties": false,
       "required": ["schema_version", "profile", "workers", "cpu_threads", "gpu_devices", "build"],

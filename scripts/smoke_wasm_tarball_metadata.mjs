@@ -43,8 +43,8 @@ const requiredFiles = new Set([
 ]);
 const isDagPackage = packageJson.name === "dag-ml-wasm";
 if (isDagPackage) {
-  requiredFiles.add("n4m_source_controller.mjs");
-  requiredFiles.add("n4m_source_controller.d.ts");
+  requiredFiles.add("artifact_inspector.mjs");
+  requiredFiles.add("artifact_inspector.d.ts");
 }
 
 requireCondition(pack.name === packageJson.name, "npm tarball name does not match package.json");
@@ -69,14 +69,14 @@ for (const requiredFile of requiredFiles) {
 }
 if (isDagPackage) {
   requireCondition(
-    packageJson.exports?.["./n4m-source-controller"]?.import === "./n4m_source_controller.mjs" &&
-    packageJson.exports?.["./n4m-source-controller"]?.types === "./n4m_source_controller.d.ts",
-    "public source-controller subpath must expose runtime and declarations",
+    packageJson.exports?.["./artifact-inspector"]?.import === "./artifact_inspector.mjs" &&
+    packageJson.exports?.["./artifact-inspector"]?.types === "./artifact_inspector.d.ts",
+    "public artifact inspector subpath must expose runtime and declarations",
   );
-  for (const name of ["n4m_source_controller.mjs", "n4m_source_controller.d.ts"]) {
+  for (const name of ["artifact_inspector.mjs", "artifact_inspector.d.ts"]) {
     const owner = fileURLToPath(new URL(`../bindings/js/${name}`, import.meta.url));
     requireCondition(fs.readFileSync(path.join(pkgDir, name)).equals(fs.readFileSync(owner)),
-      `packaged source-controller bytes differ from the current owner: ${name}`);
+      `packaged artifact inspector bytes differ from the current owner: ${name}`);
   }
 }
 for (const file of pack.files) {

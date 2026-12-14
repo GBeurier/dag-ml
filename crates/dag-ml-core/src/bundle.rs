@@ -21,13 +21,13 @@ use crate::policy::PredictionLevel;
 use crate::runtime::{ArtifactBackend, ArtifactRef};
 use crate::selection::SelectionDecision;
 
-/// Schema version for the durable, self-contained Methods HPO resume state.
+/// Schema version for the durable, self-contained native HPO resume state.
 pub const NATIVE_HPO_RESUME_STATE_SCHEMA_VERSION: u32 = 1;
 
-/// The scalar selection identity bound into a persisted Methods HPO campaign.
+/// The scalar selection identity bound into a persisted native HPO campaign.
 ///
 /// This deliberately carries the selection id as well as the actual model
-/// output and metric.  A N4MOPT payload has no knowledge of DAG-ML's SELECT
+/// output and metric.  A optimizer payload has no knowledge of DAG-ML's SELECT
 /// contract, so restoring it without this identity would permit an optimizer
 /// history to be applied to a different decision boundary.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -39,7 +39,7 @@ pub struct NativeHpoResumeSelection {
     pub metric: String,
 }
 
-/// Exact coordinator provenance bound to an N4MOPT checkpoint.
+/// Exact coordinator provenance bound to an optimizer checkpoint.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativeHpoResumeProvenance {
@@ -107,7 +107,7 @@ pub struct NativeHpoCandidateEvidence {
 }
 
 /// Native optimizer incumbent recorded beside scheduler evidence. This is the
-/// only portable assertion that DAG-ML's SELECT agrees with Methods `best()`.
+/// only portable assertion that DAG-ML's SELECT agrees with native `best()`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativeHpoIncumbent {
@@ -125,10 +125,10 @@ pub struct NativeHpoTerminalEvidence {
     pub variant_id: Option<VariantId>,
 }
 
-/// Atomic portable state required to resume a Methods HPO campaign.
+/// Atomic portable state required to resume a native HPO campaign.
 ///
 /// A restore path must consume this whole object after deserializing its
-/// containing package.  In particular, the N4MOPT bytes are never a free
+/// containing package.  In particular, the optimizer bytes are never a free
 /// descriptor field: proposals, terminal OOF reports, candidate predictions
 /// and lineage remain inseparable from their native optimizer state.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -205,7 +205,7 @@ impl NativeHpoResumeState {
                 let metric = selection.metric.as_str();
                 if !completed.report.metrics.contains_key(metric) {
                     return Err(DagMlError::RuntimeValidation(format!(
-                        "Methods HPO completed trial {} has no `{metric}` OOF metric",
+                        "native HPO completed trial {} has no `{metric}` OOF metric",
                         completed.trial_id
                     )));
                 }
@@ -214,7 +214,7 @@ impl NativeHpoResumeState {
                     .copied()
                     .ok_or_else(|| {
                         DagMlError::RuntimeValidation(format!(
-                            "Methods HPO completed trial {} has no candidate OOF evidence",
+                            "native HPO completed trial {} has no candidate OOF evidence",
                             completed.trial_id
                         ))
                     })?;
@@ -235,7 +235,7 @@ impl NativeHpoResumeState {
                     .oof_average
                     .ok_or_else(|| {
                         DagMlError::RuntimeValidation(format!(
-                            "Methods HPO trial {} has no cross-fold OOF average",
+                            "native HPO trial {} has no cross-fold OOF average",
                             candidate.proposal.trial_id
                         ))
                     })?;
@@ -264,7 +264,7 @@ impl NativeHpoResumeState {
                 fold_set_fingerprint: checkpoint.provenance.fold_set_fingerprint.ok_or_else(
                     || {
                         DagMlError::RuntimeValidation(
-                            "Methods HPO resume requires an attested fold-set fingerprint"
+                            "native HPO resume requires an attested fold-set fingerprint"
                                 .to_string(),
                         )
                     },
@@ -306,8 +306,7 @@ impl NativeHpoResumeState {
                 || previous.checkpoint.binding != state.checkpoint.binding
             {
                 return Err(DagMlError::RuntimeValidation(
-                    "native Methods HPO resumed campaign state has incompatible provenance"
-                        .to_string(),
+                    "native HPO resumed campaign state has incompatible provenance".to_string(),
                 ));
             }
             if previous.trial_history_len > state.trial_history_len
@@ -316,7 +315,7 @@ impl NativeHpoResumeState {
                     .starts_with(previous.terminal_trials.as_slice())
             {
                 return Err(DagMlError::RuntimeValidation(
-                    "native Methods HPO resumed campaign does not preserve its prior terminal history"
+                    "native HPO resumed campaign does not preserve its prior terminal history"
                         .to_string(),
                 ));
             }
@@ -341,20 +340,20 @@ impl NativeHpoResumeState {
     pub fn validate(&self) -> Result<()> {
         if self.schema_version != NATIVE_HPO_RESUME_STATE_SCHEMA_VERSION {
             return Err(DagMlError::RuntimeValidation(format!(
-                "Methods HPO resume state has unsupported schema_version {}",
+                "native HPO resume state has unsupported schema_version {}",
                 self.schema_version
             )));
         }
         self.checkpoint.validate().map_err(|error| {
             DagMlError::RuntimeValidation(format!(
-                "Methods HPO resume checkpoint is invalid: {error}"
+                "native HPO resume checkpoint is invalid: {error}"
             ))
         })?;
         if self.checkpoint.binding.controller_id.trim().is_empty()
             || self.checkpoint.binding.study_id.trim().is_empty()
         {
             return Err(DagMlError::RuntimeValidation(
-                "Methods HPO resume checkpoint binding has an empty controller or study identity"
+                "native HPO resume checkpoint binding has an empty controller or study identity"
                     .to_string(),
             ));
         }
@@ -367,8 +366,7 @@ impl NativeHpoResumeState {
             || !self.incumbent.score.is_finite()
         {
             return Err(DagMlError::RuntimeValidation(
-                "Methods HPO resume campaign operation or incumbent identity is invalid"
-                    .to_string(),
+                "native HPO resume campaign operation or incumbent identity is invalid".to_string(),
             ));
         }
         if self.terminal_trials.len() != self.trial_history_len as usize
@@ -386,7 +384,7 @@ impl NativeHpoResumeState {
             })
         {
             return Err(DagMlError::RuntimeValidation(
-                "Methods HPO terminal trial evidence must exactly cover a strictly ordered terminal native history"
+                "native HPO terminal trial evidence must exactly cover a strictly ordered terminal native history"
                     .to_string(),
             ));
         }
@@ -415,7 +413,7 @@ impl NativeHpoResumeState {
         ] {
             if ids.windows(2).any(|pair| pair[0] >= pair[1]) {
                 return Err(DagMlError::RuntimeValidation(format!(
-                    "Methods HPO resume {label} must be strictly sorted by trial_id"
+                    "native HPO resume {label} must be strictly sorted by trial_id"
                 )));
             }
         }
@@ -463,7 +461,7 @@ impl NativeHpoResumeState {
         ] {
             if value.trim().is_empty() {
                 return Err(DagMlError::RuntimeValidation(format!(
-                    "Methods HPO resume {label} must not be empty"
+                    "native HPO resume {label} must not be empty"
                 )));
             }
         }
@@ -475,14 +473,14 @@ impl NativeHpoResumeState {
                 .is_some()
             {
                 return Err(DagMlError::RuntimeValidation(format!(
-                    "Methods HPO resume has duplicate completed proposal for trial {}",
+                    "native HPO resume has duplicate completed proposal for trial {}",
                     proposal.trial_id
                 )));
             }
         }
         if proposals.is_empty() {
             return Err(DagMlError::RuntimeValidation(
-                "Methods HPO resume requires at least one completed proposal".to_string(),
+                "native HPO resume requires at least one completed proposal".to_string(),
             ));
         }
         let terminal_by_trial = self
@@ -505,7 +503,7 @@ impl NativeHpoResumeState {
             })
         {
             return Err(DagMlError::RuntimeValidation(
-                "Methods HPO completed proposal evidence must exactly match terminal native trials"
+                "native HPO completed proposal evidence must exactly match terminal native trials"
                     .to_string(),
             ));
         }
@@ -513,7 +511,7 @@ impl NativeHpoResumeState {
         for completed in &self.completed_reports {
             let Some(variant) = proposals.get(&completed.trial_id) else {
                 return Err(DagMlError::RuntimeValidation(format!(
-                    "Methods HPO resume report for trial {} is orphaned",
+                    "native HPO resume report for trial {} is orphaned",
                     completed.trial_id
                 )));
             };
@@ -522,7 +520,7 @@ impl NativeHpoResumeState {
                 || !completed.score.is_finite()
             {
                 return Err(DagMlError::RuntimeValidation(format!(
-                    "Methods HPO resume report for trial {} does not match its proposal",
+                    "native HPO resume report for trial {} does not match its proposal",
                     completed.trial_id
                 )));
             }
@@ -535,21 +533,21 @@ impl NativeHpoResumeState {
                     .any(|value| !value.score.is_finite())
             {
                 return Err(DagMlError::RuntimeValidation(format!(
-                    "Methods HPO terminal trial {} score/intermediate evidence is inconsistent",
+                    "native HPO terminal trial {} score/intermediate evidence is inconsistent",
                     completed.trial_id
                 )));
             }
             validate_resume_report(completed, &self.provenance.selection)?;
             if !reports.insert(completed.trial_id) {
                 return Err(DagMlError::RuntimeValidation(format!(
-                    "Methods HPO resume has duplicate completed report for trial {}",
+                    "native HPO resume has duplicate completed report for trial {}",
                     completed.trial_id
                 )));
             }
         }
         if reports != proposals.keys().copied().collect() {
             return Err(DagMlError::RuntimeValidation(
-                "Methods HPO resume completed reports must exactly cover completed proposals"
+                "native HPO resume completed reports must exactly cover completed proposals"
                     .to_string(),
             ));
         }
@@ -559,14 +557,14 @@ impl NativeHpoResumeState {
             .find(|report| report.trial_id == self.incumbent.trial_id)
             .ok_or_else(|| {
                 DagMlError::RuntimeValidation(
-                    "Methods HPO resume incumbent is not a completed scheduler trial".to_string(),
+                    "native HPO resume incumbent is not a completed scheduler trial".to_string(),
                 )
             })?;
         if incumbent.variant_id != self.incumbent.variant_id
             || incumbent.score.to_bits() != self.incumbent.score.to_bits()
         {
             return Err(DagMlError::RuntimeValidation(
-                "Methods HPO resume incumbent does not exactly match its completed report"
+                "native HPO resume incumbent does not exactly match its completed report"
                     .to_string(),
             ));
         }
@@ -574,27 +572,27 @@ impl NativeHpoResumeState {
         for candidate in &self.candidates {
             let Some(variant) = proposals.get(&candidate.trial_id) else {
                 return Err(DagMlError::RuntimeValidation(format!(
-                    "Methods HPO candidate evidence for trial {} is orphaned",
+                    "native HPO candidate evidence for trial {} is orphaned",
                     candidate.trial_id
                 )));
             };
             if variant.variant_id != candidate.variant_id {
                 return Err(DagMlError::RuntimeValidation(format!(
-                    "Methods HPO candidate evidence for trial {} does not match its proposal",
+                    "native HPO candidate evidence for trial {} does not match its proposal",
                     candidate.trial_id
                 )));
             }
             validate_resume_candidate(candidate, &self.provenance.selection)?;
             if !evidence.insert(candidate.trial_id) {
                 return Err(DagMlError::RuntimeValidation(format!(
-                    "Methods HPO resume has duplicate candidate evidence for trial {}",
+                    "native HPO resume has duplicate candidate evidence for trial {}",
                     candidate.trial_id
                 )));
             }
         }
         if evidence != proposals.keys().copied().collect() {
             return Err(DagMlError::RuntimeValidation(
-                "Methods HPO candidate evidence must exactly cover completed proposals".to_string(),
+                "native HPO candidate evidence must exactly cover completed proposals".to_string(),
             ));
         }
         Ok(())
@@ -616,12 +614,12 @@ impl NativeHpoResumeState {
                 != Some(self.provenance.fold_set_fingerprint.as_str())
         {
             return Err(DagMlError::RuntimeValidation(
-                "Methods HPO resume provenance does not match execution plan".to_string(),
+                "native HPO resume provenance does not match execution plan".to_string(),
             ));
         }
         let target = plan.node_plans.get(&self.target_node_id).ok_or_else(|| {
             DagMlError::RuntimeValidation(
-                "Methods HPO resume target node is absent from execution plan".to_string(),
+                "native HPO resume target node is absent from execution plan".to_string(),
             )
         })?;
         if self.operation_id.trim().is_empty()
@@ -630,7 +628,7 @@ impl NativeHpoResumeState {
             || self.target_node_id != self.provenance.selection.target_node_id
         {
             return Err(DagMlError::RuntimeValidation(
-                "Methods HPO resume campaign/target/checkpoint binding does not match execution plan"
+                "native HPO resume campaign/target/checkpoint binding does not match execution plan"
                     .to_string(),
             ));
         }
@@ -645,7 +643,7 @@ fn validate_resume_sha256(label: &str, value: &str) -> Result<()> {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     {
         return Err(DagMlError::RuntimeValidation(format!(
-            "Methods HPO resume {label} fingerprint must be lowercase SHA-256"
+            "native HPO resume {label} fingerprint must be lowercase SHA-256"
         )));
     }
     Ok(())
@@ -659,7 +657,7 @@ fn validate_resume_report(
     let report = &completed.report;
     let metric = report.metrics.get(&selection.metric).ok_or_else(|| {
         DagMlError::RuntimeValidation(format!(
-            "Methods HPO report for trial {} omits selection metric `{}`",
+            "native HPO report for trial {} omits selection metric `{}`",
             completed.trial_id, selection.metric
         ))
     })?;
@@ -672,7 +670,7 @@ fn validate_resume_report(
         || (metric - completed.score).abs() > 1e-12
     {
         return Err(DagMlError::RuntimeValidation(format!(
-            "Methods HPO report for trial {} must be the exact sample-level validation OOF average",
+            "native HPO report for trial {} must be the exact sample-level validation OOF average",
             completed.trial_id
         )));
     }
@@ -688,7 +686,7 @@ fn validate_resume_candidate(
         || candidate.lineage.is_empty()
     {
         return Err(DagMlError::RuntimeValidation(
-            "Methods HPO candidate evidence requires paired fold OOF predictions, targets and lineage"
+            "native HPO candidate evidence requires paired fold OOF predictions, targets and lineage"
                 .to_string(),
         ));
     }
@@ -713,7 +711,7 @@ fn validate_resume_candidate(
                     .collect::<Vec<_>>()
         {
             return Err(DagMlError::RuntimeValidation(
-                "Methods HPO candidate fold evidence is not exact validation OOF data for selection"
+                "native HPO candidate fold evidence is not exact validation OOF data for selection"
                     .to_string(),
             ));
         }
@@ -733,7 +731,7 @@ fn validate_resume_candidate(
             != Some("avg")
     {
         return Err(DagMlError::RuntimeValidation(
-            "Methods HPO candidate OOF average does not match selection output".to_string(),
+            "native HPO candidate OOF average does not match selection output".to_string(),
         ));
     }
     let mut lineage_ids = BTreeSet::new();
@@ -742,7 +740,7 @@ fn validate_resume_candidate(
         record.validate()?;
         if !lineage_ids.insert(record.record_id.clone()) {
             return Err(DagMlError::RuntimeValidation(
-                "Methods HPO candidate evidence has duplicate lineage record ids".to_string(),
+                "native HPO candidate evidence has duplicate lineage record ids".to_string(),
             ));
         }
         has_target |= record.node_id == selection.target_node_id
@@ -750,8 +748,7 @@ fn validate_resume_candidate(
     }
     if !has_target {
         return Err(DagMlError::RuntimeValidation(
-            "Methods HPO candidate lineage does not include its selected target variant"
-                .to_string(),
+            "native HPO candidate lineage does not include its selected target variant".to_string(),
         ));
     }
     Ok(())
@@ -1919,12 +1916,12 @@ impl ExecutionBundle {
                 || (self.native_hpo_resume_state.is_none() && self.native_fold_hpo_state.is_none())
             {
                 return Err(DagMlError::RuntimeValidation(
-                    "Methods HPO parent identity requires V2 bundle resume state".into(),
+                    "native HPO parent identity requires V2 bundle resume state".into(),
                 ));
             }
             let parent = parent.as_str().ok_or_else(|| {
                 DagMlError::RuntimeValidation(
-                    "Methods HPO parent package fingerprint must be a string".into(),
+                    "native HPO parent package fingerprint must be a string".into(),
                 )
             })?;
             validate_resume_sha256("parent package", parent)?;
@@ -1932,7 +1929,7 @@ impl ExecutionBundle {
         if let Some(state) = &self.native_hpo_resume_state {
             state.validate().map_err(|error| {
                 DagMlError::RuntimeValidation(format!(
-                    "bundle `{}` has invalid Methods HPO resume state: {error}",
+                    "bundle `{}` has invalid native HPO resume state: {error}",
                     self.bundle_id
                 ))
             })?;
@@ -3738,17 +3735,17 @@ mod tests {
             schema_version: NATIVE_HPO_RESUME_STATE_SCHEMA_VERSION,
             checkpoint: crate::hpo::HpoCheckpointArtifact {
                 schema_version: crate::hpo::HPO_CHECKPOINT_SCHEMA_VERSION,
-                artifact_kind: crate::hpo::N4MOPT_ARTIFACT_KIND.to_string(),
-                format: crate::hpo::N4MOPT_FORMAT.to_string(),
-                abi_major: crate::hpo::METHODS_ABI_MAJOR,
-                abi_min_minor: crate::hpo::METHODS_N4MOPT_MIN_ABI_MINOR,
+                artifact_kind: "optimizer_state".to_string(),
+                format: "test-checkpoint".to_string(),
+                abi_major: 2,
+                abi_min_minor: 2,
                 binding: crate::hpo::HpoStudyBinding {
                     controller_id: "controller:hpo".to_string(),
                     study_id: "study:hpo".to_string(),
                     search_space_fingerprint: "a".repeat(64),
                     optimizer_fingerprint: "b".repeat(64),
                 },
-                backend_abi: "n4m:1".to_string(),
+                backend_abi: "example:1".to_string(),
                 payload_sha256: format!("{:x}", sha2::Sha256::digest(&payload)),
                 opaque_payload: payload,
             },
@@ -3839,7 +3836,7 @@ mod tests {
                     run_id: RunId::new("run:hpo").unwrap(),
                     node_id: node,
                     phase: Phase::FitCv,
-                    controller_id: ControllerId::new("controller:methods.pls").unwrap(),
+                    controller_id: ControllerId::new("controller:example.pls").unwrap(),
                     controller_version: "1".to_string(),
                     variant_id: Some(variant.variant_id),
                     fold_id: Some(FoldId::new("fold:0").unwrap()),
@@ -5770,7 +5767,7 @@ mod tests {
     }
 
     #[test]
-    fn methods_hpo_resume_state_round_trips_and_rejects_orphan_or_score_drift() {
+    fn native_hpo_resume_state_round_trips_and_rejects_orphan_or_score_drift() {
         let state = native_hpo_resume_state();
         state.validate().unwrap();
         let json = serde_json::to_string(&state).unwrap();
@@ -5807,7 +5804,7 @@ mod tests {
     }
 
     #[test]
-    fn methods_hpo_resume_state_rejects_unknown_and_duplicate_json_members() {
+    fn native_hpo_resume_state_rejects_unknown_and_duplicate_json_members() {
         let plan = plan();
         let bundle = build_execution_bundle(
             BundleId::new("bundle:hpo.strict").unwrap(),
@@ -5882,14 +5879,15 @@ mod tests {
         ExecutionBundle::from_json(&json).unwrap();
         let old_json = json.replacen(
             "\"native_hpo_resume_state\":",
-            "\"methods_hpo_resume_state\":",
+            &format!("\"{}\":", crate::campaign::RETIRED_WIRE_KEYS[0].0),
             1,
         );
         let error = ExecutionBundle::from_json(&old_json)
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("unknown field") && error.contains("methods_hpo_resume_state"),
+            error.contains("unknown field")
+                && error.contains(crate::campaign::RETIRED_WIRE_KEYS[0].0),
             "{error}"
         );
 
@@ -5899,14 +5897,15 @@ mod tests {
         serde_json::from_str::<crate::TrainingOutcome>(&json).unwrap();
         let old_json = json.replacen(
             "\"native_fold_hpo_state\":",
-            "\"methods_hpo_fold_state\":",
+            &format!("\"{}\":", crate::campaign::RETIRED_WIRE_KEYS[1].0),
             1,
         );
         let error = crate::TrainingOutcome::from_json(&old_json)
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("unknown field") && error.contains("methods_hpo_fold_state"),
+            error.contains("unknown field")
+                && error.contains(crate::campaign::RETIRED_WIRE_KEYS[1].0),
             "{error}"
         );
     }
@@ -5933,7 +5932,7 @@ mod tests {
         assert!(error.contains("including null"), "{error}");
     }
     #[test]
-    fn methods_hpo_parent_identity_requires_v2_state_and_lowercase_sha256() {
+    fn native_hpo_parent_identity_requires_v2_state_and_lowercase_sha256() {
         let plan = plan();
         let mut bundle = build_execution_bundle(
             BundleId::new("bundle:hpo.parent").unwrap(),

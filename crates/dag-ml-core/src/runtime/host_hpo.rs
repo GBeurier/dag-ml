@@ -275,7 +275,6 @@ impl HostHpoSearchRequest {
             ));
         }
         self.validated_phase_budgets()?;
-        crate::methods_classification::validate_methods_classifier_search(plan, self)?;
         crate::python_torch_profile::validate_torch_search(plan, self)?;
         if let Some(catalogue) = &self.structural_catalogue {
             if catalogue.topology_contract.is_some() && self.progressive_pruning {

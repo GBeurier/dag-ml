@@ -85,11 +85,11 @@ cargo test --locked -p dag-ml-core --test shared_scoring_contract
 ```
 
 Report the DAG-ML package version and commit, compiler, host versions and
-fixture version `dagml.shared-scoring.numerical.v1`. Record the exact Methods
-runtime and ABI if checking the applicable Methods comparison. The reference
+fixture version `dagml.shared-scoring.numerical.v1`. Record the exact backend
+runtime and ABI if checking the applicable reference comparison. The reference
 covers unweighted finite inputs and the fixture's named masks, output
 reductions and refusals. Constant-target behavior differs on the separate
-Methods statistics ABI as documented in the fixture.
+reference statistics ABI as documented in the fixture.
 
 For a published experiment archive the recipe, data identity and license,
 fold assignments, seeds, controller and host versions, full OOF and selection

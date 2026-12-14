@@ -21,8 +21,6 @@ from ._dag_ml import (
     DagMlRuntimeError,
     DagMlSecurityError,
     DagMlValidationError,
-    MethodsTerminalPredictionReceipt,
-    MethodsTerminalPredictionResult,
     build_execution_plan_json,
     canonical_operator_variant_label,
     compile_pipeline_dsl_artifact_json,
@@ -30,9 +28,6 @@ from ._dag_ml import (
     compile_pipeline_dsl_graph_json,
     derive_controller_manifest_json,
     derive_controller_manifest_list_json,
-    n4m_host_controller_specs_json,
-    n4m_terminal_procedure_refs_json,
-    n4m_terminal_procedure_role_refs_json,
     fan_out_data_aware_branches_json,
     fold_set_fingerprint_json,
     execute_staged_selection_json,
@@ -78,14 +73,7 @@ from ._dag_ml import (
     attach_predict_cohort_to_envelope_json as _native_attach_predict_cohort_to_envelope_json,
 )
 from ._dag_ml import (
-    methods_pls_role_pipeline_contract_json as _native_methods_pls_role_pipeline_contract_json,
-    inspect_methods_role_pipeline_params_json as _native_inspect_methods_role_pipeline_params_json,
-)
-from ._dag_ml import (
     build_conformal_presentation_v1_json as _native_build_conformal_presentation_v1_json,
-)
-from ._dag_ml import (
-    configure_methods_runtime as _native_configure_methods_runtime,
 )
 from ._dag_ml import (
     contract_manifest_json as _native_contract_manifest_json,
@@ -94,22 +82,7 @@ from ._dag_ml import (
     execute_data_provider as _native_execute_data_provider,
 )
 from ._dag_ml import (
-    execute_loaded_methods_portable_refit_replay_v3_json as _native_execute_loaded_methods_portable_refit_replay_v3_json,
-)
-from ._dag_ml import (
-    execute_loaded_methods_predictor_replay_json as _native_execute_loaded_methods_predictor_replay_json,
-)
-from ._dag_ml import (
     execute_loaded_predictor_replay_json as _native_execute_loaded_predictor_replay_json,
-)
-from ._dag_ml import (
-    execute_methods_cv_refit_terminal_predict_json as _native_execute_methods_cv_refit_terminal_predict_json,
-)
-from ._dag_ml import (
-    execute_methods_portable_full_refit_json as _native_execute_methods_portable_full_refit_json,
-)
-from ._dag_ml import (
-    execute_methods_training_json as _native_execute_methods_training_json,
 )
 from ._dag_ml import (
     execute_phase_in_process as _native_execute_phase_in_process,
@@ -185,8 +158,6 @@ _FACADE_EXPORTS = [
     "TrainingReplayRequest",
     "TrainingReplayOutcome",
     "TrainingResult",
-    "MethodsTerminalPredictionReceipt",
-    "MethodsTerminalPredictionResult",
     "TrainingContractProjection",
     "ParameterProjection",
     "CacheNamespace",
@@ -197,28 +168,16 @@ _FACADE_EXPORTS = [
     "CompiledPipelineArtifact",
     "compile_pipeline_dsl_graph",
     "attach_predict_cohort_to_envelope",
-    "configure_methods_runtime",
     "compile_pipeline_dsl_artifact",
     "compile_pipeline_dsl_artifact_with_controllers",
     "derive_controller_manifest",
     "derive_controller_manifests",
-    "n4m_host_controller_specs",
     "fan_out_data_aware_branches",
     "build_execution_plan",
     "align_named_source_rows",
     "project_training_request",
     "sign_training_request",
     "sign_training_replay_request",
-    "execute_methods_training",
-    "execute_methods_training_json",
-    "execute_methods_cv_refit_terminal_predict",
-    "execute_methods_cv_refit_terminal_predict_json",
-    "execute_methods_portable_full_refit",
-    "execute_methods_portable_full_refit_json",
-    "execute_loaded_methods_portable_refit_replay_v3_json",
-    "replay_loaded_methods_portable_refit_package_v3",
-    "replay_loaded_methods_predictor_package",
-    "execute_loaded_methods_predictor_replay_json",
     "execute_training",
     "execute_training_json",
     "execute_data_provider",
@@ -272,17 +231,6 @@ def _facade_contract_error(message: str) -> DagMlError:
         descriptor, sort_keys=True, separators=(",", ":")
     )
     return error
-
-
-def configure_methods_runtime(library_path: str | PathLike[str]) -> str:
-    """Configure the exact dynamically loaded Methods library for this process.
-
-    The extension must have been built with its optional ``methods-optimizer``
-    feature.  This performs no controller registration and never searches a
-    sibling checkout or the process ``PATH``.
-    """
-
-    return _native_configure_methods_runtime(str(library_path))
 
 
 def read_native_results_v2(run_dir: str | PathLike[str]) -> dict[str, Any]:
@@ -1281,11 +1229,6 @@ def derive_controller_manifests(host_controller_specs: Any) -> ControllerManifes
     )
 
 
-def n4m_host_controller_specs(n4m_manifest: Any) -> HostControllerSpecs:
-    """Derive one HostControllerSpec per graph role of an n4m method manifest."""
-    return HostControllerSpecs(n4m_host_controller_specs_json(_coerce_json(n4m_manifest)))
-
-
 def fan_out_data_aware_branches(dsl: Any, envelope: Any) -> PipelineDslSpec:
     """Expand an ``auto_separate`` separation-branch template into one branch per partition.
 
@@ -1440,376 +1383,6 @@ def execute_training_json(
     )
 
 
-def execute_methods_training_json(
-    request_json: str,
-    data_envelopes_json: str,
-    relations_json: str,
-    training_influence_json: str,
-    methods_inputs_json: str,
-    methods_library_path: str | PathLike[str],
-    outcome_id: str,
-    run_id: str,
-    bundle_id: str,
-    warnings_json: str = "[]",
-    diagnostics_json: str = "{}",
-) -> TrainingResult:
-    """Run the portable Methods lane with no Python operator callback.
-
-    Every executable node must be a native Methods controller: Methods PLS or
-    Ridge, or an n4m role estimator controller (``controller:n4m.<role>``).
-
-    ``methods_inputs_json`` is a strict map of host-owned full datasets.  The
-    native scheduler selects FIT_CV/REFIT rows by its signed identity views;
-    a host cannot choose positional subsets.  ``methods_library_path`` must
-    name the exact absolute ``libn4m`` configured for this process.
-    """
-
-    return TrainingResult(
-        _native_execute_methods_training_json(
-            request_json,
-            data_envelopes_json,
-            relations_json,
-            training_influence_json,
-            methods_inputs_json,
-            str(methods_library_path),
-            outcome_id,
-            run_id,
-            bundle_id,
-            warnings_json,
-            diagnostics_json,
-        )
-    )
-
-
-def execute_methods_training(
-    request: Any,
-    data_envelopes: Any,
-    relations: Any,
-    training_influence: Any,
-    methods_inputs: Any,
-    *,
-    methods_library_path: str | PathLike[str],
-    outcome_id: str,
-    run_id: str,
-    bundle_id: str,
-    warnings: Any = (),
-    diagnostics: Any = None,
-) -> TrainingResult:
-    """Execute one strictly native Methods training request.
-
-    The graph must contain only native Methods executable nodes (Methods PLS
-    or Ridge, or ``controller:n4m.<role>`` estimators). Host-sidecar
-    controllers and Python operator fallback are refused before numerical
-    execution.
-    """
-
-    return execute_methods_training_json(
-        _coerce_json(request),
-        _coerce_json(data_envelopes),
-        _coerce_json(relations),
-        _coerce_json(training_influence),
-        _coerce_json(methods_inputs),
-        methods_library_path,
-        outcome_id,
-        run_id,
-        bundle_id,
-        _coerce_json(warnings),
-        _coerce_json({} if diagnostics is None else diagnostics),
-    )
-
-
-def execute_methods_cv_refit_terminal_predict_json(
-    request_json: str,
-    data_envelopes_json: str,
-    relations_json: str,
-    training_influence_json: str,
-    methods_inputs_json: str,
-    predict_envelope_json: str,
-    predict_input_json: str,
-    methods_library_path: str | PathLike[str],
-    outcome_id: str,
-    run_id: str,
-    bundle_id: str,
-    package_id: str,
-    terminal_selector_json: str,
-    warnings_json: str = "[]",
-    diagnostics_json: str = "{}",
-) -> MethodsTerminalPredictionResult:
-    """Run the narrow native PLS CV -> REFIT -> X-only terminal PREDICT lane.
-
-    This low-level entry accepts already serialized strict JSON. It has no
-    ``op_callback``/model callback argument. The native preflight rejects
-    transforms, generated variants, HPO, calibration, groups, metadata, OOF
-    dependencies, non-PLS controllers, non-KFold splits, labels in the
-    terminal payload, and unsupported terminal ports before `libn4m` is
-    configured or CV begins. Native CV does compute its mandatory internal,
-    ephemeral OOF score to select the one refit candidate; this API accepts
-    no OOF edge, cache, reduction, or stacking input/output contract.
-    The returned result and its ``terminal_receipt`` are frozen native objects;
-    ``terminal_prediction`` and ``terminal_receipt.to_dict()`` are ordinary,
-    non-attesting snapshots.
-    """
-
-    return _native_execute_methods_cv_refit_terminal_predict_json(
-        request_json,
-        data_envelopes_json,
-        relations_json,
-        training_influence_json,
-        methods_inputs_json,
-        predict_envelope_json,
-        predict_input_json,
-        str(methods_library_path),
-        outcome_id,
-        run_id,
-        bundle_id,
-        package_id,
-        terminal_selector_json,
-        warnings_json,
-        diagnostics_json,
-    )
-
-
-def execute_methods_cv_refit_terminal_predict(
-    request: Any,
-    data_envelopes: Any,
-    relations: Any,
-    training_influence: Any,
-    methods_inputs: Any,
-    predict_envelope: Any,
-    predict_input: Any,
-    *,
-    methods_library_path: str | PathLike[str],
-    outcome_id: str,
-    run_id: str,
-    bundle_id: str,
-    package_id: str,
-    terminal_node_id: str,
-    terminal_port: str,
-    warnings: Any = (),
-    diagnostics: Any = None,
-) -> MethodsTerminalPredictionResult:
-    """Run strict native PLS CV, one REFIT, and one sealed X-only prediction.
-
-    The accepted model is deliberately bounded to a single raw-array
-    ``controller:methods.pls`` node with one numeric target, explicit IDs, an
-    explicit no-shuffle KFold, and `refit_one`. ``predict_input`` must contain
-    only ``sample_ids``, ``x``, and the one ``target_names`` value; its V2
-    inference cohort must independently attest the raw X fingerprint. The
-    unavoidable CV score is internal and ephemeral OOF only; caller-visible
-    OOF consumption, retention, reduction, and stacking are refused.
-    Its authoritative receipt is a frozen native object tied to that exact
-    terminal execution; decoded package, prediction, and receipt views do not
-    themselves attest anything.
-    """
-
-    return execute_methods_cv_refit_terminal_predict_json(
-        _coerce_json(request),
-        _coerce_json(data_envelopes),
-        _coerce_json(relations),
-        _coerce_json(training_influence),
-        _coerce_json(methods_inputs),
-        _coerce_json(predict_envelope),
-        _coerce_json(predict_input),
-        methods_library_path,
-        outcome_id,
-        run_id,
-        bundle_id,
-        package_id,
-        _coerce_json(
-            {
-                "node_id": terminal_node_id,
-                "port": terminal_port,
-            }
-        ),
-        _coerce_json(warnings),
-        _coerce_json({} if diagnostics is None else diagnostics),
-    )
-
-
-def execute_methods_portable_full_refit_json(
-    source_package_json: str,
-    target_request_json: str,
-    data_envelopes_json: str,
-    relations_json: str,
-    training_influence_json: str,
-    methods_inputs_json: str,
-    methods_library_path: str | PathLike[str],
-    recipe_id: str,
-    package_id: str,
-    outcome_id: str,
-    run_id: str,
-    bundle_id: str,
-) -> PortableRefitPackageV3:
-    """Run one fresh native Methods full refit and return Package V3.
-
-    The V2 source package contributes only its validated selected recipe. The
-    target request, envelopes, relation set, influence manifest, and numeric
-    inputs must attest a distinct training cohort. The native scheduler then
-    executes only the selected `REFIT` phase and emits a new V3 child; no CV,
-    SELECT, source artifact, or host-sidecar is reused.
-    """
-
-    return PortableRefitPackageV3(
-        _native_execute_methods_portable_full_refit_json(
-            source_package_json,
-            target_request_json,
-            data_envelopes_json,
-            relations_json,
-            training_influence_json,
-            methods_inputs_json,
-            str(methods_library_path),
-            recipe_id,
-            package_id,
-            outcome_id,
-            run_id,
-            bundle_id,
-        )
-    )
-
-
-def execute_methods_portable_full_refit(
-    source_package: Any,
-    target_request: Any,
-    data_envelopes: Any,
-    relations: Any,
-    training_influence: Any,
-    methods_inputs: Any,
-    *,
-    methods_library_path: str | PathLike[str],
-    recipe_id: str,
-    package_id: str,
-    outcome_id: str,
-    run_id: str,
-    bundle_id: str,
-) -> PortableRefitPackageV3:
-    """Typed facade for :func:`execute_methods_portable_full_refit_json`."""
-
-    return execute_methods_portable_full_refit_json(
-        PortablePredictorPackage(source_package).json(),
-        TrainingRequest(target_request).json(),
-        _coerce_json(data_envelopes),
-        _coerce_json(relations),
-        _coerce_json(training_influence),
-        _coerce_json(methods_inputs),
-        methods_library_path,
-        recipe_id,
-        package_id,
-        outcome_id,
-        run_id,
-        bundle_id,
-    )
-
-
-def execute_loaded_methods_predictor_replay_json(
-    package_json: str,
-    request_json: str,
-    data_envelopes_json: str,
-    methods_inputs_json: str,
-    methods_library_path: str | PathLike[str],
-    outcome_id: str,
-    run_id: str,
-    warnings_json: str = "[]",
-    diagnostics_json: str = "{}",
-) -> TrainingReplayOutcome:
-    """Replay a portable Methods Package V2 without Python callbacks or sidecars."""
-
-    return _native_execute_loaded_methods_predictor_replay_json(
-        package_json,
-        request_json,
-        data_envelopes_json,
-        methods_inputs_json,
-        str(methods_library_path),
-        outcome_id,
-        run_id,
-        warnings_json,
-        diagnostics_json,
-    )
-
-
-def replay_loaded_methods_predictor_package(
-    package: Any,
-    request: Any,
-    data_envelopes: Any,
-    methods_inputs: Any,
-    *,
-    methods_library_path: str | PathLike[str],
-    outcome_id: str,
-    run_id: str,
-    warnings: Any = (),
-    diagnostics: Any = None,
-) -> Any:
-    """Typed facade for native Methods PREDICT replay."""
-
-    return TrainingReplayOutcome(
-        execute_loaded_methods_predictor_replay_json(
-            _coerce_json(package),
-            _coerce_json(request),
-            _coerce_json(data_envelopes),
-            _coerce_json(methods_inputs),
-            methods_library_path,
-            outcome_id,
-            run_id,
-            _coerce_json(warnings),
-            _coerce_json({} if diagnostics is None else diagnostics),
-        )
-    )
-
-
-def execute_loaded_methods_portable_refit_replay_v3_json(
-    package_json: str,
-    request_json: str,
-    data_envelopes_json: str,
-    methods_inputs_json: str,
-    methods_library_path: str | PathLike[str],
-    outcome_id: str,
-    run_id: str,
-    warnings_json: str = "[]",
-    diagnostics_json: str = "{}",
-) -> PortableRefitReplayOutcomeV3:
-    """Replay a native Methods Package V3 child without callbacks or sidecars."""
-
-    return PortableRefitReplayOutcomeV3(
-        _native_execute_loaded_methods_portable_refit_replay_v3_json(
-            package_json,
-            request_json,
-            data_envelopes_json,
-            methods_inputs_json,
-            str(methods_library_path),
-            outcome_id,
-            run_id,
-            warnings_json,
-            diagnostics_json,
-        )
-    )
-
-
-def replay_loaded_methods_portable_refit_package_v3(
-    package: Any,
-    request: Any,
-    data_envelopes: Any,
-    methods_inputs: Any,
-    *,
-    methods_library_path: str | PathLike[str],
-    outcome_id: str,
-    run_id: str,
-    warnings: Any = (),
-    diagnostics: Any = None,
-) -> PortableRefitReplayOutcomeV3:
-    """Typed facade for replaying one fresh Package V3 child."""
-
-    return execute_loaded_methods_portable_refit_replay_v3_json(
-        PortableRefitPackageV3(package).json(),
-        TrainingReplayRequest(request).json(),
-        _coerce_json(data_envelopes),
-        _coerce_json(methods_inputs),
-        methods_library_path,
-        outcome_id,
-        run_id,
-        _coerce_json(warnings),
-        _coerce_json({} if diagnostics is None else diagnostics),
-    )
-
-
 def execute_training(
     request: Any,
     data_envelopes: Any,
@@ -1953,8 +1526,6 @@ __all__ = [
     "HostControllerSpec",
     "HostControllerSpecs",
     "JsonContract",
-    "MethodsTerminalPredictionReceipt",
-    "MethodsTerminalPredictionResult",
     "ParameterProjection",
     "PipelineDslSpec",
     "PortablePredictorPackage",
@@ -1987,11 +1558,6 @@ __all__ = [
     "derive_controller_manifest_list_json",
     "derive_controller_manifests",
     "execute_data_provider",
-    "execute_loaded_methods_portable_refit_replay_v3_json",
-    "execute_methods_cv_refit_terminal_predict",
-    "execute_methods_cv_refit_terminal_predict_json",
-    "execute_methods_portable_full_refit",
-    "execute_methods_portable_full_refit_json",
     "execute_phase_in_process",
     "replay_initial_full_refit_in_process",
     "execute_training",
@@ -2008,14 +1574,9 @@ __all__ = [
     "fold_set_fingerprint_json",
     "execute_staged_selection_json",
     "loss_execution_attestation",
-    "n4m_host_controller_specs",
-    "n4m_host_controller_specs_json",
-    "n4m_terminal_procedure_refs_json",
-    "n4m_terminal_procedure_role_refs_json",
     "project_training_request",
     "project_training_request_json",
     "read_native_results_v2",
-    "replay_loaded_methods_portable_refit_package_v3",
     "replay_loaded_predictor_package",
     "replay_loaded_predictor_package_json",
     "run_cv_refit_in_process_with_training_losses",
@@ -2050,22 +1611,3 @@ __all__ = [
     "version",
     "write_native_results_v2",
 ]
-
-
-def methods_pls_role_pipeline_contract(params: Mapping[str, Any]) -> dict[str, Any]:
-    """Compile the explicit closed PLS role profile without accessing data or Methods."""
-    return json.loads(_native_methods_pls_role_pipeline_contract_json(_coerce_json(params)))
-
-
-def inspect_methods_role_pipeline_params(payload_bytes: bytes, methods_library_path: str | PathLike[str]) -> dict[str, Any]:
-    """Import closed PLS RAW N4ME states and return native-verified parameters, without fit.
-
-    This does not grant controller trust or validate a surrounding archive;
-    callers must use the signed package/container validator first.
-    """
-    if not isinstance(payload_bytes, bytes):
-        raise TypeError("Methods RAW inspection requires bytes")
-    return json.loads(_native_inspect_methods_role_pipeline_params_json(payload_bytes, str(methods_library_path)))
-
-
-__all__ += ["methods_pls_role_pipeline_contract", "inspect_methods_role_pipeline_params"]

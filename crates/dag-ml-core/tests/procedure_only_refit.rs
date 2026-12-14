@@ -253,9 +253,9 @@ fn results_archive(
     }
     let raw = "a".repeat(64);
     artifacts.push(serde_json::json!({
-        "id": "input.x", "kind": "dataset", "owner": "nirs4all-methods",
-        "content_type": {"id": "nirs4all-methods.pipeline-qualification.dataset", "version": 1},
-        "identity": {"owner": "nirs4all-methods", "schema": "nirs4all-methods.pipeline-qualification.dataset",
+        "id": "input.x", "kind": "dataset", "owner": "example",
+        "content_type": {"id": "example.pipeline-qualification.dataset", "version": 1},
+        "identity": {"owner": "example", "schema": "example.pipeline-qualification.dataset",
             "schema_version": 1, "fingerprint_profile": "sha256.raw.v1", "fingerprint": raw},
         "storage": {"kind": "reference", "root_sha256": raw}, "requirements": null,
     }));

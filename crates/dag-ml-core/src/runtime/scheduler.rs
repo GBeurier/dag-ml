@@ -3616,7 +3616,7 @@ impl ParallelScheduler {
                                     } else {
                                         // A provider-aware controller may require a
                                         // non-Sync host provider.  Parallel native
-                                        // Methods PLS is deliberately refused by its
+                                        // numeric is deliberately refused by its
                                         // HPO preflight; ordinary controllers keep
                                         // their opaque-handle invocation here.
                                         controller.invoke(&prepared_task.task)?
@@ -4020,10 +4020,8 @@ mod hpo_scheduler_tests {
     use crate::hpo::{
         HpoCheckpointArtifact, HpoDirection, HpoMetric, HpoOptimizerConfig, HpoParameter,
         HpoPruner, HpoSampler, HpoSearchSpace, HpoStudyBinding, HpoStudyConfig,
-        HPO_CHECKPOINT_SCHEMA_VERSION, N4MOPT_ARTIFACT_KIND, N4MOPT_FORMAT,
+        HPO_CHECKPOINT_SCHEMA_VERSION,
     };
-    #[cfg(feature = "methods-optimizer-local")]
-    use crate::hpo::{MethodsHpoController, MethodsRuntime};
     use crate::metrics::RegressionTargetBlock;
     use crate::oof::PredictionBlock;
     use crate::plan::{build_execution_plan, SplitInvocation};
@@ -4227,10 +4225,10 @@ mod hpo_scheduler_tests {
                 intermediates: BTreeMap::new(),
                 checkpoint: HpoCheckpointArtifact {
                     schema_version: HPO_CHECKPOINT_SCHEMA_VERSION,
-                    artifact_kind: N4MOPT_ARTIFACT_KIND.to_string(),
-                    format: N4MOPT_FORMAT.to_string(),
-                    abi_major: crate::hpo::METHODS_ABI_MAJOR,
-                    abi_min_minor: crate::hpo::METHODS_N4MOPT_MIN_ABI_MINOR,
+                    artifact_kind: "optimizer_state".to_string(),
+                    format: "test-checkpoint".to_string(),
+                    abi_major: 2,
+                    abi_min_minor: 2,
                     binding: HpoStudyBinding {
                         controller_id: context.study.controller_id.clone(),
                         study_id: context.study.study_id.clone(),
@@ -5044,121 +5042,6 @@ mod hpo_scheduler_tests {
             )
             .unwrap_err();
         assert!(error.to_string().contains("exceeds total trial budget"));
-
-        #[cfg(feature = "methods-optimizer-local")]
-        {
-            // Vertical native gate: the ordinary scheduler supplies the fold
-            // scores, while the selected Methods C ABI alone owns TPE,
-            // pruning, terminal state, opaque handles and N4MOPT resume.
-            let library_path = std::env::var_os("N4M_LIBRARY_PATH")
-                .expect("native HPO scheduler test requires N4M_LIBRARY_PATH");
-            let runtime = MethodsRuntime::configure(library_path).unwrap();
-            let native_trace = Arc::new(Mutex::new(Vec::new()));
-            let mut native_controllers = RuntimeControllerRegistry::new();
-            native_controllers
-                .register(Box::new(MethodsHpoController::new(
-                    ControllerId::new("controller:tuner").unwrap(),
-                    runtime,
-                )))
-                .unwrap();
-            native_controllers
-                .register(Box::new(HpoTestModel {
-                    id: ControllerId::new("controller:model").unwrap(),
-                    trace: Arc::clone(&native_trace),
-                    fail_variant: None,
-                    score_by_trial: true,
-                }))
-                .unwrap();
-            let mut native_hpo = hpo.clone();
-            native_hpo.trial_budget_total = 3;
-            native_hpo.study.study_id = "study:hpo.scheduler.native".to_string();
-            native_hpo.study.backend_abi = "n4m-abi-2.2".to_string();
-            native_hpo.study.optimizer.sampler = HpoSampler::Tpe;
-            native_hpo.study.optimizer.pruner = HpoPruner::Median;
-            native_hpo.study.optimizer.n_startup_trials = 2;
-            native_hpo.study.optimizer.seed = 51;
-            native_hpo.study.optimizer.reduction_factor = 0;
-            native_hpo.study.search_space.parameters = vec![HpoParameter::Int {
-                name: "n_components".to_string(),
-                low: 1,
-                high: 3,
-                step: 1,
-                log: false,
-            }];
-            let native = SequentialScheduler
-                .execute_hpo_campaign(
-                    &plan,
-                    &native_controllers,
-                    &provider,
-                    &RunContext::new(RunId::new("run:hpo.native").unwrap(), Some(13)),
-                    &native_hpo,
-                )
-                .unwrap();
-            assert_eq!(native.checkpoint.trial_history_len, 3);
-            assert_eq!(native.checkpoint.artifact.format, N4MOPT_FORMAT);
-            assert_eq!(native.candidates.len(), 2);
-            assert_eq!(
-                native
-                    .terminal_trials
-                    .iter()
-                    .map(|entry| entry.trial.status)
-                    .collect::<Vec<_>>(),
-                vec![
-                    crate::hpo::HpoTrialStatus::Completed,
-                    crate::hpo::HpoTrialStatus::Completed,
-                    crate::hpo::HpoTrialStatus::Pruned,
-                ]
-            );
-            assert!(native.terminal_trials[2]
-                .trial
-                .intermediates
-                .iter()
-                .any(|item| item.step == 0 && item.should_prune));
-            assert_eq!(
-                native_trace
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .filter(|event| event.as_str() == "model_cv")
-                    .count(),
-                5,
-                "native pruning must stop the third trial after its first fold"
-            );
-
-            let prior_checkpoint = native.checkpoint.artifact.clone();
-            native_hpo.resume_checkpoint = Some(prior_checkpoint.clone());
-            native_hpo.resume_variants = native
-                .terminal_trials
-                .iter()
-                .filter_map(|snapshot| {
-                    snapshot
-                        .variant_id
-                        .clone()
-                        .map(|variant| (snapshot.trial.id, variant))
-                })
-                .collect();
-            native_hpo.resume_terminal_trials = native.terminal_trials.clone();
-            native_hpo.trial_budget_total = 4;
-            let resumed = SequentialScheduler
-                .execute_hpo_campaign(
-                    &plan,
-                    &native_controllers,
-                    &provider,
-                    &RunContext::new(RunId::new("run:hpo.native.resume").unwrap(), Some(13)),
-                    &native_hpo,
-                )
-                .unwrap();
-            assert_eq!(resumed.checkpoint.trial_history_len, 4);
-            assert_eq!(resumed.terminal_trials.len(), 4);
-            assert_eq!(
-                &resumed.terminal_trials[..3],
-                native.terminal_trials.as_slice()
-            );
-            assert_ne!(
-                resumed.checkpoint.artifact.opaque_payload,
-                prior_checkpoint.opaque_payload
-            );
-        }
     }
 }
 

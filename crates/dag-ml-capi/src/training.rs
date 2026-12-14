@@ -757,7 +757,5 @@ unsafe fn build_training_controller_registry(
             .map_err(|error| validation_error(error_out, error))?;
     }
     // Every owning `user_data` was transferred to a wrapper; the escrow is empty.
-    crate::register_configured_methods_controllers(&mut registry)
-        .map_err(|error| validation_error(error_out, error))?;
     Ok(registry)
 }

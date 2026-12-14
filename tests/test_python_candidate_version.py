@@ -171,7 +171,7 @@ def test_ci_preserves_runtime_msrv_and_historical_oracle_targets() -> None:
         (
             "toolchain: ${{ env.RUST_ORACLE_TOOLCHAIN }}",
             "toolchain: ${{ env.RUST_MSRV }}",
-            "oracle toolchain for all targets",
+            "all-targets toolchain for all targets",
         ),
         (
             "run: cargo check --workspace --all-targets --locked\n",
@@ -181,7 +181,7 @@ def test_ci_preserves_runtime_msrv_and_historical_oracle_targets() -> None:
         (
             'RUST_ORACLE_TOOLCHAIN: "1.88.0"',
             'RUST_ORACLE_TOOLCHAIN: "1.85.0"',
-            "pin the historical Core oracle toolchain",
+            "pin the all-targets toolchain",
         ),
     ],
 )

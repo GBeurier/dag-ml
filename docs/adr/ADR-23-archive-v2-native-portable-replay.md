@@ -87,3 +87,5 @@ patching individual hashes.
 Archive V2 runtime implementation and the product-level SAVE cutover remain
 blocked until `nirs4all-core` consumes this contract with dual-reader,
 copy-on-write and pre-write refusal tests.
+
+> 2026-12-14 ownership update for DAG-ML 0.10. [Core](https://github.com/GBeurier/nirs4all-core) owns native controllers, binary inspection and numerical execution. The decision above records the architecture at the time.

@@ -5342,12 +5342,12 @@ fn chart_procedure_dsl(steps: serde_json::Value, bindings: serde_json::Value) ->
 
 fn terminal_procedure_model() -> serde_json::Value {
     serde_json::json!({
-        "kind": "model", "id": "model:pls", "operator": {"type": "N4mRolePipeline"},
+        "kind": "model", "id": "model:pls", "operator": {"type": "ExamplePipeline"},
         "data_output_ports": [{"name": "x_transformed", "representation": "tabular_numeric"}],
         "terminal_procedures": [
-            {"name": "t2", "operator": "n4m:utilities.hotelling_t2",
+            {"name": "t2", "operator": "example:utilities.hotelling_t2",
              "input_port": "x_transformed", "params": {"n_components": 2}},
-            {"name": "density", "operator": "n4m:diagnostics.local_density",
+            {"name": "density", "operator": "example:diagnostics.local_density",
              "input_port": "x_transformed"}
         ]
     })
@@ -5441,9 +5441,9 @@ fn terminal_procedures_refuse_invalid_declarations_before_planning() {
 #[test]
 fn chart_procedures_observe_the_raw_named_input_without_a_model() {
     let chart = serde_json::json!({
-        "kind": "chart", "id": "chart:qc", "operator": {"type": "MethodsDiagnostics"},
+        "kind": "chart", "id": "chart:qc", "operator": {"type": "ExampleDiagnostics"},
         "terminal_procedures": [
-            {"name": "noise", "operator": "n4m:diagnostics.spectral_noise_proxy", "input_port": "x"}
+            {"name": "noise", "operator": "example:diagnostics.spectral_noise_proxy", "input_port": "x"}
         ]
     });
     let bound = serde_json::json!([chart_binding("chart:qc")]);

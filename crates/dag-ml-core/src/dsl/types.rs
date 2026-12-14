@@ -129,7 +129,7 @@ pub struct PipelineDslTerminalProcedure {
     pub input_port: String,
     #[serde(default)]
     pub params: BTreeMap<String, serde_json::Value>,
-    /// Chart only: Methods input role -> name of an extra raw Data input of
+    /// Chart only: native input role -> name of an extra raw Data input of
     /// the chart that holds it, bound by its own data binding (for example
     /// `{"target_domain": "x_reference"}`), or `input_port` itself for the
     /// target of the procedure rows (`{"y": "x"}`).

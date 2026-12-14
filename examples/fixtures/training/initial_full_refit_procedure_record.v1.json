@@ -76,9 +76,9 @@
           "split_invocation": null
         },
         "campaign_fingerprint": "c756d58eaf21036c0de5298fde729369ccfba785546d861d7834d85424c3f898",
-        "controller_fingerprint": "cc8ecf182adc5d048e91f5d949b6008d94dd2e39ca29c03b34e8bb0f71e5821c",
+        "controller_fingerprint": "1234ff118f9914288842596a24452aafeb8a36d3c2211528fe61571ad2cf53d6",
         "controller_manifests": {
-          "controller:methods.python.procedure-host": {
+          "controller:example.python.procedure-host": {
             "artifact_policy": "serializable",
             "capabilities": [
               "deterministic",
@@ -87,7 +87,7 @@
               "emits_artifacts",
               "stateful"
             ],
-            "controller_id": "controller:methods.python.procedure-host",
+            "controller_id": "controller:example.python.procedure-host",
             "controller_version": "synthetic-procedure-host+fixture.1",
             "data_requirements": null,
             "fit_scope": "fold_train",
@@ -131,12 +131,12 @@
               "PREDICT"
             ],
             "terminal_procedures": [
-              "n4m:utilities.hotelling_t2"
+              "example:utilities.hotelling_t2"
             ]
           }
         },
         "fold_set": null,
-        "graph_fingerprint": "661d973cf80bcc707767cbc97a15b57842eb319ec62c51306ca9af4de609a55c",
+        "graph_fingerprint": "a0b66c0a683c0a0cf68c379f4a29d3276036d1fb24490607cb1592181f8163c6",
         "graph_plan": {
           "graph": {
             "edges": [],
@@ -167,11 +167,11 @@
                 "id": "model:snv_pls",
                 "kind": "model",
                 "metadata": {
-                  "controller_id": "controller:methods.python.procedure-host",
+                  "controller_id": "controller:example.python.procedure-host",
                   "terminal_procedures": {
                     "summary": {
                       "input_port": "x_transformed",
-                      "operator": "n4m:utilities.hotelling_t2",
+                      "operator": "example:utilities.hotelling_t2",
                       "params": {
                         "n_components": 2
                       }
@@ -179,7 +179,7 @@
                   }
                 },
                 "operator": {
-                  "type": "MethodsSnvPls"
+                  "type": "backendSnvPls"
                 },
                 "params": {
                   "n_components": 5
@@ -243,7 +243,7 @@
               "emits_artifacts",
               "stateful"
             ],
-            "controller_id": "controller:methods.python.procedure-host",
+            "controller_id": "controller:example.python.procedure-host",
             "controller_version": "synthetic-procedure-host+fixture.1",
             "data_bindings": [
               {
@@ -296,14 +296,14 @@
           }
         ]
       },
-      "effective_plan_fingerprint": "be9ccfa2578dc6db58e49567fff7477c05492b8302999f4c818d240f3e4cd623",
-      "package_fingerprint": "33ab7f6b1ae0aae06e340c9a99cd60528bb48915c2cb9400aa441ec8402650cb",
+      "effective_plan_fingerprint": "8c005b35afa3d72971a1443010b3da7e473b95570d9d48d14a07d5f53abcde7a",
+      "package_fingerprint": "5c63351de6682350b334182d6287b2c022baca777e21ed3fe0d40d823f20ace5",
       "package_id": "package:fixture.procedure",
       "procedure_results": [
         {
           "input_port": "x_transformed",
           "node_id": "model:snv_pls",
-          "operator": "n4m:utilities.hotelling_t2",
+          "operator": "example:utilities.hotelling_t2",
           "output_id": "output:model:snv_pls:summary",
           "outputs": [
             {
@@ -372,7 +372,7 @@
           },
           "phase": "REFIT",
           "port_name": "summary",
-          "result_fingerprint": "a79e54827150c20e2bc5125fd6a385fcb0dda9197c79eaa12a3bd4ffdcec83d5",
+          "result_fingerprint": "3c2c1693bfe47594983f5e3215a19a7dd2de3bf870ec860817b1ffbe7fbc30ca",
           "sample_ids": [
             "sample:1",
             "sample:2",
@@ -381,7 +381,7 @@
           ]
         }
       ],
-      "record_fingerprint": "9c91c95f3c3bf01186a9b235ccb42c914a804feeea1f6182f7cbfb5da5775574",
+      "record_fingerprint": "51bd09b4b5f1a51fe2406123ff1254d692a25a281734b57e650ea50de1cfcc75",
       "run_id": "run:dsl:qualification.terminal-procedures:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -467,9 +467,9 @@
           "split_invocation": null
         },
         "campaign_fingerprint": "c756d58eaf21036c0de5298fde729369ccfba785546d861d7834d85424c3f898",
-        "controller_fingerprint": "cc8ecf182adc5d048e91f5d949b6008d94dd2e39ca29c03b34e8bb0f71e5821c",
+        "controller_fingerprint": "1234ff118f9914288842596a24452aafeb8a36d3c2211528fe61571ad2cf53d6",
         "controller_manifests": {
-          "controller:methods.python.procedure-host": {
+          "controller:example.python.procedure-host": {
             "artifact_policy": "serializable",
             "capabilities": [
               "deterministic",
@@ -478,7 +478,7 @@
               "emits_artifacts",
               "stateful"
             ],
-            "controller_id": "controller:methods.python.procedure-host",
+            "controller_id": "controller:example.python.procedure-host",
             "controller_version": "synthetic-procedure-host+fixture.1",
             "data_requirements": null,
             "fit_scope": "fold_train",
@@ -522,12 +522,12 @@
               "PREDICT"
             ],
             "terminal_procedures": [
-              "n4m:utilities.hotelling_t2"
+              "example:utilities.hotelling_t2"
             ]
           }
         },
         "fold_set": null,
-        "graph_fingerprint": "661d973cf80bcc707767cbc97a15b57842eb319ec62c51306ca9af4de609a55c",
+        "graph_fingerprint": "a0b66c0a683c0a0cf68c379f4a29d3276036d1fb24490607cb1592181f8163c6",
         "graph_plan": {
           "graph": {
             "edges": [],
@@ -558,11 +558,11 @@
                 "id": "model:snv_pls",
                 "kind": "model",
                 "metadata": {
-                  "controller_id": "controller:methods.python.procedure-host",
+                  "controller_id": "controller:example.python.procedure-host",
                   "terminal_procedures": {
                     "summary": {
                       "input_port": "x_transformed",
-                      "operator": "n4m:utilities.hotelling_t2",
+                      "operator": "example:utilities.hotelling_t2",
                       "params": {
                         "n_components": 2
                       }
@@ -570,7 +570,7 @@
                   }
                 },
                 "operator": {
-                  "type": "MethodsSnvPls"
+                  "type": "backendSnvPls"
                 },
                 "params": {
                   "n_components": 5
@@ -634,7 +634,7 @@
               "emits_artifacts",
               "stateful"
             ],
-            "controller_id": "controller:methods.python.procedure-host",
+            "controller_id": "controller:example.python.procedure-host",
             "controller_version": "synthetic-procedure-host+fixture.1",
             "data_bindings": [
               {
@@ -687,14 +687,14 @@
           }
         ]
       },
-      "effective_plan_fingerprint": "be9ccfa2578dc6db58e49567fff7477c05492b8302999f4c818d240f3e4cd623",
-      "package_fingerprint": "33ab7f6b1ae0aae06e340c9a99cd60528bb48915c2cb9400aa441ec8402650cb",
+      "effective_plan_fingerprint": "8c005b35afa3d72971a1443010b3da7e473b95570d9d48d14a07d5f53abcde7a",
+      "package_fingerprint": "5c63351de6682350b334182d6287b2c022baca777e21ed3fe0d40d823f20ace5",
       "package_id": "package:fixture.procedure",
       "procedure_results": [
         {
           "input_port": "x_transformed",
           "node_id": "model:snv_pls",
-          "operator": "n4m:utilities.hotelling_t2",
+          "operator": "example:utilities.hotelling_t2",
           "output_id": "output:model:snv_pls:summary",
           "outputs": [
             {
@@ -763,7 +763,7 @@
           },
           "phase": "REFIT",
           "port_name": "summary",
-          "result_fingerprint": "c77ec395cc1cfaf9853ccaec2ce98d08bd4d00ac1acd9a72c5080abae5a6c761",
+          "result_fingerprint": "b8c874c52d59c544a5fdfbe461e2e77d3cbc851cba7256d59d9db0792ffa9b91",
           "sample_ids": [
             "sample:1",
             "sample:2",
@@ -772,7 +772,7 @@
           ]
         }
       ],
-      "record_fingerprint": "7bf009d3c7c3b3d79dadeff0d2a420f6e285babdeb19781ef8e6fdbad71daf2d",
+      "record_fingerprint": "ff420785adc13102be839f19dbd86037c539041dacaa557639de43c9ef738949",
       "run_id": "run:dsl:qualification.terminal-procedures:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -858,9 +858,9 @@
           "split_invocation": null
         },
         "campaign_fingerprint": "c756d58eaf21036c0de5298fde729369ccfba785546d861d7834d85424c3f898",
-        "controller_fingerprint": "cc8ecf182adc5d048e91f5d949b6008d94dd2e39ca29c03b34e8bb0f71e5821c",
+        "controller_fingerprint": "1234ff118f9914288842596a24452aafeb8a36d3c2211528fe61571ad2cf53d6",
         "controller_manifests": {
-          "controller:methods.python.procedure-host": {
+          "controller:example.python.procedure-host": {
             "artifact_policy": "serializable",
             "capabilities": [
               "deterministic",
@@ -869,7 +869,7 @@
               "emits_artifacts",
               "stateful"
             ],
-            "controller_id": "controller:methods.python.procedure-host",
+            "controller_id": "controller:example.python.procedure-host",
             "controller_version": "synthetic-procedure-host+fixture.1",
             "data_requirements": null,
             "fit_scope": "fold_train",
@@ -913,12 +913,12 @@
               "PREDICT"
             ],
             "terminal_procedures": [
-              "n4m:utilities.hotelling_t2"
+              "example:utilities.hotelling_t2"
             ]
           }
         },
         "fold_set": null,
-        "graph_fingerprint": "661d973cf80bcc707767cbc97a15b57842eb319ec62c51306ca9af4de609a55c",
+        "graph_fingerprint": "a0b66c0a683c0a0cf68c379f4a29d3276036d1fb24490607cb1592181f8163c6",
         "graph_plan": {
           "graph": {
             "edges": [],
@@ -949,11 +949,11 @@
                 "id": "model:snv_pls",
                 "kind": "model",
                 "metadata": {
-                  "controller_id": "controller:methods.python.procedure-host",
+                  "controller_id": "controller:example.python.procedure-host",
                   "terminal_procedures": {
                     "summary": {
                       "input_port": "x_transformed",
-                      "operator": "n4m:utilities.hotelling_t2",
+                      "operator": "example:utilities.hotelling_t2",
                       "params": {
                         "n_components": 2
                       }
@@ -961,7 +961,7 @@
                   }
                 },
                 "operator": {
-                  "type": "MethodsSnvPls"
+                  "type": "backendSnvPls"
                 },
                 "params": {
                   "n_components": 5
@@ -1025,7 +1025,7 @@
               "emits_artifacts",
               "stateful"
             ],
-            "controller_id": "controller:methods.python.procedure-host",
+            "controller_id": "controller:example.python.procedure-host",
             "controller_version": "synthetic-procedure-host+fixture.1",
             "data_bindings": [
               {
@@ -1078,14 +1078,14 @@
           }
         ]
       },
-      "effective_plan_fingerprint": "be9ccfa2578dc6db58e49567fff7477c05492b8302999f4c818d240f3e4cd623",
-      "package_fingerprint": "33ab7f6b1ae0aae06e340c9a99cd60528bb48915c2cb9400aa441ec8402650cb",
+      "effective_plan_fingerprint": "8c005b35afa3d72971a1443010b3da7e473b95570d9d48d14a07d5f53abcde7a",
+      "package_fingerprint": "5c63351de6682350b334182d6287b2c022baca777e21ed3fe0d40d823f20ace5",
       "package_id": "package:fixture.procedure",
       "procedure_results": [
         {
           "input_port": "x_transformed",
           "node_id": "model:snv_pls",
-          "operator": "n4m:utilities.hotelling_t2",
+          "operator": "example:utilities.hotelling_t2",
           "output_id": "output:model:snv_pls:summary",
           "outputs": [
             {
@@ -1154,7 +1154,7 @@
           },
           "phase": "REFIT",
           "port_name": "summary",
-          "result_fingerprint": "c77ec395cc1cfaf9853ccaec2ce98d08bd4d00ac1acd9a72c5080abae5a6c761",
+          "result_fingerprint": "b8c874c52d59c544a5fdfbe461e2e77d3cbc851cba7256d59d9db0792ffa9b91",
           "sample_ids": [
             "sample:1",
             "sample:2",
@@ -1163,7 +1163,7 @@
           ]
         }
       ],
-      "record_fingerprint": "5c936973c149625af7294d99f9e62e88a993919a3d2e0a45dd439e3b663ea016",
+      "record_fingerprint": "54566a7188d48d4eccb5f98a1370f921fa54add776113f54ee8dfa133ed907c6",
       "run_id": "run:dsl:qualification.terminal-procedures:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -1249,9 +1249,9 @@
           "split_invocation": null
         },
         "campaign_fingerprint": "c756d58eaf21036c0de5298fde729369ccfba785546d861d7834d85424c3f898",
-        "controller_fingerprint": "cc8ecf182adc5d048e91f5d949b6008d94dd2e39ca29c03b34e8bb0f71e5821c",
+        "controller_fingerprint": "1234ff118f9914288842596a24452aafeb8a36d3c2211528fe61571ad2cf53d6",
         "controller_manifests": {
-          "controller:methods.python.procedure-host": {
+          "controller:example.python.procedure-host": {
             "artifact_policy": "serializable",
             "capabilities": [
               "deterministic",
@@ -1260,7 +1260,7 @@
               "emits_artifacts",
               "stateful"
             ],
-            "controller_id": "controller:methods.python.procedure-host",
+            "controller_id": "controller:example.python.procedure-host",
             "controller_version": "synthetic-procedure-host+fixture.1",
             "data_requirements": null,
             "fit_scope": "fold_train",
@@ -1304,12 +1304,12 @@
               "PREDICT"
             ],
             "terminal_procedures": [
-              "n4m:utilities.hotelling_t2"
+              "example:utilities.hotelling_t2"
             ]
           }
         },
         "fold_set": null,
-        "graph_fingerprint": "661d973cf80bcc707767cbc97a15b57842eb319ec62c51306ca9af4de609a55c",
+        "graph_fingerprint": "a0b66c0a683c0a0cf68c379f4a29d3276036d1fb24490607cb1592181f8163c6",
         "graph_plan": {
           "graph": {
             "edges": [],
@@ -1340,11 +1340,11 @@
                 "id": "model:snv_pls",
                 "kind": "model",
                 "metadata": {
-                  "controller_id": "controller:methods.python.procedure-host",
+                  "controller_id": "controller:example.python.procedure-host",
                   "terminal_procedures": {
                     "summary": {
                       "input_port": "x_transformed",
-                      "operator": "n4m:utilities.hotelling_t2",
+                      "operator": "example:utilities.hotelling_t2",
                       "params": {
                         "n_components": 2
                       }
@@ -1352,7 +1352,7 @@
                   }
                 },
                 "operator": {
-                  "type": "MethodsSnvPls"
+                  "type": "backendSnvPls"
                 },
                 "params": {
                   "n_components": 5
@@ -1416,7 +1416,7 @@
               "emits_artifacts",
               "stateful"
             ],
-            "controller_id": "controller:methods.python.procedure-host",
+            "controller_id": "controller:example.python.procedure-host",
             "controller_version": "synthetic-procedure-host+fixture.1",
             "data_bindings": [
               {
@@ -1469,14 +1469,14 @@
           }
         ]
       },
-      "effective_plan_fingerprint": "be9ccfa2578dc6db58e49567fff7477c05492b8302999f4c818d240f3e4cd623",
-      "package_fingerprint": "33ab7f6b1ae0aae06e340c9a99cd60528bb48915c2cb9400aa441ec8402650cb",
+      "effective_plan_fingerprint": "8c005b35afa3d72971a1443010b3da7e473b95570d9d48d14a07d5f53abcde7a",
+      "package_fingerprint": "5c63351de6682350b334182d6287b2c022baca777e21ed3fe0d40d823f20ace5",
       "package_id": "package:fixture.procedure",
       "procedure_results": [
         {
           "input_port": "x_transformed",
           "node_id": "model:snv_pls",
-          "operator": "n4m:utilities.hotelling_t2",
+          "operator": "example:utilities.hotelling_t2",
           "output_id": "output:model:snv_pls:summary",
           "outputs": [
             {
@@ -1490,7 +1490,7 @@
           },
           "phase": "REFIT",
           "port_name": "summary",
-          "result_fingerprint": "8be1de98693e5dc681b38272a620b88ab39109a4b6ddd12d9a81e43d053a1268",
+          "result_fingerprint": "8b71e414143183e67deede0cb48b76c988ea0b777b1bc6870b5e44c4e993957a",
           "sample_ids": [
             "sample:1",
             "sample:2",
@@ -1499,7 +1499,7 @@
           ]
         }
       ],
-      "record_fingerprint": "27af8627dcebe904d499acc4b6404b058252e27995742c75c93818a0dde28f65",
+      "record_fingerprint": "c830bca33d313d0b00c4b893c56825006f4979f918f2c18bc87d32d080e773bc",
       "run_id": "run:dsl:qualification.terminal-procedures:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -1585,9 +1585,9 @@
           "split_invocation": null
         },
         "campaign_fingerprint": "c756d58eaf21036c0de5298fde729369ccfba785546d861d7834d85424c3f898",
-        "controller_fingerprint": "cc8ecf182adc5d048e91f5d949b6008d94dd2e39ca29c03b34e8bb0f71e5821c",
+        "controller_fingerprint": "1234ff118f9914288842596a24452aafeb8a36d3c2211528fe61571ad2cf53d6",
         "controller_manifests": {
-          "controller:methods.python.procedure-host": {
+          "controller:example.python.procedure-host": {
             "artifact_policy": "serializable",
             "capabilities": [
               "deterministic",
@@ -1596,7 +1596,7 @@
               "emits_artifacts",
               "stateful"
             ],
-            "controller_id": "controller:methods.python.procedure-host",
+            "controller_id": "controller:example.python.procedure-host",
             "controller_version": "synthetic-procedure-host+fixture.1",
             "data_requirements": null,
             "fit_scope": "fold_train",
@@ -1640,12 +1640,12 @@
               "PREDICT"
             ],
             "terminal_procedures": [
-              "n4m:utilities.hotelling_t2"
+              "example:utilities.hotelling_t2"
             ]
           }
         },
         "fold_set": null,
-        "graph_fingerprint": "661d973cf80bcc707767cbc97a15b57842eb319ec62c51306ca9af4de609a55c",
+        "graph_fingerprint": "a0b66c0a683c0a0cf68c379f4a29d3276036d1fb24490607cb1592181f8163c6",
         "graph_plan": {
           "graph": {
             "edges": [],
@@ -1676,11 +1676,11 @@
                 "id": "model:snv_pls",
                 "kind": "model",
                 "metadata": {
-                  "controller_id": "controller:methods.python.procedure-host",
+                  "controller_id": "controller:example.python.procedure-host",
                   "terminal_procedures": {
                     "summary": {
                       "input_port": "x_transformed",
-                      "operator": "n4m:utilities.hotelling_t2",
+                      "operator": "example:utilities.hotelling_t2",
                       "params": {
                         "n_components": 2
                       }
@@ -1688,7 +1688,7 @@
                   }
                 },
                 "operator": {
-                  "type": "MethodsSnvPls"
+                  "type": "backendSnvPls"
                 },
                 "params": {
                   "n_components": 5
@@ -1752,7 +1752,7 @@
               "emits_artifacts",
               "stateful"
             ],
-            "controller_id": "controller:methods.python.procedure-host",
+            "controller_id": "controller:example.python.procedure-host",
             "controller_version": "synthetic-procedure-host+fixture.1",
             "data_bindings": [
               {
@@ -1805,14 +1805,14 @@
           }
         ]
       },
-      "effective_plan_fingerprint": "be9ccfa2578dc6db58e49567fff7477c05492b8302999f4c818d240f3e4cd623",
-      "package_fingerprint": "33ab7f6b1ae0aae06e340c9a99cd60528bb48915c2cb9400aa441ec8402650cb",
+      "effective_plan_fingerprint": "8c005b35afa3d72971a1443010b3da7e473b95570d9d48d14a07d5f53abcde7a",
+      "package_fingerprint": "5c63351de6682350b334182d6287b2c022baca777e21ed3fe0d40d823f20ace5",
       "package_id": "package:fixture.procedure",
       "procedure_results": [
         {
           "input_port": "x_transformed",
           "node_id": "model:snv_pls",
-          "operator": "n4m:utilities.hotelling_t2",
+          "operator": "example:utilities.hotelling_t2",
           "output_id": "output:model:snv_pls:summary",
           "outputs": [
             {
@@ -1881,7 +1881,7 @@
           },
           "phase": "REFIT",
           "port_name": "summary",
-          "result_fingerprint": "ebc3c40d845b9c1f370f453c79ab8db3f34414187d7363bd2c840c02b760d0f6",
+          "result_fingerprint": "810578422a1733bcc3d4a45d635ea0521e1d03c3b21125dc5ac13b617d29085a",
           "sample_ids": [
             "sample:1",
             "sample:2",
@@ -1890,7 +1890,7 @@
           ]
         }
       ],
-      "record_fingerprint": "8f6041bea6d8bccfe5c8ae039cf92f86ae864aedb6ae90487eb75917b2a2d5d7",
+      "record_fingerprint": "b2ca44bee643f7c91833796ac04bb014b56d0ae15a79c942cb54ea95f6a2dbcb",
       "run_id": "run:dsl:qualification.terminal-procedures:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -1976,9 +1976,9 @@
           "split_invocation": null
         },
         "campaign_fingerprint": "c756d58eaf21036c0de5298fde729369ccfba785546d861d7834d85424c3f898",
-        "controller_fingerprint": "cc8ecf182adc5d048e91f5d949b6008d94dd2e39ca29c03b34e8bb0f71e5821c",
+        "controller_fingerprint": "1234ff118f9914288842596a24452aafeb8a36d3c2211528fe61571ad2cf53d6",
         "controller_manifests": {
-          "controller:methods.python.procedure-host": {
+          "controller:example.python.procedure-host": {
             "artifact_policy": "serializable",
             "capabilities": [
               "deterministic",
@@ -1987,7 +1987,7 @@
               "emits_artifacts",
               "stateful"
             ],
-            "controller_id": "controller:methods.python.procedure-host",
+            "controller_id": "controller:example.python.procedure-host",
             "controller_version": "synthetic-procedure-host+fixture.1",
             "data_requirements": null,
             "fit_scope": "fold_train",
@@ -2031,12 +2031,12 @@
               "PREDICT"
             ],
             "terminal_procedures": [
-              "n4m:utilities.hotelling_t2"
+              "example:utilities.hotelling_t2"
             ]
           }
         },
         "fold_set": null,
-        "graph_fingerprint": "661d973cf80bcc707767cbc97a15b57842eb319ec62c51306ca9af4de609a55c",
+        "graph_fingerprint": "a0b66c0a683c0a0cf68c379f4a29d3276036d1fb24490607cb1592181f8163c6",
         "graph_plan": {
           "graph": {
             "edges": [],
@@ -2067,11 +2067,11 @@
                 "id": "model:snv_pls",
                 "kind": "model",
                 "metadata": {
-                  "controller_id": "controller:methods.python.procedure-host",
+                  "controller_id": "controller:example.python.procedure-host",
                   "terminal_procedures": {
                     "summary": {
                       "input_port": "x_transformed",
-                      "operator": "n4m:utilities.hotelling_t2",
+                      "operator": "example:utilities.hotelling_t2",
                       "params": {
                         "n_components": 2
                       }
@@ -2079,7 +2079,7 @@
                   }
                 },
                 "operator": {
-                  "type": "MethodsSnvPls"
+                  "type": "backendSnvPls"
                 },
                 "params": {
                   "n_components": 5
@@ -2143,7 +2143,7 @@
               "emits_artifacts",
               "stateful"
             ],
-            "controller_id": "controller:methods.python.procedure-host",
+            "controller_id": "controller:example.python.procedure-host",
             "controller_version": "synthetic-procedure-host+fixture.1",
             "data_bindings": [
               {
@@ -2196,14 +2196,14 @@
           }
         ]
       },
-      "effective_plan_fingerprint": "be9ccfa2578dc6db58e49567fff7477c05492b8302999f4c818d240f3e4cd623",
-      "package_fingerprint": "33ab7f6b1ae0aae06e340c9a99cd60528bb48915c2cb9400aa441ec8402650cb",
+      "effective_plan_fingerprint": "8c005b35afa3d72971a1443010b3da7e473b95570d9d48d14a07d5f53abcde7a",
+      "package_fingerprint": "5c63351de6682350b334182d6287b2c022baca777e21ed3fe0d40d823f20ace5",
       "package_id": "package:fixture.procedure",
       "procedure_results": [
         {
           "input_port": "x_transformed",
           "node_id": "model:snv_pls",
-          "operator": "n4m:utilities.hotelling_t2",
+          "operator": "example:utilities.hotelling_t2",
           "output_id": "output:model:snv_pls:summary",
           "outputs": [
             {
@@ -2272,7 +2272,7 @@
           },
           "phase": "REFIT",
           "port_name": "summary",
-          "result_fingerprint": "c77ec395cc1cfaf9853ccaec2ce98d08bd4d00ac1acd9a72c5080abae5a6c761",
+          "result_fingerprint": "b8c874c52d59c544a5fdfbe461e2e77d3cbc851cba7256d59d9db0792ffa9b91",
           "sample_ids": [
             "sample:1",
             "sample:2",
@@ -2281,7 +2281,7 @@
           ]
         }
       ],
-      "record_fingerprint": "5c936973c149625af7294d99f9e62e88a993919a3d2e0a45dd439e3b663ea016",
+      "record_fingerprint": "54566a7188d48d4eccb5f98a1370f921fa54add776113f54ee8dfa133ed907c6",
       "run_id": "run:dsl:qualification.terminal-procedures:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -2292,7 +2292,7 @@
       ]
     }
   },
-  "description": "Synthetic initial full-refit procedure record: package, results-only record, second re-fit record and TCV1-re-fingerprinted counterexamples. Generated by scripts/generate_initial_refit_procedure_fixture.py; values are not Methods results.",
+  "description": "Synthetic initial full-refit procedure record: package, results-only record, second re-fit record and TCV1-re-fingerprinted counterexamples. Generated by scripts/generate_initial_refit_procedure_fixture.py; values are not backend results.",
   "package": {
     "artifacts": [
       {
@@ -2301,12 +2301,12 @@
           "artifact": {
             "backend": "raw",
             "content_fingerprint": "d0afe56e5bdd479e2b9e3d3f059161db47876a94b62d14edcfafe8af601d7eb5",
-            "controller_id": "controller:methods.python.procedure-host",
+            "controller_id": "controller:example.python.procedure-host",
             "id": "artifact:model:snv_pls:refit",
             "kind": "synthetic_state",
             "size_bytes": 33
           },
-          "controller_id": "controller:methods.python.procedure-host",
+          "controller_id": "controller:example.python.procedure-host",
           "data_requirement_keys": [
             "model:snv_pls.x"
           ],
@@ -2398,9 +2398,9 @@
         "split_invocation": null
       },
       "campaign_fingerprint": "c756d58eaf21036c0de5298fde729369ccfba785546d861d7834d85424c3f898",
-      "controller_fingerprint": "cc8ecf182adc5d048e91f5d949b6008d94dd2e39ca29c03b34e8bb0f71e5821c",
+      "controller_fingerprint": "1234ff118f9914288842596a24452aafeb8a36d3c2211528fe61571ad2cf53d6",
       "controller_manifests": {
-        "controller:methods.python.procedure-host": {
+        "controller:example.python.procedure-host": {
           "artifact_policy": "serializable",
           "capabilities": [
             "deterministic",
@@ -2409,7 +2409,7 @@
             "emits_artifacts",
             "stateful"
           ],
-          "controller_id": "controller:methods.python.procedure-host",
+          "controller_id": "controller:example.python.procedure-host",
           "controller_version": "synthetic-procedure-host+fixture.1",
           "data_requirements": null,
           "fit_scope": "fold_train",
@@ -2453,12 +2453,12 @@
             "PREDICT"
           ],
           "terminal_procedures": [
-            "n4m:utilities.hotelling_t2"
+            "example:utilities.hotelling_t2"
           ]
         }
       },
       "fold_set": null,
-      "graph_fingerprint": "661d973cf80bcc707767cbc97a15b57842eb319ec62c51306ca9af4de609a55c",
+      "graph_fingerprint": "a0b66c0a683c0a0cf68c379f4a29d3276036d1fb24490607cb1592181f8163c6",
       "graph_plan": {
         "graph": {
           "edges": [],
@@ -2489,11 +2489,11 @@
               "id": "model:snv_pls",
               "kind": "model",
               "metadata": {
-                "controller_id": "controller:methods.python.procedure-host",
+                "controller_id": "controller:example.python.procedure-host",
                 "terminal_procedures": {
                   "summary": {
                     "input_port": "x_transformed",
-                    "operator": "n4m:utilities.hotelling_t2",
+                    "operator": "example:utilities.hotelling_t2",
                     "params": {
                       "n_components": 2
                     }
@@ -2501,7 +2501,7 @@
                 }
               },
               "operator": {
-                "type": "MethodsSnvPls"
+                "type": "backendSnvPls"
               },
               "params": {
                 "n_components": 5
@@ -2565,7 +2565,7 @@
             "emits_artifacts",
             "stateful"
           ],
-          "controller_id": "controller:methods.python.procedure-host",
+          "controller_id": "controller:example.python.procedure-host",
           "controller_version": "synthetic-procedure-host+fixture.1",
           "data_bindings": [
             {
@@ -2618,7 +2618,7 @@
         }
       ]
     },
-    "effective_plan_fingerprint": "be9ccfa2578dc6db58e49567fff7477c05492b8302999f4c818d240f3e4cd623",
+    "effective_plan_fingerprint": "8c005b35afa3d72971a1443010b3da7e473b95570d9d48d14a07d5f53abcde7a",
     "execution_root_seed": 7,
     "outputs": [
       {
@@ -2627,14 +2627,14 @@
         "port_name": "oof"
       }
     ],
-    "package_fingerprint": "33ab7f6b1ae0aae06e340c9a99cd60528bb48915c2cb9400aa441ec8402650cb",
+    "package_fingerprint": "5c63351de6682350b334182d6287b2c022baca777e21ed3fe0d40d823f20ace5",
     "package_id": "package:fixture.procedure",
     "procedure_outputs": [
       {
         "node_id": "model:snv_pls",
         "output_id": "output:model:snv_pls:summary",
         "port_name": "summary",
-        "result_fingerprint": "c77ec395cc1cfaf9853ccaec2ce98d08bd4d00ac1acd9a72c5080abae5a6c761"
+        "result_fingerprint": "b8c874c52d59c544a5fdfbe461e2e77d3cbc851cba7256d59d9db0792ffa9b91"
       }
     ],
     "raw_artifact_payloads": {
@@ -2897,14 +2897,14 @@
           "split_invocation": null
         },
         "campaign_fingerprint": "51368d5e4b0e2a8efec678aba43a360a95d9465a323834647d096470100b6ec7",
-        "controller_fingerprint": "354851b732b53c9ffef1b72f2ce0666c852270ac7e9197762e4a9b70fafed445",
+        "controller_fingerprint": "35de85c74dbc444acffc9bdac544f2092344bbecf7a27d72aadfe7ae43a1b87d",
         "controller_manifests": {
-          "controller:methods.python.diagnostic-chart": {
+          "controller:example.python.diagnostic-chart": {
             "artifact_policy": "host_only",
             "capabilities": [
               "deterministic"
             ],
-            "controller_id": "controller:methods.python.diagnostic-chart",
+            "controller_id": "controller:example.python.diagnostic-chart",
             "controller_version": "synthetic-procedure-host+fixture.1",
             "data_requirements": null,
             "fit_scope": "stateless",
@@ -2941,12 +2941,12 @@
               "PREDICT"
             ],
             "terminal_procedures": [
-              "n4m:utilities.hotelling_t2"
+              "example:utilities.hotelling_t2"
             ]
           }
         },
         "fold_set": null,
-        "graph_fingerprint": "68abbece8288370aab51388cd19ec546a74e6c73ce582764c6187f18efde2412",
+        "graph_fingerprint": "45046a96ebb11339a9dc3ada80765741bcb243558e5e478624bb24214e797a6d",
         "graph_plan": {
           "graph": {
             "edges": [],
@@ -2977,11 +2977,11 @@
                 "id": "chart:diagnostic",
                 "kind": "chart",
                 "metadata": {
-                  "controller_id": "controller:methods.python.diagnostic-chart",
+                  "controller_id": "controller:example.python.diagnostic-chart",
                   "terminal_procedures": {
                     "diagnostic": {
                       "input_port": "x",
-                      "operator": "n4m:utilities.hotelling_t2",
+                      "operator": "example:utilities.hotelling_t2",
                       "params": {
                         "n_components": 2
                       }
@@ -2989,7 +2989,7 @@
                   }
                 },
                 "operator": {
-                  "type": "MethodsDiagnosticChart"
+                  "type": "backendDiagnosticChart"
                 },
                 "params": {},
                 "ports": {
@@ -3040,7 +3040,7 @@
             "controller_capabilities": [
               "deterministic"
             ],
-            "controller_id": "controller:methods.python.diagnostic-chart",
+            "controller_id": "controller:example.python.diagnostic-chart",
             "controller_version": "synthetic-procedure-host+fixture.1",
             "data_bindings": [
               {
@@ -3090,7 +3090,7 @@
           }
         ]
       },
-      "effective_plan_fingerprint": "bf107120d46750d8c6b6afd0c21cc4222ef68a50da2d272c425eecaae7510e90",
+      "effective_plan_fingerprint": "4ad091b739e40c9bf51cdb4c1cbf6c466bada9c4274219209518776e2f9a3219",
       "input_data_identities": [
         {
           "data_content_fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
@@ -3102,13 +3102,13 @@
           "target_content_fingerprint": null
         }
       ],
-      "package_fingerprint": "7b9713185fba903d2e75b43b45bd76b9565ed294029eae42ffb0fc75226d71b9",
+      "package_fingerprint": "c37ee18e0888ca7c081d520dbf03be2475ca50f9529a1d3b3fbec6f13e53680b",
       "package_id": "package:fixture.procedure.chart",
       "procedure_results": [
         {
           "input_port": "x",
           "node_id": "chart:diagnostic",
-          "operator": "n4m:utilities.hotelling_t2",
+          "operator": "example:utilities.hotelling_t2",
           "output_id": "output:chart:diagnostic:diagnostic",
           "outputs": [
             {
@@ -3177,7 +3177,7 @@
           },
           "phase": "REFIT",
           "port_name": "diagnostic",
-          "result_fingerprint": "cfd13b6bbeb9430bc0f00d06374984f34a9e6f666acb1ad9f1a31864cd47caa2",
+          "result_fingerprint": "f0c07e6bd051f38232d28b8714258ae3b9870612f0c7bb77cf4d8f6a0e7a6067",
           "sample_ids": [
             "sample:1",
             "sample:2",
@@ -3186,7 +3186,7 @@
           ]
         }
       ],
-      "record_fingerprint": "d1ced365f504676ca7c27ab99534c8063fe14a9704d4424ec158741c546bd86f",
+      "record_fingerprint": "2bef50eadd2c85bb24e68b5a56536a231c0572523468dd472a6a6186b138051a",
       "run_id": "run:dsl:qualification.raw-procedure:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -3263,14 +3263,14 @@
           "split_invocation": null
         },
         "campaign_fingerprint": "51368d5e4b0e2a8efec678aba43a360a95d9465a323834647d096470100b6ec7",
-        "controller_fingerprint": "354851b732b53c9ffef1b72f2ce0666c852270ac7e9197762e4a9b70fafed445",
+        "controller_fingerprint": "35de85c74dbc444acffc9bdac544f2092344bbecf7a27d72aadfe7ae43a1b87d",
         "controller_manifests": {
-          "controller:methods.python.diagnostic-chart": {
+          "controller:example.python.diagnostic-chart": {
             "artifact_policy": "host_only",
             "capabilities": [
               "deterministic"
             ],
-            "controller_id": "controller:methods.python.diagnostic-chart",
+            "controller_id": "controller:example.python.diagnostic-chart",
             "controller_version": "synthetic-procedure-host+fixture.1",
             "data_requirements": null,
             "fit_scope": "stateless",
@@ -3307,12 +3307,12 @@
               "PREDICT"
             ],
             "terminal_procedures": [
-              "n4m:utilities.hotelling_t2"
+              "example:utilities.hotelling_t2"
             ]
           }
         },
         "fold_set": null,
-        "graph_fingerprint": "68abbece8288370aab51388cd19ec546a74e6c73ce582764c6187f18efde2412",
+        "graph_fingerprint": "45046a96ebb11339a9dc3ada80765741bcb243558e5e478624bb24214e797a6d",
         "graph_plan": {
           "graph": {
             "edges": [],
@@ -3343,11 +3343,11 @@
                 "id": "chart:diagnostic",
                 "kind": "chart",
                 "metadata": {
-                  "controller_id": "controller:methods.python.diagnostic-chart",
+                  "controller_id": "controller:example.python.diagnostic-chart",
                   "terminal_procedures": {
                     "diagnostic": {
                       "input_port": "x",
-                      "operator": "n4m:utilities.hotelling_t2",
+                      "operator": "example:utilities.hotelling_t2",
                       "params": {
                         "n_components": 2
                       }
@@ -3355,7 +3355,7 @@
                   }
                 },
                 "operator": {
-                  "type": "MethodsDiagnosticChart"
+                  "type": "backendDiagnosticChart"
                 },
                 "params": {},
                 "ports": {
@@ -3406,7 +3406,7 @@
             "controller_capabilities": [
               "deterministic"
             ],
-            "controller_id": "controller:methods.python.diagnostic-chart",
+            "controller_id": "controller:example.python.diagnostic-chart",
             "controller_version": "synthetic-procedure-host+fixture.1",
             "data_bindings": [
               {
@@ -3456,7 +3456,7 @@
           }
         ]
       },
-      "effective_plan_fingerprint": "bf107120d46750d8c6b6afd0c21cc4222ef68a50da2d272c425eecaae7510e90",
+      "effective_plan_fingerprint": "4ad091b739e40c9bf51cdb4c1cbf6c466bada9c4274219209518776e2f9a3219",
       "execution_root_seed": 7,
       "input_data_identities": [
         {
@@ -3470,14 +3470,14 @@
         }
       ],
       "outputs": [],
-      "package_fingerprint": "7b9713185fba903d2e75b43b45bd76b9565ed294029eae42ffb0fc75226d71b9",
+      "package_fingerprint": "c37ee18e0888ca7c081d520dbf03be2475ca50f9529a1d3b3fbec6f13e53680b",
       "package_id": "package:fixture.procedure.chart",
       "procedure_outputs": [
         {
           "node_id": "chart:diagnostic",
           "output_id": "output:chart:diagnostic:diagnostic",
           "port_name": "diagnostic",
-          "result_fingerprint": "6fda324f1cac49fdf7ced274e1ccc1fc225e651bd9420e306381b671e8427b7d"
+          "result_fingerprint": "759569707b1f2e41221644f4dfd0f8410973bf21c07e079e37bc236d2ab8f5ab"
         }
       ],
       "raw_artifact_payloads": {},
@@ -3702,14 +3702,14 @@
           "split_invocation": null
         },
         "campaign_fingerprint": "51368d5e4b0e2a8efec678aba43a360a95d9465a323834647d096470100b6ec7",
-        "controller_fingerprint": "354851b732b53c9ffef1b72f2ce0666c852270ac7e9197762e4a9b70fafed445",
+        "controller_fingerprint": "35de85c74dbc444acffc9bdac544f2092344bbecf7a27d72aadfe7ae43a1b87d",
         "controller_manifests": {
-          "controller:methods.python.diagnostic-chart": {
+          "controller:example.python.diagnostic-chart": {
             "artifact_policy": "host_only",
             "capabilities": [
               "deterministic"
             ],
-            "controller_id": "controller:methods.python.diagnostic-chart",
+            "controller_id": "controller:example.python.diagnostic-chart",
             "controller_version": "synthetic-procedure-host+fixture.1",
             "data_requirements": null,
             "fit_scope": "stateless",
@@ -3746,12 +3746,12 @@
               "PREDICT"
             ],
             "terminal_procedures": [
-              "n4m:utilities.hotelling_t2"
+              "example:utilities.hotelling_t2"
             ]
           }
         },
         "fold_set": null,
-        "graph_fingerprint": "68abbece8288370aab51388cd19ec546a74e6c73ce582764c6187f18efde2412",
+        "graph_fingerprint": "45046a96ebb11339a9dc3ada80765741bcb243558e5e478624bb24214e797a6d",
         "graph_plan": {
           "graph": {
             "edges": [],
@@ -3782,11 +3782,11 @@
                 "id": "chart:diagnostic",
                 "kind": "chart",
                 "metadata": {
-                  "controller_id": "controller:methods.python.diagnostic-chart",
+                  "controller_id": "controller:example.python.diagnostic-chart",
                   "terminal_procedures": {
                     "diagnostic": {
                       "input_port": "x",
-                      "operator": "n4m:utilities.hotelling_t2",
+                      "operator": "example:utilities.hotelling_t2",
                       "params": {
                         "n_components": 2
                       }
@@ -3794,7 +3794,7 @@
                   }
                 },
                 "operator": {
-                  "type": "MethodsDiagnosticChart"
+                  "type": "backendDiagnosticChart"
                 },
                 "params": {},
                 "ports": {
@@ -3845,7 +3845,7 @@
             "controller_capabilities": [
               "deterministic"
             ],
-            "controller_id": "controller:methods.python.diagnostic-chart",
+            "controller_id": "controller:example.python.diagnostic-chart",
             "controller_version": "synthetic-procedure-host+fixture.1",
             "data_bindings": [
               {
@@ -3895,7 +3895,7 @@
           }
         ]
       },
-      "effective_plan_fingerprint": "bf107120d46750d8c6b6afd0c21cc4222ef68a50da2d272c425eecaae7510e90",
+      "effective_plan_fingerprint": "4ad091b739e40c9bf51cdb4c1cbf6c466bada9c4274219209518776e2f9a3219",
       "input_data_identities": [
         {
           "data_content_fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
@@ -3907,13 +3907,13 @@
           "target_content_fingerprint": null
         }
       ],
-      "package_fingerprint": "7b9713185fba903d2e75b43b45bd76b9565ed294029eae42ffb0fc75226d71b9",
+      "package_fingerprint": "c37ee18e0888ca7c081d520dbf03be2475ca50f9529a1d3b3fbec6f13e53680b",
       "package_id": "package:fixture.procedure.chart",
       "procedure_results": [
         {
           "input_port": "x",
           "node_id": "chart:diagnostic",
-          "operator": "n4m:utilities.hotelling_t2",
+          "operator": "example:utilities.hotelling_t2",
           "output_id": "output:chart:diagnostic:diagnostic",
           "outputs": [
             {
@@ -3982,7 +3982,7 @@
           },
           "phase": "REFIT",
           "port_name": "diagnostic",
-          "result_fingerprint": "6fda324f1cac49fdf7ced274e1ccc1fc225e651bd9420e306381b671e8427b7d",
+          "result_fingerprint": "759569707b1f2e41221644f4dfd0f8410973bf21c07e079e37bc236d2ab8f5ab",
           "sample_ids": [
             "sample:1",
             "sample:2",
@@ -3991,7 +3991,7 @@
           ]
         }
       ],
-      "record_fingerprint": "cab940a47db7ad5432673fb7badfde9362ff3efcb69bad3318384549554f2ca3",
+      "record_fingerprint": "da8b745f07b690fa7f6999477408b4e718829b7cd4146b2f8dbbd1fb4b98677f",
       "run_id": "run:dsl:qualification.raw-procedure:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -4067,14 +4067,14 @@
           "split_invocation": null
         },
         "campaign_fingerprint": "51368d5e4b0e2a8efec678aba43a360a95d9465a323834647d096470100b6ec7",
-        "controller_fingerprint": "354851b732b53c9ffef1b72f2ce0666c852270ac7e9197762e4a9b70fafed445",
+        "controller_fingerprint": "35de85c74dbc444acffc9bdac544f2092344bbecf7a27d72aadfe7ae43a1b87d",
         "controller_manifests": {
-          "controller:methods.python.diagnostic-chart": {
+          "controller:example.python.diagnostic-chart": {
             "artifact_policy": "host_only",
             "capabilities": [
               "deterministic"
             ],
-            "controller_id": "controller:methods.python.diagnostic-chart",
+            "controller_id": "controller:example.python.diagnostic-chart",
             "controller_version": "synthetic-procedure-host+fixture.1",
             "data_requirements": null,
             "fit_scope": "stateless",
@@ -4111,12 +4111,12 @@
               "PREDICT"
             ],
             "terminal_procedures": [
-              "n4m:utilities.hotelling_t2"
+              "example:utilities.hotelling_t2"
             ]
           }
         },
         "fold_set": null,
-        "graph_fingerprint": "68abbece8288370aab51388cd19ec546a74e6c73ce582764c6187f18efde2412",
+        "graph_fingerprint": "45046a96ebb11339a9dc3ada80765741bcb243558e5e478624bb24214e797a6d",
         "graph_plan": {
           "graph": {
             "edges": [],
@@ -4147,11 +4147,11 @@
                 "id": "chart:diagnostic",
                 "kind": "chart",
                 "metadata": {
-                  "controller_id": "controller:methods.python.diagnostic-chart",
+                  "controller_id": "controller:example.python.diagnostic-chart",
                   "terminal_procedures": {
                     "diagnostic": {
                       "input_port": "x",
-                      "operator": "n4m:utilities.hotelling_t2",
+                      "operator": "example:utilities.hotelling_t2",
                       "params": {
                         "n_components": 2
                       }
@@ -4159,7 +4159,7 @@
                   }
                 },
                 "operator": {
-                  "type": "MethodsDiagnosticChart"
+                  "type": "backendDiagnosticChart"
                 },
                 "params": {},
                 "ports": {
@@ -4210,7 +4210,7 @@
             "controller_capabilities": [
               "deterministic"
             ],
-            "controller_id": "controller:methods.python.diagnostic-chart",
+            "controller_id": "controller:example.python.diagnostic-chart",
             "controller_version": "synthetic-procedure-host+fixture.1",
             "data_bindings": [
               {
@@ -4260,7 +4260,7 @@
           }
         ]
       },
-      "effective_plan_fingerprint": "bf107120d46750d8c6b6afd0c21cc4222ef68a50da2d272c425eecaae7510e90",
+      "effective_plan_fingerprint": "4ad091b739e40c9bf51cdb4c1cbf6c466bada9c4274219209518776e2f9a3219",
       "input_data_identities": [
         {
           "data_content_fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
@@ -4272,13 +4272,13 @@
           "target_content_fingerprint": null
         }
       ],
-      "package_fingerprint": "ee7eebe10cc9a5394bcb794d26dae34c1192b488edb9acb9ad866a6eefe5bc19",
+      "package_fingerprint": "30380b07170f2b15cfc8e0520f1bed0236ba99241ccb3e2b8094b3ff9a97031b",
       "package_id": "package:fixture.procedure.chart.refit",
       "procedure_results": [
         {
           "input_port": "x",
           "node_id": "chart:diagnostic",
-          "operator": "n4m:utilities.hotelling_t2",
+          "operator": "example:utilities.hotelling_t2",
           "output_id": "output:chart:diagnostic:diagnostic",
           "outputs": [
             {
@@ -4347,7 +4347,7 @@
           },
           "phase": "REFIT",
           "port_name": "diagnostic",
-          "result_fingerprint": "6fda324f1cac49fdf7ced274e1ccc1fc225e651bd9420e306381b671e8427b7d",
+          "result_fingerprint": "759569707b1f2e41221644f4dfd0f8410973bf21c07e079e37bc236d2ab8f5ab",
           "sample_ids": [
             "sample:1",
             "sample:2",
@@ -4356,7 +4356,7 @@
           ]
         }
       ],
-      "record_fingerprint": "a9cf2a447bc8c9613dc1f3bfb90ee220ec1a1abf502945fed03927d37573bd3c",
+      "record_fingerprint": "ef690836fc8f837976f81355f2ae1f2b3f2101cfd593e737f22592ff658e45ab",
       "run_id": "run:dsl:qualification.raw-procedure:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -4458,14 +4458,14 @@
           "split_invocation": null
         },
         "campaign_fingerprint": "ec91ed75b2cc6773aa7132b1af9cc3c0bcb0b68ba9afb7b8c3a83a81b301b55e",
-        "controller_fingerprint": "c922be079a5dd52cbcae0c1daa0bc78ad8f445a2793456c69eda101dc0e5a65e",
+        "controller_fingerprint": "1ba6e08379a070a30be498a5d3fb1add192c5da055aac82453f6fd5d9481b4b1",
         "controller_manifests": {
-          "controller:methods.python.diagnostic-chart": {
+          "controller:example.python.diagnostic-chart": {
             "artifact_policy": "host_only",
             "capabilities": [
               "deterministic"
             ],
-            "controller_id": "controller:methods.python.diagnostic-chart",
+            "controller_id": "controller:example.python.diagnostic-chart",
             "controller_version": "synthetic-procedure-host+fixture.1",
             "data_requirements": null,
             "fit_scope": "stateless",
@@ -4509,14 +4509,14 @@
               "PREDICT"
             ],
             "terminal_procedure_roles": {
-              "n4m:diagnostics.local_density": {
+              "example:diagnostics.local_density": {
                 "target_domain": "optional"
               }
             }
           }
         },
         "fold_set": null,
-        "graph_fingerprint": "13109bca1f6644f208285dc099162105b440e2f461dd3a1caafb758247d48557",
+        "graph_fingerprint": "ae8b53cd545234c2826a6068e37c239bfe941be3dec1f22944dff4ecd60ee319",
         "graph_plan": {
           "graph": {
             "edges": [],
@@ -4547,11 +4547,11 @@
                 "id": "chart:diagnostic",
                 "kind": "chart",
                 "metadata": {
-                  "controller_id": "controller:methods.python.diagnostic-chart",
+                  "controller_id": "controller:example.python.diagnostic-chart",
                   "terminal_procedures": {
                     "diagnostic": {
                       "input_port": "x",
-                      "operator": "n4m:diagnostics.local_density",
+                      "operator": "example:diagnostics.local_density",
                       "params": {
                         "mode": "novelty",
                         "n_neighbors": 2
@@ -4563,7 +4563,7 @@
                   }
                 },
                 "operator": {
-                  "type": "MethodsDiagnosticChart"
+                  "type": "backendDiagnosticChart"
                 },
                 "params": {},
                 "ports": {
@@ -4621,7 +4621,7 @@
             "controller_capabilities": [
               "deterministic"
             ],
-            "controller_id": "controller:methods.python.diagnostic-chart",
+            "controller_id": "controller:example.python.diagnostic-chart",
             "controller_version": "synthetic-procedure-host+fixture.1",
             "data_bindings": [
               {
@@ -4694,7 +4694,7 @@
           }
         ]
       },
-      "effective_plan_fingerprint": "a02d861e16a3b19625c92e2f36ae22ae037b9ae148cf6844b67643417f3db7dd",
+      "effective_plan_fingerprint": "85c24a6aeea4385c9f187e0f979c77a3c78f340c93b14e5451a93dabd5e7ee67",
       "execution_root_seed": 7,
       "input_data_identities": [
         {
@@ -4717,14 +4717,14 @@
         }
       ],
       "outputs": [],
-      "package_fingerprint": "acfa1248c47136b663ccd661123d37cba776b5858dbc26df0091a160943eb5b8",
+      "package_fingerprint": "d07f234dc52bc8fd9b490cd378a0e618e3387f350c7fb460db9414e8d17f8654",
       "package_id": "package:fixture.procedure.reference",
       "procedure_outputs": [
         {
           "node_id": "chart:diagnostic",
           "output_id": "output:chart:diagnostic:diagnostic",
           "port_name": "diagnostic",
-          "result_fingerprint": "1e089e645bcd7658ba1b4c17b127df6b6513c1712a76582282414ca4c04aae97"
+          "result_fingerprint": "51d80a48423ba4a676affa9bffc5f901b5e0ae8aa25600a6b8c8138030ff1c6b"
         }
       ],
       "procedure_references": [
@@ -5034,14 +5034,14 @@
           "split_invocation": null
         },
         "campaign_fingerprint": "ec91ed75b2cc6773aa7132b1af9cc3c0bcb0b68ba9afb7b8c3a83a81b301b55e",
-        "controller_fingerprint": "c922be079a5dd52cbcae0c1daa0bc78ad8f445a2793456c69eda101dc0e5a65e",
+        "controller_fingerprint": "1ba6e08379a070a30be498a5d3fb1add192c5da055aac82453f6fd5d9481b4b1",
         "controller_manifests": {
-          "controller:methods.python.diagnostic-chart": {
+          "controller:example.python.diagnostic-chart": {
             "artifact_policy": "host_only",
             "capabilities": [
               "deterministic"
             ],
-            "controller_id": "controller:methods.python.diagnostic-chart",
+            "controller_id": "controller:example.python.diagnostic-chart",
             "controller_version": "synthetic-procedure-host+fixture.1",
             "data_requirements": null,
             "fit_scope": "stateless",
@@ -5085,14 +5085,14 @@
               "PREDICT"
             ],
             "terminal_procedure_roles": {
-              "n4m:diagnostics.local_density": {
+              "example:diagnostics.local_density": {
                 "target_domain": "optional"
               }
             }
           }
         },
         "fold_set": null,
-        "graph_fingerprint": "13109bca1f6644f208285dc099162105b440e2f461dd3a1caafb758247d48557",
+        "graph_fingerprint": "ae8b53cd545234c2826a6068e37c239bfe941be3dec1f22944dff4ecd60ee319",
         "graph_plan": {
           "graph": {
             "edges": [],
@@ -5123,11 +5123,11 @@
                 "id": "chart:diagnostic",
                 "kind": "chart",
                 "metadata": {
-                  "controller_id": "controller:methods.python.diagnostic-chart",
+                  "controller_id": "controller:example.python.diagnostic-chart",
                   "terminal_procedures": {
                     "diagnostic": {
                       "input_port": "x",
-                      "operator": "n4m:diagnostics.local_density",
+                      "operator": "example:diagnostics.local_density",
                       "params": {
                         "mode": "novelty",
                         "n_neighbors": 2
@@ -5139,7 +5139,7 @@
                   }
                 },
                 "operator": {
-                  "type": "MethodsDiagnosticChart"
+                  "type": "backendDiagnosticChart"
                 },
                 "params": {},
                 "ports": {
@@ -5197,7 +5197,7 @@
             "controller_capabilities": [
               "deterministic"
             ],
-            "controller_id": "controller:methods.python.diagnostic-chart",
+            "controller_id": "controller:example.python.diagnostic-chart",
             "controller_version": "synthetic-procedure-host+fixture.1",
             "data_bindings": [
               {
@@ -5270,7 +5270,7 @@
           }
         ]
       },
-      "effective_plan_fingerprint": "a02d861e16a3b19625c92e2f36ae22ae037b9ae148cf6844b67643417f3db7dd",
+      "effective_plan_fingerprint": "85c24a6aeea4385c9f187e0f979c77a3c78f340c93b14e5451a93dabd5e7ee67",
       "input_data_identities": [
         {
           "data_content_fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
@@ -5291,7 +5291,7 @@
           "target_content_fingerprint": null
         }
       ],
-      "package_fingerprint": "acfa1248c47136b663ccd661123d37cba776b5858dbc26df0091a160943eb5b8",
+      "package_fingerprint": "d07f234dc52bc8fd9b490cd378a0e618e3387f350c7fb460db9414e8d17f8654",
       "package_id": "package:fixture.procedure.reference",
       "procedure_references": [
         {
@@ -5359,7 +5359,7 @@
         {
           "input_port": "x",
           "node_id": "chart:diagnostic",
-          "operator": "n4m:diagnostics.local_density",
+          "operator": "example:diagnostics.local_density",
           "output_id": "output:chart:diagnostic:diagnostic",
           "outputs": [
             {
@@ -5429,7 +5429,7 @@
           },
           "phase": "REFIT",
           "port_name": "diagnostic",
-          "result_fingerprint": "1e089e645bcd7658ba1b4c17b127df6b6513c1712a76582282414ca4c04aae97",
+          "result_fingerprint": "51d80a48423ba4a676affa9bffc5f901b5e0ae8aa25600a6b8c8138030ff1c6b",
           "role_inputs": {
             "target_domain": "x_reference"
           },
@@ -5448,7 +5448,7 @@
           ]
         }
       ],
-      "record_fingerprint": "7ee438a967476f692faf7b8f5b15a1a2d5e912c8612980ef2aba07b12684462c",
+      "record_fingerprint": "6c5df354e1dc24307b240a60c9d4879fcbcbdfcc28c7e301f495c6a16e6f9a16",
       "run_id": "run:dsl:qualification.reference-procedure:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -5547,14 +5547,14 @@
           "split_invocation": null
         },
         "campaign_fingerprint": "ec91ed75b2cc6773aa7132b1af9cc3c0bcb0b68ba9afb7b8c3a83a81b301b55e",
-        "controller_fingerprint": "c922be079a5dd52cbcae0c1daa0bc78ad8f445a2793456c69eda101dc0e5a65e",
+        "controller_fingerprint": "1ba6e08379a070a30be498a5d3fb1add192c5da055aac82453f6fd5d9481b4b1",
         "controller_manifests": {
-          "controller:methods.python.diagnostic-chart": {
+          "controller:example.python.diagnostic-chart": {
             "artifact_policy": "host_only",
             "capabilities": [
               "deterministic"
             ],
-            "controller_id": "controller:methods.python.diagnostic-chart",
+            "controller_id": "controller:example.python.diagnostic-chart",
             "controller_version": "synthetic-procedure-host+fixture.1",
             "data_requirements": null,
             "fit_scope": "stateless",
@@ -5598,14 +5598,14 @@
               "PREDICT"
             ],
             "terminal_procedure_roles": {
-              "n4m:diagnostics.local_density": {
+              "example:diagnostics.local_density": {
                 "target_domain": "optional"
               }
             }
           }
         },
         "fold_set": null,
-        "graph_fingerprint": "13109bca1f6644f208285dc099162105b440e2f461dd3a1caafb758247d48557",
+        "graph_fingerprint": "ae8b53cd545234c2826a6068e37c239bfe941be3dec1f22944dff4ecd60ee319",
         "graph_plan": {
           "graph": {
             "edges": [],
@@ -5636,11 +5636,11 @@
                 "id": "chart:diagnostic",
                 "kind": "chart",
                 "metadata": {
-                  "controller_id": "controller:methods.python.diagnostic-chart",
+                  "controller_id": "controller:example.python.diagnostic-chart",
                   "terminal_procedures": {
                     "diagnostic": {
                       "input_port": "x",
-                      "operator": "n4m:diagnostics.local_density",
+                      "operator": "example:diagnostics.local_density",
                       "params": {
                         "mode": "novelty",
                         "n_neighbors": 2
@@ -5652,7 +5652,7 @@
                   }
                 },
                 "operator": {
-                  "type": "MethodsDiagnosticChart"
+                  "type": "backendDiagnosticChart"
                 },
                 "params": {},
                 "ports": {
@@ -5710,7 +5710,7 @@
             "controller_capabilities": [
               "deterministic"
             ],
-            "controller_id": "controller:methods.python.diagnostic-chart",
+            "controller_id": "controller:example.python.diagnostic-chart",
             "controller_version": "synthetic-procedure-host+fixture.1",
             "data_bindings": [
               {
@@ -5783,7 +5783,7 @@
           }
         ]
       },
-      "effective_plan_fingerprint": "a02d861e16a3b19625c92e2f36ae22ae037b9ae148cf6844b67643417f3db7dd",
+      "effective_plan_fingerprint": "85c24a6aeea4385c9f187e0f979c77a3c78f340c93b14e5451a93dabd5e7ee67",
       "input_data_identities": [
         {
           "data_content_fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
@@ -5804,7 +5804,7 @@
           "target_content_fingerprint": null
         }
       ],
-      "package_fingerprint": "acfa1248c47136b663ccd661123d37cba776b5858dbc26df0091a160943eb5b8",
+      "package_fingerprint": "d07f234dc52bc8fd9b490cd378a0e618e3387f350c7fb460db9414e8d17f8654",
       "package_id": "package:fixture.procedure.reference",
       "procedure_references": [
         {
@@ -5872,7 +5872,7 @@
         {
           "input_port": "x",
           "node_id": "chart:diagnostic",
-          "operator": "n4m:diagnostics.local_density",
+          "operator": "example:diagnostics.local_density",
           "output_id": "output:chart:diagnostic:diagnostic",
           "outputs": [
             {
@@ -5942,7 +5942,7 @@
           },
           "phase": "REFIT",
           "port_name": "diagnostic",
-          "result_fingerprint": "f25dfcb275022a3dbed909a8d73b84b28db1b8cd3f4c6982478fc8b560913f1e",
+          "result_fingerprint": "3dec646a3097975f03e1f94a2152a3900ff375d14dd5f142ab107532ccf41b9d",
           "role_inputs": {
             "target_domain": "x_reference"
           },
@@ -5961,7 +5961,7 @@
           ]
         }
       ],
-      "record_fingerprint": "0df166b94a1f776557f8f9de21c7bbaba5819becf63465d3d3ae6b1516990e47",
+      "record_fingerprint": "706fbfdb94332a2b95393ca87f861a83eb231377f264526b597ba2e500128f3d",
       "run_id": "run:dsl:qualification.reference-procedure:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -6060,14 +6060,14 @@
           "split_invocation": null
         },
         "campaign_fingerprint": "ec91ed75b2cc6773aa7132b1af9cc3c0bcb0b68ba9afb7b8c3a83a81b301b55e",
-        "controller_fingerprint": "c922be079a5dd52cbcae0c1daa0bc78ad8f445a2793456c69eda101dc0e5a65e",
+        "controller_fingerprint": "1ba6e08379a070a30be498a5d3fb1add192c5da055aac82453f6fd5d9481b4b1",
         "controller_manifests": {
-          "controller:methods.python.diagnostic-chart": {
+          "controller:example.python.diagnostic-chart": {
             "artifact_policy": "host_only",
             "capabilities": [
               "deterministic"
             ],
-            "controller_id": "controller:methods.python.diagnostic-chart",
+            "controller_id": "controller:example.python.diagnostic-chart",
             "controller_version": "synthetic-procedure-host+fixture.1",
             "data_requirements": null,
             "fit_scope": "stateless",
@@ -6111,14 +6111,14 @@
               "PREDICT"
             ],
             "terminal_procedure_roles": {
-              "n4m:diagnostics.local_density": {
+              "example:diagnostics.local_density": {
                 "target_domain": "optional"
               }
             }
           }
         },
         "fold_set": null,
-        "graph_fingerprint": "13109bca1f6644f208285dc099162105b440e2f461dd3a1caafb758247d48557",
+        "graph_fingerprint": "ae8b53cd545234c2826a6068e37c239bfe941be3dec1f22944dff4ecd60ee319",
         "graph_plan": {
           "graph": {
             "edges": [],
@@ -6149,11 +6149,11 @@
                 "id": "chart:diagnostic",
                 "kind": "chart",
                 "metadata": {
-                  "controller_id": "controller:methods.python.diagnostic-chart",
+                  "controller_id": "controller:example.python.diagnostic-chart",
                   "terminal_procedures": {
                     "diagnostic": {
                       "input_port": "x",
-                      "operator": "n4m:diagnostics.local_density",
+                      "operator": "example:diagnostics.local_density",
                       "params": {
                         "mode": "novelty",
                         "n_neighbors": 2
@@ -6165,7 +6165,7 @@
                   }
                 },
                 "operator": {
-                  "type": "MethodsDiagnosticChart"
+                  "type": "backendDiagnosticChart"
                 },
                 "params": {},
                 "ports": {
@@ -6223,7 +6223,7 @@
             "controller_capabilities": [
               "deterministic"
             ],
-            "controller_id": "controller:methods.python.diagnostic-chart",
+            "controller_id": "controller:example.python.diagnostic-chart",
             "controller_version": "synthetic-procedure-host+fixture.1",
             "data_bindings": [
               {
@@ -6296,7 +6296,7 @@
           }
         ]
       },
-      "effective_plan_fingerprint": "a02d861e16a3b19625c92e2f36ae22ae037b9ae148cf6844b67643417f3db7dd",
+      "effective_plan_fingerprint": "85c24a6aeea4385c9f187e0f979c77a3c78f340c93b14e5451a93dabd5e7ee67",
       "input_data_identities": [
         {
           "data_content_fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
@@ -6317,7 +6317,7 @@
           "target_content_fingerprint": null
         }
       ],
-      "package_fingerprint": "acfa1248c47136b663ccd661123d37cba776b5858dbc26df0091a160943eb5b8",
+      "package_fingerprint": "d07f234dc52bc8fd9b490cd378a0e618e3387f350c7fb460db9414e8d17f8654",
       "package_id": "package:fixture.procedure.reference",
       "procedure_references": [
         {
@@ -6385,7 +6385,7 @@
         {
           "input_port": "x",
           "node_id": "chart:diagnostic",
-          "operator": "n4m:diagnostics.local_density",
+          "operator": "example:diagnostics.local_density",
           "output_id": "output:chart:diagnostic:diagnostic",
           "outputs": [
             {
@@ -6455,7 +6455,7 @@
           },
           "phase": "REFIT",
           "port_name": "diagnostic",
-          "result_fingerprint": "1e089e645bcd7658ba1b4c17b127df6b6513c1712a76582282414ca4c04aae97",
+          "result_fingerprint": "51d80a48423ba4a676affa9bffc5f901b5e0ae8aa25600a6b8c8138030ff1c6b",
           "role_inputs": {
             "target_domain": "x_reference"
           },
@@ -6474,7 +6474,7 @@
           ]
         }
       ],
-      "record_fingerprint": "7ee438a967476f692faf7b8f5b15a1a2d5e912c8612980ef2aba07b12684462c",
+      "record_fingerprint": "6c5df354e1dc24307b240a60c9d4879fcbcbdfcc28c7e301f495c6a16e6f9a16",
       "run_id": "run:dsl:qualification.reference-procedure:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -6561,9 +6561,9 @@
         "split_invocation": null
       },
       "campaign_fingerprint": "c756d58eaf21036c0de5298fde729369ccfba785546d861d7834d85424c3f898",
-      "controller_fingerprint": "cc8ecf182adc5d048e91f5d949b6008d94dd2e39ca29c03b34e8bb0f71e5821c",
+      "controller_fingerprint": "1234ff118f9914288842596a24452aafeb8a36d3c2211528fe61571ad2cf53d6",
       "controller_manifests": {
-        "controller:methods.python.procedure-host": {
+        "controller:example.python.procedure-host": {
           "artifact_policy": "serializable",
           "capabilities": [
             "deterministic",
@@ -6572,7 +6572,7 @@
             "emits_artifacts",
             "stateful"
           ],
-          "controller_id": "controller:methods.python.procedure-host",
+          "controller_id": "controller:example.python.procedure-host",
           "controller_version": "synthetic-procedure-host+fixture.1",
           "data_requirements": null,
           "fit_scope": "fold_train",
@@ -6616,12 +6616,12 @@
             "PREDICT"
           ],
           "terminal_procedures": [
-            "n4m:utilities.hotelling_t2"
+            "example:utilities.hotelling_t2"
           ]
         }
       },
       "fold_set": null,
-      "graph_fingerprint": "661d973cf80bcc707767cbc97a15b57842eb319ec62c51306ca9af4de609a55c",
+      "graph_fingerprint": "a0b66c0a683c0a0cf68c379f4a29d3276036d1fb24490607cb1592181f8163c6",
       "graph_plan": {
         "graph": {
           "edges": [],
@@ -6652,11 +6652,11 @@
               "id": "model:snv_pls",
               "kind": "model",
               "metadata": {
-                "controller_id": "controller:methods.python.procedure-host",
+                "controller_id": "controller:example.python.procedure-host",
                 "terminal_procedures": {
                   "summary": {
                     "input_port": "x_transformed",
-                    "operator": "n4m:utilities.hotelling_t2",
+                    "operator": "example:utilities.hotelling_t2",
                     "params": {
                       "n_components": 2
                     }
@@ -6664,7 +6664,7 @@
                 }
               },
               "operator": {
-                "type": "MethodsSnvPls"
+                "type": "backendSnvPls"
               },
               "params": {
                 "n_components": 5
@@ -6728,7 +6728,7 @@
             "emits_artifacts",
             "stateful"
           ],
-          "controller_id": "controller:methods.python.procedure-host",
+          "controller_id": "controller:example.python.procedure-host",
           "controller_version": "synthetic-procedure-host+fixture.1",
           "data_bindings": [
             {
@@ -6781,14 +6781,14 @@
         }
       ]
     },
-    "effective_plan_fingerprint": "be9ccfa2578dc6db58e49567fff7477c05492b8302999f4c818d240f3e4cd623",
-    "package_fingerprint": "33ab7f6b1ae0aae06e340c9a99cd60528bb48915c2cb9400aa441ec8402650cb",
+    "effective_plan_fingerprint": "8c005b35afa3d72971a1443010b3da7e473b95570d9d48d14a07d5f53abcde7a",
+    "package_fingerprint": "5c63351de6682350b334182d6287b2c022baca777e21ed3fe0d40d823f20ace5",
     "package_id": "package:fixture.procedure",
     "procedure_results": [
       {
         "input_port": "x_transformed",
         "node_id": "model:snv_pls",
-        "operator": "n4m:utilities.hotelling_t2",
+        "operator": "example:utilities.hotelling_t2",
         "output_id": "output:model:snv_pls:summary",
         "outputs": [
           {
@@ -6857,7 +6857,7 @@
         },
         "phase": "REFIT",
         "port_name": "summary",
-        "result_fingerprint": "c77ec395cc1cfaf9853ccaec2ce98d08bd4d00ac1acd9a72c5080abae5a6c761",
+        "result_fingerprint": "b8c874c52d59c544a5fdfbe461e2e77d3cbc851cba7256d59d9db0792ffa9b91",
         "sample_ids": [
           "sample:1",
           "sample:2",
@@ -6866,7 +6866,7 @@
         ]
       }
     ],
-    "record_fingerprint": "5c936973c149625af7294d99f9e62e88a993919a3d2e0a45dd439e3b663ea016",
+    "record_fingerprint": "54566a7188d48d4eccb5f98a1370f921fa54add776113f54ee8dfa133ed907c6",
     "run_id": "run:dsl:qualification.terminal-procedures:REFIT:in-process",
     "schema_version": 1,
     "training_sample_ids": [
@@ -6952,9 +6952,9 @@
         "split_invocation": null
       },
       "campaign_fingerprint": "c756d58eaf21036c0de5298fde729369ccfba785546d861d7834d85424c3f898",
-      "controller_fingerprint": "cc8ecf182adc5d048e91f5d949b6008d94dd2e39ca29c03b34e8bb0f71e5821c",
+      "controller_fingerprint": "1234ff118f9914288842596a24452aafeb8a36d3c2211528fe61571ad2cf53d6",
       "controller_manifests": {
-        "controller:methods.python.procedure-host": {
+        "controller:example.python.procedure-host": {
           "artifact_policy": "serializable",
           "capabilities": [
             "deterministic",
@@ -6963,7 +6963,7 @@
             "emits_artifacts",
             "stateful"
           ],
-          "controller_id": "controller:methods.python.procedure-host",
+          "controller_id": "controller:example.python.procedure-host",
           "controller_version": "synthetic-procedure-host+fixture.1",
           "data_requirements": null,
           "fit_scope": "fold_train",
@@ -7007,12 +7007,12 @@
             "PREDICT"
           ],
           "terminal_procedures": [
-            "n4m:utilities.hotelling_t2"
+            "example:utilities.hotelling_t2"
           ]
         }
       },
       "fold_set": null,
-      "graph_fingerprint": "661d973cf80bcc707767cbc97a15b57842eb319ec62c51306ca9af4de609a55c",
+      "graph_fingerprint": "a0b66c0a683c0a0cf68c379f4a29d3276036d1fb24490607cb1592181f8163c6",
       "graph_plan": {
         "graph": {
           "edges": [],
@@ -7043,11 +7043,11 @@
               "id": "model:snv_pls",
               "kind": "model",
               "metadata": {
-                "controller_id": "controller:methods.python.procedure-host",
+                "controller_id": "controller:example.python.procedure-host",
                 "terminal_procedures": {
                   "summary": {
                     "input_port": "x_transformed",
-                    "operator": "n4m:utilities.hotelling_t2",
+                    "operator": "example:utilities.hotelling_t2",
                     "params": {
                       "n_components": 2
                     }
@@ -7055,7 +7055,7 @@
                 }
               },
               "operator": {
-                "type": "MethodsSnvPls"
+                "type": "backendSnvPls"
               },
               "params": {
                 "n_components": 5
@@ -7119,7 +7119,7 @@
             "emits_artifacts",
             "stateful"
           ],
-          "controller_id": "controller:methods.python.procedure-host",
+          "controller_id": "controller:example.python.procedure-host",
           "controller_version": "synthetic-procedure-host+fixture.1",
           "data_bindings": [
             {
@@ -7172,14 +7172,14 @@
         }
       ]
     },
-    "effective_plan_fingerprint": "be9ccfa2578dc6db58e49567fff7477c05492b8302999f4c818d240f3e4cd623",
-    "package_fingerprint": "c875b71b1d0a160faaad9a6b8fea51cd6d3b4b5bf3d2d426e49c52edc82c3d49",
+    "effective_plan_fingerprint": "8c005b35afa3d72971a1443010b3da7e473b95570d9d48d14a07d5f53abcde7a",
+    "package_fingerprint": "de2a84b64c9cd99e8ee47d966d664391351fe8756b94dec66eb1060031654a5e",
     "package_id": "package:fixture.procedure.refit",
     "procedure_results": [
       {
         "input_port": "x_transformed",
         "node_id": "model:snv_pls",
-        "operator": "n4m:utilities.hotelling_t2",
+        "operator": "example:utilities.hotelling_t2",
         "output_id": "output:model:snv_pls:summary",
         "outputs": [
           {
@@ -7248,7 +7248,7 @@
         },
         "phase": "REFIT",
         "port_name": "summary",
-        "result_fingerprint": "c77ec395cc1cfaf9853ccaec2ce98d08bd4d00ac1acd9a72c5080abae5a6c761",
+        "result_fingerprint": "b8c874c52d59c544a5fdfbe461e2e77d3cbc851cba7256d59d9db0792ffa9b91",
         "sample_ids": [
           "sample:1",
           "sample:2",
@@ -7257,7 +7257,7 @@
         ]
       }
     ],
-    "record_fingerprint": "4cb080ac1de96f988d3628e9d1c34f487a4488042dcfb759ad0e3b75e9510a6c",
+    "record_fingerprint": "efeb24a44d8fde37afae17f1c781cdfa55fae13a2abe0d7c464c2591af1f753d",
     "run_id": "run:dsl:qualification.terminal-procedures:REFIT:in-process",
     "schema_version": 1,
     "training_sample_ids": [

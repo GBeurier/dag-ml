@@ -1,5 +1,5 @@
 {
-  "qualification": "SYNTHETIC HOST/MOCK; generic DAG coordination only. No native Methods/IO/scientific qualification.",
+  "qualification": "SYNTHETIC HOST/MOCK; generic DAG coordination only. No native backend/IO/scientific qualification.",
   "shared_import": "Exact immutable completed public models-shared producer captures.",
   "equal_import": "Exact immutable extended-controls true multi-target equal producer captures.",
   "explain_generation": "New actual execute_training + to_portable_predictor_package run, with controller manifests declaring EXPLAIN and honest synthetic explanations. No saved outcome/package edits.",

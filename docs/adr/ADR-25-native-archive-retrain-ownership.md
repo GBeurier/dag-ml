@@ -74,3 +74,5 @@ they cannot be represented as aliases of full retrain.
 Package/Archive V3 schemas and migrations, a scheduler-owned retrain operation,
 the Methods full-refit controller route, Core Archive V3 storage, the public
 Python/Rust APIs, Studio product flows and the API-004 release gate.
+
+> 2026-12-14 ownership update for DAG-ML 0.10. [Core](https://github.com/GBeurier/nirs4all-core) owns native controllers, binary inspection and numerical execution. The decision above records the architecture at the time.

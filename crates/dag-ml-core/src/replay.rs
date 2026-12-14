@@ -46,28 +46,28 @@ pub const LEGACY_TRAINING_REPLAY_OUTCOME_SCHEMA_VERSION: u32 = 1;
 pub const CONFORMAL_TRAINING_REPLAY_OUTCOME_SCHEMA_VERSION: u32 = 2;
 pub const MIN_READABLE_TRAINING_REPLAY_OUTCOME_SCHEMA_VERSION: u32 = 1;
 
-/// Strictly decode the complete, current Methods HPO resume state.
+/// Strictly decode the complete, current native HPO resume state.
 ///
 /// The resume state has no legacy migration branch: the scheduler-owned
 /// operation/controller/target identity, incumbent, and terminal native trace
-/// are atomic with the N4MOPT checkpoint. In particular, a historical
+/// are atomic with the optimizer checkpoint. In particular, a historical
 /// `tuner_node_id` sentinel is an unknown member, not an alias.
 pub fn native_hpo_resume_state_from_json(json: &str) -> Result<NativeHpoResumeState> {
     parse_typed_json(json).map_err(|error| {
         DagMlError::RuntimeValidation(format!(
-            "Methods HPO resume state is not strict TCV1 JSON: {error}"
+            "native HPO resume state is not strict TCV1 JSON: {error}"
         ))
     })?;
     let state: NativeHpoResumeState = deserialize_external_contract(
         json,
-        "Methods HPO resume state",
+        "native HPO resume state",
         DagMlError::RuntimeValidation,
     )?;
     state.validate()?;
     Ok(state)
 }
 
-/// Deserialize a portable predictor package and extract its complete Methods
+/// Deserialize a portable predictor package and extract its complete native
 /// HPO resume state.  This deliberately accepts package JSON rather than a
 /// checkpoint/descriptor value: a resume is authorized only by state that has
 /// survived the package's strict deserialization and cross-link validation.
@@ -78,7 +78,7 @@ pub fn native_hpo_resume_state_from_package_json(json: &str) -> Result<NativeHpo
         .native_hpo_resume_state
         .ok_or_else(|| {
             DagMlError::RuntimeValidation(
-                "portable predictor package has no typed Methods HPO resume state; legacy checkpoint fields are not resumable"
+                "portable predictor package has no typed native HPO resume state; legacy checkpoint fields are not resumable"
                     .to_string(),
             )
         })?;
@@ -2463,7 +2463,7 @@ fn replay_plan_and_bundle_for_current_cohort(
     let mut replay_plan = plan.clone();
     let mut replay_bundle = bundle.clone();
     // A fresh-cohort PREDICT/EXPLAIN replay intentionally changes data
-    // relations and therefore the campaign fingerprint below.  Methods HPO
+    // relations and therefore the campaign fingerprint below.  native HPO
     // state is resume-only and remains valid only in the source package used
     // by the training descriptor; it must never be carried into this derived
     // replay bundle or validated against a different cohort.
@@ -3167,11 +3167,11 @@ fn contract_error<T>(message: impl Into<String>) -> Result<T> {
 }
 
 #[cfg(test)]
-mod methods_hpo_resume_state_tests {
+mod native_hpo_resume_state_tests {
     use super::*;
 
     #[test]
-    fn methods_hpo_resume_state_reader_refuses_unknown_legacy_and_noncanonical_json() {
+    fn native_hpo_resume_state_reader_refuses_unknown_legacy_and_noncanonical_json() {
         let unknown = r#"{"schema_version":1,"unknown_resume_side_channel":true}"#;
         assert!(native_hpo_resume_state_from_json(unknown).is_err());
 
@@ -3191,7 +3191,7 @@ mod methods_hpo_resume_state_tests {
     }
 
     #[test]
-    fn methods_hpo_resume_state_reader_refuses_tampered_schema_version() {
+    fn native_hpo_resume_state_reader_refuses_tampered_schema_version() {
         let tampered = r#"{"schema_version":2,"operation_id":"campaign:hpo"}"#;
         assert!(native_hpo_resume_state_from_json(tampered).is_err());
     }
@@ -3486,7 +3486,7 @@ mod cohort_target_claim_tests {
         // package/model or a numerical qualification claim. Saved root/plan
         // topology comes from the genuine owner fixture; no private proof is minted.
         let package = PortablePredictorPackage::from_json(include_str!(
-            "../tests/fixtures/artifact_facets_b1/outputs/ppc.before.json"
+            "../tests/fixtures/contextual_replay_v2/package.json"
         ))
         .unwrap();
         let mut binding = package.output_bindings[0].clone();
@@ -3497,11 +3497,12 @@ mod cohort_target_claim_tests {
         unselected.target_names = vec!["unrelated".into()];
         unselected.binding_fingerprint = unselected.compute_fingerprint().unwrap();
         let mut request = TrainingReplayRequest::from_json(include_str!(
-            "../tests/fixtures/artifact_facets_b1/outputs/replay_request.json"
+            "../tests/fixtures/contextual_replay_v2/predict-request.json"
         ))
         .unwrap();
+        request.output_binding_ids = vec![binding.binding_id.clone()];
         let mut envelopes: BTreeMap<String, ExternalDataPlanEnvelope> = serde_json::from_str(
-            include_str!("../tests/fixtures/artifact_facets_b1/outputs/replay_envelope.json"),
+            include_str!("../tests/fixtures/contextual_replay_v2/predict-envelopes.json"),
         )
         .unwrap();
         for envelope in envelopes.values_mut() {

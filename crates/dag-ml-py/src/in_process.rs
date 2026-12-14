@@ -2369,175 +2369,6 @@ fn run_cv_refit_in_process_impl(
     serde_json::to_string(&run.payload).map_err(py_serde_error)
 }
 
-/// Run a CV + REFIT campaign IN-PROCESS with NO Python callback: every
-/// executable node is a native Methods controller (the n4m role estimators
-/// derived from the configured libn4m's live manifest, plus Methods PLS and
-/// Ridge).
-///
-/// The callback-free twin of [`run_cv_refit_in_process`]: the SAME campaign
-/// compilation, envelope-based data views, variant SELECT, FIT_CV, REFIT and
-/// scoring, with the numeric rows supplied up front.
-///
-/// * `dsl_json` — the executable DSL. Its nodes name methods as
-///   `n4m:<method_id>` operators whose `method_id` parameter is set; they are
-///   resolved through controller manifests derived natively from libn4m.
-/// * `envelope_json` — the [`ExternalDataPlanEnvelope`]. Native Methods
-///   training is target-bound: the envelope must carry its relation, data
-///   content and target content fingerprints.
-/// * `methods_inputs_json` — strict `{node_id.input_name: {sample_ids, x, y,
-///   target_names}}` rows, exactly covering the plan's data bindings; the
-///   scheduler selects rows by identity, never by position.
-/// * `methods_library_path` — the exact absolute libn4m file.
-///
-/// Returns `(payload_json, refit_payloads)`: the payload has the same shape
-/// as [`run_cv_refit_in_process`] plus `refit_artifacts` (the REFIT artifact
-/// records), and `refit_payloads` maps each record's artifact id to its raw
-/// N4ME bytes.
-#[pyfunction]
-#[pyo3(signature = (
-    dsl_json,
-    envelope_json,
-    methods_inputs_json,
-    methods_library_path,
-    selection_metric,
-    resource_limits_json = None,
-    refit = true,
-    refit_top_k = 1,
-))]
-#[allow(clippy::too_many_arguments)]
-pub fn run_cv_refit_methods_in_process<'py>(
-    py: Python<'py>,
-    dsl_json: &str,
-    envelope_json: &str,
-    methods_inputs_json: &str,
-    methods_library_path: &str,
-    selection_metric: &str,
-    resource_limits_json: Option<&str>,
-    refit: bool,
-    refit_top_k: usize,
-) -> PyResult<(String, Bound<'py, pyo3::types::PyDict>)> {
-    #[cfg(not(feature = "methods-optimizer"))]
-    {
-        let _ = (
-            py,
-            dsl_json,
-            envelope_json,
-            methods_inputs_json,
-            methods_library_path,
-            selection_metric,
-            resource_limits_json,
-            refit,
-            refit_top_k,
-        );
-        Err(py_core_error(CoreDagMlError::RuntimeValidation(
-            "Methods CV/REFIT support is absent from this dag-ml binding; install a wheel rebuilt with the `methods-optimizer` feature".to_string(),
-        )))
-    }
-    #[cfg(feature = "methods-optimizer")]
-    {
-        use pyo3::types::{PyBytes, PyDict};
-
-        let (metric, resource_limits) =
-            cv_refit_options(selection_metric, resource_limits_json, refit, refit_top_k)?;
-        let runtime = dag_ml_core::MethodsRuntime::configure(methods_library_path)
-            .map_err(|error| py_core_error(CoreDagMlError::RuntimeValidation(error.to_string())))?;
-        let controller_registry = dag_ml_core::derive_host_controller_registry(
-            &dag_ml_core::methods_estimator_host_controller_specs(&runtime)
-                .map_err(py_core_error)?,
-        )
-        .map_err(py_core_error)?;
-        let envelope: ExternalDataPlanEnvelope =
-            crate::strict_json_input(envelope_json).map_err(py_serde_error)?;
-        let campaign = compile_cv_refit_campaign(dsl_json, envelope, &controller_registry)
-            .map_err(py_core_error)?;
-        crate::training::require_native_methods_controllers(
-            &campaign.plan,
-            "native Methods CV/REFIT",
-        )
-        .map_err(py_core_error)?;
-        let bindings = campaign
-            .plan
-            .node_plans
-            .values()
-            .flat_map(|node_plan| node_plan.data_bindings.iter().cloned())
-            .collect::<Vec<_>>();
-        let inputs = crate::training::parse_strict_json::<
-            BTreeMap<String, crate::training::MethodsTrainingInputJson>,
-        >(methods_inputs_json, "native Methods CV/REFIT input map")?
-        .into_iter()
-        .map(|(key, input)| {
-            Ok((
-                key,
-                crate::training::methods_dataset_from_json(input, false)?,
-            ))
-        })
-        .collect::<dag_ml_core::Result<BTreeMap<_, _>>>()
-        .map_err(py_core_error)?;
-        let data_provider = crate::training::MethodsInputProvider::new(
-            InMemoryDataProvider::with_envelope(
-                ControllerId::new("controller:data.provider").map_err(py_core_error)?,
-                campaign.envelope.clone(),
-            )
-            .map_err(py_core_error)?,
-            &bindings,
-            inputs,
-        )
-        .map_err(py_core_error)?;
-        let mut runtime_controllers = RuntimeControllerRegistry::new();
-        dag_ml_core::register_methods_native_controllers(&mut runtime_controllers, runtime)
-            .map_err(py_core_error)?;
-
-        let (run, payloads) = py
-            .detach(move || {
-                let run = execute_cv_refit(
-                    &campaign,
-                    &runtime_controllers,
-                    &data_provider,
-                    metric,
-                    resource_limits,
-                    refit,
-                    refit_top_k,
-                    campaign.plan.campaign.root_seed.unwrap_or(0),
-                )?;
-                let payloads = run
-                    .refit_artifacts
-                    .iter()
-                    .map(|record| {
-                        let payload = runtime_controllers
-                            .get(&record.controller_id)
-                            .ok_or_else(|| {
-                                CoreDagMlError::RuntimeValidation(format!(
-                                    "REFIT artifact `{}` has no registered native controller `{}`",
-                                    record.artifact.id, record.controller_id
-                                ))
-                            })?
-                            .export_artifact_payload(&record.artifact.id)?
-                            .ok_or_else(|| {
-                                CoreDagMlError::RuntimeValidation(format!(
-                                    "native controller `{}` exported no payload for REFIT artifact `{}`",
-                                    record.controller_id, record.artifact.id
-                                ))
-                            })?;
-                        Ok((record.artifact.id.to_string(), payload))
-                    })
-                    .collect::<Result<BTreeMap<_, _>, CoreDagMlError>>()?;
-                Ok::<_, CoreDagMlError>((run, payloads))
-            })
-            .map_err(py_core_error)?;
-        let mut payload = run.payload;
-        payload["refit_artifacts"] =
-            serde_json::to_value(&run.refit_artifacts).map_err(py_serde_error)?;
-        let refit_payloads = PyDict::new(py);
-        for (artifact_id, bytes) in payloads {
-            refit_payloads.set_item(artifact_id, PyBytes::new(py, &bytes))?;
-        }
-        Ok((
-            serde_json::to_string(&payload).map_err(py_serde_error)?,
-            refit_payloads,
-        ))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     //! Phase 7 (dag-ml part) — operator-SELECT through the DEFAULT in-process binding.
@@ -2654,7 +2485,7 @@ mod tests {
                 controller_id: controller_id.clone(),
                 artifact: ArtifactRef {
                     id: ArtifactId::new("artifact:python.native").unwrap(),
-                    kind: "n4m_model".to_string(),
+                    kind: "example_model".to_string(),
                     controller_id: controller_id.clone(),
                     backend: None,
                     uri: None,
@@ -4221,7 +4052,8 @@ mod tests {
             // The controller manifest admits the procedure before dispatch.
             let mut admitting: serde_json::Value =
                 crate::strict_json_input(&terminal_predict_manifest_json()).unwrap();
-            admitting[0]["terminal_procedures"] = serde_json::json!(["n4m:utilities.hotelling_t2"]);
+            admitting[0]["terminal_procedures"] =
+                serde_json::json!(["example:utilities.hotelling_t2"]);
             let admitting = admitting.to_string();
             let refit_with = |dsl: &serde_json::Value,
                               callback: &Py<TerminalPredictCallback>,
@@ -4272,7 +4104,7 @@ mod tests {
             dsl["steps"][0]["data_output_ports"] =
                 serde_json::json!([{"name": "x_transformed", "representation": "tabular_numeric"}]);
             dsl["steps"][0]["terminal_procedures"] = serde_json::json!([{
-                "name": "t2", "operator": "n4m:utilities.hotelling_t2",
+                "name": "t2", "operator": "example:utilities.hotelling_t2",
                 "input_port": "x_transformed", "params": {"n_components": 2}
             }]);
             let host = callback(false);
@@ -4307,7 +4139,7 @@ mod tests {
             assert_eq!(record["data_identities"], package["data_identities"]);
             let result = &record["procedure_results"][0];
             assert_eq!(result["phase"], "REFIT");
-            assert_eq!(result["operator"], "n4m:utilities.hotelling_t2");
+            assert_eq!(result["operator"], "example:utilities.hotelling_t2");
             assert_eq!(result["input_port"], "x_transformed");
             assert_eq!(result["params"], serde_json::json!({"n_components": 2}));
             assert_eq!(

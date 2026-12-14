@@ -107,7 +107,7 @@ only for the invocation that produced it and is never package evidence.
 
 ## Terminal procedures
 
-A `model` step can declare `terminal_procedures`: catalog Methods generic
+A `model` step can declare `terminal_procedures`: generic
 procedures (diagnostics, utilities) run on one of its terminal data ports. A
 `chart` step can declare them on its raw Data input instead (see
 [Model-free procedures on raw input](#model-free-procedures-on-raw-input)). For
@@ -115,12 +115,12 @@ example:
 
 ```json
 "data_output_ports": [{"name": "x_transformed", "representation": "tabular_numeric"}],
-"terminal_procedures": [{"name": "hotelling_t2", "operator": "n4m:utilities.hotelling_t2",
+"terminal_procedures": [{"name": "hotelling_t2", "operator": "example:utilities.hotelling_t2",
                          "input_port": "x_transformed", "params": {"n_components": 3}}]
 ```
 
 DAG-ML does not compute procedures and does not read feature values. The host
-controller that owns the input buffer runs the procedure through its Methods
+controller that owns the input buffer runs the procedure through its backend
 binding. The core then validates the typed result, binds it to the stage and
 dataset identity, and records it. The protocol reuses the terminal data output
 selection described above.
@@ -152,13 +152,7 @@ selection described above.
   refuses a declared procedure that its node controller does not admit, before
   any task is dispatched (`terminal procedure ... is not admitted by
   controller`). The field is omitted when empty, so a controller admits
-  nothing by default. A host derives the list from the Methods manifest that it
-  loaded with `n4m_terminal_procedure_refs` (Python and WASM:
-  `n4m_terminal_procedure_refs_json`). The function admits a method only when
-  its `kind` is `procedure`, its roles include `generic`, and every declared
-  input is `none` or `optional`, so the method needs only X. A manifest entry
-  without `kind` or `inputs` is not admitted. DAG-ML does not load Methods, so
-  the admission is only as current as the manifest that the host supplies.
+  nothing by default. The host supplies the exact list for its loaded backend.
 - **Request.** Only an initial full-refit capture or replay selects procedures,
   in REFIT and PREDICT. The capture requests every procedure bound by the
   package. A replay requests only the procedures named in its `output_ids`.
@@ -168,7 +162,7 @@ selection described above.
   `NodeResult.procedure_results` entry, and nothing else:
   `{port_name, sample_ids, outputs}`. `sample_ids` are the input rows: the
   package `training_sample_ids` in REFIT, and the cohort
-  `physical_sample_ids` in PREDICT, in order. `outputs` are the native Methods
+  `physical_sample_ids` in PREDICT, in order. `outputs` are the native backend
   result entries, kept in native order and never flattened. Each entry has a
   unique ASCII `name` matching `^[A-Za-z_][A-Za-z0-9_.]*$` (at most 128 bytes)
   and one of these kinds:
@@ -316,8 +310,8 @@ A diagnostic often observes the declared input itself, with no model. A
 declare terminal procedures whose `input_port` is its Data input `x`:
 
 ```json
-{"kind": "chart", "id": "chart:diagnostic", "operator": {"type": "MethodsDiagnosticChart"},
- "terminal_procedures": [{"name": "diagnostic", "operator": "n4m:utilities.hotelling_t2",
+{"kind": "chart", "id": "chart:diagnostic", "operator": {"type": "ExampleDiagnosticChart"},
+ "terminal_procedures": [{"name": "diagnostic", "operator": "example:utilities.hotelling_t2",
                           "input_port": "x", "params": {"n_components": 2}}]}
 ```
 
@@ -380,62 +374,11 @@ fitted state:
   through each result's `sample_ids`, and expect last-ulp differences in
   reductions.
 
-Archived Methods qualification cases are Core `.n4a` containers whose
-`dataset.json` holds only `fit.x` and its sample IDs. The reference harness
-records their content as follows. `data_content_fingerprint` is the dataset
-artifact identity fingerprint (`sha256.raw.v1` of `dataset.json`, schema
-`nirs4all-methods.pipeline-qualification.dataset`). `schema_fingerprint` and
-`plan_fingerprint` are canonical JSON SHA-256 values that the harness declares
-from the artifact schema, the `fit.x` field, dtype and width, and the
-container member view. No DMD producer emits envelopes for `.n4a` datasets
-yet. The target is `null`. The archived SDK result fields are a projection of
-the native outputs: same-named fields must be bit-equal, and the harness
-reports renamed fields (for example `t2` for `hotelling_t2`, `lof_values` for
-`lof`) with the native output each one equals.
-
-Without `role_inputs`, a procedure receives only the input port matrix. It
-receives no `y`, groups, axis, target domain or fold ids. Manifest admission
-refuses a Methods procedure that requires one of these before dispatch. A
-controller that admits one anyway gets a native Methods refusal, for example
-`missing required fit input 'y'`. Such a procedure describes only the rows of
-its invocation: the training rows in REFIT, and the cohort in PREDICT. For
-example, a PREDICT Hotelling T² is computed on the cohort's own decomposition.
-A chart procedure that scores rows against a separate reference population
-binds it explicitly as a reference role (next section).
-
-**Runtime identity.** Methods results depend on the loaded library (revision,
-build options, BLAS). The reference host declares as `controller_version` the
-library that its binding actually loaded:
-`n4m-abi-<abi>+methods-<version>+rev.<git revision>+lib-sha256.<file digest>`.
-The version enters the controller manifest, and therefore the plan, package
-and record fingerprints. The host refuses a task whose signed
-`controller_version` differs from its loaded runtime, and a state hydration
-whose fitted runtime differs. A re-fit that honestly declares another runtime
-has another recipe, so it is refused as a reproduction. Only the host knows
-which library it loaded, so this check belongs to the host: DAG-ML compares
-identities but cannot inspect a library. A host that misreports its runtime
-is outside what DAG-ML can detect.
-
-`examples/adapters/methods_procedure_python_controller.py` is the reference
-Python host. `benchmarks/cross_binding/qualify_terminal_procedures_python.py` in the Methods repository qualifies it live
-against a pinned Methods library. It covers the results-only archive, a cold
-re-fit in a fresh process, a runtime swap and the review counterexamples.
-`benchmarks/cross_binding/qualify_raw_procedures_python.py` in the Methods repository qualifies model-free chart
-procedures on archived raw-input `.n4a` cases: no fit, fit-free packages, a
-results-only cold re-fit in a fresh process, a self-referenced PREDICT replay
-(bit-equal to a direct Methods call in cohort order, and to the REFIT result
-only for the canonical-order cases), and capability refusals.
-`examples/fixtures/training/initial_full_refit_procedure_record.v1.json`
-(generated by `scripts/generate_initial_refit_procedure_fixture.py`) is the
-synthetic cross-binding fixture. Its `procedure_only` section holds a
-model-free chart capture, and its `procedure_reference` section a chart
-capture with a bound reference role.
-
 ### Reference roles on a chart procedure
 
-Some Methods procedures take a second population: the reference that the
+Some backend procedures take a second population: the reference that the
 procedure fits on or compares against, while the procedure rows are only
-scored. Methods names this input role `target_domain` (`X_target` in its
+scored. The chart names this input role `target_domain` (`X_target` in its
 Python binding). A chart procedure binds it explicitly; nothing is inferred
 from names, positions or the training rows.
 
@@ -450,19 +393,12 @@ from names, positions or the training rows.
   equal to `input_port`, or a port that is not a Data input of the chart is
   refused when the graph is compiled or validated.
 - **Admission.** `ControllerManifest.terminal_procedure_roles` maps each
-  admitted `n4m:<method_id>` to its routable roles, `required` or `optional`.
+  admitted `example:<method_id>` to its routable roles, `required` or `optional`.
   A procedure that declares `role_inputs` must be listed there with each bound
   role, and every `required` role must be bound; otherwise planning refuses it
   before dispatch. A procedure without `role_inputs` keeps the X-only
   `terminal_procedures` admission, so a procedure whose reference is required
-  cannot run without it. `n4m_terminal_procedure_role_refs` derives the
-  candidates from a Methods manifest: generic procedures whose only non-`none`
-  inputs are routable roles. A host keeps only the procedures whose reference
-  semantics it has established. The reference Python host admits
-  `diagnostics.local_density`, `diagnostics.pca_reference_qc` and
-  `diagnostics.spectral_reference_qc`; it excludes `utilities.transfer_metrics`,
-  whose Procrustes and trustworthiness metrics pair source and target rows by
-  position, which an identity-addressed disjoint reference cannot express.
+  cannot run without it.
 - **Binding (REFIT).** The caller supplies each reference population by
   requirement key (`<chart>.<port>`): its own V1 envelope, which must match
   the port's data binding and attest its relations and data content, with no
@@ -475,7 +411,7 @@ from names, positions or the training rows.
 - **Dispatch.** The chart task carries `role_inputs` in its
   `NodeTask.terminal_procedures` entry and a `data:<port>` view holding the
   reference rows in the bound order. The reference binding takes no part in
-  the node's training relations. The host passes those rows as the Methods
+  the node's training relations. The host passes those rows as the backend
   role input and reports them, in the order it used, as
   `NodeResult.procedure_results[].role_sample_ids` (exactly the requested
   roles, non-empty, unique, disjoint from `sample_ids`).
@@ -505,24 +441,11 @@ record with `validate-procedure-record`. A chart's reference port is served only
 in a no-fold REFIT or PREDICT from an explicitly bound reference. Admission
 rejects inputs outside the chart profile, such as sample weights or blocks.
 
-`benchmarks/cross_binding/qualify_reference_procedures_python.py` in the Methods repository qualifies the archived Methods
-`.n4a` cases whose only auxiliary input is `auxiliary.target_domain`. The
-archive stores no reference sample IDs, so the harness declares them
-(`<case>-target_domain-<i>`, 1-based archived row order) and puts this rule
-into the reference plan fingerprint. The reference schema fingerprint names
-the `auxiliary.target_domain` field. For each case it checks the REFIT result
-bit for bit against a direct Methods call `run(X, X_target=R)` and the
-archived SDK fields, a byte-identical cold re-fit in a fresh process (also
-validated by the CLI), fit-free PREDICT replays of the full query cohort and a
-strict subset against the recorded reference, and the negative controls
-above. Per-sample agreement of row outputs across the two cohorts is recorded
-as an observation, not a contract: Methods declares no row axis.
-
 ### Target role on a chart procedure
 
-Supervised Methods procedures (for example `diagnostics.regression_metrics`,
+Supervised backend procedures (for example `diagnostics.regression_metrics`,
 `diagnostics.pls_diagnostics`, `diagnostics.approximate_press` or
-`utilities.moments`) take the target `y` of the rows they describe. Methods
+`utilities.moments`) take the target `y` of the rows they describe. The backend
 pairs `y` with `X` row for row, so the target is not a separate population:
 it is the target of the procedure rows.
 
@@ -534,12 +457,7 @@ it is the target of the procedure rows.
   "x_reference"}`: PLS is fitted on `x` and `y`, and the reference rows are
   monitored against its control limits.
 - **Admission.** `ControllerManifest.terminal_procedure_roles` lists `y` like
-  any routable role; `n4m_terminal_procedure_role_refs` derives the
-  candidates whose only non-`none` inputs are routable roles (`y`,
-  `target_domain` and the row-paired roles below). A procedure
-  whose manifest also lists another input (`sample_weight`, `fold_ids`,
-  `axis`, ...) as `required` or `optional` is not derived, so no host
-  silently drops an input.
+  any routable role. The controller must admit every input required for execution.
 - **Target proof (REFIT).** The training envelope of the input must attest
   `target_content_fingerprint`; the capture refuses an input read with a
   target role without it (`requires an attested target content
@@ -547,7 +465,7 @@ it is the target of the procedure rows.
   `input_data_identities` entry lost it. The input identity carries the proof.
 - **Dispatch.** The task carries `role_inputs: {"y": "x"}` and no extra view.
   The host reads the targets of the `data:x` rows from its own target store,
-  by sample ID and in the row order of the view, passes them as the Methods
+  by sample ID and in the row order of the view, passes them as the backend
   `y` input (a matrix, one row per procedure row) and reports
   `role_sample_ids.y`: the rows whose targets it passed, which must equal
   `sample_ids` in order. A host without a target for a row refuses the task;
@@ -564,34 +482,25 @@ it is the target of the procedure rows.
   without it keep their bytes and fingerprints; 0.8.0 candidate readers that
   only know `target_domain` refuse a `y` key.
 
-Scope. The target role needs no extra binding, so the core checks run in
-every entry point that executes a chart procedure; the qualified route is the
-PyO3 in-process REFIT and replay with the reference Python host and the
-Octave procedure profile (`benchmarks/cross_binding/qualify_procedure_roles_hosts.py` in the Methods repository).
-Hosts must admit the role in their manifest: the reference Python host, the
-Octave and R procedure profiles and the WASM chart host (in role mode, see
-"WASM host") do; a host whose manifest admits no role refuses a declaration
-that binds one at planning.
-
 ### Feature coordinates on a chart procedure
 
 A chart that uses the feature coordinates of its raw input declares
 `role_inputs: {"axis": "x"}`, using the actual name of its input port.
 The host reads one finite binary64 coordinate per column, in the same order as
-the feature matrix. It forwards those values to Methods in the unit declared by
+the feature matrix. It forwards those values to the backend in the unit declared by
 the input and expected by the operator. For example, the Signal Type Detector
 reads wavelengths in nanometres.
 
 The role adds no Data port. The bound input's content fingerprint covers the
 coordinates alongside the feature rows. The controller admits `axis` in
 `terminal_procedure_roles` and refuses a missing or misaligned axis before
-calling Methods. A feature axis has no entry in `role_sample_ids`. REFIT and
+calling the backend. A feature axis has no entry in `role_sample_ids`. REFIT and
 PREDICT each use the axis of their respective input. A replay source must
 provide those coordinates along with its rows.
 
 ### Row-paired int64 roles on a chart procedure
 
-Statistical Methods procedures such as `diagnostics.adjusted_rand_index`,
+Statistical backend procedures such as `diagnostics.adjusted_rand_index`,
 `diagnostics.cluster_jaccard_matrix`, `diagnostics.permanova`,
 `diagnostics.permdisp`, `diagnostics.energy_distance`,
 `diagnostics.group_means`, `diagnostics.variance_components` and
@@ -599,7 +508,7 @@ Statistical Methods procedures such as `diagnostics.adjusted_rand_index`,
 of the rows they describe: `labels` (the first operand: a class, factor, term
 or partition) and `groups` (the second: a group, stratum, condition or
 partition). `fold_ids` records the fold assignment of each calibration row
-for a procedure such as `aom_pop.aom_chain_scores`. These values belong to
+for a cross-validated procedure. These values belong to
 the procedure rows, row for row;
 unlike the target, they are typed integers that must never pass through
 binary64, and no envelope field attests them. They are therefore bound as
@@ -615,10 +524,9 @@ explicit typed inputs of their own.
   `y` (`diagnostics.factor_association_exact` binds `{"y": "x", "labels":
   "x_labels"}`).
 - **Admission.** `ControllerManifest.terminal_procedure_roles` lists
-  `labels`, `groups`, and `fold_ids` like any routable role. `n4m_terminal_procedure_role_refs`
-  derives them from the Methods manifest.
+  `labels`, `groups`, and `fold_ids` like any routable role.
 - **Paired target domain.** Transfer Metrics compares corresponding
-  observations in two feature matrices. Its Methods operand `X_target`
+  observations in two feature matrices. Its backend operand `X_target`
   is exposed in the chart as `paired_target_domain` on a separate
   `tabular_numeric` port, with the same feature width as the primary
   matrix. The host joins by sample ID. The binding, record and replay
@@ -640,7 +548,7 @@ explicit typed inputs of their own.
   that the view rows equal the procedure rows in order.
 - **Dispatch.** The host reads one exact signed int64 value per row of the
   `data:<port>` view from its typed source, by sample ID, passes them as the
-  corresponding Methods operand and reports `role_sample_ids.<role>`,
+  corresponding backend operand and reports `role_sample_ids.<role>`,
   which must equal `sample_ids` in order. A host without a value for a row, or
   with a non-integer source, refuses the task.
 - **Record.** The package and record list each paired input in
@@ -656,206 +564,6 @@ explicit typed inputs of their own.
   `terminal_procedure_roles` maps (their schemas add them to the key enums).
   Other packages, records, tasks and results keep their bytes and
   fingerprints.
-
-Scope. The qualified route is the PyO3 in-process REFIT with the reference
-Python host, the Octave procedure profile and the R procedure profile
-(`benchmarks/cross_binding/qualify_procedure_paired_roles_hosts.py` in the Methods repository). Both process profiles
-read each paired port from a closed `paired.<port>` source (sample IDs and an
-`int64-le` sidecar bound by shape and SHA-256). Octave passes the values to
-`n4m.procedure` as the `labels`/`groups` aux operands; R converts each 8-byte
-value to its exact signed decimal text (never through a double) and passes it
-to the Methods R binding's `n4m_run_typed` (Methods commit c6291441 and later
-accept signed decimal int64 text for these roles). The WASM REFIT entry
-`execute_initial_full_refit_with_procedure_references_json` supplies the paired
-inputs, and the WASM chart host passes the values to Methods as `BigInt64Array`
-(see "WASM host"); The Methods qualification driver runs the same cases there. The CLI process REFIT and the C ABI do not supply role inputs, so
-a declaration that binds one is refused for them.
-
-### R and Octave hosts
-
-The R and Octave Methods adapters implement the same model-free chart path
-over the published JSONL process frames. A controller manifest whose
-`operator_kind` is `chart` selects the procedure profile of
-`examples/adapters/octave_methods_roles_adapter.m`
-(`controller:methods.octave.diagnostic-chart`) or
-`examples/adapters/r_methods_multimodal_adapter.R`
-(`controller:methods.r.diagnostic-chart`). Each profile:
-
-- reads one named source as an exact SHA-256-bound row-major binary64
-  sidecar, so any value, non-finite included, reaches Methods unchanged;
-- joins the task's `data_views` rows to that source by sample ID, and refuses
-  an unknown sample ID, an input port other than `x`, a procedure missing from
-  its manifest, a fit phase, an artifact or prediction input, and a task signed
-  for another Methods runtime;
-- runs each requested procedure once on those rows and returns the native
-  entries, in native order, as typed `procedure_results`, with a passthrough
-  `x_out` data handle and no artifact, prediction or target;
-- writes every double itself, with 17 significant digits and the `NaN`,
-  `Infinity` and `-Infinity` tokens, and an int64 beyond 2^53 - 1 as its
-  decimal string.
-
-An Octave entry point can explicitly supply a `host_procedures` struct with
-raw-input operator IDs, a synchronous `run(operator, params, X)` handler and
-the SHA-256 of the executing adapter. Each operator must appear in the signed
-manifest. The handler returns the same typed entries as the Methods procedure
-binding. The controller adds the adapter digest to its version for REFIT and
-replay.
-
-The Octave profile also routes the named roles of a chart procedure that its
-manifest admits in `terminal_procedure_roles`. Its configuration may add
-`targets` (`{sample_ids, rows}`, a binary64 sidecar of one target row per
-sample ID) and `references` (`{<port>: {source_id, sample_ids, rows}}`).
-For `y` it requires the role to name the input port `x`, passes the targets
-of the `data:x` rows by sample ID and in view order as the Methods `Y`, and
-refuses a row without a target. For `target_domain` it requires exactly the
-views `data:x` and `data:<port>` of the declared ports, joins the reference
-rows by sample ID from that port's source, refuses an overlap with the
-procedure rows and passes them as the Methods reference (`X_target`). It
-reports `role_sample_ids` and adds the role matrices' digests to its
-lifecycle audit.
-
-The R profile routes the target and the row-paired roles that its manifest
-admits in `terminal_procedure_roles` (a manifest that admits another role,
-such as `target_domain`, is refused at start). Its configuration may add
-`targets` (`{sample_ids, encoding, file, shape, sha256}`, a binary64 sidecar
-of one target row per sample ID) and `paired` (`{<port>: {source_id,
-sample_ids, encoding: "int64-le", file, shape: [n, 1], sha256}}`). It requires
-exactly the views `data:x` and `data:<port>` of the requested role ports. For
-`y` it passes the targets of the `data:x` rows by sample ID and in view order.
-For `labels`/`groups` it requires the role view rows to equal the procedure
-rows in order, joins each value by sample ID (a row without a value is
-refused) and passes its exact decimal text. It reports `role_sample_ids` and
-audits `y_sha256` and `<role>_int64_sha256` (the little-endian bytes of the
-values it passed).
-
-Each host states the runtime it loaded as `controller_version`, read from the
-library file it mapped (`/proc/self/maps`, so Linux only) and the binding:
-
-- R: `n4m-abi-<abi>+methods-<version>+rev.<git revision>+lib-sha256.<file digest>`,
-  the same string as the Python reference host;
-- Octave: `n4m-abi-<abi>+methods-<version>+lib-sha256.<file digest>`. The
-  Octave binding exposes no git revision, so the file digest names the build.
-
-Binding constraints found by the qualification:
-
-- The Methods R binding's `n4m_run` returns int32 vectors, int64 vectors and
-  scalars all as R doubles, so the native kind, which the result fingerprint
-  binds, is not recoverable from it. The R profile therefore requires the
-  Methods R package's `n4m_run_typed` (Methods commit 7381cf8e and later),
-  which reads the same generic C ABI result and returns each entry with its
-  native kind: double matrices with their shape, scalars without `dim`, int32
-  vectors as R integers and int64 vectors as exact decimal text. It refuses to
-  start with a Methods R package that lacks it. The adapter loads no native
-  code of its own; its runtime acknowledgement names the Methods R package
-  version and the digest of its binding (`methods_r_binding_sha256`). An
-  earlier revision of this profile used a temporary C transport of its own.
-- The Octave profile requests `n4m.procedure(..., 'typed')`. This preserves
-  the distinction between a scalar and a 1×1 `double_matrix` in the result
-  fingerprint, including one-sample T² and one-component PRESS results.
-- Octave 10.3 `jsondecode` is not correctly rounded, and `jsonencode` writes
-  `-0`, `1e-20` and `1e300` as `0`, `0` and `-9223372036854775808`. The
-  Octave profile therefore re-reads each parameter number token with the C
-  library parser and formats its outputs itself.
-
-`benchmarks/cross_binding/qualify_procedure_hosts_r_octave.py` in the Methods repository qualifies both hosts against the
-archived Python raw-input bundles on the same Methods library. For every case
-it runs the recipe with the host controller through the DAG-ML initial full
-refit and requires:
-
-- a fit-free package with the Python `input_data_identities`;
-- the Python typed outputs and `result_fingerprint`;
-- in a fresh process with a new host process, a cold re-execution that DAG-ML
-  validates against the archived package and record;
-- a self-referenced PREDICT replay equal to a direct Methods call in cohort
-  order.
-
-`record_fingerprint` is not compared across hosts, because the controller
-identity is part of the plan. These hosts send no auxiliary Methods role
-(`y`, labels, sample weights, groups, feature groups, blocks, axis, target
-domain or `X_target`, fold ids). For example, LOF novelty is refused natively
-for its missing `X_target`; reference roles are bound only through the Python
-host so far. Augmented relation rows have not been exercised.
-
-### WASM host
-
-`dag-ml-wasm/n4m-procedure-chart` (`bindings/js/n4m_procedure_chart.mjs`) is
-the same chart profile for the synchronous WASM `js_invoke` callback
-(`controller:methods.wasm.diagnostic-chart`). It is constructed with a loaded
-`@nirs4all/methods` module, the SHA-256 of the `n4m.wasm` bytes that module
-instantiated, and one raw source `{sourceId, sampleIds, matrix}` (row-major
-`Float64Array`). It applies the R/Octave rules above: it joins rows by sample
-ID, refuses the same tasks, runs each admitted procedure once on the rows, and
-returns the native entries in native order with their native kind and a
-passthrough `x_out` handle. Its `manifest(dagMl)` admits procedures through
-`n4m_terminal_procedure_refs_json` on the loaded Methods manifest, and a
-parameter reaches Methods only with its manifest JSON type (no coercion).
-
-- **Runtime identity.** `controller_version` is
-  `n4m-abi-<abi>+methods-<version>+rev.<git revision>+lib-sha256.<n4m.wasm digest>`,
-  the Python form with the digest of the WASM module. Only the host knows
-  those bytes, so the caller states the digest.
-- **Typed results.** The host takes the entries from the Methods JS owner
-  reader `NativeProcedure.runTyped()`: native order and kind, double matrices
-  with their native shape, int64 values as exact `BigInt`. It reads no result
-  C ABI itself and refuses a Methods module without that reader. Its wire
-  text keeps `-0.0`, writes `NaN`, `Infinity` and `-Infinity` as tokens, and
-  writes an int64 beyond 2^53 - 1 as decimal text.
-- **Lineage.** A lineage `record_id` longer than 128 bytes becomes
-  `lineage:methods-procedure-chart:<sha256>`; it needs the synchronous
-  `digest` option.
-- **Role inputs.** With the `targets` option (`{sampleIds, matrix}`), the
-  `paired` option (`{[port]: {sampleIds, values: BigInt64Array}}`) and
-  `manifest(dagMl, inputPorts)` (the chart node's compiled input ports), the
-  manifest declares those ports and admits in `terminal_procedure_roles` the
-  procedures of `n4m_terminal_procedure_role_refs_json` whose roles are only
-  `y`, `labels` and `groups`. A request then reads `y` as the targets of its
-  own rows and each `labels`/`groups` port from its `data:<port>` view, whose
-  rows must equal the procedure rows in order; values are joined by sample ID
-  (a row without a value is refused) and reach `runTyped(X, y, {labels,
-  groups})` without conversion. The result reports `role_sample_ids`. Without
-  `inputPorts` the manifest, and every X-only chart, is unchanged. The paired
-  inputs are supplied to
-  `execute_initial_full_refit_with_procedure_references_json(plan, manifests,
-  envelope, training_sample_ids, procedure_references, package_id, run_id,
-  root_seed, js_invoke)` (the PyO3 `procedure_references_json` map), and
-  `execute_initial_full_refit_json` keeps supplying none. Role inputs are
-  qualified in REFIT; the WASM replay entry binds none.
-
-Two WASM entry points keep the exact owner texts. JavaScript would otherwise
-retype them (`0.0` becomes `0`), which gives another TCV1 identity:
-
-- `build_explicit_phase_plan_json(dsl, envelope, manifests, phase,
-  training_sample_ids?)` plans the exact DSL text through the core
-  `build_explicit_phase_plan`. The PyO3 in-process phase uses the same
-  function: plan `plan:<dsl id>:<phase>`, REFIT
-  `explicit_training_sample_ids`, data-aware fan-out, resolved choices, one
-  variant, no REFIT split. Compiling the graph and re-sending it from
-  JavaScript values would change the recipe identity of any integer-valued
-  double parameter. A recipe authored as a JavaScript object has already lost
-  that typing, so it is another recipe than the same Python DSL.
-- The `execute_initial_full_refit_json` outcome adds `procedure_record_json`,
-  the exact record text, next to the parsed `procedure_record`. Store and
-  validate this text.
-
-`scripts/test_wasm_n4m_procedure_chart.mjs <package> <Methods JS dist>` checks
-the host against real Methods WASM. It plans the typed fixture
-`examples/fixtures/training/explicit_phase_chart_recipe.v1.json`, runs REFIT,
-compares the record with a direct Methods call, replays PREDICT with a bounded
-lineage id, and checks the host refusals.
-The Methods qualification driver
-`benchmarks/cross_binding/qualification_drivers/wasm_procedure_chart_roles.mjs`
-runs request-described roles through the same host and REFIT entry.
-`nirs4all-core` composes this host in
-its WASM procedure-chart workflow and holds the Core-vs-Python parity fixture.
-
-A host can also supply `hostProcedures` with a SHA-256 of its loaded adapter
-module and a table of synchronous Methods handlers. This supports public
-Methods APIs outside the generic procedure registry, such as masked
-Preflight summaries. A handler receives the recipe parameters, the chart's
-ordered input matrix and its sample IDs, and returns typed result fields.
-The host declares each operator in its controller manifest and includes the
-adapter digest in the controller version used for REFIT and replay. A host
-adapter cannot replace an operator already declared by the Methods manifest.
 
 ## Raw-artifact callback protocol for C and WASM hosts
 
@@ -882,3 +590,5 @@ SHA-256 `content_fingerprint`, even if a caller recomputes the outer package
 fingerprint. The ordinary `NodeTask`/`NodeResult` callback protocol remains unchanged for
 non-raw artifacts. Controllers that do not support raw payload operations
 should return a validation error; the package capture or replay then fails.
+
+[Core](https://github.com/GBeurier/nirs4all-core) owns native controllers, binary inspection and numerical execution.

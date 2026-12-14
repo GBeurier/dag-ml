@@ -3,15 +3,15 @@
   "pack_id": "dag-ml.training-replay-contracts.v1",
   "mode": "current",
   "base_pack_id": "dag-ml.training-contracts.v1",
-  "base_pack_sha256": "4b96e81710f9fdaec8728b49571d8e28de3fa3f57f175ef4137d94c2702169dd",
-  "base_pack_checksum": "1f886a2361756b97f349e6cdc2b565f2350e192e55c29fee2e468e9c23567449",
+  "base_pack_sha256": "957b3de02a55f45fd0be2d1dc36855902afa5cc8004cc23856e8e30a9a65dcd1",
+  "base_pack_checksum": "d55de1b7fead419c4c9c5f2312d231785709dd4928665f5e03bb552473976a9b",
   "base_pack_mode": "current",
   "hash_algorithm": "sha256-file-bytes",
   "canonical_profile": "DAG-ML TCV1",
   "artifacts": [
     {
       "path": "docs/contracts/abi_snapshot.v1.json",
-      "sha256": "700c3d1193b7887ca36a5a335b7cb4344d3b928499183c6e9c2a110d10d086c9",
+      "sha256": "3f71bb05185e8643394f14404eaf4a7be6b7b5a2965f649b41e2001aa95305f5",
       "kind": "base_c_abi_snapshot"
     },
     {
@@ -81,12 +81,12 @@
     },
     {
       "path": "docs/contracts/execution_bundle.schema.json",
-      "sha256": "27c85b126bf14f71cb302cb141b6c7385a27bbe43ff6aadc9c54826056715b9d",
+      "sha256": "6716747d52bd328da1ba6096857990251e5d58ea8f64d7b74f610fdc216ebad5",
       "kind": "base_schema_dependency"
     },
     {
       "path": "docs/contracts/execution_bundle.v2.schema.json",
-      "sha256": "48f958cf04da93875c0b06006dfb1caecd829c472788e88f6b411150f35ec709",
+      "sha256": "3edf3ac7384f33e00d4e9cee5e119d31ffd2d5682d8dd454905dd3ed1f484d80",
       "kind": "schema"
     },
     {
@@ -116,7 +116,7 @@
     },
     {
       "path": "docs/contracts/host_hpo_search_request.schema.json",
-      "sha256": "383ae8b2670f708fc724c12a5c801ae0974f554fe0ba95548c666c5cd028ffe7",
+      "sha256": "112524b04237727c5887529442325db4eca6005fde63b43f4f7302a0c2ea24bd",
       "kind": "base_host_hpo_search_schema"
     },
     {
@@ -176,7 +176,7 @@
     },
     {
       "path": "docs/contracts/node_result.schema.json",
-      "sha256": "b6b3cac5fbcb2311ddc06aa30c7b81816dbd4de04224f057ce478739fe81f521",
+      "sha256": "fac9b5095a88b887a08828d4191138e7b6e8693aaf601137799c8fb33befcba3",
       "kind": "base_schema_dependency"
     },
     {
@@ -186,7 +186,7 @@
     },
     {
       "path": "docs/contracts/node_task.schema.json",
-      "sha256": "1c0d326fd0fd9cebdb516e1406e4c26dee5f718e72262581b39d9ca31cd4b7f5",
+      "sha256": "31507806e35ded270ff06d35edea0be67b1e6b0fe56234a3f6c11b8f4c3b1ea7",
       "kind": "base_schema_dependency"
     },
     {
@@ -206,7 +206,7 @@
     },
     {
       "path": "docs/contracts/pipeline_dsl.schema.json",
-      "sha256": "671ba5d75a673326be42ee59896be7b45ac84c3dd6778ab8939392ae480773af",
+      "sha256": "4175260bdd9c394407d7f3ec30b9873313fb9824f1df314ed26794c6b7caeb21",
       "kind": "base_schema_dependency"
     },
     {
@@ -241,7 +241,7 @@
     },
     {
       "path": "docs/contracts/realization_evidence.v1.schema.json",
-      "sha256": "86c19511b6409f237cca7e81c22f68b418cd7d1f0897338c24e032d7fdfd0070",
+      "sha256": "ef1a16d1d7b58c13ad7b11eec61caa598587e57e29d0736f108c5704f47ff2a3",
       "kind": "base_schema_dependency"
     },
     {
@@ -281,7 +281,7 @@
     },
     {
       "path": "docs/contracts/training_contract_conformance_pack.v1.json",
-      "sha256": "4b96e81710f9fdaec8728b49571d8e28de3fa3f57f175ef4137d94c2702169dd",
+      "sha256": "957b3de02a55f45fd0be2d1dc36855902afa5cc8004cc23856e8e30a9a65dcd1",
       "kind": "base_conformance_pack"
     },
     {
@@ -506,7 +506,7 @@
     },
     {
       "path": "parity/training/generate_training_replay_fixtures.py",
-      "sha256": "61f581155cc2f349f6bb5353122b69f7efcbc6abea06fb2aed89dcd771238592",
+      "sha256": "a188257974c5f5b9ce28fdc8c5d97ee0ed98843037fdd6c986dd3b33ece4aef3",
       "kind": "generator"
     },
     {
@@ -521,7 +521,7 @@
     },
     {
       "path": "parity/training/tests/test_training_replay_contracts.py",
-      "sha256": "42c51ad1e245ae8ea7092781481df028dfb4716e70d5a0061670bf613d918f10",
+      "sha256": "96d3134c3dd63cb39e2572f56ef40d6017b5a21ea805a89211907755b30d6551",
       "kind": "test"
     },
     {
@@ -606,5 +606,5 @@
     "d4_replay_legacy_wrapper_rejects_explicit_port",
     "d4_score_set_v2_duplicate_port_aware_key"
   ],
-  "pack_checksum": "fe12df6dd16571e4a9773f1f75058440d75e183174c899b97ff0c37f517e4d57"
+  "pack_checksum": "98da2158fddf8bb2821df43a085a22aa850e7aca7a1c722870ee4e481bba3a02"
 }

@@ -108,3 +108,5 @@ accepted and cannot be bypassed by this decision.
 required split-regression conformal integration, and all R2/R3 cutover work
 consume this decision. Any exception must be recorded as a new ADR and
 reflected in the ecosystem capability ledger and aggregation lock.
+
+> 2026-12-14 ownership update for DAG-ML 0.10. [Core](https://github.com/GBeurier/nirs4all-core) owns native controllers, binary inspection and numerical execution. The decision above records the architecture at the time.

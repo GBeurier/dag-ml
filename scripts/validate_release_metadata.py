@@ -290,20 +290,20 @@ def validate_ci(repo: Path) -> None:
     )
     require(
         f'RUST_ORACLE_TOOLCHAIN: "{EXPECTED_ORACLE_TOOLCHAIN}"' in workflow,
-        "CI must pin the historical Core oracle toolchain",
+        "CI must pin the all-targets toolchain",
     )
     oracle_job = re.search(
         r"(?ms)^  oracle-targets:\n(.*?)(?=^  [\w-]+:\n|\Z)", workflow
     )
-    require(oracle_job is not None, "CI must retain all historical oracle targets")
+    require(oracle_job is not None, "CI must retain all binding targets")
     oracle_source = oracle_job.group(1)
     require(
         "toolchain: ${{ env.RUST_ORACLE_TOOLCHAIN }}" in oracle_source,
-        "CI must use the historical Core oracle toolchain for all targets",
+        "CI must use the all-targets toolchain for all targets",
     )
     require(
         "run: cargo check --workspace --all-targets --locked\n" in oracle_source,
-        "CI must retain the locked all-targets check for the historical oracle",
+        "CI must retain the locked all-targets check for the binding",
     )
     require(
         "scripts/smoke_python_wheel_metadata.py" in workflow,
@@ -576,123 +576,7 @@ def validate_governance(repo: Path, repo_name: str) -> None:
     )
 
 
-def validate_methods_hpo_docs(repo: Path) -> None:
-    core = load_toml(repo / "crates" / "dag-ml-core" / "Cargo.toml")
-    features = core.get("features", {})
-    require(
-        features.get("methods-optimizer") == ["dep:n4m"],
-        "dag-ml-core must expose the published methods-optimizer feature",
-    )
-    require(
-        features.get("methods-runtime-dynamic") == ["methods-optimizer", "n4m/dynamic"]
-        and features.get("methods-runtime-linked") == ["methods-optimizer", "n4m/linked"],
-        "dag-ml-core must select the Methods runtime only through the exclusive "
-        "methods-runtime-dynamic/methods-runtime-linked features",
-    )
-    binding = core.get("dependencies", {}).get("n4m")
-    require(isinstance(binding, dict), "dag-ml-core must declare its n4m dependency")
-    binding_version = binding.get("version")
-    require(
-        isinstance(binding_version, str)
-        and re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)", binding_version) is not None,
-        "dag-ml-core must depend on n4m at minor granularity (MAJOR.MINOR caret range)",
-    )
-    require(
-        "nirs4all_archive_core" not in core.get("dev-dependencies", {}),
-        "the historical Core oracle must not be linked into the public runtime workspace",
-    )
-    historical = load_toml(repo / "tools" / "historical-core-oracle" / "Cargo.toml")
-    require(historical.get("package", {}).get("publish") is False, "historical oracle must never be published")
-    archive_core = historical.get("dependencies", {}).get("nirs4all_archive_core")
-    require(
-        archive_core == {"package": "nirs4all", "version": "=0.4.3"},
-        "Archive V2 dev bridge must pin the documented registry baseline =0.4.3",
-    )
-    current = load_toml(repo / "tools" / "current-core-oracle" / "Cargo.toml")
-    require(current.get("package", {}).get("publish") is False, "current oracle must never be published")
-    require(
-        current.get("dependencies", {}).get("nirs4all_archive_core")
-        == {"package": "nirs4all", "version": "=0.4.6"},
-        "N4MM V3 oracle must pin the documented current reader =0.4.6",
-    )
-    active_core_refs = []
-    for manifest in sorted(repo.rglob("Cargo.toml")):
-        for line in manifest.read_text(encoding="utf-8").splitlines():
-            if 'package = "nirs4all"' in line:
-                active_core_refs.append(
-                    (manifest.relative_to(repo).as_posix(), line.strip())
-                )
-    require(
-        active_core_refs
-        == [
-            (
-                "tools/current-core-oracle/Cargo.toml",
-                'nirs4all_archive_core = { package = "nirs4all", version = "=0.4.6" }',
-            ),
-            (
-                "tools/historical-core-oracle/Cargo.toml",
-                'nirs4all_archive_core = { package = "nirs4all", version = "=0.4.3" }',
-            )
-        ],
-        "only the exact isolated Archive V2/V3 oracle baselines may reference nirs4all in active manifests",
-    )
-
-    python_lock = load_toml(repo / "crates" / "dag-ml-py" / "Cargo.lock")
-    locked_n4m = [
-        package
-        for package in python_lock.get("package", [])
-        if package.get("name") == "n4m"
-    ]
-    require(
-        len(locked_n4m) == 1
-        and str(locked_n4m[0].get("version", "")).startswith(f"{binding_version}.")
-        and locked_n4m[0].get("source")
-        == "registry+https://github.com/rust-lang/crates.io-index",
-        "standalone Python binding must lock the contracted crates.io n4m version",
-    )
-
-    docs = (repo / "docs" / "HPO_METHODS_ADAPTER.md").read_text(encoding="utf-8")
-    normalized_docs = " ".join(docs.split())
-    require(
-        "opt-in public `methods-optimizer` Cargo feature" in normalized_docs,
-        "HPO docs must describe the published methods-optimizer feature",
-    )
-    require(
-        f"through the `n4m` {binding_version} binding" in normalized_docs,
-        "HPO docs must match the published n4m dependency version",
-    )
-    require(
-        "Default builds leave that feature disabled and refuse HPO" in normalized_docs,
-        "HPO docs must retain the default fail-closed contract",
-    )
-    require(
-        "no public `methods-optimizer` Cargo feature" not in normalized_docs,
-        "HPO docs still claim that the published feature does not exist",
-    )
-    require(
-        "methods-optimizer-local" not in features,
-        "dag-ml-core must not publish its compiler-only native test selector",
-    )
-    require(
-        not (repo / "crates" / "dag-ml-core" / "Cargo.toml.methods-local").exists(),
-        "dag-ml-core must not restore the sibling manifest overlay",
-    )
-    require(
-        "There is no sibling manifest or sibling source dependency" in normalized_docs,
-        "HPO docs must state the overlay-free integration contract",
-    )
-    require(
-        "standalone `dag-ml-py` maturin workspace both lock that binding"
-        in normalized_docs,
-        "HPO docs must describe the standalone Python lock contract",
-    )
-    require(
-        '`nirs4all_archive_core = "=0.4.3"` development dependency is a registry baseline'
-        in normalized_docs
-        and "must not be presented as cross-source Core qualification"
-        in normalized_docs,
-        "HPO docs must distinguish the Archive V2 registry baseline from train Core",
-    )
+def validate_python_build_locks(repo: Path) -> None:
     ci = (repo / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     require(
         "python -m maturin build --release --locked --features extension-module" in ci,
@@ -771,7 +655,7 @@ def main() -> None:
     validate_local_publication_guards(repo)
     validate_governance(repo, repo_name)
     validate_docs_site(repo, repo_name)
-    validate_methods_hpo_docs(repo)
+    validate_python_build_locks(repo)
     print(f"validated release metadata for {repo_name} {version}")
 
 

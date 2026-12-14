@@ -5,7 +5,7 @@ compiles the declared operator generator into an immutable catalogue, prunes
 each proposed recipe with the existing operator planner, and scores its own
 validation reports. The first public SDK profile is dense mono-source grouped
 regression with optional StandardScaler and Ridge or PLSRegression(scale=False).
-Methods continues to own ask/tell and conditional search-space membership.
+The optimizer owns ask/tell and conditional search-space membership.
 
 ```python
 catalogue = dag_ml.prepare_host_hpo_structural_catalogue(
@@ -74,7 +74,7 @@ The closed schemas are `host_hpo_search_request.schema.json`,
 `host_hpo_structural_catalogue.schema.json` and `host_hpo_checkpoint.schema.json`.
 The catalogue is bounded to 4096 recipes and one existing native cartesian
 operator generator with shared explicit folds. It does not add a new generator
-language, optimizer, numerical implementation or Methods ABI.
+language, optimizer, numerical implementation or backend ABI.
 
 ## Trial windows and checkpoint recovery
 

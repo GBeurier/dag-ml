@@ -20,9 +20,8 @@ storage and feature-buffer ownership live in the companion `dag-ml-data` repo.
 | Map aggregation across `dag-ml-data` | [Aggregation interop](AGGREGATION_INTEROP.md) |
 | Run release performance probes | [Performance probes](PERFORMANCE.md) |
 | Map nirs4all parity capabilities | [Capability matrix](CAPABILITY_MATRIX.md) |
-| Plan R parity and cross-language model transfer | [R binding parity and interoperability](R_BINDING_PARITY_AND_INTEROP.md) |
+| Historical R parity and transfer assessment | [R binding parity and interoperability](https://github.com/GBeurier/dag-ml/blob/main/docs/migration-nirs4all/R_BINDING_PARITY_AND_INTEROP.md) |
 | Inspect shared contracts | [Contract manifests](contracts/README.md) |
-| Run the native Octave Methods process adapter | [Octave role adapter](OCTAVE_METHODS_ROLE_ADAPTER.md) |
 | Use native training/fine-tuning contracts | [Training contracts](TRAINING_CONTRACTS.md) |
 | Review public training replay syntax and migration | [Training replay contracts](TRAINING_REPLAY_CONTRACTS.md) |
 | Review conformal/robustness W0 contracts | [Conformal contract foundation](contracts/README.md#conformal-prediction-and-robustness-foundation-v1) |
@@ -53,10 +52,6 @@ Typed sample-aligned multi-source data contracts — the data layer dag-ml consu
 :link: https://nirs4all.readthedocs.io/en/latest/
 Main Python modelling library — pipelines, SpectroDataset, predictions.
 :::
-:::{grid-item-card} nirs4all-methods
-:link: https://nirs4all-methods.readthedocs.io/en/latest/
-Portable C-ABI PLS/NIRS engine (libn4m) + bindings.
-:::
 :::{grid-item-card} nirs4all-formats
 :link: https://nirs4all-formats.readthedocs.io/en/latest/
 Rust readers for ~58 NIRS/spectroscopy file formats.
@@ -71,7 +66,7 @@ Curated DOI-pinned NIRS dataset catalog (n4a-datasets).
 :::
 :::{grid-item-card} nirs4all-core
 :link: https://nirs4all-core.readthedocs.io/en/latest/
-Canonical portable aggregate distribution (Rust, Python, R, WASM, MATLAB/Octave).
+Native controllers, replay, artifact inspection and portable bindings.
 :::
 ::::
 
@@ -86,7 +81,6 @@ ARCHITECTURE
 COORDINATOR_SPEC
 ABI
 CAPABILITY_MATRIX
-R_BINDING_PARITY_AND_INTEROP
 DAG_ML_NODE_CATEGORIES
 ```
 
@@ -106,30 +100,16 @@ contracts/contextual-replay-validation
 contracts/OPAQUE_NAMED_INPUTS
 contracts/shared_scoring_numerical.v1
 CRITERIA_CONTRACTS
-HPO_METHODS_ADAPTER
-NATIVE_PLS_PHASE_CONTROLS
 HOST_STRUCTURAL_HPO
 HOST_HPO_TOPOLOGIES
-METHODS_STRUCTURAL_CLASSIFICATION
 guides/python_torch_topology
 HPO_LANGUAGE_QUALIFICATION
-qualification/multimodal-methods-hpo-r
-qualification/methods-candidates-local
-N4M_WASM_CONTROLLERS
-NESTED_STACK_PROCESS
-OCTAVE_METHODS_ROLE_ADAPTER
-MULTIMODAL_METHODS_CONTRACT
 INNER_CV_CAPACITY_CONTRACT
 MULTI_OUTPUT_PREDICTOR_CONTRACT
 PREDICTION_FEATURE_RESIDUAL_CONTRACT
 adr/README
 OOF_FIXTURES
 OBSERVABILITY
-contracts/archive-v1/README
-contracts/archive-v1/THREAT_MODEL
-contracts/archive-v2/README
-contracts/archive-v2/THREAT_MODEL
-contracts/archive-v3/README
 ```
 
 ```{toctree}

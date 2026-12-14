@@ -454,8 +454,7 @@ impl TrainingOutcome {
         )?;
         validate_sha256("training outcome", &self.outcome_fingerprint)?;
         self.effective_plan.validate()?;
-        // MOVE-B9: becomes validate_class_vocabulary_plan
-crate::methods_classification::validate_methods_classification_plan(&self.effective_plan)?;
+crate::class_vocabulary::validate_class_vocabulary_plan(&self.effective_plan)?;
         if self.effective_plan_fingerprint
             != tcv1_fingerprint(&self.effective_plan, "training outcome effective plan")?
         {
@@ -601,7 +600,7 @@ crate::methods_classification::validate_methods_classification_plan(&self.effect
         }
         if self.execution_bundle.native_hpo_resume_state != self.native_hpo_resume_state {
             return contract_error(
-                "training outcome Methods HPO resume state does not equal execution bundle state",
+                "training outcome native HPO resume state does not equal execution bundle state",
             );
         }
         if self.execution_bundle.native_fold_hpo_state != self.native_fold_hpo_state {
@@ -740,7 +739,7 @@ crate::methods_classification::validate_methods_classification_plan(&self.effect
                 .collect::<Vec<_>>();
             if self.score_set.reports != terminal_reports {
                 return contract_error(
-                    "training outcome score_set does not exactly retain Methods HPO terminal OOF reports",
+                    "training outcome score_set does not exactly retain native HPO terminal OOF reports",
                 );
             }
         }

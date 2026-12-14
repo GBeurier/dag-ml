@@ -4,7 +4,7 @@ const path = require("path");
 const { parentPort, workerData } = require("worker_threads");
 const dagMl = require(path.join(workerData.pkgDir, "dag_ml_wasm.js"));
 const { ridgeNodeResult } = require("./hpo_ridge_operator.cjs");
-const strictJson = import("../bindings/js/n4m_multimodal_controller.mjs").then(module => module.strictJson);
+const strictJson = import("../scripts/strict_json.mjs").then(module => module.strictJson);
 
 const controller = (controllerId, taskJson) => ridgeNodeResult(controllerId, taskJson, workerData.folds, "js-hpo-worker");
 

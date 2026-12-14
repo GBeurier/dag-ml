@@ -1,5 +1,5 @@
 {
-  "qualification": "SYNTHETIC HOST/MOCK; no numerical, Methods or IO qualification",
+  "qualification": "SYNTHETIC HOST/MOCK; no numerical, backend or IO qualification",
   "generation": "Actual public Rust TrainingRequest::validate/project, execute_training, TrainingOutcome::validate, to_portable_predictor_package and execute_loaded_predictor_replay with a V2 PredictCohort constructed by from_relations. No saved payload edits or private proof.",
   "source": "phase3-contextual-replay-correction/generator/harness/src/main.rs and pattern.rs",
   "command": "CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=2 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 CARGO_TARGET_DIR=/tmp/dagml-facets-target PROBE_OUTPUT=/home/delete/nirs4all/_implementation/2026-11-03-ecosystem-consolidation/phase3-contextual-replay-correction/generator/output cargo +1.88.0 run --locked --offline --manifest-path /home/delete/nirs4all/_implementation/2026-11-03-ecosystem-consolidation/phase3-contextual-replay-correction/generator/harness/Cargo.toml",

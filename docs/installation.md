@@ -26,11 +26,10 @@ cargo +1.88.0 check --workspace --all-targets --locked
 cargo +stable clippy --locked --workspace --all-targets -- -D warnings
 cargo +stable test --locked --workspace
 cargo +1.88.0 check --manifest-path crates/dag-ml-py/Cargo.toml --locked
-cargo +1.88.0 build --manifest-path tools/historical-core-oracle/Cargo.toml --locked
 ```
 
-The 1.85 lane covers the control runtime. Results, the Python binding and the
-isolated historical Core oracle use 1.88. The Python crate has its own lockfile
+The 1.85 lane covers the control runtime. Results and the Python binding
+use 1.88. The Python crate has its own lockfile
 and is excluded from workspace checks. Use 1.88 or newer to build its wheel.
 
 ```bash

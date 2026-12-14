@@ -682,7 +682,7 @@ impl NumericViewData {
     }
 }
 
-/// One host-materialized X-only cohort offered to the native Methods PLS
+/// One host-materialized X-only cohort offered to the native numeric
 /// controller for a fresh PREDICT replay.
 ///
 /// The feature-content fingerprint is intentionally carried separately from
@@ -692,7 +692,7 @@ impl NumericViewData {
 /// feature-content hash.
 pub const NUMERIC_PREDICT_CONTENT_PROFILE: &str = "n4a-matrix-f64-le.v1";
 
-/// Compute the published X-only content identity for a Methods PLS cohort.
+/// Compute the published X-only content identity for a numeric cohort.
 ///
 /// The preimage is the ASCII profile plus NUL, two little-endian `u64`
 /// dimensions and each finite IEEE-754 `f64` bit-pattern in row-major order.
@@ -702,13 +702,13 @@ pub fn numeric_predict_feature_content_fingerprint(matrix: &NumericMatrix) -> Re
     matrix.validate("PREDICT feature fingerprint")?;
     let rows = u64::try_from(matrix.rows).map_err(|_| {
         DagMlError::RuntimeValidation(
-            "portable Methods PLS PREDICT matrix row count does not fit the content identity profile"
+            "portable numeric PREDICT matrix row count does not fit the content identity profile"
                 .to_string(),
         )
     })?;
     let cols = u64::try_from(matrix.cols).map_err(|_| {
         DagMlError::RuntimeValidation(
-            "portable Methods PLS PREDICT matrix column count does not fit the content identity profile"
+            "portable numeric PREDICT matrix column count does not fit the content identity profile"
                 .to_string(),
         )
     })?;
@@ -731,7 +731,7 @@ pub struct NumericPredictInput {
     pub dataset: NumericView,
 }
 
-/// Native, in-memory data provider for target-free Methods PLS PREDICT.
+/// Native, in-memory data provider for target-free numeric PREDICT.
 ///
 /// It is deliberately PREDICT-only: training must use a provider that can
 /// produce the complete target-bound [`crate::training::TrainingDataIdentity`]. The provider
@@ -762,7 +762,7 @@ impl NumericPredictDataProvider {
         let input_keys = inputs.keys().cloned().collect::<BTreeSet<_>>();
         if input_keys.is_empty() || !input_keys.is_subset(&expected_keys) {
             return Err(DagMlError::RuntimeValidation(format!(
-                "portable Methods PLS PREDICT inputs must name registered runtime bindings (unexpected: [{}])",
+                "portable numeric PREDICT inputs must name registered runtime bindings (unexpected: [{}])",
                 input_keys
                     .difference(&expected_keys)
                     .cloned()
@@ -774,40 +774,44 @@ impl NumericPredictDataProvider {
             input.dataset.validate("predict input", false)?;
             if input.data_content_profile != NUMERIC_PREDICT_CONTENT_PROFILE {
                 return Err(DagMlError::RuntimeValidation(format!(
-                    "portable Methods PLS PREDICT input `{key}` has unsupported feature content profile `{}`",
+                    "portable numeric PREDICT input `{key}` has unsupported feature content profile `{}`",
                     input.data_content_profile,
                 )));
             }
             let actual_fingerprint = numeric_predict_feature_content_fingerprint(&input.dataset.x)?;
             if input.data_content_fingerprint != actual_fingerprint {
                 return Err(DagMlError::RuntimeValidation(format!(
-                    "portable Methods PLS PREDICT input `{key}` feature content fingerprint does not match its row-major f64 values"
+                    "portable numeric PREDICT input `{key}` feature content fingerprint does not match its row-major f64 values"
                 )));
             }
             if input.dataset.y.is_some() {
                 return Err(DagMlError::RuntimeValidation(format!(
-                    "portable Methods PLS PREDICT input `{key}` must not carry targets"
+                    "portable numeric PREDICT input `{key}` must not carry targets"
                 )));
             }
             let envelope = envelopes.get(key).ok_or_else(|| {
                 DagMlError::RuntimeValidation(format!(
-                    "portable Methods PLS PREDICT input `{key}` has no external envelope"
+                    "portable numeric PREDICT input `{key}` has no external envelope"
                 ))
             })?;
             envelope.validate()?;
-            let expected_fingerprint = envelope.data_content_fingerprint.as_deref().ok_or_else(|| {
-                DagMlError::RuntimeValidation(format!(
-                    "portable Methods PLS PREDICT envelope `{key}` has no feature content fingerprint"
+            let expected_fingerprint =
+                envelope
+                    .data_content_fingerprint
+                    .as_deref()
+                    .ok_or_else(|| {
+                        DagMlError::RuntimeValidation(format!(
+                    "portable numeric PREDICT envelope `{key}` has no feature content fingerprint"
                 ))
-            })?;
+                    })?;
             if input.data_content_fingerprint != expected_fingerprint {
                 return Err(DagMlError::RuntimeValidation(format!(
-                    "portable Methods PLS PREDICT input `{key}` feature content fingerprint does not match its envelope"
+                    "portable numeric PREDICT input `{key}` feature content fingerprint does not match its envelope"
                 )));
             }
             if envelope.target_content_fingerprint.is_some() {
                 return Err(DagMlError::RuntimeValidation(format!(
-                    "portable Methods PLS PREDICT input `{key}` requires a target-free envelope"
+                    "portable numeric PREDICT input `{key}` requires a target-free envelope"
                 )));
             }
         }
@@ -824,13 +828,13 @@ impl NumericPredictDataProvider {
         request.validate()?;
         if request.phase != Phase::Predict || request.identity.is_some() {
             return Err(DagMlError::RuntimeValidation(
-                "portable Methods PLS target-free provider supports only PREDICT without a training identity"
+                "portable numeric target-free provider supports only PREDICT without a training identity"
                     .to_string(),
             ));
         }
         if request.prediction_view.is_some() {
             return Err(DagMlError::RuntimeValidation(
-                "portable Methods PLS target-free provider does not support FIT_CV validation views"
+                "portable numeric target-free provider does not support FIT_CV validation views"
                     .to_string(),
             ));
         }
@@ -838,13 +842,13 @@ impl NumericPredictDataProvider {
             data_binding_requirement_key(&request.binding.node_id, &request.binding.input_name);
         let input = self.inputs.get(&key).ok_or_else(|| {
             DagMlError::RuntimeValidation(format!(
-                "portable Methods PLS target-free provider has no input for `{key}`"
+                "portable numeric target-free provider has no input for `{key}`"
             ))
         })?;
         if let Some(expected_sample_ids) = &request.fit_view.sample_ids {
             if input.dataset.sample_ids != *expected_sample_ids {
                 return Err(DagMlError::RuntimeValidation(
-                    "portable Methods PLS target-free input rows do not match the scheduler-selected identity view"
+                    "portable numeric target-free input rows do not match the scheduler-selected identity view"
                         .to_string(),
                 ));
             }
@@ -1346,7 +1350,7 @@ pub trait RuntimeController: Send + Sync {
     }
 
     /// Provider-aware execution is opt-in.  Existing controllers retain the
-    /// opaque-handle path; native Methods controllers can only receive the
+    /// opaque-handle path; native native controllers can only receive the
     /// narrow provider capability above when the scheduler has one.
     fn invoke_with_data_provider(
         &self,
@@ -1412,7 +1416,7 @@ pub trait RuntimeController: Send + Sync {
 }
 
 /// Per-campaign tuner state. Deliberately no `Send` or `Sync` supertrait:
-/// libn4m's Context and Optimizer are thread-affine.  The session proposes a
+/// backend's Context and Optimizer are thread-affine.  The session proposes a
 /// portable variant; the scheduler evaluates its FIT_CV/OOF evidence and
 /// feeds the scalar intermediate/terminal state back here.  This avoids a
 /// controller-owned CV loop and prevents native state from entering a `Send`
@@ -1440,7 +1444,7 @@ pub trait RuntimeTunerSession {
 
     /// Return the native trial ledger after terminalization.  This is the
     /// sole allowed observation of native status/intermediate/failure state;
-    /// scheduler and bundle code must never decode N4MOPT bytes themselves.
+    /// scheduler and bundle code must never decode optimizer bytes themselves.
     fn terminal_trial_snapshots(
         &self,
         variants: &BTreeMap<i64, VariantId>,
@@ -2609,7 +2613,7 @@ mod envelope_attested_provider_tests {
     }
 
     #[test]
-    fn methods_pls_request_allows_target_free_predict_but_not_training() {
+    fn numeric_request_allows_target_free_predict_but_not_training() {
         let envelope = complete_envelope();
         let binding = binding_for("model:base", "x", &envelope);
         let predict_view = DataProviderViewSpec {
@@ -2646,7 +2650,7 @@ mod envelope_attested_provider_tests {
     }
 
     #[test]
-    fn methods_pls_predict_provider_binds_x_only_rows_to_the_envelope() {
+    fn numeric_predict_provider_binds_x_only_rows_to_the_envelope() {
         let mut envelope = complete_envelope();
         envelope.target_content_fingerprint = None;
         let binding = binding_for("model:base", "x", &envelope);
@@ -2672,7 +2676,7 @@ mod envelope_attested_provider_tests {
             },
         };
         let provider = NumericPredictDataProvider::new(
-            ControllerId::new("controller:data.methods.predict").unwrap(),
+            ControllerId::new("controller:data.example.predict").unwrap(),
             vec![binding.clone()],
             envelopes_for(
                 &binding,
@@ -2709,7 +2713,7 @@ mod envelope_attested_provider_tests {
         let mut wrong_fingerprint = input;
         wrong_fingerprint.data_content_fingerprint = "f".repeat(64);
         let error = NumericPredictDataProvider::new(
-            ControllerId::new("controller:data.methods.predict").unwrap(),
+            ControllerId::new("controller:data.example.predict").unwrap(),
             vec![request.binding.clone()],
             envelopes_for(
                 &request.binding,
@@ -2728,7 +2732,7 @@ mod envelope_attested_provider_tests {
     }
 
     #[test]
-    fn methods_pls_predict_content_profile_matches_the_python_reference_vector() {
+    fn numeric_predict_content_profile_matches_the_python_reference_vector() {
         let fingerprint = numeric_predict_feature_content_fingerprint(&NumericMatrix {
             values: vec![1.0, 2.0, 3.0, 4.0],
             rows: 2,

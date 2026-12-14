@@ -82,3 +82,5 @@ The Methods 1.5 release cohort applies the amended rule: `dag-ml-core` and
 `@nirs4all/methods` as an optional `~1.5.0` peer. The historical decisions and
 examples above retain their provenance; the active manifests select only this
 tested series.
+
+> 2026-12-14 ownership update for DAG-ML 0.10. [Core](https://github.com/GBeurier/nirs4all-core) owns native controllers, binary inspection and numerical execution. The decision above records the architecture at the time.

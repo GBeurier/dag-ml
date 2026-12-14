@@ -168,21 +168,6 @@ class TrainingResult:
         small_sample_policy: str = "error",
     ) -> dict[str, Any]: ...
 
-class MethodsTerminalPredictionReceipt:
-    @property
-    def terminal_run_id(self) -> str: ...
-    @property
-    def receipt_fingerprint(self) -> str: ...
-    def json(self) -> str: ...
-    def to_dict(self) -> dict[str, Any]: ...
-
-class MethodsTerminalPredictionResult:
-    training_result: TrainingResult
-    portable_predictor_package: PortablePredictorPackage
-    portable_predictor_package_json: str
-    terminal_prediction: dict[str, Any]
-    terminal_prediction_json: str
-    terminal_receipt: MethodsTerminalPredictionReceipt
 
 class FoldSet(JsonContract):
     def fingerprint(self) -> str: ...
@@ -215,9 +200,6 @@ def validate_controller_manifest_json(json: str) -> None: ...
 def validate_controller_manifest_list_json(json: str) -> None: ...
 def derive_controller_manifest_json(host_controller_spec_json: str) -> str: ...
 def derive_controller_manifest_list_json(host_controller_specs_json: str) -> str: ...
-def n4m_host_controller_specs_json(manifest_json: str) -> str: ...
-def n4m_terminal_procedure_refs_json(manifest_json: str) -> str: ...
-def n4m_terminal_procedure_role_refs_json(manifest_json: str) -> str: ...
 def validate_pipeline_dsl_json(json: str) -> None: ...
 def validate_execution_plan_json(json: str) -> None: ...
 def validate_execution_bundle_json(json: str) -> None: ...
@@ -259,7 +241,6 @@ def compile_pipeline_dsl_artifact_with_controllers(
 ) -> CompiledPipelineArtifact: ...
 def derive_controller_manifest(host_controller_spec: Any) -> ControllerManifest: ...
 def derive_controller_manifests(host_controller_specs: Any) -> ControllerManifests: ...
-def n4m_host_controller_specs(n4m_manifest: Any) -> HostControllerSpecs: ...
 def fan_out_data_aware_branches_json(dsl_json: str, envelope_json: str) -> str: ...
 def fan_out_data_aware_branches(dsl: Any, envelope: Any) -> PipelineDslSpec: ...
 def select_candidate_json(policy_json: str, candidates_json: str) -> str: ...
@@ -288,7 +269,6 @@ def run_cv_refit_predict_in_process(
     terminal_port: str,
 ) -> dict[str, Any]: ...
 def sign_training_request(request: Any) -> TrainingRequest: ...
-def configure_methods_runtime(library_path: str | PathLike[str]) -> str: ...
 def project_training_request(request: Any) -> TrainingContractProjection: ...
 def execute_training_json(
     request_json: str,
@@ -303,144 +283,6 @@ def execute_training_json(
     diagnostics_json: str = "{}",
     artifact_callback: Any | None = None,
 ) -> TrainingResult: ...
-def execute_methods_training_json(
-    request_json: str,
-    data_envelopes_json: str,
-    relations_json: str,
-    training_influence_json: str,
-    methods_inputs_json: str,
-    methods_library_path: str | PathLike[str],
-    outcome_id: str,
-    run_id: str,
-    bundle_id: str,
-    warnings_json: str = "[]",
-    diagnostics_json: str = "{}",
-) -> TrainingResult: ...
-def execute_methods_training(
-    request: Any,
-    data_envelopes: Any,
-    relations: Any,
-    training_influence: Any,
-    methods_inputs: Any,
-    *,
-    methods_library_path: str | PathLike[str],
-    outcome_id: str,
-    run_id: str,
-    bundle_id: str,
-    warnings: Any = (),
-    diagnostics: Any = None,
-) -> TrainingResult: ...
-def execute_methods_cv_refit_terminal_predict_json(
-    request_json: str,
-    data_envelopes_json: str,
-    relations_json: str,
-    training_influence_json: str,
-    methods_inputs_json: str,
-    predict_envelope_json: str,
-    predict_input_json: str,
-    methods_library_path: str | PathLike[str],
-    outcome_id: str,
-    run_id: str,
-    bundle_id: str,
-    package_id: str,
-    terminal_selector_json: str,
-    warnings_json: str = "[]",
-    diagnostics_json: str = "{}",
-) -> MethodsTerminalPredictionResult: ...
-def execute_methods_cv_refit_terminal_predict(
-    request: Any,
-    data_envelopes: Any,
-    relations: Any,
-    training_influence: Any,
-    methods_inputs: Any,
-    predict_envelope: Any,
-    predict_input: Any,
-    *,
-    methods_library_path: str | PathLike[str],
-    outcome_id: str,
-    run_id: str,
-    bundle_id: str,
-    package_id: str,
-    terminal_node_id: str,
-    terminal_port: str,
-    warnings: Any = (),
-    diagnostics: Any = None,
-) -> MethodsTerminalPredictionResult: ...
-def execute_methods_portable_full_refit_json(
-    source_package_json: str,
-    target_request_json: str,
-    data_envelopes_json: str,
-    relations_json: str,
-    training_influence_json: str,
-    methods_inputs_json: str,
-    methods_library_path: str | PathLike[str],
-    recipe_id: str,
-    package_id: str,
-    outcome_id: str,
-    run_id: str,
-    bundle_id: str,
-) -> PortableRefitPackageV3: ...
-def execute_methods_portable_full_refit(
-    source_package: Any,
-    target_request: Any,
-    data_envelopes: Any,
-    relations: Any,
-    training_influence: Any,
-    methods_inputs: Any,
-    *,
-    methods_library_path: str | PathLike[str],
-    recipe_id: str,
-    package_id: str,
-    outcome_id: str,
-    run_id: str,
-    bundle_id: str,
-) -> PortableRefitPackageV3: ...
-def execute_loaded_methods_portable_refit_replay_v3_json(
-    package_json: str,
-    request_json: str,
-    data_envelopes_json: str,
-    methods_inputs_json: str,
-    methods_library_path: str | PathLike[str],
-    outcome_id: str,
-    run_id: str,
-    warnings_json: str = ...,
-    diagnostics_json: str = ...,
-) -> PortableRefitReplayOutcomeV3: ...
-def replay_loaded_methods_portable_refit_package_v3(
-    package: Any,
-    request: Any,
-    data_envelopes: Any,
-    methods_inputs: Any,
-    *,
-    methods_library_path: str | PathLike[str],
-    outcome_id: str,
-    run_id: str,
-    warnings: Any = ...,
-    diagnostics: Any = ...,
-) -> PortableRefitReplayOutcomeV3: ...
-def execute_loaded_methods_predictor_replay_json(
-    package_json: str,
-    request_json: str,
-    data_envelopes_json: str,
-    methods_inputs_json: str,
-    methods_library_path: str | PathLike[str],
-    outcome_id: str,
-    run_id: str,
-    warnings_json: str = "[]",
-    diagnostics_json: str = "{}",
-) -> TrainingReplayOutcome: ...
-def replay_loaded_methods_predictor_package(
-    package: Any,
-    request: Any,
-    data_envelopes: Any,
-    methods_inputs: Any,
-    *,
-    methods_library_path: str | PathLike[str],
-    outcome_id: str,
-    run_id: str,
-    warnings: Any = (),
-    diagnostics: Any = None,
-) -> Any: ...
 def execute_training(
     request: Any,
     data_envelopes: Any,
@@ -489,10 +331,6 @@ def build_conformal_presentation_v1(
     replay: Any,
 ) -> dict[str, Any]: ...
 def canonical_operator_variant_label(steps_json: str) -> str: ...
-
-
-def methods_pls_role_pipeline_contract(params: Mapping[str, Any]) -> dict[str, Any]: ...
-def inspect_methods_role_pipeline_params(payload_bytes: bytes, methods_library_path: str | PathLike[str]) -> dict[str, Any]: ...
 
 
 def validate_host_hpo_snapshot(plan: Any, envelope: Any, request: Any, checkpoint: Any) -> dict[str, Any]: ...

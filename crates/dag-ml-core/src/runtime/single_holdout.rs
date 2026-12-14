@@ -1342,27 +1342,24 @@ mod training_contract_tests {
     use serde_json::json;
     #[test]
     fn training_admission_has_no_folds_and_reuses_bank_ordinals() {
-        let admission=crate::admit_portable_linear(&json!({"pipeline":[{"model":{"class":"n4m.PLS"},"param":"n_components","_range_":[1,3,1]}]})).unwrap();
         let mut spec = crate::HostControllerSpec::new(
-            crate::PORTABLE_STEPS_CONTROLLER,
-            crate::PORTABLE_STEPS_VERSION,
+            "controller:example.native.pipeline_steps",
+            "1.1.0",
             crate::NodeKind::Model,
         );
         spec.output_ports=Some(serde_json::from_value(json!([{"name":"oof","kind":"prediction","representation":null,"cardinality":"one","description":""}])).unwrap());
         let mut registry = crate::ControllerRegistry::new();
         registry.register(spec.derive().unwrap()).unwrap();
-        let hash = "0".repeat(64);
-        let binding=serde_json::from_value(json!({"node_id":"model:portable","input_name":"x","request_id":"test:opaque",
-            "schema_fingerprint":hash,"plan_fingerprint":hash,"relation_fingerprint":hash,"output_representation":"tabular_numeric","source_ids":["x"],"require_relations":true})).unwrap();
-        let compiled =
-            crate::compile_portable_linear(&admission, binding, None, &registry).unwrap();
-        let plan = crate::build_execution_plan(
-            "plan:training.test",
-            compiled.graph,
-            compiled.campaign_template,
-            &registry,
-        )
+        let (graph, campaign, _): (
+            crate::GraphSpec,
+            crate::CampaignSpec,
+            Vec<serde_json::Value>,
+        ) = serde_json::from_str(include_str!(
+            "../../tests/fixtures/bank/single_holdoutreg.json"
+        ))
         .unwrap();
+        let plan =
+            crate::build_execution_plan("plan:training.test", graph, campaign, &registry).unwrap();
         assert!(plan.fold_set.is_none());
         assert!(plan.campaign.split_invocation.is_none());
         let request = SingleHoldoutBankRequest {
@@ -1400,27 +1397,26 @@ mod training_contract_tests {
         assert!(select_training_scores(&[invalid]).is_err());
     }
     fn training_classifier_plan() -> (ExecutionPlan, NodeId) {
-        let admission = crate::admit_portable_pipeline(&json!({"pipeline":[{"class":"n4m.SNV"},
-            {"model":{"class":"n4m.SparsePLSDA"},"param":"n_components","_range_":[1,3,1]}]}))
-        .unwrap();
-        assert_eq!(admission.profile, crate::PORTABLE_CLASSIFICATION_PROFILE);
         let mut spec = crate::HostControllerSpec::new(
-            crate::PORTABLE_CLASSIFIER_CONTROLLER,
-            crate::PORTABLE_CLASSIFIER_VERSION,
+            "controller:example.native.pipeline_steps_classifier",
+            "1.0.0",
             crate::NodeKind::Model,
         );
         spec.output_ports=Some(serde_json::from_value(json!([{"name":"oof","kind":"prediction","representation":null,"cardinality":"one","description":""}])).unwrap());
         let mut registry = crate::ControllerRegistry::new();
         registry.register(spec.derive().unwrap()).unwrap();
-        let hash = "0".repeat(64);
-        let binding=serde_json::from_value(json!({"node_id":"model:portable","input_name":"x","request_id":"test:opaque",
-            "schema_fingerprint":hash,"plan_fingerprint":hash,"relation_fingerprint":hash,"output_representation":"tabular_numeric","source_ids":["x"],"require_relations":true})).unwrap();
-        let compiled =
-            crate::compile_portable_linear(&admission, binding, None, &registry).unwrap();
+        let (graph, campaign, _): (
+            crate::GraphSpec,
+            crate::CampaignSpec,
+            Vec<serde_json::Value>,
+        ) = serde_json::from_str(include_str!(
+            "../../tests/fixtures/bank/single_holdoutcls.json"
+        ))
+        .unwrap();
         let plan = crate::build_execution_plan(
             "plan:training.classification.test",
-            compiled.graph,
-            compiled.campaign_template,
+            graph,
+            campaign,
             &registry,
         )
         .unwrap();

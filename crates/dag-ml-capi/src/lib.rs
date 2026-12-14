@@ -1396,81 +1396,6 @@ unsafe fn parse_utf8_view(
     Ok(raw.to_string())
 }
 
-/// Native Methods runtime configured once for this process.
-#[cfg(feature = "methods-runtime-dynamic")]
-static METHODS_RUNTIME: std::sync::OnceLock<dag_ml_core::MethodsRuntime> =
-    std::sync::OnceLock::new();
-
-/// Configure the native Methods runtime from one absolute libn4m path. Every
-/// later execution then registers the native Methods controllers beside the
-/// host's bindings (a host binding of the same id is refused as a duplicate).
-/// On success `out_manifests` receives the JSON array of their controller
-/// manifests, for compiling DSL documents; release it with
-/// `dagml_string_free`. A build without `methods-runtime-dynamic` refuses.
-///
-/// # Safety
-///
-/// `library_path` must view `len` readable bytes; `out_manifests` and
-/// `error_out` (when non-null) must point to writable `DagMlString` values.
-#[no_mangle]
-pub unsafe extern "C" fn dagml_methods_runtime_configure(
-    library_path: DagMlBytesView,
-    out_manifests: *mut DagMlString,
-    error_out: *mut DagMlString,
-) -> DagMlStatusCode {
-    crate::ffi_status_boundary(error_out, || {
-        if out_manifests.is_null() {
-            set_error(error_out, "manifest output pointer is null");
-            return DagMlStatusCode::INVALID_ARGUMENT;
-        }
-        let path = match parse_utf8_view(library_path, error_out, "Methods library path") {
-            Ok(path) => path,
-            Err(status) => return status,
-        };
-        #[cfg(feature = "methods-runtime-dynamic")]
-        {
-            let configured = dag_ml_core::MethodsRuntime::configure(&path)
-                .map_err(|error| DagMlError::RuntimeValidation(error.to_string()))
-                .and_then(|runtime| {
-                    let manifests = dag_ml_core::methods_estimator_controller_registry(&runtime)?
-                        .manifests()
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    let _ = METHODS_RUNTIME.set(runtime);
-                    Ok(serde_json::to_string(&manifests)?)
-                });
-            match configured {
-                Ok(json) => {
-                    write_error_string(out_manifests, json);
-                    DagMlStatusCode::OK
-                }
-                Err(error) => validation_error(error_out, error),
-            }
-        }
-        #[cfg(not(feature = "methods-runtime-dynamic"))]
-        {
-            let _ = path;
-            set_error(
-                error_out,
-                "native Methods controllers are not compiled into this C ABI build; rebuild with the `methods-runtime-dynamic` feature",
-            );
-            DagMlStatusCode::VALIDATION_ERROR
-        }
-    })
-}
-
-/// Register the configured native Methods controllers, if any.
-pub(crate) fn register_configured_methods_controllers(
-    registry: &mut RuntimeControllerRegistry,
-) -> dag_ml_core::Result<()> {
-    #[cfg(feature = "methods-runtime-dynamic")]
-    if let Some(runtime) = METHODS_RUNTIME.get() {
-        dag_ml_core::register_methods_native_controllers(registry, runtime.clone())?;
-    }
-    let _ = registry;
-    Ok(())
-}
-
 unsafe fn build_controller_registry(
     controller_bindings: *const DagMlControllerBinding,
     controller_binding_count: usize,
@@ -1502,8 +1427,6 @@ unsafe fn build_controller_registry(
             .register(Box::new(controller))
             .map_err(|error| validation_error(error_out, error))?;
     }
-    register_configured_methods_controllers(&mut registry)
-        .map_err(|error| validation_error(error_out, error))?;
     Ok(registry)
 }
 

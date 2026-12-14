@@ -53,7 +53,7 @@ jobs:
                   m = re.search(rf"{re.escape(attr or '__version__')}\s*=\s*['\"]([^'\"]+)['\"]", text)
                   return m.group(1) if m else None
               if strat == "c_header":
-                  macro = attr or "N4M_PROJECT_VERSION_STRING"
+                  macro = attr or "DAG_ML_VERSION"
                   m = re.search(rf"#\s*define\s+{re.escape(macro)}\s+\"([^\"]+)\"", text)
                   return m.group(1) if m else None
               if strat == "npm_package_json":

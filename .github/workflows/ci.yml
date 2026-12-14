@@ -115,7 +115,7 @@ jobs:
         run: cargo check --workspace --exclude dag-ml-results --locked
 
   oracle-targets:
-    name: Results, Python and historical oracle (Rust 1.88)
+    name: Results and Python (Rust 1.88)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -125,14 +125,10 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
-      # The retained Core 0.4.3 V2 oracle brings formats dependencies requiring
-      # Rust 1.88. Keep every target checked without raising the runtime MSRV.
-      - name: Check all targets including the historical Core oracle
+      - name: Check all targets
         run: cargo check --workspace --all-targets --locked
       - name: Check Results-enabled Python binding on Rust 1.88
         run: cargo check --manifest-path crates/dag-ml-py/Cargo.toml --locked
-      - name: Build isolated exact Core 0.4.3 archive oracle
-        run: cargo build --locked --manifest-path tools/historical-core-oracle/Cargo.toml
 
   rust:
     name: Rust
@@ -295,21 +291,6 @@ jobs:
       - name: Example graph
         run: cargo run -p dag-ml-cli -- validate-graph examples/minimal_graph.json
 
-  methods-build:
-    name: Methods optimizer build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - name: Check Methods optimizer and runtime test targets
-        env:
-          RUSTFLAGS: '--cfg feature="methods-optimizer-local"'
-        run: |
-          cargo clippy --locked --manifest-path crates/dag-ml-core/Cargo.toml --features methods-runtime-dynamic --all-targets -- -D warnings
-          cargo check --locked --manifest-path crates/dag-ml-py/Cargo.toml --features methods-optimizer --all-targets
-
   sanitizer:
     name: AddressSanitizer (capi)
     runs-on: ubuntu-latest
@@ -394,7 +375,7 @@ jobs:
       - name: Install R dependencies
         run: Rscript -e 'install.packages(c("jsonlite", "digest"), repos = "https://cloud.r-project.org")'
       - name: Build DAG-ML C ABI
-        run: cargo build -p dag-ml-capi --release --features methods-runtime-dynamic
+        run: cargo build -p dag-ml-capi --release
       - name: Build R source package
         run: |
           mkdir -p target/r
@@ -428,7 +409,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install --yes octave octave-dev
       - name: Build native MATLAB/Octave bridges
         run: |
-          cargo build -p dag-ml-capi --release --features methods-runtime-dynamic
+          cargo build -p dag-ml-capi --release
           mkoctfile --mex bindings/matlab/native/task_training_loss_binding.c \
             -o bindings/matlab/+dagml/taskTrainingLossBindingNative.mex
           mkoctfile --mex bindings/matlab/native/execution_plan_phase.c \
@@ -471,7 +452,6 @@ jobs:
           node tests/test_contextual_replay.mjs
           node tests/test_external_test_authority_wasm.mjs
           node --test bindings/js/artifact_inspector.test.mjs bindings/js/procedure_results.test.mjs
-          node tests/test_n4m_hpo_optimizer_tokens.mjs
           node tests/test_wasm_input_boundary.mjs
       - name: Build WASM web package
         run: |

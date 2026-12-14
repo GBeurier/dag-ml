@@ -112,7 +112,7 @@ fn validate_selected_rerun_reports(
             report
         })
         .collect::<Vec<_>>();
-    // A durable Methods HPO resume state records the one sample-level OOF
+    // A durable native HPO resume state records the one sample-level OOF
     // average that terminalized each native trial, rather than inventing a
     // free per-fold score transcript.  In that explicit contract, compare the
     // selected rerun against precisely those terminal report identities.  The

@@ -282,9 +282,6 @@ fn init_tracing() {
 fn main() -> Result<()> {
     init_tracing();
     let cli = Cli::parse();
-    if let Some(library) = &cli.methods_library {
-        process_adapter::configure_methods_runtime(library)?;
-    }
     commands::run(cli.command)
 }
 

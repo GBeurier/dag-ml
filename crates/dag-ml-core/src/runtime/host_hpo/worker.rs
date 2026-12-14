@@ -75,8 +75,7 @@ fn host_hpo_candidate_plan(
         stable_json_fingerprint(&(&base_fingerprint, &variant.choices, &objective_fingerprint))?;
     candidate_plan.variants = vec![variant];
     candidate_plan.validate()?;
-    // MOVE-B9: becomes validate_class_vocabulary_plan
-crate::methods_classification::validate_methods_classification_plan(&candidate_plan)?;
+crate::class_vocabulary::validate_class_vocabulary_plan(&candidate_plan)?;
     Ok(candidate_plan)
 }
 

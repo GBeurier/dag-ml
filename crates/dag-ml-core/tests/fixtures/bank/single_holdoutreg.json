@@ -1,0 +1,228 @@
+[
+  {
+    "id": "portable:linear",
+    "interface": {
+      "inputs": [
+        {
+          "name": "x",
+          "kind": "data",
+          "representation": "tabular_numeric",
+          "cardinality": "one",
+          "description": ""
+        }
+      ],
+      "outputs": [
+        {
+          "name": "prediction",
+          "kind": "prediction",
+          "representation": null,
+          "cardinality": "one",
+          "description": ""
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": "model:portable",
+        "kind": "model",
+        "operator": {
+          "type": "ExamplePipeline"
+        },
+        "params": {
+          "pipeline_steps_v1": [
+            {
+              "methodId": "models.pls.pls_regression",
+              "params": {
+                "center_x": true,
+                "center_y": true,
+                "n_components": 2,
+                "scale_x": true,
+                "scale_y": true,
+                "solver": "simpls"
+              }
+            }
+          ]
+        },
+        "ports": {
+          "inputs": [
+            {
+              "name": "x",
+              "kind": "data",
+              "representation": "tabular_numeric",
+              "cardinality": "one",
+              "description": ""
+            }
+          ],
+          "outputs": [
+            {
+              "name": "oof",
+              "kind": "prediction",
+              "representation": null,
+              "cardinality": "one",
+              "description": ""
+            }
+          ]
+        },
+        "metadata": {},
+        "seed_label": null
+      }
+    ],
+    "edges": [],
+    "search_space_fingerprint": "4480e0dacbf7e8a2a56146ef8d9906fd22c188f4e357a2f0897cc53eee9f68de",
+    "metadata": {}
+  },
+  {
+    "id": "portable:campaign",
+    "root_seed": null,
+    "leakage_policy": {
+      "split_unit": "sample",
+      "forbid_origin_cross_fold": true,
+      "allow_observation_split_with_shared_target": false,
+      "require_group_ids": false,
+      "unsafe_flags": []
+    },
+    "aggregation_policy": {
+      "aggregation_level": "sample",
+      "method": "mean",
+      "weights": "none",
+      "emit_parallel_metrics": true,
+      "selection_metric_level": "sample",
+      "store_raw_predictions": true,
+      "store_aggregated_predictions": true
+    },
+    "split_invocation": null,
+    "generation": {
+      "strategy": "cartesian",
+      "dimensions": [
+        {
+          "name": "chain",
+          "choices": [
+            {
+              "label": "chain:0",
+              "value": 0,
+              "param_overrides": [
+                {
+                  "node_id": "model:portable",
+                  "params": {
+                    "pipeline_steps_v1": [
+                      {
+                        "methodId": "models.pls.pls_regression",
+                        "params": {
+                          "center_x": true,
+                          "center_y": true,
+                          "n_components": 2,
+                          "scale_x": true,
+                          "scale_y": true,
+                          "solver": "simpls"
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "model_parameters",
+          "choices": [
+            {
+              "label": "candidate:0",
+              "value": 0,
+              "param_overrides": [
+                {
+                  "node_id": "model:portable",
+                  "params": {
+                    "center_x": true,
+                    "center_y": true,
+                    "n_components": 1,
+                    "scale_x": true,
+                    "scale_y": true,
+                    "solver": "simpls"
+                  }
+                }
+              ]
+            },
+            {
+              "label": "candidate:1",
+              "value": 1,
+              "param_overrides": [
+                {
+                  "node_id": "model:portable",
+                  "params": {
+                    "center_x": true,
+                    "center_y": true,
+                    "n_components": 2,
+                    "scale_x": true,
+                    "scale_y": true,
+                    "solver": "simpls"
+                  }
+                }
+              ]
+            },
+            {
+              "label": "candidate:2",
+              "value": 2,
+              "param_overrides": [
+                {
+                  "node_id": "model:portable",
+                  "params": {
+                    "center_x": true,
+                    "center_y": true,
+                    "n_components": 3,
+                    "scale_x": true,
+                    "scale_y": true,
+                    "solver": "simpls"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "max_variants": 3
+    },
+    "shape_plans": {},
+    "data_bindings": {
+      "model:portable": [
+        {
+          "node_id": "model:portable",
+          "input_name": "x",
+          "request_id": "test:opaque",
+          "schema_fingerprint": "0000000000000000000000000000000000000000000000000000000000000000",
+          "plan_fingerprint": "0000000000000000000000000000000000000000000000000000000000000000",
+          "relation_fingerprint": "0000000000000000000000000000000000000000000000000000000000000000",
+          "output_representation": "tabular_numeric",
+          "feature_set_id": null,
+          "source_ids": [
+            "x"
+          ],
+          "require_relations": true,
+          "view_policy": {
+            "fit_partition": "fold_train",
+            "predict_partition": "fold_validation",
+            "include_augmented_train": true,
+            "include_augmented_validation": false,
+            "include_excluded": false,
+            "require_sample_ids": true
+          },
+          "metadata": {}
+        }
+      ]
+    },
+    "metadata": {}
+  },
+  [
+    {
+      "methodId": "models.pls.pls_regression",
+      "params": {
+        "center_x": true,
+        "center_y": true,
+        "n_components": 2,
+        "scale_x": true,
+        "scale_y": true,
+        "solver": "simpls"
+      }
+    }
+  ]
+]

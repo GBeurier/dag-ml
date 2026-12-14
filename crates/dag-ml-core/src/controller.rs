@@ -803,14 +803,14 @@ mod tests {
             .unwrap();
         let mut native = manifest("controller:native", NodeKind::Model, 10);
         native.operator_selectors = vec![OperatorSelector {
-            refs: BTreeSet::from(["n4m:models.pls.pls_regression".to_string()]),
+            refs: BTreeSet::from(["example:models.pls.pls_regression".to_string()]),
             ..OperatorSelector::default()
         }];
         registry.register(native).unwrap();
 
         let declared = node_with_operator(
             NodeKind::Model,
-            json!({"ref": "n4m:models.pls.pls_regression"}),
+            json!({"ref": "example:models.pls.pls_regression"}),
         );
         assert_eq!(
             registry
@@ -825,21 +825,22 @@ mod tests {
             .unwrap();
         let wrong_kind = node_with_operator(
             NodeKind::Transform,
-            json!({"ref": "n4m:models.pls.pls_regression"}),
+            json!({"ref": "example:models.pls.pls_regression"}),
         );
         let error = registry.resolve_for_node(&wrong_kind).unwrap_err();
         assert!(error.to_string().contains(
-            "has no controller for exact native reference `n4m:models.pls.pls_regression` and kind Transform"
+            "has no controller for exact native reference `example:models.pls.pls_regression` and kind Transform"
         ), "{error}");
 
         // An undeclared reference in a namespace that a registered manifest
         // uses is refused, not served by the generic kind controller.
-        let undeclared = node_with_operator(NodeKind::Model, json!({"ref": "n4m:models.pls.opls"}));
+        let undeclared =
+            node_with_operator(NodeKind::Model, json!({"ref": "example:models.pls.opls"}));
         let error = registry.resolve_for_node(&undeclared).unwrap_err();
         assert!(
             error
                 .to_string()
-                .contains("has no controller for exact native reference `n4m:models.pls.opls`"),
+                .contains("has no controller for exact native reference `example:models.pls.opls`"),
             "{error}"
         );
         // A reference in a namespace no manifest uses keeps ordinary resolution.

@@ -5,7 +5,6 @@
 //! prediction flows that every binding must preserve.
 
 pub mod aggregation;
-pub mod aom_campaign_recipe;
 pub mod artifact_facets;
 pub mod bundle;
 pub mod campaign;
@@ -36,21 +35,8 @@ pub mod hpo;
 pub mod ids;
 pub mod implementation_registry;
 pub mod initial_refit;
-pub mod methods_classification;
-mod methods_classification_archive;
-mod methods_classification_state;
-#[cfg(feature = "methods-optimizer")]
-pub mod methods_estimator;
-#[cfg(feature = "methods-runtime-linked")]
-mod methods_linkage;
-pub mod methods_multimodal;
-pub mod methods_phase_controls;
-#[cfg(feature = "methods-optimizer")]
-pub mod methods_role_pipeline;
 pub mod metric_provider;
 pub mod metrics;
-pub mod n4m_roles;
-pub mod native_linear_pipeline;
 pub mod nested_selection;
 pub mod observability;
 pub mod oof;
@@ -76,7 +62,6 @@ pub mod training;
 pub mod training_runtime;
 
 pub use aggregation::*;
-pub use aom_campaign_recipe::*;
 pub use artifact_facets::*;
 pub use bundle::*;
 pub use campaign::*;
@@ -100,12 +85,8 @@ pub use hpo::*;
 pub use ids::*;
 pub use implementation_registry::*;
 pub use initial_refit::*;
-#[cfg(feature = "methods-optimizer")]
-pub use methods_estimator::*;
 pub use metric_provider::*;
 pub use metrics::*;
-pub use n4m_roles::*;
-pub use native_linear_pipeline::*;
 pub use nested_selection::*;
 pub use observability::*;
 pub use oof::*;
@@ -129,16 +110,8 @@ pub use training::*;
 pub use training_runtime::*;
 
 pub use fold_hpo::*;
-pub use methods_classification::*;
-pub use methods_classification_archive::*;
-pub use methods_multimodal::*;
-pub use methods_phase_controls::*;
-#[cfg(feature = "methods-optimizer")]
-pub use methods_role_pipeline::*;
 
 mod stable_json;
 pub use stable_json::to_vec as stable_json_bytes;
 
 pub mod public_robustness;
-
-pub mod multimodal_replay_inputs;

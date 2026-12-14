@@ -989,8 +989,7 @@ impl ExecutionPlan {
                 )));
             }
         }
-        // MOVE-B9: becomes validate_class_vocabulary_plan
-        crate::methods_classification::validate_methods_classification_plan(self)?;
+        crate::class_vocabulary::validate_class_vocabulary_plan(self)?;
         crate::python_torch_profile::validate_torch_plan(self)?;
         self.validate_prediction_availability()?;
         self.validate_experimental_units()?;
@@ -2226,7 +2225,7 @@ mod tests {
         assert!(error
             .to_string()
             .contains("requires a holdout fold set or a split controller"));
-        split(json!({"id": "split:holdout", "controller_id": "controller:n4m.splitter", "params": {}, "refit_scope": "holdout_train"}))
+        split(json!({"id": "split:holdout", "controller_id": "controller:example.splitter", "params": {}, "refit_scope": "holdout_train"}))
             .unwrap();
         split(json!({"id": "split:full", "params": {}})).unwrap();
     }

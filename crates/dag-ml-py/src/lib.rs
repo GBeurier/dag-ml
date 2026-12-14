@@ -12,7 +12,6 @@ use serde::de::DeserializeOwned;
 
 mod in_process;
 mod local_implementation;
-mod methods_role_pipeline;
 mod staged_selection;
 mod training;
 
@@ -76,27 +75,6 @@ fn version() -> &'static str {
 #[pyfunction]
 fn host_hpo_parallel_generated_views_supported() -> bool {
     true
-}
-
-/// Configure the process-scoped Methods runtime from one explicit library
-/// path. This entry point performs no controller registration or model work;
-/// hosts must still register their native controllers before execution.
-#[pyfunction]
-fn configure_methods_runtime(library_path: &str) -> PyResult<String> {
-    #[cfg(feature = "methods-optimizer")]
-    {
-        let runtime = dag_ml_core::MethodsRuntime::configure(library_path)
-            .map_err(|error| py_core_error(CoreDagMlError::RuntimeValidation(error.to_string())))?;
-        Ok(runtime.library_path().display().to_string())
-    }
-    #[cfg(not(feature = "methods-optimizer"))]
-    {
-        let _ = library_path;
-        Err(py_core_error(CoreDagMlError::RuntimeValidation(
-            "Methods runtime support is not compiled into this dag-ml binding; rebuild with the `methods-optimizer` feature"
-                .to_string(),
-        )))
-    }
 }
 
 #[pyfunction]
@@ -173,32 +151,6 @@ fn derive_controller_manifest_list_json(host_controller_specs_json: &str) -> PyR
         .map_err(py_serde_error)?;
     let manifests = derive_controller_manifests(specs)?;
     serde_json::to_string(&manifests).map_err(py_serde_error)
-}
-
-/// One HostControllerSpec per graph role of an n4m method manifest
-/// (`n4m_method_manifest_json`).
-#[pyfunction]
-fn n4m_host_controller_specs_json(manifest_json: &str) -> PyResult<String> {
-    let specs = dag_ml_core::n4m_host_controller_specs(manifest_json).map_err(py_core_error)?;
-    serde_json::to_string(&specs).map_err(py_serde_error)
-}
-
-/// `n4m:<method_id>` references of the X-only generic procedures of an n4m
-/// method manifest, for a controller manifest's `terminal_procedures`.
-#[pyfunction]
-fn n4m_terminal_procedure_refs_json(manifest_json: &str) -> PyResult<String> {
-    let refs = dag_ml_core::n4m_terminal_procedure_refs(manifest_json).map_err(py_core_error)?;
-    serde_json::to_string(&refs).map_err(py_serde_error)
-}
-
-/// `n4m:<method_id>` -> role -> usage of the generic procedures that bind a
-/// Methods reference role, for a controller manifest's
-/// `terminal_procedure_roles`.
-#[pyfunction]
-fn n4m_terminal_procedure_role_refs_json(manifest_json: &str) -> PyResult<String> {
-    let refs =
-        dag_ml_core::n4m_terminal_procedure_role_refs(manifest_json).map_err(py_core_error)?;
-    serde_json::to_string(&refs).map_err(py_serde_error)
 }
 
 #[pyfunction]
@@ -412,7 +364,7 @@ fn validate_initial_full_refit_procedure_record_json(
     .map_err(py_core_error)
 }
 
-/// Validate complete scope evidence in Rust, without Methods execution.
+/// Validate complete scope evidence in Rust, without execution.
 #[pyfunction]
 fn validate_native_fold_hpo_state_json(json: &str) -> PyResult<()> {
     validate_json::<dag_ml_core::NativeFoldHpoState>(
@@ -729,7 +681,6 @@ fn _dag_ml(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
         host_hpo_parallel_generated_views_supported,
         module
     )?)?;
-    module.add_function(wrap_pyfunction!(configure_methods_runtime, module)?)?;
     module.add_function(wrap_pyfunction!(contract_manifest_json, module)?)?;
     module.add_function(wrap_pyfunction!(read_native_results_v2_json, module)?)?;
     module.add_function(wrap_pyfunction!(write_native_results_v2_json, module)?)?;
@@ -743,12 +694,6 @@ fn _dag_ml(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(derive_controller_manifest_json, module)?)?;
     module.add_function(wrap_pyfunction!(
         derive_controller_manifest_list_json,
-        module
-    )?)?;
-    module.add_function(wrap_pyfunction!(n4m_host_controller_specs_json, module)?)?;
-    module.add_function(wrap_pyfunction!(n4m_terminal_procedure_refs_json, module)?)?;
-    module.add_function(wrap_pyfunction!(
-        n4m_terminal_procedure_role_refs_json,
         module
     )?)?;
     module.add_function(wrap_pyfunction!(validate_pipeline_dsl_json, module)?)?;
@@ -765,14 +710,6 @@ fn _dag_ml(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     )?)?;
     module.add_function(wrap_pyfunction!(sign_training_request_json, module)?)?;
     module.add_function(wrap_pyfunction!(sign_training_replay_request_json, module)?)?;
-    module.add_function(wrap_pyfunction!(
-        methods_role_pipeline::methods_pls_role_pipeline_contract_json,
-        module
-    )?)?;
-    module.add_function(wrap_pyfunction!(
-        methods_role_pipeline::inspect_methods_role_pipeline_params_json,
-        module
-    )?)?;
     module.add_function(wrap_pyfunction!(project_training_request_json, module)?)?;
     module.add_function(wrap_pyfunction!(
         validate_training_contract_projection_json,
@@ -865,10 +802,6 @@ fn _dag_ml(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
         module
     )?)?;
     module.add_function(wrap_pyfunction!(
-        in_process::run_cv_refit_methods_in_process,
-        module
-    )?)?;
-    module.add_function(wrap_pyfunction!(
         in_process::execute_phase_in_process,
         module
     )?)?;
@@ -903,31 +836,9 @@ fn _dag_ml(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
         module
     )?)?;
     module.add_class::<training::TrainingResult>()?;
-    module.add_class::<training::MethodsTerminalPredictionReceipt>()?;
-    module.add_class::<training::MethodsTerminalPredictionResult>()?;
     module.add_function(wrap_pyfunction!(training::execute_training_json, module)?)?;
     module.add_function(wrap_pyfunction!(
         staged_selection::execute_staged_selection_json,
-        module
-    )?)?;
-    module.add_function(wrap_pyfunction!(
-        training::execute_methods_training_json,
-        module
-    )?)?;
-    module.add_function(wrap_pyfunction!(
-        training::execute_methods_cv_refit_terminal_predict_json,
-        module
-    )?)?;
-    module.add_function(wrap_pyfunction!(
-        training::execute_methods_portable_full_refit_json,
-        module
-    )?)?;
-    module.add_function(wrap_pyfunction!(
-        training::execute_loaded_methods_predictor_replay_json,
-        module
-    )?)?;
-    module.add_function(wrap_pyfunction!(
-        training::execute_loaded_methods_portable_refit_replay_v3_json,
         module
     )?)?;
     module.add_function(wrap_pyfunction!(
@@ -978,7 +889,6 @@ fn contract_manifest() -> serde_json::Value {
             "compile_pipeline_dsl_with_controller_registry",
             "derive_controller_manifest_from_host_spec",
             "derive_controller_manifest_registry_from_host_specs",
-            "derive_n4m_host_controller_specs",
             "build_execution_plan",
             "fold_set_fingerprint",
             "project_training_request",
@@ -988,15 +898,8 @@ fn contract_manifest() -> serde_json::Value {
             "execute_training",
             "execute_training_replay",
             "execute_loaded_predictor_replay",
-            "execute_loaded_methods_predictor_replay",
-            "execute_loaded_methods_portable_refit_replay_v3",
             "owning_training_result",
             "structured_error_descriptors",
-            "configure_methods_runtime",
-            "execute_methods_training",
-            "execute_methods_cv_refit",
-            "execute_methods_cv_refit_terminal_predict",
-            "execute_methods_portable_full_refit",
             "build_conformal_presentation",
             "terminal_prediction_relation_authority",
             "execute_cv_refit_terminal_predict",
@@ -1009,7 +912,6 @@ fn contract_manifest() -> serde_json::Value {
         "python_exports": [
             "version",
             "fold_local_target_domains_schema_version",
-            "configure_methods_runtime",
             "contract_manifest_json",
             "read_native_results_v2_json",
             "write_native_results_v2_json",
@@ -1019,9 +921,6 @@ fn contract_manifest() -> serde_json::Value {
             "validate_controller_manifest_list_json",
             "derive_controller_manifest_json",
             "derive_controller_manifest_list_json",
-            "n4m_host_controller_specs_json",
-            "n4m_terminal_procedure_refs_json",
-            "n4m_terminal_procedure_role_refs_json",
             "validate_pipeline_dsl_json",
             "validate_execution_plan_json",
             "validate_execution_bundle_json",
@@ -1029,8 +928,6 @@ fn contract_manifest() -> serde_json::Value {
             "sample_relation_set_fingerprint_json",
             "sign_training_request_json",
             "sign_training_replay_request_json",
-            "methods_pls_role_pipeline_contract_json",
-            "inspect_methods_role_pipeline_params_json",
             "build_conformal_presentation_v1_json",
             "project_training_request_json",
             "validate_training_contract_projection_json",
@@ -1057,21 +954,13 @@ fn contract_manifest() -> serde_json::Value {
             "run_cv_refit_in_process",
             "probe_data_view_in_process",
             "validate_generated_view_manifest_in_process",
-            "run_cv_refit_methods_in_process",
             "execute_phase_in_process",
             "replay_initial_full_refit_in_process",
             "execute_data_provider",
             "run_cv_refit_in_process_with_training_losses",
             "run_cv_refit_predict_in_process",
             "TrainingResult",
-            "MethodsTerminalPredictionReceipt",
-            "MethodsTerminalPredictionResult",
             "execute_training_json",
-            "execute_methods_training_json",
-            "execute_methods_cv_refit_terminal_predict_json",
-            "execute_methods_portable_full_refit_json",
-            "execute_loaded_methods_predictor_replay_json",
-            "execute_loaded_methods_portable_refit_replay_v3_json",
             "execute_loaded_predictor_replay_json"
         ],
         "wasm_exports": [
@@ -1083,7 +972,6 @@ fn contract_manifest() -> serde_json::Value {
             "validate_controller_manifest_list_json",
             "derive_controller_manifest_json",
             "derive_controller_manifest_list_json",
-            "n4m_host_controller_specs_json",
             "validate_pipeline_dsl_json",
             "validate_execution_plan_json",
             "validate_execution_bundle_json",
@@ -1591,18 +1479,11 @@ mod tests {
                 "align_named_source_rows_json",
                 "validate_training_outcome_json",
                 "execute_training_json",
-                "execute_methods_training_json",
-                "execute_methods_cv_refit_terminal_predict_json",
-                "execute_methods_portable_full_refit_json",
-                "execute_loaded_methods_predictor_replay_json",
-                "execute_loaded_methods_portable_refit_replay_v3_json",
                 "build_conformal_presentation_v1_json",
                 "run_cv_refit_predict_in_process",
                 "read_native_results_v2_json",
                 "write_native_results_v2_json",
                 "TrainingResult",
-                "MethodsTerminalPredictionReceipt",
-                "MethodsTerminalPredictionResult",
             ] {
                 assert!(
                     module.getattr(export).is_ok(),
@@ -1646,22 +1527,6 @@ mod tests {
         assert!(manifest["python_exports"]
             .as_array()
             .unwrap()
-            .contains(&serde_json::json!("execute_methods_training_json")));
-        assert!(manifest["python_exports"]
-            .as_array()
-            .unwrap()
-            .contains(&serde_json::json!(
-                "execute_methods_cv_refit_terminal_predict_json"
-            )));
-        assert!(manifest["python_exports"]
-            .as_array()
-            .unwrap()
-            .contains(&serde_json::json!(
-                "execute_methods_portable_full_refit_json"
-            )));
-        assert!(manifest["python_exports"]
-            .as_array()
-            .unwrap()
             .contains(&serde_json::json!("build_conformal_presentation_v1_json")));
         assert!(manifest["capabilities"]
             .as_array()
@@ -1693,37 +1558,7 @@ mod tests {
         assert!(manifest["capabilities"]
             .as_array()
             .unwrap()
-            .contains(&serde_json::json!("execute_methods_training")));
-        assert!(manifest["capabilities"]
-            .as_array()
-            .unwrap()
-            .contains(&serde_json::json!(
-                "execute_methods_cv_refit_terminal_predict"
-            )));
-        assert!(manifest["capabilities"]
-            .as_array()
-            .unwrap()
-            .contains(&serde_json::json!("execute_methods_portable_full_refit")));
-        assert!(manifest["python_exports"]
-            .as_array()
-            .unwrap()
-            .contains(&serde_json::json!(
-                "execute_loaded_methods_portable_refit_replay_v3_json"
-            )));
-        assert!(manifest["capabilities"]
-            .as_array()
-            .unwrap()
-            .contains(&serde_json::json!(
-                "execute_loaded_methods_portable_refit_replay_v3"
-            )));
-        assert!(manifest["capabilities"]
-            .as_array()
-            .unwrap()
             .contains(&serde_json::json!("owning_training_result")));
-        assert!(manifest["capabilities"]
-            .as_array()
-            .unwrap()
-            .contains(&serde_json::json!("configure_methods_runtime")));
         assert!(manifest["wasm_exports"]
             .as_array()
             .unwrap()
@@ -1731,32 +1566,6 @@ mod tests {
         assert_eq!(
             manifest["shared"]["fold_set_fixture_fingerprint"],
             SHARED_FOLD_SET_FINGERPRINT
-        );
-    }
-
-    #[cfg(not(feature = "methods-optimizer"))]
-    #[test]
-    fn default_binding_refuses_methods_runtime_configuration() {
-        Python::initialize();
-        let error = configure_methods_runtime("/absolute/libn4m.so").unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("Methods runtime support is not compiled"));
-    }
-
-    #[cfg(feature = "methods-optimizer")]
-    #[test]
-    fn methods_binding_configures_the_explicit_native_library() {
-        Python::initialize();
-        let library_path = std::env::var("N4M_LIBRARY_PATH")
-            .expect("Methods binding test requires an explicit N4M_LIBRARY_PATH");
-        let configured = configure_methods_runtime(&library_path).unwrap();
-        assert_eq!(
-            configured,
-            std::fs::canonicalize(library_path)
-                .unwrap()
-                .display()
-                .to_string()
         );
     }
 }

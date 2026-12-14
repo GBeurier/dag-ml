@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { readFileSync, writeFileSync, mkdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { strictJson } from '../bindings/js/n4m_multimodal_controller.mjs';
+import { strictJson } from '../scripts/strict_json.mjs';
 
 const require = createRequire(import.meta.url);
 assert.ok(process.env.DAG_ML_WASM_PKG && path.isAbsolute(process.env.DAG_ML_WASM_PKG), 'DAG_ML_WASM_PKG must be an absolute file path');

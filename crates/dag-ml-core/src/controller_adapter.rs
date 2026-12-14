@@ -776,7 +776,7 @@ mod tests {
     /// while bare operators still fall through to the generic one.
     #[test]
     fn selector_specialization_outranks_generic_in_registry() {
-        let mut pls = HostControllerSpec::new("controller:methods.pls", VERSION, NodeKind::Model);
+        let mut pls = HostControllerSpec::new("controller:example.pls", VERSION, NodeKind::Model);
         pls.priority = 10;
         pls.operator_selectors.push(OperatorSelector {
             aliases: BTreeSet::from(["PLSRegression".to_string(), "PLS".to_string()]),
@@ -795,7 +795,7 @@ mod tests {
                 .unwrap()
                 .controller_id
                 .as_str(),
-            "controller:methods.pls"
+            "controller:example.pls"
         );
 
         let generic_node = node_with_operator(NodeKind::Model, Some(json!({"class": "Ridge"})));
@@ -1090,7 +1090,7 @@ mod tests {
     /// `data_requirements` to that id and its registry `type_id`.
     #[test]
     fn port_override_with_known_representation_resyncs_data_requirements() {
-        let mut spec = HostControllerSpec::new("controller:methods.pls", VERSION, NodeKind::Model);
+        let mut spec = HostControllerSpec::new("controller:example.pls", VERSION, NodeKind::Model);
         spec.input_ports = Some(vec![represented_port("x", PortKind::Data, "signal_1d")]);
         let manifest = spec.derive().expect("model derives");
         let parsed = manifest.model_input_spec().unwrap().expect("present");
@@ -1109,7 +1109,7 @@ mod tests {
     /// synthesis is skipped and the host is expected to supply requirements.
     #[test]
     fn port_override_with_unknown_representation_skips_synthesis() {
-        let mut spec = HostControllerSpec::new("controller:methods.pls", VERSION, NodeKind::Model);
+        let mut spec = HostControllerSpec::new("controller:example.pls", VERSION, NodeKind::Model);
         spec.input_ports = Some(vec![represented_port(
             "x",
             PortKind::Data,

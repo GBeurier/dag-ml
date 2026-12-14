@@ -9,7 +9,7 @@ relationships and stores operational metadata such as visibility and local paths
 |---|---|
 | DAG-ML | Native run identity and outcome, the compiled GraphSpec, plan, selected artifact bindings, predictions, scores, lineage and replay requirements. |
 | DMD and IO | DMD data identity and view semantics, and IO dataset payloads. |
-| Methods and model hosts | Methods portable fitted state and host-specific serialization, respectively. |
+| Core and model hosts | Native portable fitted state and host-specific serialization, respectively. |
 | Core | `.n4a` container member integrity, inventory, entry points and portable references. |
 | Workspace host | Run index, native-to-local run ID mapping, reference resolution, import idempotency, collisions and visibility. |
 

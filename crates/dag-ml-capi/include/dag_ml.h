@@ -424,15 +424,6 @@ uint32_t dagml_last_error_code(void);
  * stderr (RUST_LOG-filtered, default "info"). json_output != 0 emits JSON-logfmt.
  * Returns OK, or VALIDATION_ERROR if a subscriber is already installed. */
 DagMlStatusCode dagml_init_tracing(uint8_t json_output);
-/* Configure the process-scoped native Methods runtime from one absolute libn4m
- * path (UTF-8). Later executions register the native Methods controllers
- * beside the host's controller bindings; a host binding of the same id is
- * refused as a duplicate. On success *out_manifests receives the JSON array of
- * their controller manifests (release with dagml_string_free). A C ABI built
- * without the `methods-runtime-dynamic` feature returns VALIDATION_ERROR. */
-DagMlStatusCode dagml_methods_runtime_configure(DagMlBytesView library_path,
-                                                DagMlString *out_manifests,
-                                                DagMlString *error_out);
 void dagml_owned_bytes_free(DagMlOwnedBytes value);
 void dagml_f64_tensor_free(DagMlF64Tensor value);
 void dagml_f64_columnar_tensor_free(DagMlF64ColumnarTensor value);

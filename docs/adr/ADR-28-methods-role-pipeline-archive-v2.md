@@ -99,3 +99,5 @@ and old3377 baseline. The old reader's actual first refusal (relations or codec)
 is reported honestly; it cannot isolate the relation-domain correction from the
 reader-coverage change. No new build or runtime success is claimed by this
 source-only clarification.
+
+> 2026-12-14 ownership update for DAG-ML 0.10. [Core](https://github.com/GBeurier/nirs4all-core) owns native controllers, binary inspection and numerical execution. The decision above records the architecture at the time.

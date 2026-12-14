@@ -1,6 +1,6 @@
 {
   "description": "A model-free chart recipe planned through the shared explicit-phase planner. `dsl_json` is the exact DSL text: its procedure parameters carry integer-valued doubles and a signed zero (0.0, 1.0, -0.0) whose canonical typing the plan must keep, so hosts pass the text, not a re-serialized object.",
-  "dsl_json": "{\"id\":\"dsl:fixture.explicit-phase-chart\",\"input\":{\"name\":\"x\",\"representation\":\"tabular_numeric\"},\"campaign_id\":\"campaign:fixture.explicit-phase-chart\",\"root_seed\":7,\"data_bindings\":[{\"node_id\":\"chart:diagnostic\",\"input_name\":\"x\",\"request_id\":\"n4a.dataset.fit.x\",\"schema_fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"plan_fingerprint\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"relation_fingerprint\":\"55995c89458c00879ec44ccec83a3868ffcd835acfa2c6204d5ba3d2bbd2d955\",\"output_representation\":\"tabular_numeric\",\"feature_set_id\":\"x\",\"source_ids\":[\"x\"],\"require_relations\":true}],\"steps\":[{\"kind\":\"chart\",\"id\":\"chart:diagnostic\",\"operator\":{\"type\":\"FixtureDiagnosticChart\"},\"metadata\":{\"controller_id\":\"controller:fixture.diagnostic-chart\"},\"terminal_procedures\":[{\"name\":\"diagnostic\",\"operator\":\"n4m:utilities.finite_column_quantiles\",\"input_port\":\"x\",\"params\":{\"probabilities\":[0.1,0.0,1.0,-0.0]}}]}]}",
+  "dsl_json": "{\"id\":\"dsl:fixture.explicit-phase-chart\",\"input\":{\"name\":\"x\",\"representation\":\"tabular_numeric\"},\"campaign_id\":\"campaign:fixture.explicit-phase-chart\",\"root_seed\":7,\"data_bindings\":[{\"node_id\":\"chart:diagnostic\",\"input_name\":\"x\",\"request_id\":\"n4a.dataset.fit.x\",\"schema_fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"plan_fingerprint\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"relation_fingerprint\":\"55995c89458c00879ec44ccec83a3868ffcd835acfa2c6204d5ba3d2bbd2d955\",\"output_representation\":\"tabular_numeric\",\"feature_set_id\":\"x\",\"source_ids\":[\"x\"],\"require_relations\":true}],\"steps\":[{\"kind\":\"chart\",\"id\":\"chart:diagnostic\",\"operator\":{\"type\":\"FixtureDiagnosticChart\"},\"metadata\":{\"controller_id\":\"controller:fixture.diagnostic-chart\"},\"terminal_procedures\":[{\"name\":\"diagnostic\",\"operator\":\"example:utilities.finite_column_quantiles\",\"input_port\":\"x\",\"params\":{\"probabilities\":[0.1,0.0,1.0,-0.0]}}]}]}",
   "envelope": {
     "schema_version": 1,
     "schema_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -71,7 +71,7 @@
       "rng_policy": "ignores_seed",
       "artifact_policy": "host_only",
       "terminal_procedures": [
-        "n4m:utilities.finite_column_quantiles"
+        "example:utilities.finite_column_quantiles"
       ]
     }
   ],

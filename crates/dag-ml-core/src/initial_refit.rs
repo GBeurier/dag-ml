@@ -1572,7 +1572,7 @@ pub fn execute_initial_full_refit(
 }
 
 /// [`execute_initial_full_refit`] for a procedure-only plan whose chart
-/// procedures bind Methods input roles: `references` supplies, per role port
+/// procedures bind native input roles: `references` supplies, per role port
 /// binding requirement key, its explicitly bound reference population. The
 /// keys must be exactly the role port bindings of the plan. Each reference is
 /// attested by its own envelope, served in its stated order (the data
@@ -2358,7 +2358,7 @@ pub fn execute_initial_full_refit_prediction(
 }
 
 /// [`execute_initial_full_refit_prediction`] for a package whose chart
-/// procedures bind Methods input roles. `references` re-binds each recorded
+/// procedures bind native input roles. `references` re-binds each recorded
 /// reference population by requirement key
 /// ([`InitialFullRefitPackage::procedure_reference_inputs`]); the data provider
 /// must serve it in its recorded order and never as a cohort. The procedures

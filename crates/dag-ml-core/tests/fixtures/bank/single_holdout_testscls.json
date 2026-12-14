@@ -1,0 +1,467 @@
+[
+  {
+    "id": "portable:feature_graph",
+    "interface": {
+      "inputs": [
+        {
+          "name": "x",
+          "kind": "data",
+          "representation": "tabular_numeric",
+          "cardinality": "one",
+          "description": ""
+        }
+      ],
+      "outputs": [
+        {
+          "name": "prediction",
+          "kind": "prediction",
+          "representation": null,
+          "cardinality": "one",
+          "description": ""
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": "portable:step:0",
+        "kind": "transform",
+        "operator": {
+          "ref": "example:preprocessing.scatter.msc"
+        },
+        "params": {
+          "method_id": "preprocessing.scatter.msc"
+        },
+        "ports": {
+          "inputs": [
+            {
+              "name": "x",
+              "kind": "data",
+              "representation": "tabular_numeric",
+              "cardinality": "one",
+              "description": ""
+            }
+          ],
+          "outputs": [
+            {
+              "name": "x_out",
+              "kind": "data",
+              "representation": "tabular_numeric",
+              "cardinality": "one",
+              "description": ""
+            }
+          ]
+        },
+        "metadata": {},
+        "seed_label": null
+      },
+      {
+        "id": "portable:step:1",
+        "kind": "transform",
+        "operator": {
+          "ref": "example:preprocessing.scatter.snv"
+        },
+        "params": {
+          "ddof": 0,
+          "method_id": "preprocessing.scatter.snv",
+          "with_mean": true,
+          "with_std": true
+        },
+        "ports": {
+          "inputs": [
+            {
+              "name": "x",
+              "kind": "data",
+              "representation": "tabular_numeric",
+              "cardinality": "one",
+              "description": ""
+            }
+          ],
+          "outputs": [
+            {
+              "name": "x_out",
+              "kind": "data",
+              "representation": "tabular_numeric",
+              "cardinality": "one",
+              "description": ""
+            }
+          ]
+        },
+        "metadata": {},
+        "seed_label": null
+      },
+      {
+        "id": "portable:join:0",
+        "kind": "feature_join",
+        "operator": null,
+        "params": {
+          "branch_inputs_v1": [
+            {
+              "branch_id": "z_msc",
+              "input": "z_msc_x"
+            },
+            {
+              "branch_id": "a_snv",
+              "input": "a_snv_x"
+            }
+          ]
+        },
+        "ports": {
+          "inputs": [
+            {
+              "name": "z_msc_x",
+              "kind": "data",
+              "representation": "tabular_numeric",
+              "cardinality": "one",
+              "description": ""
+            },
+            {
+              "name": "a_snv_x",
+              "kind": "data",
+              "representation": "tabular_numeric",
+              "cardinality": "one",
+              "description": ""
+            }
+          ],
+          "outputs": [
+            {
+              "name": "x_out",
+              "kind": "data",
+              "representation": "tabular_numeric",
+              "cardinality": "one",
+              "description": ""
+            }
+          ]
+        },
+        "metadata": {},
+        "seed_label": null
+      },
+      {
+        "id": "model:portable",
+        "kind": "model",
+        "operator": {
+          "ref": "example:models.sparse.sparse_pls_da"
+        },
+        "params": {
+          "method_id": "models.sparse.sparse_pls_da",
+          "n_components": 2,
+          "sparsity_lambda": 0.05
+        },
+        "ports": {
+          "inputs": [
+            {
+              "name": "x",
+              "kind": "data",
+              "representation": "tabular_numeric",
+              "cardinality": "one",
+              "description": ""
+            }
+          ],
+          "outputs": [
+            {
+              "name": "oof",
+              "kind": "prediction",
+              "representation": null,
+              "cardinality": "one",
+              "description": ""
+            }
+          ]
+        },
+        "metadata": {},
+        "seed_label": null
+      }
+    ],
+    "edges": [
+      {
+        "source": {
+          "node_id": "portable:step:0",
+          "port_name": "x_out"
+        },
+        "target": {
+          "node_id": "portable:join:0",
+          "port_name": "z_msc_x"
+        },
+        "contract": {
+          "kind": "data",
+          "representation": "tabular_numeric",
+          "requires_oof": false,
+          "requires_fold_alignment": true,
+          "propagates_lineage": true
+        }
+      },
+      {
+        "source": {
+          "node_id": "portable:step:1",
+          "port_name": "x_out"
+        },
+        "target": {
+          "node_id": "portable:join:0",
+          "port_name": "a_snv_x"
+        },
+        "contract": {
+          "kind": "data",
+          "representation": "tabular_numeric",
+          "requires_oof": false,
+          "requires_fold_alignment": true,
+          "propagates_lineage": true
+        }
+      },
+      {
+        "source": {
+          "node_id": "portable:join:0",
+          "port_name": "x_out"
+        },
+        "target": {
+          "node_id": "model:portable",
+          "port_name": "x"
+        },
+        "contract": {
+          "kind": "data",
+          "representation": "tabular_numeric",
+          "requires_oof": false,
+          "requires_fold_alignment": true,
+          "propagates_lineage": true
+        }
+      }
+    ],
+    "search_space_fingerprint": "c7a94779684a8b8f8bf313c954f9b668df6ae20604f86e8fa1f3f3bead86adea",
+    "metadata": {
+      "portable_graph_recipe_v1": [
+        {
+          "branch": [
+            {
+              "id": "z_msc",
+              "steps": [
+                {
+                  "methodId": "preprocessing.scatter.msc",
+                  "params": {}
+                }
+              ]
+            },
+            {
+              "id": "a_snv",
+              "steps": [
+                {
+                  "methodId": "preprocessing.scatter.snv",
+                  "params": {
+                    "ddof": 0,
+                    "with_mean": true,
+                    "with_std": true
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "merge": "features"
+        },
+        {
+          "methodId": "models.sparse.sparse_pls_da",
+          "params": {
+            "n_components": 2,
+            "sparsity_lambda": 0.05
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "portable:campaign",
+    "root_seed": null,
+    "leakage_policy": {
+      "split_unit": "sample",
+      "forbid_origin_cross_fold": true,
+      "allow_observation_split_with_shared_target": false,
+      "require_group_ids": false,
+      "unsafe_flags": []
+    },
+    "aggregation_policy": {
+      "aggregation_level": "sample",
+      "method": "mean",
+      "weights": "none",
+      "emit_parallel_metrics": true,
+      "selection_metric_level": "sample",
+      "store_raw_predictions": true,
+      "store_aggregated_predictions": true
+    },
+    "split_invocation": {
+      "id": "portable:ks",
+      "controller_id": null,
+      "leakage_policy": {
+        "split_unit": "sample",
+        "forbid_origin_cross_fold": true,
+        "allow_observation_split_with_shared_target": false,
+        "require_group_ids": false,
+        "unsafe_flags": []
+      },
+      "params": {},
+      "fold_set": {
+        "id": "outer.single",
+        "sample_ids": [
+          "s1",
+          "s2"
+        ],
+        "folds": [
+          {
+            "fold_id": "fold:0",
+            "train_sample_ids": [
+              "s2"
+            ],
+            "validation_sample_ids": [
+              "s1"
+            ],
+            "metadata": {}
+          }
+        ],
+        "sample_groups": {},
+        "partition_mode": "resampled"
+      }
+    },
+    "generation": {
+      "strategy": "cartesian",
+      "dimensions": [
+        {
+          "name": "chain",
+          "choices": [
+            {
+              "label": "chain:0",
+              "value": 0,
+              "param_overrides": [
+                {
+                  "node_id": "model:portable",
+                  "params": {
+                    "method_id": "models.sparse.sparse_pls_da"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "model_parameters",
+          "choices": [
+            {
+              "label": "candidate:0",
+              "value": 0,
+              "param_overrides": [
+                {
+                  "node_id": "model:portable",
+                  "params": {
+                    "n_components": 1,
+                    "sparsity_lambda": 0.05
+                  }
+                }
+              ]
+            },
+            {
+              "label": "candidate:1",
+              "value": 1,
+              "param_overrides": [
+                {
+                  "node_id": "model:portable",
+                  "params": {
+                    "n_components": 2,
+                    "sparsity_lambda": 0.05
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "max_variants": 2
+    },
+    "shape_plans": {},
+    "data_bindings": {
+      "portable:step:0": [
+        {
+          "node_id": "portable:step:0",
+          "input_name": "x",
+          "request_id": "io:classgraph",
+          "schema_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "plan_fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "relation_fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "output_representation": "tabular_numeric",
+          "feature_set_id": "x",
+          "source_ids": [
+            "nir"
+          ],
+          "require_relations": false,
+          "view_policy": {
+            "fit_partition": "fold_train",
+            "predict_partition": "fold_validation",
+            "include_augmented_train": true,
+            "include_augmented_validation": false,
+            "include_excluded": false,
+            "require_sample_ids": true
+          },
+          "metadata": {}
+        }
+      ],
+      "portable:step:1": [
+        {
+          "node_id": "portable:step:1",
+          "input_name": "x",
+          "request_id": "io:classgraph",
+          "schema_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "plan_fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "relation_fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "output_representation": "tabular_numeric",
+          "feature_set_id": "x",
+          "source_ids": [
+            "nir"
+          ],
+          "require_relations": false,
+          "view_policy": {
+            "fit_partition": "fold_train",
+            "predict_partition": "fold_validation",
+            "include_augmented_train": true,
+            "include_augmented_validation": false,
+            "include_excluded": false,
+            "require_sample_ids": true
+          },
+          "metadata": {}
+        }
+      ]
+    },
+    "metadata": {}
+  },
+  [
+    {
+      "branch": [
+        {
+          "id": "z_msc",
+          "steps": [
+            {
+              "methodId": "preprocessing.scatter.msc",
+              "params": {}
+            }
+          ]
+        },
+        {
+          "id": "a_snv",
+          "steps": [
+            {
+              "methodId": "preprocessing.scatter.snv",
+              "params": {
+                "ddof": 0,
+                "with_mean": true,
+                "with_std": true
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "merge": "features"
+    },
+    {
+      "methodId": "models.sparse.sparse_pls_da",
+      "params": {
+        "n_components": 2,
+        "sparsity_lambda": 0.05
+      }
+    }
+  ]
+]

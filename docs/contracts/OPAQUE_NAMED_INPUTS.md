@@ -53,13 +53,13 @@ feature decoding, time cutoff semantics, and model operations.
 | Six individual source examples and one joint cohort | Plan and scoped target-free PREDICT interface. |
 | Mixed cohort with a host-owned category vocabulary | FIT_CV view isolation, validation prediction, native OOF scoring. |
 | Joint cohort with a caller-provided artifact store | Cold PREDICT bundle admission and changed-schema refusal. |
-| Existing fixed dense and Methods U07 profiles | Their own supported operations and qualification procedures. |
+| Existing fixed dense and external U07 profiles | Their own supported operations and qualification procedures. |
 
 The opaque port declaration does not select an operator or confer a capability to
 fit, score, predict, or replay a particular owner payload. The host supplies those
 capabilities through its manifest, runtime controller and artifact store. The
 fixture host uses illustrative values and provides neither a forecasting estimator
-nor production qualification of the owner formats. The Methods U07 execution profile
+nor production qualification of the owner formats. The external U07 execution profile
 has separate source, estimator and artifact requirements.
 
 Run the standalone public Rust fixture with

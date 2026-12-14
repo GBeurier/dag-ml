@@ -5,10 +5,6 @@ use super::*;
 #[derive(Debug, Parser)]
 #[command(author, version, about)]
 pub(super) struct Cli {
-    /// Absolute libn4m file: the native Methods controllers (`controller:n4m.*`)
-    /// then run in-process; the process adapter serves every other controller.
-    #[arg(long, global = true, value_name = "PATH")]
-    pub(super) methods_library: Option<PathBuf>,
     #[command(subcommand)]
     pub(super) command: Command,
 }

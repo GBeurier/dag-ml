@@ -70,7 +70,7 @@
     },
     {
       "path": "docs/contracts/execution_bundle.schema.json",
-      "sha256": "27c85b126bf14f71cb302cb141b6c7385a27bbe43ff6aadc9c54826056715b9d",
+      "sha256": "6716747d52bd328da1ba6096857990251e5d58ea8f64d7b74f610fdc216ebad5",
       "kind": "schema_dependency"
     },
     {
@@ -120,12 +120,12 @@
     },
     {
       "path": "docs/contracts/node_result.schema.json",
-      "sha256": "b6b3cac5fbcb2311ddc06aa30c7b81816dbd4de04224f057ce478739fe81f521",
+      "sha256": "fac9b5095a88b887a08828d4191138e7b6e8693aaf601137799c8fb33befcba3",
       "kind": "schema_dependency"
     },
     {
       "path": "docs/contracts/node_task.schema.json",
-      "sha256": "1c0d326fd0fd9cebdb516e1406e4c26dee5f718e72262581b39d9ca31cd4b7f5",
+      "sha256": "31507806e35ded270ff06d35edea0be67b1e6b0fe56234a3f6c11b8f4c3b1ea7",
       "kind": "schema_dependency"
     },
     {
@@ -473,5 +473,5 @@
       ]
     }
   ],
-  "pack_checksum": "8cf93cc47ec4aa1fee3937a5155db212aad19bc8f6d20e8e94a2aa32092e6cdd"
+  "pack_checksum": "b2abfc285d919627ab5e965feb6e02d90c884ab0434946c764fb3df63ec13266"
 }

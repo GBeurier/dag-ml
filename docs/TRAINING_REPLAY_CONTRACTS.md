@@ -83,9 +83,9 @@ the historical target-bound identity; writers emit V3 only when at least one req
 envelope is genuinely target-free. Calibration remains target-bound and therefore emits
 V2 replay evidence.
 
-### Methods PREDICT matrix content profile
+### Native PREDICT matrix content profile
 
-For a new target-free Methods PLS cohort, `data_content_fingerprint` uses the
+For a new target-free native PLS cohort, `data_content_fingerprint` uses the
 published `n4a-matrix-f64-le.v1` preimage. It is SHA-256 over the ASCII profile
 name, one NUL byte, the row and column counts as little-endian `u64`, then each
 finite row-major IEEE-754 `f64` bit-pattern in little-endian order. Sample IDs,
