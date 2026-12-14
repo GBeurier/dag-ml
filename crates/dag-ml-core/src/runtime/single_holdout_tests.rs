@@ -633,44 +633,6 @@ fn v2_unseen_report_uses_the_fitted_domain_not_raw_fit_labels() {
 }
 
 #[test]
-#[ignore = "MOVE-B5: owner admission is asserted by Core"]
-fn v2_and_v1_require_distinct_controllers() {
-    let (plan, _) = classification_bank();
-    // The regression 1.1.0 plan is not a classification bank.
-    let (regression, v1) = bank();
-    let v2 = ClassificationBankRequest {
-        schema_version: 1,
-        profile: SINGLE_HOLDOUT_BANK_V2_PROFILE.into(),
-        failure_group_dimension: v1.failure_group_dimension.clone(),
-        target_node: v1.target_node.clone(),
-    };
-    let error = select_classification_holdout_with_runner(
-        &regression,
-        &v2,
-        &RunId::new("run:v2.controller").unwrap(),
-        None,
-        |_, _| panic!("must refuse before fitting"),
-        |_| panic!("must refuse before fitting"),
-    )
-    .unwrap_err();
-    assert!(error.to_string().contains(
-        "classification bank requires the pipeline_steps_classifier controller version 1.0.0"
-    ));
-    // And bank v1 still refuses the classifier controller version.
-    let error = select_single_holdout_bank_with_runner(
-        &plan,
-        &v1,
-        &RunId::new("run:v1.on.classifier").unwrap(),
-        None,
-        |_, _| panic!("must refuse before fitting"),
-    )
-    .unwrap_err();
-    assert!(error
-        .to_string()
-        .contains("holdout bank requires the pipeline_steps_v1 controller version 1.1.0"));
-}
-
-#[test]
 fn v2_profile_is_closed_and_v1_bytes_are_unchanged() {
     let (plan, mut request) = classification_bank();
     request.profile = SINGLE_HOLDOUT_BANK_PROFILE.into();

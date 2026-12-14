@@ -1429,16 +1429,6 @@ mod training_contract_tests {
     }
 
     #[test]
-    #[ignore = "MOVE-B5: owner admission is asserted by Core"]
-    fn regression_bank_refuses_classifier_controller() {
-        let (plan, target) = training_classifier_plan();
-        let error = bank_identities_core(&plan, "chain", &target, false, None, BankMetric::Rmse)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("controller version 1.1.0"), "{error}");
-    }
-
-    #[test]
     fn training_v2_maximizes_accuracy_first_tie() {
         let (plan, target) = training_classifier_plan();
         let identities =
