@@ -505,6 +505,12 @@ pub(super) fn build_bundle_from_cv_with_refit_count(
         loser_validation_reports,
     );
     bundle.scores = scores;
+    if !ctx.mixed_columns().is_empty() {
+        bundle.metadata.insert(
+            "mixed_columns".into(),
+            serde_json::json!(ctx.mixed_columns()),
+        );
+    }
     if !ctx.residual_gate_records().is_empty() {
         bundle.metadata.insert(
             "residual_gates".to_string(),

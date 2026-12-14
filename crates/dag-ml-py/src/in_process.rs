@@ -2197,6 +2197,12 @@ pub fn run_cv_refit_predict_in_process(
     )
     .map_err(py_core_error)?;
     bundle.scores = scores;
+    if !ctx.mixed_columns().is_empty() {
+        bundle.metadata.insert(
+            "mixed_columns".into(),
+            serde_json::json!(ctx.mixed_columns()),
+        );
+    }
     if !ctx.residual_gate_records().is_empty() {
         bundle.metadata.insert(
             "residual_gates".to_string(),

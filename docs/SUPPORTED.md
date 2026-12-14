@@ -66,6 +66,28 @@ remain provider-specific at runtime:
   execution. A fresh replay must also resolve controllers, feature views and
   fitted state for the requested operation.
 
+### Nested mixed feature joins
+
+A duplication branch can set `metadata.retain_model_predictions` to keep
+intermediate model outputs across later transforms. A mixed merge uses
+`merge_mode: mixed`, `output_as: features`, `include_original_data: false`
+and an ordered `metadata.feature_branches` list. Set
+`metadata.stacking_oof_execution` to `nested_oof_v1` and
+`metadata.prediction_feature_execution` to `native_oof_v1`. Each selector
+names a branch, a metric and either `best` or `{"top_k": k}`.
+
+The scheduler ranks complete inner validation reports in each outer
+training fold. Columns identify the rank slots in selector order. The
+winning producers can differ between folds. At CV completion the scheduler
+freezes the deployment producers from all inner reports for that variant.
+REFIT uses their outer OOF predictions in that order. The Python and CLI
+bundle paths retain the producer IDs in `mixed_columns` for replay.
+With `on_missing: error` incomplete metric evidence fails selection.
+With `warn` it excludes the affected candidate with a warning. Both policies
+require all requested slots, complete OOF rows and matching sample identities
+on the processed data ports. The host applies the fitted feature handles to
+the requested identities and appends the blocks in port order.
+
 ## Version and signature changes
 
 Package releases, C ABI layouts, recipe languages and persisted schemas have

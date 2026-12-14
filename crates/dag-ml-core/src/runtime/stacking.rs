@@ -528,10 +528,20 @@ pub(crate) fn nested_stacking_campaign_plan_for_node(
             },
         )));
     }
+    let mixed = meta_plan.kind == NodeKind::MixedJoin;
+    if mixed
+        && (meta_plan.output_nodes.len() != 1
+            || plan.node_plans[&meta_plan.output_nodes[0]].kind != NodeKind::Model)
+    {
+        return Err(DagMlError::RuntimeValidation(
+            "nested mixed join requires one downstream model".into(),
+        ));
+    }
     if plan.graph_plan.graph.edges.iter().any(|edge| {
         edge.target.node_id == meta_node_id
             && !edge.contract.requires_oof
-            && (kind == NestedMetaKind::Stacking || edge.contract.kind != PortKind::Data)
+            && ((kind == NestedMetaKind::Stacking && !mixed)
+                || edge.contract.kind != PortKind::Data)
     }) {
         return Err(DagMlError::RuntimeValidation(format!(
             "nested {kind:?} meta node `{meta_node_id}` has an unsupported non-OOF graph input"
@@ -555,7 +565,7 @@ pub(crate) fn nested_stacking_campaign_plan_for_node(
         })
         .map(|edge| edge.source.node_id.clone())
         .collect::<BTreeSet<_>>();
-    let meta_data_node_ids = if kind == NestedMetaKind::Residual {
+    let meta_data_node_ids = if kind == NestedMetaKind::Residual || mixed {
         dependency_closure(plan, &data_sources)
     } else {
         BTreeSet::new()

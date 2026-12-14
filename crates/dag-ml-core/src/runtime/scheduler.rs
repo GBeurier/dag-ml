@@ -2401,6 +2401,10 @@ impl SequentialScheduler {
                 }
 
                 let mut meta_only = BTreeSet::from([nested.meta_node_id.clone()]);
+                let meta_plan = &plan.node_plans[&nested.meta_node_id];
+                if meta_plan.kind == NodeKind::MixedJoin {
+                    meta_only.extend(meta_plan.output_nodes.iter().cloned());
+                }
                 meta_only.extend(meta_data_to_run.iter().cloned());
                 if nested.kind == NestedMetaKind::Residual {
                     let fusion = plan
@@ -2449,6 +2453,25 @@ impl SequentialScheduler {
                         ..Default::default()
                     },
                 )?);
+            }
+            if plan.node_plans[&nested.meta_node_id].kind == NodeKind::MixedJoin {
+                let folds = nested
+                    .outer_scopes
+                    .iter()
+                    .flat_map(|outer| &outer.inner.inner_fold_set.folds)
+                    .map(|fold| fold.fold_id.clone())
+                    .collect();
+                let selected = rank_mixed_columns(
+                    plan,
+                    &nested.meta_node_id,
+                    &ctx.score_collector,
+                    &folds,
+                    &variant.variant_id,
+                )?;
+                ctx.mixed_columns
+                    .entry(variant.variant_id.clone())
+                    .or_default()
+                    .insert(nested.meta_node_id.clone(), selected);
             }
             if let Some(contract) = &coverage_contract {
                 let fold_set = plan.fold_set.as_ref().expect("validated outer folds");
@@ -2519,6 +2542,9 @@ impl SequentialScheduler {
             .scores
             .as_ref()
             .map_or_else(Vec::new, |scores| scores.reports.clone());
+        if let Some(value) = replay.bundle.metadata.get("mixed_columns") {
+            ctx.mixed_columns = serde_json::from_value(value.clone())?;
+        }
         if let Some(value) = replay.bundle.metadata.get("residual_gates") {
             ctx.import_residual_gate_records(value)?;
         }
@@ -2660,6 +2686,20 @@ impl SequentialScheduler {
                     .node_plans
                     .get(node_id)
                     .expect("execution plan was validated");
+                // Sibling nested learners may share a fitted prefix. Reuse only
+                // outputs from this exact FoldSet, fold, phase and variant.
+                if resources.suppress_inner_cv
+                    && scope.phase == Phase::FitCv
+                    && matches!(node_plan.kind, NodeKind::Transform | NodeKind::YTransform)
+                {
+                    let key = data_output_scope_key(node_id, &scope, &resources, plan);
+                    if let Some(cached) = ctx.data_output_cache.get(&key) {
+                        output_handles.insert(node_id.clone(), cached.handles.clone());
+                        output_data_views.insert(node_id.clone(), cached.views.clone());
+                        input_lineage.insert(node_id.clone(), cached.lineage_id.clone());
+                        continue;
+                    }
+                }
                 // Cross-branch merge reassembly (concat or late-fusion) is a
                 // scheduler/runtime handler, not a controller call: it reads the
                 // upstream branch OOF blocks from the prediction store and emits
@@ -2775,12 +2815,14 @@ impl SequentialScheduler {
                     candidate_score_folds.as_ref(),
                     scope.variant_id.as_ref(),
                 )?;
+                let order = mixed_column_order(plan, node_plan, ctx, &scope, &resources)?;
                 let prediction_feature_matrix = prediction_feature_matrix_for_task(
                     plan,
                     node_plan,
                     &prediction_inputs,
                     &scope,
-                    &resources,
+                    resources.fold_set_override,
+                    order.as_deref(),
                 )?;
                 let prediction_feature_off_fold_matrix =
                     prediction_feature_off_fold_matrix_for_task(
@@ -2788,7 +2830,8 @@ impl SequentialScheduler {
                         node_plan,
                         &prediction_inputs,
                         &scope,
-                        &resources,
+                        resources.fold_set_override,
+                        order.as_deref(),
                     )?;
                 let mut artifact_inputs = BTreeMap::new();
                 if let Some(node_artifact_handles) = resources
@@ -2885,6 +2928,7 @@ impl SequentialScheduler {
                     task.node_plan.controller_id.as_str(),
                 )
                 .entered();
+                validate_mixed_views(&task)?;
                 task.validate_dynamic_view_training_gate()?;
                 let started = CallClock::start();
                 let mut result = if task.node_plan.kind == NodeKind::Tuner {
@@ -2960,7 +3004,9 @@ impl SequentialScheduler {
                 )?;
                 ctx.lineage.record(result.lineage.clone())?;
                 let data_views = derive_output_data_views(plan, &task, &result)?;
-                if !data_views.is_empty() {
+                if !data_views.is_empty()
+                    || (resources.suppress_inner_cv && node_plan.kind == NodeKind::YTransform)
+                {
                     ctx.data_output_cache.insert(
                         data_output_scope_key(node_id, &scope, &resources, plan),
                         CachedDataOutput {
@@ -3309,6 +3355,9 @@ impl ParallelScheduler {
             .scores
             .as_ref()
             .map_or_else(Vec::new, |scores| scores.reports.clone());
+        if let Some(value) = replay.bundle.metadata.get("mixed_columns") {
+            ctx.mixed_columns = serde_json::from_value(value.clone())?;
+        }
         if let Some(value) = replay.bundle.metadata.get("residual_gates") {
             ctx.import_residual_gate_records(value)?;
         }
@@ -3481,12 +3530,14 @@ impl ParallelScheduler {
                     candidate_score_folds.as_ref(),
                     scope.variant_id.as_ref(),
                 )?;
+                let order = mixed_column_order(plan, node_plan, ctx, &scope, &resources)?;
                 let prediction_feature_matrix = prediction_feature_matrix_for_task(
                     plan,
                     node_plan,
                     &prediction_inputs,
                     &scope,
-                    &resources,
+                    resources.fold_set_override,
+                    order.as_deref(),
                 )?;
                 let prediction_feature_off_fold_matrix =
                     prediction_feature_off_fold_matrix_for_task(
@@ -3494,7 +3545,8 @@ impl ParallelScheduler {
                         node_plan,
                         &prediction_inputs,
                         &scope,
-                        &resources,
+                        resources.fold_set_override,
+                        order.as_deref(),
                     )?;
                 let mut artifact_inputs = BTreeMap::new();
                 if let Some(node_artifact_handles) = resources
@@ -3605,6 +3657,7 @@ impl ParallelScheduler {
                                     prepared_task.task.node_plan.controller_id.as_str(),
                                 )
                                 .entered();
+                                validate_mixed_views(&prepared_task.task)?;
                                 prepared_task.task.validate_dynamic_view_training_gate()?;
                                 let started = CallClock::start();
                                 let mut result =

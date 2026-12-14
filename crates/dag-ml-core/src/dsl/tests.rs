@@ -5551,3 +5551,45 @@ fn graph_validation_refuses_forged_or_consumed_procedure_ports() {
     let error = consumed.validate().unwrap_err().to_string();
     assert!(error.contains("feeds an edge"), "{error}");
 }
+
+#[test]
+fn nested_mixed_join_routes_only_requested_typed_ports() {
+    use serde_json::json;
+    let mut definition = json!({"id":"mixed", "steps":[
+        {"kind":"branch","mode":"duplication","branches":[
+            {"id":"p","metadata":{"retain_model_predictions":true},"steps":[
+                {"kind":"model","id":"p1","operator":{"type":"Regressor"}},
+                {"kind":"transform","id":"other","operator":{"type":"Transform"}},
+                {"kind":"model","id":"p2","operator":{"type":"Regressor"}}
+            ]},
+            {"id":"x","steps":[
+                {"kind":"transform","id":"features","operator":{"type":"Transform"}},
+                {"kind":"model","id":"unused","operator":{"type":"Regressor"}}
+            ]}
+        ]},
+        {"kind":"merge","id":"join","merge_mode":"mixed","output_as":"features","include_original_data":false,
+         "selectors":[{"branch":"p","select":{"top_k":2},"metric":"rmse"}],"on_missing":"error",
+         "metadata":{"feature_branches":["x"],"prediction_feature_execution":"native_oof_v1",
+                     "stacking_oof_execution":"nested_oof_v1"}},
+        {"kind":"model","id":"final","operator":{"type":"Regressor"}}
+    ]});
+    let compile = |value| compile_pipeline_dsl(&serde_json::from_value(value).unwrap());
+    let graph = compile(definition.clone()).unwrap();
+    let inputs = graph
+        .edges
+        .iter()
+        .filter(|e| e.target.node_id.as_str() == "join")
+        .map(|e| (e.source.node_id.as_str(), e.contract.requires_oof))
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        inputs,
+        [("p1", true), ("p2", true), ("features", false)]
+            .into_iter()
+            .collect()
+    );
+    definition["steps"][1]["on_missing"] = json!("fill");
+    assert!(compile(definition.clone()).is_err());
+    definition["steps"][1]["on_missing"] = json!("warn");
+    definition["steps"][1]["metadata"]["feature_branches"] = json!(["absent"]);
+    assert!(compile(definition).is_err());
+}

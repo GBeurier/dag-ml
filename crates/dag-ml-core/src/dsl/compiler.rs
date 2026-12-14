@@ -756,6 +756,12 @@ impl PipelineCompiler {
                     .entry(key.clone())
                     .or_insert_with(|| value.clone());
             }
+            let retain = branch
+                .metadata
+                .get("retain_model_predictions")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true);
+            let mut checkpoints = Vec::new();
             for branch_step in &branch.steps {
                 self.compile_sequence_step(
                     branch_step,
@@ -764,6 +770,23 @@ impl PipelineCompiler {
                     Some(&branch.id),
                     branch_metadata.clone(),
                 )?;
+                if retain
+                    && matches!(
+                        branch_step,
+                        PipelineDslStep::Model(_) | PipelineDslStep::MergeModel(_)
+                    )
+                {
+                    checkpoints.push(
+                        branch_state
+                            .pending_predictions
+                            .last()
+                            .expect("compiled model output")
+                            .clone(),
+                    );
+                }
+            }
+            if retain {
+                branch_state.pending_predictions = checkpoints;
             }
             if branch_state.pending_predictions.is_empty()
                 && branch_state.pending_branch_data.is_empty()
@@ -1299,12 +1322,81 @@ impl PipelineCompiler {
         } else {
             Vec::new()
         };
-        let prediction_inputs = prediction_inputs.as_slice();
-        let branch_data_inputs = if consumes_branch_data {
+        let mut prediction_inputs = prediction_inputs;
+        let mut selected_data = Vec::new();
+        let branch_data_inputs = if let Some(features) = step.metadata.get("feature_branches") {
+            if step.merge_mode != "mixed"
+                || step.output_as != PipelineDslMergeOutput::Features
+                || step.include_original_data
+                || step.selectors.is_empty()
+                || !matches!(step.on_missing.as_deref(), Some("error" | "warn"))
+                || step
+                    .metadata
+                    .get("prediction_feature_execution")
+                    .and_then(serde_json::Value::as_str)
+                    != Some("native_oof_v1")
+                || step
+                    .metadata
+                    .get("stacking_oof_execution")
+                    .and_then(serde_json::Value::as_str)
+                    != Some("nested_oof_v1")
+            {
+                return Err(DagMlError::GraphValidation(format!("mixed merge `{}` needs nested OOF, selected predictions, feature output, no original data and on_missing=error or warn", step.id)));
+            }
+            let names: Vec<String> = serde_json::from_value(features.clone())?;
+            if names.is_empty() || names.iter().collect::<BTreeSet<_>>().len() != names.len() {
+                return Err(DagMlError::GraphValidation(
+                    "feature_branches must name distinct branches".into(),
+                ));
+            }
+            for name in names {
+                let input = branch_data
+                    .iter()
+                    .find(|source| source.branch_id.as_ref() == Some(&name))
+                    .ok_or_else(|| {
+                        DagMlError::GraphValidation(format!(
+                            "unknown mixed feature branch `{name}`"
+                        ))
+                    })?;
+                if input.source.node_id.is_none() {
+                    return Err(DagMlError::GraphValidation(format!(
+                        "mixed feature branch `{name}` requires a processed data output"
+                    )));
+                }
+                selected_data.push(input.clone());
+            }
+            let mut branches = BTreeSet::new();
+            for selector in &step.selectors {
+                if !selector
+                    .branch
+                    .as_ref()
+                    .is_some_and(|id| branches.insert(id))
+                    || selector.input_name.is_some()
+                    || selector.aggregate.is_some()
+                    || selector.model.is_some()
+                    || !selector
+                        .select
+                        .as_ref()
+                        .is_some_and(|v| v == "best" || v.get("top_k").is_some())
+                {
+                    return Err(DagMlError::GraphValidation(
+                        "mixed merge needs one best/top_k selector per prediction branch".into(),
+                    ));
+                }
+            }
+            prediction_inputs.retain(|source| {
+                source
+                    .branch_id
+                    .as_ref()
+                    .is_some_and(|id| branches.contains(id))
+            });
+            selected_data.as_slice()
+        } else if consumes_branch_data {
             branch_data
         } else {
             &[]
         };
+        let prediction_inputs = prediction_inputs.as_slice();
         if prediction_inputs.is_empty()
             && branch_data_inputs.is_empty()
             && !step.include_original_data

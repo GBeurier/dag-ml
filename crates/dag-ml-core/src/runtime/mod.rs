@@ -311,6 +311,8 @@ pub struct RunContext {
     /// Wall-clock controller call durations, in execution order. Never part of
     /// a fingerprint, lineage or content digest.
     pub(crate) node_timings: Vec<NodeTiming>,
+    /// Deployment order frozen from the inner validation reports at the CV boundary.
+    pub(crate) mixed_columns: BTreeMap<VariantId, BTreeMap<NodeId, Vec<NodeId>>>,
     /// Calibrated residual weights, keyed by the variant and evaluation fold.
     /// `None` fold is the full-training refit weight.
     pub(crate) residual_gates:
@@ -412,6 +414,11 @@ impl RunContext {
     /// Controller call durations recorded so far, in execution order.
     pub fn node_timings(&self) -> &[NodeTiming] {
         &self.node_timings
+    }
+
+    /// Persist the exact deployment producers without re-ranking during replay.
+    pub fn mixed_columns(&self) -> &BTreeMap<VariantId, BTreeMap<NodeId, Vec<NodeId>>> {
+        &self.mixed_columns
     }
 
     /// Return calibrated gates, including the full-training (foldless) gate
@@ -521,6 +528,7 @@ impl RunContext {
             validation_scoring_fold_ids: None,
             holdout_scoring: false,
             node_timings: Vec::new(),
+            mixed_columns: BTreeMap::new(),
             residual_gates: BTreeMap::new(),
             data_output_cache: BTreeMap::new(),
             terminal_data_outputs: BTreeMap::new(),

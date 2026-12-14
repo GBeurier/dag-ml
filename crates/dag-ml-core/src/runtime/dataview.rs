@@ -1499,17 +1499,18 @@ pub(crate) fn derive_output_data_views(
                 task.node_plan.node_id, port.name, handle.kind
             )));
         }
-        let prediction_primary = if node.kind == NodeKind::PredictionJoin
-            && node
-                .metadata
-                .get("prediction_feature_execution")
-                .and_then(serde_json::Value::as_str)
-                == Some("native_oof_v1")
-        {
-            prediction_feature_data_view(task, false)?
-        } else {
-            None
-        };
+        let prediction_primary =
+            if matches!(node.kind, NodeKind::PredictionJoin | NodeKind::MixedJoin)
+                && node
+                    .metadata
+                    .get("prediction_feature_execution")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("native_oof_v1")
+            {
+                prediction_feature_data_view(task, false)?
+            } else {
+                None
+            };
         let joined_primary = if node.kind == NodeKind::FeatureJoin
             && node
                 .metadata
@@ -1531,17 +1532,18 @@ pub(crate) fn derive_output_data_views(
                 output_data_view_for_port(task, result, &port.name, view)?,
             );
         }
-        let prediction_validation = if node.kind == NodeKind::PredictionJoin
-            && node
-                .metadata
-                .get("prediction_feature_execution")
-                .and_then(serde_json::Value::as_str)
-                == Some("native_oof_v1")
-        {
-            prediction_feature_data_view(task, true)?
-        } else {
-            None
-        };
+        let prediction_validation =
+            if matches!(node.kind, NodeKind::PredictionJoin | NodeKind::MixedJoin)
+                && node
+                    .metadata
+                    .get("prediction_feature_execution")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("native_oof_v1")
+            {
+                prediction_feature_data_view(task, true)?
+            } else {
+                None
+            };
         let joined_validation = if node.kind == NodeKind::FeatureJoin
             && node
                 .metadata
@@ -1565,6 +1567,35 @@ pub(crate) fn derive_output_data_views(
         }
     }
     Ok(views)
+}
+
+/// A feature handle may use another row order, but must describe exactly
+/// the samples for which the scheduler assembled prediction columns.
+pub(crate) fn validate_mixed_views(task: &NodeTask) -> Result<()> {
+    if task.node_plan.kind != NodeKind::MixedJoin || task.prediction_feature_matrix.is_none() {
+        return Ok(());
+    }
+    for (port, view) in &task.data_views {
+        let matrix = if view.partition == DataRequestPartition::FoldValidation {
+            task.prediction_feature_off_fold_matrix.as_ref()
+        } else {
+            task.prediction_feature_matrix.as_ref()
+        };
+        let aligned = matrix
+            .zip(view.sample_ids.as_ref())
+            .is_some_and(|(matrix, ids)| {
+                ids.len() == matrix.sample_ids.len()
+                    && ids.iter().collect::<BTreeSet<_>>()
+                        == matrix.sample_ids.iter().collect::<BTreeSet<_>>()
+            });
+        if !aligned {
+            return Err(DagMlError::OofValidation(format!(
+                "mixed join {} feature port {port} does not match prediction identities",
+                task.node_plan.node_id
+            )));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn prediction_feature_data_view(

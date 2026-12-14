@@ -1089,7 +1089,8 @@ fn holdout_refit_readers_keep_holdout_rows_out_of_every_refit_fit() {
             plan.node_plans.get(&join_id).unwrap(),
             &inputs(rows),
             &scope,
-            &PhaseScopeResources::default(),
+            None,
+            None,
         )
     };
     let error = join(&samples).unwrap_err().to_string();
@@ -1172,7 +1173,8 @@ fn nested_residual_prediction_feature_plan_separates_source_and_base_scopes() {
         plan.node_plans.get(&join_id).unwrap(),
         &inputs,
         &scope,
-        &PhaseScopeResources::default(),
+        None,
+        None,
     )
     .unwrap()
     .unwrap();
@@ -1689,4 +1691,76 @@ fn nested_stacking_resampled_refit_has_separate_exact_partitioned_oof() {
             .as_str(),
         "w_avg"
     );
+}
+
+#[test]
+fn mixed_selection_uses_inner_scores_and_freezes_the_order_for_refit() {
+    let ids = (0..12)
+        .map(|i| SampleId::new(format!("s{i}")).unwrap())
+        .collect::<Vec<_>>();
+    let folds = crate::fold::KFoldSpec {
+        n_splits: 3,
+        shuffle: false,
+        seed: None,
+    }
+    .split("outer", &ids)
+    .unwrap();
+    let mut plan = nested_stacking_test_plan(folds, false);
+    let join = NodeId::new("model:meta").unwrap();
+    for node in &mut plan.graph_plan.graph.nodes {
+        if node.id == join {
+            node.metadata.insert(
+                "selectors".into(),
+                json!([{"branch":"a","select":{"top_k":2},"metric":"r2"}]),
+            );
+        } else {
+            node.metadata.insert("dsl_branch".into(), json!("a"));
+        }
+    }
+    let variant = VariantId::new("v").unwrap();
+    let inner = BTreeSet::from([FoldId::new("inner").unwrap()]);
+    let score = |producer: &str,
+                 fold: &str,
+                 partition: &str,
+                 value: f64|
+     -> RegressionMetricReport {
+        serde_json::from_value(json!({"producer_node":producer,"variant_id":"v","partition":partition,"fold_id":fold,"level":"sample","row_count":4,"target_width":1,"metrics":{"r2":value}})).unwrap()
+    };
+    let mut reports = vec![
+        score("model:base.a", "inner", "validation", 0.1),
+        score("model:base.b", "inner", "validation", 0.8),
+        score("model:base.a", "outer", "validation", 1.0),
+        score("model:base.a", "inner", "test", 1.0),
+    ];
+    let order = rank_mixed_columns(&plan, &join, &reports, &inner, &variant).unwrap();
+    assert_eq!(order[0].as_str(), "model:base.b");
+    assert_eq!(order[1].as_str(), "model:base.a");
+    reports.remove(1);
+    assert!(rank_mixed_columns(&plan, &join, &reports, &inner, &variant).is_err());
+    let mut ctx = RunContext::new(RunId::new("run:mixed").unwrap(), None);
+    let node = plan.node_plans.get_mut(&join).unwrap();
+    node.kind = NodeKind::MixedJoin;
+    let scope = PhaseScope {
+        phase: Phase::Refit,
+        variant_id: Some(variant.clone()),
+        variant: None,
+        fold_id: None,
+        seed_root: None,
+    };
+    let frozen = |ctx: &RunContext| {
+        mixed_column_order(
+            &plan,
+            &plan.node_plans[&join],
+            ctx,
+            &scope,
+            &PhaseScopeResources::default(),
+        )
+    };
+    assert!(frozen(&ctx).is_err());
+    ctx.mixed_columns
+        .entry(variant)
+        .or_default()
+        .insert(join.clone(), order.clone());
+    ctx.score_collector = reports;
+    assert_eq!(frozen(&ctx).unwrap().unwrap(), order);
 }

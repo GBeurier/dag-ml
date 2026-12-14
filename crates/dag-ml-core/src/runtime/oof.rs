@@ -669,6 +669,7 @@ pub(crate) fn join_prediction_feature_specs(
         sources,
         required_samples,
         PredictionPartition::Validation,
+        false,
     )
 }
 
@@ -677,6 +678,7 @@ fn join_prediction_feature_specs_for_partition(
     sources: &[&PredictionInputSpec],
     required_samples: &[SampleId],
     expected_partition: PredictionPartition,
+    ranked: bool,
 ) -> Result<crate::oof::OofMatrix> {
     if sources.is_empty() || required_samples.is_empty() {
         return Err(DagMlError::OofValidation(format!(
@@ -692,7 +694,7 @@ fn join_prediction_feature_specs_for_partition(
     let mut columns = Vec::new();
     let mut rows = vec![Vec::new(); required_samples.len()];
     let mut seen_ports = BTreeSet::new();
-    for source in sources {
+    for (slot, source) in sources.iter().enumerate() {
         source.validate_feature_availability()?;
         if source.partition != expected_partition
             || source.prediction_level != PredictionLevel::Sample
@@ -749,16 +751,20 @@ fn join_prediction_feature_specs_for_partition(
             }
             rows[index].extend(values.iter().copied());
         }
+        // A branch/rank is the fixed predictor coordinate. Different outer
+        // folds must be free to choose different producers for that slot.
+        let producer = if ranked {
+            format!("{join_node}.slot{slot}")
+        } else {
+            source.producer_node.to_string()
+        };
         for column in 0..source.prediction_width {
             let target = source
                 .target_names
                 .get(column)
                 .cloned()
                 .unwrap_or_else(|| format!("p{column}"));
-            columns.push(format!(
-                "{}.{}__{target}",
-                source.producer_node, source.source_port
-            ));
+            columns.push(format!("{}.{}__{target}", producer, source.source_port));
         }
         if let Some(presence) = &source.source_presence {
             let by_id = source
@@ -769,10 +775,7 @@ fn join_prediction_feature_specs_for_partition(
             for (index, sample) in required_samples.iter().enumerate() {
                 rows[index].push(if *by_id[sample] { 1.0 } else { 0.0 });
             }
-            columns.push(format!(
-                "{}.{}__presence",
-                source.producer_node, source.source_port
-            ));
+            columns.push(format!("{}.{}__presence", producer, source.source_port));
         }
     }
     if columns.iter().collect::<BTreeSet<_>>().len() != columns.len() {
@@ -787,12 +790,192 @@ fn join_prediction_feature_specs_for_partition(
     })
 }
 
+/// Rank each branch strictly on the requested inner folds. The general stacking
+/// selector also supports unscored inputs, which are unsafe for learned mixed joins.
+pub(crate) fn rank_mixed_columns(
+    plan: &ExecutionPlan,
+    join: &NodeId,
+    reports: &[RegressionMetricReport],
+    folds: &BTreeSet<FoldId>,
+    variant: &VariantId,
+) -> Result<Vec<NodeId>> {
+    let graph = &plan.graph_plan.graph;
+    let node = graph
+        .nodes
+        .iter()
+        .find(|n| n.id == *join)
+        .expect("planned mixed join");
+    let selectors: Vec<crate::dsl::PipelineDslMergeSelector> = serde_json::from_value(
+        node.metadata
+            .get("selectors")
+            .cloned()
+            .ok_or_else(|| DagMlError::OofValidation("mixed join needs selectors".into()))?,
+    )?;
+    let mut order = Vec::new();
+    for selector in selectors {
+        let metric = selector
+            .metric
+            .ok_or_else(|| DagMlError::OofValidation("mixed join needs a metric".into()))?;
+        let producers = graph
+            .edges
+            .iter()
+            .filter(|edge| edge.target.node_id == *join && edge.contract.requires_oof)
+            .map(|edge| &edge.source.node_id)
+            .filter(|id| {
+                graph
+                    .nodes
+                    .iter()
+                    .find(|n| n.id == **id)
+                    .and_then(|n| n.metadata.get("dsl_branch"))
+                    .and_then(serde_json::Value::as_str)
+                    == selector.branch.as_deref()
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut scored = Vec::new();
+        let mut evidence = Vec::new();
+        for producer in producers {
+            let scores = reports
+                .iter()
+                .filter(|r| {
+                    r.producer_node == producer
+                        && r.variant_id.as_ref() == Some(variant)
+                        && r.partition == PredictionPartition::Validation
+                        && r.level == PredictionLevel::Sample
+                        && r.fold_id.as_ref().is_some_and(|id| folds.contains(id))
+                        && r.metrics.get(&metric).is_some_and(|v| v.is_finite())
+                })
+                .collect::<Vec<_>>();
+            if folds.is_empty()
+                || scores.len() != folds.len()
+                || scores
+                    .iter()
+                    .filter_map(|r| r.fold_id.as_ref())
+                    .collect::<BTreeSet<_>>()
+                    .len()
+                    != folds.len()
+            {
+                if node
+                    .metadata
+                    .get("on_missing")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("warn")
+                {
+                    tracing::warn!("mixed join {join} omits {producer} without complete inner {metric} evidence");
+                    continue;
+                }
+                return Err(DagMlError::OofValidation(format!(
+                    "mixed join {join} lacks complete inner {metric} evidence for {producer}"
+                )));
+            }
+            evidence.extend(scores.into_iter().cloned());
+            scored.push(producer);
+        }
+        order.extend(
+            StackingProducerSelectionRequest {
+                producer_nodes: scored,
+                metric,
+                select: selector.select.ok_or_else(|| {
+                    DagMlError::OofValidation("mixed join needs best or top_k".into())
+                })?,
+                reports: evidence,
+                fold_ids: folds.iter().cloned().collect(),
+                variant_id: Some(variant.clone()),
+                producer_classes: BTreeMap::new(),
+            }
+            .selected_producer_nodes()?,
+        );
+    }
+    Ok(order)
+}
+
+pub(crate) fn mixed_column_order(
+    plan: &ExecutionPlan,
+    node: &NodePlan,
+    ctx: &RunContext,
+    scope: &PhaseScope,
+    resources: &PhaseScopeResources<'_>,
+) -> Result<Option<Vec<NodeId>>> {
+    if node.kind != NodeKind::MixedJoin || !is_nested_stacking_meta_node(plan, &node.node_id)? {
+        return Ok(None);
+    }
+    let variant = scope
+        .variant_id
+        .as_ref()
+        .ok_or_else(|| DagMlError::OofValidation("mixed join requires a variant".into()))?;
+    if scope.phase == Phase::FitCv {
+        let nested = resources
+            .nested_stacking
+            .as_ref()
+            .ok_or_else(|| DagMlError::OofValidation("mixed join requires nested OOF".into()))?;
+        let folds = nested
+            .inner
+            .inner_fold_set
+            .folds
+            .iter()
+            .map(|fold| fold.fold_id.clone())
+            .collect();
+        return rank_mixed_columns(plan, &node.node_id, &ctx.score_collector, &folds, variant)
+            .map(Some);
+    }
+    ctx.mixed_columns
+        .get(variant)
+        .and_then(|by_node| by_node.get(&node.node_id))
+        .cloned()
+        .map(Some)
+        .ok_or_else(|| {
+            DagMlError::OofValidation(format!(
+                "mixed join {} lacks frozen CV selection",
+                node.node_id
+            ))
+        })
+}
+
+fn feature_sources<'a>(
+    plan: &ExecutionPlan,
+    join: &NodeId,
+    predictions: &'a BTreeMap<String, PredictionInputSpec>,
+    suffix: &str,
+    order: Option<&[NodeId]>,
+) -> Result<Vec<&'a PredictionInputSpec>> {
+    let inputs = plan
+        .graph_plan
+        .graph
+        .edges
+        .iter()
+        .filter(|edge| edge.target.node_id == *join && edge.contract.requires_oof);
+    let source = |edge: &crate::graph::EdgeSpec| {
+        let key = format!("{}.{}{suffix}", edge.source.node_id, edge.source.port_name);
+        predictions.get(&key).ok_or_else(|| {
+            DagMlError::OofValidation(format!(
+                "prediction feature join `{join}` is missing OOF input `{key}`"
+            ))
+        })
+    };
+    if let Some(ids) = order {
+        return ids
+            .iter()
+            .map(|id| {
+                let edge = inputs
+                    .clone()
+                    .find(|e| e.source.node_id == *id)
+                    .ok_or_else(|| {
+                        DagMlError::OofValidation(format!("unknown frozen producer {id}"))
+                    })?;
+                source(edge)
+            })
+            .collect();
+    }
+    inputs.map(source).collect()
+}
+
 pub(crate) fn prediction_feature_matrix_for_task(
     plan: &ExecutionPlan,
     node_plan: &NodePlan,
     prediction_inputs: &BTreeMap<String, PredictionInputSpec>,
     scope: &PhaseScope,
-    resources: &PhaseScopeResources<'_>,
+    fold_set_override: Option<&FoldSet>,
+    mixed_order: Option<&[NodeId]>,
 ) -> Result<Option<crate::oof::OofMatrix>> {
     let node = plan
         .graph_plan
@@ -801,7 +984,7 @@ pub(crate) fn prediction_feature_matrix_for_task(
         .iter()
         .find(|node| node.id == node_plan.node_id)
         .expect("validated node plan");
-    if node.kind != NodeKind::PredictionJoin
+    if !(node.kind == NodeKind::PredictionJoin || mixed_order.is_some())
         || node
             .metadata
             .get("prediction_feature_execution")
@@ -840,8 +1023,7 @@ pub(crate) fn prediction_feature_matrix_for_task(
             PredictionPartition::Final,
         )
     } else {
-        let fold_set = resources
-            .fold_set_override
+        let fold_set = fold_set_override
             .or(plan.fold_set.as_ref())
             .ok_or_else(|| {
                 DagMlError::OofValidation(format!(
@@ -868,7 +1050,7 @@ pub(crate) fn prediction_feature_matrix_for_task(
                 })?
                 .train_sample_ids
                 .clone()
-        } else if resources.fold_set_override.is_none() {
+        } else if fold_set_override.is_none() {
             // The REFIT meta-model trains on the REFIT universe only.
             plan.refit_sample_ids()
                 .unwrap_or(&fold_set.sample_ids)
@@ -878,23 +1060,8 @@ pub(crate) fn prediction_feature_matrix_for_task(
         };
         (required, "", PredictionPartition::Validation)
     };
-    let sources = plan
-        .graph_plan
-        .graph
-        .edges
-        .iter()
-        .filter(|edge| edge.target.node_id == node.id && edge.contract.requires_oof)
-        .map(|edge| {
-            let key = format!("{}.{}{suffix}", edge.source.node_id, edge.source.port_name);
-            prediction_inputs.get(&key).ok_or_else(|| {
-                DagMlError::OofValidation(format!(
-                    "prediction feature join `{}` is missing OOF input `{key}`",
-                    node.id
-                ))
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    if expected_partition == PredictionPartition::Validation {
+    let sources = feature_sources(plan, &node.id, prediction_inputs, suffix, mixed_order)?;
+    if expected_partition == PredictionPartition::Validation && mixed_order.is_none() {
         join_prediction_feature_specs(&node.id, &sources, &required_samples).map(Some)
     } else {
         join_prediction_feature_specs_for_partition(
@@ -902,6 +1069,7 @@ pub(crate) fn prediction_feature_matrix_for_task(
             &sources,
             &required_samples,
             expected_partition,
+            mixed_order.is_some(),
         )
         .map(Some)
     }
@@ -912,7 +1080,8 @@ pub(crate) fn prediction_feature_off_fold_matrix_for_task(
     node_plan: &NodePlan,
     prediction_inputs: &BTreeMap<String, PredictionInputSpec>,
     scope: &PhaseScope,
-    resources: &PhaseScopeResources<'_>,
+    fold_set_override: Option<&FoldSet>,
+    mixed_order: Option<&[NodeId]>,
 ) -> Result<Option<crate::oof::OofMatrix>> {
     let node = plan
         .graph_plan
@@ -921,7 +1090,7 @@ pub(crate) fn prediction_feature_off_fold_matrix_for_task(
         .iter()
         .find(|node| node.id == node_plan.node_id)
         .expect("validated node plan");
-    if node.kind != NodeKind::PredictionJoin
+    if !(node.kind == NodeKind::PredictionJoin || mixed_order.is_some())
         || node
             .metadata
             .get("prediction_feature_execution")
@@ -932,8 +1101,7 @@ pub(crate) fn prediction_feature_off_fold_matrix_for_task(
     }
     let (suffix, expected_partition, required_samples) = match scope.phase {
         Phase::FitCv => {
-            let fold_set = resources
-                .fold_set_override
+            let fold_set = fold_set_override
                 .or(plan.fold_set.as_ref())
                 .ok_or_else(|| {
                     DagMlError::OofValidation(format!(
@@ -978,27 +1146,13 @@ pub(crate) fn prediction_feature_off_fold_matrix_for_task(
         }
         _ => return Ok(None),
     };
-    let sources = plan
-        .graph_plan
-        .graph
-        .edges
-        .iter()
-        .filter(|edge| edge.target.node_id == node.id && edge.contract.requires_oof)
-        .map(|edge| {
-            let key = format!("{}.{}{suffix}", edge.source.node_id, edge.source.port_name);
-            prediction_inputs.get(&key).ok_or_else(|| {
-                DagMlError::OofValidation(format!(
-                    "prediction feature join `{}` is missing off-fold input `{key}`",
-                    node.id
-                ))
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let sources = feature_sources(plan, &node.id, prediction_inputs, suffix, mixed_order)?;
     join_prediction_feature_specs_for_partition(
         &node.id,
         &sources,
         &required_samples,
         expected_partition,
+        mixed_order.is_some(),
     )
     .map(Some)
 }

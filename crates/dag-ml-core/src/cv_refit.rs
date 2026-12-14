@@ -549,15 +549,19 @@ pub fn execute_cv_refit(
         node_results.extend(surface_loser_validation_frames(captured));
     }
 
-    Ok(CvRefitRun {
-        payload: serde_json::json!({
+    let mut payload = serde_json::json!({
             "node_results": node_results,
             "scores": scores,
             "residual_gates": ctx.residual_gate_records(),
             "refit_enabled": refit,
             "selected_refit_variant_ids": std::iter::once(&selected_variant_id).chain(additional_variant_ids.iter()).collect::<Vec<_>>(),
             "variant_catalog": plan.variants,
-        }),
+    });
+    if !ctx.mixed_columns().is_empty() {
+        payload["mixed_columns"] = serde_json::to_value(ctx.mixed_columns())?;
+    }
+    Ok(CvRefitRun {
+        payload,
         refit_artifacts,
     })
 }
