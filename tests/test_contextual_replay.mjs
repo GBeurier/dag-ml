@@ -101,7 +101,9 @@ for(const [label,phase,mode,expected] of cases){
  }
  if(mode.endsWith('-throw'))assert.match(error,/controlled (portable|node) failure/);
  if(mode.startsWith('portable-failure:')){
-  assert.match(error,/rejected portable artifact operation:/);
+  const refusal=JSON.parse(error);
+  assert.equal(refusal.code,'runtime_validation');
+  assert.match(refusal.context.detail,/^JS controller `controller:model\.mock` rejected the portable artifact result task: /);
   if(['portable-failure:high','portable-failure:low','portable-failure:error-high'].includes(mode))assert.match(error,/ill_formed_utf16/);
   if(mode==='portable-failure:replacement')assert.ok(error.includes('�'));
   if(mode.includes('hostile-tag')||mode.endsWith(':proxy')||mode.includes('revoked-proxy'))assert.match(error,/unrenderable JS value/);
