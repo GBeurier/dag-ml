@@ -2970,8 +2970,42 @@ pub fn build_execution_bundle_with_prediction_contracts(
     prediction_requirements: Vec<BundlePredictionRequirement>,
     prediction_caches: Vec<BundlePredictionCacheRecord>,
 ) -> Result<ExecutionBundle> {
+    let bundle = stage_execution_bundle(
+        bundle_id,
+        plan,
+        selected_variant_id,
+        selections,
+        refit_artifacts,
+        prediction_requirements,
+        prediction_caches,
+    )?;
+    // Raw artifacts are exported by their controller immediately after this
+    // structural bundle is staged.  Do not validate payload coverage before
+    // that one-shot transfer; the final bundle validation remains mandatory
+    // and rejects both missing and orphan payloads.
+    if !bundle
+        .refit_artifacts
+        .iter()
+        .any(|record| record.artifact.backend == Some(ArtifactBackend::Raw))
+    {
+        bundle.validate_against_plan(plan)?;
+    }
+    Ok(bundle)
+}
+
+/// Training attaches scoped HPO evidence, scores and raw payloads before
+/// validating the complete bundle against its plan, regardless of backend.
+pub(crate) fn stage_execution_bundle(
+    bundle_id: BundleId,
+    plan: &ExecutionPlan,
+    selected_variant_id: Option<VariantId>,
+    selections: BTreeMap<String, SelectionDecision>,
+    refit_artifacts: Vec<RefitArtifactRecord>,
+    prediction_requirements: Vec<BundlePredictionRequirement>,
+    prediction_caches: Vec<BundlePredictionCacheRecord>,
+) -> Result<ExecutionBundle> {
     plan.validate()?;
-    let bundle = ExecutionBundle {
+    Ok(ExecutionBundle {
         bundle_id,
         schema_version: EXECUTION_BUNDLE_SCHEMA_VERSION,
         plan_id: plan.id.clone(),
@@ -2991,19 +3025,7 @@ pub fn build_execution_bundle_with_prediction_contracts(
         data_requirements: collect_data_requirements(plan)?,
         unsafe_flags: BTreeSet::new(),
         metadata: BTreeMap::new(),
-    };
-    // Raw artifacts are exported by their controller immediately after this
-    // structural bundle is staged.  Do not validate payload coverage before
-    // that one-shot transfer; the final bundle validation remains mandatory
-    // and rejects both missing and orphan payloads.
-    if !bundle
-        .refit_artifacts
-        .iter()
-        .any(|record| record.artifact.backend == Some(ArtifactBackend::Raw))
-    {
-        bundle.validate_against_plan(plan)?;
-    }
-    Ok(bundle)
+    })
 }
 
 fn collect_data_requirements(plan: &ExecutionPlan) -> Result<Vec<BundleDataRequirement>> {

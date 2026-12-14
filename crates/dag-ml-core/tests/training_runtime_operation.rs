@@ -947,10 +947,10 @@ fn add_stub_hpo(fixture: &mut Fixture) {
                 "search_space": {
                     "parameters": [{
                         "kind": "int",
-                        "name": "n_components",
-                        "low": 1,
-                        "high": 3,
-                        "step": 1,
+                        "name": "depth",
+                        "low": 2,
+                        "high": 8,
+                        "step": 2,
                         "log": false
                     }]
                 },
@@ -967,7 +967,7 @@ fn add_stub_hpo(fixture: &mut Fixture) {
             },
             "trials": 2,
             "target_node_id": "model:base",
-            "parameter_paths": {"n_components": "n_components"}
+            "parameter_paths": {"depth": "depth"}
         }),
     );
     let mut tuner_manifest = fixture
@@ -1078,6 +1078,14 @@ fn controllers(
         .iter()
         .any(|manifest| manifest.controller_id.as_str() == "controller:tuner.stub")
     {
+        if fixture.request.campaign.metadata["native_hpo_operation"]["scope"] == "fold" {
+            controllers
+                .register(Box::new(depth_tuner::DepthTuner(
+                    ControllerId::new("controller:tuner.stub").unwrap(),
+                )))
+                .unwrap();
+            return controllers;
+        }
         controllers
             .register(Box::new(TrainingController {
                 id: ControllerId::new("controller:tuner.stub").unwrap(),
@@ -2013,6 +2021,121 @@ fn fit_patch_consumed_by_controller_is_admitted() {
         .parameter_patches
         .contains(&fixture.request.parameter_patches[0]));
     outcome.validate().unwrap();
+}
+
+#[path = "support/depth_tuner.rs"]
+mod depth_tuner;
+
+fn depth_fold_fixture() -> Fixture {
+    let mut fixture = fixture(true, false);
+    fixture
+        .request
+        .graph
+        .nodes
+        .retain(|node| node.kind == NodeKind::Model);
+    fixture.request.graph.edges.clear();
+    fixture.request.campaign.shape_plans.clear();
+    add_stub_hpo(&mut fixture);
+    let outer = fixture.request.project().unwrap().plan.fold_set.unwrap();
+    let spec = NestedCvSpec::KFold(KFoldSpec {
+        n_splits: 2,
+        shuffle: false,
+        seed: None,
+    });
+    let inner = outer
+        .folds
+        .iter()
+        .map(|fold| {
+            (
+                fold.fold_id.clone(),
+                outer.nested_fold_set(&spec, fold).unwrap(),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    let mut refit = KFoldSpec {
+        n_splits: 2,
+        shuffle: false,
+        seed: None,
+    }
+    .split("refit.inner", &outer.sample_ids)
+    .unwrap();
+    for fold in &mut refit.folds {
+        fold.fold_id = FoldId::new(format!("refit.inner.{}", fold.fold_id)).unwrap();
+    }
+    let operation = native_hpo_descriptor_mut(&mut fixture);
+    operation["schema_version"] = serde_json::json!(3);
+    operation["trials"] = serde_json::json!(1);
+    operation["scope"] = serde_json::json!("fold");
+    operation["inner_fold_sets"] = serde_json::to_value(inner).unwrap();
+    operation["refit_inner_fold_set"] = serde_json::to_value(refit).unwrap();
+    rebuild(&mut fixture);
+    fixture
+}
+
+#[test]
+fn native_fold_hpo_round_trips_declared_integer_depth() {
+    let fixture = depth_fold_fixture();
+    let mut provider = provider(&fixture);
+    provider.numeric_enabled = true;
+    let calls = Arc::new(CallState::default());
+    let raw = &fixture.request.campaign.metadata["native_hpo_operation"];
+    let inner: BTreeMap<FoldId, NestedFoldSet> =
+        serde_json::from_value(raw["inner_fold_sets"].clone()).unwrap();
+    let refit: FoldSet = serde_json::from_value(raw["refit_inner_fold_set"].clone()).unwrap();
+    for folds in inner
+        .values()
+        .map(|nested| &nested.inner_fold_set)
+        .chain([&refit])
+    {
+        for fold in &folds.folds {
+            calls
+                .scoped_validation_samples
+                .lock()
+                .unwrap()
+                .insert(fold.fold_id.clone(), fold.validation_sample_ids.clone());
+        }
+    }
+    let outcome = run(
+        &fixture,
+        calls,
+        &provider,
+        &mut InMemoryArtifactStore::new(),
+    )
+    .unwrap();
+    let state = outcome.native_fold_hpo_state.unwrap();
+    let restored: NativeFoldHpoState =
+        serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+    restored
+        .validate_against_plan(&outcome.effective_plan)
+        .unwrap();
+    assert_eq!(restored, state);
+    for scope in restored.outer_scopes.iter().chain([&restored.refit_scope]) {
+        assert_eq!(scope.winner_params["depth"].as_i64(), Some(6));
+    }
+    for (value, kind) in [
+        (10.0, HpoNativeParameterKind::Int),
+        (5.0, HpoNativeParameterKind::Int),
+        (6.0, HpoNativeParameterKind::Float),
+    ] {
+        let mut bad = restored.clone();
+        let parameter = bad.refit_scope.resume_state.terminal_trials[0]
+            .trial
+            .parameters
+            .get_mut("depth")
+            .unwrap();
+        parameter.value = value;
+        parameter.native_kind = Some(kind);
+        assert!(bad
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("declared dimension"));
+    }
+    let mut bad = restored;
+    bad.refit_scope
+        .winner_params
+        .insert("extra".into(), serde_json::json!(1));
+    assert!(bad.validate().is_err());
 }
 
 #[test]

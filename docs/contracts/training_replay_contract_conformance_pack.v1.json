@@ -166,7 +166,7 @@
     },
     {
       "path": "docs/contracts/native_fold_hpo_state.v1.schema.json",
-      "sha256": "d7bd1697cdf4cc1698d542ae85fb27a05a55a2e6dea48d86c545072983a5d485",
+      "sha256": "3bd1f87429db3804018d63b6b9649040538d63aa0f97cfef259222dd4e6bed6b",
       "kind": "schema_dependency"
     },
     {
@@ -606,5 +606,5 @@
     "d4_replay_legacy_wrapper_rejects_explicit_port",
     "d4_score_set_v2_duplicate_port_aware_key"
   ],
-  "pack_checksum": "98da2158fddf8bb2821df43a085a22aa850e7aca7a1c722870ee4e481bba3a02"
+  "pack_checksum": "70a581e5e11414684029a2a685de03d21b6d62de2a3fbfa4fdcd313e167f2700"
 }

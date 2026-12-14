@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/GBeurier/dag-ml/schemas/native_fold_hpo_state.v1.schema.json",
   "title": "DAG-ML NativeFoldHpoState v1",
-  "description": "Complete, closed native PLS fold-HPO evidence. Native validation additionally verifies root/scope provenance, exact training universes and groups, global fold identity, every terminal ledger and REFIT selection. Resume requires the complete validated Package V2, not this state alone.",
+  "description": "Complete, closed native fold-HPO evidence. Native validation additionally verifies root/scope provenance, exact training universes and groups, global fold identity, every terminal ledger and REFIT selection. Resume requires the complete validated Package V2, not this state alone.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -137,18 +137,13 @@
     "winner_params": {
       "type": "object",
       "minProperties": 1,
-      "additionalProperties": false,
-      "properties": {
-        "n_components": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 2147483647
-        },
-        "scale": {
-          "type": "boolean"
-        }
+      "propertyNames": {
+        "pattern": "\\S"
       },
-      "description": "Only searched axes, retaining public bool/int values; fixed base/train/refit controls are not included."
+      "additionalProperties": {
+        "type": ["boolean", "number", "string"]
+      },
+      "description": "Typed scalar overrides for the searched dimensions. Native validation checks the declared search space and parameter paths."
     },
     "inner_fold_set": {
       "type": "object",

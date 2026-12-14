@@ -16,7 +16,7 @@ bindings before callbacks. An absent catalogue and structural checkpoint binding
 are omitted, preserving existing fixed-topology fingerprints. See
 [structural host HPO](../HOST_STRUCTURAL_HPO.md) for execution and winner export.
 
-## Native PLS Fold HPO State V1
+## Native Fold HPO State V1
 
 `native_fold_hpo_state.v1.schema.json` defines the optional closed
 `native_fold_hpo_state` carried identically by TrainingOutcome V2 and
@@ -28,7 +28,10 @@ exclusions; scope subsets are derived by the native reader. It carries no X/y
 buffers. Phase JSON uses `FIT_CV` and `REFIT`; scope ID suffixes use
 `fit_cv` and `refit`.
 
-Schema validation checks transport shape. Native validation additionally checks
+Schema validation requires a nonempty map of scalar winner parameters.
+DAG-ML checks each completed proposal against the declared dimensions, types,
+values and target paths. The controller admits the model-specific search space.
+Native validation additionally checks
 scope authority, exact training universes/groups, globally unique fold IDs,
 checkpoint/provenance/ledger consistency and the independent REFIT winner.
 An exported state projection cannot authorize resume: the reader and resume

@@ -466,7 +466,7 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
     };
     score_set.validate()?;
 
-    let mut execution_bundle = build_execution_bundle_with_prediction_contracts(
+    let mut execution_bundle = crate::bundle::stage_execution_bundle(
         input.bundle_id.clone(),
         &effective_plan,
         Some(selected_variant_id.clone()),

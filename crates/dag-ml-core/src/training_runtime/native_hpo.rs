@@ -642,7 +642,13 @@ impl HpoExecutionContext<'_> {
             .iter()
             .find(|v| v.variant_id == winner_variant_id)
             .expect("selected proposal present");
-        let winner_params = variant.choices["native_hpo"].param_overrides[0]
+        let winner_params = variant
+            .choices
+            .get("native_hpo")
+            .and_then(|choice| choice.param_overrides.first())
+            .ok_or_else(|| {
+                DagMlError::RuntimeValidation("fold HPO winner lacks native parameters".into())
+            })?
             .params
             .clone();
         let mut params = self.projection.plan.node_plans[&descriptor.target_node_id]

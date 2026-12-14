@@ -29,17 +29,13 @@ def _validator(contracts, fragment: str = "") -> Draft202012Validator:
     return Draft202012Validator({"$ref": STATE_ID + fragment}, registry=registry)
 
 
-@pytest.mark.parametrize("params", [{"n_components": 1}, {"scale": False}, {"n_components": 3, "scale": True}])
-def test_public_winners_keep_searched_only_bool_and_integer_types(contracts, params) -> None:
+@pytest.mark.parametrize("params", [{"depth": 2}, {"bias": -4}, {"active": False}, {"rate": 0.25, "mode": "fast"}])
+def test_winner_wire_accepts_scalar_parameters_for_controller_dimensions(contracts, params) -> None:
     _validator(contracts, "#/$defs/winner_params").validate(params)
 
 
-@pytest.mark.parametrize("params", [
-    {}, {"scale": 0}, {"scale": "false"}, {"n_components": True},
-    {"n_components": 0}, {"n_components": 1.5}, {"n_components": 2**31},
-    {"scale_x": False}, {"scale": True, "train_params": {}},
-])
-def test_winner_wire_refuses_coercion_aliases_and_unsearched_controls(contracts, params) -> None:
+@pytest.mark.parametrize("params", [{}, {"": 0}, {"  ": True}, {"depth": None}, {"depth": [2]}, {"depth": 2, "controls": {}}])
+def test_winner_wire_refuses_missing_names_and_non_scalar_values(contracts, params) -> None:
     with pytest.raises(ValidationError):
         _validator(contracts, "#/$defs/winner_params").validate(params)
 

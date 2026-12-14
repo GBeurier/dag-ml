@@ -205,7 +205,7 @@ impl HpoParameter {
             | Self::SortedTuple { name, .. } => name,
         }
     }
-    fn output_names(&self) -> Vec<String> {
+    pub(crate) fn output_names(&self) -> Vec<String> {
         match self {
             Self::SortedTuple { name, length, .. } => (0..*length)
                 .map(|index| format!("{name}#{index}"))

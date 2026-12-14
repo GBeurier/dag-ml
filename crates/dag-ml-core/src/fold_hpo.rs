@@ -4,6 +4,9 @@ use crate::bundle::{NativeHpoResumeProvenance, NativeHpoResumeState};
 use crate::campaign::stable_json_fingerprint;
 use crate::error::{DagMlError, Result};
 use crate::fold::{FoldPartitionMode, FoldSet, NestedFoldSet};
+use crate::hpo::{
+    HpoCategory, HpoCategoryType, HpoNativeParameterKind, HpoParameter, HpoTrialParameter,
+};
 use crate::ids::{FoldId, NodeId, VariantId};
 use crate::phase::Phase;
 use crate::plan::ExecutionPlan;
@@ -194,6 +197,93 @@ pub struct NativeFoldHpoState {
     pub refit_scope: NativeFoldHpoScopeState,
 }
 
+/// Recover the public scalar from the signed dimension, never from a model key.
+fn trial_value(axis: &HpoParameter, p: &HpoTrialParameter) -> Option<Value> {
+    use HpoNativeParameterKind as Kind;
+    if !p.active || !p.value.is_finite() {
+        return None;
+    }
+    let kind = p.native_kind?;
+    let value = p.value;
+    let integer = || {
+        // A saturating float-to-i64 cast must not admit 2^63 as i64::MAX.
+        (p.integer
+            && value.fract() == 0.0
+            && value >= i64::MIN as f64
+            && value < -(i64::MIN as f64))
+            .then_some(value as i64)
+    };
+    if !matches!(axis, HpoParameter::Categorical { .. })
+        && (p.category_type.is_some() || p.category_index.is_some() || p.category_label.is_some())
+    {
+        return None;
+    }
+    match axis {
+        HpoParameter::Int {
+            low,
+            high,
+            step,
+            log,
+            ..
+        } if kind == if *log { Kind::LogInt } else { Kind::Int } => {
+            let n = integer()?;
+            ((*low..=*high).contains(&n) && n.abs_diff(*low) % *step as u64 == 0)
+                .then(|| Value::from(n))
+        }
+        HpoParameter::Float {
+            low,
+            high,
+            step,
+            log,
+            ..
+        } if !p.integer && kind == if *log { Kind::LogFloat } else { Kind::Float } => {
+            if !(*low..=*high).contains(&value) {
+                return None;
+            }
+            if *step > 0.0 {
+                let steps = ((value - low) / step).round();
+                let nearest = steps.mul_add(*step, *low);
+                let tolerance = 4.0 * f64::EPSILON * low.abs().max(value.abs()).max(*step);
+                if !nearest.is_finite() || (value - nearest).abs() > tolerance {
+                    return None;
+                }
+            }
+            Some(Value::from(value))
+        }
+        HpoParameter::Categorical { values, .. } if kind == Kind::Categorical => {
+            let category = values.get(usize::try_from(p.category_index?).ok()?)?;
+            let expected = match category {
+                HpoCategory::String(_) => HpoCategoryType::String,
+                HpoCategory::Integer(_) => HpoCategoryType::Integer,
+                HpoCategory::Float(_) => HpoCategoryType::Float,
+                HpoCategory::Boolean(_) => HpoCategoryType::Boolean,
+            };
+            (p.category_type == Some(expected)).then(|| serde_json::json!(category))
+        }
+        HpoParameter::Ordinal { values, .. }
+            if kind == Kind::Ordinal && !p.integer && values.contains(&value) =>
+        {
+            Some(Value::from(value))
+        }
+        HpoParameter::SortedTuple {
+            low,
+            high,
+            integer: is_int,
+            ..
+        } if kind == Kind::SortedTuple
+            && *is_int == p.integer
+            && (*low..=*high).contains(&value) =>
+        {
+            if *is_int {
+                integer().map(Value::from)
+            } else {
+                Some(Value::from(value))
+            }
+        }
+        _ => None,
+    }
+}
+
 impl NativeFoldHpoScopeState {
     pub fn effective_params(
         &self,
@@ -287,6 +377,25 @@ impl NativeFoldHpoScopeState {
         }
         let base_variant = &state.base_plan.variants[0];
         let namespace = stable_json_fingerprint(&(&scope_id, &base_variant.variant_id))?;
+        let dimensions = study
+            .search_space
+            .parameters
+            .iter()
+            .flat_map(|axis| {
+                axis.output_names()
+                    .into_iter()
+                    .map(move |name| (name, axis))
+            })
+            .collect::<Vec<_>>();
+        if dimensions.len() != paths.len()
+            || dimensions.iter().any(|(name, _)| !paths.contains_key(name))
+            || paths.values().any(|target| target.trim().is_empty())
+            || paths.values().collect::<BTreeSet<_>>().len() != paths.len()
+        {
+            return Err(invalid(
+                "parameter paths must map each declared dimension to a distinct target",
+            ));
+        }
         for proposal in &self.resume_state.completed_proposals {
             let terminal = self
                 .resume_state
@@ -294,39 +403,29 @@ impl NativeFoldHpoScopeState {
                 .iter()
                 .find(|t| t.trial.id == proposal.trial_id)
                 .ok_or_else(|| invalid("proposal has no native terminal trial"))?;
-            if terminal.trial.parameters.keys().collect::<BTreeSet<_>>() != paths.keys().collect() {
+            if !terminal.trial.parameters.keys().eq(paths.keys()) {
                 return Err(invalid(
                     "native trial axes differ from the signed search space",
                 ));
             }
             let mut params = BTreeMap::new();
-            for (name, target_name) in &paths {
+            let mut previous = None;
+            for (name, axis) in &dimensions {
                 let p = &terminal.trial.parameters[name];
-                let value = match name.as_str() {
-                    "n_components"
-                        if p.active
-                            && p.integer
-                            && p.value.fract() == 0.0
-                            && (1.0..=3.0).contains(&p.value) =>
-                    {
-                        Value::from(p.value as i64)
-                    }
-                    "scale"
-                        if p.active
-                            && p.native_kind
-                                == Some(crate::hpo::HpoNativeParameterKind::Categorical)
-                            && p.category_type == Some(crate::hpo::HpoCategoryType::Boolean)
-                            && matches!(p.category_index, Some(0 | 1)) =>
-                    {
-                        Value::from(p.category_index == Some(1))
-                    }
-                    _ => {
-                        return Err(invalid(
-                            "native trial parameter is not a typed closed PLS value",
+                let value = trial_value(axis, p)
+                    .filter(|_| p.name == *name)
+                    .ok_or_else(|| {
+                        invalid(format!(
+                            "trial parameter `{name}` does not match its declared dimension"
                         ))
+                    })?;
+                if let HpoParameter::SortedTuple { name: tuple, .. } = axis {
+                    if previous.is_some_and(|(key, value)| key == tuple && value > p.value) {
+                        return Err(invalid("trial tuple is not sorted"));
                     }
-                };
-                params.insert(target_name.clone(), value);
+                    previous = Some((tuple, p.value));
+                }
+                params.insert(paths[name].clone(), value);
             }
             let mut expected = base_variant.clone();
             expected.choices.insert(
@@ -582,6 +681,72 @@ impl NativeFoldHpoState {
 mod tests {
     use super::*;
     use crate::{KFoldSpec, ObservationId, SampleId, SampleRelation, SampleRelationSet};
+
+    #[test]
+    fn trial_values_follow_declared_categories_and_numeric_domains() {
+        use HpoNativeParameterKind as Kind;
+        let mut p = HpoTrialParameter {
+            name: "mode".into(),
+            value: 0.0,
+            native_kind: Some(Kind::Categorical),
+            category_type: Some(HpoCategoryType::Boolean),
+            integer: false,
+            active: true,
+            category_index: Some(0),
+            category_label: None,
+        };
+        let axis = HpoParameter::Categorical {
+            name: p.name.clone(),
+            values: vec![
+                HpoCategory::Boolean(true),
+                HpoCategory::String("auto".into()),
+            ],
+        };
+        assert_eq!(trial_value(&axis, &p), Some(Value::Bool(true)));
+        p.category_index = Some(1);
+        assert_eq!(trial_value(&axis, &p), None);
+        p.category_type = Some(HpoCategoryType::String);
+        assert_eq!(trial_value(&axis, &p), Some(Value::from("auto")));
+        p.category_index = Some(2);
+        assert_eq!(trial_value(&axis, &p), None);
+        p.category_type = None;
+        p.category_index = None;
+        for (axis, kind) in [
+            (
+                HpoParameter::Float {
+                    name: p.name.clone(),
+                    low: 0.1,
+                    high: 0.5,
+                    step: 0.1,
+                    log: false,
+                },
+                Kind::Float,
+            ),
+            (
+                HpoParameter::Ordinal {
+                    name: p.name.clone(),
+                    values: vec![0.1, 0.3],
+                },
+                Kind::Ordinal,
+            ),
+            (
+                HpoParameter::SortedTuple {
+                    name: p.name.clone(),
+                    length: 2,
+                    low: 0.3,
+                    high: 0.5,
+                    integer: false,
+                },
+                Kind::SortedTuple,
+            ),
+        ] {
+            p.native_kind = Some(kind);
+            p.value = 0.3;
+            assert_eq!(trial_value(&axis, &p), Some(Value::from(0.3)));
+            p.value = 0.25;
+            assert_eq!(trial_value(&axis, &p), None);
+        }
+    }
 
     #[test]
     fn study_universe_requires_the_root_target_missing_declaration_as_a_set() {
