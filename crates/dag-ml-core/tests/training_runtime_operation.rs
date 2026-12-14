@@ -2139,6 +2139,74 @@ fn native_fold_hpo_round_trips_declared_integer_depth() {
 }
 
 #[test]
+fn native_fold_hpo_explicit_folds_refuse_leak_group_drift_and_identity_collisions() {
+    let mut fixture = depth_fold_fixture();
+    // Model sorted JSON from a host before projecting the request.
+    let mut wire = serde_json::to_value(&fixture.request).unwrap();
+    wire.sort_all_objects();
+    fixture.request = serde_json::from_value(wire).unwrap();
+    rebuild(&mut fixture);
+    let plan = fixture.request.project().unwrap().plan;
+    let raw = &plan.campaign.metadata["native_hpo_operation"];
+    let inner: BTreeMap<FoldId, NestedFoldSet> =
+        serde_json::from_value(raw["inner_fold_sets"].clone()).unwrap();
+    let refit: FoldSet = serde_json::from_value(raw["refit_inner_fold_set"].clone()).unwrap();
+    validate_native_fold_hpo_folds(&plan, &inner, &refit).unwrap();
+    let mut leaking = inner.clone();
+    // Keep the inner split valid in isolation, but substitute a held-out row.
+    let outer = &plan.fold_set.as_ref().unwrap().folds[0];
+    let nested = leaking.get_mut(&outer.fold_id).unwrap();
+    let mut ids = outer.train_sample_ids.clone();
+    ids[0] = outer.validation_sample_ids[0].clone();
+    let mut replacement = KFoldSpec {
+        n_splits: 2,
+        shuffle: false,
+        seed: None,
+    }
+    .split("leaking", &ids)
+    .unwrap();
+    for (fold, original) in replacement
+        .folds
+        .iter_mut()
+        .zip(&nested.inner_fold_set.folds)
+    {
+        fold.fold_id = original.fold_id.clone();
+    }
+    replacement.validate().unwrap();
+    nested.inner_fold_set = replacement;
+    assert!(validate_native_fold_hpo_folds(&plan, &leaking, &refit).is_err());
+    let mut collision = inner.clone();
+    let existing = collision.values().next().unwrap().inner_fold_set.folds[0]
+        .fold_id
+        .clone();
+    collision.values_mut().nth(1).unwrap().inner_fold_set.folds[0].fold_id = existing;
+    assert!(validate_native_fold_hpo_folds(&plan, &collision, &refit).is_err());
+    let mut grouped = plan.clone();
+    let root = grouped.fold_set.as_mut().unwrap();
+    root.sample_groups = root
+        .sample_ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.clone(), GroupId::new(format!("group:{i}")).unwrap()))
+        .collect();
+    assert!(validate_native_fold_hpo_folds(&grouped, &inner, &refit).is_err());
+    let first = inner.values().next().unwrap();
+    let scope_id = native_fold_hpo_scope_id(
+        raw["operation_id"].as_str().unwrap(),
+        Some(&first.parent_outer_fold_id),
+    );
+    let scoped = native_fold_hpo_study_plan(&plan, &scope_id, &first.inner_fold_set).unwrap();
+    scoped.validate().unwrap();
+    let mut wire = serde_json::to_value(&scoped).unwrap();
+    wire.sort_all_objects();
+    let restored: ExecutionPlan = serde_json::from_value(wire).unwrap();
+    restored.validate().unwrap();
+    assert_eq!(restored.campaign_fingerprint, scoped.campaign_fingerprint);
+    assert_eq!(scoped.fold_set.as_ref(), Some(&first.inner_fold_set));
+    assert_ne!(scoped.campaign_fingerprint, plan.campaign_fingerprint);
+}
+
+#[test]
 fn native_hpo_requires_controller_admission() {
     for (controller, expected) in [
         ("controller:model.mock", "does not implement native HPO"),

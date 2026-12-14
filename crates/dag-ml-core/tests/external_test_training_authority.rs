@@ -519,6 +519,29 @@ mod direct_scheduler_authority {
         (plan, bundle, envelopes)
     }
 
+    #[test]
+    fn external_cohort_cannot_reuse_training_origin_alias() {
+        let (_, _, envelopes) = fixture(false, false);
+        let mut envelope = envelopes.values().next().unwrap().clone();
+        let cohort_id = envelope
+            .predict_cohort
+            .as_ref()
+            .unwrap()
+            .physical_sample_ids[0]
+            .clone();
+        let mut relations = unrelated();
+        relations.records[0].origin_sample_id = Some(cohort_id);
+        let fingerprint = relations.fingerprint().unwrap();
+        envelope.relation_fingerprint = Some(fingerprint.clone());
+        envelope.coordinator_relations = Some(relations);
+        let error = envelope
+            .validate_external_test_training_authority(Some(&fingerprint), Some(&fingerprint), None)
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("overlaps CV relation identity closure"));
+    }
+
     fn cohort(role: PredictCohortRole, sample: &str) -> PredictCohort {
         PredictCohort::from_relations(
             role,
