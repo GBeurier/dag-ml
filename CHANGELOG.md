@@ -1,6 +1,10 @@
 # Changelog
 
-## [0.10.0] - 2026-12-15
+## [0.10.0] - 2026-12-16
+
+**0.9.0 was not released separately.** Its changes are included in 0.10.0.
+The shared data contracts are unchanged, so this release uses the existing
+`dag-ml-data` 0.3.1 contract peer under [ADR-10](docs/adr/ADR-10-release-train.md).
 
 ### Breaking changes to native execution
 
