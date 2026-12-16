@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.10.0] - 2026-12-13
+## [0.10.0] - 2026-12-15
 
 ### Breaking changes to native execution
 
