@@ -91,6 +91,11 @@ pub fn emit_oof_refusal(node_id: &str, violator_count: usize) {
     );
 }
 
+/// Report a skipped mixed-join input by its node and metric identifiers only.
+pub(crate) fn emit_mixed_join_omission(join: &str, producer: &str, metric: &str) {
+    warn!("mixed join {join} omits {producer} without complete inner {metric} evidence");
+}
+
 /// Report rejected-provider cleanup failures using stable taxonomy only.
 /// Host error messages may contain sensitive values and are never emitted.
 pub(crate) fn emit_provider_release_failure(error: &crate::DagMlError) {
@@ -133,5 +138,6 @@ mod tests {
         let _entered = span.entered();
         let _node = node_span("run:1", "plan:1", "FIT_CV", "node:model", "controller:m").entered();
         emit_oof_refusal("node:model", 2);
+        emit_mixed_join_omission("node:join", "node:model", "rmse");
     }
 }

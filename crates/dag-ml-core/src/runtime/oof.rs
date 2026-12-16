@@ -861,7 +861,11 @@ pub(crate) fn rank_mixed_columns(
                     .and_then(serde_json::Value::as_str)
                     == Some("warn")
                 {
-                    tracing::warn!("mixed join {join} omits {producer} without complete inner {metric} evidence");
+                    crate::observability::emit_mixed_join_omission(
+                        join.as_str(),
+                        producer.as_str(),
+                        &metric,
+                    );
                     continue;
                 }
                 return Err(DagMlError::OofValidation(format!(
