@@ -856,8 +856,12 @@ is imputed, and train predictions are never substituted for held-out ones.
 The public phase owning these additional calls is REFIT; individual preparation
 tasks retain FIT_CV semantics and their distinct fold identities in lineage.
 Neither their predictions nor their target records contribute to outer CV
-aggregation/selection. The outer resampled score averages repeated validation
-occurrences by identity and covers only the externally validated population.
+aggregation/selection. The outer resampled score covers only externally validated
+samples. Each identity contributes once. Regression predictions are averaged.
+For classification, the score uses the mean of aligned probabilities when
+available. With hard labels only, the most frequent label wins and ties go
+to the smallest label. This reduction applies to the reported validation
+score and to selection. It does not redefine the stacking features.
 Absent this opt-in, existing KFold plans, fingerprints and execution are
 unchanged; ordinary partial-OOF REFIT remains subject to the coverage policy
 above. Predict replay never prepares OOF or fits models.

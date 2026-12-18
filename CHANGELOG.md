@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.12.0] - 2026-12-18
+
+### Correction to resampled classification
+
+When a sample occurs in multiple validation folds, CV with refit now
+reports the same hard class vote used for selection. Earlier versions
+could report a mean of class identifiers, including classes that no
+estimator predicted. Hosts ranking separate runs by those scores could
+select a different model. This affects the Rust, CLI and Python paths
+when selecting by accuracy, balanced accuracy or F1 without probabilities.
+The smallest class label wins a tie. Each validated sample counts once.
+
+Re-run affected campaigns explicitly before comparing or selecting models.
+Opening saved results leaves historical scores and fitted states intact.
+Regression means and probability-based scoring retain their previous
+semantics. The numerical correction requires a new minor release. C ABI,
+wire formats and the `dag-ml-data` 0.3.1 contract peer remain unchanged.
+
 ## [0.11.0] - 2026-12-18
 
 ### Training and replay
