@@ -150,6 +150,22 @@ fn validate_provider_attestations(
         .iter()
         .map(|identity| (identity.requirement_key.as_str(), identity))
         .collect::<BTreeMap<_, _>>();
+    // Omission leaves the historical per-binding policy intact. Explicit
+    // null forbids external tests, including non-fit FIT_CV companions.
+    const TEST_KEY: &str = "external_test_cohort_fingerprint";
+    let test_scope = request.campaign.metadata.get(TEST_KEY);
+    match test_scope {
+        None | Some(serde_json::Value::Null) => {}
+        Some(serde_json::Value::String(digest)) => {
+            validate_sha256(TEST_KEY, digest)?;
+            if identities.is_empty() {
+                return contract_error("external_test_cohort_fingerprint requires a data binding");
+            }
+        }
+        Some(_) => {
+            return contract_error("external_test_cohort_fingerprint must be null or a digest")
+        }
+    }
     for node_plan in projection.plan.node_plans.values() {
         for binding in &node_plan.data_bindings {
             let key = data_binding_requirement_key(&binding.node_id, &binding.input_name);
@@ -183,6 +199,22 @@ fn validate_provider_attestations(
                     return Err(DagMlError::RuntimeValidation(format!(
                         "runtime data provider relations for `{key}` differ from training influence relations"
                     )));
+                }
+            }
+            if let Some(scope) = test_scope {
+                match (scope.as_str(), provider.cv_test_cohort(binding)?) {
+                    (None, None) => {}
+                    (Some(digest), Some(cohort))
+                        if cohort.role == crate::data::PredictCohortRole::ExternalTest
+                            && cohort.cohort_fingerprint == digest =>
+                    {
+                        cohort.validate()?;
+                    }
+                    _ => {
+                        return Err(DagMlError::RuntimeValidation(format!(
+                            "runtime data provider for `{key}` does not match signed {TEST_KEY}"
+                        )))
+                    }
                 }
             }
         }

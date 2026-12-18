@@ -1000,7 +1000,7 @@ fn native_hpo_descriptor_mut(fixture: &mut Fixture) -> &mut serde_json::Value {
 fn run(
     fixture: &Fixture,
     state: Arc<CallState>,
-    provider: &AttestedProvider,
+    provider: &dyn RuntimeDataProvider,
     store: &mut InMemoryArtifactStore,
 ) -> Result<TrainingOutcome> {
     run_custom(
@@ -1017,7 +1017,7 @@ fn run(
 fn run_custom(
     fixture: &Fixture,
     state: Arc<CallState>,
-    provider: &AttestedProvider,
+    provider: &dyn RuntimeDataProvider,
     store: &mut InMemoryArtifactStore,
     outcome_id: &str,
     diagnostics: BTreeMap<String, serde_json::Value>,
@@ -3829,6 +3829,89 @@ fn late_output_failure_does_not_commit_artifacts() {
     assert!(state.count(Phase::FitCv, "model:base") > 0);
     assert_eq!(state.count(Phase::Refit, "model:base"), 1);
     assert!(store.is_empty());
+}
+
+#[test]
+fn signed_external_test_cohort_is_checked_for_every_binding_before_dispatch() {
+    let mut case = fixture(true, false);
+    // Give the upstream transform a distinct bound input. Only the second
+    // binding will differ in the missing and changed target cases.
+    let mut second = case.request.campaign.data_bindings[&node("model:base")][0].clone();
+    second.node_id = node("transform:snv");
+    second.schema_fingerprint = "e".repeat(64);
+    let mut identity = case.request.data_identities[0].clone();
+    identity.requirement_key = data_binding_requirement_key(&second.node_id, &second.input_name);
+    identity.schema_fingerprint = second.schema_fingerprint.clone();
+    identity.identity_fingerprint = identity.compute_fingerprint().unwrap();
+    case.request.data_identities.push(identity);
+    case.request
+        .campaign
+        .data_bindings
+        .insert(second.node_id.clone(), vec![second]);
+
+    let cohort = |target: &str| {
+        PredictCohort::from_relations(
+            PredictCohortRole::ExternalTest,
+            calibration_relations(&[sample("sample:test")]),
+            vec!["protein".into()],
+            "c".repeat(64),
+            Some(target.repeat(64)),
+        )
+        .unwrap()
+    };
+    let original = cohort("d");
+    let signed = Some(serde_json::json!(original.cohort_fingerprint));
+    let none = Some(serde_json::Value::Null);
+    let test = Some(original);
+    let key = "external_test_cohort_fingerprint";
+    for (scope, first, second, refusal) in [
+        (None, test.clone(), test.clone(), None),
+        (none.clone(), None, None, None),
+        (signed.clone(), test.clone(), test.clone(), None),
+        (signed.clone(), test.clone(), None, Some("transform:snv.x")),
+        (
+            signed,
+            test.clone(),
+            Some(cohort("f")),
+            Some("transform:snv.x"),
+        ),
+        (none, test.clone(), test, Some("model:base.x")),
+        (Some(serde_json::json!(false)), None, None, Some(key)),
+        (Some(serde_json::json!("short")), None, None, Some(key)),
+    ] {
+        if let Some(value) = scope {
+            case.request.campaign.metadata.insert(key.into(), value);
+        }
+        rebuild(&mut case);
+        let mut provider = InMemoryDataProvider::new(ControllerId::new("provider:test").unwrap());
+        for (identity, predict_cohort) in case.request.data_identities.iter().zip([first, second]) {
+            provider
+                .register_envelope(ExternalDataPlanEnvelope {
+                    schema_version: if predict_cohort.is_some() { 2 } else { 1 },
+                    schema_fingerprint: identity.schema_fingerprint.clone(),
+                    plan_fingerprint: identity.plan_fingerprint.clone(),
+                    relation_fingerprint: Some(identity.relation_fingerprint.clone()),
+                    coordinator_relations: Some(case.relations.clone()),
+                    data_content_fingerprint: Some(identity.data_content_fingerprint.clone()),
+                    target_content_fingerprint: Some(identity.target_content_fingerprint.clone()),
+                    predict_cohort,
+                })
+                .unwrap();
+        }
+        let state = Arc::new(CallState::default());
+        let mut store = InMemoryArtifactStore::new();
+        let result = run(&case, state.clone(), &provider, &mut store);
+        if let Some(reason) = refusal {
+            let error = result.unwrap_err();
+            assert!(error.to_string().contains(reason), "{error}");
+            assert_eq!(state.total(), 0);
+            assert!(provider.handle_records().is_empty());
+            assert!(store.is_empty());
+        } else {
+            result.unwrap();
+            assert!(state.total() > 0);
+        }
+    }
 }
 
 #[test]

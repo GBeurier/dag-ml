@@ -293,6 +293,26 @@ the internal cross-links and commitments, but cannot prove that external bytes
 produce the claimed content hashes. A provider or ingestion layer must compute
 and attest those hashes when training or replaying against actual data.
 
+For one shared external test population, set
+`campaign.metadata.external_test_cohort_fingerprint` before signing the
+training request. Native `execute_training` checks the provider's
+`cv_test_cohort` for every data binding before materialization or controller
+dispatch.
+
+| Signed field | Admission rule |
+| --- | --- |
+| Omitted | Historical behavior. No shared cohort constraint is added. |
+| JSON `null` | No binding may supply an external test cohort. |
+| Lowercase SHA-256 string | At least one data binding is required. Each binding must supply a valid `external_test` cohort with this exact `cohort_fingerprint`. |
+
+Use the fingerprint derived by `PredictCohort::from_relations`. It covers
+the role, physical and origin IDs, target names, relations and their
+fingerprint, and both feature and target content fingerprints. A missing
+or different cohort on any required input fails the whole operation.
+The provider must keep its attestations stable during execution. This
+constraint leaves the training identities and the existing rules for
+disjointness, test views and selection unchanged.
+
 `CacheNamespace` V1 is deliberately `FIT_CV`-only and fold-scoped. Its identity
 contains producer node/source port, consumer node/target port, complete data
 identity fingerprint, effective parameter fingerprint, fold, trial and seed.
