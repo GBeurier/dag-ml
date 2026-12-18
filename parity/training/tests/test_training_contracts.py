@@ -1754,22 +1754,22 @@ def test_portable_package_rejects_integer_tokens_deserialized_as_f64_scores() ->
         )
 
 
-# Fixtures in the shared directory that this generator does not own. The host
-# HPO capture is produced by the host HPO lineage and checked by
-# scripts/validate_contracts.py and crates/dag-ml-core/tests/host_hpo_capture.rs.
-EXTERNALLY_OWNED_FIXTURES = {"host_hpo_capture.v1.json"}
+# The host HPO capture and the independent procedure-only fixtures have
+# dedicated consumers in host_hpo_capture.rs and procedure_only_refit.rs.
+EXTERNALLY_OWNED_FIXTURES = {
+    "host_hpo_capture.v1.json",
+    "explicit_phase_chart_recipe.v1.json",
+    "initial_full_refit_procedure_record.v1.json",  # generate_initial_refit_procedure_fixture.py
+}
 
 
 def test_generator_is_byte_identical(tmp_path: Path) -> None:
     generate(tmp_path)
-    committed = sorted(
-        path.name
-        for path in FIXTURE_DIR.glob("*.json")
-        if path.name not in EXTERNALLY_OWNED_FIXTURES
-    )
-    generated = sorted(path.name for path in tmp_path.glob("*.json"))
-    assert generated == committed
-    for name in committed:
+    committed = {path.name for path in FIXTURE_DIR.glob("*.json")}
+    generated = {path.name for path in tmp_path.glob("*.json")}
+    assert generated.isdisjoint(EXTERNALLY_OWNED_FIXTURES)
+    assert generated | EXTERNALLY_OWNED_FIXTURES == committed
+    for name in sorted(generated):
         assert (tmp_path / name).read_bytes() == (FIXTURE_DIR / name).read_bytes(), name
 
 
