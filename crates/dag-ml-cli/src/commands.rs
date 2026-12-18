@@ -1017,11 +1017,16 @@ pub(super) fn run(command: Command) -> Result<()> {
                 diagnostics: BTreeMap::new(),
             })?;
             let package = if request.options.refit {
-                Some(outcome.to_portable_predictor_package(
-                    package_id,
-                    dag_ml_core::FittedArtifactMode::AllowHostSidecar,
-                    dag_ml_core::ArtifactLoadMode::HostSidecar,
-                )?)
+                let mode = request.options.artifacts.fitted_artifacts;
+                let load = match mode {
+                    dag_ml_core::FittedArtifactMode::PortableRequired => {
+                        dag_ml_core::ArtifactLoadMode::NativePortable
+                    }
+                    dag_ml_core::FittedArtifactMode::AllowHostSidecar => {
+                        dag_ml_core::ArtifactLoadMode::HostSidecar
+                    }
+                };
+                Some(outcome.to_portable_predictor_package(package_id, mode, load)?)
             } else {
                 None
             };

@@ -488,6 +488,12 @@ into the package. Each refit-artifact record's `controller_id`, nested
 
 ## CLI
 
+With REFIT enabled, `execute-training` binds the exported package to the signed
+`options.artifacts.fitted_artifacts` policy. A `portable_required` request
+produces `native_portable` bindings and requires the adapter to supply the
+portable payloads. An `allow_host_sidecar` request keeps the existing
+`host_sidecar` bindings. Without REFIT, `portable_package` is null.
+
 ```bash
 cargo run -p dag-ml-cli -- validate-training-request \
   examples/fixtures/training/training_request_active_influence.v1.json
