@@ -1833,29 +1833,45 @@ fn reduce_classification_folds(
             "classification ensemble has invalid class labels".to_string(),
         ));
     }
+    // Keep first-seen output order and fold order within each vote. Index
+    // only observed pairs so sparse validation folds need no repeated scans.
     let mut ids = Vec::new();
-    let mut seen = BTreeSet::new();
-    for block in blocks {
-        for sample_id in &block.sample_ids {
-            if seen.insert(sample_id.clone()) {
-                ids.push(sample_id.clone());
-            }
+    let mut votes = BTreeMap::new();
+    for (fold_index, block) in blocks.iter().enumerate() {
+        for (position, sample_id) in block.sample_ids.iter().enumerate() {
+            votes
+                .entry(sample_id)
+                .or_insert_with(|| {
+                    ids.push(sample_id.clone());
+                    Vec::new()
+                })
+                .push((fold_index, position));
+        }
+    }
+    let mut probability_rows = Vec::new();
+    if soft {
+        for probability in probabilities.iter().flatten() {
+            probability.validate()?;
+            probability_rows.push(
+                probability
+                    .sample_ids
+                    .iter()
+                    .zip(&probability.values)
+                    .collect::<BTreeMap<_, _>>(),
+            );
         }
     }
     let mut rows = Vec::with_capacity(ids.len());
     for sample_id in &ids {
+        let observations = &votes[sample_id];
+        if partition == PredictionPartition::Test && observations.len() != blocks.len() {
+            return Err(DagMlError::OofValidation(
+                "classification test folds have inconsistent sample identities".to_string(),
+            ));
+        }
         let mut scores = vec![0.0; classes.len()];
         let mut total = 0.0;
-        for (fold_index, block) in blocks.iter().enumerate() {
-            let position = block.sample_ids.iter().position(|id| id == sample_id);
-            let Some(position) = position else {
-                if partition == PredictionPartition::Test {
-                    return Err(DagMlError::OofValidation(
-                        "classification test folds have inconsistent sample identities".to_string(),
-                    ));
-                }
-                continue;
-            };
+        for &(fold_index, position) in observations {
             let base_weight = weights.map_or(1.0, |weights| weights[fold_index]);
             if !base_weight.is_finite() || base_weight < 0.0 {
                 return Err(DagMlError::OofValidation(
@@ -1864,18 +1880,12 @@ fn reduce_classification_folds(
             }
             if soft {
                 let probability = probabilities[fold_index].unwrap();
-                probability.validate()?;
-                let probability_position = probability
-                    .sample_ids
-                    .iter()
-                    .position(|id| id == sample_id)
-                    .ok_or_else(|| {
-                        DagMlError::OofValidation(
-                            "classification probability sample identities differ from predictions"
-                                .to_string(),
-                        )
-                    })?;
-                let row = &probability.values[probability_position];
+                let row = probability_rows[fold_index].get(sample_id).ok_or_else(|| {
+                    DagMlError::OofValidation(
+                        "classification probability sample identities differ from predictions"
+                            .to_string(),
+                    )
+                })?;
                 let confidence = if weights.is_some() {
                     row.iter().copied().fold(0.0, f64::max)
                 } else {
@@ -1890,7 +1900,7 @@ fn reduce_classification_folds(
                 }
                 total += weight;
             } else {
-                let label = block.values[position][0];
+                let label = blocks[fold_index].values[position][0];
                 let aligned = classes
                     .binary_search_by(|value| value.total_cmp(&label))
                     .expect("class universe contains fold label");
