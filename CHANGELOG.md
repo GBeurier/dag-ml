@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.11.0] - 2026-12-18
+
+### Training and replay
+
+- The process CLI now honors the signed fitted artifact policy during
+  training. A portable request can produce a native portable binding where
+  the previous CLI forced a host sidecar. Check the recorded load mode and
+  required controller before replay. Existing packages keep their original
+  bindings.
+- A campaign can bind all external test inputs to one signed cohort
+  fingerprint, or explicitly exclude an external test cohort. A mismatch
+  fails before dispatch. Older campaigns without this metadata retain
+  their prior behavior.
+- On POSIX, a host can explicitly assign a separate approved executable
+  to each controller for training and loaded replay. See the
+  [training contracts](docs/TRAINING_CONTRACTS.md) for executable approval,
+  isolated working directories and the limits of process isolation.
+- Python type declarations now include the existing request signers.
+
+The change in training output requires a new minor series. C ABI layouts,
+symbols and shared data contracts are unchanged. This release retains the
+published `dag-ml-data` 0.3.1 peer under [ADR-10](docs/adr/ADR-10-release-train.md).
+
 ## [0.10.0] - 2026-12-16
 
 **0.9.0 was not released separately.** Its changes are included in 0.10.0.
