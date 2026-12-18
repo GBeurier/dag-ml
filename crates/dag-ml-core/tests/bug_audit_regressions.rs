@@ -289,6 +289,32 @@ fn repeated_class_predictions_vote_without_inventing_a_new_class() {
         fold_id: Some(FoldId::new(fold).unwrap()),
         block: serde_json::from_value(json!({"level":"sample","unit_ids":[{"level":"sample","id":"a"}],"values":[[0.0]],"target_names":["y"]})).unwrap(),
     }).collect();
+    for (metric, expected) in [
+        (RegressionMetricKind::Accuracy, 0.0),
+        (RegressionMetricKind::BalancedAccuracy, 0.0),
+        (RegressionMetricKind::F1, 0.0),
+        (RegressionMetricKind::Rmse, 1.0),
+    ] {
+        let mut ctx = RunContext::new(RunId::new("run:repeated").unwrap(), None);
+        for block in &blocks {
+            ctx.prediction_store.append(block.clone()).unwrap();
+        }
+        ctx.regression_target_records.clone_from(&targets);
+        ctx.collect_cv_refit_scores(FoldPartitionMode::Resampled, metric)
+            .unwrap();
+        assert_eq!(ctx.score_collector.len(), 2);
+        assert_eq!(ctx.oof_average_blocks.len(), 2);
+        for (index, label) in ["avg", "w_avg"].iter().enumerate() {
+            let prediction = &ctx.oof_average_blocks[index].predictions;
+            let report = &ctx.score_collector[index];
+            assert_eq!(prediction.fold_id, Some(FoldId::new(*label).unwrap()));
+            assert_eq!(report.fold_id, prediction.fold_id);
+            assert_eq!(prediction.unit_ids, targets[0].block.unit_ids);
+            assert_eq!(prediction.values, vec![vec![expected]]);
+            assert_eq!(report.metrics["rmse"], expected);
+            assert_eq!(report.metrics["accuracy"], 1.0 - expected);
+        }
+    }
     let outcome = cross_fold_validation_reports_with_classification(
         &blocks,
         &[],

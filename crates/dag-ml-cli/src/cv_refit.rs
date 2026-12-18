@@ -490,9 +490,7 @@ pub(super) fn build_bundle_from_cv_with_refit_count(
     // captured during native SELECT are merged in (each tagged its own variant_id, REPORT-ONLY —
     // no predictions/handles ride along), so the bundle surfaces every variant's CV score, not
     // just the winner's.
-    ctx.collect_cross_fold_validation_scores(plan_oof_partition_mode(plan))?;
-    ctx.collect_cross_fold_train_scores(input.selection_metric)?;
-    ctx.collect_cross_fold_test_scores(input.selection_metric)?;
+    ctx.collect_cv_refit_scores(plan_oof_partition_mode(plan), input.selection_metric)?;
     let mut scores = ctx.build_score_set(plan.id.clone(), None);
     // Phase 5: the winner reports come from the REAL winner FIT_CV/REFIT pass above (not the
     // transient selection loop), so stamp the winner's operator-variant content fingerprint on them

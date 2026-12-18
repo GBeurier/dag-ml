@@ -2174,11 +2174,7 @@ pub fn run_cv_refit_predict_in_process(
     // The bundle captures exactly the winner's REFIT artifacts.  Scores are
     // computed before PREDICT so this terminal external cohort can never alter
     // CV selection evidence.
-    ctx.collect_cross_fold_validation_scores(plan_oof_partition_mode(refit_plan))
-        .map_err(py_core_error)?;
-    ctx.collect_cross_fold_train_scores(metric)
-        .map_err(py_core_error)?;
-    ctx.collect_cross_fold_test_scores(metric)
+    ctx.collect_cv_refit_scores(plan_oof_partition_mode(refit_plan), metric)
         .map_err(py_core_error)?;
     let mut scores = ctx.build_score_set(refit_plan.id.clone(), None);
     dag_ml_core::finalize_variant_scores(
@@ -3146,7 +3142,7 @@ mod tests {
                 Phase::Refit,
             )
             .unwrap();
-        ctx.collect_cross_fold_validation_scores(plan_oof_partition_mode(refit_plan))
+        ctx.collect_cv_refit_scores(plan_oof_partition_mode(refit_plan), RegressionMetricKind::Rmse)
             .unwrap();
         let mut scores = ctx.build_score_set(refit_plan.id.clone(), None);
         dag_ml_core::finalize_variant_scores(

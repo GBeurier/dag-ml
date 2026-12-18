@@ -440,9 +440,7 @@ pub fn execute_cv_refit(
     // every variant's CV score, not just the winner's. Then build the native
     // ScoreSet the host maps to a RunResult — identical to the CLI's
     // `bundle.scores`.
-    ctx.collect_cross_fold_validation_scores(plan_oof_partition_mode(refit_plan))?;
-    ctx.collect_cross_fold_train_scores(metric)?;
-    ctx.collect_cross_fold_test_scores(metric)?;
+    ctx.collect_cv_refit_scores(plan_oof_partition_mode(refit_plan), metric)?;
     let mut scores = ctx.build_score_set(refit_plan.id.clone(), None);
     // Phase 5: the winner reports come from the REAL winner FIT_CV/REFIT pass above (not the
     // transient selection loop), so stamp the winner's operator-variant content fingerprint on them

@@ -562,6 +562,24 @@ impl RunContext {
         Ok(())
     }
 
+    /// Finalize a CV campaign with one selection metric for all scored producers.
+    /// Use the same validation reduction as variant selection. In particular,
+    /// repeated hard class predictions vote by sample identity before scoring.
+    /// Training and test reports remain separate from the selection evidence.
+    pub fn collect_cv_refit_scores(
+        &mut self,
+        partition_mode: FoldPartitionMode,
+        selection_metric: RegressionMetricKind,
+    ) -> Result<()> {
+        self.collect_cross_fold_validation_scores_for_target(
+            partition_mode,
+            selection_metric,
+            None,
+        )?;
+        self.collect_cross_fold_train_scores(selection_metric)?;
+        self.collect_cross_fold_test_scores(selection_metric)
+    }
+
     /// Score the cross-fold OOF average from the collected per-fold validation predictions + targets
     /// and append the reports (one per producer, `fold_id = "avg"`) to the score collector, plus —
     /// additively — the per-sample OOF average block + `y_true` each report was computed from to
