@@ -208,13 +208,28 @@ impl PersistentProcessSession {
         worker_count: usize,
         timeout: Duration,
     ) -> dag_ml_core::Result<Self> {
-        let mut command = process_adapter_command(adapter, ProcessAdapterMode::Jsonl);
+        Self::start(
+            controller_id,
+            adapter,
+            worker_index,
+            worker_count,
+            timeout,
+            process_adapter_command(adapter, ProcessAdapterMode::Jsonl),
+        )
+    }
+
+    fn start(
+        controller_id: &ControllerId,
+        adapter: &Path,
+        worker_index: usize,
+        worker_count: usize,
+        timeout: Duration,
+        mut command: ProcessCommand,
+    ) -> dag_ml_core::Result<Self> {
         command.stdin(Stdio::piped());
         command.stdout(Stdio::piped());
         command.stderr(Stdio::inherit());
-        command.env("DAG_ML_CONTROLLER_ID", controller_id.as_str());
-        command.env("DAG_ML_PROCESS_WORKER_INDEX", worker_index.to_string());
-        command.env("DAG_ML_PROCESS_WORKER_COUNT", worker_count.to_string());
+        worker_identity(&mut command, controller_id, worker_index, worker_count);
         let mut child = spawn_adapter_with_retry(|| command.spawn()).map_err(|err| {
             DagMlError::RuntimeValidation(format!(
                 "controller `{controller_id}` failed to spawn persistent adapter `{}` worker {worker_index}/{worker_count} after {PROCESS_ADAPTER_SPAWN_MAX_ATTEMPTS} attempt(s): {err}",
@@ -1008,6 +1023,152 @@ impl RuntimeController for PersistentProcessRuntimeController {
     }
 }
 
+fn worker_identity(
+    command: &mut ProcessCommand,
+    controller_id: &ControllerId,
+    worker_index: usize,
+    worker_count: usize,
+) {
+    command.env("DAG_ML_CONTROLLER_ID", controller_id.as_str());
+    command.env("DAG_ML_PROCESS_WORKER_INDEX", worker_index.to_string());
+    command.env("DAG_ML_PROCESS_WORKER_COUNT", worker_count.to_string());
+}
+
+/// Launch paths are local CLI arguments, never fields on a plan or package.
+#[derive(Debug, clap::Args)]
+#[group(required = true, multiple = false)]
+pub(super) struct AdapterSelection {
+    /// One adapter serving all controllers.
+    #[arg(long)]
+    adapter: Option<PathBuf>,
+    /// Repeat for each controller. Requires absolute, allowlisted executable launchers.
+    #[arg(long, value_name = "ID=PATH")]
+    controller_adapter: Vec<String>,
+}
+
+impl AdapterSelection {
+    pub(super) fn start(
+        self,
+        plan: &dag_ml_core::ExecutionPlan,
+        config: ProcessAdapterRuntimeConfig,
+        scheduler: SchedulerConfig,
+        replay: bool,
+    ) -> Result<RuntimeControllerRegistry> {
+        if let Some(adapter) = self.adapter {
+            if replay {
+                require_portable_process_adapter(&adapter)?;
+            }
+            return process_runtime_controllers_for_mode(plan, adapter, true, config, scheduler);
+        }
+        if !cfg!(unix) {
+            bail!("controller-specific process launchers require POSIX");
+        }
+        let allow = std::env::var_os("DAGML_ADAPTER_ALLOWLIST").unwrap_or_default();
+        let routes = controller_launchers(
+            &self.controller_adapter,
+            plan.controller_manifests.keys(),
+            &allow,
+        )?;
+        // These commands use exactly one persistent worker per controller.
+        // Validate every description before opening the first stateful session.
+        validate_process_runtime_config(true, &config)?;
+        if config.process_workers != 1 || config.retries != 0 {
+            bail!("controller adapters require one worker per controller without retries");
+        }
+        let mut ready = Vec::new();
+        for (id, path) in routes {
+            let mut probe = isolated_launcher(&path, "--describe");
+            worker_identity(&mut probe, &id, 0, 1);
+            let description = describe_command(&path, ProcessAdapterMode::Jsonl, probe)?;
+            validate_process_adapter_execution_capabilities(&path, &description, true, scheduler)?;
+            if replay
+                && !description
+                    .capabilities
+                    .contains(PROCESS_ADAPTER_CAP_PORTABLE_ARTIFACT_BRIDGE)
+            {
+                bail!("controller {id} needs portable_artifact_bridge_v1 for replay");
+            }
+            ready.push((id, path, description));
+        }
+        let mut registry = RuntimeControllerRegistry::new();
+        for (id, path, description) in ready {
+            let session = PersistentProcessSession::start(
+                &id,
+                &path,
+                0,
+                1,
+                config.timeout,
+                isolated_launcher(&path, "--jsonl"),
+            )?;
+            register_session_pool(
+                &mut registry,
+                &id,
+                &path,
+                config,
+                vec![Mutex::new(session)],
+                &description,
+            )?;
+        }
+        Ok(registry)
+    }
+}
+
+fn controller_launchers<'a>(
+    entries: &[String],
+    required: impl Iterator<Item = &'a ControllerId>,
+    allow: &std::ffi::OsStr,
+) -> Result<BTreeMap<ControllerId, PathBuf>> {
+    let allowed: BTreeSet<_> = std::env::split_paths(allow)
+        .filter(|p| p.is_absolute())
+        .collect();
+    let mut routes = BTreeMap::new();
+    for entry in entries {
+        let (id, path) = entry
+            .split_once('=')
+            .context("expected --controller-adapter ID=PATH")?;
+        let id = ControllerId::new(id)?;
+        let path = PathBuf::from(path);
+        if !allowed.contains(&path) || !path.is_file() {
+            bail!("controller {id} needs an absolute file on DAGML_ADAPTER_ALLOWLIST");
+        }
+        if path.is_symlink() {
+            bail!("controller {id} needs a regular launcher, not a symlink");
+        }
+        let path = path.canonicalize()?;
+        #[cfg(unix)]
+        if std::os::unix::fs::PermissionsExt::mode(&path.metadata()?.permissions()) & 0o111 == 0 {
+            bail!("controller {id} launcher is not executable");
+        }
+        if routes.insert(id, path).is_some() {
+            bail!("duplicate controller adapter");
+        }
+    }
+    if routes.is_empty() || routes.keys().ne(required) {
+        bail!("controller adapters must exactly cover the plan controller IDs");
+    }
+    let directories: BTreeSet<_> = routes.values().map(|p| p.parent()).collect();
+    if directories.len() != routes.len() {
+        bail!("each controller requires its own launcher directory");
+    }
+    Ok(routes)
+}
+
+fn isolated_launcher(path: &Path, mode: &str) -> ProcessCommand {
+    // The host provisions a private directory and an executable that selects
+    // its own interpreter, library roots and resource settings.
+    let directory = path.parent().expect("absolute launcher file");
+    let mut command = ProcessCommand::new(path);
+    command
+        .env_clear()
+        .current_dir(directory)
+        .env("HOME", directory)
+        .env("TMPDIR", directory)
+        .arg(mode);
+    #[cfg(unix)]
+    command.env("PATH", "/usr/bin:/bin");
+    command
+}
+
 pub(super) fn require_portable_process_adapter(adapter: &Path) -> Result<()> {
     let description = validate_process_adapter_description(adapter, ProcessAdapterMode::Jsonl)?;
     if !description
@@ -1108,19 +1269,38 @@ pub(super) fn persistent_process_runtime_controllers_for_ids<'a>(
                 config.timeout,
             )?));
         }
-        registry.register(Box::new(PersistentProcessRuntimeController {
-            id: controller_id.clone(),
-            adapter: adapter.clone(),
+        register_session_pool(
+            &mut registry,
+            controller_id,
+            &adapter,
             config,
             sessions,
-            portable_artifact_bridge: description
-                .capabilities
-                .contains(PROCESS_ADAPTER_CAP_PORTABLE_ARTIFACT_BRIDGE),
-            refit_artifact_workers: Mutex::new(BTreeMap::new()),
-            hydrated_artifact_workers: Mutex::new(BTreeMap::new()),
-        }))?;
+            &description,
+        )?;
     }
     Ok(registry)
+}
+
+fn register_session_pool(
+    registry: &mut RuntimeControllerRegistry,
+    controller_id: &ControllerId,
+    adapter: &Path,
+    config: ProcessAdapterRuntimeConfig,
+    sessions: Vec<Mutex<PersistentProcessSession>>,
+    description: &ProcessAdapterDescription,
+) -> Result<()> {
+    registry.register(Box::new(PersistentProcessRuntimeController {
+        id: controller_id.clone(),
+        adapter: adapter.to_owned(),
+        config,
+        sessions,
+        portable_artifact_bridge: description
+            .capabilities
+            .contains(PROCESS_ADAPTER_CAP_PORTABLE_ARTIFACT_BRIDGE),
+        refit_artifact_workers: Mutex::new(BTreeMap::new()),
+        hydrated_artifact_workers: Mutex::new(BTreeMap::new()),
+    }))?;
+    Ok(())
 }
 
 fn validate_process_adapter_execution_capabilities(
@@ -1191,7 +1371,18 @@ fn validate_process_adapter_description(
     adapter: &Path,
     mode: ProcessAdapterMode,
 ) -> Result<ProcessAdapterDescription> {
-    let mut command = process_adapter_command(adapter, ProcessAdapterMode::Describe);
+    describe_command(
+        adapter,
+        mode,
+        process_adapter_command(adapter, ProcessAdapterMode::Describe),
+    )
+}
+
+fn describe_command(
+    adapter: &Path,
+    mode: ProcessAdapterMode,
+    mut command: ProcessCommand,
+) -> Result<ProcessAdapterDescription> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let output = spawn_adapter_with_retry(|| command.output()).with_context(|| {
         format!(
@@ -1396,5 +1587,52 @@ pub(super) fn spawn_adapter_with_retry<T>(
                 std::thread::sleep(PROCESS_ADAPTER_SPAWN_RETRY_BASE * attempt as u32);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod controller_adapter_tests {
+    use super::*;
+
+    #[test]
+    fn exact_controller_bindings_precede_any_launch() {
+        let ids = [
+            ControllerId::new("controller:a").unwrap(),
+            ControllerId::new("controller:b").unwrap(),
+        ];
+        let path = std::env::current_exe().unwrap();
+        let allowed = std::env::join_paths([&path]).unwrap();
+        let routes = ids
+            .iter()
+            .rev()
+            .map(|id| format!("{id}={}", path.display()))
+            .collect::<Vec<_>>();
+        let bound = controller_launchers(&routes[..1], ids[1..].iter(), &allowed).unwrap();
+        assert_eq!(bound[&ids[1]], path.canonicalize().unwrap());
+        assert!(controller_launchers(&routes, ids.iter(), &allowed)
+            .unwrap_err()
+            .to_string()
+            .contains("own launcher directory"));
+        assert!(controller_launchers(&routes, ids.iter(), std::ffi::OsStr::new("")).is_err());
+        assert!(controller_launchers(&routes[0..1], ids.iter(), &allowed).is_err());
+        assert!(controller_launchers(&routes, ids[..1].iter(), &allowed).is_err());
+        let duplicate = [routes[0].clone(), routes[0].clone()];
+        assert!(controller_launchers(&duplicate, ids.iter(), &allowed).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn isolated_launch_drops_parent_search_paths_and_uses_the_launcher_directory() {
+        let mut command = isolated_launcher(Path::new("/bin/sh"), "-c");
+        worker_identity(
+            &mut command,
+            &ControllerId::new("controller:a").unwrap(),
+            0,
+            1,
+        );
+        let out = command.arg(r#"test -z "${PYTHONPATH+x}${R_LIBS_USER+x}${DAGML_ADAPTER_ALLOWLIST+x}" &&
+           test "$HOME" = /bin && test "$TMPDIR" = /bin && test "$PATH" = /usr/bin:/bin &&
+           test "$DAG_ML_CONTROLLER_ID:$DAG_ML_PROCESS_WORKER_INDEX:$DAG_ML_PROCESS_WORKER_COUNT" = controller:a:0:1"#).output().unwrap();
+        assert!(out.status.success());
     }
 }

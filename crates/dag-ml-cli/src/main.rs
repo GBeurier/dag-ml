@@ -69,12 +69,12 @@ use process_adapter::{
     configured_persistent_process_workers, observed_persistent_process_worker_count,
     observed_process_worker_count, persistent_process_runtime_controllers,
     process_adapter_runtime_config, process_runtime_controllers_for_mode,
-    require_portable_process_adapter,
 };
 #[cfg(test)]
 use process_adapter::{
-    is_transient_spawn_error, spawn_adapter_with_retry, PersistentProcessRuntimeController,
-    PersistentProcessSession, ProcessAdapterRuntimeConfig, PROCESS_ADAPTER_SPAWN_MAX_ATTEMPTS,
+    is_transient_spawn_error, require_portable_process_adapter, spawn_adapter_with_retry,
+    PersistentProcessRuntimeController, PersistentProcessSession, ProcessAdapterRuntimeConfig,
+    PROCESS_ADAPTER_SPAWN_MAX_ATTEMPTS,
 };
 
 // A model fit can legitimately take hours. Keep execution unbounded unless the
@@ -94,8 +94,8 @@ struct LoadedProcessReplayArgs {
     /// Independently installed current manifests, never inferred from a package.
     #[arg(long)]
     trusted_controllers: PathBuf,
-    #[arg(long)]
-    adapter: PathBuf,
+    #[command(flatten)]
+    adapters: process_adapter::AdapterSelection,
     #[arg(long)]
     output: Option<PathBuf>,
     #[arg(long, default_value = "outcome:cli.loaded.replay")]
@@ -703,14 +703,9 @@ fn run_loaded_process_replay(args: LoadedProcessReplayArgs, refit_v3: bool) -> R
             &trusted,
         )?;
         dag_ml_core::preflight_loaded_portable_refit_replay_v3(&package, &request, &envelopes)?;
-        require_portable_process_adapter(&args.adapter)?;
-        let controllers = process_runtime_controllers_for_mode(
-            &package.outcome.effective_plan,
-            args.adapter,
-            true,
-            config,
-            scheduler,
-        )?;
+        let controllers =
+            args.adapters
+                .start(&package.outcome.effective_plan, config, scheduler, true)?;
         let outcome = dag_ml_core::execute_loaded_portable_refit_replay_v3(
             dag_ml_core::LoadedPortableRefitReplayInputV3 {
                 package: &package,
@@ -740,14 +735,9 @@ fn run_loaded_process_replay(args: LoadedProcessReplayArgs, refit_v3: bool) -> R
         // No fake handles, RDS sidecars or Python objects can satisfy a portable
         // archive. Native RAW payloads are hydrated by the existing scheduler.
         let predictor = dag_ml_core::LoadedPredictor::new(package, BTreeMap::new())?;
-        require_portable_process_adapter(&args.adapter)?;
-        let controllers = process_runtime_controllers_for_mode(
-            &predictor.package().effective_plan,
-            args.adapter,
-            true,
-            config,
-            scheduler,
-        )?;
+        let controllers =
+            args.adapters
+                .start(&predictor.package().effective_plan, config, scheduler, true)?;
         let outcome = dag_ml_core::execute_loaded_predictor_replay(
             dag_ml_core::LoadedPredictorReplayInput {
                 predictor: &predictor,

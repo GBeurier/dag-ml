@@ -56,6 +56,17 @@ fn detached_process_replay_parser_requires_independent_trust_and_refuses_fit_fla
                     "run-r-adapter",
                 ];
                 assert!(Cli::try_parse_from(args.clone()).is_ok());
+                let mut routed = args[..args.len() - 2].to_vec();
+                assert!(Cli::try_parse_from(routed.clone()).is_err());
+                routed.extend([
+                    "--controller-adapter",
+                    "controller:a=/run/a",
+                    "--controller-adapter",
+                    "controller:b=/run/b",
+                ]);
+                assert!(Cli::try_parse_from(routed.clone()).is_ok());
+                routed.extend(["--adapter", "ambiguous"]);
+                assert!(Cli::try_parse_from(routed).is_err());
                 let mut fit = args.clone();
                 fit.extend(["--phase", "REFIT"]);
                 assert!(Cli::try_parse_from(fit).is_err());

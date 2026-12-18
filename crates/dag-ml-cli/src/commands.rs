@@ -23,8 +23,8 @@ pub(super) enum Command {
         relations: PathBuf,
         #[arg(long)]
         influence: PathBuf,
-        #[arg(long)]
-        adapter: PathBuf,
+        #[command(flatten)]
+        adapters: process_adapter::AdapterSelection,
         #[arg(long)]
         output: PathBuf,
         #[arg(long)]
@@ -966,7 +966,7 @@ pub(super) fn run(command: Command) -> Result<()> {
             data_envelopes,
             relations,
             influence,
-            adapter,
+            adapters,
             output,
             outcome_id,
             run_id,
@@ -995,12 +995,11 @@ pub(super) fn run(command: Command) -> Result<()> {
             let provider =
                 dag_ml_core::EnvelopeAttestedRuntimeDataProvider::new(inner, bindings, envelopes)?;
             let scheduler = SchedulerConfig::new(CliScheduler::Sequential, 1)?;
-            let controllers = process_runtime_controllers_for_mode(
+            let controllers = adapters.start(
                 &projection.plan,
-                adapter,
-                true,
                 process_adapter_runtime_config(1, DEFAULT_PROCESS_TIMEOUT_MS, 0)?,
                 scheduler,
+                false,
             )?;
             let mut store = InMemoryArtifactStore::new();
             let outcome = dag_ml_core::execute_training(dag_ml_core::TrainingExecutionInput {

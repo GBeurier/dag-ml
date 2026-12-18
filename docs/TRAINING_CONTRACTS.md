@@ -494,6 +494,43 @@ produces `native_portable` bindings and requires the adapter to supply the
 portable payloads. An `allow_host_sidecar` request keeps the existing
 `host_sidecar` bindings. Without REFIT, `portable_package` is null.
 
+### Bind a different launcher to each controller
+
+On POSIX, `execute-training`, `run-process-loaded-predictor-replay` and
+`run-process-loaded-refit-replay` accept repeated `--controller-adapter`
+arguments in place of one shared `--adapter`. Use the IDs from the plan.
+Provision each executable launcher in its own private, writable directory.
+The host must approve the launcher and its installed dependencies and keep
+them stable throughout the invocation. Launchers run trusted code with the
+caller's privileges, including during `--describe`.
+
+```bash
+export DAGML_ADAPTER_ALLOWLIST="$PWD/one/run:$PWD/two/run"
+dag-ml-cli execute-training --request request.json --data-envelopes envelopes.json \
+  --relations relations.json --influence influence.json --output training.json \
+  --outcome-id outcome:pair --run-id run:pair --bundle-id bundle:pair \
+  --package-id predictor:pair \
+  --controller-adapter "controller:a=$PWD/one/run" \
+  --controller-adapter "controller:b=$PWD/two/run"
+```
+
+The bindings must cover every plan controller ID exactly once. An absent
+or empty allowlist denies this route. Use absolute paths to regular
+executable files. Each launcher selects its own interpreter, libraries
+and thread limits. DAG clears the inherited environment and sets the
+working directory, `HOME` and `TMPDIR` to the launcher's directory.
+It sets `PATH=/usr/bin:/bin` and passes `DAG_ML_CONTROLLER_ID`,
+`DAG_ML_PROCESS_WORKER_INDEX=0` and `DAG_ML_PROCESS_WORKER_COUNT=1`
+to both the description handshake and the persistent JSONL worker.
+All descriptions must pass before workers initialize. Each adapter must
+check its own controller identity during initialization.
+
+This route keeps one worker alive per controller and uses sequential
+scheduling. Nodes sharing one controller ID share its worker. No launcher
+paths are taken from the package or persisted in the portable contract.
+The host must separately verify environment locks and supply trusted
+controller manifests on replay.
+
 ```bash
 cargo run -p dag-ml-cli -- validate-training-request \
   examples/fixtures/training/training_request_active_influence.v1.json
