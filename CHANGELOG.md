@@ -8,8 +8,9 @@ When a sample occurs in multiple validation folds, CV with refit now
 reports the same hard class vote used for selection. Earlier versions
 could report a mean of class identifiers, including classes that no
 estimator predicted. Hosts ranking separate runs by those scores could
-select a different model. This affects the Rust, CLI and Python paths
-when selecting by accuracy, balanced accuracy or F1 without probabilities.
+select a different model. The Rust, CLI and Python paths use this rule for
+accuracy and balanced accuracy when probabilities are absent. Rust also
+supports F1 for selection. The CLI and Python selection options are unchanged.
 The smallest class label wins a tie. Each validated sample counts once.
 
 Re-run affected campaigns explicitly before comparing or selecting models.
