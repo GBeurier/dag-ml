@@ -1,3 +1,5 @@
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -543,13 +545,7 @@ fn c_program_invokes_local_loss_and_metric_with_exact_lifecycle() {
     let mut stale_task = fixture["tasks"]["FIT_CV"].clone();
     stale_task["required_loss_attestations"] = serde_json::Value::Array(Vec::new());
 
-    let target_debug = std::env::current_exe()
-        .expect("current test exe path")
-        .parent()
-        .and_then(Path::parent)
-        .expect("test exe lives under target/debug/deps")
-        .to_path_buf();
-    let dynamic_lib = find_dynamic_library(&target_debug);
+    let dynamic_lib = common::dag_ml_library();
     let dynamic_lib_dir = dynamic_lib
         .parent()
         .expect("dynamic library has parent directory");
@@ -586,7 +582,7 @@ fn c_program_invokes_local_loss_and_metric_with_exact_lifecycle() {
         .arg(&c_path)
         .arg("-I")
         .arg(manifest_dir.join("include"))
-        .arg(&dynamic_lib)
+        .arg(dynamic_lib)
         .arg("-o")
         .arg(&exe_path);
     if cfg!(any(target_os = "linux", target_os = "macos")) {
@@ -624,24 +620,4 @@ fn unique_suffix() -> u128 {
         .duration_since(std::time::UNIX_EPOCH)
         .expect("system time after unix epoch")
         .as_nanos()
-}
-
-fn find_dynamic_library(target_debug: &Path) -> PathBuf {
-    let library_name = if cfg!(target_os = "macos") {
-        "libdag_ml_capi.dylib"
-    } else if cfg!(target_os = "windows") {
-        "dag_ml_capi.dll"
-    } else {
-        "libdag_ml_capi.so"
-    };
-    for directory in [target_debug.join("deps"), target_debug.to_path_buf()] {
-        let candidate = directory.join(library_name);
-        if candidate.exists() {
-            return candidate;
-        }
-    }
-    panic!(
-        "could not locate dynamic C ABI library `{library_name}` under {}",
-        target_debug.display()
-    );
 }

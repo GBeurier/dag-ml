@@ -1,3 +1,7 @@
+mod common;
+
+use common::{build_dynamic_library, dag_ml_library, reported_cdylib};
+use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -2172,13 +2176,7 @@ fn c_program_executes_vtable_replay_against_c_abi() {
         .and_then(Path::parent)
         .expect("crate lives under workspace/crates")
         .to_path_buf();
-    let target_debug = std::env::current_exe()
-        .expect("current test exe path")
-        .parent()
-        .and_then(Path::parent)
-        .expect("test exe lives under target/debug/deps")
-        .to_path_buf();
-    let dynamic_lib = find_dynamic_library(&target_debug);
+    let dynamic_lib = dag_ml_library();
     let dynamic_lib_dir = dynamic_lib
         .parent()
         .expect("dynamic library has parent directory")
@@ -2208,7 +2206,7 @@ fn c_program_executes_vtable_replay_against_c_abi() {
         .arg(&c_path)
         .arg("-I")
         .arg(manifest_dir.join("include"))
-        .arg(&dynamic_lib)
+        .arg(dynamic_lib)
         .arg("-o")
         .arg(&exe_path);
     if cfg!(any(target_os = "linux", target_os = "macos")) {
@@ -2247,13 +2245,7 @@ fn c_program_exports_prediction_cache_payload_tensor_against_c_abi() {
         .and_then(Path::parent)
         .expect("crate lives under workspace/crates")
         .to_path_buf();
-    let target_debug = std::env::current_exe()
-        .expect("current test exe path")
-        .parent()
-        .and_then(Path::parent)
-        .expect("test exe lives under target/debug/deps")
-        .to_path_buf();
-    let dynamic_lib = find_dynamic_library(&target_debug);
+    let dynamic_lib = dag_ml_library();
     let dynamic_lib_dir = dynamic_lib
         .parent()
         .expect("dynamic library has parent directory")
@@ -2277,7 +2269,7 @@ fn c_program_exports_prediction_cache_payload_tensor_against_c_abi() {
         .arg(&c_path)
         .arg("-I")
         .arg(manifest_dir.join("include"))
-        .arg(&dynamic_lib)
+        .arg(dynamic_lib)
         .arg("-o")
         .arg(&exe_path);
     if cfg!(any(target_os = "linux", target_os = "macos")) {
@@ -2313,13 +2305,7 @@ fn c_program_validates_data_output_provenance_against_c_abi() {
         .and_then(Path::parent)
         .expect("crate lives under workspace/crates")
         .to_path_buf();
-    let target_debug = std::env::current_exe()
-        .expect("current test exe path")
-        .parent()
-        .and_then(Path::parent)
-        .expect("test exe lives under target/debug/deps")
-        .to_path_buf();
-    let dynamic_lib = find_dynamic_library(&target_debug);
+    let dynamic_lib = dag_ml_library();
     let dynamic_lib_dir = dynamic_lib
         .parent()
         .expect("dynamic library has parent directory")
@@ -2343,7 +2329,7 @@ fn c_program_validates_data_output_provenance_against_c_abi() {
         .arg(&c_path)
         .arg("-I")
         .arg(manifest_dir.join("include"))
-        .arg(&dynamic_lib)
+        .arg(dynamic_lib)
         .arg("-o")
         .arg(&exe_path);
     if cfg!(any(target_os = "linux", target_os = "macos")) {
@@ -2474,13 +2460,7 @@ fn node_task_result_fixture() -> (NodeTask, NodeResult) {
 #[test]
 fn c_program_validates_node_result_against_task_c_abi() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let target_debug = std::env::current_exe()
-        .expect("current test exe path")
-        .parent()
-        .and_then(Path::parent)
-        .expect("test exe lives under target/debug/deps")
-        .to_path_buf();
-    let dynamic_lib = find_dynamic_library(&target_debug);
+    let dynamic_lib = dag_ml_library();
     let dynamic_lib_dir = dynamic_lib
         .parent()
         .expect("dynamic library has parent directory")
@@ -2518,7 +2498,7 @@ fn c_program_validates_node_result_against_task_c_abi() {
         .arg(&c_path)
         .arg("-I")
         .arg(manifest_dir.join("include"))
-        .arg(&dynamic_lib)
+        .arg(dynamic_lib)
         .arg("-o")
         .arg(&exe_path);
     if cfg!(any(target_os = "linux", target_os = "macos")) {
@@ -2564,39 +2544,12 @@ fn c_program_executes_replay_with_dag_ml_data_f64_provider() {
         "dag-ml-data include directory not found at {}",
         peer_include.display()
     );
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-    let build = Command::new(cargo)
-        .arg("build")
-        .arg("-p")
-        .arg("dag-ml-data-capi")
-        .arg("--lib")
-        .current_dir(&peer)
-        .output()
-        .expect("run cargo build for dag-ml-data cdylib");
-    assert!(
-        build.status.success(),
-        "dag-ml-data cargo build failed\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&build.stdout),
-        String::from_utf8_lossy(&build.stderr)
-    );
-
-    let target_debug = std::env::current_exe()
-        .expect("current test exe path")
-        .parent()
-        .and_then(Path::parent)
-        .expect("test exe lives under target/debug/deps")
-        .to_path_buf();
-    let dag_ml_dynamic_lib = find_dynamic_library(&target_debug);
+    let dag_ml_dynamic_lib = dag_ml_library();
     let dag_ml_dynamic_lib_dir = dag_ml_dynamic_lib
         .parent()
         .expect("dynamic library has parent directory")
         .to_path_buf();
-    let peer_target_debug = std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| peer.join("target"))
-        .join("debug");
-    let dag_ml_data_dynamic_lib =
-        find_named_dynamic_library(&peer_target_debug, "dag_ml_data_capi");
+    let dag_ml_data_dynamic_lib = build_dynamic_library(&peer, "dag-ml-data-capi");
     let dag_ml_data_dynamic_lib_dir = dag_ml_data_dynamic_lib
         .parent()
         .expect("dag-ml-data dynamic library has parent directory")
@@ -2624,7 +2577,7 @@ fn c_program_executes_replay_with_dag_ml_data_f64_provider() {
         .arg(manifest_dir.join("include"))
         .arg("-I")
         .arg(&peer_include)
-        .arg(&dag_ml_dynamic_lib)
+        .arg(dag_ml_dynamic_lib)
         .arg(&dag_ml_data_dynamic_lib)
         .arg("-o")
         .arg(&exe_path);
@@ -2754,29 +2707,31 @@ fn unique_suffix() -> u128 {
         .as_nanos()
 }
 
-fn find_dynamic_library(target_debug: &Path) -> PathBuf {
-    find_named_dynamic_library(target_debug, "dag_ml_capi")
-}
-
-fn find_named_dynamic_library(target_debug: &Path, crate_name: &str) -> PathBuf {
-    let library_name = if cfg!(target_os = "macos") {
-        format!("lib{crate_name}.dylib")
-    } else if cfg!(target_os = "windows") {
-        format!("{crate_name}.dll")
-    } else {
-        format!("lib{crate_name}.so")
-    };
-    for directory in [target_debug.join("deps"), target_debug.to_path_buf()] {
-        let candidate = directory.join(&library_name);
-        if candidate.exists() {
-            return candidate;
-        }
-    }
-    panic!(
-        "could not locate dynamic C ABI library `{}` under {}",
-        library_name,
-        target_debug.display()
+#[test]
+fn selects_only_the_requested_cargo_cdylib() {
+    let name = format!("{DLL_PREFIX}dag_ml_capi{DLL_SUFFIX}");
+    let other = serde_json::json!({
+        "reason":"compiler-artifact", "target":{"name":"other"}, "filenames":[format!("other/{name}")]
+    });
+    assert_eq!(
+        reported_cdylib(other.to_string().as_bytes(), "dag_ml_capi"),
+        None
     );
+    for dir in [
+        "target/debug/deps",
+        "target/release/build/dag-ml-capi/abc/out",
+    ] {
+        let expected = Path::new(dir).join(&name);
+        let ours = serde_json::json!({
+            "reason":"compiler-artifact", "target":{"name":"dag_ml_capi"},
+            "filenames":["libdag_ml_capi.rlib", expected]
+        });
+        let messages = format!("{other}\n{ours}\n");
+        assert_eq!(
+            reported_cdylib(messages.as_bytes(), "dag_ml_capi"),
+            Some(expected)
+        );
+    }
 }
 
 const C_TRAINING_EXECUTE_PREFLIGHT_SOURCE: &str = r#"
@@ -2918,13 +2873,7 @@ int main(void) {
 #[test]
 fn c_program_refuses_native_training_before_callbacks_against_c_abi() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let target_debug = std::env::current_exe()
-        .expect("current test exe path")
-        .parent()
-        .and_then(Path::parent)
-        .expect("test exe lives under target/debug/deps")
-        .to_path_buf();
-    let dynamic_lib = find_dynamic_library(&target_debug);
+    let dynamic_lib = dag_ml_library();
     let dynamic_lib_dir = dynamic_lib
         .parent()
         .expect("dynamic library has parent directory")
@@ -2948,7 +2897,7 @@ fn c_program_refuses_native_training_before_callbacks_against_c_abi() {
         .arg(&c_path)
         .arg("-I")
         .arg(manifest_dir.join("include"))
-        .arg(&dynamic_lib)
+        .arg(dynamic_lib)
         .arg("-o")
         .arg(&exe_path);
     if cfg!(any(target_os = "linux", target_os = "macos")) {
@@ -3046,13 +2995,7 @@ fn c_program_checks_external_test_training_authority_before_callbacks() {
     )
     .unwrap();
     bundle.validate_against_plan(&plan).unwrap();
-    let target_debug = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .and_then(Path::parent)
-        .unwrap()
-        .to_path_buf();
-    let library = find_dynamic_library(&target_debug);
+    let library = dag_ml_library();
     let temp = std::env::temp_dir().join(format!(
         "dag_ml_c_authority_{}_{}",
         std::process::id(),
@@ -3078,7 +3021,7 @@ fn c_program_checks_external_test_training_authority_before_callbacks() {
         .arg(&source_path)
         .arg("-I")
         .arg(manifest_dir.join("include"))
-        .arg(&library)
+        .arg(library)
         .arg("-o")
         .arg(&executable);
     if cfg!(any(target_os = "linux", target_os = "macos")) {
