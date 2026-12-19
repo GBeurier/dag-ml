@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.12.1] - 2026-12-19
+
+Nested mixed joins now accept the existing `all` selector. This keeps the
+branch's declared prediction order across CV, refit and replay. Every
+producer needs complete inner validation evidence, even with
+`on_missing: warn`. Existing `best` and `top_k` selections are unchanged.
+
+The C conformance tests now locate Cargo's dynamic library across build
+layouts, including Cargo 1.100. The C ABI and persisted schemas are unchanged.
+
 ## [0.12.0] - 2026-12-18
 
 ### Correction to resampled classification
