@@ -20,7 +20,7 @@ def main() -> None:
                 str(cli), "run-process-dsl-cv-refit-replay",
                 "--dsl", "examples/pipeline_dsl_branch_merge_executable.json",
                 "--controllers", "examples/controller_manifests.json",
-                "--envelope", "examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+                "--envelope", "examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
                 "--adapter", "examples/adapters/python_process_controller.py",
                 "--selections", "examples/fixtures/bundle/selection_decisions_branch_merge.json",
                 "--output", str(outcome_path),

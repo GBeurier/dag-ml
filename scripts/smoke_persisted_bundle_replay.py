@@ -44,7 +44,7 @@ def main() -> None:
             "--graph", "examples/branch_merge_oof_graph.json",
             "--campaign", "examples/campaign_branch_merge_oof.json",
             "--controllers", "examples/controller_manifests.json",
-            "--envelope", "examples/fixtures/data/coordinator_data_plan_envelope_sample12.json",
+            "--envelope", "examples/fixtures/data/coordinator_data_plan_envelope_sample1234.json",
             "--adapter", "examples/adapters/persisted_sidecar_process_controller.py",
             "--selections", "examples/fixtures/bundle/selection_decisions_branch_merge.json",
             "--bundle-id", "bundle:persisted.replay.smoke",
