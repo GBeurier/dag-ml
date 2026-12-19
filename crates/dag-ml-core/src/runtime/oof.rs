@@ -813,6 +813,9 @@ pub(crate) fn rank_mixed_columns(
     )?;
     let mut order = Vec::new();
     for selector in selectors {
+        let select = selector.select.ok_or_else(|| {
+            DagMlError::OofValidation("mixed join needs all, best or top_k".into())
+        })?;
         let metric = selector
             .metric
             .ok_or_else(|| DagMlError::OofValidation("mixed join needs a metric".into()))?;
@@ -855,11 +858,13 @@ pub(crate) fn rank_mixed_columns(
                     .len()
                     != folds.len()
             {
-                if node
-                    .metadata
-                    .get("on_missing")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("warn")
+                // Every declared column is required for an unranked join.
+                if select != "all"
+                    && node
+                        .metadata
+                        .get("on_missing")
+                        .and_then(serde_json::Value::as_str)
+                        == Some("warn")
                 {
                     crate::observability::emit_mixed_join_omission(
                         join.as_str(),
@@ -879,9 +884,7 @@ pub(crate) fn rank_mixed_columns(
             StackingProducerSelectionRequest {
                 producer_nodes: scored,
                 metric,
-                select: selector.select.ok_or_else(|| {
-                    DagMlError::OofValidation("mixed join needs best or top_k".into())
-                })?,
+                select,
                 reports: evidence,
                 fold_ids: folds.iter().cloned().collect(),
                 variant_id: Some(variant.clone()),

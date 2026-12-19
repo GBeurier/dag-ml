@@ -1377,10 +1377,11 @@ impl PipelineCompiler {
                     || !selector
                         .select
                         .as_ref()
-                        .is_some_and(|v| v == "best" || v.get("top_k").is_some())
+                        .is_some_and(|v| v == "all" || v == "best" || v.get("top_k").is_some())
                 {
                     return Err(DagMlError::GraphValidation(
-                        "mixed merge needs one best/top_k selector per prediction branch".into(),
+                        "mixed merge needs one all/best/top_k selector per prediction branch"
+                            .into(),
                     ));
                 }
             }

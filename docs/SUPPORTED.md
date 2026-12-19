@@ -74,7 +74,10 @@ intermediate model outputs across later transforms. A mixed merge uses
 and an ordered `metadata.feature_branches` list. Set
 `metadata.stacking_oof_execution` to `nested_oof_v1` and
 `metadata.prediction_feature_execution` to `native_oof_v1`. Each selector
-names a branch, a metric and either `best` or `{"top_k": k}`.
+names a branch, a metric and one of `best`, `{"top_k": k}` or `all`.
+The `all` selector keeps every prediction in the branch's declared order.
+It requires complete inner validation evidence for every producer, even
+when `on_missing` is `warn`.
 
 The scheduler ranks complete inner validation reports in each outer
 training fold. Columns identify the rank slots in selector order. The

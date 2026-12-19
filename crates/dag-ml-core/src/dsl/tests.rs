@@ -5558,9 +5558,9 @@ fn nested_mixed_join_routes_only_requested_typed_ports() {
     let mut definition = json!({"id":"mixed", "steps":[
         {"kind":"branch","mode":"duplication","branches":[
             {"id":"p","metadata":{"retain_model_predictions":true},"steps":[
-                {"kind":"model","id":"p1","operator":{"type":"Regressor"}},
+                {"kind":"model","id":"p10","operator":{"type":"Regressor"}},
                 {"kind":"transform","id":"other","operator":{"type":"Transform"}},
-                {"kind":"model","id":"p2","operator":{"type":"Regressor"}}
+                {"kind":"model","id":"p1","operator":{"type":"Regressor"}}
             ]},
             {"id":"x","steps":[
                 {"kind":"transform","id":"features","operator":{"type":"Transform"}},
@@ -5583,9 +5583,20 @@ fn nested_mixed_join_routes_only_requested_typed_ports() {
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(
         inputs,
-        [("p1", true), ("p2", true), ("features", false)]
+        [("p10", true), ("p1", true), ("features", false)]
             .into_iter()
             .collect()
+    );
+    definition["steps"][1]["selectors"][0]["select"] = json!("all");
+    let graph = compile(definition.clone()).unwrap();
+    assert_eq!(
+        graph
+            .edges
+            .iter()
+            .filter(|e| e.target.node_id.as_str() == "join" && e.contract.requires_oof)
+            .map(|e| e.source.node_id.as_str())
+            .collect::<Vec<_>>(),
+        ["p10", "p1"]
     );
     definition["steps"][1]["on_missing"] = json!("fill");
     assert!(compile(definition.clone()).is_err());

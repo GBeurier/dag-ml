@@ -1735,7 +1735,24 @@ fn mixed_selection_uses_inner_scores_and_freezes_the_order_for_refit() {
     let order = rank_mixed_columns(&plan, &join, &reports, &inner, &variant).unwrap();
     assert_eq!(order[0].as_str(), "model:base.b");
     assert_eq!(order[1].as_str(), "model:base.a");
+    let mut unranked = plan.clone();
+    let metadata = &mut unranked
+        .graph_plan
+        .graph
+        .nodes
+        .iter_mut()
+        .find(|n| n.id == join)
+        .unwrap()
+        .metadata;
+    metadata.get_mut("selectors").unwrap()[0]["select"] = json!("all");
+    metadata.insert("on_missing".into(), json!("warn"));
+    let declared = rank_mixed_columns(&unranked, &join, &reports, &inner, &variant).unwrap();
+    assert_eq!(declared, [order[1].clone(), order[0].clone()]);
+    unranked.graph_plan.graph.edges.reverse();
+    let reversed = rank_mixed_columns(&unranked, &join, &reports, &inner, &variant).unwrap();
+    assert_eq!(reversed, order);
     reports.remove(1);
+    assert!(rank_mixed_columns(&unranked, &join, &reports, &inner, &variant).is_err());
     assert!(rank_mixed_columns(&plan, &join, &reports, &inner, &variant).is_err());
     let mut ctx = RunContext::new(RunId::new("run:mixed").unwrap(), None);
     let node = plan.node_plans.get_mut(&join).unwrap();
