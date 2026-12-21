@@ -502,15 +502,17 @@ fn spawn_retry_does_not_retry_non_transient_error() {
 
 /// A CLI test controller for the operator-SELECT fixture. Model nodes emit a fold-keyed
 /// validation prediction (fold:0 -> s1, fold:1 -> s2) plus the matching `regression_targets`
-/// (so native scoring fires) during FIT_CV; the prediction is offset per model node so the two
-/// operator choices score differently. During REFIT it emits a refit artifact + a Final
-/// prediction; during PREDICT (replay) it requires the materialized replay artifact handle (like
-/// `CliMockController`) and emits a Final prediction. Non-model nodes (the filter + transforms)
-/// just forward a data handle.
+/// (so native scoring fires) during FIT_CV; the prediction is offset per model node, or by the
+/// node's `offset` param when the node is not listed, so two operator choices or two param variants
+/// score differently. During REFIT it emits a refit artifact + a Final prediction; during PREDICT
+/// (replay) it requires the materialized replay artifact handle (like `CliMockController`) and
+/// emits a Final prediction. Non-model nodes (the filter + transforms) just forward a data handle.
+/// When `expected_resources` is set, every task must carry exactly those limits.
 struct OperatorScoringCliController {
     id: ControllerId,
     offsets: BTreeMap<NodeId, f64>,
     raw_payload: bool,
+    expected_resources: Option<TrainingResourceLimits>,
 }
 
 impl OperatorScoringCliController {
@@ -537,6 +539,12 @@ impl RuntimeController for OperatorScoringCliController {
 
     fn invoke(&self, task: &NodeTask) -> dag_ml_core::Result<NodeResult> {
         let is_model = matches!(task.node_plan.kind, dag_ml_core::NodeKind::Model);
+        if self.expected_resources.is_some() && task.resources != self.expected_resources {
+            return Err(DagMlError::RuntimeValidation(format!(
+                "node `{}` did not receive the configured resource limits in {:?}",
+                task.node_plan.node_id, task.phase
+            )));
+        }
         // PREDICT/EXPLAIN replay: a model must receive its materialized refit artifact handle.
         if matches!(task.phase, Phase::Predict | Phase::Explain) && is_model {
             let has_artifact = task
@@ -570,6 +578,12 @@ impl RuntimeController for OperatorScoringCliController {
                         .offsets
                         .get(&task.node_plan.node_id)
                         .copied()
+                        .or_else(|| {
+                            task.node_plan
+                                .params
+                                .get("offset")
+                                .and_then(serde_json::Value::as_f64)
+                        })
                         .unwrap_or(0.0);
                     predictions.push(PredictionBlock {
                         prediction_id: Some(format!("pred:{}", task.node_plan.node_id)),
@@ -853,6 +867,18 @@ fn operator_select_cli_controllers() -> RuntimeControllerRegistry {
 }
 
 fn operator_select_cli_controllers_with_raw(raw_payload: bool) -> RuntimeControllerRegistry {
+    scoring_cli_controllers(OperatorScoringCliController {
+        id: ControllerId::new("controller:model").unwrap(),
+        offsets: BTreeMap::from([
+            (NodeId::new("model:choice0__pls").unwrap(), 0.0),
+            (NodeId::new("model:choice1__ridge").unwrap(), 1.0),
+        ]),
+        raw_payload,
+        expected_resources: None,
+    })
+}
+
+fn scoring_cli_controllers(model: OperatorScoringCliController) -> RuntimeControllerRegistry {
     let mut registry = RuntimeControllerRegistry::new();
     registry
         .register(Box::new(CliMockController {
@@ -866,16 +892,7 @@ fn operator_select_cli_controllers_with_raw(raw_payload: bool) -> RuntimeControl
             emit_refit_artifact: false,
         }))
         .unwrap();
-    registry
-        .register(Box::new(OperatorScoringCliController {
-            id: ControllerId::new("controller:model").unwrap(),
-            offsets: BTreeMap::from([
-                (NodeId::new("model:choice0__pls").unwrap(), 0.0),
-                (NodeId::new("model:choice1__ridge").unwrap(), 1.0),
-            ]),
-            raw_payload,
-        }))
-        .unwrap();
+    registry.register(Box::new(model)).unwrap();
     registry
         .register(Box::new(CliMockController {
             id: ControllerId::new("controller:merge").unwrap(),
@@ -1010,6 +1027,11 @@ fn operator_select_capture_replays_against_pruned_winner_not_union() {
 /// A minimal NO-operator-generator, single-variant union plan: `filter -> transform -> model`,
 /// sample-level (no aggregation/relations), reusing the operator fixture's manifests/folds.
 fn simple_no_variant_plan() -> dag_ml_core::ExecutionPlan {
+    simple_plan(None)
+}
+
+/// [`simple_no_variant_plan`] with an optional generation spec, for param-variant sweeps.
+fn simple_plan(generation: Option<serde_json::Value>) -> dag_ml_core::ExecutionPlan {
     let graph: GraphSpec = serde_json::from_str(
             r#"
             {
@@ -1041,7 +1063,7 @@ fn simple_no_variant_plan() -> dag_ml_core::ExecutionPlan {
             "#,
         )
         .unwrap();
-    let campaign: CampaignSpec = serde_json::from_str(
+    let mut campaign: CampaignSpec = serde_json::from_str(
             r#"
             {
               "id": "campaign:cli.no.variant",
@@ -1097,7 +1119,291 @@ fn simple_no_variant_plan() -> dag_ml_core::ExecutionPlan {
     for manifest in manifests {
         registry.register(manifest).unwrap();
     }
+    if let Some(generation) = generation {
+        campaign.generation = serde_json::from_value(generation).unwrap();
+    }
     build_execution_plan("plan:cli.no.variant", graph, campaign, &registry).unwrap()
+}
+
+/// `(variant, fold, sample) -> (y_pred, y_true)` for every VALIDATION prediction.
+type ValidationObservations = BTreeMap<(String, String, String), (f64, f64)>;
+
+/// Read the rows `--node-results-output` writes the way a host does: the variant comes from the
+/// frame tag or from the native lineage, and targets pair with predictions by position. An
+/// observation present twice is refused, so a re-surfaced winner cannot pass unnoticed.
+fn validation_observations(rows: &[serde_json::Value]) -> ValidationObservations {
+    fn blocks<T: serde::de::DeserializeOwned>(row: &serde_json::Value, key: &str) -> Vec<T> {
+        row.get(key).map_or_else(Vec::new, |value| {
+            serde_json::from_value(value.clone()).unwrap()
+        })
+    }
+
+    let mut observations = ValidationObservations::new();
+    for row in rows {
+        let variant = row
+            .get("variant_id")
+            .or_else(|| row["lineage"].get("variant_id"))
+            .and_then(serde_json::Value::as_str)
+            .expect("every row names its variant");
+        let targets = blocks::<RegressionTargetBlock>(row, "regression_targets");
+        let fold_blocks = blocks::<PredictionBlock>(row, "predictions")
+            .into_iter()
+            .map(|block| {
+                let units = block
+                    .sample_ids
+                    .into_iter()
+                    .map(PredictionUnitId::Sample)
+                    .collect::<Vec<_>>();
+                (block.partition, block.fold_id, units, block.values)
+            });
+        let aggregated_blocks = blocks::<AggregatedPredictionBlock>(row, "aggregated_predictions")
+            .into_iter()
+            .map(|block| (block.partition, block.fold_id, block.unit_ids, block.values));
+        for (index, (partition, fold, units, values)) in
+            fold_blocks.chain(aggregated_blocks).enumerate()
+        {
+            if partition != PredictionPartition::Validation {
+                continue;
+            }
+            let fold = fold.expect("validation predictions name their fold");
+            assert_eq!(units, targets[index].unit_ids);
+            for ((unit, y_pred), y_true) in units.iter().zip(&values).zip(&targets[index].values) {
+                let PredictionUnitId::Sample(sample) = unit else {
+                    panic!("unexpected prediction unit {unit:?}");
+                };
+                let key = (variant.to_string(), fold.to_string(), sample.to_string());
+                assert!(
+                    observations
+                        .insert(key.clone(), (y_pred[0], y_true[0]))
+                        .is_none(),
+                    "duplicate observation {key:?}"
+                );
+            }
+        }
+    }
+    observations
+}
+
+/// The observations the fixture defines, written out by hand: s1 is held out in fold:0 with y=1,
+/// s2 in fold:1 with y=2, the winner predicts y and the loser predicts y + 1. Only the loser's
+/// average belongs to these rows, since the winner's goes to `--oof-average-output`.
+fn expected_two_variant_observations(winner: &str, loser: &str) -> ValidationObservations {
+    [
+        (winner, "fold:0", "s1", 1.0, 1.0),
+        (winner, "fold:1", "s2", 2.0, 2.0),
+        (loser, "fold:0", "s1", 2.0, 1.0),
+        (loser, "fold:1", "s2", 3.0, 2.0),
+        (loser, "avg", "s1", 2.0, 1.0),
+        (loser, "avg", "s2", 3.0, 2.0),
+        (loser, "w_avg", "s1", 2.0, 1.0),
+        (loser, "w_avg", "s2", 3.0, 2.0),
+    ]
+    .into_iter()
+    .map(|(variant, fold, sample, y_pred, y_true)| {
+        (
+            (variant.to_string(), fold.to_string(), sample.to_string()),
+            (y_pred, y_true),
+        )
+    })
+    .collect()
+}
+
+/// Serialize the rows the command writes, and check that they start with the native results, each
+/// with the same JSON as when it is serialized on its own.
+fn node_result_rows_with_unchanged_native_prefix(
+    captured: &cv_refit::CapturedRefitBundle,
+) -> Vec<serde_json::Value> {
+    let serde_json::Value::Array(rows) = serde_json::to_value(captured.node_result_rows()).unwrap()
+    else {
+        panic!("node result rows must serialize as an array");
+    };
+    let native = serde_json::to_value(&captured.node_results).unwrap();
+    assert_eq!(
+        rows[..captured.node_results.len()],
+        native.as_array().unwrap()[..]
+    );
+    rows
+}
+
+#[test]
+fn param_sweep_node_results_carry_every_variant_without_touching_the_bundle() {
+    // The biased variant comes first, so keeping the default variant would select the wrong one.
+    let plan = simple_plan(Some(serde_json::json!({
+        "strategy": "cartesian",
+        "dimensions": [{"name": "model_offset", "choices": [
+            {"label": "biased", "value": "biased", "param_overrides": [
+                {"node_id": "model:choice0__pls", "params": {"offset": 1.0}}]},
+            {"label": "accurate", "value": "accurate", "param_overrides": [
+                {"node_id": "model:choice0__pls", "params": {"offset": 0.0}}]},
+        ]}],
+        "max_variants": 2,
+    })));
+    let variant = |label: &str| {
+        plan.variants
+            .iter()
+            .find(|variant| variant.choices["model_offset"].label == label)
+            .unwrap()
+            .variant_id
+            .clone()
+    };
+    let (winner, loser) = (variant("accurate"), variant("biased"));
+    let limits = TrainingResourceLimits {
+        cpu_threads: 2,
+        memory_bytes: None,
+        gpu_devices: Vec::new(),
+        wall_time_ms: None,
+    };
+    let controllers = scoring_cli_controllers(OperatorScoringCliController {
+        id: ControllerId::new("controller:model").unwrap(),
+        offsets: BTreeMap::new(),
+        raw_payload: false,
+        expected_resources: Some(limits.clone()),
+    });
+    let data_provider =
+        InMemoryDataProvider::new(ControllerId::new("controller:data.provider").unwrap());
+
+    for (kind, workers) in [(CliScheduler::Sequential, 1), (CliScheduler::Parallel, 2)] {
+        let capture = |variant_id: Option<&VariantId>, top_k: usize| {
+            build_bundle_from_cv_with_refit_count(
+                CapturedRefitBundleInput {
+                    plan: &plan,
+                    data_provider: &data_provider,
+                    runtime_controllers: &controllers,
+                    bundle_id: "bundle:cli.param.select".to_string(),
+                    variant_id: variant_id.map(ToString::to_string),
+                    selections: BTreeMap::new(),
+                    run_id: "run:cli.param.select".to_string(),
+                    root_seed: 7,
+                    scheduler: SchedulerConfig::new(kind, workers).unwrap(),
+                    selection_metric: RegressionMetricKind::Rmse,
+                    operator_variant_models: Vec::new(),
+                    resource_limits: Some(limits.clone()),
+                },
+                true,
+                top_k,
+            )
+            .unwrap()
+        };
+        let expected = expected_two_variant_observations(winner.as_str(), loser.as_str());
+
+        let selected = capture(None, 1);
+        assert_eq!(selected.bundle.selected_variant_id.as_ref(), Some(&winner));
+        let rows = node_result_rows_with_unchanged_native_prefix(&selected);
+        assert_eq!(rows.len(), selected.node_results.len() + 4);
+        assert_eq!(validation_observations(&rows), expected);
+
+        // Pinning the same variant skips SELECT, so it has no loser evidence. Apart from the losers'
+        // scalar reports, the selected run must publish exactly what the pinned run publishes.
+        let pinned = capture(Some(&winner), 1);
+        assert_eq!(pinned.node_result_rows().len(), pinned.node_results.len());
+        let without_scores = |bundle: &ExecutionBundle| ExecutionBundle {
+            scores: None,
+            ..bundle.clone()
+        };
+        assert_eq!(
+            without_scores(&selected.bundle),
+            without_scores(&pinned.bundle)
+        );
+        assert_eq!(
+            selected.prediction_cache_payloads,
+            pinned.prediction_cache_payloads
+        );
+        assert_eq!(selected.artifact_store.len(), pinned.artifact_store.len());
+        assert_eq!(selected.fit_cv_result_count, pinned.fit_cv_result_count);
+        assert_eq!(selected.refit_result_count, pinned.refit_result_count);
+        assert!(selected
+            .lineage_records
+            .iter()
+            .all(|record| record.variant_id.as_ref() == Some(&winner)));
+
+        // The explicit pin is honored even when native SELECT would have chosen otherwise.
+        let pinned_loser = capture(Some(&loser), 1);
+        assert_eq!(
+            pinned_loser.bundle.selected_variant_id.as_ref(),
+            Some(&loser)
+        );
+
+        // Refitting the runner-up adds its native REFIT rows, not a second copy of its OOF rows.
+        let refit_both = capture(None, 2);
+        let rows = node_result_rows_with_unchanged_native_prefix(&refit_both);
+        assert_eq!(
+            refit_both.refit_result_count,
+            2 * selected.refit_result_count
+        );
+        assert_eq!(rows.len(), refit_both.node_results.len() + 4);
+        assert_eq!(validation_observations(&rows), expected);
+    }
+}
+
+#[test]
+fn operator_sweep_node_results_carry_every_variant_and_its_label() {
+    let plan = operator_select_union_plan();
+    let mut model = operator_select_model();
+    let labels = BTreeMap::from([
+        ("choice0".to_string(), "a".repeat(64)),
+        ("choice1".to_string(), "b".repeat(64)),
+    ]);
+    model.variant_labels = labels.clone();
+    let variants =
+        dag_ml_core::enumerate_operator_variants(std::slice::from_ref(&model), Some(7)).unwrap();
+    let variant = |label: &str| {
+        variants
+            .iter()
+            .find(|variant| variant.choices[&model.dimension.name].label == label)
+            .unwrap()
+            .variant_id
+            .clone()
+    };
+    let (winner, loser) = (variant("choice0"), variant("choice1"));
+    let data_provider =
+        InMemoryDataProvider::new(ControllerId::new("controller:data.provider").unwrap());
+    let controllers = operator_select_cli_controllers();
+
+    let captured = build_bundle_from_cv_then_captured_refit(CapturedRefitBundleInput {
+        plan: &plan,
+        data_provider: &data_provider,
+        runtime_controllers: &controllers,
+        bundle_id: "bundle:cli.operator.rows".to_string(),
+        variant_id: None,
+        selections: BTreeMap::new(),
+        run_id: "run:cli.operator.rows".to_string(),
+        root_seed: 7,
+        scheduler: SchedulerConfig::new(CliScheduler::Sequential, 1).unwrap(),
+        selection_metric: RegressionMetricKind::Rmse,
+        operator_variant_models: vec![model.clone()],
+        resource_limits: None,
+    })
+    .unwrap();
+
+    assert_eq!(captured.bundle.selected_variant_id.as_ref(), Some(&winner));
+    let rows = node_result_rows_with_unchanged_native_prefix(&captured);
+    let synthetic = &rows[captured.node_results.len()..];
+    assert_eq!(synthetic.len(), 4);
+    for row in synthetic {
+        assert_eq!(row["node_id"], "model:choice1__ridge");
+        assert_eq!(row["variant_label"], labels["choice1"].as_str());
+    }
+    assert_eq!(
+        validation_observations(&rows),
+        expected_two_variant_observations(winner.as_str(), loser.as_str())
+    );
+
+    // The published bundle and the native counters describe the winner only.
+    assert!(captured
+        .bundle
+        .refit_artifacts
+        .iter()
+        .all(|record| record.node_id.as_str() == "model:choice0__pls"));
+    assert!(captured.prediction_cache_payloads.is_empty());
+    assert_eq!(captured.fit_cv_oof_prediction_block_count, 2);
+    assert_eq!(
+        captured.node_results.len(),
+        captured.fit_cv_result_count + captured.refit_result_count
+    );
+    let summary = &captured.bundle.metadata["oof_prediction_summary"];
+    assert_eq!(summary.as_array().unwrap().len(), 1);
+    assert_eq!(summary[0]["producer_node"], "model:choice0__pls");
+    assert_eq!(summary[0]["block_count"], 2);
 }
 
 #[test]

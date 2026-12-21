@@ -540,7 +540,8 @@ pub(super) enum Command {
         /// Native sample-level OOF average frames for host result projection.
         #[arg(long)]
         oof_average_output: Option<PathBuf>,
-        /// Native per-node FIT_CV and REFIT results, including core-generated nodes.
+        /// Native per-node FIT_CV and REFIT results, including core-generated nodes, followed by the
+        /// out-of-fold predictions and targets of every non-selected variant, keyed by variant_id.
         #[arg(long)]
         node_results_output: Option<PathBuf>,
         #[arg(long, default_value = "bundle:cli.process.dsl.cv.refit")]
@@ -2073,7 +2074,11 @@ pub(super) fn run(command: Command) -> Result<()> {
                 )?;
             }
             if let Some(path) = node_results_output.as_ref() {
-                emit_json(Some(path), &captured.node_results, "native node results")?;
+                emit_json(
+                    Some(path),
+                    &captured.node_result_rows(),
+                    "native node results",
+                )?;
             }
             if let Some(path) = lineage_output.as_ref() {
                 emit_json(Some(path), &captured.lineage_records, "lineage records")?;

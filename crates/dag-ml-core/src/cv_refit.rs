@@ -8,7 +8,7 @@ use crate::{
     ExternalDataPlanEnvelope, InMemoryArtifactStore, OperatorVariantModel, Phase,
     RegressionMetricKind, RegressionMetricReport, RunContext, RunId, RuntimeControllerRegistry,
     RuntimeDataProvider, SequentialScheduler, TrainingResourceLimits, VariantId,
-    VariantValidationPredictions,
+    VariantSelectionOutcome, VariantValidationPredictions,
 };
 use std::collections::BTreeMap;
 
@@ -24,12 +24,12 @@ pub struct ResolvedRefitVariant {
     /// The non-selected variants' VALIDATION (OOF) PREDICTIONS, each re-tagged with its own variant
     /// id + content fingerprint, so the host can fill a LOSER variant's per-sample prediction rows
     /// (not just its scalar CV score). The WINNER's predictions come fresh from the real FIT_CV pass,
-    /// so only the LOSERS' are carried here. Empty for param-variant / pinned / single-variant runs.
+    /// so only the LOSERS' are carried here. Empty for pinned / single-variant / unscored runs.
     pub loser_validation_predictions: Vec<VariantValidationPredictions>,
     /// `Some` only for operator-SELECT: the union plan PRUNED to the winning operator choice
     /// (merge, meta-model and inactive choices elided), on which the winner FIT_CV + REFIT must run
     /// instead of the stacking union. `None` for param-variant / pinned / single-variant runs (the
-    /// union plan is the refit plan) — mirrors the CLI `ResolvedRefitVariant::pruned_plan`.
+    /// union plan is the refit plan).
     pub pruned_plan: Option<ExecutionPlan>,
     /// The WINNER's operator-variant content fingerprint (Phase 5 `variant_label`): `Some(<sha256>)`
     /// for an operator-SELECT winner, `None` otherwise. Stamped onto the winner's fresh FIT_CV/REFIT
@@ -37,44 +37,11 @@ pub struct ResolvedRefitVariant {
     pub winner_variant_label: Option<String>,
 }
 
-/// Run native OPERATOR-SELECT off the lowered operator-variant models, mirroring the CLI's
-/// `resolve_operator_select`: score each choice on its PRUNED plan, return the winner together with
-/// its pruned plan, the losers' OOF reports, and the winner's content fingerprint. Returns
-/// `Ok(None)` when scoring is off (no host targets) so the caller falls back to the default. Keeps
-/// The caller may subsequently refit several ranked candidates on their own pruned plans.
-#[allow(clippy::too_many_arguments)]
-fn resolve_operator_select(
-    plan: &ExecutionPlan,
-    operator_variant_models: &[OperatorVariantModel],
-    run_id: &RunId,
-    root_seed: u64,
-    selection_metric: RegressionMetricKind,
-    runtime_controllers: &RuntimeControllerRegistry,
-    data_provider: &dyn RuntimeDataProvider,
-    resource_limits: Option<&TrainingResourceLimits>,
-) -> Result<Option<ResolvedRefitVariant>, DagMlError> {
-    let selected = select_best_operator_variant_outcome_from_models(
-        plan,
-        operator_variant_models,
-        run_id,
-        Some(root_seed),
-        selection_metric,
-        |pruned_plan, ctx| {
-            ctx.resource_limits = resource_limits.cloned();
-            SequentialScheduler
-                .execute_campaign_phase_with_data_provider(
-                    pruned_plan,
-                    runtime_controllers,
-                    data_provider,
-                    ctx,
-                    Phase::FitCv,
-                )
-                .map(|_results| ())
-        },
-    )?;
-    let Some(outcome) = selected else {
-        return Ok(None);
-    };
+/// Split one native selection outcome into the refit target and the losers' evidence. Shared by the
+/// operator and param paths; the operator path adds the winner's pruned plan.
+fn resolved_from_selection(
+    outcome: VariantSelectionOutcome,
+) -> Result<ResolvedRefitVariant, DagMlError> {
     let ranked_variant_ids = outcome
         .decision
         .ranked_candidates
@@ -85,6 +52,7 @@ fn resolve_operator_select(
     let variant_id = selection.selected_variant_id.clone();
     // The winner's content fingerprint (Phase 5) — recovered from its OWN report in the selection
     // loop (already stamped there) so the fresh winner FIT_CV/REFIT reports get the SAME label.
+    // Param variants carry no fingerprint, so this stays `None` for them.
     let winner_variant_label = selection
         .validation_reports
         .iter()
@@ -96,23 +64,20 @@ fn resolve_operator_select(
         .filter(|report| report.variant_id.as_ref() != Some(&variant_id))
         .collect();
     // Keep only the LOSER variants' captured VALIDATION (OOF) predictions — the winner's come fresh
-    // from the real FIT_CV pass below, so re-surfacing the transient ones would duplicate them.
+    // from the caller's real FIT_CV pass, so re-surfacing the transient ones would duplicate them.
     let loser_validation_predictions = selection
         .variant_validation_predictions
         .into_iter()
         .filter(|captured| captured.variant_id != variant_id)
         .collect();
-    // Recompute the complete winning combination so FIT_CV + REFIT use all selected branches.
-    let pruned_plan =
-        pruned_plan_for_operator_variant(plan, operator_variant_models, &variant_id, root_seed)?;
-    Ok(Some(ResolvedRefitVariant {
+    Ok(ResolvedRefitVariant {
         ranked_variant_ids,
         variant_id,
         loser_validation_reports,
         loser_validation_predictions,
-        pruned_plan: Some(pruned_plan),
+        pruned_plan: None,
         winner_variant_label,
-    }))
+    })
 }
 
 /// Rebuild the PRUNED plan for a chosen operator combination by re-enumerating
@@ -135,14 +100,9 @@ pub fn pruned_plan_for_operator_variant(
     pruned_plan_for_operator_models(union_plan, models, variant)
 }
 
-/// Resolve the variant REFIT targets, mirroring the CLI's `resolve_refit_variant`:
-///
-/// * when the spec carries operator-variant models (a DSL operator generator), run native
-///   OPERATOR-SELECT — each choice scored on its PRUNED plan; the winner FIT_CV + REFITs on its
-///   pruned plan (winner-ONLY refit), or
-/// * otherwise, a multi-variant plan runs one single-variant FIT_CV per variant and refits the best
-///   by `selection_metric` (Mechanism A), or
-/// * a single-variant plan refits that variant (or the default when native scoring is off).
+/// Resolve the variant REFIT targets with the sequential scheduler. This is
+/// [`resolve_refit_variant_with_scheduler`] with every candidate FIT_CV run in process under
+/// `resource_limits`.
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_refit_variant(
     plan: &ExecutionPlan,
@@ -154,17 +114,69 @@ pub fn resolve_refit_variant(
     data_provider: &dyn RuntimeDataProvider,
     resource_limits: Option<&TrainingResourceLimits>,
 ) -> Result<ResolvedRefitVariant, DagMlError> {
+    resolve_refit_variant_with_scheduler(
+        plan,
+        operator_variant_models,
+        run_id,
+        root_seed,
+        selection_metric,
+        |variant_plan, ctx| {
+            ctx.resource_limits = resource_limits.cloned();
+            SequentialScheduler
+                .execute_campaign_phase_with_data_provider(
+                    variant_plan,
+                    runtime_controllers,
+                    data_provider,
+                    ctx,
+                    Phase::FitCv,
+                )
+                .map(|_results| ())
+        },
+    )
+}
+
+/// Resolve the variant REFIT targets, delegating only the execution of each candidate's FIT_CV:
+///
+/// * when the spec carries operator-variant models (a DSL operator generator), run native
+///   OPERATOR-SELECT — each choice scored on its PRUNED plan; the winner FIT_CV + REFITs on its
+///   pruned plan, or
+/// * otherwise, a multi-variant plan runs one single-variant FIT_CV per variant and refits the best
+///   by `selection_metric` (Mechanism A), or
+/// * a single-variant plan refits that variant (or the default when native scoring is off).
+///
+/// `run_fit_cv` runs FIT_CV for one candidate plan into the supplied fresh, variant-pinned context.
+/// It owns the scheduler, controllers and data provider, and must set `ctx.resource_limits` when the
+/// run is bounded. Ranking, loser evidence and plan pruning stay here, so hosts with their own
+/// scheduler share one selector.
+pub fn resolve_refit_variant_with_scheduler<F>(
+    plan: &ExecutionPlan,
+    operator_variant_models: &[OperatorVariantModel],
+    run_id: &RunId,
+    root_seed: u64,
+    selection_metric: RegressionMetricKind,
+    mut run_fit_cv: F,
+) -> Result<ResolvedRefitVariant, DagMlError>
+where
+    F: FnMut(&ExecutionPlan, &mut RunContext) -> crate::Result<()>,
+{
     if !operator_variant_models.is_empty() {
-        if let Some(resolved) = resolve_operator_select(
+        let selected = select_best_operator_variant_outcome_from_models(
             plan,
             operator_variant_models,
             run_id,
-            root_seed,
+            Some(root_seed),
             selection_metric,
-            runtime_controllers,
-            data_provider,
-            resource_limits,
-        )? {
+            &mut run_fit_cv,
+        )?;
+        if let Some(outcome) = selected {
+            let mut resolved = resolved_from_selection(outcome)?;
+            // Recompute the complete winning combination so FIT_CV + REFIT use all selected branches.
+            resolved.pruned_plan = Some(pruned_plan_for_operator_variant(
+                plan,
+                operator_variant_models,
+                &resolved.variant_id,
+                root_seed,
+            )?);
             return Ok(resolved);
         }
         // Operator scoring was off (no host targets): fall back to the union plan's default variant,
@@ -176,47 +188,10 @@ pub fn resolve_refit_variant(
             run_id,
             Some(root_seed),
             selection_metric,
-            |variant_plan, ctx| {
-                ctx.resource_limits = resource_limits.cloned();
-                SequentialScheduler
-                    .execute_campaign_phase_with_data_provider(
-                        variant_plan,
-                        runtime_controllers,
-                        data_provider,
-                        ctx,
-                        Phase::FitCv,
-                    )
-                    .map(|_results| ())
-            },
+            run_fit_cv,
         )?;
         if let Some(outcome) = selected {
-            let selection = outcome.selection;
-            let variant_id = selection.selected_variant_id.clone();
-            let ranked_variant_ids = outcome
-                .decision
-                .ranked_candidates
-                .iter()
-                .map(|candidate| VariantId::new(candidate.candidate_id.clone()))
-                .collect::<crate::Result<Vec<_>>>()?;
-            // Keep only the LOSER variants' reports — the winner's come from the real FIT_CV run.
-            let loser_validation_reports = selection
-                .validation_reports
-                .into_iter()
-                .filter(|report| report.variant_id.as_ref() != Some(&variant_id))
-                .collect();
-            let loser_validation_predictions = selection
-                .variant_validation_predictions
-                .into_iter()
-                .filter(|captured| captured.variant_id != variant_id)
-                .collect();
-            return Ok(ResolvedRefitVariant {
-                ranked_variant_ids,
-                variant_id,
-                loser_validation_reports,
-                loser_validation_predictions,
-                pruned_plan: None,
-                winner_variant_label: None,
-            });
+            return resolved_from_selection(outcome);
         }
     }
     let variant_id = plan
@@ -236,14 +211,11 @@ pub fn resolve_refit_variant(
     })
 }
 
-/// Build the additive synthetic frames that surface one LOSER variant's captured VALIDATION (OOF)
-/// predictions, each TAGGED with the loser's `variant_id` + `variant_label` so the host routes them
-/// to ITS OWN variant (no cross-variant mixing). One frame per per-fold prediction block (paired
-/// POSITION-FOR-POSITION with its id-matched y_true), plus one frame for the cross-fold OOF AVERAGE
-/// block — exactly the shape the host's `_index_sample_blocks` reads for the winner (per-fold
-/// `predictions` + `regression_targets`; the avg as a sample-level `aggregated_predictions` block).
-/// The blocks are the loser's OWN validation predictions, surfaced for host display only — they never
-/// feed a training/feature path.
+/// Project a non-selected variant's validation evidence for display.
+///
+/// Each fold and each OOF average (including the weighted average when
+/// present) keeps its paired targets, variant ID and content label. These
+/// frames never feed a training or feature path.
 pub fn surface_loser_validation_frames(
     captured: &VariantValidationPredictions,
 ) -> Vec<serde_json::Value> {

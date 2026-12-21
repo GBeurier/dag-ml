@@ -1,6 +1,14 @@
 //! CLI capture of native cross-validation, selection, refit and prediction evidence.
+//!
+//! The scientific choice of the refit variant belongs to `dag_ml_core::cv_refit`. This module only
+//! injects the configured CLI scheduler and resource limits into it.
 
 use super::*;
+use dag_ml_core::cv_refit::{
+    pruned_plan_for_operator_variant, resolve_refit_variant_with_scheduler,
+    surface_loser_validation_frames, ResolvedRefitVariant,
+};
+use dag_ml_core::VariantValidationPredictions;
 
 pub(super) struct CapturedRefitBundleInput<'a> {
     pub(super) plan: &'a dag_ml_core::ExecutionPlan,
@@ -15,11 +23,12 @@ pub(super) struct CapturedRefitBundleInput<'a> {
     /// Metric native variant SELECT optimizes when `variant_id` is None and the plan is multi-variant
     /// (cv-refit path only). Defaults to `Rmse`; the non-CV refit path leaves it unused.
     pub(super) selection_metric: RegressionMetricKind,
-    /// Operator-level variant models lowered from the pipeline DSL's (flat, single) operator
-    /// generator, when the run originated from a DSL spec. Empty for graph/campaign-driven runs (no
-    /// DSL is available). When present and no `variant_id` is pinned, the cv-refit path runs native
+    /// Operator-level variant models lowered from the pipeline DSL's flat operator generators, when
+    /// the run originated from a DSL spec. Empty for graph/campaign-driven runs (no DSL is
+    /// available). When present and no `variant_id` is pinned, the cv-refit path runs native
     /// OPERATOR-SELECT: each choice is scored on its PRUNED plan and the winner FIT_CV+REFITs on its
-    /// pruned plan — NOT the Mechanism-B stacking union. More than one operator generator is rejected.
+    /// pruned plan — NOT the Mechanism-B stacking union. Several independent generators are ranked
+    /// as their Cartesian product.
     pub(super) operator_variant_models: Vec<OperatorVariantModel>,
     pub(super) resource_limits: Option<TrainingResourceLimits>,
 }
@@ -31,6 +40,10 @@ pub(super) struct CapturedRefitBundle {
     pub(super) prediction_cache_payloads: Vec<BundlePredictionCachePayload>,
     pub(super) oof_average_results: Vec<serde_json::Value>,
     pub(super) node_results: Vec<NodeResult>,
+    /// The non-selected variants' OOF predictions captured by native SELECT. Report-only: they are
+    /// read by [`Self::node_result_rows`] and never reach scoring, refit, artifacts, the bundle,
+    /// prediction caches or result counts.
+    pub(super) loser_validation_predictions: Vec<VariantValidationPredictions>,
     pub(super) fit_cv_result_count: usize,
     pub(super) fit_cv_oof_prediction_block_count: usize,
     pub(super) refit_result_count: usize,
@@ -42,6 +55,34 @@ pub(super) struct CapturedRefitBundle {
     /// Only `build_bundle_from_cv_then_captured_refit` ever sets it; the non-CV capture leaves it
     /// `None`.
     pub(super) effective_plan: Option<dag_ml_core::ExecutionPlan>,
+}
+
+/// One row of `--node-results-output`. Native results are borrowed and keep their exact
+/// `NodeResult` encoding. Only the losers' synthetic frames are built as JSON.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(super) enum NodeResultRow<'a> {
+    Native(&'a NodeResult),
+    LoserValidation(serde_json::Value),
+}
+
+impl CapturedRefitBundle {
+    /// The rows written by `--node-results-output`: every native result in execution order, then
+    /// each non-selected variant's per-fold and averaged OOF predictions with their targets, tagged
+    /// with that variant's id. The selected variant is absent from the synthetic frames because its
+    /// native FIT_CV results already carry its predictions.
+    pub(super) fn node_result_rows(&self) -> Vec<NodeResultRow<'_>> {
+        self.node_results
+            .iter()
+            .map(NodeResultRow::Native)
+            .chain(
+                self.loser_validation_predictions
+                    .iter()
+                    .flat_map(surface_loser_validation_frames)
+                    .map(NodeResultRow::LoserValidation),
+            )
+            .collect()
+    }
 }
 
 fn capture_raw_refit_payloads(
@@ -154,6 +195,7 @@ pub(super) fn build_bundle_from_captured_refit(
         prediction_cache_payloads: Vec::new(),
         oof_average_results: Vec::new(),
         node_results: results,
+        loser_validation_predictions: Vec::new(),
         fit_cv_result_count: 0,
         fit_cv_oof_prediction_block_count: 0,
         refit_result_count,
@@ -163,46 +205,32 @@ pub(super) fn build_bundle_from_captured_refit(
     })
 }
 
-/// The resolved REFIT target plus the non-selected variants' VALIDATION (OOF) reports, so the
-/// bundle can surface ALL variants' CV scores — not just the winner's. The winner's validation
-/// reports come fresh from the real FIT_CV run, so only the LOSER variants' reports are carried here
-/// (avoiding a duplicate `(node, variant, partition, fold, level)` key in the final `ScoreSet`).
-///
-/// `pruned_plan` is `Some` only for operator-SELECT: it is the union plan PRUNED to the winning
-/// operator choice (merge + meta-model + inactive choices elided), on which the downstream
-/// FIT_CV + REFIT + bundle capture must run instead of the stacking union. For param-variant SELECT
-/// (Mechanism A) and pinned/single-variant runs it is `None` (the union plan is the refit plan).
-struct ResolvedRefitVariant {
-    variant_id: VariantId,
-    ranked_variant_ids: Vec<VariantId>,
-    loser_validation_reports: Vec<RegressionMetricReport>,
-    pruned_plan: Option<dag_ml_core::ExecutionPlan>,
-    /// The WINNER's operator-variant content fingerprint (Phase 5): `Some(<sha256>)` for an
-    /// operator-SELECT winner, `None` for param-variant / pinned / single-variant refit. The winner
-    /// reports come fresh from the real FIT_CV/REFIT pass (NOT the transient selection loop), so this
-    /// is stamped onto them after scoring so the winner report carries `variant_label`, not just the
-    /// losers.
-    winner_variant_label: Option<String>,
-}
-
-/// Run native OPERATOR-SELECT off the input's operator-variant models: score each choice on its
-/// PRUNED plan, return the winner together with its pruned plan and the losers' OOF reports. Returns
-/// `Ok(None)` when scoring is off (no host targets) so the caller falls back to the default. The
-/// closure scores each choice's pruned plan with a fresh, variant-pinned context.
-fn resolve_operator_select(
-    input: &CapturedRefitBundleInput<'_>,
-) -> Result<Option<ResolvedRefitVariant>> {
-    let selected = select_best_operator_variant_outcome_from_models(
+/// Decide which variant REFIT targets. An explicit `--variant-id` bypasses native SELECT: it is
+/// checked against the plan, nothing is ranked and there is no loser evidence. Every other run uses
+/// the core selector, with each candidate's FIT_CV executed by the configured CLI scheduler under
+/// the configured resource limits.
+fn resolve_refit_variant(input: &CapturedRefitBundleInput<'_>) -> Result<ResolvedRefitVariant> {
+    if input.variant_id.is_some() {
+        return Ok(ResolvedRefitVariant {
+            variant_id: selected_refit_variant(input.plan, input.variant_id.clone())?,
+            ranked_variant_ids: Vec::new(),
+            loser_validation_reports: Vec::new(),
+            loser_validation_predictions: Vec::new(),
+            pruned_plan: None,
+            winner_variant_label: None,
+        });
+    }
+    resolve_refit_variant_with_scheduler(
         input.plan,
         &input.operator_variant_models,
         &RunId::new(input.run_id.clone())?,
-        Some(input.root_seed),
+        input.root_seed,
         input.selection_metric,
-        |pruned_plan, ctx| {
+        |variant_plan, ctx| {
             ctx.resource_limits = input.resource_limits.clone();
             execute_campaign_phase_with_scheduler(
                 input.scheduler,
-                pruned_plan,
+                variant_plan,
                 input.runtime_controllers,
                 input.data_provider,
                 ctx,
@@ -211,146 +239,12 @@ fn resolve_operator_select(
             .map(|_results| ())
             .map_err(|error| {
                 DagMlError::RuntimeValidation(format!(
-                    "per-variant FIT_CV for native operator selection failed: {error:#}"
+                    "per-variant FIT_CV for native variant selection failed: {error:#}"
                 ))
             })
         },
     )
-    .with_context(|| "native operator-variant selection failed")?;
-    let Some(outcome) = selected else {
-        return Ok(None);
-    };
-    let ranked_variant_ids = outcome
-        .decision
-        .ranked_candidates
-        .iter()
-        .map(|candidate| VariantId::new(candidate.candidate_id.clone()))
-        .collect::<dag_ml_core::Result<Vec<_>>>()?;
-    let selection = outcome.selection;
-    let variant_id = selection.selected_variant_id.clone();
-    // The winner's operator-variant content fingerprint (Phase 5) — recovered from its OWN report in
-    // the selection loop (already stamped there), so the fresh winner FIT_CV/REFIT reports get the
-    // SAME label stamped downstream.
-    let winner_variant_label = selection
-        .validation_reports
-        .iter()
-        .find(|report| report.variant_id.as_ref() == Some(&variant_id))
-        .and_then(|report| report.variant_label.clone());
-    let loser_validation_reports = selection
-        .validation_reports
-        .into_iter()
-        .filter(|report| report.variant_id.as_ref() != Some(&variant_id))
-        .collect();
-    // Recompute the winning combination so FIT_CV + REFIT use every selected branch.
-    let pruned_plan = pruned_plan_for_operator_variant(
-        input.plan,
-        &input.operator_variant_models,
-        &variant_id,
-        input.root_seed,
-    )?;
-    Ok(Some(ResolvedRefitVariant {
-        ranked_variant_ids,
-        variant_id,
-        loser_validation_reports,
-        pruned_plan: Some(pruned_plan),
-        winner_variant_label,
-    }))
-}
-
-/// Rebuild the PRUNED plan for the chosen Cartesian combination of independent
-/// operator generators, retaining every selected branch for refit.
-fn pruned_plan_for_operator_variant(
-    union_plan: &dag_ml_core::ExecutionPlan,
-    models: &[OperatorVariantModel],
-    variant_id: &VariantId,
-    root_seed: u64,
-) -> Result<dag_ml_core::ExecutionPlan> {
-    let variants = enumerate_operator_variants(models, Some(root_seed))
-        .with_context(|| "failed to enumerate operator variants for winner prune")?;
-    let variant = variants
-        .iter()
-        .find(|variant| &variant.variant_id == variant_id)
-        .with_context(|| {
-            format!("operator-SELECT winner `{variant_id}` not found in enumerated variants")
-        })?;
-    pruned_plan_for_operator_models(union_plan, models, variant)
-        .with_context(|| "failed to prune union plan to operator-SELECT winner")
-}
-
-/// Decide which variant REFIT targets. An explicitly pinned `variant_id` (or a single-variant plan)
-/// behaves exactly as before via [`selected_refit_variant`]. When the caller did NOT pin a variant:
-///
-/// * if the input carries operator-variant models (a DSL operator generator), dag-ml runs native
-///   OPERATOR-SELECT (each choice scored on its PRUNED plan; the winner FIT_CV+REFITs on its pruned
-///   plan), or
-/// * otherwise, if the union plan has multiple param variants (Mechanism A), it picks the best by
-///   cross-fold OOF for `input.selection_metric` (one single-variant FIT_CV per variant).
-fn resolve_refit_variant(input: &CapturedRefitBundleInput<'_>) -> Result<ResolvedRefitVariant> {
-    if input.variant_id.is_none() && !input.operator_variant_models.is_empty() {
-        if let Some(resolved) = resolve_operator_select(input)? {
-            return Ok(resolved);
-        }
-        // Operator scoring was off (no host targets): fall back to the union plan's default variant,
-        // exactly today's behavior for unscored runs.
-    }
-    if input.variant_id.is_none() && input.plan.variants.len() > 1 {
-        let selected = select_best_variant_outcome_by_cv(
-            input.plan,
-            &RunId::new(input.run_id.clone())?,
-            Some(input.root_seed),
-            input.selection_metric,
-            |variant_plan, ctx| {
-                ctx.resource_limits = input.resource_limits.clone();
-                execute_campaign_phase_with_scheduler(
-                    input.scheduler,
-                    variant_plan,
-                    input.runtime_controllers,
-                    input.data_provider,
-                    ctx,
-                    Phase::FitCv,
-                )
-                .map(|_results| ())
-                .map_err(|error| {
-                    DagMlError::RuntimeValidation(format!(
-                        "per-variant FIT_CV for native variant selection failed: {error:#}"
-                    ))
-                })
-            },
-        )
-        .with_context(|| "native variant selection failed")?;
-        // `None` means scoring was off (no host targets) — fall back to the default variant, which is
-        // exactly today's behavior for unscored multi-variant runs.
-        if let Some(outcome) = selected {
-            let selection = outcome.selection;
-            let variant_id = selection.selected_variant_id.clone();
-            let ranked_variant_ids = outcome
-                .decision
-                .ranked_candidates
-                .iter()
-                .map(|candidate| VariantId::new(candidate.candidate_id.clone()))
-                .collect::<dag_ml_core::Result<Vec<_>>>()?;
-            // Keep only the LOSER variants' reports — the winner's come from the real FIT_CV run.
-            let loser_validation_reports = selection
-                .validation_reports
-                .into_iter()
-                .filter(|report| report.variant_id.as_ref() != Some(&variant_id))
-                .collect();
-            return Ok(ResolvedRefitVariant {
-                ranked_variant_ids,
-                variant_id,
-                loser_validation_reports,
-                pruned_plan: None,
-                winner_variant_label: None,
-            });
-        }
-    }
-    Ok(ResolvedRefitVariant {
-        variant_id: selected_refit_variant(input.plan, input.variant_id.clone())?,
-        ranked_variant_ids: Vec::new(),
-        loser_validation_reports: Vec::new(),
-        pruned_plan: None,
-        winner_variant_label: None,
-    })
+    .with_context(|| "native variant selection failed")
 }
 
 pub(super) fn build_bundle_from_cv_then_captured_refit(
@@ -387,6 +281,7 @@ pub(super) fn build_bundle_from_cv_with_refit_count(
         .iter()
         .filter_map(|report| Some((report.variant_id.clone()?, report.variant_label.clone()?)))
         .collect::<BTreeMap<_, _>>();
+    let loser_validation_predictions = resolved.loser_validation_predictions;
     let winner_variant_label = resolved.winner_variant_label;
     // For operator-SELECT the winner FIT_CV + REFIT + bundle capture run on the WINNER's PRUNED plan
     // (merge + meta-model + inactive choices elided), NOT the Mechanism-B stacking union. For all
@@ -674,6 +569,7 @@ pub(super) fn build_bundle_from_cv_with_refit_count(
         prediction_cache_payloads,
         oof_average_results,
         node_results,
+        loser_validation_predictions,
         fit_cv_result_count,
         fit_cv_oof_prediction_block_count,
         refit_result_count,
