@@ -23,6 +23,14 @@ and optional host-declared marginal split calibration. The owner derives finite
 ranks and checks supplied endpoints using the declared binary64 arithmetic.
 Existing package conformal records keep their own decimal convention.
 
+### Prediction diagnostics
+
+The score catalogue now identifies the aligned operand and ranking objective
+for each supported score and alias. The Python binding exposes the catalogue,
+a checked first-maximum decision for class probabilities, descriptive
+per-target reductions and a validation report plan. Pooled diagnostics and
+means across complete folds remain separate from the selection scores.
+
 ## [0.12.1] - 2026-12-19
 
 Nested mixed joins now accept the existing `all` selector. This keeps the

@@ -1369,16 +1369,7 @@ fn label_fusion_predictions(
 
 /// Deterministic argmax of a validated finite distribution: the lowest column wins ties.
 pub(crate) fn class_id_of_distribution(row: &[f64]) -> usize {
-    row.iter().enumerate().fold(
-        0,
-        |best, (index, value)| {
-            if *value > row[best] {
-                index
-            } else {
-                best
-            }
-        },
-    )
+    crate::metrics::first_maximum(row.iter().copied())
 }
 
 /// Extract the `BranchViewPlan` that the DSL compiler stashed in the graph

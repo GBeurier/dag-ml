@@ -78,6 +78,7 @@ mod experimental_units;
 mod host_hpo;
 mod host_hpo_structural;
 mod merge;
+pub(crate) use merge::class_id_of_distribution;
 mod oof;
 mod prediction_store;
 mod scheduler;

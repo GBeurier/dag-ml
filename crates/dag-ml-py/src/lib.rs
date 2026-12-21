@@ -315,6 +315,76 @@ fn select_stacking_fold_json(request_json: &str) -> PyResult<String> {
     serde_json::to_string(&selected).map_err(py_serde_error)
 }
 
+/// Describe stored scores. Presence in this list does not imply executable selection.
+#[pyfunction]
+fn score_metrics_json() -> PyResult<String> {
+    let metrics: Vec<_> = dag_ml_core::score_metric_descriptors().collect();
+    serde_json::to_string(&metrics).map_err(py_serde_error)
+}
+
+/// Project per-target scalar reports without serializing NaN or infinity through JSON.
+#[pyfunction(signature = (reports, sample_count, metric=None))]
+fn aggregate_regression_diagnostics(
+    reports: Vec<std::collections::BTreeMap<String, f64>>,
+    sample_count: usize,
+    metric: Option<&str>,
+) -> PyResult<std::collections::BTreeMap<String, f64>> {
+    dag_ml_core::reduce_regression_diagnostics(&reports, sample_count, metric)
+        .map_err(py_core_error)
+}
+
+/// Choose the input to a reporting diagnostic independently of CV ranking.
+#[pyfunction]
+fn validation_diagnostic_plan(
+    task: &str,
+    metric: &str,
+    fold_scores: Vec<Option<f64>>,
+) -> PyResult<(&'static str, &'static str, Option<f64>)> {
+    use dag_ml_core::ValidationOperand;
+    let plan = dag_ml_core::validation_diagnostic_plan(task, metric, &fold_scores)
+        .map_err(py_core_error)?;
+    let operand = match plan.operand {
+        ValidationOperand::TargetCells => "target_cells",
+        ValidationOperand::Labels => "labels",
+        ValidationOperand::Probabilities => "probabilities",
+    };
+    Ok((plan.metric, operand, plan.mean_fold_score))
+}
+
+/// Resolve an aligned C-contiguous float64 matrix without copying the input.
+#[pyfunction]
+fn probability_classes(
+    py: Python<'_>,
+    probabilities: pyo3::buffer::PyBuffer<f64>,
+) -> PyResult<Vec<usize>> {
+    let shape = probabilities.shape();
+    let invalid = || {
+        pyo3::exceptions::PyValueError::new_err(
+            "expected a non-empty C-contiguous float64 probability matrix",
+        )
+    };
+    if shape.len() != 2 || shape.contains(&0) {
+        return Err(invalid());
+    }
+    probabilities
+        .as_slice(py)
+        .ok_or_else(invalid)?
+        .chunks_exact(shape[1])
+        .map(|row| {
+            dag_ml_core::probability_class(row.iter().map(|value| value.get()))
+                .map_err(py_core_error)
+        })
+        .collect()
+}
+
+#[pyfunction(signature = (report, *, multiclass=false))]
+fn project_classification_diagnostics(
+    report: std::collections::BTreeMap<String, f64>,
+    multiclass: bool,
+) -> PyResult<std::collections::BTreeMap<String, f64>> {
+    dag_ml_core::project_classification_diagnostics(report, multiclass).map_err(py_core_error)
+}
+
 #[pyfunction]
 fn stacking_fold_weights_json(request_json: &str) -> PyResult<String> {
     let request: StackingFoldSelectionRequest =
@@ -727,6 +797,14 @@ fn _dag_ml(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(select_portable_output_json, module)?)?;
     module.add_function(wrap_pyfunction!(select_stacking_producers_json, module)?)?;
     module.add_function(wrap_pyfunction!(select_stacking_fold_json, module)?)?;
+    module.add_function(wrap_pyfunction!(score_metrics_json, module)?)?;
+    module.add_function(wrap_pyfunction!(validation_diagnostic_plan, module)?)?;
+    module.add_function(wrap_pyfunction!(probability_classes, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        project_classification_diagnostics,
+        module
+    )?)?;
+    module.add_function(wrap_pyfunction!(aggregate_regression_diagnostics, module)?)?;
     module.add_function(wrap_pyfunction!(stacking_fold_weights_json, module)?)?;
     module.add_function(wrap_pyfunction!(align_named_source_rows_json, module)?)?;
     module.add_function(wrap_pyfunction!(

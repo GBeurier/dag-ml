@@ -1,5 +1,5 @@
 //! Ranking metadata for persisted scores. Looking up an objective never runs a metric.
-use super::RegressionMetricKind;
+use super::{RegressionMetricKind, ValidationOperand};
 use crate::selection::MetricObjective;
 use serde::Serialize;
 
@@ -14,6 +14,35 @@ pub struct ScoreMetricDescriptor {
     /// Native selection kind, where the metric has an executable DAG definition.
     /// The caller must still check its prediction kind and scoring context.
     pub native_selection: Option<RegressionMetricKind>,
+    /// Scalar name in the descriptive regression procedure, if applicable.
+    /// This is a reporting convention independent of native model selection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub descriptive_regression: Option<&'static str>,
+    /// Operand needed to compute the aligned descriptive score. A stored
+    /// context-specific score need not be derivable from prediction arrays.
+    pub diagnostic_operand: Option<ValidationOperand>,
+}
+
+fn descriptive_output(name: &'static str) -> Option<&'static str> {
+    match name {
+        "sep" => Some("sep_population"),
+        "rpd" => Some("rpd_population"),
+        "nrmse" => Some("nrmse_range"),
+        "mse" | "rmse" | "mae" | "r2" | "bias" | "max_error" | "mape" | "median_ae"
+        | "pearson_r" | "spearman_r" | "explained_variance" | "nmse" | "nmae" | "consistency" => {
+            Some(name)
+        }
+        _ => None,
+    }
+}
+
+fn diagnostic_operand(name: &'static str) -> Option<ValidationOperand> {
+    match name {
+        "rmsecv" | "rmsep" | "rpiq" => None,
+        "roc_auc" | "log_loss" => Some(ValidationOperand::Probabilities),
+        _ if descriptive_output(name).is_some() => Some(ValidationOperand::TargetCells),
+        _ => Some(ValidationOperand::Labels),
+    }
 }
 
 /// Known native and report-only score names. User-defined metrics carry their
@@ -29,7 +58,7 @@ pub fn score_metric_descriptors() -> impl Iterator<Item = ScoreMetricDescriptor>
         (R2, &["r2_score"]),
         (Accuracy, &["accuracy_score"]),
         (BalancedAccuracy, &["balanced_accuracy_score"]),
-        (F1, &["f1_weighted"]),
+        (F1, &["f1_weighted", "f1_score"]),
     ];
     const REPORTED: &[(&str, &[&str], Option<MetricObjective>)] = &[
         ("mape", &["mean_absolute_percentage_error"], Some(Minimize)),
@@ -43,7 +72,24 @@ pub fn score_metric_descriptors() -> impl Iterator<Item = ScoreMetricDescriptor>
         ("sep", &[], Some(Minimize)),
         ("rmsecv", &[], Some(Minimize)),
         ("rmsep", &[], Some(Minimize)),
-        ("roc_auc", &["roc_auc_score"], Some(Maximize)),
+        ("roc_auc", &["roc_auc_score", "auc"], Some(Maximize)),
+        ("precision", &[], Some(Maximize)),
+        ("precision_micro", &[], Some(Maximize)),
+        ("precision_macro", &["balanced_precision"], Some(Maximize)),
+        ("recall", &[], Some(Maximize)),
+        ("recall_micro", &[], Some(Maximize)),
+        ("recall_macro", &["balanced_recall"], Some(Maximize)),
+        ("f1_micro", &[], Some(Maximize)),
+        ("f1_macro", &[], Some(Maximize)),
+        ("specificity", &[], Some(Maximize)),
+        ("matthews_corrcoef", &["mcc"], Some(Maximize)),
+        ("cohen_kappa", &["kappa"], Some(Maximize)),
+        ("jaccard", &["jaccard_score"], Some(Maximize)),
+        ("rpd", &[], Some(Maximize)),
+        ("rpiq", &[], Some(Maximize)),
+        ("pearson_r", &[], Some(Maximize)),
+        ("spearman_r", &[], Some(Maximize)),
+        ("consistency", &[], Some(Maximize)),
         (
             "explained_variance",
             &["explained_variance_score"],
@@ -58,6 +104,8 @@ pub fn score_metric_descriptors() -> impl Iterator<Item = ScoreMetricDescriptor>
             aliases,
             objective: Some(kind.objective()),
             native_selection: Some(kind),
+            descriptive_regression: descriptive_output(kind.name()),
+            diagnostic_operand: diagnostic_operand(kind.name()),
         })
         .chain(REPORTED.iter().map(
             |&(canonical_name, aliases, objective)| ScoreMetricDescriptor {
@@ -65,6 +113,8 @@ pub fn score_metric_descriptors() -> impl Iterator<Item = ScoreMetricDescriptor>
                 aliases,
                 objective,
                 native_selection: None,
+                descriptive_regression: descriptive_output(canonical_name),
+                diagnostic_operand: diagnostic_operand(canonical_name),
             },
         ))
 }
@@ -121,5 +171,17 @@ mod tests {
             .is_none());
         assert!(describe_score_metric("bias").unwrap().objective.is_none());
         assert!(describe_score_metric("custom_report").is_none());
+        for (name, operand) in [
+            ("accuracy_score", Some(ValidationOperand::Labels)),
+            ("auc", Some(ValidationOperand::Probabilities)),
+            ("log_loss", Some(ValidationOperand::Probabilities)),
+            ("rmse", Some(ValidationOperand::TargetCells)),
+            ("rmsecv", None),
+        ] {
+            assert_eq!(
+                describe_score_metric(name).unwrap().diagnostic_operand,
+                operand
+            );
+        }
     }
 }

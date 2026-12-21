@@ -300,12 +300,7 @@ pub(crate) fn validate_classification_result(
             );
         }
         for (label, distribution) in block.values.iter().zip(&paired[0].values) {
-            let best = distribution
-                .iter()
-                .enumerate()
-                .max_by(|a, b| a.1.total_cmp(b.1).then_with(|| b.0.cmp(&a.0)))
-                .map(|(i, _)| i)
-                .expect("validated distribution");
+            let best = crate::runtime::class_id_of_distribution(distribution);
             if label[0] != best as f64 {
                 return refuse("class-label output differs from the signed probability argmax");
             }

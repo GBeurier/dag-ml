@@ -1,3 +1,11 @@
+mod descriptive;
+pub(crate) use descriptive::first_maximum;
+pub use descriptive::{
+    aggregate_regression_diagnostics, probability_class, project_classification_diagnostics,
+    reduce_regression_diagnostics, validation_diagnostic_plan, ValidationDiagnosticPlan,
+    ValidationOperand,
+};
+
 mod discovery;
 pub use discovery::*;
 
@@ -551,12 +559,7 @@ pub fn score_prediction_with_class_probabilities(
             let row = by_sample
                 .get(sample)
                 .expect("matched probability identities");
-            let selected = row
-                .iter()
-                .enumerate()
-                .max_by(|left, right| left.1.total_cmp(right.1).then_with(|| right.0.cmp(&left.0)))
-                .expect("validated probability rows have classes")
-                .0;
+            let selected = crate::runtime::class_id_of_distribution(row);
             vec![probabilities.class_labels[selected]]
         })
         .collect();
