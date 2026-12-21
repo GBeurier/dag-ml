@@ -41,8 +41,8 @@ jobs:
           set -euo pipefail
           peer_repo="GBeurier/dag-ml-data"
           branch="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
-          # Qualified dag-ml-data 0.3.1 with the serde_json fix, pinned to its exact commit.
-          ref="83ba0e6d79ad26a0f7bb320605609069f73b8f44"
+          # Use the qualified dag-ml-data 0.3.2 release unless an explicit peer branch exists.
+          ref="fa860b5a926cdd800b6748685c5f342c69bc6db3"
           paired="false"
 
           if [ "$branch" != "main" ] && git ls-remote --exit-code --heads "https://github.com/${peer_repo}.git" "$branch" >/dev/null 2>&1; then
@@ -112,7 +112,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Check MSRV
-        run: cargo check --workspace --exclude dag-ml-results --locked
+        run: cargo check --workspace --exclude dag-ml-results --features dag-ml-core/onnx-linear --locked
 
   oracle-targets:
     name: Results and Python (Rust 1.88)
@@ -187,6 +187,8 @@ jobs:
         run: cargo build --workspace --locked
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Optional ONNX linear graph admission
+        run: cargo clippy --locked -p dag-ml-core --features onnx-linear --lib --tests -- -D warnings
       - name: Build measured source extension
         run: python scripts/build_python_source_artifact.py --out target/source-ci-wheel --python python
       - name: Source extension freshness
@@ -282,6 +284,12 @@ jobs:
           else:
               raise AssertionError("missing required parameter_patches was accepted")
           PY
+      - name: Owner and binding tests including external contract fixtures
+        env:
+          RUSTFLAGS: "--cfg dag_ml_workspace_contract_fixtures"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          CUDA_VISIBLE_DEVICES: ""
+        run: cargo test --locked --workspace --features dag-ml-core/onnx-linear
       - name: Docs
         run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
       - name: Package dry run
@@ -470,7 +478,7 @@ jobs:
       - name: Build WASM nodejs package
         run: |
           out_dir="$PWD/target/wasm/dag-ml-wasm"
-          wasm-pack build crates/dag-ml-wasm --target nodejs --out-dir "$out_dir" --release
+          wasm-pack build crates/dag-ml-wasm --target nodejs --out-dir "$out_dir" --release -- --locked
           node scripts/smoke_wasm_package.cjs "$out_dir"
       - name: Test HPO callback ingress and contextual replay
         env:
@@ -487,7 +495,7 @@ jobs:
         run: |
           out_dir="$PWD/crates/dag-ml-wasm/pkg-web"
           rm -rf "$out_dir"
-          wasm-pack build crates/dag-ml-wasm --target web --out-dir "$out_dir" --release
+          wasm-pack build crates/dag-ml-wasm --target web --out-dir "$out_dir" --release -- --locked
           node scripts/stage_wasm_host_adapters.mjs "$out_dir"
           node scripts/smoke_wasm_web_bindings.mjs "$out_dir"
           (cd crates/dag-ml-wasm && wasm-pack pack --pkg-dir pkg-web .)

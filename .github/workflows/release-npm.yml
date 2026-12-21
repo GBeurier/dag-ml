@@ -75,7 +75,7 @@ jobs:
         run: |
           set -euo pipefail
           out_dir="$PWD/target/wasm-web/dag-ml-wasm"
-          wasm-pack build crates/dag-ml-wasm --target web --out-dir "$out_dir" --release
+          wasm-pack build crates/dag-ml-wasm --target web --out-dir "$out_dir" --release -- --locked
           node scripts/stage_wasm_host_adapters.mjs "$out_dir"
 
       - name: Pin npm metadata
