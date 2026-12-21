@@ -47,29 +47,33 @@ impl NativeResultsView {
                 .peekable();
             return finals.peek().is_some() && finals.all(|r| r["producer_node"] == producer);
         }
-        self.predictions.iter().any(|row| {
-            let Some(links) = &row.score_links else {
-                return false;
+        self.linked_refit_outputs()
+            .any(|(node, _, id)| node == producer && id == variant)
+    }
+
+    /// Iterate over the producer, port and variant of each measured REFIT row.
+    /// Train and test measurements may identify the same fitted output.
+    pub fn linked_refit_outputs(&self) -> impl Iterator<Item = (&str, Option<&str>, &str)> {
+        self.predictions.iter().filter_map(|row| {
+            let links = row.score_links.as_ref()?;
+            let (link, partition) = match row.partition.as_str() {
+                "train" => (links.train.as_ref()?, PredictionPartition::Final),
+                "test" => (links.test.as_ref()?, PredictionPartition::Test),
+                _ => return None,
             };
-            let (Some(link), partition) = (match row.partition.as_str() {
-                "train" => (&links.train, PredictionPartition::Final),
-                "test" => (&links.test, PredictionPartition::Test),
-                _ => return false,
-            }) else {
-                return false;
-            };
-            row.arrays_present
+            let report = &link.report;
+            let variant = report.variant_id.as_ref()?.as_str();
+            (row.arrays_present
                 && row.fold_id == "final"
                 && row.variant_id == variant
                 && link.purpose == ScorePurpose::Measurement
-                && link.report.partition == partition
-                && link.report.fold_id.is_none()
-                && link.report.producer_node.as_str() == producer
-                && link
-                    .report
-                    .variant_id
-                    .as_ref()
-                    .is_some_and(|id| id.as_str() == variant)
+                && report.partition == partition
+                && report.fold_id.is_none())
+            .then_some((
+                report.producer_node.as_str(),
+                report.producer_port.as_deref(),
+                variant,
+            ))
         })
     }
 }

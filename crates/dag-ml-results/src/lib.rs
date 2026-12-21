@@ -1417,6 +1417,10 @@ mod tests {
         write_native_results(&dir, view.manifest, view.score_set, view.predictions).unwrap();
         let mut stored = read_native_results(dir).unwrap();
         assert!(stored.has_refit_output("m", "v"));
+        assert_eq!(
+            stored.linked_refit_outputs().collect::<Vec<_>>(),
+            vec![("m", Some("oof"), "v")]
+        );
         let mut base = stored.score_set["reports"][0].clone();
         base["producer_node"] = json!("base");
         base["partition"] = json!("final");
