@@ -522,6 +522,7 @@ version = "0.13.0"
 dependencies = [
  "arrow-array 60.2.0",
  "arrow-schema 60.2.0",
+ "dag-ml-core",
  "parquet",
  "serde",
  "serde_json",

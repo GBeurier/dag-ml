@@ -621,25 +621,41 @@ fn default_score_set_schema_version() -> u32 {
     LEGACY_SCORE_SET_SCHEMA_VERSION
 }
 
+/// Exact identity of a report within a [`ScoreSet`]. An untagged summary
+/// retains a null variant, even when displayed alongside a selected model.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScoreReportKey {
+    pub producer_node: NodeId,
+    pub producer_port: Option<String>,
+    pub variant_id: Option<VariantId>,
+    pub partition: PredictionPartition,
+    pub fold_id: Option<FoldId>,
+    pub level: PredictionLevel,
+}
+
+impl RegressionMetricReport {
+    /// Return the identity used both for uniqueness and persisted references.
+    pub fn key(&self) -> ScoreReportKey {
+        ScoreReportKey {
+            producer_node: self.producer_node.clone(),
+            producer_port: self.producer_port.clone(),
+            variant_id: self.variant_id.clone(),
+            partition: self.partition.clone(),
+            fold_id: self.fold_id.clone(),
+            level: self.level,
+        }
+    }
+}
+
 /// A persisted collection of per-block regression metric reports — the native, cross-language
-/// score record produced by a run (one report per `(producer_node, partition, fold_id, level)`).
+/// score record produced by a run (one report per [`ScoreReportKey`]).
 ///
 /// Unlike the prediction-*value* cache (which is Validation-only and leakage-gated), scores are
 /// scalars derived from `y_true` and carry no feature data, so they are safe to persist for
 /// every partition (train / validation / test / final). This is the score half of "dag-ml owns
 /// prediction/score persistence natively" — the Python (or any host) `RunResult` reads these
 /// scalars by identity, with no recomputation.
-/// Identity of a score report within a [`ScoreSet`] — unique per producer port, variant,
-/// partition, fold and level.
-type ScoreReportKey = (
-    NodeId,
-    Option<String>,
-    Option<VariantId>,
-    PredictionPartition,
-    Option<FoldId>,
-    PredictionLevel,
-);
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScoreSet {
@@ -708,15 +724,7 @@ impl ScoreSet {
                 }
                 _ => {}
             }
-            let key = (
-                report.producer_node.clone(),
-                report.producer_port.clone(),
-                report.variant_id.clone(),
-                report.partition.clone(),
-                report.fold_id.clone(),
-                report.level,
-            );
-            if !seen.insert(key) {
+            if !seen.insert(report.key()) {
                 return Err(DagMlError::OofValidation(format!(
                     "score set has a duplicate report for node `{}` port {:?} partition {:?} fold {:?} level {:?}",
                     report.producer_node,

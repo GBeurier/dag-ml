@@ -29,6 +29,9 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+mod score_links;
+pub use score_links::{ScoreLink, ScoreLinks, ScorePurpose, SCORE_LINKS_SCHEMA};
+
 /// Schema version currently understood by this reader.
 pub const NATIVE_RESULTS_SCHEMA_VERSION: i64 = 2;
 /// The manifest filename in a native results directory.
@@ -104,6 +107,9 @@ pub struct NativePredictionRow {
     pub train_score: Option<f64>,
     /// Generic score record preserved as a JSON object.
     pub scores: Map<String, Value>,
+    /// Exact report identities for the primary and contextual scores.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score_links: Option<ScoreLinks>,
     /// Metric name for this row.
     pub metric: String,
     /// Task type for this row.
@@ -151,10 +157,14 @@ pub fn read_native_results(run_dir: impl AsRef<Path>) -> Result<NativeResultsVie
         ));
     }
 
-    let predictions = read_prediction_rows(&run_dir.join(PREDICTIONS_FILENAME))?;
+    let predictions = read_prediction_rows(
+        &run_dir.join(PREDICTIONS_FILENAME),
+        manifest.get("score_links").is_some(),
+    )?;
     for row in &predictions {
         validate_prediction_row(row)?;
     }
+    score_links::validate(&manifest, &score_set, &predictions)?;
     Ok(NativeResultsView {
         manifest,
         score_set,
@@ -204,6 +214,7 @@ pub fn write_native_results(
         validate_prediction_row(row)?;
     }
 
+    score_links::validate(&manifest, &score_set, &predictions)?;
     let reservation = run_dir.join(WRITER_RESERVATION_FILENAME);
     let mut reservation_file = OpenOptions::new()
         .write(true)
@@ -400,6 +411,13 @@ fn write_prediction_rows(path: &Path, rows: &[NativePredictionRow]) -> Result<()
         );
     }
 
+    if rows.first().is_some_and(|row| row.score_links.is_some()) {
+        fields.push(Field::new("score_links", DataType::Utf8, false));
+        columns.push(Arc::new(StringArray::from_iter_values(rows.iter().map(
+            |row| serde_json::to_string(&row.score_links).expect("score links must serialize"),
+        ))));
+    }
+
     let schema = Arc::new(Schema::new(fields));
     let batch = RecordBatch::try_new(Arc::clone(&schema), columns)
         .map_err(|error| validation(format!("native prediction projection is invalid: {error}")))?;
@@ -485,6 +503,12 @@ fn read_json(path: impl AsRef<Path>, label: &str) -> Result<Value> {
 
 fn validate_manifest(manifest: &Value) -> Result<()> {
     let manifest = required_object(manifest, "manifest")?;
+    if manifest
+        .get("score_links")
+        .is_some_and(|value| value != SCORE_LINKS_SCHEMA)
+    {
+        return Err(validation("unsupported manifest.score_links profile"));
+    }
     let schema_version = required_i64(manifest, "schema_version", "manifest")?;
     if schema_version != NATIVE_RESULTS_SCHEMA_VERSION {
         return Err(validation(format!(
@@ -523,10 +547,15 @@ fn require_fixed_filename(files: &Map<String, Value>, key: &str, expected: &str)
     Ok(())
 }
 
-fn read_prediction_rows(path: &Path) -> Result<Vec<NativePredictionRow>> {
+fn read_prediction_rows(path: &Path, linked: bool) -> Result<Vec<NativePredictionRow>> {
     let file = File::open(path)?;
     let builder = ParquetRecordBatchReaderBuilder::try_new(file)
         .map_err(|error| validation(format!("predictions.parquet cannot be opened: {error}")))?;
+    if builder.schema().column_with_name("score_links").is_some() != linked {
+        return Err(validation(
+            "manifest.score_links and Parquet score_links column disagree",
+        ));
+    }
     let reader = builder
         .build()
         .map_err(|error| validation(format!("predictions.parquet cannot be read: {error}")))?;
@@ -537,13 +566,17 @@ fn read_prediction_rows(path: &Path) -> Result<Vec<NativePredictionRow>> {
             validation(format!("predictions.parquet has an invalid batch: {error}"))
         })?;
         for row in 0..batch.num_rows() {
-            rows.push(read_prediction_row(&batch, row)?);
+            rows.push(read_prediction_row(&batch, row, linked)?);
         }
     }
     Ok(rows)
 }
 
-fn read_prediction_row(batch: &RecordBatch, row: usize) -> Result<NativePredictionRow> {
+fn read_prediction_row(
+    batch: &RecordBatch,
+    row: usize,
+    linked: bool,
+) -> Result<NativePredictionRow> {
     let y_true = required_list_f64(batch, "y_true", row)?;
     let y_pred = required_list_f64(batch, "y_pred", row)?;
     let y_proba = required_list_f64(batch, "y_proba", row)?;
@@ -623,6 +656,16 @@ fn read_prediction_row(batch: &RecordBatch, row: usize) -> Result<NativePredicti
         test_score: optional_f64_column(batch, "test_score", row)?,
         train_score: optional_f64_column(batch, "train_score", row)?,
         scores,
+        score_links: if linked {
+            let raw = required_string_column(batch, "score_links", row)?;
+            Some(
+                serde_json::from_str(&raw).map_err(|error| {
+                    validation(format!("invalid prediction score_links: {error}"))
+                })?,
+            )
+        } else {
+            None
+        },
         metric: required_string_column(batch, "metric", row)?,
         task_type: required_string_column(batch, "task_type", row)?,
         target_width,
@@ -1071,6 +1114,195 @@ mod tests {
         assert_eq!(view.predictions[0].target_names, vec!["y"]);
         assert_eq!(view.predictions[0].sample_ids, None);
         assert_eq!(view.predictions[0].val_score, Some(0.42));
+    }
+
+    fn linked_view(fixture: &Fixture) -> super::NativeResultsView {
+        let mut view = read_native_results(fixture.path()).unwrap();
+        let row = &mut view.predictions[0];
+        assert!(!serde_json::to_value(&*row)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .contains_key("score_links"));
+        let key = json!({
+            "producer_node":"m", "producer_port":"oof", "variant_id":null,
+            "partition":"validation", "fold_id":"avg", "level":"sample"
+        });
+        row.partition = "val".into();
+        row.fold_id = "avg".into();
+        row.sample_ids = Some(vec!["s1".into(), "s2".into()]);
+        row.scores = json!({"val":{"rmse":0.42}}).as_object().unwrap().clone();
+        row.score_links = Some(
+            serde_json::from_value(json!({
+                "val": {"report":key,"purpose":"measurement"}
+            }))
+            .unwrap(),
+        );
+        let mut report = key;
+        report.as_object_mut().unwrap().extend(
+            json!({
+                "row_count":2, "target_width":1, "target_names":["y"],
+                "metrics":{"rmse":0.42,"mse":0.1764}
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        view.score_set = json!({"plan_id":"p", "schema_version":2, "reports":[report]});
+        view.manifest["score_links"] = json!(super::SCORE_LINKS_SCHEMA);
+        view.manifest["score_set_hash"] = json!(score_set_hash(&view.score_set));
+        view
+    }
+
+    #[test]
+    fn linked_projection_round_trips_and_checks_column_in_both_directions() {
+        let fixture = Fixture::new();
+        let source = linked_view(&fixture);
+        let output = fixture.path().join("linked");
+        fs::create_dir(&output).unwrap();
+        write_native_results(
+            &output,
+            source.manifest.clone(),
+            source.score_set.clone(),
+            source.predictions.clone(),
+        )
+        .unwrap();
+        let view = read_native_results(&output).unwrap();
+        assert_eq!(view, source);
+        let link = view.predictions[0]
+            .score_links
+            .as_ref()
+            .unwrap()
+            .val
+            .as_ref()
+            .unwrap();
+        assert!(link.report.variant_id.is_none());
+        let mut header = source.manifest;
+        header.as_object_mut().unwrap().remove("score_links");
+        fs::write(
+            output.join("manifest.json"),
+            serde_json::to_vec(&header).unwrap(),
+        )
+        .unwrap();
+        assert_validation(read_native_results(&output), "column disagree");
+        let mut header = fixture.manifest();
+        header["score_links"] = json!(super::SCORE_LINKS_SCHEMA);
+        fixture.write_manifest(&header);
+        assert_validation(read_native_results(fixture.path()), "column disagree");
+        header["score_links"] = json!("dag-ml.score-links.v2");
+        fixture.write_manifest(&header);
+        assert_validation(
+            read_native_results(fixture.path()),
+            "unsupported manifest.score_links",
+        );
+    }
+
+    #[test]
+    fn score_only_rows_can_reference_validation_selection() {
+        let fixture = Fixture::new();
+        let mut view = linked_view(&fixture);
+        let row = &mut view.predictions[0];
+        row.sample_indices.clear();
+        row.sample_ids = Some(vec![]);
+        row.y_pred.clear();
+        row.y_true.clear();
+        row.y_pred_shape.clear();
+        row.y_true_shape.clear();
+        row.arrays_present = false;
+        let link = row.score_links.as_mut().unwrap().val.as_mut().unwrap();
+        link.purpose = super::ScorePurpose::ModelSelection;
+        let output = fixture.path().join("selection");
+        fs::create_dir(&output).unwrap();
+        write_native_results(
+            &output,
+            view.manifest.clone(),
+            view.score_set.clone(),
+            view.predictions.clone(),
+        )
+        .unwrap();
+        assert_eq!(read_native_results(&output).unwrap(), view);
+    }
+
+    #[test]
+    fn linked_projection_refuses_false_evidence_before_publication() {
+        let fixture = Fixture::new();
+        let valid = linked_view(&fixture);
+        let output = fixture.path().join("refused");
+        fs::create_dir(&output).unwrap();
+        let refuse = |mut view: super::NativeResultsView, message: &str| {
+            view.manifest["score_set_hash"] = json!(score_set_hash(&view.score_set));
+            assert_validation(
+                write_native_results(&output, view.manifest, view.score_set, view.predictions),
+                message,
+            );
+            assert!(fs::read_dir(&output).unwrap().next().is_none());
+        };
+        let mut changed = valid.clone();
+        changed.predictions[0].score_links = None;
+        refuse(changed, "every prediction row");
+        let mut changed = valid.clone();
+        changed.predictions.push(valid.predictions[0].clone());
+        refuse(changed, "unique primary measurement");
+        let mut changed = valid.clone();
+        let link = changed.predictions[0]
+            .score_links
+            .as_mut()
+            .unwrap()
+            .val
+            .as_mut()
+            .unwrap();
+        link.purpose = super::ScorePurpose::ModelSelection;
+        refuse(changed, "unique primary measurement");
+        let mut changed = valid.clone();
+        changed.predictions[0].train_score = Some(0.42);
+        refuse(changed, "displayed score has no link");
+        let mut changed = valid.clone();
+        let link = changed.predictions[0]
+            .score_links
+            .as_mut()
+            .unwrap()
+            .val
+            .as_mut()
+            .unwrap();
+        link.report.variant_id = Some(dag_ml_core::VariantId::new("other").unwrap());
+        changed.score_set["reports"][0]["variant_id"] = json!("other");
+        refuse(changed, "variant");
+        let mut changed = valid.clone();
+        changed.predictions[0].val_score = Some(0.42_f64.next_up());
+        refuse(changed, "displayed metric");
+        let mut changed = valid.clone();
+        changed.predictions[0].scores["val"]["rmse"] = json!(0.42_f64.next_down());
+        refuse(changed, "displayed metric");
+        for (field, value, reason) in [
+            ("producer_port", json!("proba"), "unresolved score link"),
+            ("variant_id", json!("base"), "unresolved score link"),
+            ("fold_id", json!("w_avg"), "unresolved score link"),
+            ("partition", json!("test"), "unresolved score link"),
+            ("row_count", json!(3), "sample count"),
+            ("target_names", json!(["other"]), "target axis"),
+        ] {
+            let mut changed = valid.clone();
+            changed.score_set["reports"][0][field] = value;
+            refuse(changed, reason);
+        }
+        let mut changed = valid.clone();
+        changed.score_set["reports"]
+            .as_array_mut()
+            .unwrap()
+            .push(valid.score_set["reports"][0].clone());
+        refuse(changed, "duplicate report");
+        let mut changed = valid;
+        changed.score_set["reports"][0]["partition"] = json!("test");
+        changed.predictions[0]
+            .score_links
+            .as_mut()
+            .unwrap()
+            .val
+            .as_mut()
+            .unwrap()
+            .report
+            .partition = dag_ml_core::oof::PredictionPartition::Test;
+        refuse(changed, "wrong partition or purpose");
     }
 
     #[test]

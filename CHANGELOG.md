@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Prediction and score references
+
+Native results V2 support an optional `dag-ml.score-links.v1` profile.
+Each displayed score links to an exact report, including untagged summaries.
+Rust callers constructing `NativePredictionRow` literals must set
+`score_links`. Use `None` with an unlinked manifest. Existing unlinked
+directories retain their original representation.
+
 ### Model inputs and folds
 
 In the compatibility DSL, a shared terminal estimator after a duplication

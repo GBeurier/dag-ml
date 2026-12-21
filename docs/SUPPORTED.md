@@ -55,6 +55,29 @@ remain provider-specific at runtime:
   signal type through replay;
 - production provider arenas beyond the in-memory conformance provider.
 
+## Native result score links
+
+With `manifest.score_links = "dag-ml.score-links.v1"`, every prediction
+row carries a `score_links` object encoded in the Parquet UTF-8 column
+of the same name. The keys match the displayed score roles (`train`,
+`val`, `test`). Each value contains a `report` with the exact ScoreSet
+key and a `purpose` of `measurement` or `model_selection`. For example,
+the validation context displayed next to a final test prediction can be
+
+```json
+{"report":{"producer_node":"m","producer_port":"oof","variant_id":null,
+"partition":"validation","fold_id":"avg","level":"sample"},"purpose":"model_selection"}
+```
+
+Resolve the complete key, retaining nulls. The row's fold label describes
+its own prediction and may differ from the contextual report's fold.
+The profile checks sample counts on array-backed primary measurements,
+target order, producer identity and the exact displayed subset of metrics.
+The publisher attests the pairing with its executed prediction blocks
+and any selection role. Only validation reports may serve selection.
+The profile neither recomputes scores nor establishes a selection decision.
+Unlinked V2 directories omit both the manifest entry and the column.
+
 ## Narrow profiles
 
 - The JSONL process adapter supports capability negotiation, timeouts, retries
