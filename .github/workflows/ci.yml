@@ -360,11 +360,19 @@ jobs:
         run: python scripts/smoke_python_wheel_metadata.py target/wheels/dag_ml-*.whl
       - name: Smoke installed Python wheel
         run: |
-          python -m pip install target/wheels/dag_ml_data-*.whl
-          python -m pip install target/wheels/dag_ml-*.whl
-          python scripts/smoke_python_bindings.py
-          python scripts/smoke_python_integration.py external/dag-ml-data
-          python crates/dag-ml-py/tests/test_shared_branch_terminal.py
+          # Some binding tests require the imported extension to be inside the checkout.
+          python -m venv target/installed-python
+          installed=target/installed-python/bin/python
+          "$installed" -m pip install target/wheels/dag_ml_data-*.whl target/wheels/dag_ml-*.whl
+          "$installed" scripts/smoke_python_bindings.py
+          "$installed" scripts/smoke_python_integration.py external/dag-ml-data
+      - name: Test the installed Python binding suite
+        env:
+          CUDA_VISIBLE_DEVICES: ""
+        run: |
+          installed=target/installed-python/bin/python
+          "$installed" -m pip install pytest numpy scikit-learn -r scripts/requirements-contracts.txt
+          "$installed" -m pytest -q -rs crates/dag-ml-py/tests
 
   r-bindings:
     name: R bindings
