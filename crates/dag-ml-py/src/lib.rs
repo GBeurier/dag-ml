@@ -11,6 +11,7 @@ use pyo3::types::{PyAny, PyType};
 use serde::de::DeserializeOwned;
 
 mod aligned_conformal;
+mod grouped_predictions;
 mod in_process;
 mod local_implementation;
 mod staged_selection;
@@ -1012,6 +1013,10 @@ fn _dag_ml(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(validation_diagnostic_plan, module)?)?;
     module.add_function(wrap_pyfunction!(probability_classes, module)?)?;
     module.add_function(wrap_pyfunction!(reduce_stacking_predictions, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        grouped_predictions::aggregate_prediction_groups,
+        module
+    )?)?;
     module.add_function(wrap_pyfunction!(
         aligned_conformal::conformal_score_quantiles,
         module

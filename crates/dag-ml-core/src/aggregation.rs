@@ -12,6 +12,9 @@ use crate::policy::{
 };
 use crate::relation::{EntityUnitLevel, SampleRelationSet};
 
+mod grouped_predictions;
+pub use grouped_predictions::{aggregate_prediction_groups, GroupedPredictions};
+
 pub const AGGREGATION_CONTROLLER_TASK_SCHEMA_VERSION: u32 = 1;
 pub const AGGREGATION_CONTROLLER_TASK_SCHEMA_ID: &str =
     "https://github.com/GBeurier/dag-ml/schemas/aggregation_controller_task.v1.schema.json";

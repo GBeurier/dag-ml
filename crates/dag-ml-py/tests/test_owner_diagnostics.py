@@ -8,6 +8,33 @@ import dag_ml
 import pytest
 
 
+def test_grouped_predictions_follow_ordinals_and_explicit_task() -> None:
+    means = dag_ml.aggregate_prediction_groups(
+        array("d", [8, 1, 2, 5]), array("q", [1, 0, 1, 0]), classification=False,
+    )
+    assert means == ([3.0, 5.0], None, None, [2, 2], [0, 0])
+    weighted = dag_ml.aggregate_prediction_groups(
+        [8, 1, 2, 5], [1, 0, 1, 0], weights=[0, 1, 2, 3], method="weighted_mean",
+    )
+    assert weighted == ([4.0, 2.0], None, None, [2, 1], [0, 0])
+
+
+def test_grouped_probability_evidence_keeps_axis_and_validates_every_row() -> None:
+    probabilities = [[0.375, 0.625], [0.625, 0.375]]
+    actual = dag_ml.aggregate_prediction_groups(
+        [7, 42], [0, 0], y_proba=probabilities, y_true=[42, 7],
+    )
+    assert actual == ([0.0], [7.0], [[0.5, 0.5]], [2], [0])
+    with pytest.raises(dag_ml.DagMlError, match="distribution"):
+        dag_ml.aggregate_prediction_groups(
+            [7, 42], [0, 0], y_proba=[[0.25, 0.25], [0.75, 0.75]],
+        )
+    with pytest.raises(dag_ml.DagMlError, match="class labels"):
+        dag_ml.aggregate_prediction_groups(
+            [7, 42], [0, 0], y_proba=probabilities, outlier_threshold=0.95,
+        )
+
+
 def test_score_discovery_distinguishes_diagnostic_operand_from_selection() -> None:
     descriptors = json.loads(dag_ml.score_metrics_json())
     by_name = {item["canonical_name"]: item for item in descriptors}

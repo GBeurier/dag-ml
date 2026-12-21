@@ -29,6 +29,19 @@ def reduce_stacking_predictions(
     weights: Sequence[float] | None = ...,
     target_names: Sequence[Sequence[str]] | None = ...,
 ) -> list[list[float]]: ...
+def aggregate_prediction_groups(
+    y_pred: Any,
+    groups: Any,
+    *,
+    y_true: Any | None = ...,
+    y_proba: Any | None = ...,
+    method: Literal["mean", "median", "vote", "weighted_mean"] = ...,
+    classification: bool | None = ...,
+    outlier_threshold: float | None = ...,
+    weights: Any | None = ...,
+) -> tuple[
+    list[float], list[float] | None, list[list[float]] | None, list[int], list[int],
+]: ...
 def conformal_score_quantiles(
     scores: Sequence[float] | memoryview, coverages: Sequence[float],
 ) -> list[float]: ...

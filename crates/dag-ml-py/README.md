@@ -30,6 +30,24 @@ untracked Rust inputs when that tracked extension is unchanged.
 
 ## Python Surface
 
+`dag_ml.aggregate_prediction_groups` reduces aligned rows in dense group
+order. Factor group identities into ordinals first and retain their labels
+on the host. For example, predictions `[8, 1, 2, 5]` with ordinals
+`[1, 0, 1, 0]` and `classification=False` give group means `[3, 5]`.
+Pass the declared task whenever known. Without a declaration or class
+probabilities, at most 20 distinct near-integer predictions trigger the
+numeric class heuristic. It is unsuitable for discrete regression.
+
+The return tuple contains predictions, optional truth, optional averaged
+probability rows, group sizes and excluded counts. Each probability column
+must carry the same class throughout the group. Class decisions use the
+first maximum in physical column order. Map that position back through
+the column labels. With no probabilities, classification uses a vote and
+rejects medians of nominal labels. Modified z-score exclusion applies to
+numeric predictions only. `method="weighted_mean"` requires nonnegative
+finite `weights` and positive mass in every group. Zero-weight rows do
+not contribute to the reported group sizes.
+
 `dag_ml._dag_ml.probe_data_view_in_process(envelope_json, request_json,
 view_callback)` exercises the host view callback without fitting a model. It
 creates native parent/view handles, rejects IDs outside the envelope relations,
