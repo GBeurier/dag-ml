@@ -55,6 +55,7 @@ pub mod selection;
 pub mod source_alignment;
 pub mod split;
 pub mod staged_selection;
+pub mod standalone_prediction;
 pub mod target_domain;
 pub mod terminal_prediction;
 pub mod terminal_procedure;

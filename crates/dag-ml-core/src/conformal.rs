@@ -869,7 +869,7 @@ fn checked_power_of_ten(power: u32) -> Result<u128, ConformalError> {
     Ok(value)
 }
 
-fn validate_finite_matrix(
+pub(crate) fn validate_finite_matrix(
     matrix: &[Vec<f64>],
     name: &'static str,
     non_negative: bool,
@@ -945,7 +945,7 @@ fn validate_interval_matrix(
     Ok(expected)
 }
 
-fn validate_quantiles(
+pub(crate) fn validate_quantiles(
     quantiles: &[SplitConformalQuantile],
     target_count: usize,
     policy: ConformalMultiTargetPolicy,

@@ -16,6 +16,13 @@ balanced group folds with caller-supplied tie order. Keep the materialized
 fold set for replay. The existing sorted split API is unchanged. The R and
 MATLAB bindings also expose graph compilation through the existing C ABI.
 
+### Standalone regression predictions
+
+The typed standalone prediction record preserves sample labels, target order
+and optional host-declared marginal split calibration. The owner derives finite
+ranks and checks supplied endpoints using the declared binary64 arithmetic.
+Existing package conformal records keep their own decimal convention.
+
 ## [0.12.1] - 2026-12-19
 
 Nested mixed joins now accept the existing `all` selector. This keeps the
