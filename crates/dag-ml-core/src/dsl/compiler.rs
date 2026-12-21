@@ -75,6 +75,10 @@ pub fn resolve_pipeline_dsl_minimal_aliases(
     validate_pipeline_dsl(&resolved)?;
     Ok(resolved)
 }
+/// Compile the resolved DSL, preserving the declaration order of sequential
+/// model steps in `graph.nodes`. In a branch-free sequence with checkpoints
+/// the final declared model is its terminal output. This order describes the
+/// requested outputs, independently of scheduling and observed scores.
 pub fn compile_pipeline_dsl_with_generation_and_controller_registry(
     spec: &PipelineDslSpec,
     registry: &ControllerRegistry,

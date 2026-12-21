@@ -303,6 +303,28 @@ fn compiles_linear_pipeline_dsl_to_valid_graph() {
 }
 
 #[test]
+fn sequential_model_checkpoints_compile_in_declared_order() {
+    let spec: PipelineDslSpec = serde_json::from_value(serde_json::json!({
+        "id": "dsl-checkpoint-order",
+        "steps": [
+            {"kind": "transform", "id": "transform:scale", "operator": {"type": "StandardScaler"}},
+            {"kind": "model", "id": "model:z", "operator": {"type": "Ridge"}},
+            {"kind": "model", "id": "model:a", "operator": {"type": "Lasso"}},
+            {"kind": "model", "id": "model:m", "operator": {"type": "Ridge"}}
+        ]
+    }))
+    .unwrap();
+    let graph = compile_pipeline_dsl(&spec).unwrap();
+    let checkpoint_ids: Vec<_> = graph
+        .nodes
+        .iter()
+        .filter(|node| node.kind == NodeKind::Model)
+        .map(|node| node.id.as_str())
+        .collect();
+    assert_eq!(checkpoint_ids, ["model:z", "model:a", "model:m"]);
+}
+
+#[test]
 fn source_models_keep_their_target_transform_in_predictor_closure() {
     let spec: PipelineDslSpec = serde_json::from_str(
         r#"{
