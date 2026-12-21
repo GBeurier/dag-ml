@@ -112,7 +112,9 @@ jobs:
         with:
           python-version: "3.11"
       - name: Check MSRV
-        run: cargo check --workspace --exclude dag-ml-results --features dag-ml-core/onnx-linear --locked
+        run: cargo check --workspace --exclude dag-ml-results --locked
+      - name: Check optional ONNX graph admission at MSRV
+        run: cargo check -p dag-ml-core --locked --features onnx-linear
 
   oracle-targets:
     name: Results and Python (Rust 1.88)
