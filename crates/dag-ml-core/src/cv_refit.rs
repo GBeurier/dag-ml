@@ -385,6 +385,21 @@ where
     })
 }
 
+impl crate::OofAverageBlock {
+    /// Present one aggregate and its evidence through the shared host result protocol.
+    pub fn result_frame(&self) -> serde_json::Value {
+        let mut frame = serde_json::json!({
+            "node_id": self.predictions.producer_node,
+            "aggregated_predictions": [self.predictions],
+            "regression_targets": [self.y_true],
+        });
+        if let Some(probabilities) = &self.classification_probabilities {
+            frame["classification_probabilities"] = serde_json::json!([probabilities]);
+        }
+        frame
+    }
+}
+
 /// Project a non-selected variant's validation evidence for display.
 ///
 /// Each fold and each OOF average (including the weighted average when
@@ -400,22 +415,27 @@ pub fn surface_loser_validation_frames(
         .iter()
         .zip(captured.regression_targets.iter())
     {
-        frames.push(serde_json::json!({
+        let mut frame = serde_json::json!({
             "node_id": block.producer_node,
             "variant_id": variant_id,
             "variant_label": captured.variant_label,
             "predictions": [block],
             "regression_targets": [target],
-        }));
+        });
+        if let Some(probabilities) = captured.classification_probabilities.iter().find(|p| {
+            p.producer_node == block.producer_node
+                && p.producer_port == block.producer_port
+                && p.fold_id == block.fold_id
+        }) {
+            frame["classification_probabilities"] = serde_json::json!([probabilities]);
+        }
+        frames.push(frame);
     }
     for oof in &captured.oof_averages {
-        frames.push(serde_json::json!({
-            "node_id": oof.predictions.producer_node,
-            "variant_id": variant_id,
-            "variant_label": captured.variant_label,
-            "aggregated_predictions": [oof.predictions],
-            "regression_targets": [oof.y_true],
-        }));
+        let mut frame = oof.result_frame();
+        frame["variant_id"] = serde_json::json!(variant_id);
+        frame["variant_label"] = serde_json::json!(captured.variant_label);
+        frames.push(frame);
     }
     frames
 }
@@ -649,11 +669,7 @@ pub fn execute_cv_refit(
         .chain(&ctx.test_ensemble_blocks)
         .chain(&ctx.train_ensemble_blocks)
     {
-        node_results.push(serde_json::json!({
-            "node_id": oof.predictions.producer_node,
-            "aggregated_predictions": [oof.predictions],
-            "regression_targets": [oof.y_true],
-        }));
+        node_results.push(oof.result_frame());
     }
 
     // ADDITIVELY surface each LOSER variant's per-fold VALIDATION (OOF) predictions so the host can

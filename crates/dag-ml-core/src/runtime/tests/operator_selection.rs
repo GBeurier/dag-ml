@@ -1104,6 +1104,7 @@ fn multi_operator_select_pools_oof_rows_with_branch_scoped_ids() {
             .map(|index| PredictionUnitId::Sample(SampleId::new(format!("same:{index}")).unwrap()))
             .collect::<Vec<_>>();
         OofAverageBlock {
+            classification_probabilities: None,
             predictions: AggregatedPredictionBlock {
                 prediction_id: None,
                 producer_node: NodeId::new(producer).unwrap(),
@@ -1287,6 +1288,7 @@ fn multi_operator_select_scores_each_pruned_combination_and_refits_winner() {
                 assert_eq!(branch_index, ctx.oof_average_blocks.len());
                 ctx.score_collector.push(report);
                 ctx.oof_average_blocks.push(OofAverageBlock {
+                    classification_probabilities: None,
                     predictions: block,
                     y_true: truth,
                 });

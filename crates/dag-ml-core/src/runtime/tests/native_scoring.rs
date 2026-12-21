@@ -75,6 +75,7 @@ fn native_scoring_collects_reports_and_builds_score_set() {
     apply_result_scoring(
         &make(vec![targets]),
         &BTreeSet::new(),
+        SCORE_METRICS,
         &mut ctx.score_collector,
         &mut ctx.regression_target_records,
     )
@@ -119,6 +120,7 @@ fn native_scoring_collects_reports_and_builds_score_set() {
         apply_result_scoring(
             &result,
             &BTreeSet::new(),
+            SCORE_METRICS,
             &mut bound.score_collector,
             &mut bound.regression_target_records,
         )
@@ -154,14 +156,21 @@ fn native_scoring_collects_reports_and_builds_score_set() {
             apply_result_scoring(
                 &result,
                 &BTreeSet::new(),
+                SCORE_METRICS,
                 &mut generic.score_collector,
                 &mut generic.regression_target_records,
             )
             .unwrap();
             retain_metric_families(&generic.training_score_kinds, &mut generic.score_collector);
             let mut expected = Vec::new();
-            apply_result_scoring(&result, &BTreeSet::new(), &mut expected, &mut Vec::new())
-                .unwrap();
+            apply_result_scoring(
+                &result,
+                &BTreeSet::new(),
+                SCORE_METRICS,
+                &mut expected,
+                &mut Vec::new(),
+            )
+            .unwrap();
             assert_eq!(generic.score_collector, expected);
             assert!(!generic.score_collector[0].metrics.is_empty());
         }
@@ -172,6 +181,7 @@ fn native_scoring_collects_reports_and_builds_score_set() {
     apply_result_scoring(
         &make(Vec::new()),
         &BTreeSet::new(),
+        SCORE_METRICS,
         &mut empty.score_collector,
         &mut empty.regression_target_records,
     )
@@ -267,6 +277,7 @@ fn auxiliary_prediction_port_matches_primary_cohort_and_does_not_score() {
     apply_result_scoring(
         &result,
         &BTreeSet::from(["proba".to_string()]),
+        SCORE_METRICS,
         &mut ctx.score_collector,
         &mut ctx.regression_target_records,
     )
@@ -319,6 +330,7 @@ fn auxiliary_prediction_port_matches_primary_cohort_and_does_not_score() {
     apply_result_scoring(
         &result,
         &BTreeSet::from(["proba".to_string()]),
+        SCORE_METRICS,
         &mut aggregated.score_collector,
         &mut aggregated.regression_target_records,
     )

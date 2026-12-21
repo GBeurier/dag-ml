@@ -462,6 +462,111 @@ pub(super) fn fit_influence_validation_task(fit_influence: FitInfluenceTask) -> 
     }
 }
 
+fn classification_probability_result(
+    phase: Phase,
+    partition: PredictionPartition,
+) -> (NodeTask, NodeResult) {
+    let mut task = fit_influence_validation_task(FitInfluenceTask::default());
+    task.phase = phase;
+    if phase != Phase::FitCv {
+        task.fold_id = None;
+    }
+    let controller = MockController {
+        id: task.node_plan.controller_id.clone(),
+        handle: 2,
+        emit_prediction: true,
+    };
+    let mut result = controller.invoke(&task).unwrap();
+    let point = &mut result.predictions[0];
+    point.partition = partition.clone();
+    point.producer_port = Some("oof".to_string());
+    let first = SampleId::new("sample:first").unwrap();
+    let second = SampleId::new("sample:second").unwrap();
+    point.sample_ids = vec![first.clone(), second.clone()];
+    point.values = vec![vec![1.0], vec![0.0]];
+    result
+        .classification_probabilities
+        .push(ClassificationProbabilityBlock {
+            producer_node: result.node_id.clone(),
+            producer_port: Some("oof".to_string()),
+            partition,
+            fold_id: task.fold_id.clone(),
+            sample_ids: vec![second, first],
+            class_labels: vec![0.0, 1.0],
+            values: vec![vec![0.4, 0.6], vec![0.8, 0.2]],
+            point_is_class_label: true,
+        });
+    (task, result)
+}
+
+#[test]
+fn node_result_pairs_class_probabilities_by_scope_and_sample_identity() {
+    let (task, result) =
+        classification_probability_result(Phase::FitCv, PredictionPartition::Validation);
+    // Both genuine hard labels disagree with their aligned probability argmax.
+    result.validate_for_task(&task).unwrap();
+
+    let mut wrong_partition = result.clone();
+    wrong_partition.classification_probabilities[0].partition = PredictionPartition::Train;
+    let mut wrong_port = result.clone();
+    wrong_port.classification_probabilities[0].producer_port = Some("pred".to_string());
+    for wrong in [wrong_partition, wrong_port] {
+        assert!(wrong
+            .validate_for_task(&task)
+            .unwrap_err()
+            .to_string()
+            .contains("matching single-target prediction scope"));
+    }
+
+    let mut wrong_label = result.clone();
+    wrong_label.predictions[0].values[0][0] = 2.0;
+    let mut legacy_projection = wrong_label.clone();
+    legacy_projection.classification_probabilities[0].point_is_class_label = false;
+    legacy_projection.validate_for_task(&task).unwrap();
+    let mut repeated_sample = result.clone();
+    let point = &mut repeated_sample.predictions[0];
+    point.sample_ids.push(point.sample_ids[0].clone());
+    point.values.push(vec![1.0]);
+    for wrong in [wrong_label, repeated_sample] {
+        assert!(wrong
+            .validate_for_task(&task)
+            .unwrap_err()
+            .to_string()
+            .contains("one hard class decision per unique sample"));
+    }
+}
+
+#[test]
+fn node_result_requires_marked_refit_final_probabilities() {
+    let (task, mut result) =
+        classification_probability_result(Phase::Refit, PredictionPartition::Final);
+    result.validate_for_task(&task).unwrap();
+    let block = &mut result.classification_probabilities[0];
+    let marked = serde_json::to_value(&*block).unwrap();
+    assert_eq!(marked["point_is_class_label"], true);
+    block.point_is_class_label = false;
+    let legacy = serde_json::to_value(&*block).unwrap();
+    assert!(legacy.get("point_is_class_label").is_none());
+    assert!(
+        !serde_json::from_value::<ClassificationProbabilityBlock>(legacy)
+            .unwrap()
+            .point_is_class_label
+    );
+    assert!(result.validate_for_task(&task).is_err());
+
+    let (cv, marked_final) =
+        classification_probability_result(Phase::FitCv, PredictionPartition::Final);
+    assert!(marked_final.validate_for_task(&cv).is_err());
+    let (predict, marked_final) =
+        classification_probability_result(Phase::Predict, PredictionPartition::Final);
+    assert!(marked_final.validate_for_task(&predict).is_err());
+
+    let (task, mut test) =
+        classification_probability_result(Phase::Refit, PredictionPartition::Test);
+    test.classification_probabilities[0].point_is_class_label = false;
+    test.validate_for_task(&task).unwrap();
+}
+
 #[test]
 fn node_task_receipt_round_trips_and_refuses_an_unrelated_view() {
     let mut task = fit_influence_validation_task(FitInfluenceTask::default());

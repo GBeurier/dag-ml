@@ -247,6 +247,82 @@ fn artifact_only_refit_surface_requires_an_oof_consumer() {
     }
 }
 
+#[test]
+fn signed_hard_labels_require_exact_probability_evidence_and_round_trip() {
+    let plan = fixed_plan(0);
+    let id = NodeId::new("early").unwrap();
+    let node = &plan.node_plans[&id];
+    for (phase, partition, fold_id) in [
+        ("FIT_CV", "validation", Some("outer0")),
+        ("REFIT", "final", None),
+    ] {
+        let task = serde_json::from_value(json!({
+            "run_id":"run:example", "node_plan":node, "phase":phase, "fold_id":fold_id
+        }))
+        .unwrap();
+        let result: crate::NodeResult = serde_json::from_value(json!({
+            "node_id":id,
+            "predictions":[
+                {"producer_node":id,"producer_port":"y_hat","partition":partition,"fold_id":fold_id,
+                    "sample_ids":["s1","s0"],"target_names":["y"],"values":[[0.0],[1.0]]},
+                {"producer_node":id,"producer_port":"probabilities","partition":partition,"fold_id":fold_id,
+                    "sample_ids":["s1","s0"],"target_names":["class:0","class:1"],"values":[[0.2,0.8],[0.9,0.1]]}
+            ],
+            "classification_probabilities":[
+                {"producer_node":id,"producer_port":"y_hat","partition":partition,"fold_id":fold_id,
+                    "sample_ids":["s1","s0"],"class_labels":[0.0,1.0],"values":[[0.2,0.8],[0.9,0.1]],
+                    "point_is_class_label":true}
+            ],
+            "lineage":{"record_id":"record:example","run_id":"run:example","node_id":id,"phase":phase,
+                "controller_id":node.controller_id,"controller_version":"1.0.0","params_fingerprint":"example"}
+        })).unwrap();
+        validate_classification_result(&plan, &task, &result).unwrap();
+        let wire = serde_json::to_value(&result).unwrap();
+        assert_eq!(wire["predictions"][0]["values"], json!([[0.0], [1.0]]));
+        let restored = serde_json::from_value(wire).unwrap();
+        validate_classification_result(&plan, &task, &restored).unwrap();
+
+        for mutation in [
+            "missing",
+            "legacy",
+            "partition",
+            "producer",
+            "port",
+            "fold",
+            "samples",
+            "classes",
+            "values",
+        ] {
+            let mut changed = result.clone();
+            let evidence = &mut changed.classification_probabilities[0];
+            match mutation {
+                "missing" => changed.classification_probabilities.clear(),
+                "legacy" => evidence.point_is_class_label = false,
+                "partition" => evidence.partition = PredictionPartition::Train,
+                "producer" => evidence.producer_node = NodeId::new("other").unwrap(),
+                "port" => evidence.producer_port = Some("probabilities".into()),
+                "fold" => evidence.fold_id = Some(crate::FoldId::new("other").unwrap()),
+                "samples" => evidence.sample_ids.reverse(),
+                "classes" => evidence.class_labels.reverse(),
+                "values" => evidence.values[0] = vec![0.4, 0.6],
+                _ => unreachable!(),
+            }
+            assert!(
+                validate_classification_result(&plan, &task, &changed).is_err(),
+                "{partition}: {mutation}"
+            );
+        }
+
+        let mut legacy = result;
+        legacy.predictions[0].values = vec![vec![1.0], vec![0.0]];
+        legacy.classification_probabilities[0].point_is_class_label = false;
+        if partition == "final" {
+            legacy.classification_probabilities.clear();
+        }
+        validate_classification_result(&plan, &task, &legacy).unwrap();
+    }
+}
+
 struct NoClassifierCallbacks;
 impl crate::HostHpoCandidateControllerFactory for NoClassifierCallbacks {
     fn create(&self, _: u32) -> Result<crate::RuntimeControllerRegistry> {

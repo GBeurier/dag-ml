@@ -547,6 +547,18 @@ pub fn score_prediction_with_class_probabilities(
             "classification probabilities do not match their prediction block".to_string(),
         ));
     }
+    if probabilities.point_is_class_label {
+        if predictions
+            .values
+            .iter()
+            .any(|row| row.len() != 1 || !probabilities.class_labels.contains(&row[0]))
+        {
+            return Err(DagMlError::OofValidation(
+                "hard decisions must belong to the attested class axis".to_string(),
+            ));
+        }
+        return score_regression_prediction_block(predictions, targets, metrics);
+    }
     let by_sample = probabilities
         .sample_ids
         .iter()
@@ -1336,6 +1348,54 @@ fn combine_partition_targets(
 pub struct OofAverageBlock {
     pub predictions: AggregatedPredictionBlock,
     pub y_true: RegressionTargetBlock,
+    /// Sample-aligned distribution used by a soft ensemble or retained alongside hard OOF decisions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub classification_probabilities: Option<ClassificationProbabilityBlock>,
+}
+
+impl OofAverageBlock {
+    /// Validate the stored axis and the decision rule before accepting a persisted average.
+    pub(crate) fn validate_classification_evidence(&self) -> Result<()> {
+        let Some(probabilities) = &self.classification_probabilities else {
+            return Ok(());
+        };
+        probabilities.validate()?;
+        let points = &self.predictions;
+        if points.level != PredictionLevel::Sample
+            || probabilities.producer_node != points.producer_node
+            || probabilities.producer_port != points.producer_port
+            || probabilities.partition != points.partition
+            || probabilities.fold_id != points.fold_id
+            || !probabilities
+                .class_labels
+                .windows(2)
+                .all(|pair| pair[0] < pair[1])
+            || points.unit_ids.len() != probabilities.sample_ids.len()
+            || !points.unit_ids.iter().zip(&probabilities.sample_ids).all(
+                |(id, sample)| matches!(id, PredictionUnitId::Sample(value) if value == sample),
+            )
+        {
+            return Err(DagMlError::OofValidation(
+                "averaged class probabilities do not match the prediction scope".into(),
+            ));
+        }
+        for (point, distribution) in points.values.iter().zip(&probabilities.values) {
+            if point.len() != 1
+                || (probabilities.point_is_class_label
+                    && !probabilities.class_labels.contains(&point[0]))
+                || (points.partition != PredictionPartition::Validation
+                    && (!probabilities.point_is_class_label
+                        || point[0]
+                            != probabilities.class_labels
+                                [crate::runtime::class_id_of_distribution(distribution)]))
+            {
+                return Err(DagMlError::OofValidation(
+                    "averaged decision does not match the declared class rule".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The output of [`cross_fold_validation_reports`]: the scalar cross-fold OOF average reports (one per
@@ -1468,38 +1528,40 @@ pub(crate) fn cross_fold_validation_reports_min_folds(
             // No y_true was emitted for this producer (e.g. mock controllers) — nothing to score.
             continue;
         }
-        let mut average = reduce_predictions_across_folds(blocks, None, "avg")?;
-        // Attested probabilities determine the class used for scoring while
-        // retaining the original numeric stacking feature. Without probabilities,
-        // repeated class identities must be voted rather than averaged.
-        let probability_average =
-            average_validation_probabilities(blocks, probability_blocks, &average)?;
-        if probability_average.is_none()
-            && (classification_producers.contains(producer)
-                || (!metrics.is_empty()
-                    && metrics.iter().all(|metric| {
-                        matches!(
-                            metric,
-                            RegressionMetricKind::Accuracy
-                                | RegressionMetricKind::BalancedAccuracy
-                                | RegressionMetricKind::F1
-                        )
-                    })))
-        {
-            average = reduce_classification_folds(
+        // Projected stacking features retain their scalar averages. Hard decisions
+        // use a vote even when a classifier supplies an independent distribution.
+        let classification = classification_producers.contains(producer)
+            || (!metrics.is_empty()
+                && metrics.iter().all(|metric| {
+                    matches!(
+                        metric,
+                        RegressionMetricKind::Accuracy
+                            | RegressionMetricKind::BalancedAccuracy
+                            | RegressionMetricKind::F1
+                    )
+                }))
+            || probability_blocks.iter().any(|candidate| {
+                candidate.producer_node == *producer
+                    && candidate.producer_port == *producer_port
+                    && candidate.partition == PredictionPartition::Validation
+            });
+        let (average, probability_average) = if classification {
+            reduce_classification_folds(
                 blocks,
-                &[],
+                probability_blocks,
                 None,
                 "avg",
                 PredictionPartition::Validation,
-            )?;
-        }
+            )?
+        } else {
+            (reduce_predictions_across_folds(blocks, None, "avg")?, None)
+        };
         reports.push(if let Some(probabilities) = probability_average.as_ref() {
             score_prediction_with_class_probabilities(&average, probabilities, &targets, metrics)?
         } else {
             score_regression_prediction_block(&average, &targets, metrics)?
         });
-        oof_averages.push(oof_average_block(&average, &targets));
+        oof_averages.push(oof_average_block(&average, &targets, probability_average));
     }
     Ok(CrossFoldValidation {
         reports,
@@ -1507,89 +1569,71 @@ pub(crate) fn cross_fold_validation_reports_min_folds(
     })
 }
 
-fn average_validation_probabilities(
+/// Match one complete distribution per contributing fold, or none for a hard vote.
+fn fold_probabilities<'a>(
     blocks: &[PredictionBlock],
-    probability_blocks: &[ClassificationProbabilityBlock],
-    average: &PredictionBlock,
-) -> Result<Option<ClassificationProbabilityBlock>> {
+    probability_blocks: &'a [ClassificationProbabilityBlock],
+) -> Result<Vec<&'a ClassificationProbabilityBlock>> {
     let mut matched = Vec::new();
     for block in blocks {
-        let candidates = probability_blocks
-            .iter()
-            .filter(|candidate| {
-                candidate.producer_node == block.producer_node
-                    && candidate.producer_port == block.producer_port
-                    && candidate.partition == PredictionPartition::Validation
-                    && candidate.fold_id == block.fold_id
-                    && candidate.sample_ids.iter().collect::<BTreeSet<_>>()
-                        == block.sample_ids.iter().collect::<BTreeSet<_>>()
-            })
-            .collect::<Vec<_>>();
-        if candidates.len() > 1 {
+        let mut candidates = probability_blocks.iter().filter(|candidate| {
+            candidate.producer_node == block.producer_node
+                && candidate.producer_port == block.producer_port
+                && candidate.partition == block.partition
+                && candidate.fold_id == block.fold_id
+        });
+        let Some(candidate) = candidates.next() else {
+            continue;
+        };
+        if candidates.next().is_some() {
             return Err(DagMlError::OofValidation(
-                "cross-fold classification probabilities are ambiguous".to_string(),
+                "cross-fold classification probabilities are ambiguous".into(),
             ));
         }
-        if let Some(candidate) = candidates.first() {
-            candidate.validate()?;
-            matched.push(*candidate);
+        candidate.validate()?;
+        if candidate.sample_ids.iter().collect::<BTreeSet<_>>()
+            != block.sample_ids.iter().collect::<BTreeSet<_>>()
+        {
+            return Err(DagMlError::OofValidation(
+                "classification probability sample identities differ from predictions".into(),
+            ));
         }
+        if candidate.point_is_class_label
+            && block
+                .values
+                .iter()
+                .any(|row| row.len() != 1 || !candidate.class_labels.contains(&row[0]))
+        {
+            return Err(DagMlError::OofValidation(
+                "hard decisions must belong to the attested class axis".into(),
+            ));
+        }
+        matched.push(candidate);
     }
-    if matched.is_empty() {
-        return Ok(None);
-    }
-    if matched.len() != blocks.len() {
+    if !matched.is_empty()
+        && (matched.len() != blocks.len()
+            || matched
+                .iter()
+                .any(|block| block.point_is_class_label != matched[0].point_is_class_label))
+    {
         return Err(DagMlError::OofValidation(
-            "cross-fold classification probabilities omit a validation fold".to_string(),
+            "cross-fold classification probabilities are incomplete or mix point semantics".into(),
         ));
     }
-    let mut class_labels = matched
-        .iter()
-        .flat_map(|block| block.class_labels.iter().copied())
-        .collect::<Vec<_>>();
-    class_labels.sort_by(f64::total_cmp);
-    class_labels.dedup();
-    let mut sums: BTreeMap<SampleId, (Vec<f64>, usize)> = BTreeMap::new();
-    for block in matched {
-        for (sample, row) in block.sample_ids.iter().zip(&block.values) {
-            let entry = sums
-                .entry(sample.clone())
-                .or_insert_with(|| (vec![0.0; class_labels.len()], 0));
-            for (index, label) in block.class_labels.iter().enumerate() {
-                let position = class_labels
-                    .binary_search_by(|candidate| candidate.total_cmp(label))
-                    .expect("class label came from validated probability block");
-                entry.0[position] += row[index];
-            }
-            entry.1 += 1;
+    if let Some(first) = matched.first().filter(|block| block.point_is_class_label) {
+        if matched.iter().skip(1).any(|block| {
+            block.class_labels.len() != first.class_labels.len()
+                || block
+                    .class_labels
+                    .iter()
+                    .any(|label| !first.class_labels.contains(label))
+        }) {
+            return Err(DagMlError::OofValidation(
+                "fixed class axes differ across folds".into(),
+            ));
         }
     }
-    let values = average
-        .sample_ids
-        .iter()
-        .map(|sample| {
-            let (sum, count) = sums.get(sample).ok_or_else(|| {
-                DagMlError::OofValidation(format!(
-                    "OOF average sample `{sample}` has no class probabilities"
-                ))
-            })?;
-            Ok(sum
-                .iter()
-                .map(|value| value / *count as f64)
-                .collect::<Vec<_>>())
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let averaged = ClassificationProbabilityBlock {
-        producer_node: average.producer_node.clone(),
-        producer_port: average.producer_port.clone(),
-        partition: PredictionPartition::Validation,
-        fold_id: average.fold_id.clone(),
-        sample_ids: average.sample_ids.clone(),
-        class_labels,
-        values,
-    };
-    averaged.validate()?;
-    Ok(Some(averaged))
+    Ok(matched)
 }
 
 /// Score the held-out test cohort with each CV estimator's predictions combined by an equal
@@ -1674,7 +1718,7 @@ pub fn cross_fold_test_reports(
             if label == "w_avg" && weights.is_none() {
                 continue;
             }
-            let average = if classification {
+            let (average, evidence) = if classification {
                 reduce_classification_folds(
                     &blocks,
                     probability_blocks,
@@ -1683,14 +1727,17 @@ pub fn cross_fold_test_reports(
                     PredictionPartition::Test,
                 )?
             } else {
-                reduce_predictions_across_folds(&blocks, weights, label)?
+                (
+                    reduce_predictions_across_folds(&blocks, weights, label)?,
+                    None,
+                )
             };
             output.reports.push(score_regression_prediction_block(
                 &average, &targets, metrics,
             )?);
             output
                 .oof_averages
-                .push(oof_average_block(&average, &targets));
+                .push(oof_average_block(&average, &targets, evidence));
         }
     }
     Ok(output)
@@ -1772,7 +1819,7 @@ pub fn cross_fold_train_reports(
             if label == "w_avg" && weights.is_none() {
                 continue;
             }
-            let average = if classification {
+            let (average, evidence) = if classification {
                 reduce_classification_folds(
                     &blocks,
                     probability_blocks,
@@ -1781,7 +1828,10 @@ pub fn cross_fold_train_reports(
                     PredictionPartition::TrainPool,
                 )?
             } else {
-                reduce_predictions_across_folds(&blocks, weights, label)?
+                (
+                    reduce_predictions_across_folds(&blocks, weights, label)?,
+                    None,
+                )
             };
             let mut average = average;
             average.partition = PredictionPartition::Train;
@@ -1790,62 +1840,59 @@ pub fn cross_fold_train_reports(
             )?);
             output
                 .oof_averages
-                .push(oof_average_block(&average, &targets));
+                .push(oof_average_block(&average, &targets, evidence));
         }
     }
     Ok(output)
 }
 
-/// Aggregate class identities by aligned probability mean, falling back to a hard vote only
-/// when at least one fold cannot provide probabilities. A numeric class label is never averaged.
+/// Use actual decisions for OOF votes. Held-out ensembles use the aligned
+/// mean distribution when supplied, with the established confidence weighting.
 fn reduce_classification_folds(
     blocks: &[PredictionBlock],
     probability_blocks: &[ClassificationProbabilityBlock],
     weights: Option<&[f64]>,
     fold_label: &str,
     partition: PredictionPartition,
-) -> Result<PredictionBlock> {
+) -> Result<(PredictionBlock, Option<ClassificationProbabilityBlock>)> {
     let first = &blocks[0];
-    let probabilities = blocks
-        .iter()
-        .map(|block| {
-            probability_blocks.iter().find(|candidate| {
-                candidate.producer_node == block.producer_node
-                    && candidate.producer_port == block.producer_port
-                    && candidate.fold_id == block.fold_id
-                    && candidate.partition == partition
-            })
-        })
-        .collect::<Vec<_>>();
-    let soft = probabilities.iter().all(|candidate| candidate.is_some());
-    let mut classes = if soft {
-        probabilities
-            .iter()
-            .flat_map(|candidate| candidate.unwrap().class_labels.iter().copied())
-            .collect::<Vec<_>>()
-    } else {
-        blocks
-            .iter()
-            .flat_map(|block| block.values.iter().map(|row| row[0]))
-            .collect::<Vec<_>>()
-    };
+    let probabilities = fold_probabilities(blocks, probability_blocks)?;
+    let validation = partition == PredictionPartition::Validation;
+    let projected = validation
+        && probabilities
+            .first()
+            .is_some_and(|p| !p.point_is_class_label);
     if blocks
         .iter()
         .any(|block| block.values.iter().any(|row| row.len() != 1))
     {
         return Err(DagMlError::OofValidation(
-            "classification ensemble requires one target".to_string(),
+            "classification ensemble requires one target".into(),
         ));
     }
+    let mut classes = if probabilities.is_empty() {
+        blocks
+            .iter()
+            .flat_map(|block| block.values.iter().map(|row| row[0]))
+            .collect::<Vec<_>>()
+    } else {
+        probabilities
+            .iter()
+            .flat_map(|p| p.class_labels.iter().copied())
+            .collect::<Vec<_>>()
+    };
     classes.sort_by(f64::total_cmp);
     classes.dedup();
     if classes.is_empty() || classes.iter().any(|value| !value.is_finite()) {
         return Err(DagMlError::OofValidation(
-            "classification ensemble has invalid class labels".to_string(),
+            "classification ensemble has invalid class labels".into(),
         ));
     }
-    // Keep first-seen output order and fold order within each vote. Index
-    // only observed pairs so sparse validation folds need no repeated scans.
+    let index = |class: &f64| {
+        classes
+            .binary_search_by(|value| value.partial_cmp(class).expect("finite classes"))
+            .expect("validated class is in the union")
+    };
     let mut ids = Vec::new();
     let mut votes = BTreeMap::new();
     for (fold_index, block) in blocks.iter().enumerate() {
@@ -1859,92 +1906,114 @@ fn reduce_classification_folds(
                 .push((fold_index, position));
         }
     }
-    let mut probability_rows = Vec::new();
-    if soft {
-        for probability in probabilities.iter().flatten() {
-            probability.validate()?;
-            probability_rows.push(
-                probability
-                    .sample_ids
+    let probability_rows = probabilities
+        .iter()
+        .map(|p| {
+            (
+                p.sample_ids
                     .iter()
-                    .zip(&probability.values)
+                    .zip(&p.values)
                     .collect::<BTreeMap<_, _>>(),
-            );
+                p.class_labels.iter().map(index).collect::<Vec<_>>(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut average = if projected {
+        reduce_predictions_across_folds(blocks, weights, fold_label)?
+    } else {
+        PredictionBlock {
+            prediction_id: None,
+            producer_node: first.producer_node.clone(),
+            producer_port: first.producer_port.clone(),
+            partition: if partition == PredictionPartition::TrainPool {
+                PredictionPartition::Train
+            } else {
+                partition.clone()
+            },
+            fold_id: Some(FoldId::new(fold_label)?),
+            sample_ids: ids,
+            values: Vec::with_capacity(votes.len()),
+            target_names: first.target_names.clone(),
         }
-    }
-    let mut rows = Vec::with_capacity(ids.len());
-    for sample_id in &ids {
+    };
+    let mut distributions = Vec::new();
+    let hard = probability_rows.is_empty() || (validation && !projected);
+    for sample_id in &average.sample_ids {
         let observations = &votes[sample_id];
         if partition == PredictionPartition::Test && observations.len() != blocks.len() {
             return Err(DagMlError::OofValidation(
-                "classification test folds have inconsistent sample identities".to_string(),
+                "classification test folds have inconsistent sample identities".into(),
             ));
         }
         let mut scores = vec![0.0; classes.len()];
+        let mut decisions = if hard {
+            vec![0.0; classes.len()]
+        } else {
+            Vec::new()
+        };
         let mut total = 0.0;
         for &(fold_index, position) in observations {
             let base_weight = weights.map_or(1.0, |weights| weights[fold_index]);
             if !base_weight.is_finite() || base_weight < 0.0 {
                 return Err(DagMlError::OofValidation(
-                    "classification fold weight must be finite and non-negative".to_string(),
+                    "classification fold weight must be finite and non-negative".into(),
                 ));
             }
-            if soft {
-                let probability = probabilities[fold_index].unwrap();
-                let row = probability_rows[fold_index].get(sample_id).ok_or_else(|| {
-                    DagMlError::OofValidation(
-                        "classification probability sample identities differ from predictions"
-                            .to_string(),
-                    )
-                })?;
+            if hard {
+                decisions[index(&blocks[fold_index].values[position][0])] += base_weight;
+            }
+            if let Some((rows, columns)) = probability_rows.get(fold_index) {
+                let row = rows[sample_id];
                 let confidence = if weights.is_some() {
                     row.iter().copied().fold(0.0, f64::max)
                 } else {
                     1.0
                 };
                 let weight = base_weight * confidence;
-                for (class_index, class) in probability.class_labels.iter().enumerate() {
-                    let aligned = classes
-                        .binary_search_by(|value| value.total_cmp(class))
-                        .expect("class universe contains fold class");
-                    scores[aligned] += weight * row[class_index];
+                for (&column, value) in columns.iter().zip(row) {
+                    scores[column] += weight * value;
                 }
                 total += weight;
             } else {
-                let label = blocks[fold_index].values[position][0];
-                let aligned = classes
-                    .binary_search_by(|value| value.total_cmp(&label))
-                    .expect("class universe contains fold label");
-                scores[aligned] += base_weight;
                 total += base_weight;
             }
         }
-        if total <= 0.0 {
+        if total <= 0.0 || !total.is_finite() {
             return Err(DagMlError::OofValidation(
-                "classification ensemble has zero total fold weight".to_string(),
+                "classification ensemble has zero total fold weight".into(),
             ));
         }
-        let winner = scores
-            .iter()
-            .enumerate()
-            .max_by(|(left_index, left), (right_index, right)| {
-                left.total_cmp(right)
-                    .then_with(|| right_index.cmp(left_index))
-            })
-            .expect("nonempty classes")
-            .0;
-        rows.push(vec![classes[winner]]);
+        if !probability_rows.is_empty() {
+            for value in &mut scores {
+                *value /= total;
+            }
+        }
+        if !projected {
+            let winner =
+                crate::runtime::class_id_of_distribution(if hard { &decisions } else { &scores });
+            average.values.push(vec![classes[winner]]);
+        }
+        if !probability_rows.is_empty() {
+            distributions.push(scores);
+        }
     }
-    Ok(PredictionBlock {
-        prediction_id: None,
-        producer_node: first.producer_node.clone(),
-        producer_port: first.producer_port.clone(),
-        partition,
-        fold_id: Some(FoldId::new(fold_label)?),
-        sample_ids: ids,
-        values: rows,
-        target_names: first.target_names.clone(),
-    })
+    let evidence = if probabilities.is_empty() {
+        None
+    } else {
+        let evidence = ClassificationProbabilityBlock {
+            producer_node: average.producer_node.clone(),
+            producer_port: average.producer_port.clone(),
+            partition: average.partition.clone(),
+            fold_id: average.fold_id.clone(),
+            sample_ids: average.sample_ids.clone(),
+            class_labels: classes,
+            values: distributions,
+            point_is_class_label: !projected,
+        };
+        evidence.validate()?;
+        Some(evidence)
+    };
+    Ok((average, evidence))
 }
 
 fn validation_score_weights(scores: &[f64], objective: MetricObjective) -> Vec<f64> {
@@ -1985,6 +2054,7 @@ fn validation_score_weights(scores: &[f64], objective: MetricObjective) -> Vec<f
 fn oof_average_block(
     average: &PredictionBlock,
     targets: &RegressionTargetBlock,
+    classification_probabilities: Option<ClassificationProbabilityBlock>,
 ) -> OofAverageBlock {
     let unit_ids: Vec<PredictionUnitId> = average
         .sample_ids
@@ -2026,6 +2096,7 @@ fn oof_average_block(
     OofAverageBlock {
         predictions,
         y_true,
+        classification_probabilities,
     }
 }
 
@@ -2236,6 +2307,7 @@ mod tests {
             target_names: vec!["class".to_string()],
         };
         let probabilities = ClassificationProbabilityBlock {
+            point_is_class_label: false,
             producer_node: producer,
             producer_port: None,
             partition: projected.partition.clone(),
@@ -2306,6 +2378,7 @@ mod tests {
                 target_names: vec!["class".to_string()],
             };
             let probabilities = ClassificationProbabilityBlock {
+                point_is_class_label: false,
                 producer_node: producer.clone(),
                 producer_port: None,
                 partition: PredictionPartition::Validation,
@@ -2612,6 +2685,7 @@ mod tests {
         .zip(&blocks)
         .map(
             |((class_labels, values), block)| ClassificationProbabilityBlock {
+                point_is_class_label: false,
                 producer_node: producer.clone(),
                 producer_port: block.producer_port.clone(),
                 partition: PredictionPartition::Test,

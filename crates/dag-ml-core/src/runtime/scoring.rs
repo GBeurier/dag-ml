@@ -38,6 +38,22 @@ pub(crate) const SCORE_METRICS: &[RegressionMetricKind] = &[
     RegressionMetricKind::F1,
 ];
 
+/// The experimental-unit contract declares one task for the cohort. Physical
+/// scores and unit-level scores must use the same family, including REFIT.
+pub(super) fn unit_score_metrics(
+    specs: &BTreeMap<NodeId, GlobalOofAggregationSpec>,
+) -> &'static [RegressionMetricKind] {
+    if specs.values().any(|spec| spec.class_labels.is_some()) {
+        &[
+            RegressionMetricKind::Accuracy,
+            RegressionMetricKind::BalancedAccuracy,
+            RegressionMetricKind::F1,
+        ]
+    } else {
+        SCORE_METRICS
+    }
+}
+
 /// Operation-local output kinds. None is admitted only for a sole declared prediction port.
 pub(crate) type TrainingScoreKinds =
     BTreeMap<(NodeId, Option<String>), crate::training::PredictionKind>;
@@ -311,7 +327,7 @@ pub(crate) fn apply_global_oof_aggregation(
             crate::metrics::score_independent_unit_block(
                 &scored.predictions,
                 &scored.y_true,
-                SCORE_METRICS,
+                unit_score_metrics(specs),
                 key,
             )?
         } else {
@@ -370,6 +386,7 @@ pub fn aggregate_scored_sample_block(
         &order,
     )?;
     Ok(OofAverageBlock {
+        classification_probabilities: None,
         predictions,
         y_true,
     })
@@ -534,6 +551,7 @@ pub(crate) fn sample_targets_match_block(
 pub(crate) fn apply_result_scoring(
     result: &NodeResult,
     auxiliary_ports: &BTreeSet<String>,
+    metrics: &[RegressionMetricKind],
     collector: &mut Vec<RegressionMetricReport>,
     target_records: &mut Vec<RegressionTargetRecord>,
 ) -> Result<()> {
@@ -574,14 +592,9 @@ pub(crate) fn apply_result_scoring(
                 )));
             }
             let mut report = if let Some(probabilities) = probability_blocks.first() {
-                score_prediction_with_class_probabilities(
-                    block,
-                    probabilities,
-                    targets,
-                    SCORE_METRICS,
-                )?
+                score_prediction_with_class_probabilities(block, probabilities, targets, metrics)?
             } else {
-                score_regression_prediction_block(block, targets, SCORE_METRICS)?
+                score_regression_prediction_block(block, targets, metrics)?
             };
             report.variant_id = result.lineage.variant_id.clone();
             report.target_domain = result.lineage.target_domain.clone();
@@ -633,7 +646,7 @@ pub(crate) fn apply_result_scoring(
                     )));
                 }
             }
-            let mut report = score_regression_aggregated_block(block, targets, SCORE_METRICS)?;
+            let mut report = score_regression_aggregated_block(block, targets, metrics)?;
             report.variant_id = result.lineage.variant_id.clone();
             report.target_domain = result.lineage.target_domain.clone();
             if report.target_domain.is_some() {
@@ -996,6 +1009,7 @@ mod global_oof_tests {
             .map(|(sample, _, _)| PredictionUnitId::Sample(sid(sample)))
             .collect::<Vec<_>>();
         OofAverageBlock {
+            classification_probabilities: None,
             predictions: AggregatedPredictionBlock {
                 prediction_id: Some("pred:model:avg".to_string()),
                 producer_node: NodeId::new("model:classifier").unwrap(),
@@ -1143,7 +1157,7 @@ pub(crate) fn apply_independent_unit_scope_reports(
         let mut report = crate::metrics::score_independent_unit_block(
             &scored.predictions,
             &scored.y_true,
-            SCORE_METRICS,
+            unit_score_metrics(specs),
             key,
         )?;
         report.variant_id = record.variant_id.clone();
@@ -1203,6 +1217,7 @@ mod independent_unit_score_tests {
             .map(PredictionUnitId::Sample)
             .collect::<Vec<_>>();
         let average = OofAverageBlock {
+            classification_probabilities: None,
             predictions: AggregatedPredictionBlock {
                 prediction_id: Some("prediction:units".into()),
                 producer_node: node.clone(),
@@ -1317,6 +1332,12 @@ mod independent_unit_score_tests {
             outcome.reports[0].grouping_key,
             specs.values().next().unwrap().policy.grouping_key
         );
+        assert!(outcome.reports[0].metrics.keys().all(|metric| {
+            matches!(
+                metric.split(':').next(),
+                Some("accuracy" | "balanced_accuracy" | "f1")
+            )
+        }));
         for metric in ["accuracy", "balanced_accuracy", "f1"] {
             assert_eq!(outcome.reports[0].metrics[metric], 1.0);
         }

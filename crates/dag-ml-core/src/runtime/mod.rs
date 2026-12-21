@@ -693,7 +693,7 @@ impl RunContext {
                 })
                 .cloned()
                 .collect::<Vec<_>>(),
-            SCORE_METRICS,
+            unit_score_metrics(&self.global_oof_aggregation),
             partition_mode,
             classification_producers,
         )?;
@@ -719,6 +719,9 @@ impl RunContext {
             .cloned()
             .map(|mut block| {
                 block.predictions.fold_id = Some(weighted_fold.clone());
+                if let Some(probabilities) = &mut block.classification_probabilities {
+                    probabilities.fold_id = Some(weighted_fold.clone());
+                }
                 block
             })
             .collect::<Vec<_>>();
@@ -795,7 +798,7 @@ impl RunContext {
             &targets,
             &reports,
             selection_metric,
-            SCORE_METRICS,
+            unit_score_metrics(&self.global_oof_aggregation),
         )?;
         self.score_collector.extend(outcome.reports);
         self.test_ensemble_blocks.extend(outcome.oof_averages);
@@ -847,7 +850,7 @@ impl RunContext {
             &targets,
             &self.score_collector,
             selection_metric,
-            SCORE_METRICS,
+            unit_score_metrics(&self.global_oof_aggregation),
         )?;
         self.score_collector.extend(outcome.reports);
         self.train_ensemble_blocks.extend(outcome.oof_averages);
@@ -939,6 +942,8 @@ pub struct VariantValidationPredictions {
     /// The id-matched y_true blocks for [`predictions`](Self::predictions), one per prediction block in
     /// the SAME order.
     pub regression_targets: Vec<RegressionTargetBlock>,
+    /// Matching validation distributions, keyed by producer, port and fold.
+    pub classification_probabilities: Vec<ClassificationProbabilityBlock>,
     /// The per-sample cross-fold OOF AVERAGE block (+ id-matched y_true), if the variant produced one
     /// (`None` for a single-fold splitter). The same averaged values the variant's scalar `avg` report
     /// was computed from, exposed per sample.
@@ -1634,6 +1639,12 @@ pub(crate) fn capture_variant_validation_predictions(
         variant_label,
         predictions,
         regression_targets,
+        classification_probabilities: ctx
+            .classification_probability_blocks
+            .iter()
+            .filter(|block| block.partition == PredictionPartition::Validation)
+            .cloned()
+            .collect(),
         // A target/group global OOF aggregate is appended after its source sample average.  Prefer
         // that semantic score surface when present; legacy/sample-only executions retain the
         // historical first average unchanged.

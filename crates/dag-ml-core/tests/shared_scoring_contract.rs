@@ -391,6 +391,7 @@ fn metric_shared_fixture_class_identity_and_probability_column_order() {
         let (mut predictions, targets) = blocks(case);
         let labels = case.class_labels.as_ref().unwrap();
         let mut probabilities = ClassificationProbabilityBlock {
+            point_is_class_label: false,
             producer_node: predictions.producer_node.clone(),
             producer_port: predictions.producer_port.clone(),
             partition: predictions.partition.clone(),

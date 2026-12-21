@@ -290,6 +290,7 @@ pub(crate) fn validate_classification_result(
         }
         return Ok(());
     }
+    let mut matched_marked_evidence = 0;
     for block in &result.predictions {
         validate_classification_block(plan, block)?;
         if block.producer_port.as_deref() != Some("y_hat") {
@@ -299,7 +300,8 @@ pub(crate) fn validate_classification_result(
             .predictions
             .iter()
             .filter(|p| {
-                p.producer_port.as_deref() == Some("probabilities")
+                p.producer_node == block.producer_node
+                    && p.producer_port.as_deref() == Some("probabilities")
                     && p.partition == block.partition
                     && p.fold_id == block.fold_id
             })
@@ -309,27 +311,23 @@ pub(crate) fn validate_classification_result(
                 "classifier labels need one distribution with exact ordered sample scope",
             );
         }
-        for (label, distribution) in block.values.iter().zip(&paired[0].values) {
-            let best = crate::runtime::class_id_of_distribution(distribution);
-            if label[0] != best as f64 {
-                return refuse("class-label output differs from the signed probability argmax");
-            }
-        }
-        if matches!(
+        let evidence = result
+            .classification_probabilities
+            .iter()
+            .filter(|p| {
+                p.producer_node == block.producer_node
+                    && p.producer_port == block.producer_port
+                    && p.partition == block.partition
+                    && p.fold_id == block.fold_id
+            })
+            .collect::<Vec<_>>();
+        let marked = evidence.iter().any(|p| p.point_is_class_label);
+        let requires_evidence = matches!(
             block.partition,
             PredictionPartition::Validation | PredictionPartition::Test
-        ) && task.phase != crate::Phase::Predict
-        {
-            let evidence = result
-                .classification_probabilities
-                .iter()
-                .filter(|p| {
-                    p.producer_port.as_deref() == Some("y_hat")
-                        && p.partition == block.partition
-                        && p.fold_id == block.fold_id
-                })
-                .collect::<Vec<_>>();
-            if evidence.len() != 1
+        ) && task.phase != crate::Phase::Predict;
+        if (marked || requires_evidence)
+            && (evidence.len() != 1
                 || evidence[0].sample_ids != block.sample_ids
                 || evidence[0].class_labels
                     != vocabulary
@@ -337,11 +335,31 @@ pub(crate) fn validate_classification_result(
                         .iter()
                         .map(|id| *id as f64)
                         .collect::<Vec<_>>()
-                || evidence[0].values != paired[0].values
-            {
-                return refuse("class score evidence must exactly attest the signed distribution and class order");
+                || evidence[0].values != paired[0].values)
+        {
+            return refuse(
+                "class score evidence must exactly attest the signed distribution and class order",
+            );
+        }
+        if marked {
+            matched_marked_evidence += 1;
+        } else {
+            for (label, distribution) in block.values.iter().zip(&paired[0].values) {
+                let best = crate::runtime::class_id_of_distribution(distribution);
+                if label[0] != best as f64 {
+                    return refuse("class-label output differs from the signed probability argmax");
+                }
             }
         }
+    }
+    if matched_marked_evidence
+        != result
+            .classification_probabilities
+            .iter()
+            .filter(|evidence| evidence.point_is_class_label)
+            .count()
+    {
+        return refuse("orphan marked classification probability evidence");
     }
     for distribution in result
         .predictions
@@ -352,7 +370,8 @@ pub(crate) fn validate_classification_result(
             .predictions
             .iter()
             .filter(|p| {
-                p.producer_port.as_deref() == Some("y_hat")
+                p.producer_node == distribution.producer_node
+                    && p.producer_port.as_deref() == Some("y_hat")
                     && p.partition == distribution.partition
                     && p.fold_id == distribution.fold_id
             })

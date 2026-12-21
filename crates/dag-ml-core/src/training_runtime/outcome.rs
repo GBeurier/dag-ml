@@ -5,6 +5,7 @@ impl TrainingOutcome {
             let predictions = &average.predictions;
             let targets = &average.y_true;
             let width = predictions.validate_shape()?;
+            average.validate_classification_evidence()?;
             if targets.validate_shape()? != width
                 || predictions.unit_ids != targets.unit_ids
                 || predictions.level != targets.level
@@ -142,6 +143,7 @@ impl TrainingOutcome {
             let predictions = &average.predictions;
             let targets = &average.y_true;
             let width = predictions.validate_shape()?;
+            average.validate_classification_evidence()?;
             if targets.validate_shape()? != width
                 || predictions.unit_ids != targets.unit_ids
                 || predictions.level != targets.level
@@ -214,13 +216,11 @@ impl TrainingOutcome {
                 "training outcome is not strict TCV1 JSON: {error}"
             ))
         })?;
-        let raw_fingerprint =
-            training_outcome_fingerprint(typed)
-                .map_err(|error| {
-                    DagMlError::CampaignValidation(format!(
-                        "training outcome fingerprint preimage is invalid: {error}"
-                    ))
-                })?;
+        let raw_fingerprint = training_outcome_fingerprint(typed).map_err(|error| {
+            DagMlError::CampaignValidation(format!(
+                "training outcome fingerprint preimage is invalid: {error}"
+            ))
+        })?;
         let outcome: Self = serde_json::from_str(json)?;
         if outcome.outcome_fingerprint != raw_fingerprint {
             return contract_error(
@@ -429,7 +429,10 @@ impl TrainingOutcome {
     }
 
     pub fn validate(&self) -> Result<()> {
-        crate::campaign::refuse_retired_wire_keys(&self.diagnostics, "training outcome diagnostics")?;
+        crate::campaign::refuse_retired_wire_keys(
+            &self.diagnostics,
+            "training outcome diagnostics",
+        )?;
         if self.schema_version < MIN_READABLE_TRAINING_OUTCOME_SCHEMA_VERSION
             || self.schema_version > TRAINING_OUTCOME_SCHEMA_VERSION
         {
@@ -454,7 +457,7 @@ impl TrainingOutcome {
         )?;
         validate_sha256("training outcome", &self.outcome_fingerprint)?;
         self.effective_plan.validate()?;
-crate::class_vocabulary::validate_class_vocabulary_plan(&self.effective_plan)?;
+        crate::class_vocabulary::validate_class_vocabulary_plan(&self.effective_plan)?;
         if self.effective_plan_fingerprint
             != tcv1_fingerprint(&self.effective_plan, "training outcome effective plan")?
         {

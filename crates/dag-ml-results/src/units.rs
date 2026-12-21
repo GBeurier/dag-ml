@@ -257,12 +257,14 @@ impl UnitEvidence {
             let OofAverageBlock {
                 predictions,
                 y_true,
+                classification_probabilities,
             } = row
                 .independent_units
                 .as_ref()
                 .ok_or_else(|| invalid("missing stored group points"))?;
             let width = predictions.validate_shape().map_err(invalid)?;
-            if width != report.target_width
+            if classification_probabilities.is_some()
+                || width != report.target_width
                 || y_true.validate_shape().map_err(invalid)? != width
                 || predictions.prediction_id != report.prediction_id
                 || predictions.producer_node != report.producer_node

@@ -1158,9 +1158,9 @@ fn contains_reserved_explanation_input(value: &serde_json::Value) -> bool {
     }
 }
 
-/// Class-aligned probabilities for one labelled CV prediction block. Validation
-/// probabilities also attest the class score of a projected stacking feature;
-/// they never replace the prediction values delivered across the graph edge.
+/// Class-aligned probabilities for one labelled prediction block. With the
+/// default marker, probabilities can attest the class score of a projected
+/// stacking feature.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClassificationProbabilityBlock {
@@ -1172,20 +1172,27 @@ pub struct ClassificationProbabilityBlock {
     pub sample_ids: Vec<SampleId>,
     pub class_labels: Vec<f64>,
     pub values: Vec<Vec<f64>>,
+    /// The paired point is the controller's actual hard class decision.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub point_is_class_label: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 impl ClassificationProbabilityBlock {
     pub fn validate(&self) -> Result<()> {
-        if !matches!(
-            self.partition,
+        let valid_partition = match self.partition {
             PredictionPartition::Train
-                | PredictionPartition::TrainPool
-                | PredictionPartition::Validation
-                | PredictionPartition::Test
-        ) || (self.partition != PredictionPartition::Test && self.fold_id.is_none())
-        {
+            | PredictionPartition::TrainPool
+            | PredictionPartition::Validation => self.fold_id.is_some(),
+            PredictionPartition::Test => true,
+            PredictionPartition::Final => self.point_is_class_label && self.fold_id.is_none(),
+        };
+        if !valid_partition {
             return Err(DagMlError::RuntimeValidation(
-                "classification probabilities require a CV train, train-pool or validation fold, or a test block"
+                "classification probabilities require a CV train, train-pool or validation fold, a test block, or a marked foldless final decision"
                     .to_string(),
             ));
         }
@@ -1822,26 +1829,42 @@ impl NodeResult {
         }
         for block in &self.classification_probabilities {
             block.validate()?;
-            if !matches!(task.phase, Phase::FitCv | Phase::Refit)
-                || block.producer_node != self.node_id
-                || block.fold_id != task.fold_id
-                || (task.phase == Phase::Refit && block.partition != PredictionPartition::Test)
-                || !self.predictions.iter().any(|prediction| {
-                    matches!(
-                        prediction.partition,
-                        PredictionPartition::Train
-                            | PredictionPartition::TrainPool
-                            | PredictionPartition::Validation
-                            | PredictionPartition::Test
-                    ) && prediction.fold_id == block.fold_id
-                        && prediction.producer_port == block.producer_port
-                        && prediction.sample_ids.iter().collect::<BTreeSet<_>>()
-                            == block.sample_ids.iter().collect::<BTreeSet<_>>()
-                        && prediction.values.iter().all(|row| row.len() == 1)
-                })
+            let valid_phase = match task.phase {
+                Phase::FitCv => block.fold_id.is_some(),
+                Phase::Refit => block.fold_id.is_none(),
+                _ => false,
+            };
+            if !valid_phase || block.producer_node != self.node_id || block.fold_id != task.fold_id
             {
                 return Err(DagMlError::RuntimeValidation(
-                    "classification probabilities require a matching single-target CV prediction"
+                    "classification probability block differs from the task scope".to_string(),
+                ));
+            }
+            let ids = block.sample_ids.iter().collect::<BTreeSet<_>>();
+            let mut matching = self.predictions.iter().filter(|prediction| {
+                prediction.producer_node == block.producer_node
+                    && prediction.partition == block.partition
+                    && prediction.fold_id == block.fold_id
+                    && prediction.producer_port == block.producer_port
+                    && prediction.sample_ids.iter().collect::<BTreeSet<_>>() == ids
+                    && prediction.values.iter().all(|row| row.len() == 1)
+            });
+            let Some(point) = matching.next() else {
+                return Err(DagMlError::RuntimeValidation(
+                    "classification probabilities require a matching single-target prediction scope"
+                        .to_string(),
+                ));
+            };
+            if block.point_is_class_label
+                && (matching.next().is_some()
+                    || point.sample_ids.len() != block.sample_ids.len()
+                    || point
+                        .values
+                        .iter()
+                        .any(|row| !block.class_labels.contains(&row[0])))
+            {
+                return Err(DagMlError::RuntimeValidation(
+                    "classification probabilities require one hard class decision per unique sample in the declared class labels"
                         .to_string(),
                 ));
             }

@@ -176,6 +176,25 @@ pub(crate) fn auxiliary_prediction_ports_for_node(
     Ok(ports.into_iter().collect())
 }
 
+fn collect_result_scores(
+    ctx: &mut RunContext,
+    plan: &ExecutionPlan,
+    result: &NodeResult,
+) -> Result<()> {
+    let ports = auxiliary_prediction_ports_for_node(plan, &result.node_id)?;
+    let metrics = unit_score_metrics(&ctx.global_oof_aggregation);
+    apply_result_scoring(
+        result,
+        &ports,
+        metrics,
+        &mut ctx.score_collector,
+        &mut ctx.regression_target_records,
+    )?;
+    ctx.classification_probability_blocks
+        .extend(result.classification_probabilities.iter().cloned());
+    Ok(())
+}
+
 /// Classifiers score labels and route distributions to OOF consumers. The DSL
 /// retains its historical reserved `oof` declaration; it is not a classifier
 /// output alias, and the signed classifier result validator refuses to emit it.
@@ -2746,14 +2765,7 @@ impl SequentialScheduler {
                         for prediction in &result.predictions {
                             ctx.prediction_store.append(prediction.clone())?;
                         }
-                        ctx.classification_probability_blocks
-                            .extend(result.classification_probabilities.iter().cloned());
-                        apply_result_scoring(
-                            &result,
-                            &auxiliary_prediction_ports_for_node(plan, &result.node_id)?,
-                            &mut ctx.score_collector,
-                            &mut ctx.regression_target_records,
-                        )?;
+                        collect_result_scores(ctx, plan, &result)?;
                         ctx.lineage.record(result.lineage.clone())?;
                         output_handles.insert(node_id.clone(), result.outputs.clone());
                         input_lineage.insert(node_id.clone(), result.lineage.record_id.clone());
@@ -3004,14 +3016,7 @@ impl SequentialScheduler {
                 for prediction in &result.aggregated_predictions {
                     ctx.aggregated_prediction_store.append(prediction.clone())?;
                 }
-                ctx.classification_probability_blocks
-                    .extend(result.classification_probabilities.iter().cloned());
-                apply_result_scoring(
-                    &result,
-                    &auxiliary_prediction_ports_for_node(plan, &result.node_id)?,
-                    &mut ctx.score_collector,
-                    &mut ctx.regression_target_records,
-                )?;
+                collect_result_scores(ctx, plan, &result)?;
                 ctx.lineage.record(result.lineage.clone())?;
                 let data_views = derive_output_data_views(plan, &task, &result)?;
                 if !data_views.is_empty()
@@ -3760,14 +3765,7 @@ impl ParallelScheduler {
                     for prediction in &result.aggregated_predictions {
                         ctx.aggregated_prediction_store.append(prediction.clone())?;
                     }
-                    ctx.classification_probability_blocks
-                        .extend(result.classification_probabilities.iter().cloned());
-                    apply_result_scoring(
-                        &result,
-                        &auxiliary_prediction_ports_for_node(plan, &result.node_id)?,
-                        &mut ctx.score_collector,
-                        &mut ctx.regression_target_records,
-                    )?;
+                    collect_result_scores(ctx, plan, &result)?;
                     ctx.lineage.record(result.lineage.clone())?;
                     let data_views = derive_output_data_views(plan, &prepared_task.task, &result)?;
                     if !data_views.is_empty() {
@@ -3840,14 +3838,7 @@ impl ParallelScheduler {
                     for prediction in &result.predictions {
                         ctx.prediction_store.append(prediction.clone())?;
                     }
-                    ctx.classification_probability_blocks
-                        .extend(result.classification_probabilities.iter().cloned());
-                    apply_result_scoring(
-                        &result,
-                        &auxiliary_prediction_ports_for_node(plan, &result.node_id)?,
-                        &mut ctx.score_collector,
-                        &mut ctx.regression_target_records,
-                    )?;
+                    collect_result_scores(ctx, plan, &result)?;
                     ctx.lineage.record(result.lineage.clone())?;
                     output_handles.insert(node_id.clone(), result.outputs.clone());
                     input_lineage.insert(node_id.clone(), result.lineage.record_id.clone());

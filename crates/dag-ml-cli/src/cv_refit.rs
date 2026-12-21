@@ -474,13 +474,7 @@ pub(super) fn build_bundle_from_cv_with_refit_count(
         .iter()
         .chain(&ctx.test_ensemble_blocks)
         .chain(&ctx.train_ensemble_blocks)
-        .map(|oof| {
-            serde_json::json!({
-                "node_id": oof.predictions.producer_node,
-                "aggregated_predictions": [oof.predictions],
-                "regression_targets": [oof.y_true],
-            })
-        })
+        .map(dag_ml_core::OofAverageBlock::result_frame)
         .collect();
     if !refit {
         bundle
