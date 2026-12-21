@@ -78,6 +78,21 @@ impl UnitEvidence {
         self.membership.policy.method
     }
 
+    // The global OOF reducer measures validation ensembles. The accompanying
+    // train and held-out ensemble rows can have only a physical measurement.
+    fn physical_only(&self, row: &NativePredictionRow) -> Result<bool> {
+        let mut key = primary_link(row)?.report.clone();
+        key.level = PredictionLevel::Group;
+        Ok(matches!(
+            key.partition,
+            PredictionPartition::Train | PredictionPartition::Test
+        ) && key
+            .fold_id
+            .as_ref()
+            .is_some_and(|id| matches!(id.as_str(), "avg" | "w_avg"))
+            && !self.reports.contains_key(&key))
+    }
+
     fn report(&self, row: &NativePredictionRow) -> Result<&RegressionMetricReport> {
         let mut key = primary_link(row)?.report.clone();
         key.level = PredictionLevel::Group;
@@ -124,6 +139,9 @@ impl UnitEvidence {
             relations.records.push(relation);
         }
         for row in rows.iter_mut().filter(|row| row.arrays_present) {
+            if self.physical_only(row)? {
+                continue;
+            }
             let key = &primary_link(row)?.report;
             let sample = self
                 .reports
@@ -194,9 +212,41 @@ impl UnitEvidence {
         let mut held_out = BTreeMap::new();
         let mut partitions = BTreeMap::new();
         for row in rows {
-            if !row.arrays_present {
+            let scope = &primary_link(row)?.report;
+            let test = scope.partition == PredictionPartition::Test;
+            // Training and validation ensembles cover the same population,
+            // whereas a concrete fold must keep both sets disjoint.
+            let concrete = scope
+                .fold_id
+                .as_ref()
+                .is_some_and(|id| !matches!(id.as_str(), "avg" | "w_avg" | "macro"));
+            let mut seen = BTreeSet::new();
+            let mut ordered = Vec::new();
+            for sample in row.sample_ids.iter().flatten() {
+                physical.insert(sample);
+                let unit = self
+                    .membership
+                    .unit_by_sample
+                    .get(sample)
+                    .ok_or_else(|| invalid("unassigned sample"))?;
+                if !seen.insert(unit) {
+                    continue;
+                }
+                if held_out
+                    .insert(unit, test)
+                    .is_some_and(|previous| previous != test)
+                    || (concrete
+                        && partitions
+                            .insert((&row.variant_id, &scope.fold_id, unit), &scope.partition)
+                            .is_some_and(|previous| previous != &scope.partition))
+                {
+                    return Err(invalid("independent unit crosses partition boundaries"));
+                }
+                ordered.push(unit);
+            }
+            if !row.arrays_present || self.physical_only(row)? {
                 if row.independent_units.is_some() {
-                    return Err(invalid("a score-only row cannot carry group points"));
+                    return Err(invalid("no group measurement for these points"));
                 }
                 if row.partition == "val" {
                     self.report(row)?;
@@ -230,36 +280,14 @@ impl UnitEvidence {
                     "stored group points disagree with the linked report",
                 ));
             }
-            let mut seen = BTreeSet::new();
-            let mut ordered = predictions.unit_ids.iter();
-            for sample in row.sample_ids.iter().flatten() {
-                physical.insert(sample);
-                let unit = self
-                    .membership
-                    .unit_by_sample
-                    .get(sample)
-                    .ok_or_else(|| invalid("unassigned sample"))?;
-                if !seen.insert(unit) {
-                    continue;
-                }
-                if !matches!(ordered.next(), Some(PredictionUnitId::Group(id)) if id == unit) {
-                    return Err(invalid(
-                        "groups must follow first occurrence on the sample axis",
-                    ));
-                }
-                let test = report.partition == PredictionPartition::Test;
-                if held_out
-                    .insert(unit, test)
-                    .is_some_and(|previous| previous != test)
-                    || partitions
-                        .insert((&row.variant_id, &report.fold_id, unit), &report.partition)
-                        .is_some_and(|previous| previous != &report.partition)
-                {
-                    return Err(invalid("independent unit crosses partition boundaries"));
-                }
-            }
-            if ordered.next().is_some() {
-                return Err(invalid("stored group has no sample"));
+            if ordered.len() != report.row_count
+                || ordered.into_iter().zip(&predictions.unit_ids).any(
+                    |(unit, id)| !matches!(id, PredictionUnitId::Group(group) if group == unit),
+                )
+            {
+                return Err(invalid(
+                    "groups must follow first occurrence on the sample axis",
+                ));
             }
         }
         if physical.len() != self.membership.unit_by_sample.len() {

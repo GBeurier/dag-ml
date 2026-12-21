@@ -1596,13 +1596,36 @@ mod tests {
     #[test]
     fn group_selection_preserves_the_physical_axis_and_masked_truth() {
         let fixture = Fixture::new();
-        let view = unit_view(&fixture);
+        let mut view = unit_view(&fixture);
+        // A held-out average can have sample evidence only. Keep the row
+        // without inventing any independent-unit measurement for it.
+        let mut physical = view.predictions[0].clone();
+        physical.sample_ids = Some(vec!["s3".into(), "s4".into()]);
+        physical.sample_indices = vec![2, 3];
+        view.manifest["independent_units"]["unit_by_sample"]["s3"] = json!("leaf.2");
+        view.manifest["independent_units"]["unit_by_sample"]["s4"] = json!("leaf.2");
+        physical.partition = "test".into();
+        physical.test_score = physical.val_score.take();
+        physical.scores = json!({"test":{"rmse":0.9}}).as_object().unwrap().clone();
+        let links = physical.score_links.as_mut().unwrap();
+        links.test = links.val.take();
+        links.test.as_mut().unwrap().report.partition = dag_ml_core::PredictionPartition::Test;
+        let mut report = view.score_set["reports"][0].clone();
+        report["partition"] = json!("test");
+        view.score_set["reports"]
+            .as_array_mut()
+            .unwrap()
+            .push(report);
+        view.manifest["score_set_hash"] = json!(score_set_hash(&view.score_set));
+        view.predictions.push(physical);
         let output = fixture.path().join("units");
         fs::create_dir(&output).unwrap();
         write_native_results(&output, view.manifest, view.score_set, view.predictions).unwrap();
         let view = read_native_results(&output).unwrap();
         let row = &view.predictions[0];
         assert_eq!(row.y_pred, [0.1, 0.9]);
+        assert!(view.predictions[1].independent_units.is_none());
+        assert_eq!(view.predictions[1].test_score, Some(0.9));
         assert_eq!(row.val_score, Some(0.9));
         assert_eq!(row.y_true_mask.as_deref(), Some([true, false].as_slice()));
         let unit = row.independent_units.as_ref().unwrap();
@@ -1611,6 +1634,17 @@ mod tests {
         let summaries = view.linked_score_summaries().unwrap();
         assert_eq!(summaries[0].selection_val_score, Some(0.5));
         assert_eq!(summaries[0].selection_basis, "oof");
+        let mut overlap = view.manifest.clone();
+        overlap["independent_units"]["unit_by_sample"]["s3"] = json!("leaf.1");
+        assert_validation(
+            write_native_results(
+                fixture.path(),
+                overlap,
+                view.score_set.clone(),
+                view.predictions.clone(),
+            ),
+            "independent unit crosses partition boundaries",
+        );
         assert_eq!(
             summaries[0].selection_level,
             Some(dag_ml_core::PredictionLevel::Group)
