@@ -343,15 +343,15 @@ pub(crate) fn reassemble_branch_merge_off_fold(
         let edge = native_merge_prediction_edge(plan, node_plan, branch_id)?;
         // The explicit fitted-output profile reads this invocation's REFIT
         // results, never Final blocks left by an earlier PREDICT in the store.
+        let current_refits = phase_results.iter().filter(|result| {
+            result.node_id == *branch_id
+                && result.lineage.phase == Phase::Refit
+                && result.lineage.variant_id == variant_id
+                && result.lineage.fold_id.is_none()
+        });
         let blocks: Vec<&PredictionBlock> = if final_refit {
-            phase_results
-                .iter()
-                .filter(|result| {
-                    result.node_id == *branch_id
-                        && result.lineage.phase == Phase::Refit
-                        && result.lineage.variant_id == variant_id
-                        && result.lineage.fold_id.is_none()
-                })
+            current_refits
+                .clone()
                 .flat_map(|result| &result.predictions)
                 .filter(|block| {
                     block.partition == PredictionPartition::Final && block.fold_id.is_none()
@@ -428,11 +428,48 @@ pub(crate) fn reassemble_branch_merge_off_fold(
         // variant, no fold). The branches predict the SAME samples, so a per-sample
         // insert is correct (concat partitions are disjoint; fusion targets are
         // identical).
-        for record in ctx
-            .regression_target_records
-            .iter()
-            .filter(|_| !final_refit)
-        {
+        let mut add_targets = |targets: &RegressionTargetBlock| -> Result<()> {
+            if !targets.target_names.is_empty() {
+                if target_block_names
+                    .as_ref()
+                    .is_some_and(|names| names != &targets.target_names)
+                {
+                    return Err(DagMlError::RuntimeValidation(
+                        "merged branches disagree on target names".to_string(),
+                    ));
+                }
+                target_block_names.get_or_insert_with(|| targets.target_names.clone());
+            }
+            targets.require_complete_targets("prediction merge/late fusion")?;
+            for (unit_id, row) in targets.unit_ids.iter().zip(&targets.values) {
+                let PredictionUnitId::Sample(sample_id) = unit_id else {
+                    continue;
+                };
+                if by_sample_target
+                    .get(sample_id)
+                    .is_some_and(|prior| prior != row)
+                {
+                    return Err(DagMlError::RuntimeValidation(format!(
+                        "merged branches disagree on truth for sample `{sample_id}`"
+                    )));
+                }
+                by_sample_target.insert(sample_id.clone(), row.clone());
+            }
+            Ok(())
+        };
+        if final_refit {
+            // A Final prediction can also belong to a previous PREDICT phase.
+            // Pair only current REFIT evidence, with the same identity check
+            // as scoring. A branch without observed targets stays unscored.
+            for targets in current_refits
+                .flat_map(|result| &result.regression_targets)
+                .filter(|targets| sample_targets_match_block(block, targets))
+            {
+                add_targets(targets)?;
+            }
+            continue;
+        }
+        for record in &ctx.regression_target_records {
             if &record.producer_node != branch_id
                 || record.fold_id.is_some()
                 || record.partition != expected_partition
@@ -450,26 +487,7 @@ pub(crate) fn reassemble_branch_merge_off_fold(
             {
                 continue;
             }
-            if target_block_names.is_none() && !record.block.target_names.is_empty() {
-                target_block_names = Some(record.block.target_names.clone());
-            }
-            record
-                .block
-                .require_complete_targets("prediction merge/late fusion")?;
-            for (unit_id, row) in record.block.unit_ids.iter().zip(&record.block.values) {
-                let PredictionUnitId::Sample(sample_id) = unit_id else {
-                    continue;
-                };
-                if by_sample_target
-                    .get(sample_id)
-                    .is_some_and(|prior| prior != row)
-                {
-                    return Err(DagMlError::RuntimeValidation(format!(
-                        "merged branches disagree on truth for sample `{sample_id}`"
-                    )));
-                }
-                by_sample_target.insert(sample_id.clone(), row.clone());
-            }
+            add_targets(&record.block)?;
         }
     }
 

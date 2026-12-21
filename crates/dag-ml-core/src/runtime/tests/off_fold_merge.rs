@@ -607,6 +607,15 @@ fn fusion_merge_explicit_final_refit_uses_current_complete_branch_results() {
         for (id, row) in merged.sample_ids.iter().zip(&merged.values) {
             assert!((row[0] - ScoringBranchController::y_true(id.as_str())).abs() < 1e-9);
         }
+        let reports: Vec<_> = ctx
+            .score_collector
+            .iter()
+            .filter(|report| report.producer_node == merged.producer_node)
+            .collect();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].partition, PredictionPartition::Final);
+        assert_eq!(reports[0].row_count, 2);
+        assert!(reports[0].metrics["rmse"].abs() < 1e-9);
     }
 }
 
