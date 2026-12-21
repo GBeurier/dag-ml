@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Optional ONNX graph admission
+
+Enable the `onnx-linear` feature on `dag-ml-core` to inspect one closed
+float32 point regression profile. The graph contains an ONNX ML
+`LinearRegressor` optionally preceded by a `Scaler`. The two operators
+preserve physical row order. Inspection checks graph structure, tensor
+shapes, fitted attributes and the profile's exact encoding. The caller
+supplies inference. The default build has no protobuf dependency from
+this feature.
+
 ### Prediction and score references
 
 Native results V2 support an optional `dag-ml.score-links.v1` profile.

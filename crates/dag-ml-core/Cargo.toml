@@ -13,7 +13,12 @@ readme = "README.md"
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(dag_ml_workspace_contract_fixtures)'] }
 
+[features]
+# Structural validation only. The caller supplies its own inference runtime.
+onnx-linear = ["dep:prost"]
+
 [dependencies]
+prost = { version = "0.13", default-features = false, features = ["derive"], optional = true }
 serde.workspace = true
 serde_ignored.workspace = true
 serde_json.workspace = true

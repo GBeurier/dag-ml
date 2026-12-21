@@ -39,6 +39,8 @@ pub mod metric_provider;
 pub mod metrics;
 pub mod nested_selection;
 pub mod observability;
+#[cfg(feature = "onnx-linear")]
+pub mod onnx_linear;
 pub mod oof;
 pub mod phase;
 pub mod plan;

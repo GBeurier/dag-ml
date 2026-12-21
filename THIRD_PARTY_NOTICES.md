@@ -19,6 +19,11 @@ under **BSD** terms. Principal direct dependencies include:
 | `tracing`, `tracing-subscriber` | MIT | https://github.com/tokio-rs/tracing |
 | `pyo3` (Python binding) | MIT OR Apache-2.0 | https://github.com/PyO3/pyo3 |
 | `wasm-bindgen` (WASM binding) | MIT OR Apache-2.0 | https://github.com/rustwasm/wasm-bindgen |
+| `prost` (optional ONNX linear graph inspection) | Apache-2.0 | https://github.com/tokio-rs/prost |
+| ONNX 1.20.1 message definitions (wire field numbers and types) | Apache-2.0 | https://github.com/onnx/onnx/blob/v1.20.1/onnx/onnx-ml.proto |
+
+The `onnx-linear` feature uses a handwritten subset of these field definitions.
+It includes neither generated ONNX code nor an inference runtime.
 
 For the exhaustive, version-pinned dependency tree and its licenses, run:
 
