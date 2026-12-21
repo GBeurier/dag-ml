@@ -410,9 +410,11 @@ jobs:
           DAGML_NATIVE_LIBRARY: ${{ github.workspace }}/target/release/libdag_ml_capi.so
           R_LIBS_USER: ${{ github.workspace }}/target/r/library
           DAGML_PLAN_FOLDS_TEST_CLI: ${{ github.workspace }}/target/release/dag-ml-cli
+          DAGML_EXPAND_TEMPLATE_TEST_CLI: ${{ github.workspace }}/target/release/dag-ml-cli
         run: |
           Rscript --vanilla tests/test_shared_branch_terminal_r.R
           Rscript --vanilla bindings/r/tests/plan_folds.R
+          Rscript --vanilla bindings/r/tests/expand_template.R
       - name: Check R source package
         run: |
           if ! R CMD check --no-manual --no-tests --no-examples --no-vignettes target/r/dagml_*.tar.gz; then
@@ -440,19 +442,20 @@ jobs:
           sudo apt-get "${ubuntu[@]}" install --yes octave octave-dev
       - name: Build native MATLAB/Octave bridges
         run: |
-          cargo build -p dag-ml-capi --release
+          cargo build --locked -p dag-ml-capi -p dag-ml-cli --release
           mkoctfile --mex bindings/matlab/native/task_training_loss_binding.c \
             -o bindings/matlab/+dagml/taskTrainingLossBindingNative.mex
           mkoctfile --mex bindings/matlab/native/execution_plan_phase.c \
             -o bindings/matlab/+dagml/executeExecutionPlanPhaseNative.mex
           mkoctfile --mex bindings/matlab/native/compile_pipeline_dsl_graph.c \
             -o bindings/matlab/+dagml/compilePipelineDslGraphNative.mex
-      - name: Compile the shared branch fixture through Octave
+      - name: Compile shared branches and expand ordered templates through Octave
         env:
           DAGML_NATIVE_LIBRARY: ${{ github.workspace }}/target/release/libdag_ml_capi.so
+          DAG_ML_CLI: ${{ github.workspace }}/target/release/dag-ml-cli
         run: |
           octave --no-gui --quiet --eval \
-            "addpath('bindings/matlab', 'bindings/matlab/tests'); shared_branch_terminal"
+            "addpath('bindings/matlab', 'bindings/matlab/tests'); shared_branch_terminal; expand_template"
   wasm-bindings:
     name: WASM bindings Node ${{ matrix.node-version }}
     needs: contract-lockstep
@@ -493,6 +496,15 @@ jobs:
           node --test bindings/js/artifact_inspector.test.mjs bindings/js/procedure_results.test.mjs
           node tests/test_wasm_input_boundary.mjs
           node tests/test_shared_branch_terminal_wasm.mjs
+      - name: Compare ordered occurrences with the native CLI
+        if: matrix.node-version == '22'
+        env:
+          DAG_ML_WASM_PKG: ${{ github.workspace }}/target/wasm/dag-ml-wasm/dag_ml_wasm.js
+          DAG_ML_CLI: ${{ github.workspace }}/target/debug/dag-ml-cli
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: |
+          cargo build --locked -p dag-ml-cli
+          node tests/test_ordered_template_wasm.mjs
       - name: Build WASM web package
         run: |
           out_dir="$PWD/crates/dag-ml-wasm/pkg-web"
