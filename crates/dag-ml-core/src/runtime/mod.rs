@@ -98,8 +98,8 @@ pub(crate) use merge::*;
 pub use oof::*;
 pub use prediction_store::*;
 pub use scheduler::*;
-pub use scoring::finalize_variant_scores;
 pub(crate) use scoring::*;
+pub use scoring::{aggregate_scored_sample_block, finalize_variant_scores};
 pub use single_holdout::*;
 pub(crate) use stacking::*;
 pub use stacking::{

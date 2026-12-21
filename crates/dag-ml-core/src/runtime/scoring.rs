@@ -301,40 +301,78 @@ pub(crate) fn apply_global_oof_aggregation(
             values: average.predictions.values.clone(),
             target_names: average.predictions.target_names.clone(),
         };
-        let requested_unit_order = requested_unit_order_for_sample_block_with_key(
-            spec.policy.aggregation_level,
-            spec.policy.grouping_key.as_ref(),
-            &spec.relations,
+        let scored = aggregate_scored_sample_block(
             &sample_block,
-        )?;
-        let aggregated = aggregate_sample_predictions_by_unit(
-            &sample_block,
+            &average.y_true,
             &spec.relations,
             &spec.policy,
-            &requested_unit_order,
-        )?;
-        let targets = aggregate_oof_targets_by_unit(
-            &average.y_true,
-            &sample_block.sample_ids,
-            &spec.relations,
-            spec.policy.aggregation_level,
-            spec.policy.grouping_key.as_ref(),
-            &requested_unit_order,
         )?;
         let report = if let Some(key) = &spec.policy.grouping_key {
-            crate::metrics::score_independent_unit_block(&aggregated, &targets, SCORE_METRICS, key)?
+            crate::metrics::score_independent_unit_block(
+                &scored.predictions,
+                &scored.y_true,
+                SCORE_METRICS,
+                key,
+            )?
         } else {
-            score_regression_aggregated_block(&aggregated, &targets, SCORE_METRICS)?
+            score_regression_aggregated_block(&scored.predictions, &scored.y_true, SCORE_METRICS)?
         };
         outcome.reports.push(report);
         if spec.policy.grouping_key.is_none() {
-            outcome.oof_averages.push(OofAverageBlock {
-                predictions: aggregated,
-                y_true: targets,
-            });
+            outcome.oof_averages.push(scored);
         }
     }
     Ok(outcome)
+}
+
+/// Reduce one sample-keyed prediction block and its sample-keyed ground truth
+/// to the policy's statistical unit (target, relation group or relation
+/// metadata unit). This is the single owner of that reduction for global OOF,
+/// independent-unit scope reports and result writers.
+///
+/// Units keep the block's first-seen order. Ground truth is joined by sample
+/// identity, never by row position: it must cover exactly the predicted
+/// samples with compatible target names, and members of one unit must agree
+/// on every observed column (masked cells never contribute). Relations only
+/// attest unit membership; split groups and fold assignments are unchanged.
+pub fn aggregate_scored_sample_block(
+    block: &PredictionBlock,
+    truth: &RegressionTargetBlock,
+    relations: &SampleRelationSet,
+    policy: &AggregationPolicy,
+) -> Result<OofAverageBlock> {
+    policy.validate()?;
+    if !sample_targets_match_block(block, truth) {
+        return Err(DagMlError::OofValidation(format!(
+            "ground truth for `{}` does not cover exactly its predicted samples",
+            block.producer_node
+        )));
+    }
+    if !block.target_names.is_empty()
+        && !truth.target_names.is_empty()
+        && block.target_names != truth.target_names
+    {
+        return Err(DagMlError::OofValidation(
+            "prediction target names do not match target block names".to_string(),
+        ));
+    }
+    let level = policy.aggregation_level;
+    let grouping_key = policy.grouping_key.as_ref();
+    let order =
+        requested_unit_order_for_sample_block_with_key(level, grouping_key, relations, block)?;
+    let predictions = aggregate_sample_predictions_by_unit(block, relations, policy, &order)?;
+    let y_true = aggregate_oof_targets_by_unit(
+        truth,
+        &block.sample_ids,
+        relations,
+        level,
+        grouping_key,
+        &order,
+    )?;
+    Ok(OofAverageBlock {
+        predictions,
+        y_true,
+    })
 }
 
 fn aggregate_oof_targets_by_unit(
@@ -1098,24 +1136,16 @@ pub(crate) fn apply_independent_unit_scope_reports(
                 "ambiguous independent-unit target provenance".into(),
             ));
         }
-        let order = requested_unit_order_for_sample_block_with_key(
-            PredictionLevel::Group,
-            Some(key),
-            &spec.relations,
-            block,
+        // `grouping_key` validates only with Group aggregation, so the shared
+        // helper reduces at exactly the Group level used here before.
+        let scored =
+            aggregate_scored_sample_block(block, &record.block, &spec.relations, &spec.policy)?;
+        let mut report = crate::metrics::score_independent_unit_block(
+            &scored.predictions,
+            &scored.y_true,
+            SCORE_METRICS,
+            key,
         )?;
-        let grouped =
-            aggregate_sample_predictions_by_unit(block, &spec.relations, &spec.policy, &order)?;
-        let truth = aggregate_oof_targets_by_unit(
-            &record.block,
-            &block.sample_ids,
-            &spec.relations,
-            PredictionLevel::Group,
-            Some(key),
-            &order,
-        )?;
-        let mut report =
-            crate::metrics::score_independent_unit_block(&grouped, &truth, SCORE_METRICS, key)?;
         report.variant_id = record.variant_id.clone();
         outcome.reports.push(report);
     }
@@ -1464,6 +1494,65 @@ mod independent_unit_score_tests {
             .to_string();
             assert!(error.contains(expected), "{case}: {error}");
         }
+    }
+
+    #[test]
+    fn shared_unit_reduction_joins_truth_by_identity_in_first_seen_unit_order() {
+        let (specs, average) = fixture(false);
+        let spec = specs.values().next().unwrap();
+        let sid = |value: &str| SampleId::new(value).unwrap();
+        // Non-lexicographic first-seen order: `unit_b` (s4) precedes `unit_a`.
+        let block = PredictionBlock {
+            prediction_id: None,
+            producer_node: average.predictions.producer_node.clone(),
+            producer_port: average.predictions.producer_port.clone(),
+            partition: PredictionPartition::Final,
+            fold_id: None,
+            sample_ids: ["s4", "s2", "s1", "s3"].map(sid).to_vec(),
+            values: vec![vec![9.0], vec![3.0], vec![1.0], vec![5.0]],
+            target_names: vec!["y".into()],
+        };
+        // Truth keeps s1..s4 row order. The masked s1 value would conflict if mixed in.
+        let mut truth = average.y_true;
+        truth.values[0][0] = 7.0;
+        truth.validity_masks = Some(vec![vec![false], vec![true], vec![true], vec![false]]);
+        let scored =
+            aggregate_scored_sample_block(&block, &truth, &spec.relations, &spec.policy).unwrap();
+        let units = ["unit_b", "unit_a"]
+            .map(|id| PredictionUnitId::Group(GroupId::new(id).unwrap()))
+            .to_vec();
+        assert_eq!(scored.predictions.level, PredictionLevel::Group);
+        assert_eq!(scored.predictions.unit_ids, units);
+        assert_eq!(scored.predictions.values, vec![vec![9.0], vec![3.0]]);
+        assert_eq!(scored.y_true.unit_ids, units);
+        assert_eq!(scored.y_true.values, vec![vec![0.0], vec![1.0]]);
+        assert_eq!(
+            scored.y_true.validity_masks,
+            Some(vec![vec![false], vec![true]])
+        );
+        assert!(spec.relations.records.iter().all(|record| record
+            .group_id
+            .as_ref()
+            .unwrap()
+            .as_str()
+            == "split_same"));
+
+        let mut misaligned = truth.clone();
+        misaligned.unit_ids[3] = PredictionUnitId::Sample(sid("s5"));
+        assert!(
+            aggregate_scored_sample_block(&block, &misaligned, &spec.relations, &spec.policy)
+                .unwrap_err()
+                .to_string()
+                .contains("does not cover exactly its predicted samples")
+        );
+        let mut renamed = truth;
+        renamed.target_names = vec!["z".into()];
+        assert!(
+            aggregate_scored_sample_block(&block, &renamed, &spec.relations, &spec.policy)
+                .unwrap_err()
+                .to_string()
+                .contains("target names do not match")
+        );
     }
 }
 
