@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use arrow_array::{
-    builder::{Float64Builder, Int64Builder, ListBuilder, StringBuilder},
+    builder::{BooleanBuilder, Float64Builder, Int64Builder, ListBuilder, StringBuilder},
     Array, ArrayRef, BooleanArray, Float64Array, Int64Array, LargeListArray, LargeStringArray,
     ListArray, RecordBatch, StringArray,
 };
@@ -30,7 +30,9 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 mod score_links;
-pub use score_links::{ScoreLink, ScoreLinks, ScorePurpose, SCORE_LINKS_SCHEMA};
+pub use score_links::{
+    ScoreLink, ScoreLinks, ScorePurpose, SCORE_LINKS_SCHEMA, SCORE_LINKS_V2_SCHEMA,
+};
 mod summaries;
 pub use summaries::LinkedScoreSummary;
 
@@ -87,6 +89,11 @@ pub struct NativePredictionRow {
     pub sample_ids: Option<Vec<String>>,
     /// Flattened true targets.
     pub y_true: Vec<f64>,
+    /// Per-value truth validity aligned with `y_true`, only in the
+    /// `dag-ml.score-links.v2` profile. A `false` entry hides a canonical
+    /// `0.0` placeholder; `None` means every value of the row is observed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y_true_mask: Option<Vec<bool>>,
     /// Flattened predictions.
     pub y_pred: Vec<f64>,
     /// Flattened probabilities, when the task provides them.
@@ -162,6 +169,7 @@ pub fn read_native_results(run_dir: impl AsRef<Path>) -> Result<NativeResultsVie
     let predictions = read_prediction_rows(
         &run_dir.join(PREDICTIONS_FILENAME),
         manifest.get("score_links").is_some(),
+        score_links::has_target_mask(&manifest),
     )?;
     for row in &predictions {
         validate_prediction_row(row)?;
@@ -256,7 +264,11 @@ pub fn write_native_results(
     let result = (|| {
         write_new_bytes(&temporary[0], canonical_json(&manifest).as_bytes())?;
         write_new_bytes(&temporary[1], canonical_json(&score_set).as_bytes())?;
-        write_prediction_rows(&temporary[2], &predictions)?;
+        write_prediction_rows(
+            &temporary[2],
+            &predictions,
+            score_links::has_target_mask(&manifest),
+        )?;
         publish_result_files(&temporary, &destinations)?;
         Ok(())
     })();
@@ -328,7 +340,7 @@ fn write_new_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn write_prediction_rows(path: &Path, rows: &[NativePredictionRow]) -> Result<()> {
+fn write_prediction_rows(path: &Path, rows: &[NativePredictionRow], masked: bool) -> Result<()> {
     let include_sample_ids = rows.is_empty() || rows.iter().all(|row| row.sample_ids.is_some());
     if !include_sample_ids && rows.iter().any(|row| row.sample_ids.is_some()) {
         return Err(validation(
@@ -419,6 +431,18 @@ fn write_prediction_rows(path: &Path, rows: &[NativePredictionRow]) -> Result<()
             |row| serde_json::to_string(&row.score_links).expect("score links must serialize"),
         ))));
     }
+    if masked {
+        // An unmasked row stores an empty list; a valid mask is never empty.
+        fields.push(list_field("y_true_mask", DataType::Boolean));
+        let mut builder = ListBuilder::new(BooleanBuilder::new());
+        for row in rows {
+            for value in row.y_true_mask.as_deref().unwrap_or_default() {
+                builder.values().append_value(*value);
+            }
+            builder.append(true);
+        }
+        columns.push(Arc::new(builder.finish()));
+    }
 
     let schema = Arc::new(Schema::new(fields));
     let batch = RecordBatch::try_new(Arc::clone(&schema), columns)
@@ -507,7 +531,7 @@ fn validate_manifest(manifest: &Value) -> Result<()> {
     let manifest = required_object(manifest, "manifest")?;
     if manifest
         .get("score_links")
-        .is_some_and(|value| value != SCORE_LINKS_SCHEMA)
+        .is_some_and(|value| value != SCORE_LINKS_SCHEMA && value != SCORE_LINKS_V2_SCHEMA)
     {
         return Err(validation("unsupported manifest.score_links profile"));
     }
@@ -549,13 +573,22 @@ fn require_fixed_filename(files: &Map<String, Value>, key: &str, expected: &str)
     Ok(())
 }
 
-fn read_prediction_rows(path: &Path, linked: bool) -> Result<Vec<NativePredictionRow>> {
+fn read_prediction_rows(
+    path: &Path,
+    linked: bool,
+    masked: bool,
+) -> Result<Vec<NativePredictionRow>> {
     let file = File::open(path)?;
     let builder = ParquetRecordBatchReaderBuilder::try_new(file)
         .map_err(|error| validation(format!("predictions.parquet cannot be opened: {error}")))?;
     if builder.schema().column_with_name("score_links").is_some() != linked {
         return Err(validation(
             "manifest.score_links and Parquet score_links column disagree",
+        ));
+    }
+    if builder.schema().column_with_name("y_true_mask").is_some() != masked {
+        return Err(validation(
+            "manifest.score_links and Parquet y_true_mask column disagree",
         ));
     }
     let reader = builder
@@ -568,7 +601,7 @@ fn read_prediction_rows(path: &Path, linked: bool) -> Result<Vec<NativePredictio
             validation(format!("predictions.parquet has an invalid batch: {error}"))
         })?;
         for row in 0..batch.num_rows() {
-            rows.push(read_prediction_row(&batch, row, linked)?);
+            rows.push(read_prediction_row(&batch, row, linked, masked)?);
         }
     }
     Ok(rows)
@@ -578,8 +611,15 @@ fn read_prediction_row(
     batch: &RecordBatch,
     row: usize,
     linked: bool,
+    masked: bool,
 ) -> Result<NativePredictionRow> {
     let y_true = required_list_f64(batch, "y_true", row)?;
+    // Only the empty list encodes "no mask"; score_links::validate checks the rest.
+    let y_true_mask = if masked {
+        Some(required_list_bool(batch, "y_true_mask", row)?).filter(|mask| !mask.is_empty())
+    } else {
+        None
+    };
     let y_pred = required_list_f64(batch, "y_pred", row)?;
     let y_proba = required_list_f64(batch, "y_proba", row)?;
     let y_true_shape = required_list_i64(batch, "y_true_shape", row)?;
@@ -647,6 +687,7 @@ fn read_prediction_row(
         sample_indices,
         sample_ids,
         y_true,
+        y_true_mask,
         y_pred,
         y_proba,
         y_true_shape,
@@ -827,6 +868,20 @@ fn required_list_i64(batch: &RecordBatch, name: &str, row: usize) -> Result<Vec<
         .as_any()
         .downcast_ref::<Int64Array>()
         .ok_or_else(|| validation(format!("prediction column {name} must be list<int64>")))?;
+    if values.null_count() != 0 {
+        return Err(validation(format!(
+            "prediction column {name} list values must not contain nulls",
+        )));
+    }
+    Ok((0..values.len()).map(|index| values.value(index)).collect())
+}
+
+fn required_list_bool(batch: &RecordBatch, name: &str, row: usize) -> Result<Vec<bool>> {
+    let values = required_list_value(batch, name, row)?;
+    let values = values
+        .as_any()
+        .downcast_ref::<BooleanArray>()
+        .ok_or_else(|| validation(format!("prediction column {name} must be list<bool>")))?;
     if values.null_count() != 0 {
         return Err(validation(format!(
             "prediction column {name} list values must not contain nulls",
@@ -1076,7 +1131,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use arrow_array::builder::{Float64Builder, Int64Builder, ListBuilder};
+    use arrow_array::builder::{BooleanBuilder, Float64Builder, Int64Builder, ListBuilder};
     use arrow_array::{ArrayRef, BooleanArray, Float64Array, Int64Array, RecordBatch, StringArray};
     use arrow_schema::{DataType, Field, Schema};
     use parquet::arrow::ArrowWriter;
@@ -1447,16 +1502,237 @@ mod tests {
         )
         .unwrap();
         assert_validation(read_native_results(&output), "column disagree");
+        // The dense profile keeps its exact column set.
+        assert_eq!(
+            parquet_column_type(&output.join(PREDICTIONS_FILENAME), "y_true_mask"),
+            None
+        );
         let mut header = fixture.manifest();
         header["score_links"] = json!(super::SCORE_LINKS_SCHEMA);
         fixture.write_manifest(&header);
         assert_validation(read_native_results(fixture.path()), "column disagree");
-        header["score_links"] = json!("dag-ml.score-links.v2");
+        header["score_links"] = json!(super::SCORE_LINKS_V2_SCHEMA);
+        fixture.write_manifest(&header);
+        assert_validation(read_native_results(fixture.path()), "column disagree");
+        header["score_links"] = json!("dag-ml.score-links.v3");
         fixture.write_manifest(&header);
         assert_validation(
             read_native_results(fixture.path()),
             "unsupported manifest.score_links",
         );
+    }
+
+    /// The linked fixture with its second validation target hidden.
+    fn masked_view(fixture: &Fixture) -> super::NativeResultsView {
+        let mut view = linked_view(fixture);
+        view.manifest["score_links"] = json!(super::SCORE_LINKS_V2_SCHEMA);
+        let row = &mut view.predictions[0];
+        row.y_true = vec![1.0, 0.0];
+        row.y_true_mask = Some(vec![true, false]);
+        view
+    }
+
+    #[test]
+    fn masked_projection_round_trips_partial_truth_and_refuses_profile_mismatches() {
+        let fixture = Fixture::new();
+        let mut source = masked_view(&fixture);
+        // An unmasked row of the same profile is stored as an empty list.
+        let mut dense = source.predictions[0].clone();
+        dense.y_true = vec![1.0, 2.0];
+        dense.y_true_mask = None;
+        dense.fold_id = "w_avg".into();
+        dense
+            .score_links
+            .as_mut()
+            .unwrap()
+            .val
+            .as_mut()
+            .unwrap()
+            .report
+            .fold_id = Some(dag_ml_core::FoldId::new("w_avg").unwrap());
+        let mut report = source.score_set["reports"][0].clone();
+        report["fold_id"] = json!("w_avg");
+        source.score_set["reports"]
+            .as_array_mut()
+            .unwrap()
+            .push(report);
+        source.manifest["score_set_hash"] = json!(score_set_hash(&source.score_set));
+        source.predictions.push(dense);
+
+        let output = fixture.path().join("masked");
+        fs::create_dir(&output).unwrap();
+        write_native_results(
+            &output,
+            source.manifest.clone(),
+            source.score_set.clone(),
+            source.predictions.clone(),
+        )
+        .unwrap();
+        let stored = read_native_results(&output).unwrap();
+        assert_eq!(stored, source);
+        assert_eq!(stored.predictions[0].y_true_mask, Some(vec![true, false]));
+        assert_eq!(stored.predictions[1].y_true_mask, None);
+        assert_eq!(
+            serde_json::to_value(&stored.predictions[0]).unwrap()["y_true_mask"],
+            json!([true, false])
+        );
+        assert!(!serde_json::to_value(&stored.predictions[1])
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .contains_key("y_true_mask"));
+        assert!(matches!(
+            parquet_column_type(&output.join(PREDICTIONS_FILENAME), "y_true_mask"),
+            Some(DataType::List(item)) if item.data_type() == &DataType::Boolean
+        ));
+
+        let rewrite_profile = |profile: Option<&str>| {
+            let mut header = source.manifest.clone();
+            match profile {
+                Some(profile) => header["score_links"] = json!(profile),
+                None => {
+                    header.as_object_mut().unwrap().remove("score_links");
+                }
+            }
+            fs::write(
+                output.join(super::MANIFEST_FILENAME),
+                serde_json::to_vec(&header).unwrap(),
+            )
+            .unwrap();
+        };
+        rewrite_profile(Some(super::SCORE_LINKS_SCHEMA));
+        assert_validation(read_native_results(&output), "y_true_mask column disagree");
+        rewrite_profile(None);
+        assert_validation(read_native_results(&output), "score_links column disagree");
+        rewrite_profile(Some("dag-ml.score-links.v3"));
+        assert_validation(
+            read_native_results(&output),
+            "unsupported manifest.score_links",
+        );
+        rewrite_profile(Some(super::SCORE_LINKS_V2_SCHEMA));
+        assert_eq!(read_native_results(&output).unwrap(), source);
+
+        // A dense projection cannot be upgraded by its manifest alone.
+        let dense = linked_view(&fixture);
+        let output = fixture.path().join("dense");
+        fs::create_dir(&output).unwrap();
+        write_native_results(
+            &output,
+            dense.manifest.clone(),
+            dense.score_set,
+            dense.predictions,
+        )
+        .unwrap();
+        let mut header = dense.manifest;
+        header["score_links"] = json!(super::SCORE_LINKS_V2_SCHEMA);
+        fs::write(
+            output.join(super::MANIFEST_FILENAME),
+            serde_json::to_vec(&header).unwrap(),
+        )
+        .unwrap();
+        assert_validation(read_native_results(&output), "y_true_mask column disagree");
+    }
+
+    #[test]
+    fn masked_parquet_refuses_corrupt_masks_and_exposed_placeholders() {
+        let fixture = Fixture::new();
+        let source = masked_view(&fixture);
+        let output = fixture.path().join("corrupt-mask");
+        fs::create_dir(&output).unwrap();
+        write_native_results(
+            &output,
+            source.manifest,
+            source.score_set,
+            source.predictions,
+        )
+        .unwrap();
+        let parquet = output.join(PREDICTIONS_FILENAME);
+        let pristine = fs::read(&parquet).unwrap();
+        for (column, values, reason) in [
+            (
+                "y_true_mask",
+                list_bool(&[Some(true), None]),
+                "must not contain nulls",
+            ),
+            ("y_true_mask", list_bool(&[Some(true)]), "exact shape"),
+            ("y_true_mask", list_bool(&[]), "at least one masked row"),
+            ("y_true", list_f64(&[1.0, 2.0]), "canonical 0.0"),
+            ("y_true", list_f64(&[1.0, -0.0]), "canonical 0.0"),
+        ] {
+            fs::write(&parquet, &pristine).unwrap();
+            rewrite_column(&parquet, column, values);
+            assert_validation(read_native_results(&output), reason);
+        }
+    }
+
+    #[test]
+    fn masked_projection_refuses_false_truth_before_publication() {
+        let fixture = Fixture::new();
+        let valid = masked_view(&fixture);
+        let output = fixture.path().join("refused-mask");
+        fs::create_dir(&output).unwrap();
+        let refuse = |mut view: super::NativeResultsView, message: &str| {
+            view.manifest["score_set_hash"] = json!(score_set_hash(&view.score_set));
+            assert_validation(
+                write_native_results(&output, view.manifest, view.score_set, view.predictions),
+                message,
+            );
+            assert!(fs::read_dir(&output).unwrap().next().is_none(), "{message}");
+        };
+        let mut changed = valid.clone();
+        changed.predictions[0].y_true_mask = None;
+        changed.predictions[0].y_true[1] = 2.0;
+        refuse(changed, "at least one masked row");
+        let mut changed = valid.clone();
+        changed.manifest["score_links"] = json!(super::SCORE_LINKS_SCHEMA);
+        refuse(changed, "at least one masked row");
+        let mut unlinked = read_native_results(fixture.path()).unwrap();
+        unlinked.predictions[0].y_true = vec![1.0, 0.0];
+        unlinked.predictions[0].y_true_mask = Some(vec![true, false]);
+        refuse(unlinked, "at least one masked row");
+
+        for hidden in [2.0, -0.0] {
+            let mut changed = valid.clone();
+            changed.predictions[0].y_true[1] = hidden;
+            refuse(changed, "canonical 0.0");
+        }
+        let mut changed = valid.clone();
+        changed.predictions[0].y_true[0] = f64::NAN;
+        refuse(changed, "finite numbers");
+        let mut changed = valid.clone();
+        changed.predictions[0].y_true_mask = Some(vec![true]);
+        refuse(changed, "exact shape");
+        let mut changed = valid.clone();
+        changed.predictions[0].y_true_shape = vec![2, 1];
+        refuse(changed, "exact shape");
+
+        // A score-only row has no truth whose validity a mask could describe.
+        let mut changed = valid.clone();
+        let row = &mut changed.predictions[0];
+        row.sample_indices.clear();
+        row.sample_ids = Some(vec![]);
+        row.y_pred.clear();
+        row.y_true.clear();
+        row.y_pred_shape.clear();
+        row.y_true_shape.clear();
+        row.arrays_present = false;
+        row.y_true_mask = Some(vec![]);
+        row.score_links
+            .as_mut()
+            .unwrap()
+            .val
+            .as_mut()
+            .unwrap()
+            .purpose = super::ScorePurpose::ModelSelection;
+        refuse(changed, "exact shape");
+
+        // Every dense link check still applies to a masked row.
+        let mut changed = valid.clone();
+        changed.score_set["reports"][0]["row_count"] = json!(3);
+        refuse(changed, "sample count");
+        let mut changed = valid;
+        changed.predictions[0].val_score = Some(0.42_f64.next_up());
+        refuse(changed, "displayed metric");
     }
 
     #[test]
@@ -2011,5 +2287,50 @@ mod tests {
         }
         builder.append(true);
         Arc::new(builder.finish())
+    }
+
+    fn list_bool(values: &[Option<bool>]) -> ArrayRef {
+        let mut builder = ListBuilder::new(BooleanBuilder::new());
+        for value in values {
+            builder.values().append_option(*value);
+        }
+        builder.append(true);
+        Arc::new(builder.finish())
+    }
+
+    fn parquet_column_type(path: &std::path::Path, name: &str) -> Option<DataType> {
+        let reader = parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(
+            fs::File::open(path).unwrap(),
+        )
+        .unwrap();
+        reader
+            .schema()
+            .column_with_name(name)
+            .map(|(_, field)| field.data_type().clone())
+    }
+
+    /// Replace one column of a single-batch projection with raw on-disk values.
+    fn rewrite_column(path: &std::path::Path, name: &str, values: ArrayRef) {
+        let reader = parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(
+            fs::File::open(path).unwrap(),
+        )
+        .unwrap();
+        let schema = Arc::clone(reader.schema());
+        let batch = reader.build().unwrap().next().unwrap().unwrap();
+        let index = schema.index_of(name).unwrap();
+        let mut fields = schema
+            .fields()
+            .iter()
+            .map(|field| field.as_ref().clone())
+            .collect::<Vec<_>>();
+        fields[index] = Field::new(name, values.data_type().clone(), false);
+        let mut columns = batch.columns().to_vec();
+        columns[index] = values;
+        let schema = Arc::new(Schema::new(fields));
+        let batch = RecordBatch::try_new(Arc::clone(&schema), columns).unwrap();
+        let mut writer =
+            ArrowWriter::try_new(fs::File::create(path).unwrap(), schema, None).unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
     }
 }

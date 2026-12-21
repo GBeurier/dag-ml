@@ -76,6 +76,42 @@ impl NativeResultsView {
 
 /// Manifest profile for a complete column of linked sample-level rows.
 pub const SCORE_LINKS_SCHEMA: &str = "dag-ml.score-links.v1";
+/// Linked profile that also stores an explicit per-target `y_true_mask` column.
+/// Readers of the dense profile reject it instead of reading placeholders as truth.
+pub const SCORE_LINKS_V2_SCHEMA: &str = "dag-ml.score-links.v2";
+
+/// Does the manifest declare the linked profile with per-target truth validity?
+pub(super) fn has_target_mask(manifest: &Value) -> bool {
+    manifest
+        .get("score_links")
+        .is_some_and(|value| value == SCORE_LINKS_V2_SCHEMA)
+}
+
+/// A mask describes the row's own truth array. Hidden entries are canonical
+/// `+0.0` placeholders, never observations; nothing is rescored here.
+fn validate_target_mask(row: &NativePredictionRow, mask: &[bool]) -> Result<()> {
+    if !row.arrays_present
+        || row.y_true.is_empty()
+        || row.y_true_shape != row.y_pred_shape
+        || mask.len() != row.y_true.len()
+        || row.y_pred.len() != row.y_true.len()
+    {
+        return Err(validation(
+            "y_true_mask requires truth and prediction arrays of its exact shape",
+        ));
+    }
+    if row
+        .y_true
+        .iter()
+        .zip(mask)
+        .any(|(value, observed)| !value.is_finite() || (!observed && value.to_bits() != 0))
+    {
+        return Err(validation(
+            "y_true_mask requires finite observed truth and a canonical 0.0 for every hidden value",
+        ));
+    }
+    Ok(())
+}
 
 /// Why a score appears alongside a prediction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -192,6 +228,18 @@ pub(super) fn validate(manifest: &Value, raw: &Value, rows: &[NativePredictionRo
         return Err(validation(
             "manifest.score_links must agree with every prediction row",
         ));
+    }
+    // V2 currently exists only to carry masks; absence would make it a
+    // disguised dense projection.
+    if has_target_mask(manifest) != rows.iter().any(|row| row.y_true_mask.is_some()) {
+        return Err(validation(format!(
+            "y_true_mask requires manifest.score_links {SCORE_LINKS_V2_SCHEMA:?} with at least one masked row"
+        )));
+    }
+    for row in rows {
+        if let Some(mask) = &row.y_true_mask {
+            validate_target_mask(row, mask)?;
+        }
     }
     if !linked {
         if manifest.get("refit_lineage").is_some() {

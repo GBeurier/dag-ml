@@ -35,6 +35,13 @@ Rust callers constructing `NativePredictionRow` literals must set
 `score_links`. Use `None` with an unlinked manifest. Existing unlinked
 directories retain their original representation.
 
+For partially observed targets, `dag-ml.score-links.v2` stores a flattened
+`y_true_mask` alongside the truth array in row-major order. Each false bit
+marks a missing observation whose storage value is positive zero. Restore
+missingness before display or analysis. Dense rows in the same file carry
+an empty mask list. Set `NativePredictionRow::y_true_mask` to `None` on
+dense rows. Validation fingerprints include the observation pattern.
+
 An artifact-only REFIT can include `refit_lineage` with the
 `dag-ml.refit-lineage.v1` schema. The execution record identifies one
 controller, producer, variant and artifact backed by linked validation

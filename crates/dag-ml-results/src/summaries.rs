@@ -99,6 +99,8 @@ fn primary_scores(row: &NativePredictionRow) -> BTreeMap<String, f64> {
 
 /// Fingerprint only the comparison population. Predictions and held-out labels
 /// must never affect eligibility. Read each validation row once in fold order.
+/// Without a hidden truth value the dense encoding is unchanged. Otherwise each
+/// value records its validity, and a hidden placeholder is never hashed.
 fn validation_fingerprint(folds: &BTreeMap<&str, &NativePredictionRow>) -> Option<String> {
     fn text(hash: &mut Sha256, value: &str) {
         hash.update((value.len() as u64).to_le_bytes());
@@ -107,8 +109,17 @@ fn validation_fingerprint(folds: &BTreeMap<&str, &NativePredictionRow>) -> Optio
 
     let first = folds.first_key_value()?.1;
     let width = first.target_names.len();
+    let hidden = folds.values().any(|row| {
+        row.y_true_mask
+            .as_ref()
+            .is_some_and(|mask| mask.contains(&false))
+    });
     let mut hash = Sha256::new();
-    hash.update(b"dag-ml.validation-observations.v1\0");
+    hash.update(if hidden {
+        b"dag-ml.validation-observations.v2\0"
+    } else {
+        b"dag-ml.validation-observations.v1\0"
+    });
     hash.update((width as u64).to_le_bytes());
     for name in &first.target_names {
         text(&mut hash, name);
@@ -120,6 +131,10 @@ fn validation_fingerprint(folds: &BTreeMap<&str, &NativePredictionRow>) -> Optio
             || width == 0
             || row.y_true.len() != ids.len().checked_mul(width)?
             || (!row.weights.is_empty() && row.weights.len() != ids.len())
+            || row
+                .y_true_mask
+                .as_ref()
+                .is_some_and(|mask| mask.len() != row.y_true.len())
         {
             return None;
         }
@@ -128,7 +143,17 @@ fn validation_fingerprint(folds: &BTreeMap<&str, &NativePredictionRow>) -> Optio
         hash.update([u8::from(!row.weights.is_empty())]);
         for (i, (id, values)) in ids.iter().zip(row.y_true.chunks_exact(width)).enumerate() {
             text(&mut hash, id);
-            for value in values {
+            for (j, value) in values.iter().enumerate() {
+                if hidden {
+                    let observed = row
+                        .y_true_mask
+                        .as_ref()
+                        .is_none_or(|mask| mask[i * width + j]);
+                    hash.update([u8::from(observed)]);
+                    if !observed {
+                        continue;
+                    }
+                }
                 hash.update(value.to_le_bytes());
             }
             if let Some(weight) = row.weights.get(i) {
@@ -487,6 +512,33 @@ mod tests {
             two[0].validation_fingerprint,
             Some(fingerprint(vec![other, a]))
         );
+    }
+
+    #[test]
+    fn hidden_truth_is_never_fingerprinted_as_an_observation() {
+        let mut a = row("v", "val", Some("fold0"), 1.0);
+        a.arrays_present = true;
+        a.sample_ids = Some(vec!["s1".into(), "s2".into()]);
+        a.sample_indices = vec![0, 1];
+        a.y_true = vec![1.0, 0.0];
+        a.y_pred = vec![2.0, 2.0];
+        a.y_true_shape = vec![2];
+        a.y_pred_shape = vec![2];
+        let fingerprint =
+            |row: &NativePredictionRow| validation_fingerprint(&BTreeMap::from([("fold0", row)]));
+        let dense = fingerprint(&a).unwrap();
+        // An all-observed mask describes the dense population.
+        let mut masked = a.clone();
+        masked.y_true_mask = Some(vec![true, true]);
+        assert_eq!(fingerprint(&masked), Some(dense.clone()));
+        // A hidden placeholder differs from an observed 0.0.
+        masked.y_true_mask = Some(vec![true, false]);
+        let hidden = fingerprint(&masked).unwrap();
+        assert_ne!(hidden, dense);
+        masked.y_true_mask = Some(vec![false, true]);
+        assert_ne!(fingerprint(&masked).unwrap(), hidden);
+        masked.y_true_mask = Some(vec![true]);
+        assert_eq!(fingerprint(&masked), None);
     }
 
     #[test]
