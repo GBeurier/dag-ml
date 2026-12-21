@@ -198,6 +198,12 @@ pub fn validate_class_vocabulary_plan(plan: &ExecutionPlan) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn valid_probability_row(row: &[f64], class_count: usize) -> bool {
+    row.len() == class_count
+        && row.iter().all(|p| p.is_finite() && (0.0..=1.0).contains(p))
+        && (row.iter().sum::<f64>() - 1.0).abs() <= 1e-6
+}
+
 /// Check the declared class domain, order and prediction surface of a classifier.
 pub fn validate_classification_block(plan: &ExecutionPlan, block: &PredictionBlock) -> Result<()> {
     let Some(vocabulary) = classification_for_node(plan, &block.producer_node)? else {
@@ -211,7 +217,11 @@ pub fn validate_classification_block(plan: &ExecutionPlan, block: &PredictionBlo
             }
         }
         Some("probabilities") if block.target_names == vocabulary.probability_names() => {
-            if block.values.iter().any(|row| row.len() != vocabulary.class_labels.len() || row.iter().any(|p| !p.is_finite() || !(0.0..=1.0).contains(p)) || (row.iter().sum::<f64>() - 1.0).abs() > 1e-6) {
+            if block
+                .values
+                .iter()
+                .any(|row| !valid_probability_row(row, vocabulary.class_labels.len()))
+            {
                 return refuse("signed class probability columns require complete normalized distributions");
             }
         }

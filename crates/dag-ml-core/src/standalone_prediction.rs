@@ -28,6 +28,15 @@ use crate::conformal::{
 use crate::error::{DagMlError, Result};
 use crate::training::tcv1_fingerprint_without;
 
+#[path = "standalone_classification.rs"]
+mod classification;
+
+pub use classification::{
+    StandaloneClassificationPredictionBlockV1, StandaloneClassificationPredictionV1,
+    StandaloneClassificationProbabilitiesV1, STANDALONE_CLASSIFICATION_PREDICTION_PROFILE,
+    STANDALONE_CLASSIFICATION_PREDICTION_SCHEMA_VERSION,
+};
+
 pub const STANDALONE_REGRESSION_PREDICTION_SCHEMA_VERSION: u32 = 1;
 
 const RESULT_FINGERPRINT_FIELD: &str = "result_fingerprint";
@@ -149,12 +158,14 @@ impl StandaloneRegressionPredictionBlockV1 {
         }
         let target_count =
             validate_finite_matrix(&self.points, "point predictions", false).or_else(refuse)?;
-        validate_labels("target names", self.target_names.as_deref(), target_count)?;
+        validate_labels("target names", self.target_names.as_deref(), target_count)
+            .or_else(refuse)?;
         validate_labels(
             "sample labels",
             self.sample_labels.as_deref(),
             self.points.len(),
-        )?;
+        )
+        .or_else(refuse)?;
 
         let Some(calibration) = &self.calibration else {
             if supplied.is_some() {
@@ -424,12 +435,16 @@ where
     Option::deserialize(deserializer)
 }
 
-fn validate_labels(what: &str, labels: Option<&[String]>, expected: usize) -> Result<()> {
+fn validate_labels(
+    what: &str,
+    labels: Option<&[String]>,
+    expected: usize,
+) -> std::result::Result<(), String> {
     let Some(labels) = labels else {
         return Ok(());
     };
     if labels.len() != expected {
-        return refuse(format!(
+        return Err(format!(
             "{} {what} do not match the prediction shape, expected {expected}",
             labels.len()
         ));
@@ -437,12 +452,12 @@ fn validate_labels(what: &str, labels: Option<&[String]>, expected: usize) -> Re
     let mut seen = BTreeSet::new();
     for label in labels {
         if label.is_empty() || label.trim() != label || label.contains('\0') {
-            return refuse(format!(
+            return Err(format!(
                 "{what} must be non-empty, trimmed and without NUL, got {label:?}"
             ));
         }
         if !seen.insert(label) {
-            return refuse(format!("{what} must be unique, got {label:?} twice"));
+            return Err(format!("{what} must be unique, got {label:?} twice"));
         }
     }
     Ok(())
