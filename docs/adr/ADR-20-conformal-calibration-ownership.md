@@ -121,3 +121,39 @@ This ADR must land before native conformal Rust types, estimator outcomes, bundl
 binding exposure or public calibration entry points.
 
 > 2026-12-14 ownership update for DAG-ML 0.10. [Core](https://github.com/GBeurier/nirs4all-core) owns native controllers, binary inspection and numerical execution. The decision above records the architecture at the time.
+
+## Aligned binary64 arrays and fixed strata, 21 December 2026
+
+The aligned array profile in DAG-ML 0.13 covers the existing host use of
+split absolute residuals on a frozen regression predictor. The Rust and
+Python array APIs share these rules.
+
+- The caller supplies one row per physical sample after matching identities
+  and target columns. The caller retains the evidence for alignment, origin
+  disjointness and predictor identity. Array arithmetic alone cannot establish
+  any of those facts or attest a portable predictor.
+- A scalar marginal response has one column. Joint coverage uses one score
+  per row, the maximum absolute residual across that row's targets. The
+  retained scores preserve input order. Each coverage uses the exact decimal
+  rank in decision 7, with the unbounded small-sample policy.
+- Fixed strata use opaque keys declared before seeing calibration residuals.
+  Each stratum uses its own ordered subsequence of scores and its own sample
+  count. Its coverage statement requires exchangeability within that
+  stratum. A global radius cannot replace a missing stratum. Rehydration
+  checks each retained group against the global scores and row keys.
+- Points, residuals and finite endpoints use binary64 arithmetic. Finite
+  overflow is an error. A small radius may round both endpoints to the
+  point. Unbounded states stay tagged in Rust. Python may represent them
+  in memory as positive infinity for a radius and paired negative and
+  positive infinities for the bounds.
+- Coverage counts rows and includes both boundaries. A miss below in any
+  column takes precedence over a simultaneous miss above. Width and
+  interval score include every cell. Unbounded cells make their means
+  infinite and sort after finite widths for the median. Existing W0
+  summaries retain their separate all-finite reporting requirement.
+
+Qualification includes independent exact ranks on either side of rounding
+boundaries, noncontiguous unequal strata, simultaneous misses, unseen keys,
+small strata and rejection of permuted retained scores. The existing W0
+oracle, decimal package endpoints and standalone schema remain unchanged.
+This profile adds no calibration role to the scheduler or wire version.

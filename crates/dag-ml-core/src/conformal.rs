@@ -2,11 +2,13 @@
 //!
 //! This module implements split absolute-residual calibration, interval
 //! application, and interval metrics without owning predictors or feature
-//! buffers. It is intentionally a typed Rust surface only: persistence and
-//! binding contracts are added separately once their wire formats are frozen.
+//! buffers. The aligned binary64 array profile and the decimal predictor
+//! package share the rank kernel and interval diagnostics.
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+pub mod aligned;
 
 /// Largest calibration sample count accepted by the exact rank routine.
 ///
@@ -226,6 +228,21 @@ pub enum ConformalError {
 
     #[error("metric cell count exceeds the exact binary64 integer range")]
     MetricCountTooLarge,
+
+    #[error("aligned marginal calibration requires exactly one target column, got {actual}")]
+    MarginalTargetCount { actual: usize },
+
+    #[error("got {actual} group keys for {expected} rows")]
+    GroupKeyCount { expected: usize, actual: usize },
+
+    #[error("group key at row {row} must be non-empty")]
+    EmptyGroupKey { row: usize },
+
+    #[error("group key {group:?} at row {row} has no calibrated radius")]
+    UnknownGroup { row: usize, group: String },
+
+    #[error("radius of group {group:?} must be finite and non-negative")]
+    InvalidGroupRadius { group: String },
 }
 
 /// Validate a non-empty, strictly increasing list of finite binary64 coverages.
@@ -300,13 +317,7 @@ pub fn split_absolute_residual_quantiles(
 ) -> Result<Vec<SplitConformalQuantile>, ConformalError> {
     let target_count = validate_finite_matrix(residuals, "residuals", true)?;
     validate_conformal_coverages(coverages)?;
-    let sample_count =
-        u64::try_from(residuals.len()).map_err(|_| ConformalError::InvalidSampleCount {
-            sample_count: u64::MAX,
-        })?;
-    if sample_count > MAX_CONFORMAL_SAMPLE_COUNT {
-        return Err(ConformalError::InvalidSampleCount { sample_count });
-    }
+    let sample_count = conformal_sample_count(residuals.len())?;
 
     let score_count = match multi_target_policy {
         ConformalMultiTargetPolicy::Marginal => target_count,
@@ -338,26 +349,14 @@ pub fn split_absolute_residual_quantiles(
 
     let mut quantiles = Vec::with_capacity(coverages.len());
     for coverage in coverages.iter().copied() {
-        let rank = finite_sample_conformal_rank(sample_count, coverage)?;
-        let radii = if rank > sample_count {
-            match small_sample_policy {
-                ConformalSmallSamplePolicy::Error => {
-                    return Err(ConformalError::SmallSampleRank { rank, sample_count });
-                }
-                ConformalSmallSamplePolicy::Unbounded => {
-                    vec![ConformalRadius::Unbounded; score_count]
-                }
-            }
-        } else {
-            let index =
-                usize::try_from(rank - 1).map_err(|_| ConformalError::ArithmeticOverflow {
-                    operation: "quantile order-statistic index",
-                })?;
-            ordered_scores
-                .iter()
-                .map(|scores| ConformalRadius::Finite(scores[index]))
-                .collect()
-        };
+        let (rank, index) = conformal_order_statistic(sample_count, coverage)?;
+        if index.is_none() && small_sample_policy == ConformalSmallSamplePolicy::Error {
+            return Err(ConformalError::SmallSampleRank { rank, sample_count });
+        }
+        let radii = ordered_scores
+            .iter()
+            .map(|scores| calibrated_radius(index.map(|i| scores[i])))
+            .collect();
         quantiles.push(SplitConformalQuantile {
             coverage,
             rank,
@@ -365,6 +364,36 @@ pub fn split_absolute_residual_quantiles(
         });
     }
     Ok(quantiles)
+}
+
+fn conformal_sample_count(length: usize) -> Result<u64, ConformalError> {
+    let sample_count = u64::try_from(length).map_err(|_| ConformalError::InvalidSampleCount {
+        sample_count: u64::MAX,
+    })?;
+    if sample_count > MAX_CONFORMAL_SAMPLE_COUNT {
+        return Err(ConformalError::InvalidSampleCount { sample_count });
+    }
+    Ok(sample_count)
+}
+
+/// Return the one-indexed rank and its zero-based position in ascending
+/// scores. The position is `None` when the rank exceeds the sample count.
+fn conformal_order_statistic(
+    sample_count: u64,
+    coverage: f64,
+) -> Result<(u64, Option<usize>), ConformalError> {
+    let rank = finite_sample_conformal_rank(sample_count, coverage)?;
+    if rank > sample_count {
+        return Ok((rank, None));
+    }
+    let index = usize::try_from(rank - 1).map_err(|_| ConformalError::ArithmeticOverflow {
+        operation: "quantile order-statistic index",
+    })?;
+    Ok((rank, Some(index)))
+}
+
+fn calibrated_radius(value: Option<f64>) -> ConformalRadius {
+    value.map_or(ConformalRadius::Unbounded, ConformalRadius::Finite)
 }
 
 /// Apply calibrated radii to a finite multi-target prediction matrix.
@@ -436,6 +465,128 @@ pub fn regression_conformal_metrics(
     interval: &RegressionConformalInterval,
     multi_target_policy: ConformalMultiTargetPolicy,
 ) -> Result<Vec<RegressionConformalMetrics>, ConformalError> {
+    let mut measurements = interval_measurements(truth, interval, multi_target_policy)?;
+    let marginal = multi_target_policy == ConformalMultiTargetPolicy::Marginal;
+    measurements
+        .iter_mut()
+        .enumerate()
+        .map(|(index, evidence)| {
+            evidence.summarize(interval.coverage, marginal.then_some(index), false)
+        })
+        .collect()
+}
+
+#[derive(Default)]
+struct IntervalMeasurements {
+    n_samples: usize,
+    n_cells: usize,
+    below: usize,
+    above: usize,
+    finite_widths: Vec<f64>,
+    finite_scores: Vec<f64>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum IntervalPosition {
+    #[default]
+    Inside,
+    Above,
+    // A row missing the interval on both sides counts once, as below.
+    Below,
+}
+
+impl IntervalMeasurements {
+    fn record_row(&mut self, position: IntervalPosition) {
+        self.n_samples += 1;
+        match position {
+            IntervalPosition::Inside => {}
+            IntervalPosition::Below => self.below += 1,
+            IntervalPosition::Above => self.above += 1,
+        }
+    }
+
+    fn measure(
+        &mut self,
+        value: f64,
+        cell: RegressionIntervalCell,
+        scale: f64,
+    ) -> Result<IntervalPosition, ConformalError> {
+        self.n_cells += 1;
+        let RegressionIntervalCell::Finite { lower, upper } = cell else {
+            return Ok(IntervalPosition::Inside);
+        };
+        let width = checked_finite(upper - lower, "interval width")?;
+        let (position, distance) = if value < lower {
+            (IntervalPosition::Below, lower - value)
+        } else if value > upper {
+            (IntervalPosition::Above, value - upper)
+        } else {
+            (IntervalPosition::Inside, 0.0)
+        };
+        let penalty = checked_finite(
+            scale * checked_finite(distance, "interval miss distance")?,
+            "Winkler miss penalty",
+        )?;
+        self.finite_widths.push(width);
+        self.finite_scores
+            .push(checked_finite(width + penalty, "Winkler interval score")?);
+        Ok(position)
+    }
+
+    fn summarize(
+        &mut self,
+        coverage: f64,
+        target_index: Option<usize>,
+        include_mixed_median: bool,
+    ) -> Result<RegressionConformalMetrics, ConformalError> {
+        if self.n_cells == 0 || self.n_cells as u64 > MAX_EXACT_METRIC_COUNT {
+            return Err(ConformalError::MetricCountTooLarge);
+        }
+        let empirical_coverage =
+            (self.n_samples - self.below - self.above) as f64 / self.n_samples as f64;
+        let finite = self.finite_widths.len() == self.n_cells;
+        let mut summary = RegressionConformalMetrics {
+            target_index,
+            measurement_status: ConformalMeasurementStatus::Unbounded,
+            empirical_coverage,
+            coverage_gap: empirical_coverage - coverage,
+            mean_width: None,
+            median_width: None,
+            interval_score: None,
+        };
+        if !finite && !include_mixed_median {
+            return Ok(summary);
+        }
+        // Unbounded widths follow every finite width. Their implicit positions
+        // still count when locating both middle order statistics.
+        self.finite_widths.sort_by(f64::total_cmp);
+        let middle = self.n_cells / 2;
+        summary.median_width = self.finite_widths.get(middle).map(|&upper| {
+            if self.n_cells % 2 == 1 {
+                upper
+            } else {
+                finite_midpoint(self.finite_widths[middle - 1], upper)
+            }
+        });
+        if finite {
+            summary.measurement_status = ConformalMeasurementStatus::Finite;
+            summary.mean_width = Some(checked_mean(&self.finite_widths, "mean interval width")?);
+            summary.interval_score = Some(checked_mean(
+                &self.finite_scores,
+                "mean Winkler interval score",
+            )?);
+        }
+        Ok(summary)
+    }
+}
+
+/// Accumulate each cell once. Marginals count one observation per target,
+/// while a joint interval counts one observation per physical row.
+fn interval_measurements(
+    truth: &[Vec<f64>],
+    interval: &RegressionConformalInterval,
+    policy: ConformalMultiTargetPolicy,
+) -> Result<Vec<IntervalMeasurements>, ConformalError> {
     validate_conformal_coverages(&[interval.coverage])?;
     let target_count = validate_finite_matrix(truth, "truth", false)?;
     let interval_target_count = validate_interval_matrix(&interval.cells)?;
@@ -452,82 +603,28 @@ pub fn regression_conformal_metrics(
         });
     }
 
-    let alpha = 1.0 - interval.coverage;
-    let miss_scale = 2.0 / alpha;
-    let mut covered = Vec::with_capacity(truth.len());
-    let mut widths = Vec::with_capacity(truth.len());
-    let mut scores = Vec::with_capacity(truth.len());
-    for (row_index, (truth_row, interval_row)) in truth.iter().zip(&interval.cells).enumerate() {
-        let mut covered_row = Vec::with_capacity(target_count);
-        let mut width_row = Vec::with_capacity(target_count);
-        let mut score_row = Vec::with_capacity(target_count);
-        for (target, (value, cell)) in truth_row
-            .iter()
-            .copied()
-            .zip(interval_row.iter().copied())
-            .enumerate()
-        {
-            match cell {
-                RegressionIntervalCell::Unbounded => {
-                    covered_row.push(true);
-                    width_row.push(None);
-                    score_row.push(None);
-                }
-                RegressionIntervalCell::Finite { lower, upper } => {
-                    if !lower.is_finite() || !upper.is_finite() || lower > upper {
-                        return Err(ConformalError::InvalidIntervalCell {
-                            row: row_index,
-                            target,
-                        });
-                    }
-                    let width = checked_finite(upper - lower, "interval width")?;
-                    let miss_distance = if value < lower {
-                        lower - value
-                    } else if value > upper {
-                        value - upper
-                    } else {
-                        0.0
-                    };
-                    let penalty = checked_finite(
-                        miss_scale * checked_finite(miss_distance, "interval miss distance")?,
-                        "Winkler miss penalty",
-                    )?;
-                    let score = checked_finite(width + penalty, "Winkler interval score")?;
-                    covered_row.push(lower <= value && value <= upper);
-                    width_row.push(Some(width));
-                    score_row.push(Some(score));
-                }
+    let scale = 2.0 / (1.0 - interval.coverage);
+    let joint = policy == ConformalMultiTargetPolicy::JointMax;
+    let count = if joint { 1 } else { target_count };
+    let mut evidence: Vec<_> = (0..count)
+        .map(|_| IntervalMeasurements::default())
+        .collect();
+    for (row, cells) in truth.iter().zip(&interval.cells) {
+        let mut row_position = IntervalPosition::Inside;
+        for (target, (&value, &cell)) in row.iter().zip(cells).enumerate() {
+            let measures = &mut evidence[if joint { 0 } else { target }];
+            let position = measures.measure(value, cell, scale)?;
+            if joint {
+                row_position = row_position.max(position);
+            } else {
+                measures.record_row(position);
             }
         }
-        covered.push(covered_row);
-        widths.push(width_row);
-        scores.push(score_row);
+        if joint {
+            evidence[0].record_row(row_position);
+        }
     }
-
-    match multi_target_policy {
-        ConformalMultiTargetPolicy::Marginal => (0..target_count)
-            .map(|target| {
-                summarize_metrics(
-                    interval.coverage,
-                    covered.iter().map(|row| row[target]).collect(),
-                    widths.iter().map(|row| row[target]).collect(),
-                    scores.iter().map(|row| row[target]).collect(),
-                    Some(target),
-                )
-            })
-            .collect(),
-        ConformalMultiTargetPolicy::JointMax => summarize_metrics(
-            interval.coverage,
-            covered
-                .iter()
-                .map(|row| row.iter().all(|value| *value))
-                .collect(),
-            widths.iter().flatten().copied().collect(),
-            scores.iter().flatten().copied().collect(),
-            None,
-        )
-        .map(|summary| vec![summary]),
-    }
+    Ok(evidence)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1016,63 +1113,6 @@ pub(crate) fn validate_quantiles(
         }
     }
     Ok(())
-}
-
-fn summarize_metrics(
-    coverage: f64,
-    covered: Vec<bool>,
-    widths: Vec<Option<f64>>,
-    scores: Vec<Option<f64>>,
-    target_index: Option<usize>,
-) -> Result<RegressionConformalMetrics, ConformalError> {
-    let count = u64::try_from(covered.len()).map_err(|_| ConformalError::MetricCountTooLarge)?;
-    if count == 0 || count > MAX_EXACT_METRIC_COUNT {
-        return Err(ConformalError::MetricCountTooLarge);
-    }
-    let measurement_count =
-        u64::try_from(widths.len()).map_err(|_| ConformalError::MetricCountTooLarge)?;
-    if measurement_count == 0
-        || measurement_count > MAX_EXACT_METRIC_COUNT
-        || widths.len() != scores.len()
-    {
-        return Err(ConformalError::MetricCountTooLarge);
-    }
-    let covered_count = u64::try_from(covered.iter().filter(|value| **value).count())
-        .map_err(|_| ConformalError::MetricCountTooLarge)?;
-    let empirical_coverage = (covered_count as f64) / (count as f64);
-    let coverage_gap = empirical_coverage - coverage;
-    if widths.iter().chain(&scores).any(Option::is_none) {
-        return Ok(RegressionConformalMetrics {
-            target_index,
-            measurement_status: ConformalMeasurementStatus::Unbounded,
-            empirical_coverage,
-            coverage_gap,
-            mean_width: None,
-            median_width: None,
-            interval_score: None,
-        });
-    }
-
-    let mut finite_widths = widths.into_iter().flatten().collect::<Vec<_>>();
-    let finite_scores = scores.into_iter().flatten().collect::<Vec<_>>();
-    finite_widths.sort_by(f64::total_cmp);
-    let mean_width = checked_mean(&finite_widths, "mean interval width")?;
-    let interval_score = checked_mean(&finite_scores, "mean Winkler interval score")?;
-    let middle = finite_widths.len() / 2;
-    let median_width = if finite_widths.len() % 2 == 1 {
-        finite_widths[middle]
-    } else {
-        finite_midpoint(finite_widths[middle - 1], finite_widths[middle])
-    };
-    Ok(RegressionConformalMetrics {
-        target_index,
-        measurement_status: ConformalMeasurementStatus::Finite,
-        empirical_coverage,
-        coverage_gap,
-        mean_width: Some(mean_width),
-        median_width: Some(median_width),
-        interval_score: Some(interval_score),
-    })
 }
 
 fn checked_mean(values: &[f64], operation: &'static str) -> Result<f64, ConformalError> {
