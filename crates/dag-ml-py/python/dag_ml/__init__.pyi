@@ -23,6 +23,9 @@ def count_template(
     template: Any, *, profile: str, seed: int | None = ..., entropy: int | None = ...,
 ) -> int: ...
 def probability_classes(probabilities: Any) -> list[int]: ...
+def reduce_predictions_across_branches(
+    branch_blocks: Sequence[dict[str, Any]], merge_node: str, *, weights: Sequence[float] | None = ...,
+) -> dict[str, Any]: ...
 def reduce_stacking_predictions(
     values: Sequence[Any],
     aggregate: Literal["mean", "weighted_mean", "proba_mean"],

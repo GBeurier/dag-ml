@@ -377,6 +377,25 @@ fn aggregate_regression_diagnostics(
         .map_err(py_core_error)
 }
 
+#[pyfunction(signature = (branch_blocks_json, merge_node, *, weights=None))]
+fn reduce_predictions_across_branches_from_json<'py>(
+    py: Python<'py>,
+    branch_blocks_json: &str,
+    merge_node: &str,
+    weights: Option<Vec<f64>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    use dag_ml_core::{NodeId, PredictionBlock};
+
+    let blocks: Vec<PredictionBlock> =
+        strict_json_input(branch_blocks_json).map_err(py_serde_error)?;
+    let merge_node = NodeId::new(merge_node).map_err(py_core_error)?;
+    let reduced =
+        dag_ml_core::reduce_predictions_across_branches(&blocks, weights.as_deref(), &merge_node)
+            .map_err(py_core_error)?;
+    pythonize::pythonize(py, &reduced)
+        .map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))
+}
+
 /// Choose the input to a reporting diagnostic independently of CV ranking.
 #[pyfunction]
 fn validation_diagnostic_plan(
@@ -1039,6 +1058,10 @@ fn _dag_ml(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
         module
     )?)?;
     module.add_function(wrap_pyfunction!(aggregate_regression_diagnostics, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        reduce_predictions_across_branches_from_json,
+        module
+    )?)?;
     module.add_function(wrap_pyfunction!(stacking_fold_weights_json, module)?)?;
     module.add_function(wrap_pyfunction!(align_named_source_rows_json, module)?)?;
     module.add_function(wrap_pyfunction!(

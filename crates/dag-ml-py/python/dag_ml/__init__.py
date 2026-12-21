@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import secrets
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from os import PathLike
 from pathlib import Path
 from typing import Any
@@ -81,6 +81,9 @@ from ._dag_ml import (
 )
 from ._dag_ml import (
     align_named_source_rows_json as _native_align_named_source_rows_json,
+)
+from ._dag_ml import (
+    reduce_predictions_across_branches_from_json as _native_reduce_predictions_across_branches_from_json,
 )
 from ._dag_ml import (
     attach_predict_cohort_to_envelope_json as _native_attach_predict_cohort_to_envelope_json,
@@ -1342,6 +1345,24 @@ def align_named_source_rows(request: Any) -> dict[str, Any]:
     return json.loads(_native_align_named_source_rows_json(_coerce_json(request)))
 
 
+def reduce_predictions_across_branches(
+    branch_blocks: Sequence[dict[str, Any]],
+    merge_node: str,
+    *,
+    weights: Sequence[float] | None = None,
+) -> dict[str, Any]:
+    """Fuse prediction blocks within one partition and fold by sample ID.
+
+    Weights follow the branch order. Each sample is averaged over its covering
+    branches, with the output sample IDs in first-seen order.
+    """
+    if not isinstance(branch_blocks, Sequence) or isinstance(branch_blocks, (str, bytes)):
+        raise TypeError("branch_blocks must be a sequence of prediction block dictionaries")
+    return _native_reduce_predictions_across_branches_from_json(
+        _coerce_json(list(branch_blocks)), merge_node, weights=weights,
+    )
+
+
 def build_execution_plan(
     plan_id: str,
     graph: Any,
@@ -1658,6 +1679,7 @@ __all__ = [
     "aggregate_regression_diagnostics",
     "probability_classes",
     "project_classification_diagnostics",
+    "reduce_predictions_across_branches",
     "reduce_stacking_predictions",
     "conformal_score_quantiles",
     "calibrate_aligned_conformal",
