@@ -1913,6 +1913,24 @@ fn stacking_coordinates_align_every_delivery_without_repeating_values() {
     );
     deliver(&mut fit, ":test", PredictionPartition::Test, &external);
     let coordinates = build(Phase::FitCv, &fit).unwrap();
+    let groups = stacking_deliveries(&meta, &Phase::FitCv, &fit).unwrap();
+    let dense = dense_stacking_matrix(&meta, Oof, &groups[&Oof], &fold.train_sample_ids).unwrap();
+    assert_eq!((dense.rows, dense.cols), (4, 5));
+    assert!(dense_stacking_matrix(&meta, Refit, &groups[&Oof], &fold.train_sample_ids).is_err());
+    let mut masked = fit.clone();
+    for spec in masked.values_mut() {
+        spec.feature_validity_masks =
+            Some(vec![vec![true; spec.prediction_width]; spec.values.len()]);
+        spec.source_presence = Some(vec![true; spec.values.len()]);
+    }
+    let groups = stacking_deliveries(&meta, &Phase::FitCv, &masked).unwrap();
+    assert!(
+        dense_stacking_matrix(&meta, Oof, &groups[&Oof], &fold.train_sample_ids)
+            .unwrap_err()
+            .to_string()
+            .contains("masked")
+    );
+
     for (delivery, suffix, count) in [(Oof, "", 4), (Outer, ":outer", 2), (Test, ":test", 2)] {
         assert_eq!(
             json!(coordinates[&delivery]),
@@ -2002,4 +2020,96 @@ fn stacking_coordinates_align_every_delivery_without_repeating_values() {
         .unwrap_err()
         .to_string()
         .contains("unsupported suffix"));
+}
+
+#[test]
+fn dense_stacking_preserves_producer_order_and_sample_identity() {
+    fn sample_ids() -> Vec<SampleId> {
+        vec![
+            SampleId::new("sample:1").unwrap(),
+            SampleId::new("sample:2").unwrap(),
+        ]
+    }
+
+    fn prediction(producer: &str, values: Vec<Vec<f64>>) -> PredictionInputSpec {
+        PredictionInputSpec {
+            producer_node: NodeId::new(producer).unwrap(),
+            source_port: "oof".to_string(),
+            target_port: "oof".to_string(),
+            partition: PredictionPartition::Validation,
+            prediction_level: PredictionLevel::Sample,
+            fold_id: None,
+            fold_ids: Vec::new(),
+            unit_ids: sample_ids()
+                .into_iter()
+                .map(PredictionUnitId::Sample)
+                .collect(),
+            sample_ids: sample_ids(),
+            values,
+            feature_validity_masks: None,
+            source_presence: None,
+            prediction_width: 1,
+            target_names: vec!["y".to_string()],
+        }
+    }
+
+    let node = NodeId::new("model:meta").unwrap();
+    let a = prediction("model:a", vec![vec![10.0], vec![20.0]]);
+    let z = prediction("model:z", vec![vec![30.0], vec![40.0]]);
+    let matrix = |a: &PredictionInputSpec| {
+        let inputs = BTreeMap::from([("model:z.oof", &z), ("model:a.oof", a)]);
+        dense_stacking_matrix(&node, StackingDelivery::Oof, &inputs, &sample_ids())
+    };
+    let aligned = matrix(&a).unwrap();
+    assert_eq!(aligned.rows, 2);
+    assert_eq!(aligned.cols, 2);
+    assert_eq!(aligned.values, vec![10.0, 30.0, 20.0, 40.0]);
+
+    let mut masked = a.clone();
+    masked.values[1][0] = 0.0;
+    masked.feature_validity_masks = Some(vec![vec![true], vec![false]]);
+    masked.source_presence = Some(vec![true, false]);
+    assert!(matrix(&masked).unwrap_err().to_string().contains("masked"));
+
+    // Both refit deliveries coexist. Only the Test delivery is sent to the
+    // refitted predictor. Its row order may differ between base predictors.
+    let mut held_a = a.clone();
+    let mut held_z = z.clone();
+    for source in [&mut held_a, &mut held_z] {
+        source.partition = PredictionPartition::Test;
+        source.sample_ids = ["h2", "h1"].map(|s| SampleId::new(s).unwrap()).to_vec();
+        source.unit_ids = source
+            .sample_ids
+            .iter()
+            .cloned()
+            .map(PredictionUnitId::Sample)
+            .collect();
+    }
+    held_a.values = vec![vec![1.0], vec![2.0]];
+    held_z.values = vec![vec![4.0], vec![3.0]];
+    held_z.sample_ids.reverse();
+    held_z.unit_ids.reverse();
+    let inputs = BTreeMap::from([
+        ("model:a.oof".to_owned(), a.clone()),
+        ("model:z.oof".to_owned(), z.clone()),
+        ("model:a.oof:refit".to_owned(), held_a),
+        ("model:z.oof:refit".to_owned(), held_z),
+    ]);
+    let groups = stacking_deliveries(&node, &Phase::Refit, &inputs).unwrap();
+    let refit = &groups[&StackingDelivery::Refit];
+    let ids = &refit.values().next().unwrap().sample_ids;
+    let matrix_test = dense_stacking_matrix(&node, StackingDelivery::Refit, refit, ids).unwrap();
+    assert_eq!(matrix_test.values, vec![1.0, 3.0, 2.0, 4.0]);
+
+    // A bare ID swap contradicts the supplied unit identities.
+    let mut permuted = a;
+    permuted.sample_ids.reverse();
+    assert!(matrix(&permuted).is_err());
+    // A consistent permutation is valid and must preserve coefficients.
+    permuted.unit_ids.reverse();
+    permuted.values.reverse();
+    assert_eq!(matrix(&permuted).unwrap(), aligned);
+    permuted.sample_ids[1] = SampleId::new("foreign").unwrap();
+    permuted.unit_ids[1] = PredictionUnitId::Sample(permuted.sample_ids[1].clone());
+    assert!(matrix(&permuted).is_err());
 }

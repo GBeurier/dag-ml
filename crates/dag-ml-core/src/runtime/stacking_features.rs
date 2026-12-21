@@ -62,7 +62,121 @@ pub struct StackingSource {
     pub column: Option<usize>,
 }
 
-type DeliveryInputs<'a> = BTreeMap<&'a str, &'a PredictionInputSpec>;
+/// Inputs in canonical unsuffixed producer/port order for a single delivery.
+pub type DeliveryInputs<'a> = BTreeMap<&'a str, &'a PredictionInputSpec>;
+
+/// Resolve the phase's typed deliveries without cloning prediction buffers.
+/// A fitted node receives exactly the same sources on its off-fold deliveries.
+pub fn stacking_deliveries<'a>(
+    node: &NodeId,
+    phase: &Phase,
+    inputs: &'a BTreeMap<String, PredictionInputSpec>,
+) -> Result<BTreeMap<StackingDelivery, DeliveryInputs<'a>>> {
+    use StackingDelivery::*;
+    let invalid = |why: &str| {
+        DagMlError::OofValidation(format!(
+            "stacking node `{node}` in {}: {why}",
+            phase.as_str()
+        ))
+    };
+    let allowed: &[StackingDelivery] = match phase {
+        Phase::FitCv => &[Oof, Outer, Test],
+        Phase::Refit => &[Oof, Refit],
+        Phase::Predict => &[Predict],
+        _ => return Err(invalid("unexpected stacking phase")),
+    };
+    let mut groups = BTreeMap::<_, DeliveryInputs>::new();
+    for (key, source) in inputs {
+        let delivery = StackingDelivery::from_input(key, source)?;
+        if !allowed.contains(&delivery) {
+            return Err(invalid("unexpected stacking delivery"));
+        }
+        let base = &key[..key.len() - delivery.suffix().len()];
+        groups.entry(delivery).or_default().insert(base, source);
+    }
+    let first = groups
+        .get(&allowed[0])
+        .ok_or_else(|| invalid("missing primary stacking delivery"))?;
+    if *phase == Phase::FitCv && !groups.contains_key(&Outer) {
+        return Err(invalid("missing outer validation delivery"));
+    }
+    for (&delivery, group) in &groups {
+        if group.keys().ne(first.keys()) {
+            return Err(invalid("source set changed across stacking deliveries"));
+        }
+        // Controllers bind the rest of each delivery to this same cohort.
+        if matches!(delivery, Test | Refit) {
+            let train: BTreeSet<_> = first.values().next().unwrap().sample_ids.iter().collect();
+            let ids = &group.values().next().unwrap().sample_ids;
+            if ids.iter().any(|id| train.contains(id)) {
+                return Err(invalid("test delivery overlaps stacking fit samples"));
+            }
+        }
+        for (base, source) in group {
+            let original = first[base];
+            if source.producer_node != original.producer_node
+                || source.source_port != original.source_port
+                || source.prediction_width != original.prediction_width
+                || source.target_names != original.target_names
+                || source.source_presence.is_some() != original.source_presence.is_some()
+            {
+                return Err(invalid("feature schema changed across stacking deliveries"));
+            }
+            if source.target_names.iter().collect::<BTreeSet<_>>().len()
+                != source.target_names.len()
+            {
+                return Err(invalid("duplicate prediction column name"));
+            }
+        }
+    }
+    Ok(groups)
+}
+
+/// Materialize complete numeric columns in the requesting provider's row order.
+/// This API uses canonical producer order. Consumers of an explicit ordered
+/// layout must follow `NodeTask.stacking_features` instead. Masked features
+/// require a controller with an explicit availability policy.
+pub fn dense_stacking_matrix(
+    node: &NodeId,
+    delivery: StackingDelivery,
+    sources: &DeliveryInputs<'_>,
+    sample_ids: &[SampleId],
+) -> Result<NumericMatrix> {
+    let inputs = sources.values().copied().collect::<Vec<_>>();
+    let permutations = prediction_row_indices(node, &inputs, sample_ids, delivery.partition())?;
+    let overflow =
+        || DagMlError::OofValidation(format!("stacking matrix size overflow at `{node}`"));
+    let mut cols = 0usize;
+    for input in &inputs {
+        if input.source_presence.is_some() {
+            return Err(DagMlError::OofValidation(format!(
+                "dense stacking node `{node}` cannot consume masked sources"
+            )));
+        }
+        if !input.unit_ids.is_empty()
+            && (input.unit_ids.len() != input.sample_ids.len()
+                || input.unit_ids.iter().zip(&input.sample_ids).any(
+                    |(unit, sample)| !matches!(unit, PredictionUnitId::Sample(id) if id == sample),
+                ))
+        {
+            return Err(DagMlError::OofValidation(format!(
+                "stacking node `{node}` has inconsistent sample and unit IDs"
+            )));
+        }
+        cols = cols
+            .checked_add(input.prediction_width)
+            .ok_or_else(overflow)?;
+    }
+    let rows = sample_ids.len();
+    let mut values = Vec::with_capacity(rows.checked_mul(cols).ok_or_else(overflow)?);
+    for row in 0..rows {
+        for (input, indices) in inputs.iter().zip(&permutations) {
+            let at = indices.get(row).copied().unwrap_or(row);
+            values.extend_from_slice(&input.values[at]);
+        }
+    }
+    Ok(NumericMatrix { rows, cols, values })
+}
 
 fn ordered_keys<'a>(
     node: &NodeSpec,
@@ -177,24 +291,15 @@ pub(crate) fn stacking_features_for_task(
         Some(value) if value == "binary_second_multiclass_first" => true,
         Some(_) => return Err(invalid("unsupported stacking column projection")),
     };
-    let allowed: &[StackingDelivery] = match scope.phase {
-        Phase::FitCv => &[Oof, Outer, Test],
-        Phase::Refit => &[Oof, Refit],
-        Phase::Predict => &[Predict],
-        _ => return Ok(BTreeMap::new()),
-    };
-    let mut groups = BTreeMap::<_, DeliveryInputs>::new();
-    for (key, source) in inputs {
-        let delivery = StackingDelivery::from_input(key, source)?;
-        if !allowed.contains(&delivery) {
-            return Err(invalid("unexpected stacking delivery"));
-        }
-        let base = &key[..key.len() - delivery.suffix().len()];
-        groups.entry(delivery).or_default().insert(base, source);
+    if !matches!(scope.phase, Phase::FitCv | Phase::Refit | Phase::Predict) {
+        return Ok(BTreeMap::new());
     }
-    let first = groups
-        .get(&allowed[0])
-        .ok_or_else(|| invalid("missing primary stacking delivery"))?;
+    let groups = stacking_deliveries(&node.id, &scope.phase, inputs)?;
+    let first = &groups[&if scope.phase == Phase::Predict {
+        Predict
+    } else {
+        Oof
+    }];
     let keys = ordered_keys(node, nodes, first)?;
     let primary_ids = &first[keys[0]].sample_ids;
     if scope.phase == Phase::FitCv {
@@ -231,34 +336,11 @@ pub(crate) fn stacking_features_for_task(
     }
     let mut features = BTreeMap::new();
     for (&delivery, group) in &groups {
-        if group.keys().ne(first.keys()) {
-            return Err(invalid("source set changed across stacking deliveries"));
-        }
         let sources: Vec<_> = keys.iter().map(|key| group[key]).collect();
         let ids = &sources[0].sample_ids;
-        if matches!(delivery, Test | Refit) {
-            let train: BTreeSet<_> = primary_ids.iter().collect();
-            if ids.iter().any(|id| train.contains(id)) {
-                return Err(invalid("test delivery overlaps stacking fit samples"));
-            }
-        }
         let permutations = prediction_row_indices(&node.id, &sources, ids, delivery.partition())?;
         let mut refs = Vec::with_capacity(keys.len());
         for ((key, source), row_indices) in keys.iter().zip(sources).zip(permutations) {
-            let original = first[key];
-            if source.producer_node != original.producer_node
-                || source.source_port != original.source_port
-                || source.prediction_width != original.prediction_width
-                || source.target_names != original.target_names
-                || source.source_presence.is_some() != original.source_presence.is_some()
-            {
-                return Err(invalid("feature schema changed across stacking deliveries"));
-            }
-            if source.target_names.iter().collect::<BTreeSet<_>>().len()
-                != source.target_names.len()
-            {
-                return Err(invalid("duplicate prediction column name"));
-            }
             if project && source.source_presence.is_some() {
                 return Err(invalid(
                     "masked inputs cannot be projected as class probabilities",
