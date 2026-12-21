@@ -1,3 +1,6 @@
+mod python_random;
+pub mod template;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};

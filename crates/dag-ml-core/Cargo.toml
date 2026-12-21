@@ -18,7 +18,7 @@ serde.workspace = true
 serde_ignored.workspace = true
 serde_json.workspace = true
 yaml_serde.workspace = true
-indexmap.workspace = true
+indexmap = { workspace = true, features = ["serde"] }
 sha2.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
