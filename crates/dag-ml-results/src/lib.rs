@@ -30,8 +30,10 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 mod score_links;
+mod units;
 pub use score_links::{
     ScoreLink, ScoreLinks, ScorePurpose, SCORE_LINKS_SCHEMA, SCORE_LINKS_V2_SCHEMA,
+    SCORE_LINKS_V3_SCHEMA,
 };
 mod summaries;
 pub use summaries::LinkedScoreSummary;
@@ -119,6 +121,9 @@ pub struct NativePredictionRow {
     /// Exact report identities for the primary and contextual scores.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub score_links: Option<ScoreLinks>,
+    /// Points on the declared independent-unit axis, beside the physical sample rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub independent_units: Option<dag_ml_core::OofAverageBlock>,
     /// Metric name for this row.
     pub metric: String,
     /// Task type for this row.
@@ -170,11 +175,14 @@ pub fn read_native_results(run_dir: impl AsRef<Path>) -> Result<NativeResultsVie
         &run_dir.join(PREDICTIONS_FILENAME),
         manifest.get("score_links").is_some(),
         score_links::has_target_mask(&manifest),
+        manifest.get("independent_units").is_some(),
     )?;
     for row in &predictions {
         validate_prediction_row(row)?;
     }
-    score_links::validate(&manifest, &score_set, &predictions)?;
+    if let Some(units) = score_links::validate(&manifest, &score_set, &predictions)? {
+        units.check_rows(&predictions)?;
+    }
     Ok(NativeResultsView {
         manifest,
         score_set,
@@ -198,7 +206,7 @@ pub fn write_native_results(
     run_dir: impl AsRef<Path>,
     manifest: Value,
     score_set: Value,
-    predictions: Vec<NativePredictionRow>,
+    mut predictions: Vec<NativePredictionRow>,
 ) -> Result<()> {
     let run_dir = run_dir.as_ref();
     if !run_dir.is_dir() {
@@ -224,7 +232,9 @@ pub fn write_native_results(
         validate_prediction_row(row)?;
     }
 
-    score_links::validate(&manifest, &score_set, &predictions)?;
+    if let Some(units) = score_links::validate(&manifest, &score_set, &predictions)? {
+        units.attach(&mut predictions)?;
+    }
     let reservation = run_dir.join(WRITER_RESERVATION_FILENAME);
     let mut reservation_file = OpenOptions::new()
         .write(true)
@@ -443,6 +453,14 @@ fn write_prediction_rows(path: &Path, rows: &[NativePredictionRow], masked: bool
         }
         columns.push(Arc::new(builder.finish()));
     }
+    if rows.iter().any(|row| row.independent_units.is_some()) {
+        fields.push(Field::new("independent_units", DataType::Utf8, false));
+        columns.push(Arc::new(StringArray::from_iter_values(rows.iter().map(
+            |row| {
+                serde_json::to_string(&row.independent_units).expect("unit blocks must serialize")
+            },
+        ))));
+    }
 
     let schema = Arc::new(Schema::new(fields));
     let batch = RecordBatch::try_new(Arc::clone(&schema), columns)
@@ -529,11 +547,19 @@ fn read_json(path: impl AsRef<Path>, label: &str) -> Result<Value> {
 
 fn validate_manifest(manifest: &Value) -> Result<()> {
     let manifest = required_object(manifest, "manifest")?;
-    if manifest
-        .get("score_links")
-        .is_some_and(|value| value != SCORE_LINKS_SCHEMA && value != SCORE_LINKS_V2_SCHEMA)
-    {
+    if manifest.get("score_links").is_some_and(|value| {
+        value != SCORE_LINKS_SCHEMA
+            && value != SCORE_LINKS_V2_SCHEMA
+            && value != SCORE_LINKS_V3_SCHEMA
+    }) {
         return Err(validation("unsupported manifest.score_links profile"));
+    }
+    if (manifest.get("score_links").and_then(Value::as_str) == Some(SCORE_LINKS_V3_SCHEMA))
+        != manifest.get("independent_units").is_some()
+    {
+        return Err(validation(
+            "independent_units requires the linked V3 profile",
+        ));
     }
     let schema_version = required_i64(manifest, "schema_version", "manifest")?;
     if schema_version != NATIVE_RESULTS_SCHEMA_VERSION {
@@ -577,6 +603,7 @@ fn read_prediction_rows(
     path: &Path,
     linked: bool,
     masked: bool,
+    units: bool,
 ) -> Result<Vec<NativePredictionRow>> {
     let file = File::open(path)?;
     let builder = ParquetRecordBatchReaderBuilder::try_new(file)
@@ -591,6 +618,16 @@ fn read_prediction_rows(
             "manifest.score_links and Parquet y_true_mask column disagree",
         ));
     }
+    if builder
+        .schema()
+        .column_with_name("independent_units")
+        .is_some()
+        != units
+    {
+        return Err(validation(
+            "manifest and Parquet independent_units column disagree",
+        ));
+    }
     let reader = builder
         .build()
         .map_err(|error| validation(format!("predictions.parquet cannot be read: {error}")))?;
@@ -601,7 +638,7 @@ fn read_prediction_rows(
             validation(format!("predictions.parquet has an invalid batch: {error}"))
         })?;
         for row in 0..batch.num_rows() {
-            rows.push(read_prediction_row(&batch, row, linked, masked)?);
+            rows.push(read_prediction_row(&batch, row, linked, masked, units)?);
         }
     }
     Ok(rows)
@@ -612,6 +649,7 @@ fn read_prediction_row(
     row: usize,
     linked: bool,
     masked: bool,
+    units: bool,
 ) -> Result<NativePredictionRow> {
     let y_true = required_list_f64(batch, "y_true", row)?;
     // Only the empty list encodes "no mask"; score_links::validate checks the rest.
@@ -706,6 +744,12 @@ fn read_prediction_row(
                     validation(format!("invalid prediction score_links: {error}"))
                 })?,
             )
+        } else {
+            None
+        },
+        independent_units: if units {
+            serde_json::from_str(&required_string_column(batch, "independent_units", row)?)
+                .map_err(|error| validation(format!("invalid independent-unit block: {error}")))?
         } else {
             None
         },
@@ -1518,12 +1562,91 @@ mod tests {
         header["score_links"] = json!(super::SCORE_LINKS_V2_SCHEMA);
         fixture.write_manifest(&header);
         assert_validation(read_native_results(fixture.path()), "column disagree");
-        header["score_links"] = json!("dag-ml.score-links.v3");
+        header["score_links"] = json!("dag-ml.score-links.v4");
         fixture.write_manifest(&header);
         assert_validation(
             read_native_results(fixture.path()),
             "unsupported manifest.score_links",
         );
+    }
+
+    fn unit_view(fixture: &Fixture) -> super::NativeResultsView {
+        let mut view = masked_view(fixture);
+        let link = json!({"kind":"relation_metadata","key":"independent_unit_id"});
+        view.manifest["score_links"] = json!(super::SCORE_LINKS_V3_SCHEMA);
+        view.manifest["independent_units"] = json!({
+            "policy":{"aggregation_level":"group","selection_metric_level":"group",
+                "grouping_key":link, "method":"mean"},
+            "unit_by_sample":{"s1":"leaf.1","s2":"leaf.1"}
+        });
+        view.predictions[0].val_score = Some(0.9);
+        view.predictions[0].scores = json!({"val":{"rmse":0.9}}).as_object().unwrap().clone();
+        let reports = view.score_set["reports"].as_array_mut().unwrap();
+        reports[0]["metrics"] = json!({"rmse":0.9});
+        let mut group = reports[0].clone();
+        group["level"] = json!("group");
+        group["grouping_key"] = link;
+        group["row_count"] = json!(1);
+        group["metrics"] = json!({"rmse":0.5});
+        reports.push(group);
+        view.manifest["score_set_hash"] = json!(score_set_hash(&view.score_set));
+        view
+    }
+
+    #[test]
+    fn group_selection_preserves_the_physical_axis_and_masked_truth() {
+        let fixture = Fixture::new();
+        let view = unit_view(&fixture);
+        let output = fixture.path().join("units");
+        fs::create_dir(&output).unwrap();
+        write_native_results(&output, view.manifest, view.score_set, view.predictions).unwrap();
+        let view = read_native_results(&output).unwrap();
+        let row = &view.predictions[0];
+        assert_eq!(row.y_pred, [0.1, 0.9]);
+        assert_eq!(row.val_score, Some(0.9));
+        assert_eq!(row.y_true_mask.as_deref(), Some([true, false].as_slice()));
+        let unit = row.independent_units.as_ref().unwrap();
+        assert_eq!(unit.predictions.values, [vec![0.5]]);
+        assert_eq!(unit.y_true.values, [vec![1.0]]);
+        let summaries = view.linked_score_summaries().unwrap();
+        assert_eq!(summaries[0].selection_val_score, Some(0.5));
+        assert_eq!(summaries[0].selection_basis, "oof");
+        assert_eq!(
+            summaries[0].selection_level,
+            Some(dag_ml_core::PredictionLevel::Group)
+        );
+    }
+
+    #[test]
+    fn refuse_incomplete_units_ambiguous_evidence_or_fallback_to_sample_selection() {
+        let fixture = Fixture::new();
+        let check = |mut view: super::NativeResultsView, detail: &str| {
+            view.manifest["score_set_hash"] = json!(score_set_hash(&view.score_set));
+            assert_validation(
+                write_native_results(
+                    fixture.path(),
+                    view.manifest,
+                    view.score_set,
+                    view.predictions,
+                ),
+                detail,
+            );
+        };
+        let mut view = unit_view(&fixture);
+        view.manifest["independent_units"]["unit_by_sample"]["extra"] = json!("leaf.2");
+        check(view, "membership must cover");
+        let mut view = unit_view(&fixture);
+        view.score_set["reports"].as_array_mut().unwrap().pop();
+        check(view, "missing matching group report");
+        let mut view = unit_view(&fixture);
+        view.manifest["independent_units"]["policy"]["method"] = json!("vote");
+        check(view, "target axis or task");
+        let mut view = unit_view(&fixture);
+        view.manifest["independent_units"]["policy"]["selection_metric_level"] = json!("sample");
+        check(view, "explicit Group selection");
+        let mut view = unit_view(&fixture);
+        view.manifest["independent_units"]["unit_by_sample"]["s2"] = json!("leaf.2");
+        check(view, "stored group points disagree");
     }
 
     /// The linked fixture with its second validation target hidden.
@@ -1608,7 +1731,9 @@ mod tests {
         assert_validation(read_native_results(&output), "y_true_mask column disagree");
         rewrite_profile(None);
         assert_validation(read_native_results(&output), "score_links column disagree");
-        rewrite_profile(Some("dag-ml.score-links.v3"));
+        rewrite_profile(Some(super::SCORE_LINKS_V3_SCHEMA));
+        assert_validation(read_native_results(&output), "independent_units");
+        rewrite_profile(Some("dag-ml.score-links.v4"));
         assert_validation(
             read_native_results(&output),
             "unsupported manifest.score_links",

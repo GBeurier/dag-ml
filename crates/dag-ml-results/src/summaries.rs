@@ -2,8 +2,9 @@
 //! the displayed primary scores; nothing is rescored, ranked or selected.
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::units::UnitEvidence;
 use dag_ml_core::oof::PredictionPartition;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -38,6 +39,9 @@ pub struct LinkedScoreSummary {
     pub selection_val_score: Option<f64>,
     /// Origin of the selection score: `oof`, `macro`, `single_fold` or `none`.
     pub selection_basis: &'static str,
+    /// Explicit statistical axis used for selection when it differs from the physical rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection_level: Option<dag_ml_core::PredictionLevel>,
     /// Ordered validation observations, targets and weights by fold, when recorded in full.
     pub validation_fingerprint: Option<String>,
 }
@@ -65,14 +69,21 @@ impl NativeResultsView {
             );
             groups.entry(key).or_default().push((row, link));
         }
+        let units = if self.manifest.get("independent_units").is_some() {
+            let scores = dag_ml_core::ScoreSet::deserialize(&self.score_set)
+                .map_err(|error| validation(format!("invalid selection reports: {error}")))?;
+            UnitEvidence::from_scores(&self.manifest, scores)?
+        } else {
+            None
+        };
         groups
             .into_iter()
-            .map(|(key, rows)| summarize(key, &rows))
+            .map(|(key, rows)| summarize(key, &rows, units.as_ref()))
             .collect()
     }
 }
 
-fn primary_link(row: &NativePredictionRow) -> Result<&ScoreLink> {
+pub(super) fn primary_link(row: &NativePredictionRow) -> Result<&ScoreLink> {
     row.score_links
         .as_ref()
         .and_then(|links| match row.partition.as_str() {
@@ -101,7 +112,10 @@ fn primary_scores(row: &NativePredictionRow) -> BTreeMap<String, f64> {
 /// must never affect eligibility. Read each validation row once in fold order.
 /// Without a hidden truth value the dense encoding is unchanged. Otherwise each
 /// value records its validity, and a hidden placeholder is never hashed.
-fn validation_fingerprint(folds: &BTreeMap<&str, &NativePredictionRow>) -> Option<String> {
+fn validation_fingerprint(
+    folds: &BTreeMap<&str, &NativePredictionRow>,
+    units: Option<&UnitEvidence>,
+) -> Option<String> {
     fn text(hash: &mut Sha256, value: &str) {
         hash.update((value.len() as u64).to_le_bytes());
         hash.update(value.as_bytes());
@@ -120,6 +134,12 @@ fn validation_fingerprint(folds: &BTreeMap<&str, &NativePredictionRow>) -> Optio
     } else {
         b"dag-ml.validation-observations.v1\0"
     });
+    if let Some(units) = units {
+        hash.update(b"independent_unit_id\0");
+        hash.update([u8::from(
+            units.method() == dag_ml_core::AggregationMethod::Vote,
+        )]);
+    }
     hash.update((width as u64).to_le_bytes());
     for name in &first.target_names {
         text(&mut hash, name);
@@ -143,6 +163,9 @@ fn validation_fingerprint(folds: &BTreeMap<&str, &NativePredictionRow>) -> Optio
         hash.update([u8::from(!row.weights.is_empty())]);
         for (i, (id, values)) in ids.iter().zip(row.y_true.chunks_exact(width)).enumerate() {
             text(&mut hash, id);
+            if let Some(units) = units {
+                text(&mut hash, units.group_id(id)?);
+            }
             for (j, value) in values.iter().enumerate() {
                 if hidden {
                     let observed = row
@@ -167,6 +190,7 @@ fn validation_fingerprint(folds: &BTreeMap<&str, &NativePredictionRow>) -> Optio
 fn summarize(
     (variant_id, producer_node, producer_port): (&str, &str, Option<&str>),
     rows: &[(&NativePredictionRow, &ScoreLink)],
+    units: Option<&UnitEvidence>,
 ) -> Result<LinkedScoreSummary> {
     let refuse = |reason: &str| {
         Err(validation(format!(
@@ -282,13 +306,25 @@ fn summarize(
             )
         }
     };
+    let val_score = |row: &NativePredictionRow| match units {
+        Some(units) => units.selection_score(row).map(Some),
+        None => Ok(row.val_score),
+    };
     let (selection_basis, selection_val_score) = match (cv_basis, pooled) {
         ("macro", Some(_)) => return refuse("validation cannot mix macro and pooled OOF scores"),
+        ("macro", None) if units.is_some() => {
+            return refuse("group selection requires validation measurements")
+        }
         ("macro", None) => ("macro", cv_scores["val"].get(&first.metric).copied()),
-        (_, Some(row)) => ("oof", row.val_score),
+        (_, Some(row)) => ("oof", val_score(row)?),
         (_, None) if validation.len() == 1 => (
             "single_fold",
-            validation.values().next().and_then(|row| row.val_score),
+            val_score(
+                validation
+                    .first_key_value()
+                    .expect("single validation fold")
+                    .1,
+            )?,
         ),
         _ => ("none", None),
     };
@@ -304,7 +340,8 @@ fn summarize(
         cv_basis,
         selection_val_score,
         selection_basis,
-        validation_fingerprint: validation_fingerprint(&validation),
+        selection_level: units.map(|_| dag_ml_core::PredictionLevel::Group),
+        validation_fingerprint: validation_fingerprint(&validation, units),
     })
 }
 
@@ -524,8 +561,9 @@ mod tests {
         a.y_pred = vec![2.0, 2.0];
         a.y_true_shape = vec![2];
         a.y_pred_shape = vec![2];
-        let fingerprint =
-            |row: &NativePredictionRow| validation_fingerprint(&BTreeMap::from([("fold0", row)]));
+        let fingerprint = |row: &NativePredictionRow| {
+            validation_fingerprint(&BTreeMap::from([("fold0", row)]), None)
+        };
         let dense = fingerprint(&a).unwrap();
         // An all-observed mask describes the dense population.
         let mut masked = a.clone();

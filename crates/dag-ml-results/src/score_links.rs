@@ -83,12 +83,15 @@ pub const SCORE_LINKS_SCHEMA: &str = "dag-ml.score-links.v1";
 /// Linked profile that also stores an explicit per-target `y_true_mask` column.
 /// Readers of the dense profile reject it instead of reading placeholders as truth.
 pub const SCORE_LINKS_V2_SCHEMA: &str = "dag-ml.score-links.v2";
+/// Linked physical samples and independent units. Includes the validity column
+/// even for dense targets, where its lists are empty.
+pub const SCORE_LINKS_V3_SCHEMA: &str = "dag-ml.score-links.v3";
 
 /// Does the manifest declare the linked profile with per-target truth validity?
 pub(super) fn has_target_mask(manifest: &Value) -> bool {
     manifest
         .get("score_links")
-        .is_some_and(|value| value == SCORE_LINKS_V2_SCHEMA)
+        .is_some_and(|value| value == SCORE_LINKS_V2_SCHEMA || value == SCORE_LINKS_V3_SCHEMA)
 }
 
 /// A mask describes the row's own truth array. Hidden entries are canonical
@@ -226,7 +229,11 @@ fn validate_refit_lineage(
     Ok(())
 }
 
-pub(super) fn validate(manifest: &Value, raw: &Value, rows: &[NativePredictionRow]) -> Result<()> {
+pub(super) fn validate(
+    manifest: &Value,
+    raw: &Value,
+    rows: &[NativePredictionRow],
+) -> Result<Option<super::units::UnitEvidence>> {
     let linked = manifest.get("score_links").is_some();
     if rows.iter().any(|row| row.score_links.is_some() != linked) || (linked && rows.is_empty()) {
         return Err(validation(
@@ -235,7 +242,16 @@ pub(super) fn validate(manifest: &Value, raw: &Value, rows: &[NativePredictionRo
     }
     // V2 currently exists only to carry masks; absence would make it a
     // disguised dense projection.
-    if has_target_mask(manifest) != rows.iter().any(|row| row.y_true_mask.is_some()) {
+    if manifest.get("independent_units").is_none()
+        && rows.iter().any(|row| row.independent_units.is_some())
+    {
+        return Err(validation(
+            "independent-unit block without manifest membership",
+        ));
+    }
+    if manifest.get("independent_units").is_none()
+        && has_target_mask(manifest) != rows.iter().any(|row| row.y_true_mask.is_some())
+    {
         return Err(validation(format!(
             "y_true_mask requires manifest.score_links {SCORE_LINKS_V2_SCHEMA:?} with at least one masked row"
         )));
@@ -249,7 +265,7 @@ pub(super) fn validate(manifest: &Value, raw: &Value, rows: &[NativePredictionRo
         if manifest.get("refit_lineage").is_some() {
             return Err(validation("REFIT lineage requires linked validation rows"));
         }
-        return Ok(());
+        return Ok(None);
     }
 
     // Deserialize from a borrow. Keep unknown host metadata out of the
@@ -355,5 +371,6 @@ pub(super) fn validate(manifest: &Value, raw: &Value, rows: &[NativePredictionRo
             }
         }
     }
-    validate_refit_lineage(manifest, &scores, rows)
+    validate_refit_lineage(manifest, &scores, rows)?;
+    super::units::UnitEvidence::from_scores(manifest, scores)
 }
