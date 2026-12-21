@@ -29,6 +29,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+mod classification;
 mod score_links;
 mod units;
 pub use score_links::{

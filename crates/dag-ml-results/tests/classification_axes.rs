@@ -1,0 +1,209 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use dag_ml_results::{
+    read_native_results, score_set_hash, write_native_results, NativePredictionRow,
+    NativeResultsError, MANIFEST_FILENAME, SCORE_LINKS_SCHEMA,
+};
+use serde_json::{json, Value};
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let name = format!(
+            "dag-ml-classification-axes-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let path = std::env::temp_dir().join(name);
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn fixture() -> (Value, Value, Vec<NativePredictionRow>) {
+    let mut reports = Vec::new();
+    let mut rows = Vec::new();
+    for (role, partition, fold) in [
+        ("val", "validation", Some("fold0")),
+        ("train", "train", Some("fold0")),
+        ("test", "test", Some("fold0")),
+        ("train", "final", None),
+        ("test", "test", None),
+        ("train", "train", Some("avg")),
+        ("train", "train", Some("w_avg")),
+        ("test", "test", Some("avg")),
+        ("test", "test", Some("w_avg")),
+    ] {
+        let soft = matches!(fold, Some("avg" | "w_avg"));
+        let (points, accuracy) = if soft { ([1, 0], 0) } else { ([0, 1], 1) };
+        let key = json!({
+            "producer_node":"m", "producer_port":"oof", "variant_id":"v",
+            "partition":partition, "fold_id":fold, "level":"sample"
+        });
+        let mut report = key.clone();
+        report["row_count"] = json!(2);
+        report["target_width"] = json!(1);
+        report["target_names"] = json!(["y"]);
+        report["metrics"] = json!({"accuracy":accuracy});
+        reports.push(report);
+        rows.push(
+            serde_json::from_value(json!({
+                "dataset":"d", "config_name":"config", "variant_id":"v", "model_name":"classifier",
+                "partition":role, "fold_id":fold.unwrap_or("final"), "refit_context":"",
+                "sample_indices":[11,7], "sample_ids":["s11","s7"],
+                "y_true":[0,1], "y_true_shape":[2,1], "y_pred":points, "y_pred_shape":[2,1],
+                "y_proba":[0.25,0.75,0.9,0.1], "y_proba_shape":[2,2],
+                "weights":[], "arrays_present":true,
+                "val_score":(role == "val").then_some(accuracy),
+                "train_score":(role == "train").then_some(accuracy),
+                "test_score":(role == "test").then_some(accuracy),
+                "scores":{(role):{"accuracy":accuracy}},
+                "score_links":{(role):{"report":key,"purpose":"measurement"}},
+                "metric":"accuracy", "task_type":"classification", "target_width":1,
+                "target_names":["y"]
+            }))
+            .unwrap(),
+        );
+    }
+    let scores = json!({"plan_id":"p", "schema_version":2, "reports":reports});
+    let manifest = json!({
+        "schema_version":2, "engine":"dag-ml", "score_links":SCORE_LINKS_SCHEMA,
+        "score_set_hash":score_set_hash(&scores),
+        "files":{"score_set":"score_set.json","predictions":"predictions.parquet"},
+        "classification_axes":[{
+            "schema_version":1, "variant_id":"v", "producer_node":"m", "producer_port":"oof",
+            "label_type":"int64", "class_labels":[0,1],
+            "label_names":["9007199254740993","9007199254740997"], "ensemble":"mean_probability"
+        }]
+    });
+    (manifest, scores, rows)
+}
+
+#[test]
+fn round_trips_exact_class_names_and_scope_specific_decisions() {
+    for ensemble in ["mean_probability", "hard_vote", "legacy"] {
+        let (mut manifest, scores, mut rows) = fixture();
+        if ensemble == "hard_vote" {
+            let axis = &mut manifest["classification_axes"][0];
+            axis["label_type"] = json!("str");
+            axis["label_names"] = json!(["café", "水🧬"]);
+            axis["ensemble"] = json!(ensemble);
+            for row in &mut rows {
+                row.y_proba.clear();
+                row.y_proba_shape.clear();
+            }
+        } else if ensemble == "legacy" {
+            manifest
+                .as_object_mut()
+                .unwrap()
+                .remove("classification_axes");
+        }
+        let output = Scratch::new();
+        write_native_results(
+            output.path(),
+            manifest.clone(),
+            scores.clone(),
+            rows.clone(),
+        )
+        .unwrap();
+        let view = read_native_results(output.path()).unwrap();
+        assert_eq!(view.predictions, rows);
+        assert_eq!(view.score_set, scores);
+        for row in &view.predictions {
+            let axis = view.classification_axis(row);
+            assert_eq!(axis, manifest["classification_axes"].get(0));
+        }
+    }
+}
+
+#[test]
+fn refuses_invalid_class_axes_and_probability_surfaces() {
+    for case in [
+        "permute_names",
+        "permute_ids",
+        "duplicate_names",
+        "noncanonical_integer",
+        "float_name",
+        "undeclared_point",
+        "missing_probability",
+        "wrong_width",
+        "unnormalized",
+        "hard_vote_with_probability",
+        "wrong_train_ensemble_winner",
+        "wrong_test_ensemble_winner",
+        "orphan",
+        "mixed_task",
+        "duplicate_scope",
+    ] {
+        let (mut manifest, scores, mut rows) = fixture();
+        let axis = &mut manifest["classification_axes"][0];
+        match case {
+            "permute_names" => axis["label_names"].as_array_mut().unwrap().swap(0, 1),
+            "permute_ids" => axis["class_labels"] = json!([1, 0]),
+            "duplicate_names" => axis["label_names"][1] = axis["label_names"][0].clone(),
+            "noncanonical_integer" => axis["label_names"][0] = json!("09007199254740993"),
+            "float_name" => axis["label_names"][0] = json!(9007199254740992.0),
+            "undeclared_point" => rows[0].y_pred[0] = 2.0,
+            "missing_probability" => {
+                rows[0].y_proba.clear();
+                rows[0].y_proba_shape.clear();
+            }
+            "wrong_width" => {
+                rows[0].y_proba = vec![1.0, 1.0];
+                rows[0].y_proba_shape = vec![2, 1];
+            }
+            "unnormalized" => rows[0].y_proba[0] = 0.5,
+            "hard_vote_with_probability" => axis["ensemble"] = json!("hard_vote"),
+            "wrong_train_ensemble_winner" => rows[5].y_pred.swap(0, 1),
+            "wrong_test_ensemble_winner" => rows[8].y_pred.swap(0, 1),
+            "orphan" => axis["producer_port"] = json!("other"),
+            "mixed_task" => rows[1].task_type = "regression".into(),
+            "duplicate_scope" => {
+                let duplicate = axis.clone();
+                manifest["classification_axes"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(duplicate);
+            }
+            _ => unreachable!(),
+        }
+        let output = Scratch::new();
+        let result = write_native_results(output.path(), manifest, scores, rows);
+        assert!(
+            matches!(result, Err(NativeResultsError::Validation(_))),
+            "{case}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn reader_rejects_replaced_class_axis_even_with_intact_scores_and_parquet() {
+    let (mut manifest, scores, rows) = fixture();
+    let output = Scratch::new();
+    write_native_results(output.path(), manifest.clone(), scores, rows).unwrap();
+    manifest["classification_axes"][0]["label_names"] =
+        json!(["9007199254740997", "9007199254740993"]);
+    fs::write(
+        output.path().join(MANIFEST_FILENAME),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        read_native_results(output.path()),
+        Err(NativeResultsError::Validation(_))
+    ));
+}

@@ -150,6 +150,18 @@ pub struct ScoreLinks {
     pub test: Option<ScoreLink>,
 }
 
+impl NativePredictionRow {
+    pub(super) fn primary_score_link(&self) -> Option<&ScoreLink> {
+        let links = self.score_links.as_ref()?;
+        match self.partition.as_str() {
+            "train" => links.train.as_ref(),
+            "val" => links.val.as_ref(),
+            "test" => links.test.as_ref(),
+            _ => None,
+        }
+    }
+}
+
 /// Frozen identity projection of the original execution record. It contains
 /// neither a runtime handle nor a second source of metric values. The run ID
 /// is controller provenance and can differ from the storage identifier.
@@ -235,6 +247,7 @@ pub(super) fn validate(
     rows: &[NativePredictionRow],
 ) -> Result<Option<super::units::UnitEvidence>> {
     let linked = manifest.get("score_links").is_some();
+    super::classification::validate(manifest, rows)?;
     if rows.iter().any(|row| row.score_links.is_some() != linked) || (linked && rows.is_empty()) {
         return Err(validation(
             "manifest.score_links must agree with every prediction row",
@@ -283,14 +296,9 @@ pub(super) fn validate(
     let mut primaries = BTreeSet::new();
     for row in rows {
         let links = row.score_links.as_ref().expect("checked profile");
-        let primary = match row.partition.as_str() {
-            "train" => &links.train,
-            "val" => &links.val,
-            "test" => &links.test,
-            _ => return Err(validation("unsupported linked prediction partition")),
-        }
-        .as_ref()
-        .ok_or_else(|| validation("missing primary score link"))?;
+        let primary = row
+            .primary_score_link()
+            .ok_or_else(|| validation("missing primary score link"))?;
         if row.arrays_present
             && (primary.purpose != ScorePurpose::Measurement || !primaries.insert(&primary.report))
         {
@@ -320,6 +328,14 @@ pub(super) fn validate(
             let report = reports
                 .get(key)
                 .ok_or_else(|| validation("unresolved score link"))?;
+            if manifest.get("classification_axes").is_some()
+                && row.task_type == "classification"
+                && report.target_domain.is_some()
+            {
+                return Err(validation(
+                    "fold-specific target domains cannot use a fixed vocabulary",
+                ));
+            }
             use PredictionPartition::*;
             if !matches!(
                 (role, &key.partition),
