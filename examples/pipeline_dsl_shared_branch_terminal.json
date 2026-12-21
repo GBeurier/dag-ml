@@ -1,0 +1,11 @@
+[
+  {
+    "branch": {
+      "branches": [
+        {"id": "z", "steps": ["SNV"]},
+        {"id": "a", "steps": ["MSC"]}
+      ]
+    }
+  },
+  {"model": "Ridge", "name": "shared", "params": {"alpha": 1.5}}
+]

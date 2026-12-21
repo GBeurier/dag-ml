@@ -66,6 +66,22 @@ remain provider-specific at runtime:
   execution. A fresh replay must also resolve controllers, feature views and
   fitted state for the requested operation.
 
+### Comparing preprocessing branches
+
+In the compatibility DSL, a duplication branch containing only transforms
+can end with one shared model. For example, `[{"branch":[["SNV"],["MSC"]]},
+{"model":"Ridge","params":{"alpha":1.5}}]` fits a separate Ridge producer
+on each transformed output. CV, selection and refit see the same graph as
+if each branch contained an explicit model. A model before the branch
+remains independent. The [ordered example](../examples/pipeline_dsl_shared_branch_terminal.json)
+uses a branch array to preserve declaration order. JSON object keys in the
+compatibility DSL use canonical sorted order.
+
+Use an explicit merge to combine features into one estimator. Put named
+inputs, tuning and generation inside the individual branches. A shared
+model cannot apply one explicit node ID to several producers. The
+canonical DSL requires explicit consumer nodes for a feature-only branch.
+
 ### Nested mixed feature joins
 
 A duplication branch can set `metadata.retain_model_predictions` to keep

@@ -130,3 +130,11 @@ artifact-ID-to-invocation-handle JSON map. The host adapter reloads sidecars
 from its own storage and checks their fingerprints; DAG-ML validates the map
 against the bundle before PREDICT. `--artifact-handles` on the CLI enables this
 path, while omitting it retains mock handles for conformance examples only.
+
+## Compile a pipeline graph
+
+`dagml_compile_pipeline_dsl_graph(dsl_json, native_library)` accepts exact
+canonical or nirs4all-compatible DSL JSON and returns the decoded graph.
+It uses the native library designated by `DAGML_NATIVE_LIBRARY` when the path
+is omitted. From the repository root, test the installed binding with
+`Rscript tests/test_shared_branch_terminal_r.R`.

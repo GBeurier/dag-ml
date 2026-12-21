@@ -454,6 +454,52 @@ pub struct KFoldSpec {
     pub seed: Option<u64>,
 }
 
+/// Deterministic partitions of a declared training cohort. Bindings supply
+/// identity order, never precomputed fold numbers.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FoldPlanRequest {
+    /// Round-robin folds over the input sequence.
+    Interleaved {
+        id: String,
+        n_splits: usize,
+        sample_ids: Vec<SampleId>,
+    },
+    /// Whole-group folds with an explicit order for equally sized groups.
+    Grouped {
+        id: String,
+        n_splits: usize,
+        sample_groups: BTreeMap<SampleId, GroupId>,
+        group_order: Vec<GroupId>,
+    },
+}
+
+impl FoldPlanRequest {
+    /// Build and validate the partition with the same rules as native callers.
+    pub fn plan(self) -> Result<FoldSet> {
+        match self {
+            Self::Interleaved {
+                id,
+                n_splits,
+                sample_ids,
+            } => KFoldSpec {
+                n_splits,
+                shuffle: false,
+                seed: None,
+            }
+            .split_in_input_order(id, &sample_ids),
+            Self::Grouped {
+                id,
+                n_splits,
+                sample_groups,
+                group_order,
+            } => {
+                GroupKFoldSpec { n_splits }.split_with_group_order(id, &sample_groups, &group_order)
+            }
+        }
+    }
+}
+
 impl KFoldSpec {
     /// Split only the target-observed samples and declare `target_missing` outside the CV
     /// universe (see [`FoldSet::target_missing_sample_ids`]). Unknown ids, an all-missing
@@ -478,12 +524,33 @@ impl KFoldSpec {
     }
 
     pub fn split(&self, id: impl Into<String>, samples: &[SampleId]) -> Result<FoldSet> {
+        let ordered = ordered_samples(samples, self.shuffle, self.seed.unwrap_or(0));
+        self.interleave(id.into(), ordered)
+    }
+
+    /// Assign successive samples to successive folds in the declared input
+    /// order, wrapping after `n_splits`. Unlike [`Self::split`], this preserves
+    /// that order in both partitions and in the fold-set universe.
+    pub fn split_in_input_order(
+        &self,
+        id: impl Into<String>,
+        samples: &[SampleId],
+    ) -> Result<FoldSet> {
+        if self.shuffle || self.seed.is_some() {
+            return Err(DagMlError::OofValidation(
+                "input-order KFold accepts neither shuffle nor seed".into(),
+            ));
+        }
+        self.interleave(id.into(), samples.to_vec())
+    }
+
+    fn interleave(&self, id: String, mut ordered: Vec<SampleId>) -> Result<FoldSet> {
         if self.n_splits < 2 {
             return Err(DagMlError::OofValidation(
                 "KFold requires at least two splits".to_string(),
             ));
         }
-        let unique = unique_samples("KFold samples", samples)?;
+        let unique = unique_samples("KFold samples", &ordered)?;
         if self.n_splits > unique.len() {
             return Err(DagMlError::OofValidation(format!(
                 "KFold n_splits={} exceeds sample count {}",
@@ -491,22 +558,17 @@ impl KFoldSpec {
                 unique.len()
             )));
         }
-        let ordered = ordered_samples(samples, self.shuffle, self.seed.unwrap_or(0));
         let folds = (0..self.n_splits)
             .map(|fold_idx| {
-                let validation = ordered
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(idx, sample_id)| {
-                        (idx % self.n_splits == fold_idx).then_some(sample_id.clone())
-                    })
-                    .collect::<Vec<_>>();
-                let validation_set = validation.iter().collect::<BTreeSet<_>>();
-                let train = ordered
-                    .iter()
-                    .filter(|sample_id| !validation_set.contains(sample_id))
-                    .cloned()
-                    .collect::<Vec<_>>();
+                let mut validation = Vec::with_capacity(ordered.len().div_ceil(self.n_splits));
+                let mut train = Vec::with_capacity(ordered.len() - ordered.len() / self.n_splits);
+                for (idx, sample_id) in ordered.iter().enumerate() {
+                    if idx % self.n_splits == fold_idx {
+                        validation.push(sample_id.clone());
+                    } else {
+                        train.push(sample_id.clone());
+                    }
+                }
                 Ok(FoldAssignment {
                     fold_id: FoldId::new(format!("fold{fold_idx}"))?,
                     train_sample_ids: train,
@@ -515,9 +577,12 @@ impl KFoldSpec {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        if self.shuffle {
+            ordered.sort();
+        }
         let fold_set = FoldSet {
-            id: id.into(),
-            sample_ids: ordered_samples(samples, false, 0),
+            id,
+            sample_ids: ordered,
             folds,
             sample_groups: BTreeMap::new(),
             partition_mode: FoldPartitionMode::Partition,
@@ -717,6 +782,27 @@ impl GroupKFoldSpec {
         id: impl Into<String>,
         sample_groups: &BTreeMap<SampleId, GroupId>,
     ) -> Result<FoldSet> {
+        self.split_with_order(id.into(), sample_groups, None)
+    }
+
+    /// Balance whole groups by size, breaking ties in a declared total order
+    /// (for example a host's locale-specific collation). The order must list
+    /// each observed group exactly once.
+    pub fn split_with_group_order(
+        &self,
+        id: impl Into<String>,
+        sample_groups: &BTreeMap<SampleId, GroupId>,
+        group_order: &[GroupId],
+    ) -> Result<FoldSet> {
+        self.split_with_order(id.into(), sample_groups, Some(group_order))
+    }
+
+    fn split_with_order(
+        &self,
+        id: String,
+        sample_groups: &BTreeMap<SampleId, GroupId>,
+        group_order: Option<&[GroupId]>,
+    ) -> Result<FoldSet> {
         if self.n_splits < 2 {
             return Err(DagMlError::OofValidation(
                 "GroupKFold requires at least two splits".to_string(),
@@ -742,17 +828,27 @@ impl GroupKFoldSpec {
             )));
         }
 
-        let mut grouped = groups.into_iter().collect::<Vec<_>>();
-        grouped.sort_by(|(left_group, left_samples), (right_group, right_samples)| {
-            right_samples
-                .len()
-                .cmp(&left_samples.len())
-                .then_with(|| left_group.cmp(right_group))
-        });
+        let mut grouped = if let Some(order) = group_order {
+            let invalid_order = || {
+                DagMlError::OofValidation(
+                    "GroupKFold group order must list each observed group exactly once".into(),
+                )
+            };
+            if order.len() != groups.len() {
+                return Err(invalid_order());
+            }
+            order
+                .iter()
+                .map(|group| groups.remove(group).ok_or_else(invalid_order))
+                .collect::<Result<Vec<_>>>()?
+        } else {
+            groups.into_values().collect()
+        };
+        // Stable sort preserves the requested tie order (group ID by default).
+        grouped.sort_by_key(|samples| std::cmp::Reverse(samples.len()));
 
         let mut fold_validation = vec![Vec::<SampleId>::new(); self.n_splits];
-        for (_group_id, mut samples) in grouped {
-            samples.sort();
+        for samples in grouped {
             let fold_idx = fold_validation
                 .iter()
                 .enumerate()
@@ -789,7 +885,7 @@ impl GroupKFoldSpec {
             .collect::<Result<Vec<_>>>()?;
 
         let fold_set = FoldSet {
-            id: id.into(),
+            id,
             sample_ids,
             folds,
             sample_groups: sample_groups.clone(),
@@ -1161,6 +1257,53 @@ mod tests {
     }
 
     #[test]
+    fn input_order_preserves_nonlexical_ids_and_nondivisible_folds() {
+        let samples = ["z", "s9", "s10", "a", "m"].map(sid);
+        let spec = KFoldSpec {
+            n_splits: 2,
+            shuffle: false,
+            seed: None,
+        };
+        let split = spec.split_in_input_order("ordered", &samples).unwrap();
+        assert_eq!(split.sample_ids, samples);
+        assert_eq!(
+            split.folds[0].validation_sample_ids,
+            ["z", "s10", "m"].map(sid)
+        );
+        assert_eq!(split.folds[0].train_sample_ids, ["s9", "a"].map(sid));
+        assert_eq!(
+            split.folds[1].train_sample_ids,
+            split.folds[0].validation_sample_ids
+        );
+        assert_eq!(
+            split.folds[1].validation_sample_ids,
+            split.folds[0].train_sample_ids
+        );
+        let sorted = spec.split("sorted", &samples).unwrap();
+        assert_eq!(
+            sorted.folds[0].validation_sample_ids,
+            ["a", "s10", "z"].map(sid)
+        );
+        let duplicates = ["a", "a", "b"].map(sid);
+        assert!(spec.split("duplicates", &duplicates).is_err());
+        assert!(spec
+            .split_in_input_order("duplicates", &duplicates)
+            .is_err());
+        assert!(KFoldSpec {
+            shuffle: true,
+            ..spec
+        }
+        .split_in_input_order("shuffle", &samples)
+        .is_err());
+        assert!(KFoldSpec {
+            seed: Some(0),
+            ..spec
+        }
+        .split_in_input_order("seed", &samples)
+        .is_err());
+    }
+
+    #[test]
     fn kfold_is_deterministic_and_covers_samples_once() {
         let samples = ["s1", "s2", "s3", "s4", "s5", "s6"]
             .into_iter()
@@ -1333,6 +1476,41 @@ mod tests {
             fold_set_fingerprint(&fold_set).unwrap(),
             SHARED_TARGET_MISSING_FOLD_SET_FINGERPRINT
         );
+    }
+
+    #[test]
+    fn group_tie_order_is_explicit_and_never_overrides_group_size() {
+        let groups = BTreeMap::from([
+            (sid("s1"), gid("A")),
+            (sid("s2"), gid("a")),
+            (sid("s3"), gid("B")),
+            (sid("s4"), gid("x")),
+            (sid("s5"), gid("x")),
+        ]);
+        let spec = GroupKFoldSpec { n_splits: 2 };
+        let default = spec.split("groups", &groups).unwrap();
+        assert_eq!(
+            default.folds[1].validation_sample_ids,
+            ["s1", "s3"].map(sid)
+        );
+        let ordered = spec
+            .split_with_group_order("groups", &groups, &["a", "A", "B", "x"].map(gid))
+            .unwrap();
+        assert_eq!(
+            ordered.folds[1].validation_sample_ids,
+            ["s1", "s2"].map(sid)
+        );
+        assert_eq!(ordered.sample_groups, groups);
+        for bad in [
+            vec!["A", "a", "x"],
+            vec!["a", "a", "B", "x"],
+            vec!["a", "A", "B", "y"],
+        ] {
+            let order = bad.into_iter().map(gid).collect::<Vec<_>>();
+            assert!(spec
+                .split_with_group_order("groups", &groups, &order)
+                .is_err());
+        }
     }
 
     #[test]

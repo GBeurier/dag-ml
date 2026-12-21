@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Model inputs and folds
+
+In the compatibility DSL, a shared terminal estimator after a duplication
+branch of transforms now consumes each branch output. Earlier builds could
+leave the preprocessing disconnected and fit the estimator on the original
+input. Re-run affected recipes before relying on their scores or fitted
+models. Existing archives still describe the graphs that were actually
+executed. Explicit feature joins retain their declared semantics.
+
+The CLI and R binding can now plan interleaved folds in input order or
+balanced group folds with caller-supplied tie order. Keep the materialized
+fold set for replay. The existing sorted split API is unchanged. The R and
+MATLAB bindings also expose graph compilation through the existing C ABI.
+
 ## [0.12.1] - 2026-12-19
 
 Nested mixed joins now accept the existing `all` selector. This keeps the

@@ -171,7 +171,126 @@ impl CompatDslLowerer {
             lowered.extend(steps);
             index += 1;
         }
+        // Only shorthand has an implicit continuation. Resolve attachments and
+        // explicit joins first so a generator cannot lose its search semantics.
+        if let (
+            [.., PipelineDslStep::Branch(branch), PipelineDslStep::Model(model)],
+            [.., source, tail],
+        ) = (lowered.as_mut_slice(), values)
+        {
+            if source.get("branch").is_some() && tail.get("kind").is_none() {
+                Self::lower_shared_branch_model(
+                    branch,
+                    model,
+                    tail,
+                    &format!("{path}[{}]", values.len() - 1),
+                )?;
+                lowered.pop();
+            }
+        }
         Ok(lowered)
+    }
+
+    /// Emit ordinary branch-local models so fit, lineage and replay use the
+    /// same topology as an explicitly written pipeline.
+    fn lower_shared_branch_model(
+        branch: &mut PipelineDslBranchStep,
+        model: &PipelineDslOperatorStep,
+        tail: &serde_json::Value,
+        path: &str,
+    ) -> Result<()> {
+        let explicit_id = tail.get("id").is_some();
+        if branch.mode != PipelineDslBranchMode::Duplication
+            || branch.selector.is_some()
+            || branch.branches.iter().any(|body| {
+                body.selector.is_some()
+                    || body.steps.is_empty()
+                    || !body
+                        .steps
+                        .iter()
+                        .all(|step| matches!(step, PipelineDslStep::Transform(_)))
+            })
+        {
+            return Err(DagMlError::GraphValidation(format!(
+                "{path} requires a merge or a terminal model inside each branch unless every branch contains only feature transforms"
+            )));
+        }
+        if branch.branches.len() > 1 && explicit_id {
+            return Err(DagMlError::GraphValidation(format!(
+                "{path} cannot reuse one explicit model id across multiple branches"
+            )));
+        }
+        if model.model_input.is_some()
+            || model.tuning.is_some()
+            || model.inner_cv.is_some()
+            || !model.param_generators.is_empty()
+            || !model.variants.is_empty()
+        {
+            return Err(DagMlError::GraphValidation(format!(
+                "{path} requires named inputs, tuning or generation to be declared inside each branch"
+            )));
+        }
+        // A shorthand continuation must be a plain, fully represented operator.
+        // Parameter dictionaries can carry estimator settings, but an embedded
+        // sweep cannot become an unexpanded value passed to each estimator.
+        if let Some(fields) = tail.as_object() {
+            if let Some(key) = fields.keys().find(|key| {
+                !matches!(
+                    key.as_str(),
+                    "model"
+                        | "class"
+                        | "function"
+                        | "ref"
+                        | "type"
+                        | "id"
+                        | "name"
+                        | "params"
+                        | "model_params"
+                        | "train_params"
+                        | "seed_label"
+                        | "shape"
+                        | "representation"
+                        | "metadata"
+                        | "policy"
+                )
+            }) {
+                return Err(DagMlError::GraphValidation(format!(
+                    "{path} cannot share a model with field `{key}` across branches"
+                )));
+            }
+        }
+        for (parameter, value) in &model.params {
+            if value.as_object().is_some_and(|object| {
+                object.keys().any(|key| {
+                    matches!(
+                        key.as_str(),
+                        "_or_"
+                            | "_range_"
+                            | "_log_range_"
+                            | "_grid_"
+                            | "_zip_"
+                            | "_sample_"
+                            | "_chain_"
+                            | "_cartesian_"
+                    )
+                })
+            }) {
+                return Err(DagMlError::GraphValidation(format!(
+                    "{path} parameter `{parameter}` requires explicit generation inside each branch"
+                )));
+            }
+        }
+        for body in &mut branch.branches {
+            let mut local = model.clone();
+            if !explicit_id {
+                local.id = NodeId::new(format!("{}.{}", model.id, body.id))?;
+            }
+            local
+                .metadata
+                .insert("dsl_shared_model_path".into(), path.into());
+            body.steps.push(PipelineDslStep::Model(local));
+        }
+        Ok(())
     }
 
     fn consume_side_effect_step(

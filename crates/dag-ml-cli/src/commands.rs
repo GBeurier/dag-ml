@@ -448,6 +448,13 @@ pub(super) enum Command {
         #[arg(long, default_value_t = 1)]
         scheduler_workers: usize,
     },
+    /// Plan identity-preserving interleaved or group-disjoint validation folds.
+    PlanFolds {
+        #[arg(long)]
+        request: PathBuf,
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
     /// Partition an ordered cohort by the default linear-stack fold policy.
     ContiguousStackFolds {
         #[arg(long)]
@@ -1802,6 +1809,17 @@ pub(super) fn run(command: Command) -> Result<()> {
                 captured.observed_process_worker_count,
                 observed_process_worker_count(&replay_ctx)
             );
+        }
+        Command::PlanFolds { request, output } => {
+            let plan: dag_ml_core::FoldPlanRequest =
+                read_external_contract(&request, "fold plan", |text| {
+                    dag_ml_core::canonical::deserialize_external_contract(
+                        text,
+                        "fold plan",
+                        DagMlError::CampaignValidation,
+                    )
+                })?;
+            emit_json(output.as_ref(), &plan.plan()?, "planned folds")?;
         }
         Command::ContiguousStackFolds {
             sample_ids,

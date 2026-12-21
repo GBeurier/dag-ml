@@ -7,6 +7,7 @@
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -120,6 +121,18 @@ static const char *dagml_loader_error(void) {
 #endif
 }
 
+static DagMlLibraryHandle dagml_open_required_library(const char *library_path) {
+    if (!library_path[0]) {
+        Rf_error(
+            "native DAG-ML library path is required; pass native_library or set DAGML_NATIVE_LIBRARY");
+    }
+    DagMlLibraryHandle library = dagml_open_library(library_path);
+    if (!library) {
+        Rf_error("failed to load DAG-ML native library '%s': %s", library_path, dagml_loader_error());
+    }
+    return library;
+}
+
 static void dagml_require_scalar_string(SEXP value, const char *label) {
     if (TYPEOF(value) != STRSXP || XLENGTH(value) != 1 ||
         STRING_ELT(value, 0) == NA_STRING) {
@@ -218,15 +231,7 @@ SEXP dagml_task_training_loss_binding_native(
         index > 9007199254740991.0 || index > (double)SIZE_MAX) {
         Rf_error("role_index must be one non-negative safe integer");
     }
-    if (!library_path[0]) {
-        Rf_error(
-            "native DAG-ML library path is required; pass native_library or set DAGML_NATIVE_LIBRARY");
-    }
-
-    DagMlLibraryHandle library = dagml_open_library(library_path);
-    if (!library) {
-        Rf_error("failed to load DAG-ML native library '%s': %s", library_path, dagml_loader_error());
-    }
+    DagMlLibraryHandle library = dagml_open_required_library(library_path);
 
     DagMlTaskTrainingLossBindingFn bind_task =
         (DagMlTaskTrainingLossBindingFn)dagml_load_symbol(
@@ -321,15 +326,7 @@ SEXP dagml_execute_execution_plan_phase_native(
         Rf_error("too many controller callbacks");
     }
     const char *library_path = CHAR(STRING_ELT(native_library, 0));
-    if (!library_path[0]) {
-        Rf_error(
-            "native DAG-ML library path is required; pass native_library or set DAGML_NATIVE_LIBRARY");
-    }
-
-    DagMlLibraryHandle library = dagml_open_library(library_path);
-    if (!library) {
-        Rf_error("failed to load DAG-ML native library '%s': %s", library_path, dagml_loader_error());
-    }
+    DagMlLibraryHandle library = dagml_open_required_library(library_path);
 
     DagMlExecutionPlanExecutePhaseFn execute_phase =
         (DagMlExecutionPlanExecutePhaseFn)dagml_load_symbol(
@@ -415,7 +412,57 @@ SEXP dagml_execute_execution_plan_phase_native(
     return result;
 }
 
+typedef DagMlStatusCode (*DagMlPipelineDslCompileFn)(
+    const uint8_t *, size_t, DagMlOwnedBytes *, DagMlString *);
+
+static SEXP dagml_compile_pipeline_dsl_graph_native(SEXP dsl_json, SEXP native_library) {
+    dagml_require_scalar_string(dsl_json, "dsl_json");
+    dagml_require_scalar_string(native_library, "native_library");
+    DagMlBytesView dsl = dagml_string_view(dsl_json);
+    const char *library_path = CHAR(STRING_ELT(native_library, 0));
+    DagMlLibraryHandle library = dagml_open_required_library(library_path);
+
+    DagMlPipelineDslCompileFn compile =
+        (DagMlPipelineDslCompileFn)dagml_load_symbol(library, "dagml_pipeline_dsl_compile_json");
+    DagMlOwnedBytesFreeFn free_bytes =
+        (DagMlOwnedBytesFreeFn)dagml_load_symbol(library, "dagml_owned_bytes_free");
+    DagMlStringFreeFn free_string =
+        (DagMlStringFreeFn)dagml_load_symbol(library, "dagml_string_free");
+    if (!compile || !free_bytes || !free_string) {
+        dagml_close_library(library);
+        Rf_error("DAG-ML native library is missing the DSL graph compilation ABI");
+    }
+
+    DagMlOwnedBytes out = {0};
+    DagMlString native_error = {0};
+    DagMlStatusCode status = compile(dsl.ptr, dsl.len, &out, &native_error);
+    if (status != DAG_ML_STATUS_OK || !out.ptr || out.len > INT_MAX) {
+        const char *fallback = status == DAG_ML_STATUS_OK ?
+            "invalid output bytes" : "no native error message";
+        const char *source = native_error.ptr ? native_error.ptr : fallback;
+        size_t len = native_error.ptr ? native_error.len : strlen(fallback);
+        char message[1024];
+        snprintf(message, sizeof(message), "%.*s",
+                 (int)(len < sizeof(message) - 1 ? len : sizeof(message) - 1), source);
+        if (out.ptr) free_bytes(out);
+        if (native_error.ptr) free_string(native_error);
+        dagml_close_library(library);
+        Rf_error("DAG-ML native DSL graph compilation failed: %s", message);
+    }
+
+    SEXP result = PROTECT(Rf_allocVector(STRSXP, 1));
+    SET_STRING_ELT(result, 0, Rf_mkCharLenCE((const char *)out.ptr, (int)out.len, CE_UTF8));
+    free_bytes(out);
+    if (native_error.ptr) free_string(native_error);
+    dagml_close_library(library);
+    UNPROTECT(1);
+    return result;
+}
+
 static const R_CallMethodDef call_methods[] = {
+    {"dagml_compile_pipeline_dsl_graph_native",
+     (DL_FUNC)&dagml_compile_pipeline_dsl_graph_native,
+     2},
     {"dagml_task_training_loss_binding_native",
      (DL_FUNC)&dagml_task_training_loss_binding_native,
      3},

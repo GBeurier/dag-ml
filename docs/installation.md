@@ -18,6 +18,28 @@ cargo +stable run --locked -p dag-ml-cli -- validate-graph examples/minimal_grap
 Choose the affected checks below. See `.github/workflows/ci.yml` for current
 job configuration, pinned dependencies and platform matrices.
 
+## Plan validation folds
+
+Pass a JSON request to `dag-ml-cli plan-folds` to produce a validated FoldSet
+for a declared training cohort. This interleaved request assigns samples to
+folds in input order and preserves that order in the output membership arrays.
+
+```bash
+cat > fold-request.json <<'EOF'
+{"kind":"interleaved","id":"example-cv","n_splits":2,"sample_ids":["s3","s1","s4","s2"]}
+EOF
+dag-ml-cli plan-folds --request fold-request.json --output folds.json
+```
+
+The validation samples are `["s3","s4"]` for `fold0` and `["s1","s2"]` for
+`fold1`. Omit `--output` to print the JSON. For whole-group folds, set
+`kind` to `grouped` and replace `sample_ids` with a `sample_groups` object
+mapping each sample ID to its group and a `group_order` array listing every
+observed group exactly once. Groups are assigned largest first, with
+`group_order` breaking ties. For example, `["a","A"]` puts group `a` ahead of
+group `A` when they have equal sizes. Both modes require at least two splits
+and at least as many samples or groups as splits.
+
 ## Rust and shared contracts
 
 ```bash

@@ -26,6 +26,106 @@ fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
+fn plan_folds_cli(
+    request: &serde_json::Value,
+) -> (std::process::Output, Option<serde_json::Value>) {
+    let directory = std::env::temp_dir().join(format!(
+        "dag_ml_cli_plan_folds_{}_{}",
+        std::process::id(),
+        unique_suffix()
+    ));
+    std::fs::create_dir(&directory).expect("create fold contract test directory");
+    let request_path = directory.join("request.json");
+    let output_path = directory.join("folds.json");
+    std::fs::write(&request_path, serde_json::to_vec(request).unwrap())
+        .expect("write fold request");
+    let result = Command::new(cli())
+        .args(["plan-folds", "--request"])
+        .arg(&request_path)
+        .arg("--output")
+        .arg(&output_path)
+        .output()
+        .expect("run plan-folds");
+    let bytes = match std::fs::read(output_path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => panic!("read plan-folds output: {error}"),
+    };
+    std::fs::remove_dir_all(directory).expect("remove fold contract test directory");
+    (
+        result,
+        bytes.map(|json| serde_json::from_slice(&json).expect("fold set JSON")),
+    )
+}
+
+#[test]
+fn cli_plan_folds_preserves_input_order_and_group_collation() {
+    for (request, ids, groups, members) in [
+        (
+            json!({"kind":"interleaved", "id":"ordered", "n_splits":2,
+                   "sample_ids":["z","c","a","b","d"]}),
+            json!(["z", "c", "a", "b", "d"]),
+            json!({}),
+            [json!(["z", "a", "d"]), json!(["c", "b"])],
+        ),
+        (
+            json!({"kind":"grouped", "id":"case-order", "n_splits":2,
+                   "sample_groups":{"z":"a","a":"A","t":"a","b":"A"},
+                   "group_order":["a","A"]}),
+            json!(["a", "b", "t", "z"]),
+            json!({"z":"a","a":"A","t":"a","b":"A"}),
+            [json!(["t", "z"]), json!(["a", "b"])],
+        ),
+    ] {
+        let (result, plan) = plan_folds_cli(&request);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let plan = plan.expect("plan-folds writes a fold set");
+        assert_eq!(plan["id"], request["id"]);
+        assert_eq!(plan["sample_ids"], ids);
+        assert_eq!(plan["sample_groups"], groups);
+        assert_eq!(plan["folds"].as_array().unwrap().len(), 2);
+        for (index, fold) in plan["folds"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(fold["fold_id"], format!("fold{index}"));
+            assert_eq!(fold["validation_sample_ids"], members[index]);
+            assert_eq!(fold["train_sample_ids"], members[1 - index]);
+        }
+    }
+}
+
+#[test]
+fn cli_plan_folds_refuses_invalid_group_order_and_split_count() {
+    for (request, expected) in [
+        (
+            json!({"kind":"grouped", "id":"incomplete", "n_splits":2,
+                   "sample_groups":{"s1":"a","s2":"A"}, "group_order":["a"]}),
+            "group order must list each observed group exactly once",
+        ),
+        (
+            json!({"kind":"interleaved", "id":"too-few", "n_splits":1,
+                   "sample_ids":["s1","s2"]}),
+            "KFold requires at least two splits",
+        ),
+        (
+            json!({"kind":"interleaved", "id":"wrong-type", "n_splits":"2",
+                   "sample_ids":["s1","s2"]}),
+            "invalid type",
+        ),
+    ] {
+        let (result, output) = plan_folds_cli(&request);
+        assert!(!result.status.success());
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(stderr.contains(expected), "{stderr}");
+        assert!(
+            output.is_none(),
+            "invalid requests must not write a fold set"
+        );
+    }
+}
+
 #[test]
 fn cli_validates_loss_and_metric_specs_and_rejects_tampering() {
     let root = repo_root();

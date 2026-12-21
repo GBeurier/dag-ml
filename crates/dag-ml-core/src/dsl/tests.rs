@@ -5227,6 +5227,200 @@ fn fan_out_rejects_generation_override_collision_with_explicit_clone() {
     );
 }
 
+#[test]
+fn compat_shared_terminal_uses_each_branch_output() {
+    use serde_json::json;
+
+    for (branch, expected) in [
+        (json!([["SNV"]]), vec!["choice0"]),
+        (json!([["SNV"], ["MSC"]]), vec!["choice0", "choice1"]),
+    ] {
+        let recipe = json!([
+            {"split":{"type":"KFold", "n_splits":3}},
+            {"branch":branch},
+            {"model":"Ridge", "name":"shared", "params":{"alpha":1.5},
+             "train_params":{"sample_weight":"weights"}}
+        ]);
+        let spec = parse_pipeline_dsl_json(&serde_json::to_vec(&recipe).unwrap()).unwrap();
+        assert!(spec.split_invocation.is_some());
+        let graph = compile_pipeline_dsl(&spec).unwrap();
+        graph.validate().unwrap();
+        let models = graph
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::Model)
+            .collect::<Vec<_>>();
+        assert_eq!(models.len(), expected.len());
+        assert_eq!(graph.edges.len(), expected.len());
+        for (model, branch_id) in models.iter().zip(expected) {
+            assert_eq!(model.metadata["dsl_branch"], branch_id);
+            assert_eq!(model.metadata["dsl_name"], "shared");
+            assert_eq!(model.metadata["dsl_shared_model_path"], "pipeline[2]");
+            assert_eq!(
+                model.metadata["dsl_train_params"]["sample_weight"],
+                "weights"
+            );
+            assert_eq!(model.params["alpha"], 1.5);
+            let edge = graph
+                .edges
+                .iter()
+                .find(|e| e.target.node_id == model.id)
+                .unwrap();
+            let source = graph
+                .nodes
+                .iter()
+                .find(|n| n.id == edge.source.node_id)
+                .unwrap();
+            assert_eq!(source.kind, NodeKind::Transform);
+            assert_eq!(source.metadata["dsl_branch"], branch_id);
+        }
+    }
+}
+
+#[cfg(dag_ml_workspace_contract_fixtures)]
+#[test]
+fn shared_branch_fixture_preserves_declared_order() {
+    let spec = parse_pipeline_dsl_json(include_bytes!(
+        "../../../../examples/pipeline_dsl_shared_branch_terminal.json"
+    ))
+    .unwrap();
+    let graph = compile_pipeline_dsl(&spec).unwrap();
+    let producers: Vec<_> = graph
+        .nodes
+        .iter()
+        .filter(|node| node.kind == NodeKind::Model)
+        .map(|node| {
+            (
+                node.metadata["dsl_branch"].as_str().unwrap(),
+                node.params["alpha"].as_f64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(producers, [("z", 1.5), ("a", 1.5)]);
+}
+
+#[test]
+fn shared_terminal_rechecks_minimal_alias_roles() {
+    let spec = parse_pipeline_dsl_json(
+        br#"[{"branch":{"branches":[{"id":"z","steps":["SNV"]}]}},{"model":"Ridge"}]"#,
+    )
+    .unwrap();
+    let mut registry = ControllerRegistry::new();
+    registry
+        .register(registry_manifest(
+            "controller:host",
+            NodeKind::Model,
+            &["SNV"],
+        ))
+        .unwrap();
+    let error =
+        compile_pipeline_dsl_with_generation_and_controller_registry(&spec, &registry).unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("controller roles for branch `z`"));
+}
+
+#[test]
+fn unmerged_branches_never_resume_on_the_original_input() {
+    use serde_json::json;
+
+    let branch = json!({"branch":[["SNV"],["MSC"]]});
+    let model = json!({"model":"Ridge"});
+    let compile = |recipe: serde_json::Value| {
+        parse_pipeline_dsl_json(&serde_json::to_vec(&recipe).unwrap())
+            .and_then(|spec| compile_pipeline_dsl(&spec))
+    };
+    let unmerged = "requires a merge after a branch";
+    let features = "unless every branch contains only feature transforms";
+    let generation = "requires named inputs, tuning or generation";
+    for (recipe, refusal) in [
+        (json!([branch, "Center", model]), unmerged),
+        (json!([branch, {"y_processing":"Scale"}, model]), unmerged),
+        (json!([branch, model, model]), unmerged),
+        (json!([branch, {"tuner":"Tuner"}]), unmerged),
+        (
+            json!([{"_or_":["SNV","MSC"]}, {"branch":[["Detrend"],["Gaussian"]]}, model]),
+            unmerged,
+        ),
+        (
+            json!([branch, {"model":"Ridge", "id":"model:shared"}]),
+            "cannot reuse one explicit model id",
+        ),
+        (
+            json!([branch, {"model":"Ridge", "_range_":[1,4,1]}]),
+            generation,
+        ),
+        (
+            json!([branch, {"model":"Ridge", "finetune_params":{"alpha":1}}]),
+            generation,
+        ),
+        (
+            json!([branch, {"model":"Ridge", "params":{"alpha":{"_or_":[1,2]}}}]),
+            "parameter `alpha` requires explicit generation",
+        ),
+        (
+            json!([branch, {"model":"Ridge", "model_params":{"alpha":{"_range_":[1,4,1]}}}]),
+            "parameter `alpha` requires explicit generation",
+        ),
+        (
+            json!([branch, {"model":"Ridge", "input":"z"}]),
+            "cannot share a model with field `input`",
+        ),
+        (json!([{"branch":[[model],["MSC"]]}, model]), features),
+        (
+            json!([{"branch":[["SNV"],["MSC"]],"mode":"separation"}, model]),
+            features,
+        ),
+    ] {
+        let error = compile(recipe.clone()).unwrap_err().to_string();
+        assert!(error.contains(refusal), "{recipe}: {error}");
+    }
+    compile(json!(["Center", model])).unwrap();
+    compile(json!([{"tuner":"Tuner"}])).unwrap();
+
+    let canonical = json!({"id":"canonical", "steps":[
+        {"kind":"branch","branches":[{"id":"a","steps":[
+            {"kind":"transform","id":"transform:a","operator":"SNV"}
+        ]}]},
+        {"kind":"model","id":"model:shared","operator":"Ridge"}
+    ]});
+    let spec = parse_pipeline_dsl_json(&serde_json::to_vec(&canonical).unwrap()).unwrap();
+    let error = compile_pipeline_dsl(&spec).unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("requires a merge after a branch"));
+}
+
+#[test]
+fn canonical_model_branches_allow_a_separate_baseline_on_the_original_input() {
+    let recipe = serde_json::json!({"id":"canonical","steps":[
+        {"kind":"branch","branches":[
+            {"id":"a","steps":[
+                {"kind":"transform","id":"transform:a","operator":"SNV"},
+                {"kind":"model","id":"model:a","operator":"Ridge"}]},
+            {"id":"b","steps":[
+                {"kind":"transform","id":"transform:b","operator":"MSC"},
+                {"kind":"model","id":"model:b","operator":"Ridge"}]}
+        ]},
+        {"kind":"model","id":"model:baseline","operator":"Ridge"}
+    ]});
+    let spec = parse_pipeline_dsl_json(&serde_json::to_vec(&recipe).unwrap()).unwrap();
+    let graph = compile_pipeline_dsl(&spec).unwrap();
+    assert_eq!(
+        graph
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::Model)
+            .count(),
+        3
+    );
+    assert_eq!(graph.edges.len(), 2);
+    assert!(graph
+        .edges
+        .iter()
+        .all(|edge| edge.target.node_id.as_str() != "model:baseline"));
+}
+
 fn compat_branch_ids(branch: serde_json::Value) -> Result<Vec<String>> {
     let spec = lower_nirs4all_compat_pipeline_dsl(&serde_json::json!([{ "branch": branch }]))?;
     let PipelineDslStep::Branch(step) = &spec.steps[0] else {

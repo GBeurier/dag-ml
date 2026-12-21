@@ -364,6 +364,7 @@ jobs:
           python -m pip install target/wheels/dag_ml-*.whl
           python scripts/smoke_python_bindings.py
           python scripts/smoke_python_integration.py external/dag-ml-data
+          python crates/dag-ml-py/tests/test_shared_branch_terminal.py
 
   r-bindings:
     name: R bindings
@@ -374,8 +375,8 @@ jobs:
       - uses: r-lib/actions/setup-r@v2
       - name: Install R dependencies
         run: Rscript -e 'install.packages(c("jsonlite", "digest"), repos = "https://cloud.r-project.org")'
-      - name: Build DAG-ML C ABI
-        run: cargo build -p dag-ml-capi --release
+      - name: Build the DAG-ML C ABI and CLI
+        run: cargo build --locked -p dag-ml-capi -p dag-ml-cli --release
       - name: Build R source package
         run: |
           mkdir -p target/r
@@ -386,6 +387,14 @@ jobs:
           mkdir -p target/r/library
           R CMD INSTALL --library=target/r/library target/r/dagml_*.tar.gz
           Rscript --vanilla -e 'library(dagml, lib.loc="target/r/library"); expected <- read.dcf("bindings/r/DESCRIPTION")[1, "Version"]; stopifnot(as.character(packageVersion("dagml")) == expected); stopifnot(all(vapply(getNamespaceExports("dagml"), function(name) is.function(getExportedValue("dagml", name)), logical(1))))'
+      - name: Check shared branch compilation and fold planning through the installed R binding
+        env:
+          DAGML_NATIVE_LIBRARY: ${{ github.workspace }}/target/release/libdag_ml_capi.so
+          R_LIBS_USER: ${{ github.workspace }}/target/r/library
+          DAGML_PLAN_FOLDS_TEST_CLI: ${{ github.workspace }}/target/release/dag-ml-cli
+        run: |
+          Rscript --vanilla tests/test_shared_branch_terminal_r.R
+          Rscript --vanilla bindings/r/tests/plan_folds.R
       - name: Check R source package
         run: |
           if ! R CMD check --no-manual --no-tests --no-examples --no-vignettes target/r/dagml_*.tar.gz; then
@@ -418,6 +427,14 @@ jobs:
             -o bindings/matlab/+dagml/taskTrainingLossBindingNative.mex
           mkoctfile --mex bindings/matlab/native/execution_plan_phase.c \
             -o bindings/matlab/+dagml/executeExecutionPlanPhaseNative.mex
+          mkoctfile --mex bindings/matlab/native/compile_pipeline_dsl_graph.c \
+            -o bindings/matlab/+dagml/compilePipelineDslGraphNative.mex
+      - name: Compile the shared branch fixture through Octave
+        env:
+          DAGML_NATIVE_LIBRARY: ${{ github.workspace }}/target/release/libdag_ml_capi.so
+        run: |
+          octave --no-gui --quiet --eval \
+            "addpath('bindings/matlab', 'bindings/matlab/tests'); shared_branch_terminal"
   wasm-bindings:
     name: WASM bindings Node ${{ matrix.node-version }}
     needs: contract-lockstep
@@ -457,6 +474,7 @@ jobs:
           node tests/test_external_test_authority_wasm.mjs
           node --test bindings/js/artifact_inspector.test.mjs bindings/js/procedure_results.test.mjs
           node tests/test_wasm_input_boundary.mjs
+          node tests/test_shared_branch_terminal_wasm.mjs
       - name: Build WASM web package
         run: |
           out_dir="$PWD/crates/dag-ml-wasm/pkg-web"

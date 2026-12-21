@@ -129,3 +129,17 @@ Its `envelopes` argument is a `containers.Map` from data key to V2 JSON path.
 DAG-ML validates the artifact map against the bundle; the adapter reloads and
 checks its sidecar bytes. The CLI's `--artifact-handles` selects this real
 replay path; omitting it still uses mock handles for conformance examples.
+
+## Compile a pipeline graph
+
+`dagml.compilePipelineDslGraph(dslJson, nativeLibrary)` accepts exact canonical
+or nirs4all-compatible DSL JSON and returns the decoded graph. It uses
+`DAGML_NATIVE_LIBRARY` when the library path is omitted. `buildNativeBinding`
+builds the compiler bridge. For GNU Octave:
+
+```bash
+mkoctfile --mex bindings/matlab/native/compile_pipeline_dsl_graph.c \
+  -o bindings/matlab/+dagml/compilePipelineDslGraphNative.mex
+octave --no-gui --quiet --eval \
+  "addpath('bindings/matlab', 'bindings/matlab/tests'); shared_branch_terminal"
+```

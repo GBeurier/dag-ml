@@ -320,6 +320,7 @@ pub(crate) struct BranchDataSource {
     source: DataSource,
     input_name: String,
     branch_id: Option<String>,
+    needs_consumer: bool,
 }
 #[derive(Clone, Debug, Default)]
 pub(crate) struct BranchCompileOutput {
@@ -378,6 +379,24 @@ impl PipelineCompiler {
         branch_id: Option<&str>,
         extra_metadata: BTreeMap<String, serde_json::Value>,
     ) -> Result<()> {
+        // A feature-only branch still needs a consumer. A branch which has
+        // already made predictions can coexist with an independent baseline.
+        if state
+            .pending_branch_data
+            .iter()
+            .any(|data| data.needs_consumer)
+            && !matches!(
+                step,
+                PipelineDslStep::Merge(_)
+                    | PipelineDslStep::MergeModel(_)
+                    | PipelineDslStep::Sequential(_)
+            )
+        {
+            return Err(DagMlError::GraphValidation(
+                "pipeline DSL requires a merge after a branch or a terminal model inside each branch"
+                    .into(),
+            ));
+        }
         if let Some((kind, operator_step)) = operator_step_node_kind(step) {
             if kind != NodeKind::Model && !operator_step.data_output_ports.is_empty() {
                 return Err(DagMlError::GraphValidation(format!(
@@ -805,6 +824,7 @@ impl PipelineCompiler {
                 source: branch_state.current_data,
                 input_name: data_input_name,
                 branch_id: Some(branch.id.clone()),
+                needs_consumer: branch_state.pending_predictions.is_empty(),
             });
             data_sources.extend(branch_state.pending_branch_data);
             let prediction_count = branch_state.pending_predictions.len();
