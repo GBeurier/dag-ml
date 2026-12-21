@@ -11,7 +11,8 @@ use super::{validation, NativePredictionRow, NativeResultsView, Result, ScoreLin
 /// Cross-validation and refit scores of one variant and prediction output.
 ///
 /// Score maps go from partition (`train`, `val`, `test`) to metric name.
-/// Partitions and metrics without a measurement are absent.
+/// A fold mean requires a measurement on every fold. Auxiliary metrics
+/// missing on some folds are absent from this summary, but stay in the rows.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct LinkedScoreSummary {
     /// Variant of the prediction rows, including rows whose report is untagged.
@@ -143,13 +144,9 @@ fn summarize(
                 | PredictionPartition::Test,
                 Some(fold),
             ) => {
+                let metrics = fold_scores.entry(row.partition.clone()).or_default();
                 for (metric, value) in scores {
-                    fold_scores
-                        .entry(row.partition.clone())
-                        .or_default()
-                        .entry(metric)
-                        .or_default()
-                        .insert(fold, value);
+                    metrics.entry(metric).or_default().insert(fold, value);
                 }
             }
             (PredictionPartition::Final | PredictionPartition::Test, None) => {
@@ -171,22 +168,32 @@ fn summarize(
     let (cv_scores, cv_basis) = match macro_scores {
         Some(scores) => (BTreeMap::from([("val".to_owned(), scores)]), "macro"),
         None if fold_scores.is_empty() => (BTreeMap::new(), "none"),
-        None => (
-            fold_scores
-                .into_iter()
-                .map(|(partition, metrics)| {
-                    let means = metrics
-                        .into_iter()
-                        .map(|(metric, folds)| {
-                            let count = folds.len() as f64;
-                            (metric, folds.values().map(|value| value / count).sum())
-                        })
-                        .collect();
-                    (partition, means)
-                })
-                .collect(),
-            "fold_mean",
-        ),
+        None => {
+            // Each map is keyed by a subset of the union of observed folds.
+            // Equal cardinality therefore proves identical fold identities.
+            for metrics in fold_scores.values_mut() {
+                metrics.retain(|_, folds| folds.len() == cv_fold_count);
+                if !metrics.contains_key(&first.metric) {
+                    return refuse("primary metric must cover the same folds in every partition");
+                }
+            }
+            (
+                fold_scores
+                    .into_iter()
+                    .map(|(partition, metrics)| {
+                        let means = metrics
+                            .into_iter()
+                            .map(|(metric, folds)| {
+                                let count = folds.len() as f64;
+                                (metric, folds.values().map(|value| value / count).sum())
+                            })
+                            .collect();
+                        (partition, means)
+                    })
+                    .collect(),
+                "fold_mean",
+            )
+        }
     };
     Ok(LinkedScoreSummary {
         variant_id: variant_id.to_owned(),
@@ -345,11 +352,32 @@ mod tests {
             json!([{
                 "variant_id": "v", "producer_node": "model", "producer_port": "oof",
                 "metric": "rmse", "task_type": "regression", "cv_fold_count": 2,
-                "cv_scores": {"val": {"rmse": 2.0, "mae": 0.25}, "test": {"rmse": 7.0}},
+                "cv_scores": {"val": {"rmse": 2.0}, "test": {"rmse": 7.0}},
                 "final_scores": {"train": {"rmse": 0.5}, "test": {"rmse": 4.0}},
                 "cv_basis": "fold_mean"
             }])
         );
+    }
+
+    #[test]
+    fn incomplete_metrics_and_misaligned_folds_never_claim_complete_means() {
+        let mut a = row("v", "val", Some("fold0"), 1.0);
+        let mut b = row("v", "val", Some("fold1"), 3.0);
+        a.scores["val"]["mae"] = json!(0.75);
+        b.scores["val"]["mae"] = json!(0.25);
+        let complete = view(vec![a.clone(), b.clone()]);
+        let scores = complete.linked_score_summaries().unwrap();
+        assert_eq!(scores[0].cv_scores["val"]["mae"], 0.5);
+        let incomplete = view(vec![
+            a.clone(),
+            b.clone(),
+            row("v", "test", Some("fold0"), 2.0),
+            row("v", "test", Some("fold2"), 4.0),
+        ]);
+        assert_refused(&incomplete, "same folds");
+        b.scores["val"] = json!({"mae": 0.25});
+        b.val_score = None;
+        assert_refused(&view(vec![a, b]), "primary metric");
     }
 
     #[test]
