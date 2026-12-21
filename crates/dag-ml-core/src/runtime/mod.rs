@@ -85,6 +85,7 @@ mod scheduler;
 mod scoring;
 mod single_holdout;
 mod stacking;
+mod stacking_features;
 mod task;
 
 pub use artifact::*;
@@ -104,6 +105,7 @@ pub(crate) use stacking::*;
 pub use stacking::{
     nested_stacking_campaign_plans, NestedStackingCampaignPlan, NestedStackingOuterScope,
 };
+pub use stacking_features::*;
 pub use task::*;
 
 pub struct BundleReplayExecution<'a> {

@@ -82,6 +82,41 @@ inputs, tuning and generation inside the individual branches. A shared
 model cannot apply one explicit node ID to several producers. The
 canonical DSL requires explicit consumer nodes for a feature-only branch.
 
+### Ordered stacking model inputs
+
+Set `metadata.stacking_features` to `ordered_v1` on a nested stacking
+`merge_model`. A controller receives `NodeTask.stacking_features` alongside
+the prediction inputs. Read the indicated delivery in its supplied order.
+
+| Phase | Fit rows | Evaluation rows |
+| --- | --- | --- |
+| FIT_CV | `oof` from the parent's inner folds | `outer` from parent validation, optional `test` |
+| REFIT | `oof` from the refit population | optional `refit` for the held-out test data |
+| PREDICT | none | `predict` for the new cohort |
+
+Each entry references a `key` in `prediction_inputs`. If present,
+`row_indices` maps each row of the first source to its zero-based position
+in this source. Apply it to all row-aligned fields, including masks and
+presence. An omitted mapping preserves the original rows. An optional
+zero-based `column` selects one column. Otherwise retain all columns.
+The task does not repeat the prediction buffers.
+
+Explicit DSL `sources` define column order. For named selection,
+`metadata.stacking_branch_order` orders one selected candidate per declared
+branch. Otherwise keys sort lexically before the delivery suffix is added.
+Aggregation selectors define membership and reduction. Their declaration
+order alone does not change the default key order. The optional
+`metadata.stacking_column_projection` value
+`binary_second_multiclass_first` selects column 1 for two-class inputs and
+column 0 for wider inputs. Single-column predictions remain unchanged.
+Masked inputs require all columns.
+
+The scheduler rejects repeated or missing sample IDs, inconsistent source
+schemas across deliveries, nonfinite values, invalid masks, and a test
+sample in the fit population. A controller must consume the checked plan
+when the recipe requests this profile. Keep the fitted feature schema
+for replay and refuse incompatible inputs.
+
 ### Nested mixed feature joins
 
 A duplication branch can set `metadata.retain_model_predictions` to keep

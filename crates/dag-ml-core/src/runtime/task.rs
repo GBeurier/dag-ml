@@ -169,6 +169,10 @@ pub struct NodeTask {
     pub data_view_receipts: BTreeMap<String, DataViewReceipt>,
     #[serde(default)]
     pub prediction_inputs: BTreeMap<String, PredictionInputSpec>,
+    /// Checked, ordered references to prediction inputs. No second copy of the
+    /// feature values is sent to a stacking controller.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stacking_features: BTreeMap<StackingDelivery, Vec<StackingSource>>,
     /// Native, sample-keyed prediction features for a PredictionJoin Data
     /// output. The host only materializes this attested matrix as a handle.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -11,6 +11,12 @@ input. Re-run affected recipes before relying on their scores or fitted
 models. Existing archives still describe the graphs that were actually
 executed. Explicit feature joins retain their declared semantics.
 
+Nested stacking controllers can opt into `stacking_features: ordered_v1`.
+DAG-ML checks sample coverage, partitions and column order and sends
+coordinates referencing the original inputs. Rust callers constructing
+`NodeTask` literals must provide the new `stacking_features` map. Existing
+serialized tasks without the field still decode with an empty map.
+
 The CLI and R binding can now plan interleaved folds in input order or
 balanced group folds with caller-supplied tie order. Keep the materialized
 fold set for replay. The existing sorted split API is unchanged. The R and

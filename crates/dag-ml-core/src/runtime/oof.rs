@@ -673,13 +673,14 @@ pub(crate) fn join_prediction_feature_specs(
     )
 }
 
-fn join_prediction_feature_specs_for_partition(
+/// Derive row coordinates once for both a materialized feature join and
+/// a borrowed stacking input. An empty permutation denotes identity.
+pub(crate) fn prediction_row_indices(
     join_node: &NodeId,
     sources: &[&PredictionInputSpec],
     required_samples: &[SampleId],
     expected_partition: PredictionPartition,
-    ranked: bool,
-) -> Result<crate::oof::OofMatrix> {
+) -> Result<Vec<Vec<usize>>> {
     if sources.is_empty() || required_samples.is_empty() {
         return Err(DagMlError::OofValidation(format!(
             "prediction feature join `{join_node}` needs sources and training samples"
@@ -691,18 +692,17 @@ fn join_prediction_feature_specs_for_partition(
             "prediction feature join `{join_node}` repeats a training sample"
         )));
     }
-    let mut columns = Vec::new();
-    let mut rows = vec![Vec::new(); required_samples.len()];
     let mut seen_ports = BTreeSet::new();
-    for (slot, source) in sources.iter().enumerate() {
+    let mut indices = Vec::with_capacity(sources.len());
+    for source in sources {
         source.validate_feature_availability()?;
         if source.partition != expected_partition
             || source.prediction_level != PredictionLevel::Sample
         {
-            let label = if expected_partition == PredictionPartition::Validation {
-                "validation OOF"
-            } else {
-                "final prediction"
+            let label = match expected_partition {
+                PredictionPartition::Validation => "validation OOF",
+                PredictionPartition::Test => "test prediction",
+                _ => "final prediction",
             };
             return Err(DagMlError::OofValidation(format!(
                 "prediction feature join `{join_node}` requires sample-level {label} rows from `{}.{}`",
@@ -725,31 +725,61 @@ fn join_prediction_feature_specs_for_partition(
                 source.producer_node, source.source_port
             )));
         }
-        let by_id = source
-            .sample_ids
-            .iter()
-            .zip(&source.values)
-            .collect::<BTreeMap<_, _>>();
-        if source.sample_ids.len() != required.len()
-            || by_id.len() != required.len()
-            || by_id.keys().copied().collect::<BTreeSet<_>>() != required
-        {
+        if source.values.iter().any(|row| {
+            row.len() != source.prediction_width || row.iter().any(|value| !value.is_finite())
+        }) {
             return Err(DagMlError::OofValidation(format!(
-                "prediction feature join `{join_node}` source `{}.{}` does not exactly cover the training samples",
+                "prediction feature join `{join_node}` source `{}.{}` has invalid numeric rows",
                 source.producer_node, source.source_port
             )));
         }
-        for (index, sample) in required_samples.iter().enumerate() {
-            let values = by_id.get(sample).expect("exact coverage checked");
-            if values.len() != source.prediction_width
-                || values.iter().any(|value| !value.is_finite())
-            {
-                return Err(DagMlError::OofValidation(format!(
-                    "prediction feature join `{join_node}` source `{}.{}` has invalid numeric rows",
-                    source.producer_node, source.source_port
-                )));
+        if source.sample_ids == required_samples {
+            indices.push(Vec::new());
+            continue;
+        }
+        let by_id: BTreeMap<_, _> = source
+            .sample_ids
+            .iter()
+            .enumerate()
+            .map(|(index, id)| (id, index))
+            .collect();
+        let coverage_error = || {
+            DagMlError::OofValidation(format!(
+            "prediction feature join `{join_node}` source `{}.{}` does not exactly cover the training samples",
+            source.producer_node, source.source_port
+        ))
+        };
+        if source.sample_ids.len() != required.len() || by_id.len() != required.len() {
+            return Err(coverage_error());
+        }
+        indices.push(
+            required_samples
+                .iter()
+                .map(|sample| by_id.get(sample).copied().ok_or_else(coverage_error))
+                .collect::<Result<Vec<_>>>()?,
+        );
+    }
+    Ok(indices)
+}
+
+fn join_prediction_feature_specs_for_partition(
+    join_node: &NodeId,
+    sources: &[&PredictionInputSpec],
+    required_samples: &[SampleId],
+    expected_partition: PredictionPartition,
+    ranked: bool,
+) -> Result<crate::oof::OofMatrix> {
+    let permutations =
+        prediction_row_indices(join_node, sources, required_samples, expected_partition)?;
+    let mut columns = Vec::new();
+    let mut rows = vec![Vec::new(); required_samples.len()];
+    for (slot, (source, indices)) in sources.iter().zip(permutations).enumerate() {
+        for (index, row) in rows.iter_mut().enumerate() {
+            let at = indices.get(index).copied().unwrap_or(index);
+            row.extend_from_slice(&source.values[at]);
+            if let Some(presence) = &source.source_presence {
+                row.push(if presence[at] { 1.0 } else { 0.0 });
             }
-            rows[index].extend(values.iter().copied());
         }
         // A branch/rank is the fixed predictor coordinate. Different outer
         // folds must be free to choose different producers for that slot.
@@ -766,15 +796,7 @@ fn join_prediction_feature_specs_for_partition(
                 .unwrap_or_else(|| format!("p{column}"));
             columns.push(format!("{}.{}__{target}", producer, source.source_port));
         }
-        if let Some(presence) = &source.source_presence {
-            let by_id = source
-                .sample_ids
-                .iter()
-                .zip(presence)
-                .collect::<BTreeMap<_, _>>();
-            for (index, sample) in required_samples.iter().enumerate() {
-                rows[index].push(if *by_id[sample] { 1.0 } else { 0.0 });
-            }
+        if source.source_presence.is_some() {
             columns.push(format!("{}.{}__presence", producer, source.source_port));
         }
     }
@@ -1232,17 +1254,7 @@ pub(crate) fn apply_stacking_prediction_aggregations(
             {
                 continue;
             }
-            let prefix = format!("{}.{}", spec.producer_node, spec.source_port);
-            let suffix = key.strip_prefix(&prefix).ok_or_else(|| {
-                DagMlError::RuntimeValidation(format!(
-                    "stacking input `{key}` does not match its producer `{prefix}`"
-                ))
-            })?;
-            if !matches!(suffix, "" | ":outer" | ":refit" | ":predict" | ":test") {
-                return Err(DagMlError::RuntimeValidation(format!(
-                    "stacking input `{key}` has unsupported suffix `{suffix}`"
-                )));
-            }
+            let suffix = StackingDelivery::from_input(key, spec)?.suffix();
             by_suffix
                 .entry(suffix.to_string())
                 .or_default()

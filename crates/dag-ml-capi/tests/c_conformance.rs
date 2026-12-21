@@ -2364,6 +2364,7 @@ fn node_task_result_fixture() -> (NodeTask, NodeResult) {
         residual_targets: None,
         inner_fold_set: None,
         prediction_feature_matrix: None,
+        stacking_features: Default::default(),
         prediction_feature_off_fold_matrix: None,
         run_id: RunId::new("run:c.conformance.node-result").unwrap(),
         node_plan: NodePlan {

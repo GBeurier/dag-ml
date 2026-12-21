@@ -2727,6 +2727,7 @@ impl SequentialScheduler {
                             data_view_receipts: BTreeMap::new(),
                             prediction_inputs: BTreeMap::new(),
                             prediction_feature_matrix: None,
+                            stacking_features: Default::default(),
                             prediction_feature_off_fold_matrix: None,
                             artifact_inputs: BTreeMap::new(),
                             required_loss_attestations: NodeTask::required_loss_attestations_for(
@@ -2815,6 +2816,13 @@ impl SequentialScheduler {
                     candidate_score_folds.as_ref(),
                     scope.variant_id.as_ref(),
                 )?;
+                let stacking_features = stacking_features_for_task(
+                    plan,
+                    node_plan,
+                    &prediction_inputs,
+                    &scope,
+                    &resources,
+                )?;
                 let order = mixed_column_order(plan, node_plan, ctx, &scope, &resources)?;
                 let prediction_feature_matrix = prediction_feature_matrix_for_task(
                     plan,
@@ -2899,6 +2907,7 @@ impl SequentialScheduler {
                     data_view_receipts: collected_inputs.data_view_receipts,
                     prediction_inputs,
                     prediction_feature_matrix,
+                    stacking_features,
                     prediction_feature_off_fold_matrix,
                     artifact_inputs,
                     required_loss_attestations: NodeTask::required_loss_attestations_for(
@@ -3530,6 +3539,13 @@ impl ParallelScheduler {
                     candidate_score_folds.as_ref(),
                     scope.variant_id.as_ref(),
                 )?;
+                let stacking_features = stacking_features_for_task(
+                    plan,
+                    node_plan,
+                    &prediction_inputs,
+                    &scope,
+                    &resources,
+                )?;
                 let order = mixed_column_order(plan, node_plan, ctx, &scope, &resources)?;
                 let prediction_feature_matrix = prediction_feature_matrix_for_task(
                     plan,
@@ -3605,6 +3621,7 @@ impl ParallelScheduler {
                         data_view_receipts: collected_inputs.data_view_receipts,
                         prediction_inputs,
                         prediction_feature_matrix,
+                        stacking_features,
                         prediction_feature_off_fold_matrix,
                         artifact_inputs,
                         required_loss_attestations: NodeTask::required_loss_attestations_for(
@@ -3802,6 +3819,7 @@ impl ParallelScheduler {
                         data_view_receipts: BTreeMap::new(),
                         prediction_inputs: BTreeMap::new(),
                         prediction_feature_matrix: None,
+                        stacking_features: Default::default(),
                         prediction_feature_off_fold_matrix: None,
                         artifact_inputs: BTreeMap::new(),
                         required_loss_attestations: NodeTask::required_loss_attestations_for(

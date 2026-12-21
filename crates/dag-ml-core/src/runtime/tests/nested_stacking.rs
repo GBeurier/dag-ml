@@ -872,6 +872,14 @@ fn prediction_feature_specs_join_in_graph_order_by_sample_identity() {
     assert_eq!(matrix.columns, vec!["model:b.pred__y", "model:a.pred__y"]);
     assert_eq!(matrix.values, vec![vec![10.0, 1.0], vec![20.0, 2.0]]);
 
+    let mut short = a.clone();
+    short.values.pop();
+    assert!(
+        join_prediction_feature_specs(&join_id, &[&short], &matrix.sample_ids)
+            .unwrap_err()
+            .to_string()
+            .contains("malformed rows")
+    );
     let mut leaked = a.clone();
     leaked.partition = PredictionPartition::Train;
     assert!(
@@ -1780,4 +1788,218 @@ fn mixed_selection_uses_inner_scores_and_freezes_the_order_for_refit() {
         .insert(join.clone(), order.clone());
     ctx.score_collector = reports;
     assert_eq!(frozen(&ctx).unwrap().unwrap(), order);
+}
+
+#[test]
+fn stacking_coordinates_align_every_delivery_without_repeating_values() {
+    use crate::fold::KFoldSpec;
+    use StackingDelivery::*;
+    let samples: Vec<_> = (0..6)
+        .map(|i| SampleId::new(format!("s{i}")).unwrap())
+        .collect();
+    let outer = KFoldSpec {
+        n_splits: 3,
+        shuffle: false,
+        seed: Some(7),
+    }
+    .split("outer", &samples)
+    .unwrap();
+    let mut plan = nested_stacking_test_plan(outer.clone(), false);
+    let meta = NodeId::new("model:meta").unwrap();
+    let a = "model:base.a";
+    let b = "model:base.b";
+    for node in &mut plan.graph_plan.graph.nodes {
+        if node.id == meta {
+            node.metadata
+                .insert("stacking_features".into(), json!("ordered_v1"));
+            node.metadata.insert(
+                "stacking_column_projection".into(),
+                json!("binary_second_multiclass_first"),
+            );
+            node.metadata
+                .insert("prediction_source_order".into(), json!([a, b]));
+            node.metadata.insert(
+                "prediction_source_ports".into(),
+                json!({(a):"pred",(b):"pred"}),
+            );
+            node.metadata
+                .insert("stacking_branch_order".into(), json!(["right", "left"]));
+        } else {
+            node.metadata.insert(
+                "dsl_branch".into(),
+                json!(if node.id.as_str() == a {
+                    "left"
+                } else {
+                    "right"
+                }),
+            );
+        }
+    }
+    let nested = nested_stacking_campaign_plan(&plan).unwrap().unwrap();
+    let inner = &nested.outer_scopes[0].inner;
+    let fold = outer
+        .folds
+        .iter()
+        .find(|f| f.fold_id == inner.parent_outer_fold_id)
+        .unwrap();
+    let external = [
+        SampleId::new("new:1").unwrap(),
+        SampleId::new("new:2").unwrap(),
+    ];
+    let build = |phase: Phase, inputs: &BTreeMap<String, PredictionInputSpec>| {
+        let fit_cv = phase == Phase::FitCv;
+        let scope = PhaseScope {
+            phase,
+            variant_id: None,
+            variant: None,
+            fold_id: fit_cv.then(|| fold.fold_id.clone()),
+            seed_root: None,
+        };
+        let resources = PhaseScopeResources {
+            nested_stacking: fit_cv.then_some(NestedStackingInput {
+                meta_node_id: &meta,
+                inner,
+                parent_fold_set: &outer,
+                kind: NestedMetaKind::Stacking,
+            }),
+            ..Default::default()
+        };
+        stacking_features_for_task(&plan, &plan.node_plans[&meta], inputs, &scope, &resources)
+    };
+    let deliver = |inputs: &mut BTreeMap<String, PredictionInputSpec>,
+                   suffix: &str,
+                   partition: PredictionPartition,
+                   ids: &[SampleId]| {
+        for (producer, width) in [(a, 2), (b, 3)] {
+            let mut rows = ids.to_vec();
+            if producer == a {
+                rows.reverse();
+            }
+            let spec = PredictionInputSpec {
+                producer_node: NodeId::new(producer).unwrap(),
+                source_port: "pred".into(),
+                target_port: "oof".into(),
+                partition: partition.clone(),
+                prediction_level: PredictionLevel::Sample,
+                fold_id: None,
+                fold_ids: Vec::new(),
+                unit_ids: Vec::new(),
+                sample_ids: rows,
+                values: vec![vec![1.0 / width as f64; width]; ids.len()],
+                feature_validity_masks: None,
+                source_presence: None,
+                prediction_width: width,
+                target_names: (0..width).map(|i| i.to_string()).collect(),
+            };
+            inputs.insert(format!("{producer}.pred{suffix}"), spec);
+        }
+    };
+    let mut fit = BTreeMap::new();
+    deliver(
+        &mut fit,
+        "",
+        PredictionPartition::Validation,
+        &fold.train_sample_ids,
+    );
+    assert!(build(Phase::FitCv, &fit)
+        .unwrap_err()
+        .to_string()
+        .contains("outer validation"));
+    deliver(
+        &mut fit,
+        ":outer",
+        PredictionPartition::Validation,
+        &fold.validation_sample_ids,
+    );
+    deliver(&mut fit, ":test", PredictionPartition::Test, &external);
+    let coordinates = build(Phase::FitCv, &fit).unwrap();
+    for (delivery, suffix, count) in [(Oof, "", 4), (Outer, ":outer", 2), (Test, ":test", 2)] {
+        assert_eq!(
+            json!(coordinates[&delivery]),
+            json!([
+                {"key":format!("{b}.pred{suffix}"), "column":0},
+                {"key":format!("{a}.pred{suffix}"), "column":1, "row_indices":(0..count).rev().collect::<Vec<_>>()}
+            ])
+        );
+    }
+    let mut altered = fit.clone();
+    altered
+        .get_mut(&format!("{a}.pred:outer"))
+        .unwrap()
+        .target_names
+        .reverse();
+    assert!(build(Phase::FitCv, &altered)
+        .unwrap_err()
+        .to_string()
+        .contains("schema"));
+    let mut missing = fit.clone();
+    missing.remove(&format!("{a}.pred:test"));
+    assert!(build(Phase::FitCv, &missing)
+        .unwrap_err()
+        .to_string()
+        .contains("source set"));
+    deliver(
+        &mut fit,
+        "",
+        PredictionPartition::Validation,
+        &fold.validation_sample_ids,
+    );
+    assert!(build(Phase::FitCv, &fit)
+        .unwrap_err()
+        .to_string()
+        .contains("scheduled sample set"));
+
+    let mut refit = BTreeMap::new();
+    deliver(&mut refit, "", PredictionPartition::Validation, &samples);
+    deliver(&mut refit, ":refit", PredictionPartition::Test, &external);
+    assert_eq!(
+        build(Phase::Refit, &refit).unwrap()[&Refit][0].key,
+        format!("{b}.pred:refit")
+    );
+    deliver(
+        &mut refit,
+        ":refit",
+        PredictionPartition::Test,
+        &samples[..2],
+    );
+    assert!(build(Phase::Refit, &refit)
+        .unwrap_err()
+        .to_string()
+        .contains("overlaps"));
+
+    let mut predict = BTreeMap::new();
+    deliver(
+        &mut predict,
+        ":predict",
+        PredictionPartition::Final,
+        &external,
+    );
+    let features = build(Phase::Predict, &predict).unwrap();
+    assert_eq!(
+        json!(features),
+        json!({"predict":[
+            {"key":format!("{b}.pred:predict"),"column":0},
+            {"key":format!("{a}.pred:predict"),"column":1,"row_indices":[1,0]}
+        ]})
+    );
+    deliver(
+        &mut predict,
+        ":predict",
+        PredictionPartition::Train,
+        &external,
+    );
+    assert!(build(Phase::Predict, &predict)
+        .unwrap_err()
+        .to_string()
+        .contains("final prediction"));
+    deliver(
+        &mut predict,
+        ":future",
+        PredictionPartition::Final,
+        &external,
+    );
+    assert!(build(Phase::Predict, &predict)
+        .unwrap_err()
+        .to_string()
+        .contains("unsupported suffix"));
 }

@@ -604,6 +604,7 @@ fn controller_task_result_fixture() -> (ControllerId, NodeTask, NodeResult) {
         data_view_receipts: BTreeMap::new(),
         prediction_inputs: BTreeMap::new(),
         prediction_feature_matrix: None,
+        stacking_features: Default::default(),
         prediction_feature_off_fold_matrix: None,
         artifact_inputs: BTreeMap::new(),
         required_loss_attestations: Vec::new(),
