@@ -24,6 +24,11 @@ DAG-ML checks sample coverage, partitions and column order and sends
 coordinates referencing the original inputs. Rust callers constructing
 `NodeTask` literals must provide the new `stacking_features` map. Existing
 serialized tasks without the field still decode with an empty map.
+For reduced sources the ordered map includes the fitted members, their
+ports, target axes and weights. Preserve each fold's map with its fitted
+estimator. Selecting the members again from final reports can change the
+input to the next estimator. Python exposes the same aligned reductions
+and metric weights used by the scheduler.
 
 The CLI and R binding can now plan interleaved folds in input order or
 balanced group folds with caller-supplied tie order. Keep the materialized
@@ -44,6 +49,16 @@ The typed standalone prediction record preserves sample labels, target order
 and optional host-declared marginal split calibration. The owner derives finite
 ranks and checks supplied endpoints using the declared binary64 arithmetic.
 Existing package conformal records keep their own decimal convention.
+
+### Aligned conformal arrays
+
+The Rust and Python APIs accept aligned regression arrays for marginal
+single-target or simultaneous joint-max calibration, application and
+evaluation. Fixed strata retain their own scores in cohort order. An unseen
+stratum is an error. Finite endpoints follow binary64 arithmetic. Overflow
+is an error even when small samples may yield unbounded intervals. The
+general score quantile accepts signed scores. Absolute residual radii
+remain non-negative. See [ADR-20](docs/adr/ADR-20-conformal-calibration-ownership.md).
 
 ### Prediction diagnostics
 

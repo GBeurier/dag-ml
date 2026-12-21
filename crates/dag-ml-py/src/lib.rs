@@ -10,6 +10,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyType};
 use serde::de::DeserializeOwned;
 
+mod aligned_conformal;
 mod in_process;
 mod local_implementation;
 mod staged_selection;
@@ -419,12 +420,13 @@ fn probability_classes(
         .collect()
 }
 
-/// Copy one 2-D model output into owned rows. Float64 buffers are copied in one
-/// call; other arrays and nested sequences are converted cell by cell.
-fn stacking_matrix(values: &Bound<'_, PyAny>) -> PyResult<Vec<Vec<f64>>> {
-    let invalid = || {
-        pyo3::exceptions::PyValueError::new_err("each model output must be a 2-D numeric matrix")
-    };
+/// Copy one 2-D input into owned rows. Float64 buffers are copied in one call;
+/// other arrays and nested sequences are converted cell by cell. `invalid`
+/// builds the error for an array that is not 2-D.
+fn numeric_matrix(
+    values: &Bound<'_, PyAny>,
+    invalid: impl Fn() -> PyErr,
+) -> PyResult<Vec<Vec<f64>>> {
     if let Ok(buffer) = pyo3::buffer::PyBuffer::<f64>::get(values) {
         let &[rows, width] = buffer.shape() else {
             return Err(invalid());
@@ -453,7 +455,13 @@ fn reduce_stacking_predictions(
 ) -> PyResult<Vec<Vec<f64>>> {
     let model_values = values
         .iter()
-        .map(stacking_matrix)
+        .map(|output| {
+            numeric_matrix(output, || {
+                pyo3::exceptions::PyValueError::new_err(
+                    "each model output must be a 2-D numeric matrix",
+                )
+            })
+        })
         .collect::<PyResult<Vec<_>>>()?;
     dag_ml_core::aggregation::reduce_aligned_stacking_predictions(
         model_values,
@@ -1004,6 +1012,22 @@ fn _dag_ml(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(validation_diagnostic_plan, module)?)?;
     module.add_function(wrap_pyfunction!(probability_classes, module)?)?;
     module.add_function(wrap_pyfunction!(reduce_stacking_predictions, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        aligned_conformal::conformal_score_quantiles,
+        module
+    )?)?;
+    module.add_function(wrap_pyfunction!(
+        aligned_conformal::calibrate_aligned_conformal,
+        module
+    )?)?;
+    module.add_function(wrap_pyfunction!(
+        aligned_conformal::apply_aligned_conformal,
+        module
+    )?)?;
+    module.add_function(wrap_pyfunction!(
+        aligned_conformal::evaluate_aligned_conformal,
+        module
+    )?)?;
     module.add_function(wrap_pyfunction!(stacking_weights, module)?)?;
     module.add_function(wrap_pyfunction!(
         project_classification_diagnostics,

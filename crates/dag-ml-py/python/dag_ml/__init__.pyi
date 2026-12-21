@@ -29,6 +29,28 @@ def reduce_stacking_predictions(
     weights: Sequence[float] | None = ...,
     target_names: Sequence[Sequence[str]] | None = ...,
 ) -> list[list[float]]: ...
+def conformal_score_quantiles(
+    scores: Sequence[float] | memoryview, coverages: Sequence[float],
+) -> list[float]: ...
+def calibrate_aligned_conformal(
+    truth: Any,
+    points: Any,
+    coverages: Sequence[float],
+    *,
+    multi_target: Literal["marginal", "joint_max"] = ...,
+    group_keys: Sequence[str] | None = ...,
+) -> tuple[tuple[list[float], list[float]], dict[str, tuple[list[float], list[float]]]]: ...
+def apply_aligned_conformal(
+    points: Any,
+    coverage: float,
+    radius: float,
+    *,
+    group_keys: Sequence[str] | None = ...,
+    group_radii: dict[str, float] | None = ...,
+) -> tuple[list[list[float]], list[list[float]]]: ...
+def evaluate_aligned_conformal(
+    truth: Any, lower: Any, upper: Any, coverage: float,
+) -> dict[str, float | int]: ...
 def stacking_weights(
     producer_nodes: Sequence[str],
     metric: str,
