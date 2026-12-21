@@ -1155,6 +1155,90 @@ mod tests {
     }
 
     #[test]
+    fn refit_output_requires_the_selected_terminal_measurement() {
+        let fixture = Fixture::new();
+        let mut view = linked_view(&fixture);
+        assert!(!view.has_refit_output("m", "v"));
+        let row = &mut view.predictions[0];
+        row.variant_id = "v".to_owned();
+        row.fold_id = "final".to_owned();
+        row.partition = "test".to_owned();
+        row.val_score = None;
+        row.test_score = Some(0.42);
+        row.scores = json!({"test":{"rmse":0.42}}).as_object().unwrap().clone();
+        let report = &mut view.score_set["reports"][0];
+        report["variant_id"] = json!("v");
+        report["fold_id"] = json!(null);
+        report["partition"] = json!("test");
+        let key = json!({"producer_node":"m", "producer_port":"oof", "variant_id":"v",
+                         "fold_id":null, "partition":"test", "level":"sample"});
+        row.score_links = Some(
+            serde_json::from_value(json!({
+                "test":{"report":key,"purpose":"measurement"}
+            }))
+            .unwrap(),
+        );
+        view.manifest["score_set_hash"] = json!(score_set_hash(&view.score_set));
+        let dir = fixture.path().join("terminal");
+        fs::create_dir(&dir).unwrap();
+        write_native_results(&dir, view.manifest, view.score_set, view.predictions).unwrap();
+        let mut stored = read_native_results(dir).unwrap();
+        assert!(stored.has_refit_output("m", "v"));
+        let mut base = stored.score_set["reports"][0].clone();
+        base["producer_node"] = json!("base");
+        base["partition"] = json!("final");
+        stored.score_set["reports"]
+            .as_array_mut()
+            .unwrap()
+            .push(base);
+        assert!(!stored.has_refit_output("base", "v"));
+        assert!(!stored.has_refit_output("m", "loser"));
+        stored.predictions[0].arrays_present = false;
+        assert!(!stored.has_refit_output("m", "v"));
+        stored.predictions[0].arrays_present = true;
+        stored.predictions[0].variant_id = "loser".into();
+        assert!(!stored.has_refit_output("m", "v"));
+        assert!(!stored.has_refit_output("m", "loser"));
+        stored.predictions[0].variant_id = "v".into();
+        let mut link = stored.predictions[0]
+            .score_links
+            .as_mut()
+            .unwrap()
+            .test
+            .take()
+            .unwrap();
+        stored.predictions[0].score_links.as_mut().unwrap().val = Some(link.clone());
+        assert!(!stored.has_refit_output("m", "v"));
+        stored.predictions[0].score_links.as_mut().unwrap().val = None;
+        link.purpose = crate::ScorePurpose::ModelSelection;
+        stored.predictions[0].score_links.as_mut().unwrap().test = Some(link.clone());
+        assert!(!stored.has_refit_output("m", "v"));
+        link.purpose = crate::ScorePurpose::Measurement;
+        stored.predictions[0].score_links.as_mut().unwrap().test = Some(link.clone());
+        stored.predictions[0].fold_id = "avg".to_owned();
+        assert!(!stored.has_refit_output("m", "v"));
+        stored.predictions[0].fold_id = "final".to_owned();
+        stored.predictions[0]
+            .score_links
+            .as_mut()
+            .unwrap()
+            .test
+            .as_mut()
+            .unwrap()
+            .report
+            .fold_id = Some(dag_ml_core::FoldId::new("fold0").unwrap());
+        assert!(!stored.has_refit_output("m", "v"));
+        stored.score_set["reports"][0]["partition"] = json!("final");
+        assert!(!stored.has_refit_output("m", "v"));
+        stored.predictions[0].partition = "train".into();
+        link.report.partition = dag_ml_core::PredictionPartition::Final;
+        let links = stored.predictions[0].score_links.as_mut().unwrap();
+        links.train = Some(link);
+        links.test = None;
+        assert!(stored.has_refit_output("m", "v"));
+    }
+
+    #[test]
     fn linked_projection_round_trips_and_checks_column_in_both_directions() {
         let fixture = Fixture::new();
         let source = linked_view(&fixture);

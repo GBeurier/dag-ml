@@ -10,7 +10,55 @@ use dag_ml_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{validation, NativePredictionRow, Result};
+use super::{validation, NativePredictionRow, NativeResultsView, Result};
+
+impl NativeResultsView {
+    /// Does this producer report an off-fold REFIT output for the named variant?
+    ///
+    /// Linked projections must expose the actual terminal measurement. A
+    /// base model's final report can be present without its prediction rows.
+    /// Unlinked views can establish only an unambiguous training REFIT.
+    pub fn has_refit_output(&self, producer: &str, variant: &str) -> bool {
+        if self.manifest.get("score_links").is_none() {
+            let Some(reports) = self.score_set["reports"].as_array() else {
+                return false;
+            };
+            let mut finals = reports
+                .iter()
+                .filter(|r| {
+                    r["variant_id"] == variant
+                        && r["partition"] == "final"
+                        && r["fold_id"].is_null()
+                })
+                .peekable();
+            return finals.peek().is_some() && finals.all(|r| r["producer_node"] == producer);
+        }
+        self.predictions.iter().any(|row| {
+            let Some(links) = &row.score_links else {
+                return false;
+            };
+            let (Some(link), partition) = (match row.partition.as_str() {
+                "train" => (&links.train, PredictionPartition::Final),
+                "test" => (&links.test, PredictionPartition::Test),
+                _ => return false,
+            }) else {
+                return false;
+            };
+            row.arrays_present
+                && row.fold_id == "final"
+                && row.variant_id == variant
+                && link.purpose == ScorePurpose::Measurement
+                && link.report.partition == partition
+                && link.report.fold_id.is_none()
+                && link.report.producer_node.as_str() == producer
+                && link
+                    .report
+                    .variant_id
+                    .as_ref()
+                    .is_some_and(|id| id.as_str() == variant)
+        })
+    }
+}
 
 /// Manifest profile for a complete column of linked sample-level rows.
 pub const SCORE_LINKS_SCHEMA: &str = "dag-ml.score-links.v1";
