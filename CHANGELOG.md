@@ -35,6 +35,14 @@ Rust callers constructing `NativePredictionRow` literals must set
 `score_links`. Use `None` with an unlinked manifest. Existing unlinked
 directories retain their original representation.
 
+An artifact-only REFIT can include `refit_lineage` with the
+`dag-ml.refit-lineage.v1` schema. The execution record identifies one
+controller, producer, variant and artifact backed by linked validation
+observations. Its run ID identifies the original execution context and may
+differ from the enclosing storage ID. A REFIT that produced a measured
+final or test report uses the ordinary output links instead. Lineage alone
+does not attest to the bytes or behavior of an external host archive.
+
 ### Model inputs and folds
 
 In the compatibility DSL, a shared terminal estimator after a duplication

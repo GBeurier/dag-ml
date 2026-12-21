@@ -1156,6 +1156,182 @@ mod tests {
         view
     }
 
+    fn linked_unmeasured_refit(fixture: &Fixture) -> super::NativeResultsView {
+        let mut view = linked_view(fixture);
+        let row = &mut view.predictions[0];
+        row.variant_id = "v".into();
+        row.fold_id = "fold:0".into();
+        let report_key = &mut row
+            .score_links
+            .as_mut()
+            .unwrap()
+            .val
+            .as_mut()
+            .unwrap()
+            .report;
+        report_key.variant_id = Some(dag_ml_core::VariantId::new("v").unwrap());
+        report_key.fold_id = Some(dag_ml_core::FoldId::new("fold:0").unwrap());
+        view.score_set["reports"][0]["variant_id"] = json!("v");
+        view.score_set["reports"][0]["fold_id"] = json!("fold:0");
+        view.manifest["score_set_hash"] = json!(score_set_hash(&view.score_set));
+        view.manifest["selected_variant_id"] = json!("v");
+        view.manifest["run_id"] = json!("run:workspace");
+        // The captured terminal REFIT in the sequential MetaModel witness has
+        // a real host artifact, but no terminal prediction block.
+        view.manifest["refit_lineage"] = json!({
+            "schema": "dag-ml.refit-lineage.v1",
+            "record_id": "lineage:m:REFIT:v:nofold",
+            "run_id": "run:publisher-dag",
+            "node_id": "m",
+            "phase": "REFIT",
+            "controller_id": "controller:nirs4all.meta_model",
+            "controller_version": "1.11.0",
+            "variant_id": "v",
+            "params_fingerprint": "670a549497c9ae3bd9aa597fa2274b43b35f16bdc675fa266af0b1f0dfa24c30",
+            "artifact": {
+                "id": "artifact:m:refit:v",
+                "kind": "sklearn_estimator",
+                "controller_id": "controller:nirs4all.meta_model",
+                "backend": "joblib",
+                "size_bytes": null
+            }
+        });
+        view
+    }
+
+    #[test]
+    fn linked_unmeasured_refit_round_trips_as_lineage_without_a_refit_output() {
+        let fixture = Fixture::new();
+        let view = linked_unmeasured_refit(&fixture);
+        let output = fixture.path().join("unmeasured-refit");
+        fs::create_dir(&output).unwrap();
+        write_native_results(
+            &output,
+            view.manifest.clone(),
+            view.score_set.clone(),
+            view.predictions.clone(),
+        )
+        .unwrap();
+        let stored = read_native_results(&output).unwrap();
+        assert_eq!(stored, view);
+        assert_eq!(
+            stored.refit_lineage_controller("m", "v"),
+            Some(("controller:nirs4all.meta_model", "1.11.0"))
+        );
+        assert_eq!(stored.refit_lineage_controller("other", "v"), None);
+        assert_eq!(stored.refit_lineage_controller("m", "other"), None);
+        assert!(!stored.has_refit_output("m", "v"));
+
+        let mut forged = stored.manifest;
+        forged["refit_lineage"]["phase"] = json!("FIT_CV");
+        fs::write(
+            output.join(super::MANIFEST_FILENAME),
+            serde_json::to_vec(&forged).unwrap(),
+        )
+        .unwrap();
+        assert_validation(read_native_results(&output), "inconsistent REFIT lineage");
+    }
+
+    #[test]
+    fn linked_unmeasured_refit_refuses_mismatches_and_unproven_validation() {
+        let fixture = Fixture::new();
+        let valid = linked_unmeasured_refit(&fixture);
+        let output = fixture.path().join("refused-refit-lineage");
+        fs::create_dir(&output).unwrap();
+        let refuse = |mut view: super::NativeResultsView, case: &str| {
+            view.manifest["score_set_hash"] = json!(score_set_hash(&view.score_set));
+            let mut plain_header = view.manifest.clone();
+            plain_header
+                .as_object_mut()
+                .unwrap()
+                .remove("refit_lineage");
+            super::score_links::validate(&plain_header, &view.score_set, &view.predictions)
+                .expect("the ordinary linked projection must remain valid");
+            let result =
+                write_native_results(&output, view.manifest, view.score_set, view.predictions);
+            assert!(
+                matches!(result, Err(NativeResultsError::Validation(_))),
+                "{case}: {result:?}"
+            );
+            assert!(fs::read_dir(&output).unwrap().next().is_none(), "{case}");
+        };
+        for (field, value) in [
+            ("variant_id", "loser"),
+            ("phase", "FIT_CV"),
+            ("node_id", "other"),
+        ] {
+            let mut changed = valid.clone();
+            changed.manifest["refit_lineage"][field] = json!(value);
+            refuse(changed, field);
+        }
+        let mut changed = valid.clone();
+        changed.manifest["refit_lineage"]["artifact"]["controller_id"] = json!("controller:other");
+        refuse(
+            changed,
+            "artifact controller differs from the REFIT controller",
+        );
+
+        let mut changed = valid.clone();
+        changed.score_set["reports"][0]["producer_node"] = json!("base");
+        changed.predictions[0]
+            .score_links
+            .as_mut()
+            .unwrap()
+            .val
+            .as_mut()
+            .unwrap()
+            .report
+            .producer_node = dag_ml_core::NodeId::new("base").unwrap();
+        refuse(changed, "validation arrays belong to another producer");
+
+        let mut changed = valid.clone();
+        let row = &mut changed.predictions[0];
+        row.sample_indices.clear();
+        row.sample_ids = Some(vec![]);
+        row.y_pred.clear();
+        row.y_true.clear();
+        row.y_pred_shape.clear();
+        row.y_true_shape.clear();
+        row.arrays_present = false;
+        row.score_links
+            .as_mut()
+            .unwrap()
+            .val
+            .as_mut()
+            .unwrap()
+            .purpose = super::ScorePurpose::ModelSelection;
+        refuse(changed, "score-only validation projection");
+
+        let mut changed = valid.clone();
+        let row = &mut changed.predictions[0];
+        row.fold_id = "avg".into();
+        row.score_links
+            .as_mut()
+            .unwrap()
+            .val
+            .as_mut()
+            .unwrap()
+            .report
+            .fold_id = Some(dag_ml_core::FoldId::new("avg").unwrap());
+        changed.score_set["reports"][0]["fold_id"] = json!("avg");
+        refuse(changed, "pooled validation is not a measured fold");
+
+        for partition in ["final", "test"] {
+            let mut changed = valid.clone();
+            let mut report = changed.score_set["reports"][0].clone();
+            report["partition"] = json!(partition);
+            report["fold_id"] = json!(null);
+            changed.score_set["reports"]
+                .as_array_mut()
+                .unwrap()
+                .push(report);
+            refuse(
+                changed,
+                "unlinked terminal report contradicts unmeasured REFIT",
+            );
+        }
+    }
+
     #[test]
     fn refit_output_requires_the_selected_terminal_measurement() {
         let fixture = Fixture::new();

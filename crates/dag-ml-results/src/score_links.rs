@@ -6,6 +6,7 @@ use dag_ml_core::{
     metrics::{ScoreReportKey, ScoreSet},
     oof::PredictionPartition,
     policy::PredictionLevel,
+    ArtifactRef, ControllerId, LineageId, NodeId, Phase, RunId, VariantId,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -13,6 +14,19 @@ use serde_json::Value;
 use super::{validation, NativePredictionRow, NativeResultsView, Result};
 
 impl NativeResultsView {
+    /// Controller of an artifact-only REFIT linked to genuine validation rows.
+    /// The reader verifies this provenance independently of measured REFITs.
+    pub fn refit_lineage_controller(&self, producer: &str, variant: &str) -> Option<(&str, &str)> {
+        let record = self.manifest.get("refit_lineage")?;
+        if record["node_id"] != producer || record["variant_id"] != variant {
+            return None;
+        }
+        Some((
+            record.get("controller_id")?.as_str()?,
+            record.get("controller_version")?.as_str()?,
+        ))
+    }
+
     /// Does this producer report an off-fold REFIT output for the named variant?
     ///
     /// Linked projections must expose the actual terminal measurement. A
@@ -93,6 +107,85 @@ pub struct ScoreLinks {
     pub test: Option<ScoreLink>,
 }
 
+/// Frozen identity projection of the original execution record. It contains
+/// neither a runtime handle nor a second source of metric values. The run ID
+/// is controller provenance and can differ from the storage identifier.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RefitLineage {
+    schema: String,
+    #[serde(rename = "record_id")]
+    _record_id: LineageId,
+    #[serde(rename = "run_id")]
+    _run_id: RunId,
+    node_id: NodeId,
+    phase: Phase,
+    controller_id: ControllerId,
+    controller_version: String,
+    variant_id: VariantId,
+    params_fingerprint: String,
+    artifact: ArtifactRef,
+}
+
+fn validate_refit_lineage(
+    manifest: &Value,
+    scores: &ScoreSet,
+    rows: &[NativePredictionRow],
+) -> Result<()> {
+    let Some(value) = manifest.get("refit_lineage") else {
+        return Ok(());
+    };
+    let record = RefitLineage::deserialize(value)
+        .map_err(|error| validation(format!("invalid REFIT lineage: {error}")))?;
+    if record.schema != "dag-ml.refit-lineage.v1"
+        || record.phase != Phase::Refit
+        || record.controller_version.trim().is_empty()
+        || record.params_fingerprint.trim().is_empty()
+        || record.artifact.controller_id != record.controller_id
+        || manifest["selected_variant_id"] != record.variant_id.as_str()
+    {
+        return Err(validation("inconsistent REFIT lineage"));
+    }
+    record
+        .artifact
+        .validate()
+        .map_err(|error| validation(format!("invalid REFIT artifact: {error}")))?;
+    if scores.reports.iter().any(|report| {
+        report.producer_node == record.node_id
+            && report.variant_id.as_ref() == Some(&record.variant_id)
+            && report.fold_id.is_none()
+            && matches!(
+                report.partition,
+                PredictionPartition::Final | PredictionPartition::Test
+            )
+    }) {
+        return Err(validation("artifact-only REFIT has a terminal measurement"));
+    }
+    if !rows.iter().any(|row| {
+        row.arrays_present
+            && row.partition == "val"
+            && row.variant_id == record.variant_id.as_str()
+            && row
+                .score_links
+                .as_ref()
+                .and_then(|links| links.val.as_ref())
+                .is_some_and(|link| {
+                    link.purpose == ScorePurpose::Measurement
+                        && link.report.producer_node == record.node_id
+                        && link.report.variant_id.as_ref() == Some(&record.variant_id)
+                        && link.report.partition == PredictionPartition::Validation
+                        && link
+                            .report
+                            .fold_id
+                            .as_ref()
+                            .is_some_and(|fold| !matches!(fold.as_str(), "avg" | "w_avg" | "macro"))
+                })
+    }) {
+        return Err(validation("artifact-only REFIT lacks measured validation"));
+    }
+    Ok(())
+}
+
 pub(super) fn validate(manifest: &Value, raw: &Value, rows: &[NativePredictionRow]) -> Result<()> {
     let linked = manifest.get("score_links").is_some();
     if rows.iter().any(|row| row.score_links.is_some() != linked) || (linked && rows.is_empty()) {
@@ -101,6 +194,9 @@ pub(super) fn validate(manifest: &Value, raw: &Value, rows: &[NativePredictionRo
         ));
     }
     if !linked {
+        if manifest.get("refit_lineage").is_some() {
+            return Err(validation("REFIT lineage requires linked validation rows"));
+        }
         return Ok(());
     }
 
@@ -207,5 +303,5 @@ pub(super) fn validate(manifest: &Value, raw: &Value, rows: &[NativePredictionRo
             }
         }
     }
-    Ok(())
+    validate_refit_lineage(manifest, &scores, rows)
 }
