@@ -1530,8 +1530,8 @@ fn check_branch_target_names(target_names: &[String], first: &[String]) -> Resul
 /// identity-keyed and the union sample order is first-seen; positional joins are never used.
 ///
 /// `weights` (when present) are per-branch ensemble weights aligned to `branch_blocks` and applied
-/// only to the branches that cover each sample. All blocks must share `partition`, prediction width
-/// and `target_names`; differing producers are expected and preserved only through `merge_node`.
+/// only to the branches that cover each sample. All blocks must share the same partition, fold,
+/// prediction width and target names. Differing producers are expected.
 pub fn reduce_predictions_across_branches(
     branch_blocks: &[PredictionBlock],
     weights: Option<&[f64]>,
@@ -1550,6 +1550,11 @@ pub fn reduce_predictions_across_branches(
         if block.partition != first.partition {
             return Err(DagMlError::OofValidation(
                 "cross-branch reduction: branches differ in partition".to_string(),
+            ));
+        }
+        if block.fold_id != first.fold_id {
+            return Err(DagMlError::OofValidation(
+                "cross-branch reduction: branches differ in fold".to_string(),
             ));
         }
         check_branch_target_names(&block.target_names, &first.target_names)?;
@@ -2949,6 +2954,32 @@ mod tests {
             &merge
         )
         .is_err());
+    }
+
+    #[test]
+    fn cross_branch_reduction_refuses_different_folds() {
+        let merge = NodeId::new("merge:fusion").unwrap();
+        let first = PredictionBlock {
+            prediction_id: None,
+            producer_node: NodeId::new("model:first").unwrap(),
+            producer_port: None,
+            partition: PredictionPartition::Validation,
+            fold_id: Some(FoldId::new("fold:0").unwrap()),
+            sample_ids: vec![sid("sample:1")],
+            values: vec![vec![1.0]],
+            target_names: vec!["y".to_string()],
+        };
+        for fold_id in [Some(FoldId::new("fold:1").unwrap()), None] {
+            let second = PredictionBlock {
+                producer_node: NodeId::new("model:second").unwrap(),
+                fold_id,
+                values: vec![vec![2.0]],
+                ..first.clone()
+            };
+            let error = reduce_predictions_across_branches(&[first.clone(), second], None, &merge)
+                .unwrap_err();
+            assert!(error.to_string().contains("branches differ in fold"));
+        }
     }
 
     #[test]
