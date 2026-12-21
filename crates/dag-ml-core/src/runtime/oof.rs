@@ -1197,7 +1197,8 @@ pub(crate) fn apply_stacking_prediction_aggregations(
     scores: &[RegressionMetricReport],
     candidate_score_folds: Option<&BTreeSet<FoldId>>,
     candidate_variant: Option<&VariantId>,
-) -> Result<()> {
+) -> Result<BTreeMap<String, StackingReduction>> {
+    let mut reductions = BTreeMap::new();
     let node = plan
         .graph_plan
         .graph
@@ -1209,10 +1210,10 @@ pub(crate) fn apply_stacking_prediction_aggregations(
     // contract is interpreted by their own controller. This reduction belongs
     // only to a compiled merge_model stacking node.
     if node.kind != crate::graph::NodeKind::Model || !node.metadata.contains_key("merge_mode") {
-        return Ok(());
+        return Ok(reductions);
     }
     let Some(value) = node.metadata.get("selectors") else {
-        return Ok(());
+        return Ok(reductions);
     };
     let selectors: Vec<crate::dsl::PipelineDslMergeSelector> =
         serde_json::from_value(value.clone()).map_err(|error| {
@@ -1222,7 +1223,7 @@ pub(crate) fn apply_stacking_prediction_aggregations(
             ))
         })?;
     if selectors.is_empty() {
-        return Ok(());
+        return Ok(reductions);
     }
     let mut reduced = BTreeMap::new();
     for selector in &selectors {
@@ -1315,33 +1316,60 @@ pub(crate) fn apply_stacking_prediction_aggregations(
                     target_names: spec.target_names.clone(),
                 })
                 .collect::<Vec<_>>();
-            let aggregate = match selector.aggregate.as_deref() {
-                Some("proba_mean") => {
+            let operation = selector
+                .aggregate
+                .as_deref()
+                .expect("aggregate checked above");
+            let weights = if operation == "weighted_mean" {
+                stacking_model_weights(
+                    &blocks,
+                    scores,
+                    selector.metric.as_deref().unwrap_or("rmse"),
+                    candidate_score_folds,
+                    candidate_variant,
+                )
+            } else {
+                None
+            };
+            let aggregate = match operation {
+                "proba_mean" => {
                     crate::aggregation::reduce_proba_mean_within_branch(&blocks, &virtual_producer)?
                 }
-                Some("mean") => {
-                    crate::aggregation::reduce_mean_within_branch(&blocks, None, &virtual_producer)?
-                }
-                Some("weighted_mean") => {
-                    let weights = stacking_model_weights(
-                        &blocks,
-                        scores,
-                        selector.metric.as_deref().unwrap_or("rmse"),
-                        candidate_score_folds,
-                        candidate_variant,
-                    );
-                    crate::aggregation::reduce_mean_within_branch(
-                        &blocks,
-                        weights.as_deref(),
-                        &virtual_producer,
-                    )?
-                }
+                "mean" | "weighted_mean" => crate::aggregation::reduce_mean_within_branch(
+                    &blocks,
+                    weights.as_deref(),
+                    &virtual_producer,
+                )?,
                 _ => {
                     return Err(DagMlError::RuntimeValidation(
                         "unsupported stacking aggregation".to_string(),
                     ))
                 }
             };
+            if node.metadata.contains_key("stacking_features") {
+                let key = format!("{virtual_producer}.oof");
+                let reduction = StackingReduction {
+                    aggregate: operation.to_owned(),
+                    members: inputs
+                        .iter()
+                        .map(|(_, input)| StackingMember {
+                            producer_node: input.producer_node.clone(),
+                            source_port: input.source_port.clone(),
+                            target_names: input.target_names.clone(),
+                        })
+                        .collect(),
+                    weights,
+                };
+                if reductions
+                    .get(&key)
+                    .is_some_and(|prior| prior != &reduction)
+                {
+                    return Err(DagMlError::OofValidation(format!(
+                        "stacking branch `{branch}` reduction changed across deliveries"
+                    )));
+                }
+                reductions.insert(key, reduction);
+            }
             let mut spec = first.clone();
             spec.producer_node = virtual_producer.clone();
             spec.source_port = "oof".to_string();
@@ -1365,7 +1393,7 @@ pub(crate) fn apply_stacking_prediction_aggregations(
         }
     }
     *prediction_inputs = reduced;
-    Ok(())
+    Ok(reductions)
 }
 
 /// A closed producer selection request shared by native stacking and archive
@@ -1924,30 +1952,67 @@ fn stacking_model_weights(
     folds: Option<&BTreeSet<FoldId>>,
     variant: Option<&VariantId>,
 ) -> Option<Vec<f64>> {
+    stacking_weights_for_reports(
+        blocks
+            .iter()
+            .map(|block| (&block.producer_node, block.producer_port.as_deref())),
+        scores.iter().map(|report| StackingWeightReport {
+            producer_node: &report.producer_node,
+            producer_port: report.producer_port.as_deref(),
+            partition: &report.partition,
+            level: Some(&report.level),
+            fold_id: report.fold_id.as_ref(),
+            variant_id: report.variant_id.as_ref(),
+            metrics: &report.metrics,
+        }),
+        metric,
+        folds,
+        variant,
+    )
+}
+
+/// The score report fields needed to weight a stacking producer.
+pub struct StackingWeightReport<'a> {
+    pub producer_node: &'a NodeId,
+    pub producer_port: Option<&'a str>,
+    pub partition: &'a PredictionPartition,
+    pub level: Option<&'a PredictionLevel>,
+    pub fold_id: Option<&'a FoldId>,
+    pub variant_id: Option<&'a VariantId>,
+    pub metrics: &'a BTreeMap<String, f64>,
+}
+
+/// Return unnormalized weights in producer order, or no usable weights.
+pub fn stacking_weights_for_reports<'a>(
+    producers: impl IntoIterator<Item = (&'a NodeId, Option<&'a str>)>,
+    reports: impl Iterator<Item = StackingWeightReport<'a>> + Clone,
+    metric: &str,
+    folds: Option<&BTreeSet<FoldId>>,
+    variant: Option<&VariantId>,
+) -> Option<Vec<f64>> {
     let higher_better = crate::metrics::RegressionMetricKind::from_name(metric)
         .is_some_and(|kind| kind.objective() == crate::selection::MetricObjective::Maximize);
-    let weights = blocks
-        .iter()
-        .map(|block| {
-            let matching = scores
-                .iter()
+    let weights = producers
+        .into_iter()
+        .map(|(producer_node, producer_port)| {
+            let (total, count) = reports
+                .clone()
                 .filter(|report| {
-                    report.producer_node == block.producer_node
-                        && report.producer_port == block.producer_port
-                        && report.partition == PredictionPartition::Validation
-                        && report.level == PredictionLevel::Sample
+                    report.producer_node == producer_node
+                        && report.producer_port == producer_port
+                        && report.partition == &PredictionPartition::Validation
+                        && report.level == Some(&PredictionLevel::Sample)
                         && report
                             .fold_id
-                            .as_ref()
                             .is_some_and(|fold| folds.is_none_or(|ids| ids.contains(fold)))
-                        && variant.is_none_or(|id| report.variant_id.as_ref() == Some(id))
+                        && variant.is_none_or(|id| report.variant_id == Some(id))
                 })
                 .filter_map(|report| report.metrics.get(metric))
                 .filter(|value| value.is_finite())
-                .copied()
-                .collect::<Vec<_>>();
-            let score = (!matching.is_empty())
-                .then(|| matching.iter().sum::<f64>() / matching.len() as f64);
+                .fold((-0.0, 0usize), |(sum, count), score| {
+                    (sum + score, count + 1)
+                });
+            let score = (count > 0).then(|| total / count as f64);
             match score {
                 Some(score) if score.is_finite() && higher_better => score.max(0.0),
                 Some(score) if score.is_finite() && score >= 0.0 => 1.0 / (score + 1e-10),

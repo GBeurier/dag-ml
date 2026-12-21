@@ -2804,7 +2804,7 @@ impl SequentialScheduler {
                             .map(|fold| fold.fold_id.clone())
                             .collect::<BTreeSet<_>>()
                     });
-                apply_stacking_prediction_aggregations(
+                let reductions = apply_stacking_prediction_aggregations(
                     plan,
                     node_plan,
                     &mut prediction_inputs,
@@ -2822,6 +2822,7 @@ impl SequentialScheduler {
                     &prediction_inputs,
                     &scope,
                     &resources,
+                    reductions,
                 )?;
                 let order = mixed_column_order(plan, node_plan, ctx, &scope, &resources)?;
                 let prediction_feature_matrix = prediction_feature_matrix_for_task(
@@ -3527,7 +3528,7 @@ impl ParallelScheduler {
                         .map(|fold| fold.fold_id.clone())
                         .collect::<BTreeSet<_>>()
                 });
-                apply_stacking_prediction_aggregations(
+                let reductions = apply_stacking_prediction_aggregations(
                     plan,
                     node_plan,
                     &mut prediction_inputs,
@@ -3545,6 +3546,7 @@ impl ParallelScheduler {
                     &prediction_inputs,
                     &scope,
                     &resources,
+                    reductions,
                 )?;
                 let order = mixed_column_order(plan, node_plan, ctx, &scope, &resources)?;
                 let prediction_feature_matrix = prediction_feature_matrix_for_task(

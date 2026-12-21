@@ -419,12 +419,172 @@ fn probability_classes(
         .collect()
 }
 
+/// Copy one 2-D model output into owned rows. Float64 buffers are copied in one
+/// call; other arrays and nested sequences are converted cell by cell.
+fn stacking_matrix(values: &Bound<'_, PyAny>) -> PyResult<Vec<Vec<f64>>> {
+    let invalid = || {
+        pyo3::exceptions::PyValueError::new_err("each model output must be a 2-D numeric matrix")
+    };
+    if let Ok(buffer) = pyo3::buffer::PyBuffer::<f64>::get(values) {
+        let &[rows, width] = buffer.shape() else {
+            return Err(invalid());
+        };
+        if rows == 0 || width == 0 {
+            return Ok(vec![Vec::new(); rows]);
+        }
+        let cells = buffer.to_vec(values.py())?;
+        return Ok(cells.chunks_exact(width).map(<[f64]>::to_vec).collect());
+    }
+    if let Some(dimensions) = values.getattr_opt("ndim")? {
+        if dimensions.extract::<usize>()? != 2 {
+            return Err(invalid());
+        }
+    }
+    values.extract()
+}
+
+/// Reduce row-aligned model outputs with the native within-branch stacking reducers.
+#[pyfunction(signature = (values, aggregate, weights=None, target_names=None))]
+fn reduce_stacking_predictions(
+    values: Vec<Bound<'_, PyAny>>,
+    aggregate: &str,
+    weights: Option<Vec<f64>>,
+    target_names: Option<Vec<Vec<String>>>,
+) -> PyResult<Vec<Vec<f64>>> {
+    let model_values = values
+        .iter()
+        .map(stacking_matrix)
+        .collect::<PyResult<Vec<_>>>()?;
+    dag_ml_core::aggregation::reduce_aligned_stacking_predictions(
+        model_values,
+        aggregate,
+        weights.as_deref(),
+        target_names,
+    )
+    .map_err(py_core_error)
+}
+
 #[pyfunction(signature = (report, *, multiclass=false))]
 fn project_classification_diagnostics(
     report: std::collections::BTreeMap<String, f64>,
     multiclass: bool,
 ) -> PyResult<std::collections::BTreeMap<String, f64>> {
     dag_ml_core::project_classification_diagnostics(report, multiclass).map_err(py_core_error)
+}
+
+/// Compute unnormalized weights from partial validation score reports.
+///
+/// With no producer ports, match reports whose producer port is absent.
+/// A fold or variant filter only accepts reports in that scope.
+#[pyfunction(signature = (producer_nodes, metric, reports, fold_ids=None, producer_ports=None, variant_id=None))]
+fn stacking_weights(
+    producer_nodes: Vec<String>,
+    metric: &str,
+    reports: Vec<Bound<'_, pyo3::types::PyDict>>,
+    fold_ids: Option<Vec<String>>,
+    producer_ports: Option<Vec<Option<String>>>,
+    variant_id: Option<String>,
+) -> PyResult<Option<Vec<f64>>> {
+    use dag_ml_core::{
+        stacking_weights_for_reports, FoldId, NodeId, PredictionLevel, PredictionPartition,
+        RegressionMetricKind, StackingWeightReport, VariantId,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+
+    if RegressionMetricKind::from_name(metric).is_none() {
+        return Err(DagMlValidationError::new_err(format!(
+            "unknown stacking metric `{metric}`"
+        )));
+    }
+    let producers = producer_nodes
+        .into_iter()
+        .map(NodeId::new)
+        .collect::<dag_ml_core::Result<Vec<_>>>()
+        .map_err(py_core_error)?;
+    let ports = producer_ports.unwrap_or_else(|| vec![None; producers.len()]);
+    if ports.len() != producers.len() || ports.iter().flatten().any(|port| port.trim().is_empty()) {
+        return Err(DagMlValidationError::new_err(
+            "producer_ports must match producer_nodes and name nonempty ports",
+        ));
+    }
+    let folds = fold_ids
+        .map(|folds| {
+            folds
+                .into_iter()
+                .map(FoldId::new)
+                .collect::<dag_ml_core::Result<BTreeSet<_>>>()
+        })
+        .transpose()
+        .map_err(py_core_error)?;
+    let variant = variant_id
+        .map(VariantId::new)
+        .transpose()
+        .map_err(py_core_error)?;
+    let rows = reports
+        .iter()
+        .map(|report| {
+            let required = |key| {
+                report.get_item(key)?.ok_or_else(|| {
+                    DagMlValidationError::new_err(format!("stacking report requires `{key}`"))
+                })
+            };
+            let optional_text = |key| {
+                report
+                    .get_item(key)?
+                    .map(|value| value.extract::<Option<String>>())
+                    .transpose()
+                    .map(Option::flatten)
+            };
+            let node = NodeId::new(required("producer_node")?.extract::<String>()?)
+                .map_err(py_core_error)?;
+            let port = optional_text("producer_port")?;
+            if port.as_ref().is_some_and(|port| port.trim().is_empty()) {
+                return Err(DagMlValidationError::new_err(
+                    "producer_port must be nonempty",
+                ));
+            }
+            let partition: PredictionPartition = serde_json::from_value(serde_json::Value::String(
+                required("partition")?.extract()?,
+            ))
+            .map_err(py_serde_error)?;
+            let level: Option<PredictionLevel> = optional_text("level")?
+                .map(|name| serde_json::from_value(serde_json::Value::String(name)))
+                .transpose()
+                .map_err(py_serde_error)?;
+            let fold = optional_text("fold_id")?
+                .map(FoldId::new)
+                .transpose()
+                .map_err(py_core_error)?;
+            let variant = optional_text("variant_id")?
+                .map(VariantId::new)
+                .transpose()
+                .map_err(py_core_error)?;
+            let metrics = report
+                .get_item("metrics")?
+                .map(|value| value.extract::<BTreeMap<String, f64>>())
+                .transpose()?
+                .unwrap_or_default();
+            Ok((node, port, partition, level, fold, variant, metrics))
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    Ok(stacking_weights_for_reports(
+        producers.iter().zip(ports.iter().map(Option::as_deref)),
+        rows.iter()
+            .map(
+                |(node, port, partition, level, fold, variant, metrics)| StackingWeightReport {
+                    producer_node: node,
+                    producer_port: port.as_deref(),
+                    partition,
+                    level: level.as_ref(),
+                    fold_id: fold.as_ref(),
+                    variant_id: variant.as_ref(),
+                    metrics,
+                },
+            ),
+        metric,
+        folds.as_ref(),
+        variant.as_ref(),
+    ))
 }
 
 #[pyfunction]
@@ -843,6 +1003,8 @@ fn _dag_ml(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(score_metrics_json, module)?)?;
     module.add_function(wrap_pyfunction!(validation_diagnostic_plan, module)?)?;
     module.add_function(wrap_pyfunction!(probability_classes, module)?)?;
+    module.add_function(wrap_pyfunction!(reduce_stacking_predictions, module)?)?;
+    module.add_function(wrap_pyfunction!(stacking_weights, module)?)?;
     module.add_function(wrap_pyfunction!(
         project_classification_diagnostics,
         module

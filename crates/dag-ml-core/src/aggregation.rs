@@ -1432,6 +1432,91 @@ pub fn reduce_predictions_across_folds(
     })
 }
 
+/// Running weighted row means shared by every branch reduction. The caller decides which output
+/// slot a row belongs to, by sample identity or by row index, and slots open in first-seen order.
+/// Sums accumulate in call order, which fixes the floating-point result.
+struct RowMeans {
+    width: usize,
+    sums: Vec<Vec<f64>>,
+    weight_totals: Vec<f64>,
+}
+
+impl RowMeans {
+    fn new(width: usize) -> Self {
+        Self {
+            width,
+            sums: Vec::new(),
+            weight_totals: Vec::new(),
+        }
+    }
+
+    /// Add a row that must have the full output width.
+    fn add(&mut self, slot: usize, row: &[f64], weight: f64) -> Result<()> {
+        if row.len() != self.width {
+            return Err(DagMlError::OofValidation(
+                "cross-branch reduction: branches differ in prediction width".to_string(),
+            ));
+        }
+        self.add_padded(slot, row, weight);
+        Ok(())
+    }
+
+    /// Add a row whose missing trailing columns count as zeros.
+    fn add_padded(&mut self, slot: usize, row: &[f64], weight: f64) {
+        if slot == self.sums.len() {
+            self.sums.push(vec![0.0; self.width]);
+            self.weight_totals.push(0.0);
+        }
+        for (sum, value) in self.sums[slot].iter_mut().zip(row) {
+            *sum += value * weight;
+        }
+        self.weight_totals[slot] += weight;
+    }
+
+    fn finish(mut self) -> Result<Vec<Vec<f64>>> {
+        for (row, total) in self.sums.iter_mut().zip(&self.weight_totals) {
+            if *total <= 0.0 {
+                return Err(DagMlError::OofValidation(
+                    "cross-branch reduction: a sample had zero total branch weight".to_string(),
+                ));
+            }
+            for value in row {
+                *value /= total;
+            }
+        }
+        Ok(self.sums)
+    }
+}
+
+fn check_branch_weight_count(weights: Option<&[f64]>, branch_count: usize) -> Result<()> {
+    match weights {
+        Some(weights) if weights.len() != branch_count => Err(DagMlError::OofValidation(format!(
+            "cross-branch weights ({}) must match model-bearing branch count ({branch_count})",
+            weights.len()
+        ))),
+        _ => Ok(()),
+    }
+}
+
+fn branch_weight(weights: Option<&[f64]>, position: usize) -> Result<f64> {
+    let weight = weights.map_or(1.0, |weights| weights[position]);
+    if !weight.is_finite() || weight < 0.0 {
+        return Err(DagMlError::OofValidation(
+            "cross-branch reduction: weights must be finite and non-negative".to_string(),
+        ));
+    }
+    Ok(weight)
+}
+
+fn check_branch_target_names(target_names: &[String], first: &[String]) -> Result<()> {
+    if target_names != first {
+        return Err(DagMlError::OofValidation(
+            "cross-branch reduction: branches differ in target names".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// Reduce one prediction block per branch (each from a *different* producer/model) into a single
 /// fused block under `merge_node`, keyed by `sample_id`. This is the cross-*branch* analogue of
 /// [`reduce_predictions_across_folds`]: where that joins folds of one producer, this joins branches
@@ -1454,70 +1539,32 @@ pub fn reduce_predictions_across_branches(
             "cross-branch reduction needs at least one model-bearing branch".to_string(),
         )
     })?;
-    if let Some(weights) = weights {
-        if weights.len() != branch_blocks.len() {
-            return Err(DagMlError::OofValidation(format!(
-                "cross-branch weights ({}) must match model-bearing branch count ({})",
-                weights.len(),
-                branch_blocks.len()
-            )));
-        }
-    }
-    let width = first.validate_shape()?;
+    check_branch_weight_count(weights, branch_blocks.len())?;
+    let mut means = RowMeans::new(first.validate_shape()?);
     let mut order: Vec<SampleId> = Vec::new();
     let mut index: BTreeMap<SampleId, usize> = BTreeMap::new();
-    let mut weighted_sums: Vec<Vec<f64>> = Vec::new();
-    let mut weight_totals: Vec<f64> = Vec::new();
     for (position, block) in branch_blocks.iter().enumerate() {
         if block.partition != first.partition {
             return Err(DagMlError::OofValidation(
                 "cross-branch reduction: branches differ in partition".to_string(),
             ));
         }
-        if block.target_names != first.target_names {
-            return Err(DagMlError::OofValidation(
-                "cross-branch reduction: branches differ in target names".to_string(),
-            ));
-        }
+        check_branch_target_names(&block.target_names, &first.target_names)?;
         // Mandatory content gate: finite values + no within-branch duplicate sample. Fusion
         // accumulates per (sample, branch), so a within-branch duplicate would be averaged in
         // twice (a double-count) and skew the mean — the cross-branch analogue of concat's
         // overlap rejection — and a NaN/Inf would poison the fused mean.
         block.validate_content()?;
-        let weight = weights.map_or(1.0, |weights| weights[position]);
-        if !weight.is_finite() || weight < 0.0 {
-            return Err(DagMlError::OofValidation(
-                "cross-branch reduction: weights must be finite and non-negative".to_string(),
-            ));
-        }
+        let weight = branch_weight(weights, position)?;
         for (sample_id, row) in block.sample_ids.iter().zip(&block.values) {
-            if row.len() != width {
-                return Err(DagMlError::OofValidation(
-                    "cross-branch reduction: branches differ in prediction width".to_string(),
-                ));
-            }
             let slot = *index.entry(sample_id.clone()).or_insert_with(|| {
                 order.push(sample_id.clone());
-                weighted_sums.push(vec![0.0; width]);
-                weight_totals.push(0.0);
                 order.len() - 1
             });
-            for (acc, value) in weighted_sums[slot].iter_mut().zip(row) {
-                *acc += value * weight;
-            }
-            weight_totals[slot] += weight;
+            means.add(slot, row, weight)?;
         }
     }
-    let mut values = Vec::with_capacity(order.len());
-    for slot in 0..order.len() {
-        let total = weight_totals[slot];
-        if total <= 0.0 {
-            return Err(DagMlError::OofValidation(
-                "cross-branch reduction: a sample had zero total branch weight".to_string(),
-            ));
-        }
-        values.push(weighted_sums[slot].iter().map(|sum| sum / total).collect());
-    }
+    let values = means.finish()?;
     Ok(PredictionBlock {
         prediction_id: None,
         producer_node: merge_node.clone(),
@@ -1591,6 +1638,39 @@ pub fn reduce_proba_mean_across_branches(
     Ok(PredictionBlock { values, ..fused })
 }
 
+fn no_selected_model(reduction: &str) -> DagMlError {
+    DagMlError::OofValidation(format!(
+        "per-branch {reduction} needs at least one selected model"
+    ))
+}
+
+fn different_samples(reduction: &str, producer: impl fmt::Display) -> DagMlError {
+    DagMlError::OofValidation(format!(
+        "per-branch {reduction} model `{producer}` does not cover the same samples"
+    ))
+}
+
+/// Class names of the first model that names all `width` classes, or none. Every other named
+/// model must use a prefix of them, because missing classes are padded at the end.
+fn shared_class_names<'a, P: fmt::Display>(
+    models: impl Iterator<Item = (P, &'a [String])> + Clone,
+    width: usize,
+) -> Result<&'a [String]> {
+    let class_names = models
+        .clone()
+        .map(|(_, names)| names)
+        .find(|names| names.len() == width)
+        .unwrap_or_default();
+    for (producer, names) in models {
+        if !names.is_empty() && !class_names.is_empty() && names != &class_names[..names.len()] {
+            return Err(DagMlError::OofValidation(format!(
+                "per-branch proba-mean model `{producer}` has incompatible class names"
+            )));
+        }
+    }
+    Ok(class_names)
+}
+
 /// Average selected classifier models *within one branch* into meta-features.
 ///
 /// This is the legacy per-branch `aggregate: "proba_mean"` operation, distinct
@@ -1603,11 +1683,9 @@ pub fn reduce_proba_mean_within_branch(
     model_blocks: &[PredictionBlock],
     branch_node: &NodeId,
 ) -> Result<PredictionBlock> {
-    let first = model_blocks.first().ok_or_else(|| {
-        DagMlError::OofValidation(
-            "per-branch proba-mean needs at least one selected model".to_string(),
-        )
-    })?;
+    let first = model_blocks
+        .first()
+        .ok_or_else(|| no_selected_model("proba-mean"))?;
     let mut width = 0;
     for block in model_blocks {
         width = width.max(block.validate_content()?);
@@ -1619,7 +1697,7 @@ pub fn reduce_proba_mean_within_branch(
     }
     let sample_ids = &first.sample_ids;
     let expected = sample_ids.iter().collect::<BTreeSet<_>>();
-    let mut sums = vec![vec![0.0; width]; sample_ids.len()];
+    let mut means = RowMeans::new(width);
     let row_positions = sample_ids
         .iter()
         .enumerate()
@@ -1627,39 +1705,19 @@ pub fn reduce_proba_mean_within_branch(
         .collect::<BTreeMap<_, _>>();
     for block in model_blocks {
         if block.sample_ids.iter().collect::<BTreeSet<_>>() != expected {
-            return Err(DagMlError::OofValidation(format!(
-                "per-branch proba-mean model `{}` does not cover the same samples",
-                block.producer_node
-            )));
+            return Err(different_samples("proba-mean", &block.producer_node));
         }
         for (sample, row) in block.sample_ids.iter().zip(&block.values) {
-            let output = &mut sums[row_positions[sample]];
-            for (sum, value) in output.iter_mut().zip(row) {
-                *sum += value;
-            }
+            means.add_padded(row_positions[sample], row, 1.0);
         }
     }
-    let denominator = model_blocks.len() as f64;
-    for row in &mut sums {
-        for value in row {
-            *value /= denominator;
-        }
-    }
-    let target_names = model_blocks
-        .iter()
-        .find(|block| block.target_names.len() == width)
-        .map_or_else(Vec::new, |block| block.target_names.clone());
-    for block in model_blocks {
-        if !block.target_names.is_empty()
-            && !target_names.is_empty()
-            && block.target_names != target_names[..block.target_names.len()]
-        {
-            return Err(DagMlError::OofValidation(format!(
-                "per-branch proba-mean model `{}` has incompatible class names",
-                block.producer_node
-            )));
-        }
-    }
+    let target_names = shared_class_names(
+        model_blocks
+            .iter()
+            .map(|block| (&block.producer_node, block.target_names.as_slice())),
+        width,
+    )?
+    .to_vec();
     Ok(PredictionBlock {
         prediction_id: None,
         producer_node: branch_node.clone(),
@@ -1667,7 +1725,7 @@ pub fn reduce_proba_mean_within_branch(
         partition: first.partition.clone(),
         fold_id: first.fold_id.clone(),
         sample_ids: sample_ids.clone(),
-        values: sums,
+        values: means.finish()?,
         target_names,
     })
 }
@@ -1680,9 +1738,9 @@ pub fn reduce_mean_within_branch(
     weights: Option<&[f64]>,
     branch_node: &NodeId,
 ) -> Result<PredictionBlock> {
-    let first = model_blocks.first().ok_or_else(|| {
-        DagMlError::OofValidation("per-branch mean needs at least one selected model".to_string())
-    })?;
+    let first = model_blocks
+        .first()
+        .ok_or_else(|| no_selected_model("mean"))?;
     let expected = first.sample_ids.iter().collect::<BTreeSet<_>>();
     for block in model_blocks {
         block.validate_content()?;
@@ -1692,13 +1750,144 @@ pub fn reduce_mean_within_branch(
             ));
         }
         if block.sample_ids.iter().collect::<BTreeSet<_>>() != expected {
-            return Err(DagMlError::OofValidation(format!(
-                "per-branch mean model `{}` does not cover the same samples",
-                block.producer_node
-            )));
+            return Err(different_samples("mean", &block.producer_node));
         }
     }
     reduce_predictions_across_branches(model_blocks, weights, branch_node)
+}
+
+/// Producer label of a model known only by its position in the fit.
+fn aligned_model(model: usize) -> String {
+    format!("model:{model}")
+}
+
+/// [`PredictionBlock::validate_content`] for a matrix without sample identities: the same checks,
+/// order and messages, except the two on sample ids. Returns the matrix width.
+fn validate_aligned_model(
+    model: usize,
+    values: &[Vec<f64>],
+    target_names: &[String],
+) -> Result<usize> {
+    let refuse = |defect: String| {
+        Err(DagMlError::OofValidation(format!(
+            "producer `{}` {defect}",
+            aligned_model(model)
+        )))
+    };
+    let width = values.first().map_or(0, Vec::len);
+    if width == 0 {
+        return refuse("emitted empty prediction rows".to_string());
+    }
+    if values.iter().any(|row| row.len() != width) {
+        return refuse("emitted ragged prediction rows".to_string());
+    }
+    if !target_names.is_empty() && target_names.len() != width {
+        return refuse(format!(
+            "has {} target names for width {width}",
+            target_names.len()
+        ));
+    }
+    if values.iter().flatten().any(|value| !value.is_finite()) {
+        return refuse("emitted non-finite prediction values".to_string());
+    }
+    Ok(width)
+}
+
+/// [`reduce_mean_within_branch`] when row `i` is the same sample in every model.
+fn reduce_aligned_mean(
+    models: &[Vec<Vec<f64>>],
+    target_names: &[Vec<String>],
+    weights: Option<&[f64]>,
+) -> Result<Vec<Vec<f64>>> {
+    let first = models.first().ok_or_else(|| no_selected_model("mean"))?;
+    for (model, (values, names)) in models.iter().zip(target_names).enumerate() {
+        validate_aligned_model(model, values, names)?;
+        if values.len() != first.len() {
+            return Err(different_samples("mean", aligned_model(model)));
+        }
+    }
+    check_branch_weight_count(weights, models.len())?;
+    let mut means = RowMeans::new(first[0].len());
+    for (model, (values, names)) in models.iter().zip(target_names).enumerate() {
+        check_branch_target_names(names, &target_names[0])?;
+        let weight = branch_weight(weights, model)?;
+        for (slot, row) in values.iter().enumerate() {
+            means.add(slot, row, weight)?;
+        }
+    }
+    means.finish()
+}
+
+/// [`reduce_proba_mean_within_branch`] when row `i` is the same sample in every model.
+fn reduce_aligned_proba_mean(
+    models: &[Vec<Vec<f64>>],
+    target_names: &[Vec<String>],
+) -> Result<Vec<Vec<f64>>> {
+    let first = models
+        .first()
+        .ok_or_else(|| no_selected_model("proba-mean"))?;
+    let mut width = 0;
+    for (model, (values, names)) in models.iter().zip(target_names).enumerate() {
+        width = width.max(validate_aligned_model(model, values, names)?);
+    }
+    let mut means = RowMeans::new(width);
+    for (model, values) in models.iter().enumerate() {
+        if values.len() != first.len() {
+            return Err(different_samples("proba-mean", aligned_model(model)));
+        }
+        for (slot, row) in values.iter().enumerate() {
+            means.add_padded(slot, row, 1.0);
+        }
+    }
+    shared_class_names(
+        target_names
+            .iter()
+            .enumerate()
+            .map(|(model, names)| (aligned_model(model), names.as_slice())),
+        width,
+    )?;
+    means.finish()
+}
+
+/// Replay a stacking branch reduction on model outputs whose rows are already aligned.
+///
+/// `model_values` holds one `rows x columns` matrix per selected model, in the
+/// model order of the fit: floating-point sums are accumulated in that order.
+/// The caller guarantees that row `i` is the same sample in every matrix, so no
+/// identity join is performed; only the row counts are compared. Arithmetic and
+/// refusals are those of [`reduce_mean_within_branch`] and
+/// [`reduce_proba_mean_within_branch`]. In particular, `proba_mean` pads missing
+/// trailing classes with zeros and never renormalizes.
+///
+/// `weights` are only accepted by `weighted_mean`. Without them it is the plain
+/// mean, as in a fit where no model has a usable score. `target_names` has one
+/// entry per model; an empty entry marks an unnamed model.
+pub fn reduce_aligned_stacking_predictions(
+    model_values: Vec<Vec<Vec<f64>>>,
+    aggregate: &str,
+    weights: Option<&[f64]>,
+    target_names: Option<Vec<Vec<String>>>,
+) -> Result<Vec<Vec<f64>>> {
+    if weights.is_some() && aggregate != "weighted_mean" {
+        return Err(DagMlError::OofValidation(format!(
+            "stacking aggregation `{aggregate}` does not accept weights; they are only valid with weighted_mean"
+        )));
+    }
+    let target_names = target_names.unwrap_or_else(|| vec![Vec::new(); model_values.len()]);
+    if target_names.len() != model_values.len() {
+        return Err(DagMlError::OofValidation(format!(
+            "stacking target names ({}) must match model count ({})",
+            target_names.len(),
+            model_values.len()
+        )));
+    }
+    match aggregate {
+        "mean" | "weighted_mean" => reduce_aligned_mean(&model_values, &target_names, weights),
+        "proba_mean" => reduce_aligned_proba_mean(&model_values, &target_names),
+        _ => Err(DagMlError::OofValidation(format!(
+            "unsupported stacking aggregation `{aggregate}`; expected mean, weighted_mean or proba_mean"
+        ))),
+    }
 }
 
 /// Tolerance on the per-row probability-sum check in [`reduce_proba_mean_across_branches`].
@@ -2908,6 +3097,141 @@ mod tests {
         )
         .is_err());
         assert!(reduce_mean_within_branch(&[first, second], Some(&[1.0]), &branch).is_err());
+    }
+
+    /// Reduce the same matrices through the identity-joined reducers of the fit.
+    fn reduce_stacking_blocks(
+        models: &[Vec<Vec<f64>>],
+        aggregate: &str,
+        weights: Option<&[f64]>,
+        target_names: &[Vec<String>],
+    ) -> Result<Vec<Vec<f64>>> {
+        let branch = NodeId::new("branch:b0").unwrap();
+        let blocks = models
+            .iter()
+            .enumerate()
+            .map(|(model, values)| PredictionBlock {
+                prediction_id: None,
+                producer_node: NodeId::new(format!("model:{model}")).unwrap(),
+                producer_port: None,
+                partition: PredictionPartition::Validation,
+                fold_id: Some(FoldId::new("fold:0").unwrap()),
+                // Descending ids: the join must keep the order of the first model.
+                sample_ids: (0..values.len())
+                    .map(|row| sid(&format!("sample:{}", 90 - row)))
+                    .collect(),
+                values: values.clone(),
+                target_names: target_names.get(model).cloned().unwrap_or_default(),
+            })
+            .collect::<Vec<_>>();
+        match aggregate {
+            "proba_mean" => reduce_proba_mean_within_branch(&blocks, &branch),
+            _ => reduce_mean_within_branch(&blocks, weights, &branch),
+        }
+        .map(|block| block.values)
+    }
+
+    #[test]
+    fn aligned_stacking_reduction_matches_the_block_reducers_bit_for_bit() {
+        let matrix = |model: usize, width: usize| {
+            (0..12)
+                .map(|row| {
+                    (0..width)
+                        .map(|column| 1.0 / (3 + 7 * model + 5 * row + column) as f64)
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+        let bits = |values: &[Vec<f64>]| {
+            values
+                .iter()
+                .map(|row| row.iter().map(|value| value.to_bits()).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        };
+
+        let models = vec![matrix(0, 2), matrix(1, 2), matrix(2, 2)];
+        let weights = [0.1, 0.0, 0.7];
+        for (aggregate, weights) in [
+            ("mean", None),
+            ("weighted_mean", None),
+            ("weighted_mean", Some(&weights[..])),
+        ] {
+            let expected = reduce_stacking_blocks(&models, aggregate, weights, &[]).unwrap();
+            let actual =
+                reduce_aligned_stacking_predictions(models.clone(), aggregate, weights, None)
+                    .unwrap();
+            assert_eq!(bits(&actual), bits(&expected));
+        }
+
+        let models = vec![matrix(0, 2), matrix(1, 3), matrix(2, 1)];
+        let expected = reduce_stacking_blocks(&models, "proba_mean", None, &[]).unwrap();
+        let actual = reduce_aligned_stacking_predictions(models, "proba_mean", None, None).unwrap();
+        assert_eq!(bits(&actual), bits(&expected));
+    }
+
+    #[test]
+    fn aligned_stacking_reduction_refuses_like_the_block_reducers() {
+        let one = || vec![vec![1.0]];
+        let two = || vec![vec![0.5, 0.5]];
+        let names = |models: &[&[&str]]| {
+            models
+                .iter()
+                .map(|names| names.iter().map(|name| (*name).to_string()).collect())
+                .collect::<Vec<Vec<String>>>()
+        };
+        let unnamed = Vec::new;
+        type Case = (Vec<Vec<Vec<f64>>>, Option<Vec<f64>>, Vec<Vec<String>>);
+        let shared: Vec<Case> = vec![
+            (vec![], None, unnamed()),
+            (vec![one(), vec![]], None, unnamed()),
+            (vec![one(), vec![vec![]]], None, unnamed()),
+            (
+                vec![one(), vec![vec![1.0, 2.0], vec![3.0]]],
+                None,
+                unnamed(),
+            ),
+            (vec![one(), vec![vec![f64::NAN]]], None, unnamed()),
+            (vec![one(), vec![vec![1.0], vec![2.0]]], None, unnamed()),
+            (vec![vec![vec![1.0], vec![2.0]], one()], None, unnamed()),
+            (vec![one(), one()], None, names(&[&["y"], &["y", "z"]])),
+            // Several defects: the same one must be reported first.
+            (
+                vec![one(), vec![vec![1.0], vec![2.0]], vec![vec![f64::INFINITY]]],
+                None,
+                unnamed(),
+            ),
+        ];
+        let mean: Vec<Case> = vec![
+            (vec![one(), two()], None, unnamed()),
+            (vec![one(), one()], None, names(&[&["y"], &["z"]])),
+            (vec![one(), one()], None, names(&[&["y"], &[]])),
+            (vec![one(), one()], Some(vec![1.0]), unnamed()),
+            (vec![one(), one()], Some(vec![1.0, -1.0]), unnamed()),
+            (vec![one(), one()], Some(vec![f64::NAN, 1.0]), unnamed()),
+            (vec![one(), one()], Some(vec![0.0, 0.0]), unnamed()),
+            (vec![one(), two()], Some(vec![1.0, -1.0]), unnamed()),
+        ];
+        let proba: Vec<Case> = vec![(vec![two(), one()], None, names(&[&["a", "b"], &["b"]]))];
+        for (aggregate, cases) in [
+            ("weighted_mean", &shared),
+            ("proba_mean", &shared),
+            ("weighted_mean", &mean),
+            ("proba_mean", &proba),
+        ] {
+            for (models, weights, target_names) in cases {
+                let expected =
+                    reduce_stacking_blocks(models, aggregate, weights.as_deref(), target_names)
+                        .unwrap_err();
+                let actual = reduce_aligned_stacking_predictions(
+                    models.clone(),
+                    aggregate,
+                    weights.as_deref(),
+                    (!target_names.is_empty()).then(|| target_names.clone()),
+                )
+                .unwrap_err();
+                assert_eq!(actual.to_string(), expected.to_string());
+            }
+        }
     }
 
     #[test]

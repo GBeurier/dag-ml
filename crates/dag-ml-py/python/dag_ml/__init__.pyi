@@ -1,6 +1,6 @@
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from os import PathLike
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 class OrderedTemplate:
     def __init__(
@@ -23,6 +23,20 @@ def count_template(
     template: Any, *, profile: str, seed: int | None = ..., entropy: int | None = ...,
 ) -> int: ...
 def probability_classes(probabilities: Any) -> list[int]: ...
+def reduce_stacking_predictions(
+    values: Sequence[Any],
+    aggregate: Literal["mean", "weighted_mean", "proba_mean"],
+    weights: Sequence[float] | None = ...,
+    target_names: Sequence[Sequence[str]] | None = ...,
+) -> list[list[float]]: ...
+def stacking_weights(
+    producer_nodes: Sequence[str],
+    metric: str,
+    reports: Sequence[dict[str, Any]],
+    fold_ids: Sequence[str] | None = ...,
+    producer_ports: Sequence[str | None] | None = ...,
+    variant_id: str | None = ...,
+) -> list[float] | None: ...
 def project_classification_diagnostics(report: dict[str, float], *, multiclass: bool = ...) -> dict[str, float]: ...
 def validation_diagnostic_plan(
     task: str, metric: str, fold_scores: list[float | None],

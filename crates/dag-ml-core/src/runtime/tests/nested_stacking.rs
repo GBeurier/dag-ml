@@ -1864,7 +1864,14 @@ fn stacking_coordinates_align_every_delivery_without_repeating_values() {
             }),
             ..Default::default()
         };
-        stacking_features_for_task(&plan, &plan.node_plans[&meta], inputs, &scope, &resources)
+        stacking_features_for_task(
+            &plan,
+            &plan.node_plans[&meta],
+            inputs,
+            &scope,
+            &resources,
+            BTreeMap::new(),
+        )
     };
     let deliver = |inputs: &mut BTreeMap<String, PredictionInputSpec>,
                    suffix: &str,

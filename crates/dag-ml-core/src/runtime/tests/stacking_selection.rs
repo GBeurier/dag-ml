@@ -24,6 +24,9 @@ fn stacking_probability_selector_reduces_inner_and_outer_inputs_by_identity() {
     meta_node
         .metadata
         .insert("merge_mode".to_string(), json!("predictions"));
+    meta_node
+        .metadata
+        .insert("stacking_features".into(), json!("ordered_v1"));
     meta_node.metadata.insert(
         "selectors".to_string(),
         json!([
@@ -67,8 +70,19 @@ fn stacking_probability_selector_reduces_inner_and_outer_inputs_by_identity() {
             input(second.clone(), &["s2", "s1"], &[[0.5, 0.5], [0.6, 0.4]]),
         );
     }
-    apply_stacking_prediction_aggregations(&plan, &meta_plan, &mut inputs, &[], None, None)
-        .unwrap();
+    let receipts =
+        apply_stacking_prediction_aggregations(&plan, &meta_plan, &mut inputs, &[], None, None)
+            .unwrap();
+    assert_eq!(receipts.len(), 1);
+    let branch = &receipts["model:meta.branch.branch_0.oof"];
+    assert_eq!(branch.aggregate, "proba_mean");
+    assert_eq!(branch.weights, None);
+    assert_eq!(branch.members.len(), 2);
+    for (model, member) in [first, second].iter().zip(&branch.members) {
+        assert_eq!(&member.producer_node, model);
+        assert_eq!(member.source_port, "oof");
+        assert_eq!(member.target_names, ["0", "1"]);
+    }
     assert_eq!(inputs.len(), 2);
     for suffix in ["", ":outer"] {
         let spec = &inputs[&format!("model:meta.branch.branch_0.oof{suffix}")];

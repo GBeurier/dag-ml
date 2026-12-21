@@ -50,7 +50,28 @@ impl StackingDelivery {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+/// A selected model in the exact summation order of the fitted branch.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StackingMember {
+    pub producer_node: NodeId,
+    pub source_port: String,
+    pub target_names: Vec<String>,
+}
+
+/// The actual within-branch operation, before any column projection.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StackingReduction {
+    pub aggregate: String,
+    pub members: Vec<StackingMember>,
+    /// Unnormalised weights aligned with members. No weights means the
+    /// scheduler used a plain mean, including when no score was usable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weights: Option<Vec<f64>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StackingSource {
     /// Exact key in NodeTask.prediction_inputs.
     pub key: String,
@@ -60,6 +81,9 @@ pub struct StackingSource {
     /// None selects the complete prediction vector, in its declared order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column: Option<usize>,
+    /// Only virtual branch outputs have a reduction to replay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reduction: Option<StackingReduction>,
 }
 
 /// Inputs in canonical unsuffixed producer/port order for a single delivery.
@@ -266,6 +290,7 @@ pub(crate) fn stacking_features_for_task(
     inputs: &BTreeMap<String, PredictionInputSpec>,
     scope: &PhaseScope,
     resources: &PhaseScopeResources<'_>,
+    reductions: BTreeMap<String, StackingReduction>,
 ) -> Result<BTreeMap<StackingDelivery, Vec<StackingSource>>> {
     use StackingDelivery::*;
     let nodes = &plan.graph_plan.graph.nodes;
@@ -352,6 +377,7 @@ pub(crate) fn stacking_features_for_task(
                 key: format!("{key}{}", delivery.suffix()),
                 row_indices,
                 column,
+                reduction: reductions.get(*key).cloned(),
             });
         }
         features.insert(delivery, refs);
