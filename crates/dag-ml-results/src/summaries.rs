@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use dag_ml_core::oof::PredictionPartition;
 use serde::Serialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::{validation, NativePredictionRow, NativeResultsView, Result, ScoreLink, ScorePurpose};
 
@@ -33,6 +34,12 @@ pub struct LinkedScoreSummary {
     pub final_scores: BTreeMap<String, BTreeMap<String, f64>>,
     /// Origin of `cv_scores`: `fold_mean`, `macro` or `none`.
     pub cv_basis: &'static str,
+    /// Validation score eligible for selection. A descriptive fold mean is never substituted.
+    pub selection_val_score: Option<f64>,
+    /// Origin of the selection score: `oof`, `macro`, `single_fold` or `none`.
+    pub selection_basis: &'static str,
+    /// Ordered validation observations, targets and weights by fold, when recorded in full.
+    pub validation_fingerprint: Option<String>,
 }
 
 impl NativeResultsView {
@@ -40,8 +47,9 @@ impl NativeResultsView {
     ///
     /// Each row contributes only the score of its own partition, scoped by the
     /// linked report. `avg` and `w_avg` ensembles are not folds and are left
-    /// out. A native `macro` report replaces the fold means, because its folds
-    /// can use different label definitions. Results are ordered by group key.
+    /// out of the means. Selection uses the linked validation `avg`, a sole
+    /// validation fold or an explicit `macro` report. The latter replaces the
+    /// fold means when folds have different label definitions. Results are ordered by group key.
     /// Unlinked views and ambiguous or incompatible groups are refused.
     pub fn linked_score_summaries(&self) -> Result<Vec<LinkedScoreSummary>> {
         if self.manifest.get("score_links").is_none() {
@@ -89,6 +97,48 @@ fn primary_scores(row: &NativePredictionRow) -> BTreeMap<String, f64> {
         .collect()
 }
 
+/// Fingerprint only the comparison population. Predictions and held-out labels
+/// must never affect eligibility. Read each validation row once in fold order.
+fn validation_fingerprint(folds: &BTreeMap<&str, &NativePredictionRow>) -> Option<String> {
+    fn text(hash: &mut Sha256, value: &str) {
+        hash.update((value.len() as u64).to_le_bytes());
+        hash.update(value.as_bytes());
+    }
+
+    let first = folds.first_key_value()?.1;
+    let width = first.target_names.len();
+    let mut hash = Sha256::new();
+    hash.update(b"dag-ml.validation-observations.v1\0");
+    hash.update((width as u64).to_le_bytes());
+    for name in &first.target_names {
+        text(&mut hash, name);
+    }
+    for (fold, row) in folds {
+        let ids = row.sample_ids.as_deref()?;
+        if !row.arrays_present
+            || ids.is_empty()
+            || width == 0
+            || row.y_true.len() != ids.len().checked_mul(width)?
+            || (!row.weights.is_empty() && row.weights.len() != ids.len())
+        {
+            return None;
+        }
+        text(&mut hash, fold);
+        hash.update((ids.len() as u64).to_le_bytes());
+        hash.update([u8::from(!row.weights.is_empty())]);
+        for (i, (id, values)) in ids.iter().zip(row.y_true.chunks_exact(width)).enumerate() {
+            text(&mut hash, id);
+            for value in values {
+                hash.update(value.to_le_bytes());
+            }
+            if let Some(weight) = row.weights.get(i) {
+                hash.update(weight.to_le_bytes());
+            }
+        }
+    }
+    Some(format!("{:x}", hash.finalize()))
+}
+
 fn summarize(
     (variant_id, producer_node, producer_port): (&str, &str, Option<&str>),
     rows: &[(&NativePredictionRow, &ScoreLink)],
@@ -101,6 +151,8 @@ fn summarize(
     let first = rows[0].0;
     let mut scopes = BTreeSet::new();
     let mut macro_scores = None;
+    let mut validation = BTreeMap::new();
+    let mut pooled = None;
     let mut final_scores = BTreeMap::new();
     // Partition -> metric -> fold, so that means do not depend on row order.
     let mut fold_scores = BTreeMap::<String, BTreeMap<String, BTreeMap<&str, f64>>>::new();
@@ -115,6 +167,13 @@ fn summarize(
         let fold = link.report.fold_id.as_ref().map(|fold| fold.as_str());
         // Checked before uniqueness: a `w_avg` row may display the `avg` report.
         if matches!(fold, Some("avg" | "w_avg")) {
+            if fold == Some("avg")
+                && row.partition == "val"
+                && row.fold_id == "avg"
+                && pooled.replace(row).is_some()
+            {
+                return refuse("ambiguous validation average");
+            }
             continue;
         }
         if !scopes.insert((row.partition.as_str(), fold)) {
@@ -144,6 +203,9 @@ fn summarize(
                 | PredictionPartition::Test,
                 Some(fold),
             ) => {
+                if row.partition == "val" {
+                    validation.insert(fold, row);
+                }
                 let metrics = fold_scores.entry(row.partition.clone()).or_default();
                 for (metric, value) in scores {
                     metrics.entry(metric).or_default().insert(fold, value);
@@ -195,6 +257,16 @@ fn summarize(
             )
         }
     };
+    let (selection_basis, selection_val_score) = match (cv_basis, pooled) {
+        ("macro", Some(_)) => return refuse("validation cannot mix macro and pooled OOF scores"),
+        ("macro", None) => ("macro", cv_scores["val"].get(&first.metric).copied()),
+        (_, Some(row)) => ("oof", row.val_score),
+        (_, None) if validation.len() == 1 => (
+            "single_fold",
+            validation.values().next().and_then(|row| row.val_score),
+        ),
+        _ => ("none", None),
+    };
     Ok(LinkedScoreSummary {
         variant_id: variant_id.to_owned(),
         producer_node: producer_node.to_owned(),
@@ -205,6 +277,9 @@ fn summarize(
         cv_scores,
         final_scores,
         cv_basis,
+        selection_val_score,
+        selection_basis,
+        validation_fingerprint: validation_fingerprint(&validation),
     })
 }
 
@@ -354,8 +429,63 @@ mod tests {
                 "metric": "rmse", "task_type": "regression", "cv_fold_count": 2,
                 "cv_scores": {"val": {"rmse": 2.0}, "test": {"rmse": 7.0}},
                 "final_scores": {"train": {"rmse": 0.5}, "test": {"rmse": 4.0}},
-                "cv_basis": "fold_mean"
+                "cv_basis": "fold_mean", "selection_basis": "oof",
+                "selection_val_score": 2.5, "validation_fingerprint": null
             }])
+        );
+    }
+
+    #[test]
+    fn validation_scope_tracks_observations_and_targets_but_never_predictions_or_test() {
+        let mut a = row("v", "val", Some("fold0"), 1.0);
+        a.arrays_present = true;
+        a.sample_ids = Some(vec!["s1".into(), "s2".into()]);
+        a.sample_indices = vec![0, 1];
+        a.y_true = vec![1.0, 3.0];
+        a.y_pred = vec![2.0, 2.0];
+        a.y_true_shape = vec![2];
+        a.y_pred_shape = vec![2];
+        let fingerprint = |rows| {
+            view(rows).linked_score_summaries().unwrap()[0]
+                .validation_fingerprint
+                .clone()
+                .unwrap()
+        };
+        let expected = fingerprint(vec![a.clone()]);
+        let single = &view(vec![a.clone()]).linked_score_summaries().unwrap()[0];
+        assert_eq!(
+            (single.selection_basis, single.selection_val_score),
+            ("single_fold", Some(1.0))
+        );
+        let test = row("v", "test", None, 1e5);
+        a.y_pred = vec![0.0, 4.0];
+        assert_eq!(fingerprint(vec![a.clone(), test]), expected);
+        let mut changed = a.clone();
+        changed.y_true[1] = -3.0;
+        assert_ne!(fingerprint(vec![changed]), expected);
+        let mut changed = a.clone();
+        changed.weights = vec![1.0, 1.0];
+        assert_ne!(fingerprint(vec![changed]), expected);
+        let mut changed = a.clone();
+        changed.sample_ids.as_mut().unwrap().reverse();
+        assert_ne!(fingerprint(vec![changed]), expected);
+        let mut other = a.clone();
+        other.fold_id = "fold1".into();
+        attach(
+            &mut other,
+            "val",
+            Some("fold1"),
+            1.0,
+            ScorePurpose::Measurement,
+        );
+        assert_ne!(fingerprint(vec![other.clone()]), expected);
+        let two = view(vec![a.clone(), other.clone()])
+            .linked_score_summaries()
+            .unwrap();
+        assert_eq!(two[0].selection_val_score, None);
+        assert_eq!(
+            two[0].validation_fingerprint,
+            Some(fingerprint(vec![other, a]))
         );
     }
 
