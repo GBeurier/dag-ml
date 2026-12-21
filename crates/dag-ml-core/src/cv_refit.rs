@@ -141,11 +141,39 @@ struct FitCv {
 #[derive(Default)]
 pub(crate) struct RetainedCv {
     limit: usize,
+    retain_ranked_results: bool,
     fits: Vec<((String, f64), Box<FitCv>)>,
     unscored_default: Option<Box<FitCv>>,
 }
 
 impl RetainedCv {
+    /// Before ranking finishes, every current rank up to the requested one
+    /// may still become that member. Keep its complete execution.
+    pub(crate) fn for_rank(rank: usize) -> Self {
+        Self {
+            limit: rank,
+            retain_ranked_results: true,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn into_requested(
+        self,
+        selected: &VariantId,
+    ) -> crate::Result<(RunContext, Vec<NodeResult>)> {
+        let (_, fit) = self
+            .fits
+            .into_iter()
+            .nth(self.limit.saturating_sub(1))
+            .filter(|(_, fit)| fit.context.variant_id.as_ref() == Some(selected))
+            .ok_or_else(|| {
+                DagMlError::RuntimeValidation(
+                    "retained validation context disagrees with requested rank".into(),
+                )
+            })?;
+        Ok((fit.context, fit.results))
+    }
+
     pub(crate) fn consider(
         &mut self,
         candidate: Option<&CandidateScore>,
@@ -170,12 +198,14 @@ impl RetainedCv {
             if self.fits.len() == self.limit {
                 self.fits.pop();
             }
-            // Only the winner contributes full node results. Additional
-            // refits need their context and the separately captured OOF rows.
-            if index != 0 {
-                results = Vec::new();
-            } else if let Some((_, previous)) = self.fits.first_mut() {
-                previous.results = Vec::new();
+            if !self.retain_ranked_results {
+                // In a top-k run only the winner contributes full node results.
+                // Other refits use their context and separately captured OOF rows.
+                if index != 0 {
+                    results = Vec::new();
+                } else if let Some((_, previous)) = self.fits.first_mut() {
+                    previous.results = Vec::new();
+                }
             }
             self.fits
                 .insert(index, (key, Box::new(FitCv { context, results })));

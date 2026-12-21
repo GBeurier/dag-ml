@@ -25,10 +25,9 @@ fn consume_native_hpo_resume_transport(plan: &mut ExecutionPlan) -> Result<()> {
 /// Execute COMPILE/PLAN -> FIT_CV -> SELECT -> optional REFIT and return the
 /// complete portable W0 outcome.
 ///
-/// Variant candidates are evaluated by the existing native selection helper.
-/// An ordinary singleton keeps its candidate execution; other winners are
-/// rerun once in a retained context. Their lineage, OOF caches, bound outputs,
-/// and optional refit artifacts all originate from one auditable execution.
+/// Ordinary and operator candidates preserve the requested member's original
+/// fold execution, including lineage, OOF caches and bound outputs. Native
+/// HPO studies reconstruct their selected execution against trial evidence.
 /// `SELECT` is called exactly once and `REFIT` at most once.
 pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOutcome> {
     if !input.artifact_store.is_empty() {
@@ -182,27 +181,21 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
     let selection_producer = selection_output.node_id.clone();
     let selection_producer_port = selection_output.port_name.clone();
     validate_selection_prediction_kind(selection_metric, selection_output.prediction_kind)?;
-    let retain_singleton_cv =
-        native_hpo_descriptor.is_none() && projection.plan.variants.len() == 1;
-    let mut singleton_cv = None;
+    let singleton = native_hpo_descriptor.is_none() && projection.plan.variants.len() == 1;
+    let requested_rank = input.request.options.selection.requested_rank;
+    let rank = requested_rank.unwrap_or(1);
+    let mut retained = crate::cv_refit::RetainedCv::for_rank(rank);
     let mut run_candidate_fit_cv =
-        |candidate_plan: &ExecutionPlan, candidate_ctx: &mut RunContext| -> Result<()> {
+        |candidate_plan: &ExecutionPlan, candidate_ctx: &mut RunContext| {
             candidate_ctx.resource_limits = Some(input.request.options.resources.clone());
             candidate_ctx.training_score_kinds =
                 crate::runtime::training_score_kinds(&input.request.graph, &projection.outputs);
-            let results = scheduler.fit_cv(
+            scheduler.fit_cv(
                 candidate_plan,
                 input.controllers,
                 input.data_provider,
                 candidate_ctx,
-            )?;
-            if retain_singleton_cv {
-                // SELECT appends cross-fold scores after this callback. Capture
-                // the complete execution first so the retained context finalizes
-                // those scores exactly once below, retaining its opaque handles.
-                singleton_cv = Some((candidate_ctx.clone(), results));
-            }
-            Ok(())
+            )
         };
     let mut native_hpo_resume_state = None;
     let mut native_fold_hpo_state = None;
@@ -259,7 +252,7 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
     } else {
         select_training_variants(&projection.plan, &input.run_id, input.request.options.seed,
             selection_metric, &selection_producer, selection_producer_port.as_str(), metric_level,
-            &mut run_candidate_fit_cv)?
+            &mut retained, &mut run_candidate_fit_cv)?
         .ok_or_else(|| DagMlError::RuntimeValidation(
             "native training SELECT received no scored candidate; controllers must emit targets".to_string(),
         ))?
@@ -276,8 +269,6 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
     bind_selection_decision(&mut decision, input.request, metric_level)?;
     // SELECT has already scored and ranked every concrete variant. Choose the
     // signed one-based member without changing that evidence or its ordering.
-    let requested_rank = input.request.options.selection.requested_rank;
-    let rank = requested_rank.unwrap_or(1);
     let member = decision.ranked_candidates.get(rank - 1).ok_or_else(|| {
         DagMlError::RuntimeValidation(format!(
             "selection requested_rank {rank} exceeds {} scored variants",
@@ -340,13 +331,8 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
         })?;
     effective_plan.validate()?;
 
-    let (mut selected_ctx, fit_cv_results) = if let Some((ctx, results)) = singleton_cv {
-        if ctx.variant_id.as_ref() != Some(&selected_variant_id) {
-            return Err(DagMlError::RuntimeValidation(
-                "retained singleton CV does not match native SELECT".to_string(),
-            ));
-        }
-        (ctx, results)
+    let (mut selected_ctx, fit_cv_results) = if native_hpo_descriptor.is_none() {
+        retained.into_requested(&selected_variant_id)?
     } else {
         let mut ctx = RunContext::new(input.run_id.clone(), Some(input.request.options.seed));
         ctx.resource_limits = Some(input.request.options.resources.clone());
@@ -369,13 +355,13 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
                 &mut ctx,
             )?
         };
+        ctx.collect_cross_fold_validation_scores_for_target(
+            plan_oof_partition_mode(&effective_plan),
+            selection_metric,
+            Some(&selection_producer),
+        )?;
         (ctx, results)
     };
-    selected_ctx.collect_cross_fold_validation_scores_for_target(
-        plan_oof_partition_mode(&effective_plan),
-        selection_metric,
-        Some(&selection_producer),
-    )?;
     validate_selected_rerun_reports(
         &selection.selection.validation_reports,
         &selected_ctx.score_collector,
@@ -636,7 +622,7 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
                 [0]
             .fold_id
             .clone(),
-            independent_test: retain_singleton_cv
+            independent_test: singleton
                 && !effective_plan
                     .graph_plan
                     .graph

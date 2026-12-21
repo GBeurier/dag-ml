@@ -316,21 +316,22 @@ fn select_training_variants<F>(
     producer: &NodeId,
     port: &str,
     level: PredictionLevel,
+    retained: &mut crate::cv_refit::RetainedCv,
     mut fit: F,
 ) -> Result<Option<VariantSelectionOutcome>>
 where
-    F: FnMut(&ExecutionPlan, &mut RunContext) -> Result<()>,
+    F: FnMut(&ExecutionPlan, &mut RunContext) -> Result<Vec<NodeResult>>,
 {
     let Some((union, models)) = crate::training::training_operator_union_plan(plan)? else {
-        return select_best_variant_outcome_by_cv_for_target(
+        return crate::runtime::rank_cv_plans(
             plan,
+            &[],
             run_id,
             Some(seed),
             metric,
-            producer,
-            Some(port),
-            level,
-            fit,
+            Some((producer, Some(port), level)),
+            Some(retained),
+            &mut fit,
         );
     };
     let source_index = union
@@ -350,14 +351,14 @@ where
     for variant in &union.variants {
         let candidate = crate::runtime::pruned_plan_for_operator_models(&union, &models, variant)?;
         let target = source_output_node(&candidate, source_index)?;
-        let Some(result) = select_best_variant_outcome_by_cv_for_target(
+        let Some(result) = crate::runtime::rank_cv_plans(
             &candidate,
+            &[],
             run_id,
             Some(seed),
             metric,
-            &target,
-            Some(port),
-            level,
+            Some((&target, Some(port), level)),
+            Some(retained),
             &mut fit,
         )?
         else {

@@ -7,7 +7,10 @@
 The CLI and Python executor retain the original fold results used to rank
 variants. Each selected variant continues to refit in its own run context,
 so stochastic models publish the same predictions that determined selection.
-Operator sweeps with no validation scores now fail explicitly.
+Operator sweeps with no validation scores now fail explicitly. Native
+training also keeps the original parameter or operator execution when an
+explicit rank is requested. Reconstructed HPO studies still have to match
+their recorded validation evidence.
 
 The Rust `RuntimeController::retain_run_resources` hook now receives an
 optional variant ID alongside the run ID. Controllers that retain feature

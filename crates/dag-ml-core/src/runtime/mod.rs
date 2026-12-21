@@ -1040,11 +1040,6 @@ pub fn select_best_variant_outcome_by_cv_for_target<F>(
 where
     F: FnMut(&ExecutionPlan, &mut RunContext) -> Result<()>,
 {
-    if !plan.node_plans.contains_key(score_target) {
-        return Err(DagMlError::RuntimeValidation(format!(
-            "native SELECT score target `{score_target}` is absent from plan"
-        )));
-    }
     rank_cv_plans(
         plan,
         &[],
@@ -1281,6 +1276,13 @@ pub(crate) fn rank_cv_plans<F>(
 where
     F: FnMut(&ExecutionPlan, &mut RunContext) -> Result<Vec<NodeResult>>,
 {
+    if let Some((target, _, _)) = score_target {
+        if !plan.node_plans.contains_key(target) {
+            return Err(DagMlError::RuntimeValidation(format!(
+                "native SELECT score target `{target}` is absent from plan"
+            )));
+        }
+    }
     plan.validate()?;
     let operator_variants;
     let variants = if models.is_empty() {

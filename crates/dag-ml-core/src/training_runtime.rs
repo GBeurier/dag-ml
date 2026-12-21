@@ -690,9 +690,8 @@ mod tests {
         validate_all_identity_relations(&identities, &relation).unwrap();
     }
 
-    #[test]
-    fn auxiliary_report_levels_do_not_override_selection_target_level() {
-        let report = |producer: &str, level| crate::metrics::RegressionMetricReport {
+    fn report(producer: &str, level: PredictionLevel) -> crate::metrics::RegressionMetricReport {
+        crate::metrics::RegressionMetricReport {
             metric_profile: None,
             undefined_metrics: BTreeMap::new(),
             target_domain: None,
@@ -709,7 +708,24 @@ mod tests {
             target_width: 1,
             target_names: vec!["y".to_string()],
             metrics: BTreeMap::from([("rmse".to_string(), 0.1)]),
-        };
+        }
+    }
+
+    #[test]
+    fn native_study_reconstruction_still_rejects_divergent_selected_oof_scores() {
+        let expected = [report("model:target", PredictionLevel::Sample)];
+        let variant = expected[0].variant_id.as_ref().unwrap();
+        let mut actual = expected.clone();
+        actual[0].variant_id = None;
+        let kinds = crate::runtime::TrainingScoreKinds::default();
+        validate_selected_rerun_reports(&expected, &actual, variant, &kinds).unwrap();
+        actual[0].metrics.insert("rmse".to_string(), 1.0);
+        let err = validate_selected_rerun_reports(&expected, &actual, variant, &kinds).unwrap_err();
+        assert!(err.to_string().contains("rerun diverged"));
+    }
+
+    #[test]
+    fn auxiliary_report_levels_do_not_override_selection_target_level() {
         let reports = vec![
             report("model:target", PredictionLevel::Sample),
             report("model:target", PredictionLevel::Group),
