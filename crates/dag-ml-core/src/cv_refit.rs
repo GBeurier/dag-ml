@@ -3,9 +3,8 @@ use crate::{
     build_execution_plan, compile_operator_variant_models,
     compile_pipeline_dsl_with_generation_and_controller_registry, enumerate_operator_variants,
     fan_out_data_aware_branches, parse_pipeline_dsl_json, plan_oof_partition_mode,
-    pruned_plan_for_operator_models, select_best_operator_variant_outcome_from_models,
-    select_best_variant_outcome_by_cv, ControllerRegistry, DagMlError, ExecutionPlan,
-    ExternalDataPlanEnvelope, InMemoryArtifactStore, OperatorVariantModel, Phase,
+    pruned_plan_for_operator_models, CandidateScore, ControllerRegistry, DagMlError, ExecutionPlan,
+    ExternalDataPlanEnvelope, InMemoryArtifactStore, NodeResult, OperatorVariantModel, Phase,
     RegressionMetricKind, RegressionMetricReport, RunContext, RunId, RuntimeControllerRegistry,
     RuntimeDataProvider, SequentialScheduler, TrainingResourceLimits, VariantId,
     VariantSelectionOutcome, VariantValidationPredictions,
@@ -13,9 +12,8 @@ use crate::{
 use std::collections::BTreeMap;
 
 /// The resolved REFIT target plus the non-selected variants' VALIDATION (OOF) reports, so the host
-/// bundle can surface ALL variants' CV scores — not just the winner's. The winner's validation
-/// reports come fresh from the real FIT_CV run, so only the LOSER variants' reports are carried here
-/// (avoiding a duplicate `(node, variant, partition, fold, level)` key in the final `ScoreSet`).
+/// bundle can surface each variant's CV scores exactly once. The winning reports
+/// stay with the selected FIT_CV context.
 #[derive(Debug)]
 pub struct ResolvedRefitVariant {
     pub variant_id: VariantId,
@@ -23,8 +21,7 @@ pub struct ResolvedRefitVariant {
     pub loser_validation_reports: Vec<RegressionMetricReport>,
     /// The non-selected variants' VALIDATION (OOF) PREDICTIONS, each re-tagged with its own variant
     /// id + content fingerprint, so the host can fill a LOSER variant's per-sample prediction rows
-    /// (not just its scalar CV score). The WINNER's predictions come fresh from the real FIT_CV pass,
-    /// so only the LOSERS' are carried here. Empty for pinned / single-variant / unscored runs.
+    /// as well as its scalar CV score. Empty for pinned, single-variant and unscored runs.
     pub loser_validation_predictions: Vec<VariantValidationPredictions>,
     /// `Some` only for operator-SELECT: the union plan PRUNED to the winning operator choice
     /// (merge, meta-model and inactive choices elided), on which the winner FIT_CV + REFIT must run
@@ -32,7 +29,7 @@ pub struct ResolvedRefitVariant {
     /// union plan is the refit plan).
     pub pruned_plan: Option<ExecutionPlan>,
     /// The WINNER's operator-variant content fingerprint (Phase 5 `variant_label`): `Some(<sha256>)`
-    /// for an operator-SELECT winner, `None` otherwise. Stamped onto the winner's fresh FIT_CV/REFIT
+    /// for an operator-SELECT winner, `None` otherwise. Stamped onto the winner's original FIT_CV and final REFIT
     /// reports so the WINNER report carries `variant_label`, not just the losers.
     pub winner_variant_label: Option<String>,
 }
@@ -100,9 +97,8 @@ pub fn pruned_plan_for_operator_variant(
     pruned_plan_for_operator_models(union_plan, models, variant)
 }
 
-/// Resolve the variant REFIT targets with the sequential scheduler. This is
-/// [`resolve_refit_variant_with_scheduler`] with every candidate FIT_CV run in process under
-/// `resource_limits`.
+/// Resolve just the REFIT target and reporting frames in process. Call
+/// [`prepare_refit_with_scheduler`] to continue a selected training run.
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_refit_variant(
     plan: &ExecutionPlan,
@@ -114,84 +110,121 @@ pub fn resolve_refit_variant(
     data_provider: &dyn RuntimeDataProvider,
     resource_limits: Option<&TrainingResourceLimits>,
 ) -> Result<ResolvedRefitVariant, DagMlError> {
-    resolve_refit_variant_with_scheduler(
+    resolve_candidates(
         plan,
         operator_variant_models,
         run_id,
         root_seed,
         selection_metric,
-        |variant_plan, ctx| {
+        None,
+        &mut |variant_plan, ctx| {
             ctx.resource_limits = resource_limits.cloned();
-            SequentialScheduler
-                .execute_campaign_phase_with_data_provider(
-                    variant_plan,
-                    runtime_controllers,
-                    data_provider,
-                    ctx,
-                    Phase::FitCv,
-                )
-                .map(|_results| ())
+            SequentialScheduler.execute_campaign_phase_with_data_provider(
+                variant_plan,
+                runtime_controllers,
+                data_provider,
+                ctx,
+                Phase::FitCv,
+            )
         },
     )
 }
 
-/// Resolve the variant REFIT targets, delegating only the execution of each candidate's FIT_CV:
-///
-/// * when the spec carries operator-variant models (a DSL operator generator), run native
-///   OPERATOR-SELECT — each choice scored on its PRUNED plan; the winner FIT_CV + REFITs on its
-///   pruned plan, or
-/// * otherwise, a multi-variant plan runs one single-variant FIT_CV per variant and refits the best
-///   by `selection_metric` (Mechanism A), or
-/// * a single-variant plan refits that variant (or the default when native scoring is off).
-///
-/// `run_fit_cv` runs FIT_CV for one candidate plan into the supplied fresh, variant-pinned context.
-/// It owns the scheduler, controllers and data provider, and must set `ctx.resource_limits` when the
-/// run is bounded. Ranking, loser evidence and plan pruning stay here, so hosts with their own
-/// scheduler share one selector.
-pub fn resolve_refit_variant_with_scheduler<F>(
+/// A live validation run, owned by exactly one variant.
+struct FitCv {
+    context: RunContext,
+    results: Vec<NodeResult>,
+}
+
+/// Keep only the best K live contexts as candidates arrive. The shared
+/// comparison includes the same deterministic tie break as select_candidate.
+#[derive(Default)]
+pub(crate) struct RetainedCv {
+    limit: usize,
+    fits: Vec<((String, f64), Box<FitCv>)>,
+    unscored_default: Option<Box<FitCv>>,
+}
+
+impl RetainedCv {
+    pub(crate) fn consider(
+        &mut self,
+        candidate: Option<&CandidateScore>,
+        metric: RegressionMetricKind,
+        context: RunContext,
+        mut results: Vec<NodeResult>,
+    ) -> crate::Result<()> {
+        let Some(candidate) = candidate else {
+            if self.unscored_default.is_none() && self.fits.is_empty() {
+                self.unscored_default = Some(Box::new(FitCv { context, results }));
+            }
+            return Ok(());
+        };
+        let score = candidate.metrics.get(metric.name()).ok_or_else(|| {
+            DagMlError::RuntimeValidation(format!("missing selection metric `{}`", metric.name()))
+        })?;
+        let key = (candidate.candidate_id.clone(), *score);
+        let index = self.fits.partition_point(|(other, _)| {
+            crate::selection::compare_scores(metric.objective(), other, &key).is_lt()
+        });
+        if index < self.limit {
+            if self.fits.len() == self.limit {
+                self.fits.pop();
+            }
+            // Only the winner contributes full node results. Additional
+            // refits need their context and the separately captured OOF rows.
+            if index != 0 {
+                results = Vec::new();
+            } else if let Some((_, previous)) = self.fits.first_mut() {
+                previous.results = Vec::new();
+            }
+            self.fits
+                .insert(index, (key, Box::new(FitCv { context, results })));
+        }
+        Ok(())
+    }
+}
+
+fn resolve_candidates<F>(
     plan: &ExecutionPlan,
-    operator_variant_models: &[OperatorVariantModel],
+    models: &[OperatorVariantModel],
     run_id: &RunId,
     root_seed: u64,
     selection_metric: RegressionMetricKind,
-    mut run_fit_cv: F,
-) -> Result<ResolvedRefitVariant, DagMlError>
+    retained: Option<&mut RetainedCv>,
+    run_fit_cv: &mut F,
+) -> crate::Result<ResolvedRefitVariant>
 where
-    F: FnMut(&ExecutionPlan, &mut RunContext) -> crate::Result<()>,
+    F: FnMut(&ExecutionPlan, &mut RunContext) -> crate::Result<Vec<NodeResult>>,
 {
-    if !operator_variant_models.is_empty() {
-        let selected = select_best_operator_variant_outcome_from_models(
+    if !models.is_empty() || plan.variants.len() > 1 {
+        let selected = crate::runtime::rank_cv_plans(
             plan,
-            operator_variant_models,
+            models,
             run_id,
             Some(root_seed),
             selection_metric,
-            &mut run_fit_cv,
-        )?;
-        if let Some(outcome) = selected {
-            let mut resolved = resolved_from_selection(outcome)?;
-            // Recompute the complete winning combination so FIT_CV + REFIT use all selected branches.
-            resolved.pruned_plan = Some(pruned_plan_for_operator_variant(
-                plan,
-                operator_variant_models,
-                &resolved.variant_id,
-                root_seed,
-            )?);
-            return Ok(resolved);
-        }
-        // Operator scoring was off (no host targets): fall back to the union plan's default variant,
-        // exactly today's behavior for unscored runs.
-    }
-    if plan.variants.len() > 1 {
-        let selected = select_best_variant_outcome_by_cv(
-            plan,
-            run_id,
-            Some(root_seed),
-            selection_metric,
+            None,
+            retained,
             run_fit_cv,
         )?;
-        if let Some(outcome) = selected {
-            return resolved_from_selection(outcome);
+        if let Some(selected) = selected {
+            let mut resolved = resolved_from_selection(selected)?;
+            if !models.is_empty() {
+                resolved.pruned_plan = Some(pruned_plan_for_operator_variant(
+                    plan,
+                    models,
+                    &resolved.variant_id,
+                    root_seed,
+                )?);
+            }
+            return Ok(resolved);
+        }
+        // A generator's union graph is a different model (a stack). It
+        // cannot be used as if it were one of the evaluated choices.
+        if !models.is_empty() {
+            return Err(DagMlError::RuntimeValidation(
+                "operator selection requires validation scores for its candidate plans".into(),
+            ));
         }
     }
     let variant_id = plan
@@ -201,13 +234,124 @@ where
         .ok_or_else(|| {
             DagMlError::RuntimeValidation("execution plan has no variants to refit".to_string())
         })?;
-    Ok(ResolvedRefitVariant {
+    Ok(unranked_variant(variant_id))
+}
+
+fn unranked_variant(variant_id: VariantId) -> ResolvedRefitVariant {
+    ResolvedRefitVariant {
         ranked_variant_ids: Vec::new(),
         variant_id,
         loser_validation_reports: Vec::new(),
         loser_validation_predictions: Vec::new(),
         pruned_plan: None,
         winner_variant_label: None,
+    }
+}
+
+/// The winning validation context and node results, plus the contexts
+/// required by additional REFITs. No fitted state crosses variant boundaries.
+pub struct PreparedRefit {
+    pub resolved: ResolvedRefitVariant,
+    pub context: RunContext,
+    pub results: Vec<NodeResult>,
+    pub additional: Vec<(VariantId, RunContext)>,
+}
+
+/// Prepare REFIT without fitting a selected model's folds a second time.
+/// The caller runs only REFIT and then calls RunContext::collect_refit_scores.
+/// Unranked plans still execute one FIT_CV for their chosen variant.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_refit_with_scheduler<F>(
+    plan: &ExecutionPlan,
+    models: &[OperatorVariantModel],
+    run_id: &RunId,
+    root_seed: u64,
+    metric: RegressionMetricKind,
+    pinned: Option<VariantId>,
+    top_k: usize,
+    mut run_fit_cv: F,
+) -> crate::Result<PreparedRefit>
+where
+    F: FnMut(&ExecutionPlan, &mut RunContext) -> crate::Result<Vec<NodeResult>>,
+{
+    let mut retained = RetainedCv {
+        limit: top_k.max(1),
+        ..Default::default()
+    };
+    let resolved = if let Some(id) = pinned {
+        if !plan.variants.iter().any(|variant| variant.variant_id == id) {
+            return Err(DagMlError::RuntimeValidation(format!(
+                "unknown variant `{id}` for plan `{}`",
+                plan.id
+            )));
+        }
+        unranked_variant(id)
+    } else {
+        resolve_candidates(
+            plan,
+            models,
+            run_id,
+            root_seed,
+            metric,
+            Some(&mut retained),
+            &mut run_fit_cv,
+        )?
+    };
+    if let Some(first) = retained.unscored_default {
+        // Parameter selection without any host targets keeps the plan's
+        // documented default variant. Its original fold run is still valid.
+        return Ok(PreparedRefit {
+            resolved,
+            context: first.context,
+            results: first.results,
+            additional: Vec::new(),
+        });
+    }
+    if resolved.ranked_variant_ids.is_empty() {
+        let mut context = RunContext::new(run_id.clone(), Some(root_seed));
+        context.variant_id = Some(resolved.variant_id.clone());
+        let results = run_fit_cv(plan, &mut context)?;
+        context.collect_cross_fold_validation_scores_for_target(
+            plan_oof_partition_mode(plan),
+            metric,
+            None,
+        )?;
+        return Ok(PreparedRefit {
+            resolved,
+            context,
+            results,
+            additional: Vec::new(),
+        });
+    }
+
+    // Only the final decision authorizes using a context for REFIT.
+    let ranked = resolved.ranked_variant_ids.iter().take(retained.limit);
+    if !retained
+        .fits
+        .iter()
+        .map(|(_, fit)| fit.context.variant_id.as_ref())
+        .eq(ranked.map(Some))
+    {
+        return Err(DagMlError::RuntimeValidation(
+            "retained validation contexts disagree with the selection ranking".into(),
+        ));
+    }
+    let mut fits = retained.fits.into_iter();
+    let (_, winner) = fits.next().ok_or_else(|| {
+        DagMlError::RuntimeValidation("missing selected validation context".into())
+    })?;
+    let additional = resolved
+        .ranked_variant_ids
+        .iter()
+        .skip(1)
+        .cloned()
+        .zip(fits.map(|(_, fit)| fit.context))
+        .collect();
+    Ok(PreparedRefit {
+        resolved,
+        context: winner.context,
+        results: winner.results,
+        additional,
     })
 }
 
@@ -347,23 +491,31 @@ pub fn execute_cv_refit(
     let operator_variant_models = &campaign.operator_variant_models;
     let run_id = RunId::new(format!("run:{}:in-process", campaign.dsl_id))?;
 
-    let resolved = resolve_refit_variant(
+    let PreparedRefit {
+        resolved,
+        context: mut ctx,
+        results: fit_cv_results,
+        additional,
+    } = prepare_refit_with_scheduler(
         plan,
         operator_variant_models,
         &run_id,
         root_seed,
         metric,
-        runtime_controllers,
-        data_provider,
-        resource_limits.as_ref(),
+        None,
+        refit_top_k,
+        |candidate, ctx| {
+            ctx.resource_limits = resource_limits.clone();
+            SequentialScheduler.execute_campaign_phase_with_data_provider(
+                candidate,
+                runtime_controllers,
+                data_provider,
+                ctx,
+                Phase::FitCv,
+            )
+        },
     )?;
     let selected_variant_id = resolved.variant_id;
-    let additional_variant_ids = resolved
-        .ranked_variant_ids
-        .into_iter()
-        .filter(|variant_id| *variant_id != selected_variant_id)
-        .take(refit_top_k.saturating_sub(1))
-        .collect::<Vec<_>>();
     let loser_validation_reports = resolved.loser_validation_reports;
     let additional_variant_labels = loser_validation_reports
         .iter()
@@ -374,18 +526,6 @@ pub fn execute_cv_refit(
     // For operator-SELECT the winner FIT_CV + REFIT run on the WINNER's PRUNED plan; for all other
     // paths the union plan IS the refit plan.
     let refit_plan = resolved.pruned_plan.as_ref().unwrap_or(plan);
-
-    let mut ctx = RunContext::new(run_id.clone(), Some(root_seed));
-    ctx.variant_id = Some(selected_variant_id.clone());
-    ctx.resource_limits = resource_limits.clone();
-
-    let fit_cv_results = SequentialScheduler.execute_campaign_phase_with_data_provider(
-        refit_plan,
-        runtime_controllers,
-        data_provider,
-        &mut ctx,
-        Phase::FitCv,
-    )?;
 
     let mut refit_artifacts = Vec::new();
     let refit_results = if refit {
@@ -405,19 +545,8 @@ pub fn execute_cv_refit(
         Vec::new()
     };
 
-    // Score: collect the cross-fold OOF average (cv_best_score) + the REFIT
-    // final/test reports. The loser variants' VALIDATION (OOF) reports captured
-    // during native SELECT are merged in FIRST (each tagged its own variant_id,
-    // REPORT-ONLY — they carry no predictions/handles), so the bundle surfaces
-    // every variant's CV score, not just the winner's. Then build the native
-    // ScoreSet the host maps to a RunResult — identical to the CLI's
-    // `bundle.scores`.
-    ctx.collect_cv_refit_scores(plan_oof_partition_mode(refit_plan), metric)?;
+    ctx.collect_refit_scores(metric)?;
     let mut scores = ctx.build_score_set(refit_plan.id.clone(), None);
-    // Phase 5: the winner reports come from the REAL winner FIT_CV/REFIT pass above (not the
-    // transient selection loop), so stamp the winner's operator-variant content fingerprint on them
-    // BEFORE merging the (already-labeled) loser reports — so the WINNER report carries
-    // `variant_label`, not just the losers.
     crate::finalize_variant_scores(
         &mut scores,
         &refit_plan.id,
@@ -427,28 +556,18 @@ pub fn execute_cv_refit(
 
     let mut node_results = fit_cv_results;
     node_results.extend(refit_results);
-    for variant_id in &additional_variant_ids {
+    for (variant_id, mut extra_ctx) in additional {
         let extra_pruned_plan = if !operator_variant_models.is_empty() {
             Some(pruned_plan_for_operator_variant(
                 plan,
                 operator_variant_models,
-                variant_id,
+                &variant_id,
                 root_seed,
             )?)
         } else {
             None
         };
         let extra_plan = extra_pruned_plan.as_ref().unwrap_or(refit_plan);
-        let mut extra_ctx = RunContext::new(run_id.clone(), Some(root_seed));
-        extra_ctx.variant_id = Some(variant_id.clone());
-        extra_ctx.resource_limits = resource_limits.clone();
-        SequentialScheduler.execute_campaign_phase_with_data_provider(
-            extra_plan,
-            runtime_controllers,
-            data_provider,
-            &mut extra_ctx,
-            Phase::FitCv,
-        )?;
         let mut extra_store = InMemoryArtifactStore::new();
         let extra_results = SequentialScheduler
             .execute_campaign_phase_with_data_provider_and_artifact_store(
@@ -468,7 +587,7 @@ pub fn execute_cv_refit(
         node_results.extend(extra_results);
         if let Some(mut extra_scores) = extra_ctx.build_score_set(refit_plan.id.clone(), None) {
             for report in &mut extra_scores.reports {
-                report.variant_label = additional_variant_labels.get(variant_id).cloned();
+                report.variant_label = additional_variant_labels.get(&variant_id).cloned();
             }
             extra_scores
                 .reports
@@ -524,7 +643,7 @@ pub fn execute_cv_refit(
             "scores": scores,
             "residual_gates": ctx.residual_gate_records(),
             "refit_enabled": refit,
-            "selected_refit_variant_ids": std::iter::once(&selected_variant_id).chain(additional_variant_ids.iter()).collect::<Vec<_>>(),
+            "selected_refit_variant_ids": std::iter::once(&selected_variant_id).chain(resolved.ranked_variant_ids.iter().skip(1).take(refit_top_k.saturating_sub(1))).collect::<Vec<_>>(),
             "variant_catalog": plan.variants,
     });
     if !ctx.mixed_columns().is_empty() {

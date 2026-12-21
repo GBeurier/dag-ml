@@ -264,6 +264,9 @@ pub(crate) fn ensure_aggregation_controller_capability(
     Ok(())
 }
 
+type ControllerResources =
+    BTreeMap<ControllerId, std::sync::Arc<dyn std::fmt::Debug + Send + Sync>>;
+
 #[derive(Clone, Debug)]
 pub struct RunContext {
     /// Bound output kinds used when retaining reports; calculation reports stay generic.
@@ -271,7 +274,7 @@ pub struct RunContext {
     pub(crate) target_domain_policy: Option<crate::target_domain::TargetDomainPolicy>,
     pub(crate) target_domain_folds: BTreeSet<FoldId>,
     executed_variants: BTreeSet<VariantId>,
-    run_resources: BTreeMap<ControllerId, std::sync::Arc<dyn std::fmt::Debug + Send + Sync>>,
+    run_resources: BTreeMap<Option<VariantId>, ControllerResources>,
     pub run_id: RunId,
     pub root_seed: Option<u64>,
     pub variant_id: Option<VariantId>,
@@ -480,11 +483,13 @@ impl RunContext {
     fn retain_controller_resources(
         &mut self,
         controllers: &RuntimeControllerRegistry,
+        variant_id: Option<&VariantId>,
     ) -> Result<()> {
+        let resources = self.run_resources.entry(variant_id.cloned()).or_default();
         for (id, controller) in &controllers.controllers {
-            if !self.run_resources.contains_key(id) {
-                if let Some(resource) = controller.retain_run_resources(&self.run_id)? {
-                    self.run_resources.insert(id.clone(), resource);
+            if !resources.contains_key(id) {
+                if let Some(resource) = controller.retain_run_resources(&self.run_id, variant_id)? {
+                    resources.insert(id.clone(), resource);
                 }
             }
         }
@@ -579,6 +584,11 @@ impl RunContext {
             selection_metric,
             None,
         )?;
+        self.collect_refit_scores(selection_metric)
+    }
+
+    /// Complete a run whose validation scores were already collected for selection.
+    pub fn collect_refit_scores(&mut self, selection_metric: RegressionMetricKind) -> Result<()> {
         self.collect_cross_fold_train_scores(selection_metric)?;
         self.collect_cross_fold_test_scores(selection_metric)
     }
@@ -951,10 +961,8 @@ pub struct VariantValidationPredictions {
 /// Beyond ranking, every scored variant's VALIDATION (OOF) reports — the per-fold reports and the
 /// cross-fold OOF average, each tagged with its `variant_id` — are accumulated and returned in
 /// [`VariantSelection::validation_reports`] so the caller can surface ALL variants' CV scores (not
-/// just the winner's) in the final bundle. This is OOF-safe: the per-variant CV runs happen in
-/// transient `RunContext`s whose prediction stores and `RegressionTargetRecord`s are dropped here;
-/// only the scalar score reports (derived from `y_true`) survive, so a non-selected variant's OOF
-/// predictions can NEVER reach any downstream training/feature path.
+/// just the winner's) in the final bundle. Each variant has a separate context.
+/// The returned validation frames are for reporting only.
 ///
 /// Native scoring is opt-in: it only happens when the host emits `regression_targets`. So this
 /// returns `Ok(None)` when NO variant produced a cross-fold OOF average (scoring is off, the normal
@@ -1003,32 +1011,15 @@ pub fn select_best_variant_outcome_by_cv<F>(
 where
     F: FnMut(&ExecutionPlan, &mut RunContext) -> Result<()>,
 {
-    plan.validate()?;
-    if plan.variants.is_empty() {
-        return Err(DagMlError::RuntimeValidation(
-            "cannot select a variant for a plan with no variants".to_string(),
-        ));
-    }
-    // Mechanism A: each variant is the FULL union plan narrowed to that single variant — params are
-    // applied per-node at task-build time, so cloning a one-variant plan is the per-variant scope.
-    score_and_rank_variants_by_cv(
-        &plan.variants,
+    rank_cv_plans(
+        plan,
+        &[],
         run_id,
         root_seed,
         selection_metric,
-        plan_oof_partition_mode(plan),
         None,
-        |variant| {
-            Ok(ExecutionPlan {
-                variants: vec![variant.clone()],
-                ..plan.clone()
-            })
-        },
-        // Param-variant SELECT (Mechanism A) has no operator-variant content fingerprint, so reports
-        // carry `variant_id` only (no `variant_label`) — exactly the pre-Phase-5 shape.
-        |_variant| Ok(None),
         None,
-        &mut run_single_variant_fit_cv,
+        &mut |plan, ctx| run_single_variant_fit_cv(plan, ctx).map(|()| Vec::new()),
     )
 }
 
@@ -1049,28 +1040,20 @@ pub fn select_best_variant_outcome_by_cv_for_target<F>(
 where
     F: FnMut(&ExecutionPlan, &mut RunContext) -> Result<()>,
 {
-    plan.validate()?;
     if !plan.node_plans.contains_key(score_target) {
         return Err(DagMlError::RuntimeValidation(format!(
             "native SELECT score target `{score_target}` is absent from plan"
         )));
     }
-    score_and_rank_variants_by_cv(
-        &plan.variants,
+    rank_cv_plans(
+        plan,
+        &[],
         run_id,
         root_seed,
         selection_metric,
-        plan_oof_partition_mode(plan),
         Some((score_target, score_target_port, score_target_level)),
-        |variant| {
-            Ok(ExecutionPlan {
-                variants: vec![variant.clone()],
-                ..plan.clone()
-            })
-        },
-        |_variant| Ok(None),
         None,
-        &mut run_single_variant_fit_cv,
+        &mut |plan, ctx| run_single_variant_fit_cv(plan, ctx).map(|()| Vec::new()),
     )
 }
 
@@ -1092,7 +1075,7 @@ where
 /// LEAKAGE: each variant runs in a fresh, variant-pinned [`RunContext`] over its PRUNED graph — the
 /// inactive choices' models are physically absent, so they are never fit and no `requires_oof` edge
 /// can pull an inactive variant's OOF. The non-selected variants' OOF predictions never leave their
-/// transient contexts (only their scalar VALIDATION reports survive), exactly as in
+/// transient contexts as training inputs. Reporting retains scores and validation frames, as in
 /// [`select_best_variant_by_cv`].
 ///
 /// Returns `Ok(None)` when scoring is off (no host targets) — the caller keeps its default — and
@@ -1126,57 +1109,18 @@ pub fn select_best_operator_variant_outcome_by_cv<F>(
     run_id: &RunId,
     root_seed: Option<u64>,
     selection_metric: RegressionMetricKind,
-    mut run_single_variant_fit_cv: F,
+    run_single_variant_fit_cv: F,
 ) -> Result<Option<VariantSelectionOutcome>>
 where
     F: FnMut(&ExecutionPlan, &mut RunContext) -> Result<()>,
 {
-    union_plan.validate()?;
-    model.validate()?;
-    let variants = enumerate_variants(&model.generation_spec(), root_seed)?;
-    if variants.is_empty() {
-        return Err(DagMlError::RuntimeValidation(format!(
-            "operator variant model `{}` produced no variants",
-            model.generator_id
-        )));
-    }
-    // The union of every choice's active set: subtracted from each candidate's ancestors so a prune
-    // never pulls in a sibling choice (or the elided merge/meta).
-    let all_choice_nodes = model
-        .active_nodes
-        .values()
-        .flatten()
-        .cloned()
-        .collect::<BTreeSet<NodeId>>();
-    // Map each enumerated variant back to its operator choice (the choice's `active_subsequence`
-    // keys `active_nodes`) via `operator_variant_active_subsequence`. The model is a single operator
-    // dimension, so each variant carries exactly one choice.
-    score_and_rank_variants_by_cv(
-        &variants,
+    select_best_operator_variant_outcome_from_models(
+        union_plan,
+        std::slice::from_ref(model),
         run_id,
         root_seed,
         selection_metric,
-        plan_oof_partition_mode(union_plan),
-        None,
-        |variant| {
-            let active_subsequence = operator_variant_active_subsequence(model, variant)?;
-            let active_nodes = model.active_nodes.get(active_subsequence).ok_or_else(|| {
-                DagMlError::RuntimeValidation(format!(
-                    "operator variant model `{}` has no active-node set for `{active_subsequence}`",
-                    model.generator_id
-                ))
-            })?;
-            prune_plan_to_active(union_plan, active_nodes, &all_choice_nodes, variant)
-        },
-        // Phase 5: stamp the choice's cross-language content fingerprint on every report. The
-        // operator model's `variant_labels` is the choice-keyed sha256; when a model was hand-built
-        // without labels (the older execution fixtures), the map is empty and reports carry no label.
-        |variant| {
-            let active_subsequence = operator_variant_active_subsequence(model, variant)?;
-            Ok(model.variant_labels.get(active_subsequence).cloned())
-        },
-        None,
-        &mut run_single_variant_fit_cv,
+        run_single_variant_fit_cv,
     )
 }
 
@@ -1306,61 +1250,46 @@ pub fn select_best_operator_variant_outcome_from_models<F>(
 where
     F: FnMut(&ExecutionPlan, &mut RunContext) -> Result<()>,
 {
-    match models {
-        [] => Ok(None),
-        [model] => select_best_operator_variant_outcome_by_cv(
-            union_plan,
-            model,
-            run_id,
-            root_seed,
-            selection_metric,
-            run_single_variant_fit_cv,
-        ),
-        _ => {
-            union_plan.validate()?;
-            let variants = enumerate_operator_variants(models, root_seed)?;
-            Ok(score_and_rank_variants_by_cv(
-                &variants,
-                run_id,
-                root_seed,
-                selection_metric,
-                plan_oof_partition_mode(union_plan),
-                None,
-                |variant| pruned_plan_for_operator_models(union_plan, models, variant),
-                |_variant| Ok(None),
-                Some(models),
-                &mut run_single_variant_fit_cv,
-            )?)
-        }
+    if models.is_empty() {
+        return Ok(None);
     }
+    rank_cv_plans(
+        union_plan,
+        models,
+        run_id,
+        root_seed,
+        selection_metric,
+        None,
+        None,
+        &mut |plan, ctx| run_single_variant_fit_cv(plan, ctx).map(|()| Vec::new()),
+    )
 }
 
-/// The shared scoring + ranking loop behind [`select_best_variant_by_cv`] and
-/// [`select_best_operator_variant_by_cv`]: per variant, build its per-variant plan (`make_variant_plan`),
-/// run FIT_CV into a fresh variant-pinned [`RunContext`], collect the cross-fold OOF average, and
-/// rank by `selection_metric`. The two callers differ ONLY in `make_variant_plan` (clone-the-union
-/// vs. prune-to-active); everything below — the single-producer guard, the all-or-nothing scoring
-/// gate, the loser-report retention, and [`select_candidate`] ranking — is identical and lives here.
-/// `resolve_variant_label` resolves each variant's Phase-5 content fingerprint (the two closures
-/// keep the shared loop free of caller-specific plumbing).
+/// Score each variant on its own plan. Selection-only callers discard the live
+/// contexts. Execution retains at most the requested refit quota while scoring.
 #[allow(clippy::too_many_arguments)]
-fn score_and_rank_variants_by_cv<M, L, F>(
-    variants: &[VariantPlan],
+pub(crate) fn rank_cv_plans<F>(
+    plan: &ExecutionPlan,
+    models: &[OperatorVariantModel],
     run_id: &RunId,
     root_seed: Option<u64>,
     selection_metric: RegressionMetricKind,
-    partition_mode: FoldPartitionMode,
     score_target: Option<(&NodeId, Option<&str>, PredictionLevel)>,
-    mut make_variant_plan: M,
-    mut resolve_variant_label: L,
-    pooled_operator_models: Option<&[OperatorVariantModel]>,
+    mut retained: Option<&mut crate::cv_refit::RetainedCv>,
     run_single_variant_fit_cv: &mut F,
 ) -> Result<Option<VariantSelectionOutcome>>
 where
-    M: FnMut(&VariantPlan) -> Result<ExecutionPlan>,
-    L: FnMut(&VariantPlan) -> Result<Option<String>>,
-    F: FnMut(&ExecutionPlan, &mut RunContext) -> Result<()>,
+    F: FnMut(&ExecutionPlan, &mut RunContext) -> Result<Vec<NodeResult>>,
 {
+    plan.validate()?;
+    let operator_variants;
+    let variants = if models.is_empty() {
+        &plan.variants
+    } else {
+        operator_variants = enumerate_operator_variants(models, root_seed)?;
+        &operator_variants
+    };
+    let partition_mode = plan_oof_partition_mode(plan);
     if variants.is_empty() {
         return Err(DagMlError::RuntimeValidation(
             "cannot select a variant for a plan with no variants".to_string(),
@@ -1374,20 +1303,29 @@ where
     // Every ranked variant's VALIDATION (OOF) PREDICTIONS, captured from its transient ctx and
     // re-tagged with its variant id + content fingerprint, so the caller can fill a non-selected
     // variant's per-sample prediction rows (not just its scalar CV score). Captured per variant; the
-    // caller filters to the LOSERS (the winner's predictions come fresh from the real FIT_CV pass).
+    // caller filters to the other variants when publishing the selected context.
     let mut variant_validation_predictions: Vec<VariantValidationPredictions> = Vec::new();
     // Tracks whether ANY variant emitted scores at all (host targets present), so an empty candidate
     // set can be told apart from "scoring genuinely off" (no targets) — see the post-loop branch.
     let mut any_scores_seen = false;
     for variant in variants {
-        let variant_plan = make_variant_plan(variant)?;
-        // Phase 5: the operator-variant content fingerprint for this variant (the choice's
-        // `variant_label`), resolved the SAME way `variant_id` is — `None` for param-variant /
-        // single-variant SELECT, `Some(<sha256>)` for an operator choice.
-        let variant_label = resolve_variant_label(variant)?;
+        let variant_plan = if models.is_empty() {
+            ExecutionPlan {
+                variants: vec![variant.clone()],
+                ..plan.clone()
+            }
+        } else {
+            pruned_plan_for_operator_models(plan, models, variant)?
+        };
+        let variant_label = if let [model] = models {
+            let key = operator_variant_active_subsequence(model, variant)?;
+            model.variant_labels.get(key).cloned()
+        } else {
+            None
+        };
         let mut ctx = RunContext::new(run_id.clone(), root_seed);
         ctx.variant_id = Some(variant.variant_id.clone());
-        run_single_variant_fit_cv(&variant_plan, &mut ctx)?;
+        let results = run_single_variant_fit_cv(&variant_plan, &mut ctx)?;
         ctx.collect_cross_fold_validation_scores_for_target(
             partition_mode,
             selection_metric,
@@ -1441,41 +1379,36 @@ where
                     })
             })
             .collect::<Vec<_>>();
-        if let Some(models) = pooled_operator_models {
-            if !avg_reports.is_empty() {
-                candidates.push(pooled_operator_candidate_score(
-                    variant,
-                    models,
-                    &ctx.oof_average_blocks,
-                    selection_metric,
-                )?);
+        let candidate = match avg_reports.as_slice() {
+            [] => None,
+            _ if models.len() > 1 => Some(pooled_operator_candidate_score(
+                variant,
+                models,
+                &ctx.oof_average_blocks,
+                selection_metric,
+            )?),
+            [report] => Some(
+                (*report)
+                    .clone()
+                    .into_candidate_score(variant.variant_id.as_str())?,
+            ),
+            _ => {
+                return Err(DagMlError::RuntimeValidation(format!(
+                    "variant `{}` produced {} cross-fold OOF averages (multiple prediction producers); native SELECT needs a single score target",
+                    variant.variant_id, avg_reports.len()
+                )));
             }
-        } else {
-            match avg_reports.as_slice() {
-                [] => {}
-                [report] => candidates.push(
-                    (*report)
-                        .clone()
-                        .into_candidate_score(variant.variant_id.as_str())?,
-                ),
-                _ => {
-                    return Err(DagMlError::RuntimeValidation(format!(
-                        "variant `{}` produced {} cross-fold OOF averages (multiple prediction producers); native SELECT needs a single score target",
-                        variant.variant_id,
-                        avg_reports.len()
-                    )));
-                }
-            }
-        }
+        };
         // Retain this variant's VALIDATION reports (per-fold + cross-fold avg) tagged with its own
         // variant_id. The avg report's native form has `variant_id = None`, so stamp it here; the
         // per-fold reports already carry it from `apply_result_scoring`. Only Validation reports are
         // kept — the transient CV runs FIT_CV only (no Final/Test), so this is OOF-only by
         // construction, but the filter makes the report-only guarantee explicit.
-        for mut report in ctx.score_collector {
+        for report in &ctx.score_collector {
             if report.partition != PredictionPartition::Validation {
                 continue;
             }
+            let mut report = report.clone();
             report.variant_id = Some(variant.variant_id.clone());
             report.variant_label = variant_label.clone();
             retain_metric_families(&ctx.training_score_kinds, std::slice::from_mut(&mut report));
@@ -1484,6 +1417,10 @@ where
         if let Some(policy) = &ctx.target_domain_policy {
             crate::target_domain::validate_candidate_domains(&variant_validation_reports, policy)?;
         }
+        if let Some(fits) = retained.as_deref_mut() {
+            fits.consider(candidate.as_ref(), selection_metric, ctx, results)?;
+        }
+        candidates.extend(candidate);
     }
 
     if candidates.is_empty() {

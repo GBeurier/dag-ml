@@ -1283,11 +1283,13 @@ pub trait RuntimeController: Send + Sync {
 
     fn controller_id(&self) -> &ControllerId;
     fn invoke(&self, task: &NodeTask) -> Result<NodeResult>;
-    /// Retain controller-local transient buffers for the run context's lifetime.
-    /// A cloned context shares the lease; dropping the last context releases it.
+    /// Retain transient buffers for this run and variant. Concurrent candidates
+    /// share a run ID. Dropping the last context for one variant must not
+    /// invalidate another variant's handles or retain abandoned fit buffers.
     fn retain_run_resources(
         &self,
         _run_id: &RunId,
+        _variant_id: Option<&VariantId>,
     ) -> Result<Option<std::sync::Arc<dyn std::fmt::Debug + Send + Sync>>> {
         Ok(None)
     }

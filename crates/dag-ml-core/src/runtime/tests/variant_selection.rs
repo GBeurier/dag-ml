@@ -957,6 +957,32 @@ fn select_best_variant_by_cv_no_targets_returns_none() {
     .unwrap();
 
     assert!(selected.is_none());
+
+    let mut fits = Vec::new();
+    let prepared = crate::cv_refit::prepare_refit_with_scheduler(
+        &plan,
+        &[],
+        &run_id,
+        7,
+        RegressionMetricKind::Rmse,
+        None,
+        1,
+        |candidate, ctx| {
+            fits.push(ctx.variant_id.clone().unwrap());
+            SequentialScheduler.execute_campaign_phase(candidate, &controllers, ctx, Phase::FitCv)
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        fits,
+        plan.variants
+            .iter()
+            .map(|v| v.variant_id.clone())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(prepared.context.variant_id.as_ref(), fits.first());
+    assert!(prepared.resolved.ranked_variant_ids.is_empty());
+    assert!(!prepared.results.is_empty());
 }
 
 #[test]

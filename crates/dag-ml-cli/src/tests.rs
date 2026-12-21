@@ -1,5 +1,9 @@
 use super::mock_controller::prediction_partition_for_phase;
 use super::*;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
 
 #[test]
 fn portable_process_description_preflight_checks_capability_and_strictness() {
@@ -513,6 +517,7 @@ struct OperatorScoringCliController {
     offsets: BTreeMap<NodeId, f64>,
     raw_payload: bool,
     expected_resources: Option<TrainingResourceLimits>,
+    validation_calls: Arc<AtomicUsize>,
 }
 
 impl OperatorScoringCliController {
@@ -574,6 +579,7 @@ impl RuntimeController for OperatorScoringCliController {
         if is_model {
             if task.phase == Phase::FitCv {
                 if let Some((sample_id, y_true)) = Self::fold_sample(task) {
+                    self.validation_calls.fetch_add(1, Ordering::Relaxed);
                     let offset = self
                         .offsets
                         .get(&task.node_plan.node_id)
@@ -867,6 +873,13 @@ fn operator_select_cli_controllers() -> RuntimeControllerRegistry {
 }
 
 fn operator_select_cli_controllers_with_raw(raw_payload: bool) -> RuntimeControllerRegistry {
+    operator_select_cli_counted(raw_payload, Arc::default())
+}
+
+fn operator_select_cli_counted(
+    raw_payload: bool,
+    validation_calls: Arc<AtomicUsize>,
+) -> RuntimeControllerRegistry {
     scoring_cli_controllers(OperatorScoringCliController {
         id: ControllerId::new("controller:model").unwrap(),
         offsets: BTreeMap::from([
@@ -875,6 +888,7 @@ fn operator_select_cli_controllers_with_raw(raw_payload: bool) -> RuntimeControl
         ]),
         raw_payload,
         expected_resources: None,
+        validation_calls,
     })
 }
 
@@ -1253,11 +1267,13 @@ fn param_sweep_node_results_carry_every_variant_without_touching_the_bundle() {
         gpu_devices: Vec::new(),
         wall_time_ms: None,
     };
+    let validation_calls = Arc::<AtomicUsize>::default();
     let controllers = scoring_cli_controllers(OperatorScoringCliController {
         id: ControllerId::new("controller:model").unwrap(),
         offsets: BTreeMap::new(),
         raw_payload: false,
         expected_resources: Some(limits.clone()),
+        validation_calls: validation_calls.clone(),
     });
     let data_provider =
         InMemoryDataProvider::new(ControllerId::new("controller:data.provider").unwrap());
@@ -1287,6 +1303,8 @@ fn param_sweep_node_results_carry_every_variant_without_touching_the_bundle() {
         let expected = expected_two_variant_observations(winner.as_str(), loser.as_str());
 
         let selected = capture(None, 1);
+        // Two variants, two folds. A fresh winner fit would change stochastic scores.
+        assert_eq!(validation_calls.swap(0, Ordering::Relaxed), 4);
         assert_eq!(selected.bundle.selected_variant_id.as_ref(), Some(&winner));
         let rows = node_result_rows_with_unchanged_native_prefix(&selected);
         assert_eq!(rows.len(), selected.node_results.len() + 4);
@@ -1324,7 +1342,9 @@ fn param_sweep_node_results_carry_every_variant_without_touching_the_bundle() {
         );
 
         // Refitting the runner-up adds its native REFIT rows, not a second copy of its OOF rows.
+        assert_eq!(validation_calls.swap(0, Ordering::Relaxed), 4); // two pinned controls
         let refit_both = capture(None, 2);
+        assert_eq!(validation_calls.swap(0, Ordering::Relaxed), 4);
         let rows = node_result_rows_with_unchanged_native_prefix(&refit_both);
         assert_eq!(
             refit_both.refit_result_count,
@@ -1357,9 +1377,10 @@ fn operator_sweep_node_results_carry_every_variant_and_its_label() {
     let (winner, loser) = (variant("choice0"), variant("choice1"));
     let data_provider =
         InMemoryDataProvider::new(ControllerId::new("controller:data.provider").unwrap());
-    let controllers = operator_select_cli_controllers();
+    let validation_calls = Arc::<AtomicUsize>::default();
+    let controllers = operator_select_cli_counted(false, validation_calls.clone());
 
-    let captured = build_bundle_from_cv_then_captured_refit(CapturedRefitBundleInput {
+    let input = || CapturedRefitBundleInput {
         plan: &plan,
         data_provider: &data_provider,
         runtime_controllers: &controllers,
@@ -1372,10 +1393,11 @@ fn operator_sweep_node_results_carry_every_variant_and_its_label() {
         selection_metric: RegressionMetricKind::Rmse,
         operator_variant_models: vec![model.clone()],
         resource_limits: None,
-    })
-    .unwrap();
+    };
+    let captured = build_bundle_from_cv_then_captured_refit(input()).unwrap();
 
     assert_eq!(captured.bundle.selected_variant_id.as_ref(), Some(&winner));
+    assert_eq!(validation_calls.load(Ordering::Relaxed), 4);
     let rows = node_result_rows_with_unchanged_native_prefix(&captured);
     let synthetic = &rows[captured.node_results.len()..];
     assert_eq!(synthetic.len(), 4);
@@ -1404,6 +1426,32 @@ fn operator_sweep_node_results_carry_every_variant_and_its_label() {
     assert_eq!(summary.as_array().unwrap().len(), 1);
     assert_eq!(summary[0]["producer_node"], "model:choice0__pls");
     assert_eq!(summary[0]["block_count"], 2);
+
+    let both = build_bundle_from_cv_with_refit_count(input(), true, 2).unwrap();
+    assert_eq!(validation_calls.load(Ordering::Relaxed), 8);
+    assert_eq!(
+        both.bundle.metadata["selected_refit_variant_ids"],
+        serde_json::json!([winner, loser])
+    );
+    assert_eq!(
+        validation_observations(&node_result_rows_with_unchanged_native_prefix(&both)),
+        validation_observations(&rows)
+    );
+    assert_eq!(both.refit_result_count, 2 * captured.refit_result_count);
+
+    let error = dag_ml_core::cv_refit::prepare_refit_with_scheduler(
+        &plan,
+        std::slice::from_ref(&model),
+        &RunId::new("run:operator.unscored").unwrap(),
+        7,
+        RegressionMetricKind::Rmse,
+        None,
+        1,
+        |_, _| Ok(Vec::new()),
+    )
+    .err()
+    .expect("an operator union cannot stand in for an unscored selection");
+    assert!(error.to_string().contains("requires validation scores"));
 }
 
 #[test]

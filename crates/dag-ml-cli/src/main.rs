@@ -19,7 +19,7 @@ use dag_ml_core::{
     compile_operator_variant_models, compile_pipeline_dsl,
     compile_pipeline_dsl_with_controller_registry, compile_pipeline_dsl_with_generation,
     compile_pipeline_dsl_with_generation_and_controller_registry, oof_campaign_fingerprint,
-    parse_pipeline_dsl_json, plan_oof_partition_mode, regression_report_to_candidate_score,
+    parse_pipeline_dsl_json, regression_report_to_candidate_score,
     score_regression_aggregated_block, score_regression_prediction_block, select_candidate,
     select_candidate_groups, validate_oof_campaign, validate_research_provenance_package_files,
     AggregatedPredictionBlock, ArtifactId, ArtifactMaterializationRequest, BundleId,

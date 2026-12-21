@@ -43,14 +43,16 @@ use pyo3::prelude::*;
 use pyo3::types::PyAnyMethods;
 use pythonize::{depythonize, pythonize};
 
-use dag_ml_core::cv_refit::{compile_cv_refit_campaign, execute_cv_refit, resolve_refit_variant};
+#[cfg(test)]
+use dag_ml_core::{cv_refit::resolve_refit_variant, plan_oof_partition_mode};
+use dag_ml_core::cv_refit::{compile_cv_refit_campaign, execute_cv_refit, prepare_refit_with_scheduler, PreparedRefit};
 #[cfg(test)]
 use dag_ml_core::cv_refit::{pruned_plan_for_operator_variant, surface_loser_validation_frames};
 use dag_ml_core::{
     build_execution_bundle, build_execution_plan, build_explicit_phase_plan,
     compile_operator_variant_models, compile_pipeline_dsl_with_generation_and_controller_registry,
     execute_terminal_prediction, fan_out_data_aware_branches, parse_pipeline_dsl_json,
-    plan_oof_partition_mode, validate_terminal_prediction_preflight, AggregationControllerResult,
+    validate_terminal_prediction_preflight, AggregationControllerResult,
     AggregationControllerTask, ArtifactMaterializationRequest, AttestedDataView, BundleId,
     ControllerId, ControllerRegistry, DagMlError as CoreDagMlError, DataBinding,
     DataMaterializationRequest, DataProviderViewSpec, DataViewReceipt, DataViewRequest,
@@ -2132,34 +2134,17 @@ pub fn run_cv_refit_predict_in_process(
         RunId::new(format!("run:{}:in-process-terminal", dsl_spec.id)).map_err(py_core_error)?;
     let root_seed = plan.campaign.root_seed.unwrap_or(0);
 
-    let resolved = resolve_refit_variant(
-        &plan,
-        &operator_variant_models,
-        &run_id,
-        root_seed,
-        metric,
-        &runtime_controllers,
-        &data_provider,
-        None,
-    )
-    .map_err(py_core_error)?;
+    let PreparedRefit { resolved, context: mut ctx, .. } = prepare_refit_with_scheduler(
+        &plan, &operator_variant_models, &run_id, root_seed, metric, None, 1,
+        |candidate, ctx| SequentialScheduler.execute_campaign_phase_with_data_provider(
+            candidate, &runtime_controllers, &data_provider, ctx, Phase::FitCv),
+    ).map_err(py_core_error)?;
     let selected_variant_id = resolved.variant_id;
     let loser_validation_reports = resolved.loser_validation_reports;
     let winner_variant_label = resolved.winner_variant_label;
     let refit_plan = resolved.pruned_plan.as_ref().unwrap_or(&plan);
 
     let mut artifact_store = InMemoryArtifactStore::new();
-    let mut ctx = RunContext::new(run_id, Some(root_seed));
-    ctx.variant_id = Some(selected_variant_id.clone());
-    let _fit_cv_results = SequentialScheduler
-        .execute_campaign_phase_with_data_provider(
-            refit_plan,
-            &runtime_controllers,
-            &data_provider,
-            &mut ctx,
-            Phase::FitCv,
-        )
-        .map_err(py_core_error)?;
     let _refit_results = SequentialScheduler
         .execute_campaign_phase_with_data_provider_and_artifact_store(
             refit_plan,
@@ -2174,7 +2159,7 @@ pub fn run_cv_refit_predict_in_process(
     // The bundle captures exactly the winner's REFIT artifacts.  Scores are
     // computed before PREDICT so this terminal external cohort can never alter
     // CV selection evidence.
-    ctx.collect_cv_refit_scores(plan_oof_partition_mode(refit_plan), metric)
+    ctx.collect_refit_scores(metric)
         .map_err(py_core_error)?;
     let mut scores = ctx.build_score_set(refit_plan.id.clone(), None);
     dag_ml_core::finalize_variant_scores(
@@ -3199,10 +3184,20 @@ mod tests {
             .contains_key(&NodeId::new("model:choice1__ridge").unwrap()));
     }
 
+    #[derive(PartialEq)]
+    struct VariantCall {
+        phase: Phase,
+        variant_id: String,
+        choice: String,
+        fold_id: Option<String>,
+    }
+
     #[derive(Default)]
     #[pyclass]
     struct TerminalPredictCallback {
         calls: std::sync::Mutex<Vec<String>>,
+        changing_cv: bool,
+        variant_calls: Mutex<Vec<VariantCall>>,
         saw_predict_refit_artifact: std::sync::Mutex<bool>,
         resources: std::sync::Mutex<Vec<Option<TrainingResourceLimits>>>,
         explicit_phase: bool,
@@ -3298,6 +3293,25 @@ mod tests {
                         )
                     })?,
             };
+            let cv_value = if self.changing_cv {
+                let variant = task.variant.as_ref().unwrap();
+                let choice = &variant.choices["offset"];
+                let invocation = VariantCall {
+                    phase: task.phase,
+                    variant_id: variant.variant_id.to_string(),
+                    choice: choice.label.clone(),
+                    fold_id: task.fold_id.as_ref().map(ToString::to_string),
+                };
+                let mut calls = self.variant_calls.lock().unwrap();
+                let repeats = calls
+                    .iter()
+                    .filter(|previous| *previous == &invocation)
+                    .count();
+                calls.push(invocation);
+                choice.value.as_f64().unwrap() + 10.0 * repeats as f64
+            } else {
+                0.0
+            };
             let predictions = match task.phase {
                 Phase::FitCv => vec![PredictionBlock {
                     prediction_id: Some(format!("prediction:{}:fit-cv", task.node_plan.node_id)),
@@ -3306,7 +3320,7 @@ mod tests {
                     partition: PredictionPartition::Validation,
                     fold_id: task.fold_id.clone(),
                     sample_ids: sample_ids.clone(),
-                    values: vec![vec![0.0]; sample_ids.len()],
+                    values: vec![vec![cv_value]; sample_ids.len()],
                     target_names: vec!["y".to_string()],
                 }],
                 Phase::Predict | Phase::Refit
@@ -4585,6 +4599,117 @@ mod tests {
             assert_eq!(
                 callback.calls.lock().unwrap().as_slice(),
                 ["FIT_CV", "FIT_CV", "REFIT", "PREDICT"]
+            );
+        });
+    }
+
+    #[test]
+    fn py_in_process_retains_the_exact_cv_evidence_used_for_refit_selection() {
+        Python::initialize();
+        Python::attach(|py| {
+            let mut dsl: serde_json::Value =
+                crate::strict_json_input(&terminal_predict_dsl_json()).unwrap();
+            dsl["generation_strategy"] = serde_json::json!("cartesian");
+            let choice = |label: &str, value: f64| {
+                serde_json::json!({
+                    "label": label, "value": value,
+                    "param_overrides": [{"node_id": "model:terminal", "params": {"offset": value}}]
+                })
+            };
+            dsl["generation_dimensions"] = serde_json::json!([{
+                "name": "offset",
+                "choices": [choice("first", 4.0), choice("winner", 1.0), choice("last", 2.0)]
+            }]);
+            let callback = Py::new(
+                py,
+                TerminalPredictCallback {
+                    changing_cv: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let payload = run_cv_refit_in_process(
+                py,
+                &dsl.to_string(),
+                &terminal_predict_envelope_json(),
+                &terminal_predict_manifest_json(),
+                callback.clone_ref(py).into_any(),
+                "rmse",
+                None,
+                true,
+                1,
+                None,
+                7,
+            )
+            .unwrap();
+            let outcome: serde_json::Value = crate::strict_json_input(&payload).unwrap();
+            let selected = outcome["selected_refit_variant_ids"][0].as_str().unwrap();
+            let callback = callback.bind(py).borrow();
+            let calls = callback.variant_calls.lock().unwrap();
+            assert_eq!(calls.len(), 7);
+            let refit = calls.last().unwrap();
+            assert_eq!(refit.phase, Phase::Refit);
+            assert_eq!(refit.variant_id, selected);
+            assert_eq!(refit.choice, "winner");
+            assert_eq!(refit.fold_id, None);
+            let reports = outcome["scores"]["reports"].as_array().unwrap();
+            for (choice, expected) in [("first", 4.0), ("winner", 1.0), ("last", 2.0)] {
+                let fits = calls
+                    .iter()
+                    .filter(|call| call.phase == Phase::FitCv && call.choice == choice)
+                    .collect::<Vec<_>>();
+                assert_eq!(fits.len(), 2);
+                assert_eq!(fits[0].variant_id, fits[1].variant_id);
+                assert_eq!(
+                    fits.iter()
+                        .map(|fit| fit.fold_id.as_deref().unwrap())
+                        .collect::<BTreeSet<_>>(),
+                    BTreeSet::from(["fold:0", "fold:1"])
+                );
+                let reports = reports
+                    .iter()
+                    .filter(|report| {
+                        // The selected context's aggregate is untagged.
+                        // Loser reports carry explicit variant IDs.
+                        let variant_id =
+                            (choice != "winner").then_some(fits[0].variant_id.as_str());
+                        report["partition"] == "validation"
+                            && report["fold_id"] == "avg"
+                            && report["variant_id"].as_str() == variant_id
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(reports.len(), 1);
+                assert_eq!(reports[0]["metrics"]["rmse"], expected);
+                assert_eq!(reports[0]["row_count"], 2);
+            }
+
+            let frames = outcome["node_results"].as_array().unwrap();
+            let first_pass_points = frames
+                .iter()
+                .filter(|frame| frame["lineage"]["phase"] == "FIT_CV")
+                .map(|frame| {
+                    assert_eq!(frame["lineage"]["variant_id"], selected);
+                    let prediction = &frame["predictions"][0];
+                    assert_eq!(prediction["values"], serde_json::json!([[1.0]]));
+                    prediction["sample_ids"][0].as_str().unwrap()
+                })
+                .collect::<BTreeSet<_>>();
+            assert_eq!(first_pass_points, BTreeSet::from(["sample:1", "sample:2"]));
+            let winner_average = frames
+                .iter()
+                .filter(|frame| frame.get("variant_id").is_none())
+                .filter_map(|frame| frame["aggregated_predictions"].as_array())
+                .flatten()
+                .filter(|block| block["partition"] == "validation" && block["fold_id"] == "avg")
+                .collect::<Vec<_>>();
+            assert_eq!(winner_average.len(), 1);
+            assert_eq!(
+                winner_average[0]["unit_ids"],
+                serde_json::json!([{"level": "sample", "id": "sample:1"}, {"level": "sample", "id": "sample:2"}])
+            );
+            assert_eq!(
+                winner_average[0]["values"],
+                serde_json::json!([[1.0], [1.0]])
             );
         });
     }

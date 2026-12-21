@@ -2,6 +2,18 @@
 
 ## [0.13.0] - 2026-12-21
 
+### Cross-validation and refit
+
+The CLI and Python executor retain the original fold results used to rank
+variants. Each selected variant continues to refit in its own run context,
+so stochastic models publish the same predictions that determined selection.
+Operator sweeps with no validation scores now fail explicitly.
+
+The Rust `RuntimeController::retain_run_resources` hook now receives an
+optional variant ID alongside the run ID. Controllers that retain feature
+buffers across phases must scope their leases to both identifiers so that
+discarded variants can release their buffers while the winners remain live.
+
 ### Optional ONNX graph admission
 
 Enable the `onnx-linear` feature on `dag-ml-core` to inspect one closed

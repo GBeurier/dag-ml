@@ -482,7 +482,7 @@ pub fn select_candidate_groups(
     Ok(decisions)
 }
 
-fn compare_scores(
+pub(crate) fn compare_scores(
     objective: MetricObjective,
     left: &(String, f64),
     right: &(String, f64),

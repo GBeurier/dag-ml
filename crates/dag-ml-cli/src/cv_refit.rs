@@ -5,8 +5,8 @@
 
 use super::*;
 use dag_ml_core::cv_refit::{
-    pruned_plan_for_operator_variant, resolve_refit_variant_with_scheduler,
-    surface_loser_validation_frames, ResolvedRefitVariant,
+    prepare_refit_with_scheduler, pruned_plan_for_operator_variant,
+    surface_loser_validation_frames, PreparedRefit,
 };
 use dag_ml_core::VariantValidationPredictions;
 
@@ -209,23 +209,15 @@ pub(super) fn build_bundle_from_captured_refit(
 /// checked against the plan, nothing is ranked and there is no loser evidence. Every other run uses
 /// the core selector, with each candidate's FIT_CV executed by the configured CLI scheduler under
 /// the configured resource limits.
-fn resolve_refit_variant(input: &CapturedRefitBundleInput<'_>) -> Result<ResolvedRefitVariant> {
-    if input.variant_id.is_some() {
-        return Ok(ResolvedRefitVariant {
-            variant_id: selected_refit_variant(input.plan, input.variant_id.clone())?,
-            ranked_variant_ids: Vec::new(),
-            loser_validation_reports: Vec::new(),
-            loser_validation_predictions: Vec::new(),
-            pruned_plan: None,
-            winner_variant_label: None,
-        });
-    }
-    resolve_refit_variant_with_scheduler(
+fn prepare_refit(input: &CapturedRefitBundleInput<'_>, top_k: usize) -> Result<PreparedRefit> {
+    prepare_refit_with_scheduler(
         input.plan,
         &input.operator_variant_models,
         &RunId::new(input.run_id.clone())?,
         input.root_seed,
         input.selection_metric,
+        input.variant_id.clone().map(VariantId::new).transpose()?,
+        top_k,
         |variant_plan, ctx| {
             ctx.resource_limits = input.resource_limits.clone();
             execute_campaign_phase_with_scheduler(
@@ -236,7 +228,6 @@ fn resolve_refit_variant(input: &CapturedRefitBundleInput<'_>) -> Result<Resolve
                 ctx,
                 Phase::FitCv,
             )
-            .map(|_results| ())
             .map_err(|error| {
                 DagMlError::RuntimeValidation(format!(
                     "per-variant FIT_CV for native variant selection failed: {error:#}"
@@ -268,14 +259,13 @@ pub(super) fn build_bundle_from_cv_with_refit_count(
     if top_k == 0 || (!refit && top_k != 1) {
         bail!("refit_top_k must be positive and requires refit enabled");
     }
-    let resolved = resolve_refit_variant(&input)?;
+    let PreparedRefit {
+        resolved,
+        context: mut ctx,
+        results: fit_cv_results,
+        additional,
+    } = prepare_refit(&input, top_k)?;
     let selected_variant_id = resolved.variant_id;
-    let additional_variant_ids = resolved
-        .ranked_variant_ids
-        .into_iter()
-        .filter(|variant_id| *variant_id != selected_variant_id)
-        .take(top_k.saturating_sub(1))
-        .collect::<Vec<_>>();
     let loser_validation_reports = resolved.loser_validation_reports;
     let additional_variant_labels = loser_validation_reports
         .iter()
@@ -292,19 +282,6 @@ pub(super) fn build_bundle_from_cv_with_refit_count(
     let plan: &dag_ml_core::ExecutionPlan = pruned_plan.as_ref().unwrap_or(input.plan);
 
     let mut artifact_store = InMemoryArtifactStore::new();
-    let mut ctx = RunContext::new(RunId::new(input.run_id.clone())?, Some(input.root_seed));
-    ctx.variant_id = Some(selected_variant_id.clone());
-    ctx.resource_limits = input.resource_limits.clone();
-
-    let fit_cv_results = execute_campaign_phase_with_scheduler(
-        input.scheduler,
-        plan,
-        input.runtime_controllers,
-        input.data_provider,
-        &mut ctx,
-        Phase::FitCv,
-    )
-    .with_context(|| "FIT_CV execution before refit failed")?;
     let fit_cv_lineage_count = ctx.lineage.len();
     let fit_cv_oof_prediction_block_count = ctx
         .prediction_store
@@ -385,7 +362,7 @@ pub(super) fn build_bundle_from_cv_with_refit_count(
     // captured during native SELECT are merged in (each tagged its own variant_id, REPORT-ONLY —
     // no predictions/handles ride along), so the bundle surfaces every variant's CV score, not
     // just the winner's.
-    ctx.collect_cv_refit_scores(plan_oof_partition_mode(plan), input.selection_metric)?;
+    ctx.collect_refit_scores(input.selection_metric)?;
     let mut scores = ctx.build_score_set(plan.id.clone(), None);
     // Phase 5: the winner reports come from the REAL winner FIT_CV/REFIT pass above (not the
     // transient selection loop), so stamp the winner's operator-variant content fingerprint on them
@@ -416,31 +393,18 @@ pub(super) fn build_bundle_from_cv_with_refit_count(
     let mut additional_refit_lineage_count = 0usize;
     let mut additional_refit_prediction_block_count = 0usize;
     let mut additional_lineage_records = Vec::<LineageRecord>::new();
-    for variant_id in &additional_variant_ids {
+    for (variant_id, mut extra_ctx) in additional {
         let extra_pruned_plan = if !input.operator_variant_models.is_empty() {
             Some(pruned_plan_for_operator_variant(
                 input.plan,
                 &input.operator_variant_models,
-                variant_id,
+                &variant_id,
                 input.root_seed,
             )?)
         } else {
             None
         };
         let extra_plan = extra_pruned_plan.as_ref().unwrap_or(plan);
-        let mut extra_ctx =
-            RunContext::new(RunId::new(input.run_id.clone())?, Some(input.root_seed));
-        extra_ctx.variant_id = Some(variant_id.clone());
-        extra_ctx.resource_limits = input.resource_limits.clone();
-        execute_campaign_phase_with_scheduler(
-            input.scheduler,
-            extra_plan,
-            input.runtime_controllers,
-            input.data_provider,
-            &mut extra_ctx,
-            Phase::FitCv,
-        )
-        .with_context(|| format!("FIT_CV before additional refit for `{variant_id}` failed"))?;
         let extra_fit_lineage_count = extra_ctx.lineage.len();
         let mut extra_store = InMemoryArtifactStore::new();
         let extra_results = execute_campaign_phase_with_artifact_store_and_scheduler(
@@ -469,7 +433,7 @@ pub(super) fn build_bundle_from_cv_with_refit_count(
         additional_artifacts.extend(extra_store.refit_artifacts());
         if let Some(mut extra_scores) = extra_ctx.build_score_set(plan.id.clone(), None) {
             for report in &mut extra_scores.reports {
-                report.variant_label = additional_variant_labels.get(variant_id).cloned();
+                report.variant_label = additional_variant_labels.get(&variant_id).cloned();
             }
             if let Some(primary_scores) = bundle.scores.as_mut() {
                 primary_scores.reports.extend(
@@ -486,7 +450,13 @@ pub(super) fn build_bundle_from_cv_with_refit_count(
             "selected_refit_variant_ids".to_string(),
             serde_json::to_value(
                 std::iter::once(&selected_variant_id)
-                    .chain(additional_variant_ids.iter())
+                    .chain(
+                        resolved
+                            .ranked_variant_ids
+                            .iter()
+                            .skip(1)
+                            .take(top_k.saturating_sub(1)),
+                    )
                     .collect::<Vec<_>>(),
             )?,
         );

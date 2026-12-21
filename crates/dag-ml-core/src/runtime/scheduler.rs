@@ -2634,7 +2634,7 @@ impl SequentialScheduler {
         scope: PhaseScope,
         mut resources: PhaseScopeResources<'_>,
     ) -> Result<Vec<NodeResult>> {
-        ctx.retain_controller_resources(controllers)?;
+        ctx.retain_controller_resources(controllers, scope.variant_id.as_ref())?;
         ctx.record_variant_scope(scope.variant_id.as_ref());
         if plan.campaign.aggregation_policy.grouping_key.is_some()
             && matches!(scope.phase, Phase::FitCv | Phase::Refit)
@@ -3456,7 +3456,7 @@ impl ParallelScheduler {
         scope: PhaseScope,
         mut resources: PhaseScopeResources<'_>,
     ) -> Result<Vec<NodeResult>> {
-        ctx.retain_controller_resources(controllers)?;
+        ctx.retain_controller_resources(controllers, scope.variant_id.as_ref())?;
         ctx.record_variant_scope(scope.variant_id.as_ref());
         if plan.campaign.aggregation_policy.grouping_key.is_some()
             && matches!(scope.phase, Phase::FitCv | Phase::Refit)
