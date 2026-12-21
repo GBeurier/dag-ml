@@ -31,6 +31,8 @@ use thiserror::Error;
 
 mod score_links;
 pub use score_links::{ScoreLink, ScoreLinks, ScorePurpose, SCORE_LINKS_SCHEMA};
+mod summaries;
+pub use summaries::LinkedScoreSummary;
 
 /// Schema version currently understood by this reader.
 pub const NATIVE_RESULTS_SCHEMA_VERSION: i64 = 2;
