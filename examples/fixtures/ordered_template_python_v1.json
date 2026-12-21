@@ -1,0 +1,9 @@
+{
+  "profile": "ordered-python-v1",
+  "template": {
+    "z": { "_sample_": { "distribution": "uniform", "from": 0, "to": 1, "num": 2 } },
+    "a": { "_or_": ["x", "y"] }
+  },
+  "seed": 42,
+  "entropy": 17
+}

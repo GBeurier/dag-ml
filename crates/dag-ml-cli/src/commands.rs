@@ -455,6 +455,17 @@ pub(super) enum Command {
         #[arg(long)]
         output: Option<PathBuf>,
     },
+    /// Expand a page of an ordered JSON template without changing key order.
+    ExpandTemplate {
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        start: usize,
+        #[arg(long)]
+        stop: Option<usize>,
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
     /// Partition an ordered cohort by the default linear-stack fold policy.
     ContiguousStackFolds {
         #[arg(long)]
@@ -1820,6 +1831,21 @@ pub(super) fn run(command: Command) -> Result<()> {
                     )
                 })?;
             emit_json(output.as_ref(), &plan.plan()?, "planned folds")?;
+        }
+        Command::ExpandTemplate {
+            input,
+            start,
+            stop,
+            output,
+        } => {
+            let template = read_external_contract(&input, "ordered template", |text| {
+                dag_ml_core::generation::template::OrderedTemplate::from_ordered_json(text)
+                    .map_err(DagMlError::GraphValidation)
+            })?;
+            let page = template
+                .page(start, stop)
+                .map_err(DagMlError::RuntimeValidation)?;
+            emit_json(output.as_ref(), &page, "ordered template page")?;
         }
         Command::ContiguousStackFolds {
             sample_ids,

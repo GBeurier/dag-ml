@@ -16,6 +16,14 @@ balanced group folds with caller-supplied tie order. Keep the materialized
 fold set for replay. The existing sorted split API is unchanged. The R and
 MATLAB bindings also expose graph compilation through the existing C ABI.
 
+### Ordered search templates
+
+The [ordered-python-v1 profile](docs/ORDERED_TEMPLATES.md) expands ordered
+JSON with seeded draws, weighted choices, exclusions and paged results.
+Every occurrence has an independent ordinal, even when values coincide.
+Python, the CLI, R, WebAssembly and MATLAB/Octave use the same Rust plan.
+Existing structural parameter grids retain their declared behavior.
+
 ### Standalone regression predictions
 
 The typed standalone prediction record preserves sample labels, target order

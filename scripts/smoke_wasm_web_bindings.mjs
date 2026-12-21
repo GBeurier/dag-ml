@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import assert from "node:assert/strict";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
@@ -17,6 +18,7 @@ const REQUIRED_DTS_EXPORTS = [
   "dag_ml_version",
   "derive_controller_manifest_json",
   "derive_controller_manifest_list_json",
+  "expandTemplate",
   "fold_set_fingerprint_json",
   "validate_fold_set_json",
 ];
@@ -75,6 +77,29 @@ if (!manifest.wasm_exports.includes("compile_pipeline_dsl_artifact_json")) {
 if (!manifest.wasm_exports.includes("derive_controller_manifest_json")) {
   throw new Error("contract manifest is missing WASM controller-derivation export");
 }
+assert.ok(manifest.wasm_exports.includes("expandTemplate"));
+const orderedTemplate = fs.readFileSync(
+  path.join(repo, "examples", "fixtures", "ordered_template_python_v1.json"),
+  "utf8",
+);
+const templatePage = JSON.parse(dagMl.expandTemplate(orderedTemplate, 1, 3));
+assert.equal(templatePage.profile, "ordered-python-v1");
+assert.equal(templatePage.seed, 42);
+assert.equal(templatePage.total_count, 4);
+assert.deepEqual(templatePage.variants, [
+  { index: 1, value: { z: 0.639426798458, a: "y" }, choices: [{ _sample_: 0.639426798458 }, { _or_: "y" }] },
+  { index: 2, value: { z: 0.0250107552227, a: "x" }, choices: [{ _sample_: 0.0250107552227 }, { _or_: "x" }] },
+]);
+assert.deepEqual(Object.keys(templatePage.variants[0].value), ["z", "a"]);
+assert.equal(JSON.parse(dagMl.expandTemplate(orderedTemplate)).variants.length, 4);
+assert.throws(
+  () => dagMl.expandTemplate(orderedTemplate.replace("ordered-python-v1", "unknown")),
+  (error) => JSON.parse(error).code === "graph_validation",
+);
+assert.throws(
+  () => dagMl.expandTemplate(orderedTemplate, -1),
+  (error) => JSON.parse(error).code === "runtime_validation",
+);
 if (!manifest.capabilities.includes("structured_error_descriptors")) {
   throw new Error("contract manifest is missing structured error capability");
 }

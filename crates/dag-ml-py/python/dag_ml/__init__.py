@@ -21,6 +21,7 @@ from ._dag_ml import (
     DagMlRuntimeError,
     DagMlSecurityError,
     DagMlValidationError,
+    _OrderedTemplate,
     aggregate_regression_diagnostics,
     build_execution_plan_json,
     canonical_operator_variant_label,
@@ -236,6 +237,77 @@ def _facade_contract_error(message: str) -> DagMlError:
         descriptor, sort_keys=True, separators=(",", ":")
     )
     return error
+
+
+class OrderedTemplate:
+    """Compile an ordered JSON search template for repeatable paging.
+
+    Specify the generation profile explicitly. A seeded call restarts its
+    stream at each node, unless overridden by a local seed. Retain the
+    returned entropy as well as the seed to replay unseeded draws.
+    Optional constraint_key names a caller-reserved field carrying the value
+    used for membership tests on objects. It never replaces the output.
+    """
+
+    def __init__(
+        self, template: Any, *, profile: str, seed: int | None = None,
+        entropy: int | None = None, constraint_key: str | None = None,
+    ) -> None:
+        if seed is not None and type(seed) is not int:
+            raise ValueError("seed must be an integer or None")
+        spec = {
+            "profile": profile,
+            "template": template,
+            "seed": abs(seed) if seed is not None else None,
+            "entropy": secrets.randbits(64) if entropy is None else entropy,
+        }
+        if constraint_key is not None:
+            spec["constraint_key"] = constraint_key
+        self._native = _OrderedTemplate(json.dumps(spec, allow_nan=False, separators=(",", ":")))
+
+    @property
+    def total_count(self) -> int:
+        """Return the number of occurrences after exclusions and sampling."""
+        return self._native.total_count
+
+    def page(self, start: int = 0, stop: int | None = None) -> dict[str, Any]:
+        """Read a half-open range, preserving absolute occurrence indices."""
+        if type(start) is not int or (stop is not None and type(stop) is not int):
+            raise ValueError("Page bounds must be integer ordinals")
+        if start < 0 or (stop is not None and stop < start):
+            raise ValueError("Expected 0 <= start <= stop")
+        return json.loads(self._native.page_json(start, stop))
+
+    @property
+    def reservoir_seed(self) -> int:
+        """For unseeded sampling, reuse this as entropy to replay the same positions."""
+        return self._native.reservoir_seed
+
+    def reservoir(self, count: int) -> list[int]:
+        """Return distinct variant indices in streaming reservoir order."""
+        if type(count) is not int or count < 0:
+            raise ValueError("count must be a non-negative integer")
+        return self._native.reservoir(count)
+
+
+def expand_template(
+    template: Any, *, profile: str, seed: int | None = None, start: int = 0,
+    stop: int | None = None, entropy: int | None = None,
+) -> dict[str, Any]:
+    """Return one page of ordered configurations and choice traces."""
+    return OrderedTemplate(template, profile=profile, seed=seed, entropy=entropy).page(start, stop)
+
+
+def estimate_template(template: Any, *, profile: str) -> int:
+    """Count combinations before constraint pruning for planning purposes."""
+    return _OrderedTemplate.estimate(json.dumps(template, allow_nan=False, separators=(",", ":")), profile)
+
+
+def count_template(
+    template: Any, *, profile: str, seed: int | None = None, entropy: int | None = None,
+) -> int:
+    """Count surviving positional occurrences, including duplicate values."""
+    return OrderedTemplate(template, profile=profile, seed=seed, entropy=entropy).total_count
 
 
 def read_native_results_v2(run_dir: str | PathLike[str]) -> dict[str, Any]:
@@ -1578,6 +1650,10 @@ __all__ = [
     "aggregate_regression_diagnostics",
     "probability_classes",
     "project_classification_diagnostics",
+    "OrderedTemplate",
+    "count_template",
+    "estimate_template",
+    "expand_template",
     "score_metrics_json",
     "validation_diagnostic_plan",
     "stacking_fold_weights_json",

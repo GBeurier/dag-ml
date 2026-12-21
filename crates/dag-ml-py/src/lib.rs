@@ -315,6 +315,48 @@ fn select_stacking_fold_json(request_json: &str) -> PyResult<String> {
     serde_json::to_string(&selected).map_err(py_serde_error)
 }
 
+#[pyclass(frozen, name = "_OrderedTemplate")]
+struct PyOrderedTemplate(dag_ml_core::generation::template::OrderedTemplate);
+
+#[pymethods]
+impl PyOrderedTemplate {
+    #[new]
+    fn new(spec: &str) -> PyResult<Self> {
+        dag_ml_core::generation::template::OrderedTemplate::from_ordered_json(spec)
+            .map(Self)
+            .map_err(pyo3::exceptions::PyValueError::new_err)
+    }
+
+    #[staticmethod]
+    fn estimate(template_json: &str, profile: &str) -> PyResult<usize> {
+        dag_ml_core::generation::template::OrderedTemplate::estimate(template_json, profile)
+            .map_err(pyo3::exceptions::PyValueError::new_err)
+    }
+
+    #[getter]
+    fn total_count(&self) -> usize {
+        self.0.len()
+    }
+
+    #[pyo3(signature = (start, stop=None))]
+    fn page_json(&self, start: usize, stop: Option<usize>) -> PyResult<String> {
+        let page = self
+            .0
+            .page(start, stop)
+            .map_err(pyo3::exceptions::PyValueError::new_err)?;
+        serde_json::to_string(&page).map_err(py_serde_error)
+    }
+
+    #[getter]
+    fn reservoir_seed(&self) -> u64 {
+        self.0.reservoir_seed()
+    }
+
+    fn reservoir(&self, count: usize) -> Vec<usize> {
+        self.0.reservoir(count)
+    }
+}
+
 /// Describe stored scores. Presence in this list does not imply executable selection.
 #[pyfunction]
 fn score_metrics_json() -> PyResult<String> {
@@ -797,6 +839,7 @@ fn _dag_ml(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(select_portable_output_json, module)?)?;
     module.add_function(wrap_pyfunction!(select_stacking_producers_json, module)?)?;
     module.add_function(wrap_pyfunction!(select_stacking_fold_json, module)?)?;
+    module.add_class::<PyOrderedTemplate>()?;
     module.add_function(wrap_pyfunction!(score_metrics_json, module)?)?;
     module.add_function(wrap_pyfunction!(validation_diagnostic_plan, module)?)?;
     module.add_function(wrap_pyfunction!(probability_classes, module)?)?;

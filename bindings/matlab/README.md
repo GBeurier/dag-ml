@@ -143,3 +143,34 @@ mkoctfile --mex bindings/matlab/native/compile_pipeline_dsl_graph.c \
 octave --no-gui --quiet --eval \
   "addpath('bindings/matlab', 'bindings/matlab/tests'); shared_branch_terminal"
 ```
+
+## Expand an ordered template
+
+`dagml.expandTemplate` runs DAG-ML 0.13's `expand-template` command through a
+POSIX shell. It accepts a MATLAB scalar string or character row containing the
+original `ordered-python-v1` JSON request and returns the CLI page as a character
+row. The request names the profile and includes the ordered template, seed, and
+entropy. The binding converts text to and from UTF-8 without parsing the JSON.
+Keep the response as JSON text to preserve key order and exact integer and
+floating-point literals.
+
+```matlab
+request = fileread('examples/fixtures/ordered_template_python_v1.json');
+pageJSON = dagml.expandTemplate(request, 'start', 1, 'stop', 3, ...
+    'cli', 'dag-ml-cli');
+```
+
+The start is zero-based and inclusive, with default zero. The stop is exclusive,
+with default `[]` for the end of the expansion. Use an exact integer scalar
+or unsigned decimal text for ordinals beyond the safe range of floating-point
+numbers. The CLI reports invalid profiles and page bounds. The JSON page
+retains the effective seed and entropy, fingerprint, total count, and ordered
+variants with choice traces and absolute ordinals.
+
+Run the contract test with MATLAB or Octave after setting `DAG_ML_CLI` to the
+CLI path, or putting `dag-ml-cli` on `PATH`.
+
+```matlab
+addpath('bindings/matlab', 'bindings/matlab/tests');
+expand_template
+```

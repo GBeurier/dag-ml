@@ -26,6 +26,36 @@ fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
+#[test]
+fn cli_expand_template_keeps_ordered_axes_and_absolute_ordinals() {
+    let fixture = repo_root().join("examples/fixtures/ordered_template_python_v1.json");
+    let result = Command::new(cli())
+        .args(["expand-template", "--input"])
+        .arg(fixture)
+        .args(["--start", "1", "--stop", "3"])
+        .output()
+        .expect("run expand-template");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let page: serde_json::Value =
+        serde_json::from_slice(&result.stdout).expect("template page JSON");
+    assert_eq!(page["profile"], "ordered-python-v1");
+    assert_eq!(page["seed"], 42);
+    assert_eq!(page["total_count"], 4);
+    assert_eq!(
+        page["variants"],
+        json!([
+            {"index": 1, "value": {"z": 0.639426798458, "a": "y"},
+             "choices": [{"_sample_": 0.639426798458}, {"_or_": "y"}]},
+            {"index": 2, "value": {"z": 0.0250107552227, "a": "x"},
+             "choices": [{"_sample_": 0.0250107552227}, {"_or_": "x"}]}
+        ])
+    );
+}
+
 fn plan_folds_cli(
     request: &serde_json::Value,
 ) -> (std::process::Output, Option<serde_json::Value>) {

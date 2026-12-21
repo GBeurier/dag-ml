@@ -234,6 +234,49 @@ fn fold_set_fingerprint_json_impl(json: &str) -> Result<String, JsValue> {
     fold_set_fingerprint(&fold_set).map_err(js_core_error)
 }
 
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(typescript_type = "number")]
+    pub type JsTemplateOrdinal;
+}
+
+/// Expand an ordered JSON template and return its page as JSON with exact integers.
+///
+/// Pass the original JSON string to preserve object-key order. For example,
+/// `expandTemplate(input, 1, 3)` returns variants at ordinals 1 and 2.
+/// Invalid JSON, profiles and non-integral page bounds produce a structured error.
+#[wasm_bindgen(js_name = expandTemplate)]
+pub fn expand_template(
+    input: &js_sys::JsString,
+    start: Option<JsTemplateOrdinal>,
+    stop: Option<JsTemplateOrdinal>,
+) -> Result<String, JsValue> {
+    let input = crate::js_text::text_argument(input, "input")?;
+    let bound = |value: JsTemplateOrdinal, field: &str| {
+        let value: &JsValue = value.as_ref();
+        value
+            .as_f64()
+            .filter(|value| (0.0..=f64::from(u32::MAX)).contains(value) && value.fract() == 0.0)
+            .map(|value| value as usize)
+            .ok_or_else(|| {
+                js_core_error(CoreDagMlError::RuntimeValidation(format!(
+                    "argument `{field}` must be a non-negative integer within the WASM index range"
+                )))
+            })
+    };
+    let start = start
+        .map(|value| bound(value, "start"))
+        .transpose()?
+        .unwrap_or(0);
+    let stop = stop.map(|value| bound(value, "stop")).transpose()?;
+    let template = dag_ml_core::generation::template::OrderedTemplate::from_ordered_json(&input)
+        .map_err(|detail| js_core_error(CoreDagMlError::GraphValidation(detail)))?;
+    let page = template
+        .page(start, stop)
+        .map_err(|detail| js_core_error(CoreDagMlError::RuntimeValidation(detail)))?;
+    serde_json::to_string(&page).map_err(js_serde_error)
+}
+
 /// Parse the optional JSON array of target-missing sample ids accepted by the splitters.
 fn target_missing_from_json(json: Option<&str>) -> Result<BTreeSet<SampleId>, JsValue> {
     match json {
@@ -904,6 +947,7 @@ fn contract_manifest() -> serde_json::Value {
             "target_missing_exclusion",
             "process_local_implementation_registry",
             "loss_execution_attestation",
+            "expand_ordered_template",
             "structured_error_descriptors"
         ],
         "shared": {
@@ -931,6 +975,7 @@ fn contract_manifest() -> serde_json::Value {
         "wasm_exports": [
             "dag_ml_version",
             "contract_manifest_json",
+            "expandTemplate",
             "validate_graph_json",
             "validate_campaign_json",
             "validate_controller_manifest_json",

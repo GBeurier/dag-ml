@@ -186,3 +186,27 @@ descriptor fields `category`, `code`, `severity`, `message`,
 `remediation_hint` and `context`.
 
 WASM exported text arguments accept primitive JavaScript strings with well-formed UTF-16; optional text arguments also accept `null` or `undefined`. Callback exceptions with lone UTF-16 surrogates are reported using the lossless `ill_formed_utf16("...")` diagnostic token. Generated glue and its WASM module ship as a pair; direct raw WASM exports are unsupported. Cyclic arrays, graphs beyond 1,024 nodes and arrays with a custom `toStringTag` use bounded fallback diagnostics.
+
+## Ordered template expansion
+
+Call `expandTemplate(requestJson, start?, stop?)` with the original UTF-8 JSON
+text as a primitive JavaScript string. The request names the
+`ordered-python-v1` profile and provides an ordered `template`, a non-negative
+integer or null `seed`, and non-negative integer `entropy`. The bridge
+returns the native JSON page with the effective seed and entropy, fingerprint,
+total count, and ordered variants with absolute indices, values, and choice
+traces.
+
+```js
+const request = await fetch("./ordered_template_python_v1.json").then((response) => response.text());
+const pageJson = expandTemplate(request, 1, 3);
+```
+
+The start is zero-based and inclusive, and the stop is exclusive. Omit start
+for zero or stop for the end of the expansion. Explicit ordinals must be JavaScript
+numbers that fit the unsigned 32-bit WASM index range. Malformed JSON,
+unsupported profiles, and invalid bounds return structured errors. To retain object-key order and exact
+numeric literals, pass the original request text and retain the page as JSON
+text or parse it with a lossless parser. JavaScript numbers cannot represent all
+native 64-bit integer values, and JavaScript object enumeration can reorder
+integer-like keys.
