@@ -155,7 +155,7 @@
     },
     {
       "path": "docs/contracts/score_set.schema.json",
-      "sha256": "3ee02c8671df43babcb2d2c557638ae356daaf9ab5d8d1c030bfba79a3bdf79a",
+      "sha256": "0eb903a0d13617bd1276aeb96874d1df6334cad514d1dc6d8c77b4bf3c8bde38",
       "kind": "schema_dependency"
     },
     {
@@ -473,5 +473,5 @@
       ]
     }
   ],
-  "pack_checksum": "b2abfc285d919627ab5e965feb6e02d90c884ab0434946c764fb3df63ec13266"
+  "pack_checksum": "083d2137aaaa85e0c9d898d65b9a2624265f72d4628e0e07144caf32f0237577"
 }

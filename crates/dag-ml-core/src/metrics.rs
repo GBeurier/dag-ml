@@ -14,6 +14,10 @@ pub use population_report::*;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+/// A decision for each binary target of a sample. Aggregate scores pool
+/// observed cells. Suffixed components retain per-target scores.
+pub const POOLED_BINARY_PROFILE: &str = "classification_report.pooled_binary.v1";
+
 use serde::{Deserialize, Serialize};
 
 use crate::aggregation::{
@@ -386,12 +390,30 @@ impl RegressionMetricReport {
             }
         }
         if let Some(profile) = self.metric_profile.as_deref() {
-            if profile != POPULATION_RMSE_RATIOS_PROFILE {
+            if profile == POOLED_BINARY_PROFILE {
+                let targets: BTreeSet<_> = self.target_names.iter().map(String::as_str).collect();
+                if self.level != PredictionLevel::Sample
+                    || self.target_width < 2
+                    || targets.len() != self.target_width
+                    || targets.iter().any(|name| name.trim().is_empty())
+                    || self.target_domain.is_some()
+                    || !self.undefined_metrics.is_empty()
+                    || !self.metrics.contains_key("balanced_accuracy")
+                    || self.metrics.keys().any(|key| {
+                        let (name, suffix) = key.split_once(':').unwrap_or((key, ""));
+                        !matches!(name, "accuracy" | "balanced_accuracy" | "f1")
+                            || (name != key && !targets.contains(suffix))
+                    })
+                {
+                    return Err(DagMlError::OofValidation(
+                        "invalid pooled binary report".into(),
+                    ));
+                }
+            } else if profile != POPULATION_RMSE_RATIOS_PROFILE {
                 return Err(DagMlError::OofValidation(format!(
                     "unknown metric profile `{profile}`"
                 )));
-            }
-            if !self.metrics.contains_key("rmse") {
+            } else if !self.metrics.contains_key("rmse") {
                 return Err(DagMlError::OofValidation(
                     "profile report requires finite rmse".into(),
                 ));
@@ -499,6 +521,15 @@ pub fn score_regression_prediction_block(
     targets: &RegressionTargetBlock,
     metrics: &[RegressionMetricKind],
 ) -> Result<RegressionMetricReport> {
+    score_sample_block(predictions, targets, metrics, false)
+}
+
+pub(crate) fn score_sample_block(
+    predictions: &PredictionBlock,
+    targets: &RegressionTargetBlock,
+    metrics: &[RegressionMetricKind],
+    pooled_binary: bool,
+) -> Result<RegressionMetricReport> {
     let width = validate_sample_prediction_block(predictions)?;
     let prediction_units = predictions
         .sample_ids
@@ -523,6 +554,7 @@ pub fn score_regression_prediction_block(
         },
         targets,
         metrics,
+        pooled_binary,
     )
 }
 
@@ -603,6 +635,15 @@ pub fn score_regression_aggregated_block(
     targets: &RegressionTargetBlock,
     metrics: &[RegressionMetricKind],
 ) -> Result<RegressionMetricReport> {
+    score_aggregate_block(predictions, targets, metrics, false)
+}
+
+pub(crate) fn score_aggregate_block(
+    predictions: &AggregatedPredictionBlock,
+    targets: &RegressionTargetBlock,
+    metrics: &[RegressionMetricKind],
+    pooled_binary: bool,
+) -> Result<RegressionMetricReport> {
     let width = predictions.validate_shape()?;
     score_regression_rows(
         PredictionRows {
@@ -621,6 +662,7 @@ pub fn score_regression_aggregated_block(
         },
         targets,
         metrics,
+        pooled_binary,
     )
 }
 
@@ -705,7 +747,9 @@ impl ScoreSet {
                         "selection metric `{metric}` is undefined: {reason}"
                     )));
                 }
-                if report.metric_profile.is_some() && metric != "rmse" {
+                if report.metric_profile.as_deref() == Some(POPULATION_RMSE_RATIOS_PROFILE)
+                    && metric != "rmse"
+                {
                     return Err(DagMlError::OofValidation(
                         "population RMSE ratio profile selects on rmse only".into(),
                     ));
@@ -774,6 +818,7 @@ fn score_regression_rows(
     predictions: PredictionRows<'_>,
     targets: &RegressionTargetBlock,
     metrics: &[RegressionMetricKind],
+    pooled_binary: bool,
 ) -> Result<RegressionMetricReport> {
     if metrics.is_empty() {
         return Err(DagMlError::OofValidation(
@@ -839,6 +884,28 @@ fn score_regression_rows(
     } else {
         targets.target_names.clone()
     };
+    if pooled_binary
+        && (metrics.iter().any(|metric| {
+            !matches!(
+                metric,
+                RegressionMetricKind::BalancedAccuracy
+                    | RegressionMetricKind::Accuracy
+                    | RegressionMetricKind::F1
+            )
+        }) || predictions.level != PredictionLevel::Sample
+            || predictions.width < 2
+            || predictions.target_names.len() != predictions.width
+            || predictions.target_names != targets.target_names
+            || targets.validity_masks.is_some()
+            || aligned_predictions
+                .iter()
+                .chain(&aligned_targets)
+                .any(|row| row.iter().any(|&v| v != 0.0 && v != 1.0)))
+    {
+        return Err(DagMlError::OofValidation(
+            "pooled binary classification requires aligned named targets and observed hard decisions in {0, 1}".into(),
+        ));
+    }
     if targets.has_missing_values() {
         return score_masked_regression_rows(predictions, targets, metrics, target_names);
     }
@@ -905,14 +972,27 @@ fn score_regression_rows(
             None,
         )?;
         let evaluation = registry.evaluate(&task)?;
-        values.insert(metric.name().to_string(), evaluation.aggregate);
+        let aggregate = if pooled_binary {
+            let cells = aligned_predictions
+                .iter()
+                .zip(&aligned_targets)
+                .flat_map(|(p, t)| p.iter().copied().zip(t.iter().copied()));
+            classification_metric(
+                *metric,
+                cells,
+                aligned_predictions.len() * predictions.width,
+            )
+        } else {
+            evaluation.aggregate
+        };
+        values.insert(metric.name().to_string(), aggregate);
         for (component, suffix) in evaluation.result.values.into_iter().zip(&metric_suffixes) {
             values.insert(format!("{}:{suffix}", metric.name()), component.value);
         }
     }
 
     let report = RegressionMetricReport {
-        metric_profile: None,
+        metric_profile: pooled_binary.then(|| POOLED_BINARY_PROFILE.to_owned()),
         undefined_metrics: BTreeMap::new(),
         target_domain: None,
         grouping_key: None,
@@ -1053,6 +1133,7 @@ fn score_masked_regression_rows_with_grouping(
             },
             &observed,
             metrics,
+            false,
         )?;
         for metric in metrics {
             let value = report.metrics[metric.name()];
@@ -1125,29 +1206,39 @@ pub(crate) fn compute_metric_per_target(
                     / predictions.len() as f64
             }
             RegressionMetricKind::R2 => r2_for_target(target_idx, predictions, targets),
-            RegressionMetricKind::Accuracy => {
-                predictions
+            RegressionMetricKind::Accuracy
+            | RegressionMetricKind::BalancedAccuracy
+            | RegressionMetricKind::F1 => {
+                let pairs = predictions
                     .iter()
-                    .zip(targets.iter())
-                    .filter(|(prediction, target)| {
-                        prediction[target_idx].round() == target[target_idx].round()
-                    })
-                    .count() as f64
-                    / predictions.len() as f64
+                    .zip(targets)
+                    .map(|(p, t)| (p[target_idx], t[target_idx]));
+                classification_metric(metric, pairs, predictions.len())
             }
-            RegressionMetricKind::BalancedAccuracy => {
-                balanced_accuracy_for_target(target_idx, predictions, targets)
-            }
-            RegressionMetricKind::F1 => weighted_f1_for_target(target_idx, predictions, targets),
         })
         .collect()
 }
 
-fn weighted_f1_for_target(target_idx: usize, predictions: &[&[f64]], targets: &[&[f64]]) -> f64 {
+fn classification_metric(
+    metric: RegressionMetricKind,
+    pairs: impl Iterator<Item = (f64, f64)>,
+    count: usize,
+) -> f64 {
+    match metric {
+        RegressionMetricKind::Accuracy => {
+            pairs.filter(|(p, t)| p.round() == t.round()).count() as f64 / count as f64
+        }
+        RegressionMetricKind::BalancedAccuracy => balanced_accuracy(pairs),
+        RegressionMetricKind::F1 => weighted_f1(pairs, count),
+        _ => unreachable!("only classification metrics have a class reduction"),
+    }
+}
+
+fn weighted_f1(pairs: impl Iterator<Item = (f64, f64)>, count: usize) -> f64 {
     let mut counts: BTreeMap<i64, (usize, usize, usize)> = BTreeMap::new();
-    for (prediction, target) in predictions.iter().zip(targets.iter()) {
-        let actual = target[target_idx].round() as i64;
-        let predicted = prediction[target_idx].round() as i64;
+    for (prediction, target) in pairs {
+        let actual = target.round() as i64;
+        let predicted = prediction.round() as i64;
         counts.entry(actual).or_default().2 += 1;
         if actual == predicted {
             counts.entry(actual).or_default().0 += 1;
@@ -1155,7 +1246,7 @@ fn weighted_f1_for_target(target_idx: usize, predictions: &[&[f64]], targets: &[
             counts.entry(predicted).or_default().1 += 1;
         }
     }
-    let total = targets.len() as f64;
+    let total = count as f64;
     counts
         .values()
         .map(|(true_positive, false_positive, support)| {
@@ -1170,25 +1261,14 @@ fn weighted_f1_for_target(target_idx: usize, predictions: &[&[f64]], targets: &[
         .sum()
 }
 
-/// Balanced classification accuracy for one target column: the macro-average of per-class recall over
-/// the integer labels present in `y_true`, matching scikit-learn's `balanced_accuracy_score`. Labels
-/// are matched the same way as [`RegressionMetricKind::Accuracy`] — a prediction counts for true class
-/// `c` when rounded class identities agree — so the two metrics share one label-encoding convention. Returns the
-/// unweighted mean of `correct_in_class / count_in_class`; an empty target set yields `0.0` (the rows
-/// are non-empty here because the scoring path rejects zero-row blocks before this is reached).
-fn balanced_accuracy_for_target(
-    target_idx: usize,
-    predictions: &[&[f64]],
-    targets: &[&[f64]],
-) -> f64 {
-    // Group sample rows by their (rounded) true class label, preserving determinism via BTreeMap.
+/// Macro-average of recalls for the classes present in the truth.
+fn balanced_accuracy(pairs: impl Iterator<Item = (f64, f64)>) -> f64 {
     let mut per_class: BTreeMap<i64, (usize, usize)> = BTreeMap::new();
-    for (prediction, target) in predictions.iter().zip(targets.iter()) {
-        let true_value = target[target_idx];
+    for (prediction, true_value) in pairs {
         let class = true_value.round() as i64;
         let entry = per_class.entry(class).or_insert((0, 0));
         entry.1 += 1;
-        if prediction[target_idx].round() == true_value.round() {
+        if prediction.round() == true_value.round() {
             entry.0 += 1;
         }
     }
@@ -1551,6 +1631,7 @@ pub(crate) fn cross_fold_validation_reports_min_folds(
             },
             |kind| kind == crate::training::PredictionKind::ClassLabel,
         );
+        let pooled_binary = scoring.pooled_binary(producer);
         let (average, probability_average) = if classification {
             reduce_classification_folds(
                 blocks,
@@ -1558,6 +1639,7 @@ pub(crate) fn cross_fold_validation_reports_min_folds(
                 None,
                 "avg",
                 PredictionPartition::Validation,
+                pooled_binary,
             )?
         } else {
             (reduce_predictions_across_folds(blocks, None, "avg")?, None)
@@ -1565,7 +1647,7 @@ pub(crate) fn cross_fold_validation_reports_min_folds(
         reports.push(if let Some(probabilities) = probability_average.as_ref() {
             score_prediction_with_class_probabilities(&average, probabilities, &targets, metrics)?
         } else {
-            score_regression_prediction_block(&average, &targets, metrics)?
+            score_sample_block(&average, &targets, metrics, pooled_binary)?
         });
         oof_averages.push(oof_average_block(&average, &targets, probability_average));
     }
@@ -1743,6 +1825,7 @@ pub(crate) fn cross_fold_ensemble_reports(
             continue;
         }
         let (metrics, kind) = scoring.for_output(&producer, &port);
+        let pooled_binary = scoring.pooled_binary(&producer);
         let classification = kind.map_or(default_classification, |kind| {
             kind == crate::training::PredictionKind::ClassLabel
         });
@@ -1784,6 +1867,7 @@ pub(crate) fn cross_fold_ensemble_reports(
                     weights,
                     label,
                     partition.clone(),
+                    pooled_binary,
                 )?
             } else {
                 (
@@ -1794,8 +1878,11 @@ pub(crate) fn cross_fold_ensemble_reports(
             if !test {
                 average.partition = PredictionPartition::Train;
             }
-            output.reports.push(score_regression_prediction_block(
-                &average, &targets, metrics,
+            output.reports.push(score_sample_block(
+                &average,
+                &targets,
+                metrics,
+                pooled_binary,
             )?);
             output
                 .oof_averages
@@ -1813,9 +1900,30 @@ fn reduce_classification_folds(
     weights: Option<&[f64]>,
     fold_label: &str,
     partition: PredictionPartition,
+    pooled_binary: bool,
 ) -> Result<(PredictionBlock, Option<ClassificationProbabilityBlock>)> {
     let first = &blocks[0];
     let probabilities = fold_probabilities(blocks, probability_blocks)?;
+    if pooled_binary {
+        if !probabilities.is_empty()
+            || first.target_names.len() < 2
+            || blocks.iter().any(|block| {
+                block.target_names != first.target_names
+                    || block.values.iter().flatten().any(|&v| v != 0.0 && v != 1.0)
+            })
+        {
+            return Err(DagMlError::OofValidation(
+                "binary indicator voting requires aligned hard decisions".into(),
+            ));
+        }
+        // A weighted mean of 0/1 indicators is the share of votes for
+        // label 1. A tie goes to the first label on the fixed [0, 1] axis.
+        let mut vote = reduce_predictions_across_folds(blocks, weights, fold_label)?;
+        for value in vote.values.iter_mut().flatten() {
+            *value = if *value > 0.5 { 1.0 } else { 0.0 };
+        }
+        return Ok((vote, None));
+    }
     let validation = partition == PredictionPartition::Validation;
     let projected = validation
         && probabilities
@@ -2626,6 +2734,10 @@ mod tests {
                 PredictionKind::RegressionPoint,
             ),
         ]);
+        let kinds = crate::runtime::TrainingScoreKinds {
+            outputs: kinds,
+            ..Default::default()
+        };
         let scoring = crate::runtime::ScoreMetrics::Typed(&kinds);
         for partition in [
             PredictionPartition::Validation,
@@ -2634,7 +2746,7 @@ mod tests {
         ] {
             let mut blocks = Vec::new();
             let mut targets = Vec::new();
-            for (_, port) in kinds.keys() {
+            for (_, port) in kinds.outputs.keys() {
                 for (fold, value) in [("fold:0", 2.0), ("fold:1", 0.0)] {
                     let fold_id = Some(FoldId::new(fold).unwrap());
                     blocks.push(PredictionBlock {
@@ -3549,6 +3661,109 @@ mod tests {
             ..set
         };
         assert!(blank.validate().is_err());
+    }
+
+    #[test]
+    fn binary_indicator_profile_pools_aligned_cells_but_keeps_target_scores() {
+        let names = vec!["a".to_owned(), "b".to_owned()];
+        let mut predictions = PredictionBlock {
+            prediction_id: Some("pred:indicators".to_owned()),
+            producer_node: NodeId::new("model:indicators").unwrap(),
+            producer_port: Some("oof".to_owned()),
+            partition: PredictionPartition::Validation,
+            fold_id: Some(FoldId::new("fold:0").unwrap()),
+            sample_ids: vec![sid("u"), sid("v"), sid("w"), sid("x")],
+            values: vec![vec![0.0, 1.0]; 4],
+            target_names: names.clone(),
+        };
+        let mut targets = RegressionTargetBlock {
+            validity_masks: None,
+            level: PredictionLevel::Sample,
+            unit_ids: ["x", "v", "w", "u"].map(sample_unit).to_vec(),
+            values: vec![
+                vec![1.0, 0.0],
+                vec![0.0, 1.0],
+                vec![0.0, 1.0],
+                vec![0.0, 1.0],
+            ],
+            target_names: names,
+        };
+        let metrics = &[
+            RegressionMetricKind::BalancedAccuracy,
+            RegressionMetricKind::Accuracy,
+            RegressionMetricKind::F1,
+        ];
+        let default = score_regression_prediction_block(&predictions, &targets, metrics).unwrap();
+        let pooled = score_sample_block(&predictions, &targets, metrics, true).unwrap();
+        // Each column predicts a constant (one recall is zero). Over all
+        // eight decisions the recall of both classes is three out of four.
+        assert_close(default.metrics["balanced_accuracy"], 0.5);
+        assert_close(pooled.metrics["balanced_accuracy"], 0.75);
+        assert_close(pooled.metrics["accuracy"], 0.75);
+        assert_close(pooled.metrics["f1"], 0.75);
+        let mut wrong_axis = pooled.clone();
+        wrong_axis.metrics.insert("accuracy:c".to_owned(), 0.5);
+        assert!(wrong_axis.validate().is_err());
+        let mut duplicate = pooled.clone();
+        duplicate.target_names[1] = "a".to_owned();
+        assert!(duplicate.validate().is_err());
+        assert_eq!(
+            pooled.metric_profile.as_deref(),
+            Some(POOLED_BINARY_PROFILE)
+        );
+        for key in ["balanced_accuracy:a", "balanced_accuracy:b"] {
+            assert_close(pooled.metrics[key], 0.5);
+        }
+        predictions.values[3] = vec![1.0, 0.0];
+        let perfect = score_sample_block(&predictions, &targets, metrics, true).unwrap();
+        assert_close(perfect.metrics["balanced_accuracy"], 1.0);
+        targets.target_names.swap(0, 1);
+        assert!(score_sample_block(&predictions, &targets, metrics, true).is_err());
+        targets.target_names.swap(0, 1);
+        targets.values[0][0] = 2.0;
+        assert!(score_sample_block(&predictions, &targets, metrics, true).is_err());
+        targets.values[0][0] = 1.0;
+        predictions.values[0][0] = 0.6;
+        assert!(score_sample_block(&predictions, &targets, metrics, true).is_err());
+    }
+
+    #[test]
+    fn binary_indicator_votes_align_rows_and_break_ties_on_the_fixed_axis() {
+        let block = |fold: &str, ordered: [&str; 2], values| PredictionBlock {
+            prediction_id: Some(format!("pred:{fold}")),
+            producer_node: NodeId::new("model:indicators").unwrap(),
+            producer_port: Some("oof".to_owned()),
+            partition: PredictionPartition::Test,
+            fold_id: Some(FoldId::new(fold).unwrap()),
+            sample_ids: ordered.map(sid).to_vec(),
+            values,
+            target_names: vec!["a".to_owned(), "b".to_owned()],
+        };
+        let mut blocks = [
+            block("fold:0", ["u", "v"], vec![vec![1.0, 0.0], vec![0.0, 1.0]]),
+            block("fold:1", ["v", "u"], vec![vec![1.0, 1.0], vec![1.0, 1.0]]),
+        ];
+        let vote = |blocks: &[PredictionBlock], weights: Option<&[f64]>| {
+            reduce_classification_folds(
+                blocks,
+                &[],
+                weights,
+                "fold:vote",
+                PredictionPartition::Test,
+                true,
+            )
+        };
+        let (equal, probabilities) = vote(&blocks, None).unwrap();
+        assert!(probabilities.is_none());
+        assert_eq!(equal.sample_ids, blocks[0].sample_ids);
+        assert_eq!(equal.values, blocks[0].values);
+        let (weighted, _) = vote(&blocks, Some(&[1.0, 2.0])).unwrap();
+        assert_eq!(weighted.values, vec![vec![1.0, 1.0]; 2]);
+        blocks[1].values[1][0] = 0.0;
+        let (permuted, _) = vote(&blocks, Some(&[1.0, 2.0])).unwrap();
+        assert_eq!(permuted.values, vec![vec![0.0, 1.0], vec![1.0, 1.0]]);
+        blocks[1].values[1][0] = -1.0;
+        assert!(vote(&blocks, None).is_err());
     }
 
     #[test]

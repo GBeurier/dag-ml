@@ -607,26 +607,36 @@ fn bound_operator_union_filters_every_candidate_by_declared_source_and_port() {
         .outputs
         .push(port("auxiliary", PortKind::Prediction));
     let explicit = training_score_kinds(&multiple_ports, std::slice::from_ref(&output));
-    assert!(!explicit.contains_key(&(output.node_id.clone(), None)));
-    assert!(explicit.contains_key(&(output.node_id.clone(), Some(output.port_name.clone()))));
+    assert!(!explicit
+        .outputs
+        .contains_key(&(output.node_id.clone(), None)));
+    assert!(explicit
+        .outputs
+        .contains_key(&(output.node_id.clone(), Some(output.port_name.clone()))));
     for kind in [
         crate::training::PredictionKind::ClassProbability,
         crate::training::PredictionKind::DecisionScore,
     ] {
         let mut unsupported = output.clone();
         unsupported.prediction_kind = kind;
-        assert!(training_score_kinds(&graph, &[unsupported]).is_empty());
+        assert!(training_score_kinds(&graph, &[unsupported])
+            .outputs
+            .is_empty());
     }
     for producer in &producers {
         assert_eq!(
-            kinds.get(&(producer.clone(), Some(output.port_name.clone()))),
+            kinds
+                .outputs
+                .get(&(producer.clone(), Some(output.port_name.clone()))),
             Some(&crate::training::PredictionKind::RegressionPoint)
         );
         assert_eq!(
-            kinds.get(&(producer.clone(), None)),
+            kinds.outputs.get(&(producer.clone(), None)),
             Some(&crate::training::PredictionKind::RegressionPoint)
         );
-        assert!(!kinds.contains_key(&(producer.clone(), Some("other".into()))));
+        assert!(!kinds
+            .outputs
+            .contains_key(&(producer.clone(), Some("other".into()))));
     }
     let (base, _) = operator_select_union();
     let plan = build_execution_plan(

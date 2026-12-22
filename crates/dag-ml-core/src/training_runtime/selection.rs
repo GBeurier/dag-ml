@@ -214,7 +214,11 @@ fn training_metric_maps_match(
     report: &RegressionMetricReport,
     kinds: &crate::runtime::TrainingScoreKinds,
 ) -> bool {
+    if rescored.metric_profile != report.metric_profile {
+        return false;
+    }
     let kind = kinds
+        .outputs
         .get(&(report.producer_node.clone(), report.producer_port.clone()))
         .copied();
     if report.target_domain.is_some()

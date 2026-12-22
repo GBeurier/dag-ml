@@ -63,7 +63,17 @@ impl TrainingOutcome {
                     "training outcome CV ensemble shape differs from score report",
                 );
             }
-            let rescored = score_regression_aggregated_block(predictions, targets, SCORE_METRICS)?;
+            let scoring = crate::runtime::ScoreMetrics::Typed(kinds);
+            let pooled = scoring.pooled_binary(&predictions.producer_node);
+            let metrics = if pooled {
+                scoring
+                    .for_output(&predictions.producer_node, &predictions.producer_port)
+                    .0
+            } else {
+                SCORE_METRICS
+            };
+            let rescored =
+                crate::metrics::score_aggregate_block(predictions, targets, metrics, pooled)?;
             if !training_metric_maps_match(&rescored, report, kinds) {
                 return contract_error(
                     "training outcome CV ensemble values disagree with score report",
@@ -130,6 +140,7 @@ impl TrainingOutcome {
             })
             .collect::<Vec<_>>();
         let mut kinds = crate::runtime::training_score_kinds(graph, &outputs);
+        kinds.bind_classification_report(graph)?;
         // A stacked classifier's base models are absent from the public output
         // bindings. Recover their metric family from the same signed operator or
         // decision evidence used at execution, never from the reported scores.
@@ -233,7 +244,17 @@ impl TrainingOutcome {
                     "training outcome OOF average shape differs from selected score report",
                 );
             }
-            let rescored = score_regression_aggregated_block(predictions, targets, SCORE_METRICS)?;
+            let scoring = crate::runtime::ScoreMetrics::Typed(kinds);
+            let pooled = scoring.pooled_binary(&predictions.producer_node);
+            let metrics = if pooled {
+                scoring
+                    .for_output(&predictions.producer_node, &predictions.producer_port)
+                    .0
+            } else {
+                SCORE_METRICS
+            };
+            let rescored =
+                crate::metrics::score_aggregate_block(predictions, targets, metrics, pooled)?;
             if !training_metric_maps_match(&rescored, report, kinds) {
                 return contract_error(
                     "training outcome OOF average values disagree with selected score report",

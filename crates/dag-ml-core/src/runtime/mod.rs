@@ -514,7 +514,7 @@ impl RunContext {
 
     pub fn new(run_id: RunId, root_seed: Option<u64>) -> Self {
         Self {
-            training_score_kinds: BTreeMap::new(),
+            training_score_kinds: TrainingScoreKinds::default(),
             executed_variants: BTreeSet::new(),
             target_domain_policy: None,
             target_domain_folds: BTreeSet::new(),
@@ -554,6 +554,8 @@ impl RunContext {
         plan: &ExecutionPlan,
         data_provider: &dyn RuntimeDataProvider,
     ) -> Result<()> {
+        self.training_score_kinds
+            .bind_classification_report(&plan.graph_plan.graph)?;
         self.target_domain_policy = crate::target_domain::TargetDomainPolicy::from_metadata(
             &plan.graph_plan.graph.metadata,
         )?;

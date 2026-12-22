@@ -11,6 +11,7 @@ from .common import (
 )
 from .paths import (
     CHAIN_EFFECT_ANALYSIS_SCHEMA_ID,
+    POOLED_BINARY_PROFILE,
     POPULATION_RMSE_RATIOS_PROFILE,
     SCORE_SET_SCHEMA_ID,
 )
@@ -43,7 +44,7 @@ def validate_score_set_schema(
     report_properties = schema["$defs"]["regression_metric_report"]["properties"]
     require(
         report_properties.get("metric_profile", {}).get("enum")
-        == [None, POPULATION_RMSE_RATIOS_PROFILE],
+        == [None, POPULATION_RMSE_RATIOS_PROFILE, POOLED_BINARY_PROFILE],
         f"{label} score-set metric_profile definitions drifted",
     )
     undefined = report_properties.get("undefined_metrics", {})
@@ -93,7 +94,23 @@ def validate_score_set_fixture(value: Any, label: str) -> None:
         profile = report.get("metric_profile")
         undefined = report.get("undefined_metrics", {})
         require(isinstance(undefined, dict), f"{label} undefined_metrics must be an object")
-        if profile is not None:
+        if profile == POOLED_BINARY_PROFILE:
+            targets = report.get("target_names")
+            require(
+                report["level"] == "sample" and not undefined and report.get("target_domain") is None
+                and isinstance(targets, list) and len(targets) >= 2
+                and all(isinstance(name, str) and name.strip() for name in targets)
+                and len(set(targets)) == len(targets) == report["target_width"],
+                f"{label} pooled binary report requires unique named sample targets",
+            )
+            require("balanced_accuracy" in metrics, f"{label} missing pooled balanced accuracy")
+            for key in metrics:
+                metric, separator, target = key.partition(":")
+                require(
+                    metric in ("accuracy", "balanced_accuracy", "f1") and (not separator or target in targets),
+                    f"{label} invalid binary score {key}",
+                )
+        elif profile is not None:
             require(profile == POPULATION_RMSE_RATIOS_PROFILE, f"{label} unknown metric_profile")
             require("rmse" in metrics, f"{label} profile report requires rmse")
             require(value.get("selection_metric") in (None, "rmse"), f"{label} profile selects on rmse only")

@@ -66,7 +66,9 @@ SCORE_SET_SCHEMA_REL = Path("docs/contracts/score_set.schema.json")
 SCORE_SET_FIXTURE_REL = Path("examples/fixtures/score_set.json")
 SCORE_SET_V2_SCHEMA_REL = Path("docs/contracts/score_set.v2.schema.json")
 SCORE_PROFILE_FIXTURE_REL = Path("examples/fixtures/score_set_population_rmse_ratios.v1.json")
+BINARY_SCORE_FIXTURE_REL = Path("examples/fixtures/score_set_pooled_binary.v1.json")
 POPULATION_RMSE_RATIOS_PROFILE = "regression_report.population_rmse_ratios.v1"
+POOLED_BINARY_PROFILE = "classification_report.pooled_binary.v1"
 
 CHAIN_EFFECT_ANALYSIS_SCHEMA_REL = Path(
     "docs/contracts/chain_effect_analysis.schema.json"

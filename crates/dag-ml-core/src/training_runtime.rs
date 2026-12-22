@@ -31,8 +31,8 @@ use crate::graph::{NodeKind, PortKind};
 use crate::hpo::HpoStudyConfig;
 use crate::ids::{ArtifactId, BundleId, FoldId, LineageId, NodeId, RunId, SampleId, VariantId};
 use crate::metrics::{
-    score_regression_aggregated_block, OofAverageBlock, RegressionMetricKind,
-    RegressionMetricReport, ScoreSet, LEGACY_SCORE_SET_SCHEMA_VERSION, SCORE_SET_SCHEMA_VERSION,
+    OofAverageBlock, RegressionMetricKind, RegressionMetricReport, ScoreSet,
+    LEGACY_SCORE_SET_SCHEMA_VERSION, SCORE_SET_SCHEMA_VERSION,
 };
 use crate::oof::{PredictionBlock, PredictionPartition};
 use crate::phase::Phase;

@@ -53,8 +53,59 @@ fn unit_score_metrics(spec: &GlobalOofAggregationSpec) -> &'static [RegressionMe
 }
 
 /// Operation-local output kinds. None is admitted only for a sole declared prediction port.
-pub(crate) type TrainingScoreKinds =
-    BTreeMap<(NodeId, Option<String>), crate::training::PredictionKind>;
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TrainingScoreKinds {
+    pub(crate) outputs: BTreeMap<(NodeId, Option<String>), crate::training::PredictionKind>,
+    pub(crate) pooled_binary: Option<NodeId>,
+}
+
+impl TrainingScoreKinds {
+    /// Multi-target pooling is an explicit statement about the meaning of
+    /// the cells. A matrix width alone cannot distinguish it from regression.
+    pub(crate) fn bind_classification_report(
+        &mut self,
+        graph: &crate::graph::GraphSpec,
+    ) -> Result<()> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Declaration {
+            node_id: NodeId,
+            profile: String,
+        }
+        let Some(value) = graph.metadata.get("classification_report") else {
+            return Ok(());
+        };
+        let declaration: Declaration = serde_json::from_value(value.clone())?;
+        let node = graph
+            .nodes
+            .iter()
+            .find(|node| node.id == declaration.node_id)
+            .ok_or_else(|| {
+                DagMlError::RuntimeValidation("unknown classification report producer".into())
+            })?;
+        if declaration.profile != crate::metrics::POOLED_BINARY_PROFILE
+            || node.kind != NodeKind::Model
+            || node
+                .ports
+                .outputs
+                .iter()
+                .filter(|p| p.kind == PortKind::Prediction)
+                .count()
+                != 1
+            || graph.metadata.contains_key("target_domain_policy")
+            || self.outputs.iter().any(|((id, _), kind)| {
+                id == &node.id && *kind != crate::training::PredictionKind::ClassLabel
+            })
+        {
+            return Err(DagMlError::RuntimeValidation(
+                "pooled binary classification requires one hard decision output with fixed labels"
+                    .into(),
+            ));
+        }
+        self.pooled_binary = Some(node.id.clone());
+        Ok(())
+    }
+}
 
 /// Bind only the decision port, including intermediate classifiers in a stacked graph.
 pub(crate) fn bind_class_score_kind(
@@ -64,6 +115,7 @@ pub(crate) fn bind_class_score_kind(
 ) -> Result<()> {
     use crate::training::PredictionKind;
     let kind = kinds
+        .outputs
         .entry((node.clone(), port.clone()))
         .or_insert(PredictionKind::ClassLabel);
     if *kind != PredictionKind::ClassLabel {
@@ -83,6 +135,10 @@ pub(crate) enum ScoreMetrics<'a> {
 }
 
 impl<'a> ScoreMetrics<'a> {
+    pub(crate) fn pooled_binary(self, node: &NodeId) -> bool {
+        matches!(self, Self::Typed(kinds) if kinds.pooled_binary.as_ref() == Some(node))
+    }
+
     pub(crate) fn for_output(
         self,
         node: &NodeId,
@@ -95,7 +151,11 @@ impl<'a> ScoreMetrics<'a> {
         match self {
             Self::Requested(metrics) => (metrics, None),
             Self::Typed(kinds) => {
-                let kind = kinds.get(&(node.clone(), port.clone())).copied();
+                let kind = if self.pooled_binary(node) {
+                    Some(PredictionKind::ClassLabel)
+                } else {
+                    kinds.outputs.get(&(node.clone(), port.clone())).copied()
+                };
                 let metrics = match kind {
                     Some(PredictionKind::ClassLabel) => CLASS_METRICS,
                     // Numerical calculation reports stay generic until retention.
@@ -163,7 +223,10 @@ pub(crate) fn training_score_kinds(
             }
         }
     }
-    kinds
+    TrainingScoreKinds {
+        outputs: kinds,
+        ..Default::default()
+    }
 }
 
 /// Filter report emission, retaining values and identities exactly. Unbound generic
@@ -176,7 +239,9 @@ pub(crate) fn retain_metric_families(
         if report.target_domain.is_some() {
             continue;
         }
-        let Some(kind) = kinds.get(&(report.producer_node.clone(), report.producer_port.clone()))
+        let Some(kind) = kinds
+            .outputs
+            .get(&(report.producer_node.clone(), report.producer_port.clone()))
         else {
             continue;
         };
@@ -642,7 +707,12 @@ pub(crate) fn apply_result_scoring(
                 )));
             }
             let (metrics, _) = scoring.for_output(&block.producer_node, &block.producer_port);
-            let mut report = if let Some(probabilities) = probability_blocks.first() {
+            let mut report = if scoring.pooled_binary(&block.producer_node) {
+                if !probability_blocks.is_empty() || result.lineage.target_domain.is_some() {
+                    return Err(DagMlError::RuntimeValidation("binary indicators require hard decisions without a probability or learned label axis".into()));
+                }
+                crate::metrics::score_sample_block(block, targets, metrics, true)?
+            } else if let Some(probabilities) = probability_blocks.first() {
                 score_prediction_with_class_probabilities(block, probabilities, targets, metrics)?
             } else {
                 score_regression_prediction_block(block, targets, metrics)?
@@ -698,6 +768,11 @@ pub(crate) fn apply_result_scoring(
                 }
             }
             let (metrics, _) = scoring.for_output(&block.producer_node, &block.producer_port);
+            if scoring.pooled_binary(&block.producer_node) {
+                return Err(DagMlError::RuntimeValidation(
+                    "binary indicator scoring requires sample-level observations".into(),
+                ));
+            }
             let mut report = score_regression_aggregated_block(block, targets, metrics)?;
             report.variant_id = result.lineage.variant_id.clone();
             report.target_domain = result.lineage.target_domain.clone();

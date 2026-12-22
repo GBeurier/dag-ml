@@ -160,6 +160,7 @@ from scripts.contract_validation.paths import (  # noqa: E402
     REPRESENTATION_REGISTRY_REL,
     RESEARCH_PROVENANCE_PROFILE_REL,
     SCHEMA_REL,
+    BINARY_SCORE_FIXTURE_REL,
     SCORE_PROFILE_FIXTURE_REL,
     SCORE_SET_FIXTURE_REL,
     SCORE_SET_SCHEMA_REL,
@@ -604,14 +605,17 @@ def main(argv: list[str] | None = None) -> int:
         validate_score_set_fixture(local_score_set_fixture, "dag-ml")
         profile_fixture = load_json(ROOT / SCORE_PROFILE_FIXTURE_REL)
         validate_score_set_fixture(profile_fixture, "dag-ml population RMSE ratios")
+        binary_fixture = load_json(ROOT / BINARY_SCORE_FIXTURE_REL)
+        validate_score_set_fixture(binary_fixture, "dag-ml pooled binary classification")
         validate_score_set_schema(
             load_json(ROOT / SCORE_SET_V2_SCHEMA_REL), "dag-ml V2",
             "https://github.com/GBeurier/dag-ml/schemas/score_set.v2.schema.json",
         )
         try:
             Draft202012Validator(local_score_set_schema).validate(profile_fixture)
+            Draft202012Validator(local_score_set_schema).validate(binary_fixture)
         except ValidationError as exc:
-            raise ContractError(f"dag-ml population RMSE ratios fixture: {exc}") from exc
+            raise ContractError(f"dag-ml score profile fixture: {exc}") from exc
 
         try:
             Draft202012Validator.check_schema(local_data_view_request_v3_schema)

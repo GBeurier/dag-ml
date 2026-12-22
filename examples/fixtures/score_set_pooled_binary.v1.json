@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "plan_id": "plan:binary-indicators",
+  "selection_metric": "balanced_accuracy",
+  "reports": [
+    {
+      "prediction_id": "pred:indicators",
+      "producer_node": "model:indicators",
+      "partition": "validation",
+      "fold_id": "fold:0",
+      "level": "sample",
+      "row_count": 4,
+      "target_width": 2,
+      "target_names": ["a", "b"],
+      "metric_profile": "classification_report.pooled_binary.v1",
+      "metrics": {
+        "balanced_accuracy": 0.75,
+        "balanced_accuracy:a": 0.5,
+        "balanced_accuracy:b": 0.5
+      }
+    }
+  ]
+}

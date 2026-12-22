@@ -306,6 +306,7 @@ pub(super) fn validate(
                 "array rows require a unique primary measurement",
             ));
         }
+        let indicator = super::classification::is_indicator(manifest, row);
 
         let roles = [
             ("train", &links.train, row.train_score),
@@ -328,6 +329,15 @@ pub(super) fn validate(
             let report = reports
                 .get(key)
                 .ok_or_else(|| validation("unresolved score link"))?;
+            // Pooled binary scores belong exactly to the scope's indicator rows.
+            if (report.metric_profile.as_deref()
+                == Some(super::classification::POOLED_BINARY_PROFILE))
+                != indicator
+            {
+                return Err(validation(
+                    "binary indicator rows and pooled binary classification reports must link only each other",
+                ));
+            }
             if manifest.get("classification_axes").is_some()
                 && row.task_type == "classification"
                 && report.target_domain.is_some()

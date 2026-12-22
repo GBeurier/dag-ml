@@ -113,7 +113,7 @@ fn native_scoring_collects_reports_and_builds_score_set() {
         let mut result = truth.clone();
         result.predictions[0].partition = partition;
         let mut bound = RunContext::new(RunId::new("run:t.bound").unwrap(), None);
-        bound.training_score_kinds.insert(
+        bound.training_score_kinds.outputs.insert(
             (node.clone(), Some("pred".to_string())),
             crate::training::PredictionKind::RegressionPoint,
         );
@@ -152,6 +152,7 @@ fn native_scoring_collects_reports_and_builds_score_set() {
             let mut generic = RunContext::new(RunId::new("run:t.generic").unwrap(), None);
             generic
                 .training_score_kinds
+                .outputs
                 .insert((node.clone(), Some("pred".into())), kind);
             apply_result_scoring(
                 &result,
