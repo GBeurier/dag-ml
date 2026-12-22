@@ -35,6 +35,10 @@ impl Drop for Scratch {
 }
 
 fn fixture() -> (Value, Value, Vec<NativePredictionRow>) {
+    measured_rows(false)
+}
+
+fn measured_rows(held_out: bool) -> (Value, Value, Vec<NativePredictionRow>) {
     let mut reports = Vec::new();
     let mut rows = Vec::new();
     for (role, partition, fold) in [
@@ -50,6 +54,9 @@ fn fixture() -> (Value, Value, Vec<NativePredictionRow>) {
     ] {
         let soft = matches!(fold, Some("avg" | "w_avg"));
         let (points, accuracy) = if soft { ([1, 0], 0) } else { ([0, 1], 1) };
+        let unseen = held_out && role == "test";
+        let truth = if unseen { [2, 3] } else { [0, 1] };
+        let accuracy = if unseen { 0 } else { accuracy };
         let key = json!({
             "producer_node":"m", "producer_port":"oof", "variant_id":"v",
             "partition":partition, "fold_id":fold, "level":"sample"
@@ -65,7 +72,7 @@ fn fixture() -> (Value, Value, Vec<NativePredictionRow>) {
                 "dataset":"d", "config_name":"config", "variant_id":"v", "model_name":"classifier",
                 "partition":role, "fold_id":fold.unwrap_or("final"), "refit_context":"",
                 "sample_indices":[11,7], "sample_ids":["s11","s7"],
-                "y_true":[0,1], "y_true_shape":[2,1], "y_pred":points, "y_pred_shape":[2,1],
+                "y_true":truth, "y_true_shape":[2,1], "y_pred":points, "y_pred_shape":[2,1],
                 "y_proba":[0.25,0.75,0.9,0.1], "y_proba_shape":[2,2],
                 "weights":[], "arrays_present":true,
                 "val_score":(role == "val").then_some(accuracy),
@@ -91,6 +98,76 @@ fn fixture() -> (Value, Value, Vec<NativePredictionRow>) {
         }]
     });
     (manifest, scores, rows)
+}
+
+#[test]
+fn test_only_truth_has_distinct_names_without_widening_the_fitted_vocabulary() {
+    let (mut manifest, scores, rows) = measured_rows(true);
+    let axis = &mut manifest["classification_axes"][0];
+    axis["schema_version"] = json!(2);
+    axis["held_out_label_names"] = json!(["9007199254740996", "-5"]);
+    let output = Scratch::new();
+    write_native_results(
+        output.path(),
+        manifest.clone(),
+        scores.clone(),
+        rows.clone(),
+    )
+    .unwrap();
+    let view = read_native_results(output.path()).unwrap();
+    assert_eq!(view.predictions, rows);
+    for row in &view.predictions {
+        let learned = view.classification_vocabulary(row).unwrap().unwrap();
+        assert_eq!(learned.schema_version, 1);
+        assert_eq!(learned.class_labels, [0, 1]);
+        assert_eq!(
+            view.classification_axis(row),
+            Some(&manifest["classification_axes"][0])
+        );
+        assert_eq!(row.y_proba_shape, [2, 2]);
+    }
+
+    for case in [
+        "older",
+        "empty",
+        "overlap",
+        "duplicate",
+        "noncanonical",
+        "unused",
+        "train",
+        "validation",
+        "refit",
+        "point",
+        "unknown",
+        "fractional",
+    ] {
+        let mut candidate = manifest.clone();
+        let axis = &mut candidate["classification_axes"][0];
+        let mut changed = rows.clone();
+        match case {
+            "older" => axis["schema_version"] = json!(1),
+            "empty" => axis["held_out_label_names"] = json!([]),
+            "overlap" => axis["held_out_label_names"][0] = json!("9007199254740993"),
+            "duplicate" => axis["held_out_label_names"][0] = json!("-5"),
+            "noncanonical" => axis["held_out_label_names"][1] = json!("01"),
+            "unused" => axis["held_out_label_names"] = json!(["3", "4", "5"]),
+            "train" => changed[1].y_true[0] = 2.0,
+            "validation" => changed[0].y_true[0] = 2.0,
+            "refit" => changed[3].y_true[0] = 2.0,
+            "point" => changed[2].y_pred[0] = 2.0,
+            "unknown" => changed[2].y_true[0] = 4.0,
+            "fractional" => changed[2].y_true[0] = 2.5,
+            _ => unreachable!(),
+        }
+        let output = Scratch::new();
+        assert!(
+            matches!(
+                write_native_results(output.path(), candidate, scores.clone(), changed),
+                Err(NativeResultsError::Validation(_))
+            ),
+            "{case}"
+        );
+    }
 }
 
 #[test]

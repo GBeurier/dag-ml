@@ -26,6 +26,9 @@ struct Axis {
     label_type: String,
     class_labels: Vec<usize>,
     label_names: Vec<String>,
+    /// Schema 2 extends only the Test truth dictionary, after the last fitted ID.
+    #[serde(default)]
+    held_out_label_names: Vec<String>,
     ensemble: Ensemble,
 }
 
@@ -41,26 +44,43 @@ impl Axis {
     }
 
     fn vocabulary(&self) -> Result<ClassVocabulary> {
-        let label_names = self
-            .label_names
-            .iter()
-            .map(|name| match self.label_type.as_str() {
-                "str" => Ok(Value::String(name.clone())),
-                "int64" => name
-                    .parse::<i64>()
-                    .ok()
-                    .filter(|value| value.to_string() == *name)
-                    .map(Value::from)
-                    .ok_or_else(|| {
-                        validation("class names require canonical signed int64 decimals")
-                    }),
-                _ => Err(validation("unknown class label type")),
-            })
-            .collect::<Result<Vec<_>>>()?;
+        if !matches!(
+            (self.schema_version, self.held_out_label_names.is_empty()),
+            (1, true) | (2, false)
+        ) {
+            return Err(validation(
+                "invalid class axis version for the held-out dictionary",
+            ));
+        }
+        let decode = |name: &String| match self.label_type.as_str() {
+            "str" => Ok(Value::String(name.clone())),
+            "int64" => name
+                .parse::<i64>()
+                .ok()
+                .filter(|value| value.to_string() == *name)
+                .map(Value::from)
+                .ok_or_else(|| validation("class names require canonical signed int64 decimals")),
+            _ => Err(validation("unknown class label type")),
+        };
+        if !self.held_out_label_names.is_empty() {
+            let mut names = self.label_names.iter().collect::<BTreeSet<_>>();
+            for name in &self.held_out_label_names {
+                decode(name)?;
+                if !names.insert(name) {
+                    return Err(validation(
+                        "held-out labels must be unique and absent from training",
+                    ));
+                }
+            }
+        }
         let vocabulary = ClassVocabulary {
-            schema_version: self.schema_version,
+            schema_version: 1,
             class_labels: self.class_labels.clone(),
-            label_names,
+            label_names: self
+                .label_names
+                .iter()
+                .map(decode)
+                .collect::<Result<Vec<_>>>()?,
         };
         vocabulary
             .validate()
@@ -68,7 +88,7 @@ impl Axis {
         Ok(vocabulary)
     }
 
-    fn check(&self, row: &NativePredictionRow) -> Result<()> {
+    fn check(&self, row: &NativePredictionRow, observed: &mut BTreeSet<usize>) -> Result<()> {
         let count = row.y_pred.len();
         let width = self.class_labels.len();
         if row.task_type != "classification"
@@ -78,9 +98,8 @@ impl Axis {
             || count != row.y_true.len()
             || row.y_true_mask.is_some()
             || row
-                .y_true
+                .y_pred
                 .iter()
-                .chain(&row.y_pred)
                 .any(|value| value.fract() != 0.0 || *value < 0.0 || *value >= width as f64)
         {
             return Err(validation(
@@ -88,6 +107,19 @@ impl Axis {
             ));
         }
         let primary = row.primary_score_link().expect("checked linked row");
+        let held_out =
+            row.partition == "test" && primary.report.partition == PredictionPartition::Test;
+        for &value in &row.y_true {
+            if value.fract() != 0.0 || value < 0.0 {
+                return Err(validation("class truth must contain observed class IDs"));
+            }
+            if value >= width as f64 {
+                if !held_out || value >= (width + self.held_out_label_names.len()) as f64 {
+                    return Err(validation("class truth is outside its measured vocabulary"));
+                }
+                observed.insert(value as usize);
+            }
+        }
         let soft = self.ensemble == Ensemble::MeanProbability;
         if !soft {
             if !row.y_proba.is_empty() || !row.y_proba_shape.is_empty() {
@@ -179,13 +211,12 @@ pub(super) fn validate(manifest: &Value, rows: &[NativePredictionRow]) -> Result
             return Err(validation("ambiguous classification axis"));
         }
     }
-    let mut seen = BTreeSet::new();
+    let mut seen = BTreeMap::new();
     for row in rows {
         let key = scope(row)
             .ok_or_else(|| validation("classification axes require linked sample rows"))?;
         if let Some(axis) = by_scope.get(&key) {
-            axis.check(row)?;
-            seen.insert(key);
+            axis.check(row, seen.entry(key).or_default())?;
         } else if row.task_type == "classification" || !row.y_proba.is_empty() {
             return Err(validation("unbound classification output"));
         }
@@ -193,6 +224,14 @@ pub(super) fn validate(manifest: &Value, rows: &[NativePredictionRow]) -> Result
     if seen.len() != by_scope.len() {
         return Err(validation(
             "classification axis has no matching sample rows",
+        ));
+    }
+    if seen
+        .iter()
+        .any(|(key, labels)| labels.len() != by_scope[key].held_out_label_names.len())
+    {
+        return Err(validation(
+            "unobserved labels in the held-out class dictionary",
         ));
     }
     Ok(())
