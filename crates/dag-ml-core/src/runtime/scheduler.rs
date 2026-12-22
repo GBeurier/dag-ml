@@ -5424,25 +5424,15 @@ pub(crate) fn collect_input_handles(
             )));
         }
         if let Some(source_views) = output_data_views.get(&edge.source.node_id) {
-            if let Some(view) = source_views.get(&edge.source.port_name) {
-                if data_views.insert(key.clone(), view.clone()).is_some() {
-                    return Err(DagMlError::RuntimeValidation(format!(
-                        "node `{}` received duplicate data edge view `{key}`",
-                        node_plan.node_id
-                    )));
-                }
-            }
-            let source_validation_key = validation_data_view_key(&edge.source.port_name);
-            if let Some(view) = source_views.get(&source_validation_key) {
-                let validation_key = format!("{key}:validation");
-                if data_views
-                    .insert(validation_key.clone(), view.clone())
-                    .is_some()
-                {
-                    return Err(DagMlError::RuntimeValidation(format!(
-                        "node `{}` received duplicate data edge validation view `{validation_key}`",
-                        node_plan.node_id
-                    )));
+            for surface in OutputView::ALL {
+                if let Some(view) = source_views.get(&surface.key(&edge.source.port_name)) {
+                    let target = surface.key(&key);
+                    if data_views.insert(target.clone(), view.clone()).is_some() {
+                        return Err(DagMlError::RuntimeValidation(format!(
+                            "node `{}` received duplicate data edge view `{target}`",
+                            node_plan.node_id
+                        )));
+                    }
                 }
             }
         }

@@ -197,6 +197,21 @@ partitions, validation/predict views cannot include augmented rows, and excluded
 rows cannot be included unless the corresponding `DataViewPolicy.unsafe_flags`
 entry is present.
 
+During `FIT_CV`, a provider may attest a separate external test cohort.
+For an input named `x`, the scheduler keeps `data:x` for fitting,
+`data:x:validation` for fold validation and `data:x:test` for external
+predictions. These views follow the same data handle across transformations
+and feature concatenation. Each keeps its own ordered identities and
+partition. The test view has no fold ID, but the output provenance and
+predictions identify the fold that produced them. Use the same fitted
+state for all three views. Test labels cannot influence fitting or ranking.
+
+Numerical controllers can fetch additional rows through
+`RuntimeDataProvider::numeric_prediction_view` and check their exact order,
+targets and schema against the original fit with
+`NumericViewRequest::validate_prediction`. Providers with direct access
+to the requested rows can avoid gathering the fit matrix a second time.
+
 `DataViewPolicy.include_refit_test_view=true` explicitly requests a separate
 external-test companion during `REFIT`, including for static providers. It
 defaults to false and is omitted from serialization when false, preserving

@@ -1365,9 +1365,10 @@ fn feature_partition_join_restores_fold_identity_and_rejects_mismatched_inputs()
             },
         );
     }
-    let joined = super::super::joined_feature_partition_view(&task, false)
-        .unwrap()
-        .unwrap();
+    let joined =
+        super::super::joined_feature_partition_view(&task, super::super::OutputView::Primary)
+            .unwrap()
+            .unwrap();
     assert_eq!(joined.sample_ids, Some(ids));
     assert!(joined.branch_view.is_none());
 
@@ -1375,10 +1376,12 @@ fn feature_partition_join_restores_fold_identity_and_rejects_mismatched_inputs()
         .get_mut("data:branch_1_x")
         .unwrap()
         .sample_ids = Some(vec![SampleId::new("sample:b").unwrap()]);
-    assert!(super::super::joined_feature_partition_view(&task, false)
-        .unwrap_err()
-        .to_string()
-        .contains("identity universe"));
+    assert!(
+        super::super::joined_feature_partition_view(&task, super::super::OutputView::Primary)
+            .unwrap_err()
+            .to_string()
+            .contains("identity universe")
+    );
 }
 
 #[test]

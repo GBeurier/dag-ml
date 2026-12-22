@@ -4,6 +4,11 @@
 
 ### Cross-validation and refit
 
+Data edges now carry the separately attested external test cohort through
+transforms and feature joins alongside fold training and validation.
+Controllers can predict the held-out rows with each fitted fold model
+without a refit. Only validation contributes to model selection.
+
 The CLI and Python executor retain the original fold results used to rank
 variants. Each selected variant continues to refit in its own run context,
 so stochastic models publish the same predictions that determined selection.

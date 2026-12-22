@@ -470,6 +470,18 @@ pub trait RuntimeDataProvider {
             "runtime data provider does not implement the numeric view".to_string(),
         ))
     }
+
+    /// Fetch a second, separately scheduled prediction surface for an existing
+    /// fit. Providers with direct row access can avoid copying the fit twice.
+    /// The caller checks the returned rows with `validate_prediction`.
+    fn numeric_prediction_view(&self, request: &NumericViewRequest) -> Result<NumericView> {
+        self.preflight_numeric_view(request)?;
+        self.numeric_view(request)?.prediction.ok_or_else(|| {
+            DagMlError::RuntimeValidation(
+                "numeric provider omitted the requested prediction view".into(),
+            )
+        })
+    }
 }
 
 fn validate_predict_cohort_phase(phase: Phase) -> Result<()> {
@@ -657,20 +669,7 @@ impl NumericViewData {
             ));
         }
         if let Some(prediction) = &self.prediction {
-            prediction.validate("prediction", request.phase == Phase::FitCv)?;
-            if prediction.sample_ids != request.prediction_view_sample_ids()? {
-                return Err(DagMlError::RuntimeValidation(
-                    "numeric view prediction rows do not exactly match the scheduler-selected identity view".to_string(),
-                ));
-            }
-            if prediction.x.cols != self.fit.x.cols
-                || prediction.target_names != self.fit.target_names
-                || matches!((&prediction.y, &self.fit.y), (Some(left), Some(right)) if left.cols != right.cols)
-            {
-                return Err(DagMlError::RuntimeValidation(
-                    "numeric view prediction schema differs from fit schema".to_string(),
-                ));
-            }
+            request.validate_prediction(&self.fit, prediction)?;
         }
         if request.prediction_view.is_some() != self.prediction.is_some() {
             return Err(DagMlError::RuntimeValidation(
@@ -915,10 +914,30 @@ impl RuntimeDataProvider for NumericPredictDataProvider {
 }
 
 impl NumericViewRequest {
-    fn prediction_view_sample_ids(&self) -> Result<Vec<SampleId>> {
+    /// Check the exact scheduled identities and schema against the original
+    /// fit for validation and independently materialized test cohorts alike.
+    pub fn validate_prediction(&self, fit: &NumericView, prediction: &NumericView) -> Result<()> {
+        prediction.validate("prediction", self.phase == Phase::FitCv)?;
+        if prediction.sample_ids != self.prediction_view_sample_ids()? {
+            return Err(DagMlError::RuntimeValidation(
+                "numeric view prediction rows do not exactly match the scheduler-selected identity view".to_string(),
+            ));
+        }
+        if prediction.x.cols != fit.x.cols
+            || prediction.target_names != fit.target_names
+            || matches!((&prediction.y, &fit.y), (Some(left), Some(right)) if left.cols != right.cols)
+        {
+            return Err(DagMlError::RuntimeValidation(
+                "numeric view prediction schema differs from fit schema".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn prediction_view_sample_ids(&self) -> Result<&[SampleId]> {
         self.prediction_view
             .as_ref()
-            .and_then(|view| view.sample_ids.clone())
+            .and_then(|view| view.sample_ids.as_deref())
             .ok_or_else(|| {
                 DagMlError::RuntimeValidation(
                     "numeric view prediction view must carry scheduler-selected sample identities"
@@ -1257,6 +1276,11 @@ impl<P: RuntimeDataProvider> RuntimeDataProvider for EnvelopeAttestedRuntimeData
         request.validate()?;
         self.inner.numeric_view(request)
     }
+
+    fn numeric_prediction_view(&self, request: &NumericViewRequest) -> Result<NumericView> {
+        request.validate()?;
+        self.inner.numeric_prediction_view(request)
+    }
 }
 
 pub trait RuntimeController: Send + Sync {
@@ -1469,8 +1493,37 @@ pub(crate) fn data_view_key(input_name: &str) -> String {
     format!("data:{input_name}")
 }
 
-pub(crate) fn validation_data_view_key(input_name: &str) -> String {
-    format!("{input_name}:validation")
+/// A data handle can carry three identity scopes, even when both non-fit
+/// surfaces belong to the same fold. Predict alone is a primary surface.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OutputView {
+    Primary,
+    Validation,
+    Test,
+}
+
+impl OutputView {
+    pub(crate) const ALL: [Self; 3] = [Self::Primary, Self::Validation, Self::Test];
+
+    pub(crate) fn key(self, port: &str) -> String {
+        match self {
+            Self::Primary => port.to_owned(),
+            Self::Validation => format!("{port}:validation"),
+            Self::Test => format!("{port}:test"),
+        }
+    }
+
+    fn from_input(key: &str, view: &DataProviderViewSpec) -> Self {
+        if key.ends_with(":test") {
+            Self::Test
+        } else if key.ends_with(":validation")
+            || view.partition == DataRequestPartition::FoldValidation
+        {
+            Self::Validation
+        } else {
+            Self::Primary
+        }
+    }
 }
 
 pub(crate) fn derive_output_data_views(
@@ -1501,71 +1554,42 @@ pub(crate) fn derive_output_data_views(
                 task.node_plan.node_id, port.name, handle.kind
             )));
         }
-        let prediction_primary =
-            if matches!(node.kind, NodeKind::PredictionJoin | NodeKind::MixedJoin)
-                && node
-                    .metadata
-                    .get("prediction_feature_execution")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("native_oof_v1")
-            {
-                prediction_feature_data_view(task, false)?
-            } else {
-                None
-            };
-        let joined_primary = if node.kind == NodeKind::FeatureJoin
+        let prediction_join = matches!(node.kind, NodeKind::PredictionJoin | NodeKind::MixedJoin)
+            && node
+                .metadata
+                .get("prediction_feature_execution")
+                .and_then(serde_json::Value::as_str)
+                == Some("native_oof_v1");
+        let concat = node.kind == NodeKind::FeatureJoin
             && node
                 .metadata
                 .get("merge_mode")
-                .and_then(|value| value.as_str())
-                == Some("concat")
-        {
-            joined_feature_partition_view(task, false)?
-        } else {
-            None
-        };
-        if let Some(view) = prediction_primary
-            .as_ref()
-            .or(joined_primary.as_ref())
-            .or_else(|| primary_output_data_view(task))
-        {
-            views.insert(
-                port.name.clone(),
-                output_data_view_for_port(task, result, &port.name, view)?,
-            );
-        }
-        let prediction_validation =
-            if matches!(node.kind, NodeKind::PredictionJoin | NodeKind::MixedJoin)
-                && node
-                    .metadata
-                    .get("prediction_feature_execution")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("native_oof_v1")
-            {
-                prediction_feature_data_view(task, true)?
+                .and_then(serde_json::Value::as_str)
+                == Some("concat");
+        for surface in OutputView::ALL {
+            // OOF joins have explicit primary and off-fold matrices. A test
+            // feature input alone cannot attest an extra prediction matrix.
+            if prediction_join && surface == OutputView::Test {
+                continue;
+            }
+            let derived = if prediction_join {
+                prediction_feature_data_view(task, surface == OutputView::Validation)?
+            } else if concat {
+                joined_feature_partition_view(task, surface)?
             } else {
                 None
             };
-        let joined_validation = if node.kind == NodeKind::FeatureJoin
-            && node
-                .metadata
-                .get("merge_mode")
-                .and_then(|value| value.as_str())
-                == Some("concat")
-        {
-            joined_feature_partition_view(task, true)?
-        } else {
-            None
-        };
-        if let Some(validation_view) = prediction_validation
-            .as_ref()
-            .or(joined_validation.as_ref())
-            .or_else(|| validation_output_data_view(task))
-        {
-            views.insert(
-                validation_data_view_key(&port.name),
-                output_data_view_for_port(task, result, &port.name, validation_view)?,
-            );
+            let view = derived.as_ref().or_else(|| {
+                task.data_views.iter().find_map(|(key, view)| {
+                    (OutputView::from_input(key, view) == surface).then_some(view)
+                })
+            });
+            if let Some(view) = view {
+                views.insert(
+                    surface.key(&port.name),
+                    output_data_view_for_port(task, result, &port.name, view)?,
+                );
+            }
         }
     }
     Ok(views)
@@ -1662,15 +1686,14 @@ pub(crate) fn prediction_feature_data_view(
 /// selector before a downstream consumer is scheduled.
 pub(crate) fn joined_feature_partition_view(
     task: &NodeTask,
-    validation: bool,
+    surface: OutputView,
 ) -> Result<Option<DataProviderViewSpec>> {
     let branch_inputs = task
         .data_views
         .iter()
         .filter(|(key, view)| {
             key.starts_with("data:")
-                && key.ends_with(":validation") == validation
-                && !key.ends_with(":test")
+                && OutputView::from_input(key, view) == surface
                 && view.branch_view.is_some()
         })
         .map(|(_, view)| view)
@@ -1830,19 +1853,6 @@ pub(crate) fn output_feature_schema_fingerprint(
         .find(|delta| delta.kind == ShapeDeltaKind::Feature)
         .map(|delta| delta.after_fingerprint.clone())
         .or_else(|| shape_plan.feature_schema_fingerprint.clone())
-}
-
-pub(crate) fn primary_output_data_view(task: &NodeTask) -> Option<&DataProviderViewSpec> {
-    task.data_views
-        .values()
-        .find(|view| view.partition != DataRequestPartition::FoldValidation)
-        .or_else(|| task.data_views.values().next())
-}
-
-pub(crate) fn validation_output_data_view(task: &NodeTask) -> Option<&DataProviderViewSpec> {
-    task.data_views
-        .values()
-        .find(|view| view.partition == DataRequestPartition::FoldValidation)
 }
 
 /// Scheduler-selected provider inputs for one materialized data view.
@@ -2680,6 +2690,74 @@ mod envelope_attested_provider_tests {
         assert!(error
             .to_string()
             .contains("FIT_CV/REFIT requires a target-bound training data identity"));
+    }
+
+    #[test]
+    fn numeric_companion_requires_ordered_scheduler_ids_targets_and_matching_schema() {
+        let binding = binding_for("model:base", "x", &complete_envelope());
+        let view = |ids: &[&str]| DataProviderViewSpec {
+            sample_ids: Some(ids.iter().map(|id| SampleId::new(*id).unwrap()).collect()),
+            partition: DataRequestPartition::Predict,
+            fold_id: None,
+            source_ids: None,
+            columns: None,
+            include_augmented: false,
+            include_excluded: false,
+            branch_view: None,
+            extra: BTreeMap::new(),
+        };
+        let fit_view = DataProviderViewSpec {
+            partition: DataRequestPartition::FoldTrain,
+            fold_id: Some(FoldId::new("fold:0").unwrap()),
+            ..view(&["sample:1", "sample:2"])
+        };
+        let test = view(&["sample:9", "sample:3"]);
+        let rows = |source: &DataProviderViewSpec| NumericView {
+            sample_ids: source.sample_ids.clone().unwrap(),
+            x: NumericMatrix {
+                rows: 2,
+                cols: 1,
+                values: vec![1., 2.],
+            },
+            y: Some(NumericMatrix {
+                rows: 2,
+                cols: 1,
+                values: vec![3., 4.],
+            }),
+            y_validity_masks: None,
+            target_names: vec!["protein".into()],
+        };
+        let fit = rows(&fit_view);
+        let mut held_out = rows(&test);
+        let request = NumericViewRequest {
+            node_id: binding.node_id.clone(),
+            phase: Phase::FitCv,
+            variant_id: None,
+            fold_id: fit_view.fold_id.clone(),
+            binding,
+            identity: None,
+            feature_only: true,
+            fit_view,
+            prediction_view: Some(test),
+        };
+        request.validate().unwrap();
+        request.validate_prediction(&fit, &held_out).unwrap();
+        held_out.sample_ids.reverse();
+        assert!(request
+            .validate_prediction(&fit, &held_out)
+            .unwrap_err()
+            .to_string()
+            .contains("scheduler-selected"));
+        held_out.sample_ids.reverse();
+        held_out.target_names[0] = "fat".into();
+        assert!(request
+            .validate_prediction(&fit, &held_out)
+            .unwrap_err()
+            .to_string()
+            .contains("schema"));
+        held_out.target_names = fit.target_names.clone();
+        held_out.y = None;
+        assert!(request.validate_prediction(&fit, &held_out).is_err());
     }
 
     #[test]

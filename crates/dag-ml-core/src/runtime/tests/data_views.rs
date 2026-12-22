@@ -366,6 +366,165 @@ fn data_edges_propagate_fold_views_from_data_producing_nodes() {
 }
 
 #[test]
+fn data_edge_keeps_attested_external_test_separate_from_fit_and_validation() {
+    struct RecordingModel {
+        controller: MockController,
+        tasks: Arc<Mutex<Vec<NodeTask>>>,
+    }
+
+    impl RuntimeController for RecordingModel {
+        fn controller_id(&self) -> &ControllerId {
+            self.controller.controller_id()
+        }
+
+        fn invoke(&self, task: &NodeTask) -> Result<NodeResult> {
+            self.tasks.lock().unwrap().push(task.clone());
+            self.controller.invoke(task)
+        }
+    }
+
+    let transform_id = NodeId::new("transform:snv").unwrap();
+    let mut binding = data_binding(&transform_id);
+    binding.view_policy.include_refit_test_view = true;
+    let mut campaign = oof_edge_campaign();
+    let folds = attested_data_fold_set();
+    campaign.split_invocation.as_mut().unwrap().fold_set = Some(folds.clone());
+    campaign.data_bindings = BTreeMap::from([(transform_id.clone(), vec![binding])]);
+
+    let mut graph = simple_graph();
+    graph.nodes[0].ports.inputs = vec![port("x", PortKind::Data)];
+    let mut manifests = ControllerRegistry::new();
+    for (id, kind) in [
+        ("controller:transform", NodeKind::Transform),
+        ("controller:model", NodeKind::Model),
+    ] {
+        let mut manifest = controller_manifest(id, kind);
+        manifest.supported_phases.insert(Phase::Refit);
+        manifests.register(manifest).unwrap();
+    }
+    let plan =
+        build_execution_plan("plan:data.edge.external.test", graph, campaign, &manifests).unwrap();
+
+    let mut envelope: ExternalDataPlanEnvelope = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/package/data/coordinator_data_plan_envelope_sample12.json"
+    ))
+    .unwrap();
+    // The CV envelope includes an augmented observation. The separate signed
+    // test cohort contains only its own physical identities, in canonical order.
+    let test_ids = ["external:a", "external:z"].map(|id| SampleId::new(id).unwrap());
+    envelope.schema_version = crate::data::EXTERNAL_DATA_PLAN_ENVELOPE_SCHEMA_VERSION_V2;
+    envelope.predict_cohort = Some(
+        PredictCohort::from_relations(
+            PredictCohortRole::ExternalTest,
+            SampleRelationSet {
+                records: test_ids
+                    .iter()
+                    .rev()
+                    .map(|id| {
+                        SampleRelation::new(
+                            ObservationId::new(format!("obs:{id}")).unwrap(),
+                            id.clone(),
+                        )
+                    })
+                    .collect(),
+            },
+            vec!["y".to_string()],
+            "c".repeat(64),
+            Some("d".repeat(64)),
+        )
+        .unwrap(),
+    );
+    let provider = InMemoryDataProvider::with_envelope(
+        ControllerId::new("controller:data.provider").unwrap(),
+        envelope,
+    )
+    .unwrap();
+
+    let transform_controller = ControllerId::new("controller:transform").unwrap();
+    let tasks = Arc::new(Mutex::new(Vec::new()));
+    let mut controllers = RuntimeControllerRegistry::new();
+    controllers
+        .register(Box::new(MockController {
+            id: transform_controller.clone(),
+            handle: 41,
+            emit_prediction: false,
+        }))
+        .unwrap();
+    controllers
+        .register(Box::new(RecordingModel {
+            controller: MockController {
+                id: ControllerId::new("controller:model").unwrap(),
+                handle: 42,
+                emit_prediction: false,
+            },
+            tasks: tasks.clone(),
+        }))
+        .unwrap();
+    let mut ctx = RunContext::new(RunId::new("run:data.edge.external.test").unwrap(), Some(11));
+
+    for phase in [Phase::FitCv, Phase::Refit] {
+        let results = SequentialScheduler
+            .execute_campaign_phase_with_data_provider(
+                &plan,
+                &controllers,
+                &provider,
+                &mut ctx,
+                phase,
+            )
+            .unwrap();
+        assert_eq!(results.len(), if phase == Phase::FitCv { 4 } else { 2 });
+    }
+
+    let tasks = tasks.lock().unwrap();
+    assert_eq!(tasks.len(), 3);
+    for task in tasks.iter() {
+        let input = &task.input_handles["data:x"];
+        assert_eq!(input.owner_controller, transform_controller);
+        assert_eq!(input.handle, 41);
+        let fit = &task.data_views["data:x"];
+        if task.phase == Phase::FitCv {
+            let assignment = folds
+                .folds
+                .iter()
+                .find(|fold| Some(&fold.fold_id) == task.fold_id.as_ref())
+                .unwrap();
+            let validation = &task.data_views["data:x:validation"];
+            assert_eq!(fit.partition, DataRequestPartition::FoldTrain);
+            assert_eq!(
+                fit.sample_ids.as_deref(),
+                Some(assignment.train_sample_ids.as_slice())
+            );
+            assert_eq!(validation.partition, DataRequestPartition::FoldValidation);
+            assert_eq!(validation.fold_id, task.fold_id);
+            assert_eq!(
+                validation.sample_ids.as_deref(),
+                Some(assignment.validation_sample_ids.as_slice())
+            );
+            assert!(!validation.include_augmented);
+        } else {
+            assert_eq!(task.phase, Phase::Refit);
+            assert_eq!(fit.partition, DataRequestPartition::FullTrain);
+            assert_eq!(fit.sample_ids.as_deref(), Some(folds.sample_ids.as_slice()));
+            assert!(!task.data_views.contains_key("data:x:validation"));
+        }
+
+        let test = task
+            .data_views
+            .get("data:x:test")
+            .expect("external-test view propagated from the transform data port");
+        assert_eq!(test.partition, DataRequestPartition::Predict);
+        assert_eq!(test.sample_ids.as_deref(), Some(test_ids.as_slice()));
+        assert!(test.fold_id.is_none());
+        assert!(!test.include_augmented);
+        let provenance = test.output_provenance().unwrap().unwrap();
+        assert_eq!(provenance.producer_node, transform_id);
+        assert_eq!(provenance.producer_port, "x");
+        assert_eq!(provenance.producer_phase, task.phase);
+        assert_eq!(provenance.fold_id, task.fold_id);
+    }
+}
+
+#[test]
 fn data_provider_view_validates_typed_output_provenance() {
     let producer = NodeId::new("augment:noise").unwrap();
     let before_feature_schema = "a".repeat(64);
