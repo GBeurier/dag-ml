@@ -1602,6 +1602,12 @@ pub(crate) fn validate_mixed_views(task: &NodeTask) -> Result<()> {
         return Ok(());
     }
     for (port, view) in &task.data_views {
+        // An external-test feature view carries no prediction columns here and
+        // the join emits no test surface (see `derive_output_data_views`), so
+        // it is not joined. Comparing it to the fit matrix is meaningless.
+        if OutputView::from_input(port, view) == OutputView::Test {
+            continue;
+        }
         let matrix = if view.partition == DataRequestPartition::FoldValidation {
             task.prediction_feature_off_fold_matrix.as_ref()
         } else {

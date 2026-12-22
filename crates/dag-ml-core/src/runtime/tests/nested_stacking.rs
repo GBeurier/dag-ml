@@ -939,6 +939,69 @@ fn prediction_feature_views_keep_train_and_outer_validation_separate() {
         .contains("overlapping train/outer-validation"));
 }
 
+#[test]
+fn mixed_join_aligns_fit_and_validation_features_but_does_not_join_external_test() {
+    let mut task = fit_influence_validation_task(FitInfluenceTask::default());
+    task.node_plan.kind = NodeKind::MixedJoin;
+    let ids = |names: &[&str]| {
+        names
+            .iter()
+            .map(|id| SampleId::new(*id).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let matrix = |sample_ids: Vec<SampleId>| crate::oof::OofMatrix {
+        values: sample_ids.iter().map(|_| vec![1.0]).collect(),
+        sample_ids,
+        columns: vec!["model:a.pred__y".to_string()],
+    };
+    task.prediction_feature_matrix = Some(matrix(ids(&["s1", "s2"])));
+    task.prediction_feature_off_fold_matrix = Some(matrix(ids(&["s3"])));
+    let view =
+        |sample_ids: Vec<SampleId>, partition, fold_id: Option<FoldId>| DataProviderViewSpec {
+            sample_ids: Some(sample_ids),
+            partition,
+            fold_id,
+            source_ids: None,
+            columns: None,
+            include_augmented: false,
+            include_excluded: false,
+            branch_view: None,
+            extra: BTreeMap::new(),
+        };
+    let fold = task.fold_id.clone();
+    task.data_views = BTreeMap::from([
+        (
+            "data:branch_0_x".to_string(),
+            view(
+                ids(&["s2", "s1"]),
+                DataRequestPartition::FoldTrain,
+                fold.clone(),
+            ),
+        ),
+        (
+            "data:branch_0_x:validation".to_string(),
+            view(
+                ids(&["s3"]),
+                DataRequestPartition::FoldValidation,
+                fold.clone(),
+            ),
+        ),
+        (
+            "data:branch_0_x:test".to_string(),
+            view(ids(&["t1", "t2"]), DataRequestPartition::Predict, None),
+        ),
+    ]);
+    validate_mixed_views(&task).unwrap();
+    task.data_views
+        .get_mut("data:branch_0_x:validation")
+        .unwrap()
+        .sample_ids = Some(ids(&["s1"]));
+    assert!(validate_mixed_views(&task)
+        .unwrap_err()
+        .to_string()
+        .contains("feature port data:branch_0_x:validation does not match"));
+}
+
 /// Nested residual stack whose base reads a native OOF prediction-feature join.
 fn residual_feature_plan(outer: FoldSet, holdout: bool) -> ExecutionPlan {
     let mut original = nested_stacking_test_plan(outer, true);
