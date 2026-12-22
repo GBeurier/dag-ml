@@ -75,7 +75,7 @@
       ]
     },
     {
-      "merge": "predictions_plus_original"
+      "merge": "all"
     },
     {
       "model": "Ridge",

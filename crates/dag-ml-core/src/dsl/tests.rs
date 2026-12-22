@@ -4122,7 +4122,7 @@ fn parses_nirs4all_compat_pipeline_and_fuses_data_generators() {
         {"model": "SVR", "params": {"C": 1.0, "gamma": 1.0, "kernel": "rbf"}}
       ]}
     ]},
-    {"merge": "predictions_plus_original"},
+    {"merge": "all"},
     {"model": "Ridge", "id": "model:meta", "params": {"alpha": 0.5}}
   ]
 }"#,
@@ -4372,7 +4372,7 @@ fn parses_compat_tuner_minimal_alias_and_wrappers() {
   "pipeline": [
     "SNV",
     {"tuner": "OptunaTuner", "id": "tuner:compat", "n_trials": 3, "metric": "rmse"},
-    {"merge": "predictions"},
+    {"merge": "all"},
     {"model": "Ridge"}
   ]
 }"#,

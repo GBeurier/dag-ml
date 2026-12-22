@@ -127,8 +127,10 @@ cohort may share a group with training, but not a unit or an origin.
 
 Merges use exactly the branches and the data that the recipe declares:
 
-- `merge: "all"` joins the features and the predictions of every branch. It no
-  longer adds the original data. Write `predictions_plus_original` for that.
+- `merge: "all"` after a branch step joins the features and the predictions of
+  every branch. It no longer adds the original data. Write
+  `predictions_plus_original` for that. Without a branch step it still reads the
+  predictions and the original data.
 - Feature branches stay connected when a model follows a merge of features and
   predictions. Earlier builds could fit this model on the original data.
 - Selections and lists of branches inside `merge` are kept or refused, never

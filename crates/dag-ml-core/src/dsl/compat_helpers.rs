@@ -866,7 +866,9 @@ pub(crate) fn compat_merge(
             &["include_original_data", "include_original"],
             path,
         )?
-        .unwrap_or(mode == "predictions_plus_original"),
+        // Without a branch step there are no branch features: `all` then reads the predictions
+        // and the original data.
+        .unwrap_or(mode == "predictions_plus_original" || (mode == "all" && branch.is_none())),
         on_missing: compat_merge_field(object, inner, &["on_missing"], path)?,
         mode,
         output_as,

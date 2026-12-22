@@ -863,10 +863,11 @@ impl CompatDslLowerer {
         let next = next_step_index(values, index);
         let merge = compat_merge(object, branch, next.is_some(), &current_path)?;
         let next_model = next.filter(|next| {
-            matches!(
+            (matches!(
                 merge.mode.as_str(),
                 "predictions" | "predictions_plus_original"
-            ) && is_compat_model_value(&values[*next])
+            ) || (merge.mode == "all" && branch.is_none()))
+                && is_compat_model_value(&values[*next])
         });
         if let Some(next) = next_model {
             let (steps, consumed) = self.lower_value_at(values, next, path, None)?;

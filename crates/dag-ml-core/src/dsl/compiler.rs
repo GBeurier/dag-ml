@@ -1438,6 +1438,7 @@ impl PipelineCompiler {
         if matches!(step.merge_mode.as_str(), "all" | "mixed")
             && step.output_as == PipelineDslMergeOutput::Features
             && branch_data_inputs.is_empty()
+            && !step.include_original_data
         {
             return Err(DagMlError::GraphValidation(format!(
                 "pipeline DSL merge `{}` reads features and predictions, but no branch features precede it",
