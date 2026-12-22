@@ -145,12 +145,7 @@ The tuning options `seed` and `verbose`, dropped before, now reach the controlle
 Branch options such as `by_tag`, `by_source` or `parallel`, and names that start
 with `_`, cannot be branch names.
 
-### Ties and model weights
-
-Candidates with equal scores keep the order in which the variants are
-enumerated. The variant ID, a hash, used to decide, so a tie could select an
-arbitrary variant. Trials of one hyperparameter study still follow their trial
-number. Saved outcomes that recorded the old order remain valid.
+### Model weights
 
 `proba_mean` places the columns of a classifier that never saw some class by
 class name. It used to assume that the last classes were missing, which gave a

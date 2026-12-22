@@ -353,11 +353,35 @@ impl SelectionDecision {
     }
 }
 
-/// Rank candidates by score. Equal scores keep the order of `candidates`, so the first enumerated
-/// variant wins a tie. The trials of one native HPO study follow their trial number instead.
+/// Graph metadata key naming how operator training breaks a tied score.
+/// Absent: lexicographic candidate id, as every earlier request.
+pub const TRAINING_TIE_BREAK_KEY: &str = "training_operator_tie_break";
+/// The first declared variant of a tie wins.
+pub const TRAINING_TIE_BREAK_ORDINAL: &str = "declaration_order";
+
+/// True when the graph resolves tied scores by variant order.
+pub(crate) fn ties_follow_declaration(
+    metadata: &std::collections::BTreeMap<String, serde_json::Value>,
+) -> bool {
+    metadata
+        .get(TRAINING_TIE_BREAK_KEY)
+        .and_then(serde_json::Value::as_str)
+        == Some(TRAINING_TIE_BREAK_ORDINAL)
+}
+
 pub fn select_candidate(
     policy: &SelectionPolicy,
     candidates: &[CandidateScore],
+) -> Result<SelectionDecision> {
+    rank_candidates(policy, candidates, false)
+}
+
+/// Rank like [`select_candidate`]; with `declaration_order`, equal scores keep
+/// the order of `candidates` instead of comparing candidate ids.
+pub(crate) fn rank_candidates(
+    policy: &SelectionPolicy,
+    candidates: &[CandidateScore],
+    declaration_order: bool,
 ) -> Result<SelectionDecision> {
     policy.validate()?;
     if candidates.is_empty() {
@@ -397,9 +421,14 @@ pub fn select_candidate(
         scored.push((candidate.candidate_id.clone(), score));
     }
 
-    order_study_trials(&mut scored);
-    // The sort is stable, so equal scores keep the enumeration order.
-    scored.sort_by(|left, right| compare_score_values(policy.metric.objective, left.1, right.1));
+    // The sort is stable: without an id comparison, ties keep declaration order.
+    scored.sort_by(|left, right| {
+        if declaration_order {
+            compare_score_values(policy.metric.objective, left.1, right.1)
+        } else {
+            compare_scores(policy.metric.objective, left, right)
+        }
+    });
     let ranked_candidates = scored
         .iter()
         .enumerate()
@@ -493,20 +522,30 @@ pub(crate) fn compare_score_values(objective: MetricObjective, left: f64, right:
     }
 }
 
-/// Put the candidates in trial order when they all belong to one native HPO study.
-fn order_study_trials(scored: &mut [(String, f64)]) {
-    let study = |id: &str| {
-        id.rsplit_once(":trial:")
-            .filter(|(scope, _)| *scope == "hpo" || scope.starts_with("hpo:scope:"))
-            .and_then(|(scope, trial)| Some((scope.to_string(), trial.parse::<u64>().ok()?)))
-    };
-    let trials = scored
-        .iter()
-        .map(|(id, _)| study(id))
-        .collect::<Option<Vec<_>>>();
-    if trials.is_some_and(|trials| trials.windows(2).all(|pair| pair[0].0 == pair[1].0)) {
-        scored.sort_by_key(|(id, _)| study(id));
-    }
+pub(crate) fn compare_scores(
+    objective: MetricObjective,
+    left: &(String, f64),
+    right: &(String, f64),
+) -> Ordering {
+    compare_score_values(objective, left.1, right.1).then_with(|| {
+        match (
+            left.0.rsplit_once(":trial:"),
+            right.0.rsplit_once(":trial:"),
+        ) {
+            (Some((left_scope, left_id)), Some((right_scope, right_id)))
+                if left_scope == right_scope
+                    && (left_scope == "hpo" || left_scope.starts_with("hpo:scope:")) =>
+            {
+                match (left_id.parse::<u64>(), right_id.parse::<u64>()) {
+                    (Ok(left_id), Ok(right_id)) => {
+                        left_id.cmp(&right_id).then_with(|| left.0.cmp(&right.0))
+                    }
+                    _ => left.0.cmp(&right.0),
+                }
+            }
+            _ => left.0.cmp(&right.0),
+        }
+    })
 }
 
 fn validate_candidate_metric_level(
@@ -617,7 +656,7 @@ mod tests {
     }
 
     #[test]
-    fn selects_the_first_candidate_with_the_lowest_metric() {
+    fn selects_lowest_metric_with_deterministic_tie_break() {
         let decision = select_candidate(
             &rmse_policy(),
             &[
@@ -628,7 +667,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(decision.selected_candidate_id, "model:b");
+        assert_eq!(decision.selected_candidate_id, "model:a");
         assert_eq!(decision.ranked_candidates[0].rank, 1);
     }
 

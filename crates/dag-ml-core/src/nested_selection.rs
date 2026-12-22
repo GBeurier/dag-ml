@@ -1468,8 +1468,8 @@ mod retention_tests {
     fn retains_the_overlapping_prefixes_of_grouped_selection() {
         let candidates = [
             candidate("ridge:a", 0.9),
-            candidate("pls:a", 1.0),
             candidate("ridge:b", 1.0),
+            candidate("pls:a", 1.0),
             candidate("pls:b", 1.1),
         ];
         let policy = rmse_policy();

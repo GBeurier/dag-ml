@@ -247,7 +247,7 @@ fn hpo_space_bounds_are_checked_without_loading_the_native_optimizer() {
 }
 
 #[test]
-fn native_hpo_ties_use_trial_numbers_and_ordinary_candidates_keep_their_order() {
+fn native_hpo_ties_use_trial_numbers_and_ordinary_candidates_stay_lexical() {
     let policy: SelectionPolicy = serde_json::from_value(
         json!({"id":"ties","metric":{"name":"rmse","objective":"minimize"}}),
     )
@@ -258,13 +258,7 @@ fn native_hpo_ties_use_trial_numbers_and_ordinary_candidates_keep_their_order() 
             ["hpo:scope:a:trial:10", "hpo:scope:a:trial:2"],
             "hpo:scope:a:trial:2",
         ),
-        (["model:2", "model:10"], "model:2"),
         (["model:10", "model:2"], "model:10"),
-        // Trials of two studies have no common numbering.
-        (
-            ["hpo:scope:b:trial:9", "hpo:scope:a:trial:1"],
-            "hpo:scope:b:trial:9",
-        ),
     ] {
         let candidates = ids
             .into_iter()

@@ -885,8 +885,9 @@ fn held_out_rows_do_not_reach_a_sweep_with_augmentation() {
     check(&sweep_recipe(), &["aug:p", "model:final"], true);
 }
 
+/// Published releases order exact ties by the text of the variant ID.
 #[test]
-fn equal_scores_rank_the_variants_in_their_declared_order() {
+fn equal_scores_rank_the_variants_by_their_id() {
     // `tag` changes the variant identity, not the model.
     let variants = (1..=5)
         .map(|tag| json!({"label": format!("v{tag}"), "params": {"tag": tag}}))
@@ -898,17 +899,13 @@ fn equal_scores_rank_the_variants_in_their_declared_order() {
     );
     let (_, payload) = execute(&recipe, &World::new(), 5).unwrap();
     let catalog = payload["variant_catalog"].as_array().unwrap();
-    let declared = (1..=5)
-        .map(|tag| {
-            let label = format!("v{tag}");
-            let variant = catalog
-                .iter()
-                .find(|variant| variant.to_string().contains(&format!("{label:?}")))
-                .unwrap();
-            variant["variant_id"].clone()
-        })
+    let mut ids = catalog
+        .iter()
+        .map(|variant| variant["variant_id"].as_str().unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(payload["selected_refit_variant_ids"], json!(declared));
+    ids.sort_unstable();
+    assert_eq!(ids.len(), 5);
+    assert_eq!(payload["selected_refit_variant_ids"], json!(ids));
 }
 
 #[test]
