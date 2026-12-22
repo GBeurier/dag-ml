@@ -251,6 +251,25 @@ pub(crate) fn expand_auto_separation_branch(
             template.id
         )));
     }
+    if let Some(key) = &metadata_key {
+        // Discover partitions exclusively from training rows. A new value in
+        // the prediction cohort must never create a branch or drop a sample.
+        if let Some(cohort) = &envelope.predict_cohort {
+            let fitted: std::collections::HashSet<_> = values.iter().collect();
+            for record in &cohort.relations.records {
+                if !record
+                    .metadata
+                    .get(key)
+                    .is_some_and(|value| fitted.contains(value))
+                {
+                    return Err(DagMlError::GraphValidation(format!(
+                        "no training partition for prediction sample `{}` on metadata key `{key}`",
+                        record.sample_id
+                    )));
+                }
+            }
+        }
+    }
 
     let mut branches = Vec::with_capacity(values.len());
     let mut seen_ids = BTreeSet::new();
@@ -338,6 +357,14 @@ pub(crate) fn discover_partition_values(
                 .iter()
                 .filter_map(|record| record.metadata.get(&key).cloned())
                 .collect();
+            if !values.is_empty()
+                && (values.len() != relations.records.len()
+                    || values.iter().any(serde_json::Value::is_null))
+            {
+                return Err(DagMlError::GraphValidation(format!(
+                    "missing training partition on metadata key `{key}`"
+                )));
+            }
             sort_dedup_json_values(&mut values);
             Ok((resolved_mode, Some(key), values))
         }

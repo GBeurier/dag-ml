@@ -5073,6 +5073,58 @@ fn fan_out_requires_relations_in_envelope() {
 }
 
 #[test]
+fn metadata_fan_out_requires_complete_training_and_prediction_partitions() {
+    use crate::data::{
+        PredictCohort, PredictCohortRole, EXTERNAL_DATA_PLAN_ENVELOPE_SCHEMA_VERSION_V2,
+    };
+    let spec = auto_separation_by_metadata_spec();
+    let mut envelope = fanout_envelope(&[("s1", "A", &[]), ("s2", "B", &[])]);
+    let training = fan_out_data_aware_branches(&spec, &envelope).unwrap();
+    envelope.schema_version = EXTERNAL_DATA_PLAN_ENVELOPE_SCHEMA_VERSION_V2;
+    for value in [Some("B"), Some("C"), None] {
+        let mut relations = fanout_envelope(&[("s3", "A", &[]), ("s4", "B", &[])])
+            .coordinator_relations
+            .unwrap();
+        if let Some(value) = value {
+            relations.records[1]
+                .metadata
+                .insert("site".into(), serde_json::json!(value));
+        } else {
+            relations.records[1].metadata.remove("site");
+        }
+        envelope.predict_cohort = Some(
+            PredictCohort::from_relations(
+                PredictCohortRole::ExternalTest,
+                relations,
+                vec!["y".into()],
+                "c".repeat(64),
+                Some("d".repeat(64)),
+            )
+            .unwrap(),
+        );
+        let outcome = fan_out_data_aware_branches(&spec, &envelope);
+        if value == Some("B") {
+            assert_eq!(outcome.unwrap(), training);
+        } else {
+            let message = outcome.unwrap_err().to_string();
+            assert!(
+                message.contains("no training partition") && message.contains("sample:s4"),
+                "{message}"
+            );
+        }
+    }
+    envelope.schema_version = crate::data::EXTERNAL_DATA_PLAN_ENVELOPE_SCHEMA_VERSION_V1;
+    envelope.predict_cohort = None;
+    let training = envelope.coordinator_relations.as_mut().unwrap();
+    training.records[0].metadata.remove("site");
+    envelope.relation_fingerprint = Some(training.fingerprint().unwrap());
+    let message = fan_out_data_aware_branches(&spec, &envelope)
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("missing training partition"), "{message}");
+}
+
+#[test]
 fn fan_out_errors_when_no_partition_values_discovered() {
     let spec = auto_separation_by_metadata_spec();
     // Relations carry NO "site" metadata key -> nothing to discover.
