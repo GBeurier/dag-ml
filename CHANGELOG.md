@@ -148,7 +148,7 @@ with `_`, cannot be branch names.
 ### Model weights
 
 `proba_mean` places the columns of a classifier that never saw some class by
-class name. It used to assume that the last classes were missing, which gave a
+class name. The names keep the order of the full class list. It used to assume that the last classes were missing, which gave a
 wrong average when another class was missing. Models without class names must
 now have every class. `weighted_mean` refuses a model that has no validation
 score for the declared metric instead of giving every model the same weight.

@@ -1667,8 +1667,8 @@ fn different_samples(reduction: &str, producer: impl fmt::Display) -> DagMlError
 ///
 /// A model fitted without some class has fewer columns, and only the class names tell which ones.
 /// Models of the full width may be unnamed: they share the column order. Every other model needs
-/// names that the full class list contains. The placeholder names `p0`, `p1`, … give positions,
-/// not classes.
+/// names that the full class list contains, in the same order. The placeholder names `p0`, `p1`,
+/// … give positions, not classes.
 fn class_columns<'a, P: fmt::Display>(
     models: impl Iterator<Item = (P, usize, &'a [String])> + Clone,
     width: usize,
@@ -1698,9 +1698,7 @@ fn class_columns<'a, P: fmt::Display>(
                 .iter()
                 .map(|name| output_names.iter().position(|output| output == name))
                 .collect::<Option<Vec<_>>>()
-                .filter(|positions| {
-                    positions.iter().collect::<BTreeSet<_>>().len() == positions.len()
-                });
+                .filter(|positions| positions.windows(2).all(|pair| pair[0] < pair[1]));
             positions.ok_or_else(|| {
                 DagMlError::OofValidation(format!(
                     "per-branch proba-mean model `{producer}` has incompatible class names"
@@ -3148,12 +3146,12 @@ mod tests {
             ..complete.clone()
         };
         assert!(reduce_proba_mean_within_branch(&[complete.clone(), wrong_fold], &branch).is_err());
-        let unknown_class = model(
-            "model:unknown-class",
-            &["b", "d"],
+        let wrong_names = model(
+            "model:wrong-class-order",
+            &["b", "a"],
             &[("s1", &[0.6, 0.4]), ("s2", &[0.7, 0.3])],
         );
-        assert!(reduce_proba_mean_within_branch(&[complete, unknown_class], &branch).is_err());
+        assert!(reduce_proba_mean_within_branch(&[complete, wrong_names], &branch).is_err());
     }
 
     #[test]
