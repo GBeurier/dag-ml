@@ -1345,7 +1345,7 @@ fn generated_selections(
         PipelineDslSelectionSpec::Single(size) => (size, size),
         PipelineDslSelectionSpec::Range([min, max]) => (min, max),
     };
-    if min == 0 || min > max || min > options.len() {
+    if min == 0 || min > max || max > options.len() {
         return Err(DagMlError::GraphValidation(format!(
             "pipeline DSL generator `{generator_id}` selection of {min} to {max} options is outside 1..={}",
             options.len()

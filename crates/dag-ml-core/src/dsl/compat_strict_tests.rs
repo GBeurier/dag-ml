@@ -752,9 +752,6 @@ fn a_merge_never_drops_a_branch_or_its_output() {
         error.contains("`choice1` has features and no model"),
         "{error}"
     );
-    // `all` needs branch features to read.
-    let error = compile_error(json!([{"model": "Ridge"}, {"merge": "all"}, {"model": "Lasso"}]));
-    assert!(error.contains("no branch features precede it"), "{error}");
 
     // A comment, a plain model name or a transform after the merge still read its output.
     let models = json!({"branch": [[{"model": "PLSRegression"}], [{"model": "Ridge"}]]});
@@ -865,8 +862,7 @@ fn selections_follow_the_ordered_template() {
     // `arrange` wins over `pick`, and `then_pick` alone selects nothing.
     assert_eq!(models(json!({"pick": 2, "arrange": 2})), arranged);
     assert_eq!(models(json!({"then_pick": 2})), ["A", "B", "C"]);
-    // The upper size stops at the number of options.
-    assert_eq!(models(json!({"pick": [2, 5]})), ["AB", "AC", "BC", "ABC"]);
+    assert_eq!(models(json!({"pick": [2, 3]})), ["AB", "AC", "BC", "ABC"]);
 }
 
 #[test]

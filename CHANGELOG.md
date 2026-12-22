@@ -114,8 +114,6 @@ so both routes give the same variants. A recipe changes in these cases:
 
 - `_requires_` needs every other member of its group, `_exclude_` removes
   exactly the listed set, and constraints apply to selections only.
-- `arrange` takes precedence over `pick`, and a size range stops at the number
-  of choices.
 - Ranges accept floating bounds and `{from, to, step}`. Log ranges accept
   `{from, to, num, base}`. Computed values are rounded to 12 significant digits.
 - `_grid_` expands generators inside its parameter lists.

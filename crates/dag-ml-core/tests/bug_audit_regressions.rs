@@ -160,7 +160,7 @@ fn generation_refuses_the_cartesian_product_before_materialization() {
 }
 
 #[test]
-fn operator_pick_range_stops_at_the_number_of_options() {
+fn operator_pick_range_is_bounded_before_collecting_sizes() {
     let mut value = json!({"id":"pick-bounds", "steps":[{
         "kind":"generator","id":"generator:choices","mode":"or","pick":[1,1],
         "branches":[
@@ -172,9 +172,7 @@ fn operator_pick_range_stops_at_the_number_of_options() {
     compile_pipeline_dsl_with_generation(&valid).unwrap();
     value["steps"][0]["pick"] = json!([1, u64::MAX]);
     let huge: PipelineDslSpec = serde_json::from_value(value).unwrap();
-    // Sizes 1 and 2 of two options: left, right and the sequence left then right.
-    let compiled = compile_pipeline_dsl_with_generation(&huge).unwrap();
-    assert_eq!(compiled.graph.nodes.len(), 1 + 1 + 2);
+    assert!(compile_pipeline_dsl_with_generation(&huge).is_err());
 }
 
 #[test]
