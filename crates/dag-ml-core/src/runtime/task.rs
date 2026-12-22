@@ -1,5 +1,6 @@
 // Auto-split from the former monolithic `runtime.rs` (pure refactor).
 use super::*;
+use crate::class_vocabulary::valid_probability_row;
 use crate::TrainingLossRoleReference;
 
 fn valid_sha256_fingerprint(value: &str) -> bool {
@@ -1214,12 +1215,7 @@ impl ClassificationProbabilityBlock {
             ));
         }
         for row in &self.values {
-            if row.len() != self.class_labels.len()
-                || row
-                    .iter()
-                    .any(|p| !p.is_finite() || !(0.0..=1.0).contains(p))
-                || (row.iter().sum::<f64>() - 1.0).abs() > 1e-6
-            {
+            if !valid_probability_row(row, self.class_labels.len()) {
                 return Err(DagMlError::RuntimeValidation(
                     "classification probabilities must be finite, non-negative and sum to one"
                         .to_string(),

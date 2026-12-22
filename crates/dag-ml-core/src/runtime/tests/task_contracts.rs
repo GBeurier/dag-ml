@@ -537,6 +537,24 @@ fn node_result_pairs_class_probabilities_by_scope_and_sample_identity() {
 }
 
 #[test]
+fn probability_row_sum_follows_the_precision_of_the_estimator() {
+    let check = |row: [f64; 2]| {
+        let (_, mut result) =
+            classification_probability_result(Phase::FitCv, PredictionPartition::Validation);
+        let mut block = result.classification_probabilities.remove(0);
+        block.values[0] = row.to_vec();
+        block.validate()
+    };
+    // Gaussian naive Bayes on float32 spectra: off by about 2e-6.
+    let single = [0.3_f32, 0.700_002_f32].map(f64::from);
+    assert!((single.iter().sum::<f64>() - 1.0).abs() > 1e-6);
+    check(single).unwrap();
+    // The same distance in double precision is an error of the estimator.
+    assert!(check([0.3, 0.700_002]).is_err());
+    assert!(check([0.3_f32, 0.701_f32].map(f64::from)).is_err());
+}
+
+#[test]
 fn node_result_requires_marked_refit_final_probabilities() {
     let (task, mut result) =
         classification_probability_result(Phase::Refit, PredictionPartition::Final);
