@@ -1915,6 +1915,11 @@ impl PredictCohort {
                 )));
             }
         }
+        if let Some((kind, label)) = cv_relations.shared_specimen(&self.relations) {
+            return Err(DagMlError::CampaignValidation(format!(
+                "external_test predict cohort shares {kind} `{label}` with the training samples"
+            )));
+        }
         Ok(())
     }
 }
@@ -3241,6 +3246,46 @@ mod tests {
             error.contains("overlaps CV relation identity closure"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn external_test_cohort_may_share_a_group_but_not_a_specimen_with_training() {
+        let relation = |sample: &str, group: &str, key: &str, label: &str| {
+            let mut record = crate::relation::SampleRelation::new(
+                crate::ids::ObservationId::new(format!("obs:{sample}")).unwrap(),
+                SampleId::new(sample).unwrap(),
+            );
+            record.group_id = Some(crate::ids::GroupId::new(group).unwrap());
+            record
+                .metadata
+                .insert(key.to_string(), serde_json::json!(label));
+            SampleRelationSet {
+                records: vec![record],
+            }
+        };
+        for (key, kind) in [
+            ("independent_unit_id", "independent unit"),
+            ("io.origin_id", "origin sample"),
+        ] {
+            let training = relation("sample:cv:1", "site:a", key, "leaf:1");
+            let check = |group: &str, label: &str| {
+                PredictCohort::from_relations(
+                    PredictCohortRole::ExternalTest,
+                    relation("sample:holdout:1", group, key, label),
+                    vec!["classification:y".to_string()],
+                    "c".repeat(64),
+                    Some("d".repeat(64)),
+                )
+                .unwrap()
+                .validate_against_cv_relations(&training)
+            };
+            check("site:a", "leaf:2").unwrap();
+            let error = check("site:b", "leaf:1").unwrap_err().to_string();
+            assert!(
+                error.contains(&format!("shares {kind} `leaf:1`")),
+                "{error}"
+            );
+        }
     }
 
     #[test]

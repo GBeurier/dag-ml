@@ -378,7 +378,97 @@ impl SampleRelationSet {
             })
             .collect()
     }
+
+    /// A unit or origin present in both sets, if any. Groups are left out: they
+    /// constrain folds, and the owner of a declared test set decides about them.
+    pub(crate) fn shared_specimen<'a>(
+        &'a self,
+        other: &'a Self,
+    ) -> Option<(&'static str, &'a str)> {
+        let labels = self
+            .records
+            .iter()
+            .flat_map(hard_relations)
+            .collect::<BTreeSet<_>>();
+        other
+            .records
+            .iter()
+            .flat_map(hard_relations)
+            .find(|label| labels.contains(label))
+    }
+
+    /// Block of every sample that no fold may separate: samples joined by a
+    /// group, an independent unit or an origin, transitively. Declared groups
+    /// keep their own labels in `group_id`; a block that joins several groups
+    /// takes the smallest of them. Empty when there are no groups and every
+    /// sample stands alone.
+    pub fn split_blocks(&self) -> Result<BTreeMap<SampleId, GroupId>> {
+        fn root(parents: &mut [usize], mut index: usize) -> usize {
+            while parents[index] != index {
+                parents[index] = parents[parents[index]];
+                index = parents[index];
+            }
+            index
+        }
+        let samples = self
+            .records
+            .iter()
+            .map(|record| &record.sample_id)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let positions = samples.iter().copied().zip(0..).collect::<BTreeMap<_, _>>();
+        let mut parents = (0..samples.len()).collect::<Vec<usize>>();
+        let mut first = BTreeMap::<(&str, &str), usize>::new();
+        for record in &self.records {
+            for (kind, label) in block_relations(record) {
+                let mut other = positions[&record.sample_id];
+                if let Some(previous) = first.insert((kind, label), other) {
+                    let previous = root(&mut parents, previous);
+                    other = root(&mut parents, other);
+                    parents[other.max(previous)] = other.min(previous);
+                }
+            }
+        }
+        let groups = self.sample_groups();
+        let blocks = (0..samples.len())
+            .map(|index| root(&mut parents, index))
+            .collect::<Vec<_>>();
+        if groups.is_empty()
+            && blocks
+                .iter()
+                .enumerate()
+                .all(|(index, block)| index == *block)
+        {
+            return Ok(BTreeMap::new());
+        }
+        // One kind of label throughout: groups when every sample has one.
+        let grouped = groups.len() == samples.len();
+        let mut labels = BTreeMap::<usize, &str>::new();
+        for (sample, block) in samples.iter().zip(&blocks) {
+            let label = if grouped {
+                groups[*sample].as_str()
+            } else {
+                sample.as_str()
+            };
+            labels
+                .entry(*block)
+                .and_modify(|current| *current = label.min(current))
+                .or_insert(label);
+        }
+        samples
+            .iter()
+            .zip(&blocks)
+            .map(|(sample, block)| Ok(((*sample).clone(), GroupId::new(labels[block])?)))
+            .collect()
+    }
 }
+
+/// Relation metadata naming the experimental unit a sample was measured on.
+pub const INDEPENDENT_UNIT_KEY: &str = "independent_unit_id";
+/// Relation metadata naming a declared origin that `group_id` does not carry.
+/// Unlike `origin_sample_id`, the origin need not be a sample of the cohort.
+pub const DECLARED_ORIGIN_KEY: &str = "io.origin_id";
 
 /// The strictest combination of the declared leakage policies. Target and
 /// group units are not nested, so each declared unit is enforced.
@@ -478,7 +568,8 @@ pub fn admit_fold_set(
 
     let sample_to_target = relations.sample_targets();
     let sample_to_group = relations.sample_groups();
-    validate_fold_set_groups_match_relations(fold_set, &sample_to_group)?;
+    let blocks = relations.split_blocks()?;
+    validate_fold_set_groups(fold_set, relations, &sample_to_group, &blocks)?;
 
     for fold in &fold_set.folds {
         let partitions = fold
@@ -499,25 +590,19 @@ pub fn admit_fold_set(
         }
 
         if policy.forbid_origin_cross_fold {
-            let mut origin_partitions = BTreeMap::<&SampleId, FoldPartition>::new();
+            let mut seen = BTreeMap::<(&str, &str), (&SampleId, FoldPartition)>::new();
             for record in &relations.records {
-                let Some(origin_sample_id) = &record.origin_sample_id else {
+                let Some(partition) = partitions.get(&record.sample_id) else {
                     continue;
                 };
-                for partition in [
-                    partitions.get(&record.sample_id),
-                    partitions.get(origin_sample_id),
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    if origin_partitions
-                        .insert(origin_sample_id, *partition)
-                        .is_some_and(|previous| previous != *partition)
-                    {
+                for (kind, label) in hard_relations(record) {
+                    let (other, previous) = *seen
+                        .entry((kind, label))
+                        .or_insert((&record.sample_id, *partition));
+                    if previous != *partition {
                         return Err(DagMlError::CampaignValidation(format!(
-                            "fold `{}` leaks origin sample `{origin_sample_id}` across train/validation",
-                            fold.fold_id
+                            "fold `{}` leaks {kind} `{label}` across train/validation: it joins samples `{other}` and `{}`",
+                            fold.fold_id, record.sample_id
                         )));
                     }
                 }
@@ -533,15 +618,42 @@ pub fn admit_fold_set(
             )?;
         }
         if policy.group_unit {
-            validate_unit_partitions(
-                &fold.fold_id.to_string(),
-                "group",
-                &partitions,
-                &sample_to_group,
-            )?;
+            let fold_id = fold.fold_id.to_string();
+            // A sample without a group is separated by its block alone.
+            let grouped = partitions
+                .iter()
+                .filter(|(id, _)| blocks.is_empty() || sample_to_group.contains_key(**id))
+                .map(|(id, partition)| (*id, *partition))
+                .collect();
+            validate_unit_partitions(&fold_id, "group", &grouped, &sample_to_group)?;
+            // Two samples may be related only through one this fold leaves out.
+            validate_unit_partitions(&fold_id, "block of related samples", &partitions, &blocks)?;
         }
     }
     Ok(())
+}
+
+/// Every label that puts two samples in the same block.
+fn block_relations(record: &SampleRelation) -> impl Iterator<Item = (&'static str, &str)> {
+    let group = record.group_id.as_ref().map(|id| ("group", id.as_str()));
+    group.into_iter().chain(hard_relations(record))
+}
+
+/// The labels a sample shares with the samples it may not be separated from,
+/// besides its group. Every sample carries its own identity as an origin.
+fn hard_relations(record: &SampleRelation) -> impl Iterator<Item = (&'static str, &str)> {
+    let metadata = |key| record.metadata.get(key).and_then(serde_json::Value::as_str);
+    [
+        ("origin sample", Some(record.sample_id.as_str())),
+        (
+            "origin sample",
+            record.origin_sample_id.as_ref().map(|id| id.as_str()),
+        ),
+        ("origin sample", metadata(DECLARED_ORIGIN_KEY)),
+        ("independent unit", metadata(INDEPENDENT_UNIT_KEY)),
+    ]
+    .into_iter()
+    .filter_map(|(kind, label)| Some((kind, label.filter(|label| !label.trim().is_empty())?)))
 }
 
 fn non_empty_optional<'a>(
@@ -641,17 +753,46 @@ fn validate_combo_record(
     Ok(())
 }
 
-fn validate_fold_set_groups_match_relations(
+/// `sample_groups` holds declared groups or the blocks they belong to. A label
+/// that is not the declared group must be shared by the whole block.
+fn validate_fold_set_groups(
     fold_set: &FoldSet,
+    relations: &SampleRelationSet,
     sample_to_group: &BTreeMap<SampleId, GroupId>,
+    blocks: &BTreeMap<SampleId, GroupId>,
 ) -> Result<()> {
+    let contradicts = |(sample_id, fold_group): &(&SampleId, &GroupId)| {
+        sample_to_group
+            .get(*sample_id)
+            .is_some_and(|group| group != *fold_group)
+    };
+    if !fold_set
+        .sample_groups
+        .iter()
+        .any(|entry| contradicts(&entry))
+    {
+        return Ok(());
+    }
+    let related = relations
+        .records
+        .iter()
+        .filter(|record| {
+            hard_relations(record).any(|(_, label)| label != record.sample_id.as_str())
+        })
+        .map(|record| &record.sample_id)
+        .collect::<BTreeSet<_>>();
+    let mut block_labels = BTreeMap::<&GroupId, BTreeSet<&GroupId>>::new();
     for (sample_id, fold_group) in &fold_set.sample_groups {
-        if let Some(relation_group) = sample_to_group.get(sample_id) {
-            if relation_group != fold_group {
-                return Err(DagMlError::CampaignValidation(format!(
-                    "sample `{sample_id}` has group `{relation_group}` in relations but `{fold_group}` in fold set"
-                )));
-            }
+        if let Some(block) = blocks.get(sample_id) {
+            block_labels.entry(block).or_default().insert(fold_group);
+        }
+    }
+    for (sample_id, fold_group) in fold_set.sample_groups.iter().filter(contradicts) {
+        if !related.contains(sample_id) || block_labels[&blocks[sample_id]].len() != 1 {
+            return Err(DagMlError::CampaignValidation(format!(
+                "sample `{sample_id}` has group `{}` in relations but `{fold_group}` in fold set",
+                sample_to_group[sample_id]
+            )));
         }
     }
     Ok(())
@@ -740,6 +881,174 @@ mod tests {
         relation.source_id = Some(source.to_string());
         relation.rep_id = Some(rep.to_string());
         relation
+    }
+
+    /// s1..s4 with their own groups; each entry adds a unit or a declared origin.
+    fn joined(relations: &[(usize, &str, &str)]) -> SampleRelationSet {
+        let mut records = (1..=4)
+            .map(|i| {
+                relation(
+                    &format!("obs:{i}"),
+                    &format!("s{i}"),
+                    &format!("t{i}"),
+                    &format!("g{i}"),
+                )
+            })
+            .collect::<Vec<_>>();
+        for (sample, key, label) in relations {
+            records[sample - 1]
+                .metadata
+                .insert((*key).to_string(), serde_json::json!(label));
+        }
+        SampleRelationSet { records }
+    }
+
+    #[test]
+    fn blocks_join_groups_units_and_origins_transitively() {
+        let labels = |set: &SampleRelationSet| {
+            set.split_blocks()
+                .unwrap()
+                .values()
+                .map(|label| label.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(labels(&joined(&[])), ["g1", "g2", "g3", "g4"]);
+        let mut set = joined(&[
+            (2, INDEPENDENT_UNIT_KEY, "leaf"),
+            (3, INDEPENDENT_UNIT_KEY, "leaf"),
+            (3, DECLARED_ORIGIN_KEY, "tube"),
+            (4, DECLARED_ORIGIN_KEY, "tube"),
+        ]);
+        // s2-s3 share a unit and s3-s4 an origin. Declared groups are untouched.
+        assert_eq!(labels(&set), ["g1", "g2", "g2", "g2"]);
+        assert_eq!(set.sample_groups()[&sid("s4")], gid("g4"));
+        // Equal labels of different kinds do not join samples.
+        assert_eq!(
+            labels(&joined(&[
+                (1, INDEPENDENT_UNIT_KEY, "x"),
+                (2, DECLARED_ORIGIN_KEY, "x")
+            ])),
+            ["g1", "g2", "g3", "g4"]
+        );
+        for record in &mut set.records {
+            record.group_id = None;
+        }
+        assert_eq!(labels(&set), ["s1", "s2", "s2", "s2"]);
+        for record in &mut set.records {
+            record.metadata.clear();
+        }
+        assert!(set.split_blocks().unwrap().is_empty());
+        // A descendant belongs with its origin sample.
+        set.records[2].origin_sample_id = Some(sid("s1"));
+        assert_eq!(labels(&set), ["s1", "s2", "s1", "s4"]);
+    }
+
+    #[test]
+    fn declared_groups_do_not_hide_units_or_origins_that_cross_a_fold() {
+        for (key, kind) in [
+            (INDEPENDENT_UNIT_KEY, "independent unit"),
+            (DECLARED_ORIGIN_KEY, "origin sample"),
+        ] {
+            // fold_set() separates {s1, s2} from {s3, s4}.
+            for split_unit in [SplitUnit::PhysicalSample, SplitUnit::Group] {
+                let policy = LeakageUnitPolicy {
+                    split_unit,
+                    ..LeakageUnitPolicy::default()
+                };
+                joined(&[(1, key, "leaf"), (2, key, "leaf")])
+                    .validate_against_fold_set(&fold_set(), &policy)
+                    .unwrap();
+                let error = joined(&[(2, key, "leaf"), (3, key, "leaf")])
+                    .validate_against_fold_set(&fold_set(), &policy)
+                    .unwrap_err()
+                    .to_string();
+                assert!(
+                    error.contains(&format!("leaks {kind} `leaf`"))
+                        && error.contains("`s2`")
+                        && error.contains("`s3`"),
+                    "{error}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_chain_through_a_sample_outside_the_fold_is_not_separated() {
+        // s1-s2 share a unit and s2-s3 an origin; the fold leaves s2 out.
+        let relations = joined(&[
+            (1, INDEPENDENT_UNIT_KEY, "u"),
+            (2, INDEPENDENT_UNIT_KEY, "u"),
+            (2, DECLARED_ORIGIN_KEY, "o"),
+            (3, DECLARED_ORIGIN_KEY, "o"),
+        ]);
+        let policy = LeakageUnitPolicy {
+            split_unit: SplitUnit::Group,
+            ..LeakageUnitPolicy::default()
+        };
+        let admit = |train: &[&str], validation: &[&str]| {
+            let mut folds = fold_set();
+            folds.partition_mode = crate::fold::FoldPartitionMode::Resampled;
+            folds.folds.truncate(1);
+            folds.folds[0].train_sample_ids = train.iter().map(|id| sid(id)).collect();
+            folds.folds[0].validation_sample_ids = validation.iter().map(|id| sid(id)).collect();
+            relations.validate_against_fold_set(&folds, &policy)
+        };
+        admit(&["s1", "s3"], &["s4"]).unwrap();
+        let error = admit(&["s1", "s4"], &["s3"]).unwrap_err().to_string();
+        assert!(error.contains("block of related samples `g1`"), "{error}");
+    }
+
+    #[test]
+    fn fold_groups_are_declared_groups_or_whole_blocks() {
+        let relations = joined(&[
+            (1, INDEPENDENT_UNIT_KEY, "u"),
+            (2, INDEPENDENT_UNIT_KEY, "u"),
+        ]);
+        let policy = LeakageUnitPolicy {
+            split_unit: SplitUnit::Group,
+            ..LeakageUnitPolicy::default()
+        };
+        let admit = |relations: &SampleRelationSet, labels: [&str; 4]| {
+            let mut folds = fold_set();
+            folds.sample_groups = (1..=4)
+                .map(|i| sid(&format!("s{i}")))
+                .zip(labels.map(gid))
+                .collect();
+            relations
+                .validate_against_fold_set(&folds, &policy)
+                .map_err(|error| error.to_string())
+        };
+        admit(&relations, ["g1", "g2", "g3", "g4"]).unwrap();
+        admit(&relations, ["g1", "g1", "g3", "g4"]).unwrap();
+        for labels in [["g1", "x", "g3", "g4"], ["g1", "g1", "x", "g4"]] {
+            let error = admit(&relations, labels).unwrap_err();
+            assert!(error.contains("in relations but"), "{error}");
+        }
+        // Without a unit, a label that contradicts the group is still refused.
+        assert!(admit(&joined(&[]), ["g1", "g1", "g3", "g4"]).is_err());
+    }
+
+    #[test]
+    fn a_specimen_is_shared_between_training_and_test_but_a_group_is_allowed() {
+        let shared = |set: &SampleRelationSet| {
+            let (train, test) = set.records.split_at(2);
+            let part = |records: &[SampleRelation]| SampleRelationSet {
+                records: records.to_vec(),
+            };
+            part(train)
+                .shared_specimen(&part(test))
+                .map(|(kind, label)| format!("{kind} {label}"))
+        };
+        let mut groups = joined(&[]);
+        groups.records[3].group_id = Some(gid("g1"));
+        assert_eq!(shared(&groups), None);
+        for (key, expected) in [
+            (INDEPENDENT_UNIT_KEY, "independent unit leaf"),
+            (DECLARED_ORIGIN_KEY, "origin sample leaf"),
+        ] {
+            let set = joined(&[(1, key, "leaf"), (4, key, "leaf")]);
+            assert_eq!(shared(&set).as_deref(), Some(expected));
+        }
     }
 
     #[test]

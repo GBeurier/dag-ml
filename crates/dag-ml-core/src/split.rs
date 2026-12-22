@@ -122,7 +122,7 @@ pub fn fold_set_from_split_result(
             metadata: BTreeMap::new(),
         });
     }
-    let groups = relations.sample_groups();
+    let groups = relations.split_blocks()?;
     let fold_set = FoldSet {
         id: task.split_id.clone(),
         sample_ids: task.sample_ids.clone(),
