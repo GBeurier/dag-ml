@@ -298,6 +298,18 @@ this default before graph ports are frozen: a custom bare alias such as
 `ElasticSpectra` may become a model if exactly one operator kind claims it
 through `operator_selectors`. Cross-kind matches are rejected and must use
 explicit DSL syntax.
+
+The compatibility lowering is strict. A key it does not read is refused with
+the typed `validation/compat_dsl_refused` error, which names the JSON path, the
+key and the reason, instead of being dropped. This covers a generator keyword
+or `param` beside an operator keyword, a second operator keyword and a
+generator keyword inside an opaque operator, parameter or split value, except
+the transfer operator's own `preprocessing_spec` search. It also
+covers the seeded or capped generator forms whose nirs4all meaning is random
+sampling: `_sample_`, `_seed_`, `_weights_` and `count`. The one exception is
+the `count` of an unseeded `_chain_`, which keeps the first choices. Expand
+these forms with the ordered template (`ordered-python-v1`, CLI
+`expand-template`) and lower the concrete survivors.
 A compatibility `branch` value is a list of branches, a `{"branches": [...]}`
 object holding only that list, or an object whose every key names a branch.
 The `mode`, `selector` and `metadata` step options are read beside `branch`;

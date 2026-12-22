@@ -346,7 +346,7 @@ struct Compiler {
 // ordered-python-v1. Future SDK keywords require a new explicit profile.
 const OPERATOR_KEYS: [&str; 2] = ["model", "y_processing"];
 const TRANSFER_SEARCH: &str = "auto_transfer_preproc";
-const DEFERRED_PREPROCESSING: &str = "preprocessing_spec";
+pub(crate) const DEFERRED_PREPROCESSING: &str = "preprocessing_spec";
 const KEYWORDS: [&str; 8] = [
     "_or_",
     "_range_",

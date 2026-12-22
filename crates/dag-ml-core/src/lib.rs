@@ -79,7 +79,8 @@ pub use criteria::*;
 pub use data::*;
 pub use dsl::*;
 pub use error::{
-    DagMlError, DagMlErrorDescriptor, Result, TargetMissingRefusal, TargetMissingReport,
+    CompatDslRefusal, CompatDslRefusalReason, DagMlError, DagMlErrorDescriptor, Result,
+    TargetMissingRefusal, TargetMissingReport,
 };
 pub use fold::*;
 pub use generation::*;

@@ -15,7 +15,7 @@ pub(crate) use crate::data::{
     BranchViewMode, BranchViewPlan, DataBinding, DataViewSelector, ModelInputPortSpec,
     ModelInputSpec,
 };
-pub(crate) use crate::error::{DagMlError, Result};
+pub(crate) use crate::error::{CompatDslRefusal, CompatDslRefusalReason, DagMlError, Result};
 pub(crate) use crate::fold::NestedCvSpec;
 pub(crate) use crate::generation::{
     constraints_satisfied, generation_spec_fingerprint, ChoiceRef, GenerationChoice,
@@ -66,6 +66,8 @@ pub(crate) use compat::*;
 pub(crate) use compat_helpers::*;
 pub(crate) use generation::*;
 
+#[cfg(test)]
+mod compat_strict_tests;
 #[cfg(test)]
 mod named_nd_tests;
 

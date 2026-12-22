@@ -7,7 +7,31 @@ use super::*;
 pub(crate) struct CompatGenerationAttachment {
     variants: Vec<PipelineDslVariantChoice>,
     param_generators: Vec<PipelineDslParamGenerator>,
+    /// Keys of the declaring object read by this attachment; empty once the attachment moves to
+    /// the following step.
+    consumed_keys: Vec<&'static str>,
 }
+/// Root keys read by [`CompatDslLowerer::lower_root`] besides the step list.
+const COMPAT_ROOT_KEYS: [&str; 18] = [
+    "pipeline",
+    "steps",
+    "id",
+    "metadata",
+    "input",
+    "output",
+    "generation_strategy",
+    "max_variants",
+    "generation_dimensions",
+    "generation_constraints",
+    "campaign_id",
+    "root_seed",
+    "leakage_policy",
+    "aggregation_policy",
+    "split_invocation",
+    "campaign_metadata",
+    "data_bindings",
+    "inner_cv",
+];
 #[derive(Clone, Default)]
 pub(crate) struct CompatDslLowerer {
     node_counter: usize,
@@ -28,14 +52,23 @@ impl CompatDslLowerer {
         let root = value.as_object();
         let pipeline = match value {
             serde_json::Value::Array(_) => value,
-            serde_json::Value::Object(object) => object
-                .get("pipeline")
-                .or_else(|| object.get("steps"))
-                .ok_or_else(|| {
-                    DagMlError::GraphValidation(
-                        "nirs4all-compatible pipeline DSL must be a JSON array or an object with `pipeline`/`steps`".to_string(),
-                    )
-                })?,
+            serde_json::Value::Object(object) => {
+                let consumed: &[&str] = if object.contains_key("pipeline") {
+                    &COMPAT_ROOT_KEYS[..1]
+                } else {
+                    &COMPAT_ROOT_KEYS[1..2]
+                };
+                let root_keys = [consumed, &COMPAT_ROOT_KEYS[2..]].concat();
+                refuse_unconsumed_keys(object, &root_keys, "$", "pipeline root")?;
+                object
+                    .get("pipeline")
+                    .or_else(|| object.get("steps"))
+                    .ok_or_else(|| {
+                        DagMlError::GraphValidation(
+                            "nirs4all-compatible pipeline DSL must be a JSON array or an object with `pipeline`/`steps`".to_string(),
+                        )
+                    })?
+            }
             _ => {
                 return Err(DagMlError::GraphValidation(
                     "nirs4all-compatible pipeline DSL must be a JSON array or object".to_string(),
@@ -132,6 +165,8 @@ impl CompatDslLowerer {
                         "{current_path} declares a parameter generator but has no following operator/model step"
                     ))
                 })?;
+                let attachment =
+                    detach_generation_attachment(&values[index], attachment, &current_path)?;
                 let mut attached = self.lower_value_with_attachment(
                     next,
                     &format!("{path}[{}]", index + 1),
@@ -141,9 +176,12 @@ impl CompatDslLowerer {
                 index += 2;
                 continue;
             }
-            if let Some(merge_model) =
-                self.lower_merge_followed_by_model(values, index, &current_path)?
-            {
+            if let Some(merge_model) = self.lower_merge_followed_by_model(
+                values,
+                index,
+                &current_path,
+                &format!("{path}[{}]", index + 1),
+            )? {
                 lowered.push(PipelineDslStep::MergeModel(merge_model));
                 index += 2;
                 continue;
@@ -346,16 +384,16 @@ impl CompatDslLowerer {
             serde_json::Value::String(_) => {
                 let step = match compat_plain_operator_kind(value) {
                     CompatPlainOperatorKind::Transform => PipelineDslStep::Transform(
-                        self.compat_operator_step(None, "preprocessing", value, None, None)?,
+                        self.compat_operator_step(None, "preprocessing", value, None, None, path)?,
                     ),
                     CompatPlainOperatorKind::Model => PipelineDslStep::Model(
-                        self.compat_operator_step(None, "model", value, None, None)?,
+                        self.compat_operator_step(None, "model", value, None, None, path)?,
                     ),
                     CompatPlainOperatorKind::Tuner => PipelineDslStep::Tuner(
-                        self.compat_operator_step(None, "tuner", value, None, None)?,
+                        self.compat_operator_step(None, "tuner", value, None, None, path)?,
                     ),
                     CompatPlainOperatorKind::Chart => PipelineDslStep::Chart(
-                        self.compat_operator_step(None, "chart", value, None, None)?,
+                        self.compat_operator_step(None, "chart", value, None, None, path)?,
                     ),
                     CompatPlainOperatorKind::Split => {
                         return Err(DagMlError::GraphValidation(format!(
@@ -389,6 +427,7 @@ impl CompatDslLowerer {
                             operator,
                             None,
                             None,
+                            path,
                         )?,
                     )]);
                 }
@@ -401,6 +440,7 @@ impl CompatDslLowerer {
                             operator,
                             None,
                             None,
+                            path,
                         )?,
                     )]);
                 }
@@ -411,6 +451,7 @@ impl CompatDslLowerer {
                         operator,
                         None,
                         None,
+                        path,
                     )?)]);
                 }
                 if let Some(operator) = object.get("exclude") {
@@ -420,6 +461,7 @@ impl CompatDslLowerer {
                         operator,
                         None,
                         None,
+                        path,
                     )?)]);
                 }
                 if let Some(operator) = object.get("filter") {
@@ -429,6 +471,7 @@ impl CompatDslLowerer {
                         operator,
                         None,
                         None,
+                        path,
                     )?)]);
                 }
                 if let Some(operator) = object.get("sample_filter") {
@@ -439,6 +482,7 @@ impl CompatDslLowerer {
                             operator,
                             None,
                             None,
+                            path,
                         )?,
                     )]);
                 }
@@ -450,6 +494,7 @@ impl CompatDslLowerer {
                             operator,
                             None,
                             Some(compat_augmentation_shape("sample", object)?),
+                            path,
                         )?,
                     )]);
                 }
@@ -461,6 +506,7 @@ impl CompatDslLowerer {
                             operator,
                             None,
                             Some(compat_augmentation_shape("feature", object)?),
+                            path,
                         )?,
                     )]);
                 }
@@ -472,6 +518,7 @@ impl CompatDslLowerer {
                             operator,
                             None,
                             Some(compat_augmentation_shape("both", object)?),
+                            path,
                         )?,
                     )]);
                 }
@@ -485,6 +532,7 @@ impl CompatDslLowerer {
                             operator,
                             None,
                             None,
+                            path,
                         )?,
                     )]);
                 }
@@ -495,6 +543,7 @@ impl CompatDslLowerer {
                         operator,
                         None,
                         None,
+                        path,
                     )?)]);
                 }
                 if let Some(operator) = first_object_value(object, &["tuner", "finetune"]) {
@@ -504,6 +553,7 @@ impl CompatDslLowerer {
                         operator,
                         None,
                         None,
+                        path,
                     )?)]);
                 }
                 if let Some(operator) = object.get("chart") {
@@ -513,24 +563,63 @@ impl CompatDslLowerer {
                         operator,
                         None,
                         None,
+                        path,
                     )?)]);
                 }
                 if object.contains_key("branch") {
+                    refuse_unconsumed_keys(
+                        object,
+                        &["branch", "mode", "selector", "metadata"],
+                        path,
+                        "branch",
+                    )?;
                     return Ok(vec![PipelineDslStep::Branch(
                         self.lower_branch_step(object, path)?,
                     )]);
                 }
                 if object.contains_key("concat_transform") {
+                    refuse_unconsumed_keys(
+                        object,
+                        &[
+                            "concat_transform",
+                            "id",
+                            "metadata",
+                            "seed_label",
+                            "representation",
+                            "shape",
+                        ],
+                        path,
+                        "concat_transform",
+                    )?;
                     return Ok(vec![PipelineDslStep::ConcatTransform(
                         self.lower_concat_transform_step(object, path)?,
                     )]);
                 }
                 if object.contains_key("merge") {
+                    refuse_unconsumed_keys(
+                        object,
+                        &[
+                            "merge",
+                            "include_original_data",
+                            "include_original",
+                            "output_as",
+                            "on_missing",
+                            "selectors",
+                            "metadata",
+                            "id",
+                            "seed_label",
+                            "representation",
+                            "shape",
+                        ],
+                        path,
+                        "merge",
+                    )?;
                     return Ok(vec![PipelineDslStep::Merge(
                         self.lower_merge_step(object, path)?,
                     )]);
                 }
                 if let Some(step_value) = object.get("step") {
+                    refuse_unconsumed_keys(object, &["step", "name"], path, "step")?;
                     let mut steps =
                         self.lower_pipeline_fragment(step_value, &format!("{path}.step"))?;
                     if let Some(name) = object.get("name").and_then(serde_json::Value::as_str) {
@@ -559,9 +648,7 @@ impl CompatDslLowerer {
                     )]);
                 }
                 if object.contains_key("_sample_") {
-                    return Ok(vec![PipelineDslStep::Generator(
-                        self.lower_sample_generator(object, path)?,
-                    )]);
+                    return Err(compat_stochastic_refusal(path, "_sample_"));
                 }
                 if compat_plain_operator_ref(value).is_some() {
                     let operator = compat_plain_operator_value(value)?;
@@ -573,6 +660,7 @@ impl CompatDslLowerer {
                                 &operator,
                                 None,
                                 None,
+                                path,
                             )?,
                         )]),
                         CompatPlainOperatorKind::Model => {
@@ -582,6 +670,7 @@ impl CompatDslLowerer {
                                 &operator,
                                 None,
                                 None,
+                                path,
                             )?)])
                         }
                         CompatPlainOperatorKind::Tuner => {
@@ -591,6 +680,7 @@ impl CompatDslLowerer {
                                 &operator,
                                 None,
                                 None,
+                                path,
                             )?)])
                         }
                         CompatPlainOperatorKind::Chart => {
@@ -600,6 +690,7 @@ impl CompatDslLowerer {
                                 &operator,
                                 None,
                                 None,
+                                path,
                             )?)])
                         }
                         CompatPlainOperatorKind::Split => Err(DagMlError::GraphValidation(
@@ -608,8 +699,9 @@ impl CompatDslLowerer {
                     };
                 }
                 if object.contains_key("type") || object.contains_key("ref") {
+                    // The whole object is the operator, so nothing beside it is dropped.
                     return Ok(vec![PipelineDslStep::Transform(
-                        self.compat_operator_step(None, "preprocessing", value, None, None)?,
+                        self.compat_operator_step(None, "preprocessing", value, None, None, path)?,
                     )]);
                 }
                 Err(DagMlError::GraphValidation(format!(
@@ -636,17 +728,16 @@ impl CompatDslLowerer {
                         "preprocessing",
                         value,
                         Some(attachment),
-                        None,
-                    )?,
+                        None, path)?,
                 )]),
                 CompatPlainOperatorKind::Model => Ok(vec![PipelineDslStep::Model(
-                    self.compat_operator_step(None, "model", value, Some(attachment), None)?,
+                    self.compat_operator_step(None, "model", value, Some(attachment), None, path)?,
                 )]),
                 CompatPlainOperatorKind::Tuner => Ok(vec![PipelineDslStep::Tuner(
-                    self.compat_operator_step(None, "tuner", value, Some(attachment), None)?,
+                    self.compat_operator_step(None, "tuner", value, Some(attachment), None, path)?,
                 )]),
                 CompatPlainOperatorKind::Chart => Ok(vec![PipelineDslStep::Chart(
-                    self.compat_operator_step(None, "chart", value, Some(attachment), None)?,
+                    self.compat_operator_step(None, "chart", value, Some(attachment), None, path)?,
                 )]),
                 CompatPlainOperatorKind::Split => Err(DagMlError::GraphValidation(format!(
                     "{path} splitter alias cannot receive a parameter generator"
@@ -659,8 +750,7 @@ impl CompatDslLowerer {
                         "model",
                         operator,
                         Some(attachment),
-                        None,
-                    )?)]);
+                        None, path)?)]);
                 }
                 if let Some(operator) = first_object_value(object, &["tuner", "finetune"]) {
                     return Ok(vec![PipelineDslStep::Tuner(self.compat_operator_step(
@@ -668,8 +758,7 @@ impl CompatDslLowerer {
                         "tuner",
                         operator,
                         Some(attachment),
-                        None,
-                    )?)]);
+                        None, path)?)]);
                 }
                 if let Some(operator) =
                     first_object_value(object, &["preprocessing", "processing", "transform"])
@@ -679,8 +768,7 @@ impl CompatDslLowerer {
                         "preprocessing",
                         operator,
                         Some(attachment),
-                        None,
-                    )?)]);
+                        None, path)?)]);
                 }
                 if compat_plain_operator_ref(value).is_some() {
                     let operator = compat_plain_operator_value(value)?;
@@ -691,8 +779,7 @@ impl CompatDslLowerer {
                                 "preprocessing",
                                 &operator,
                                 Some(attachment),
-                                None,
-                            )?,
+                                None, path)?,
                         )]),
                         CompatPlainOperatorKind::Model => Ok(vec![PipelineDslStep::Model(
                             self.compat_operator_step(
@@ -700,8 +787,7 @@ impl CompatDslLowerer {
                                 "model",
                                 &operator,
                                 Some(attachment),
-                                None,
-                            )?,
+                                None, path)?,
                         )]),
                         CompatPlainOperatorKind::Tuner => Ok(vec![PipelineDslStep::Tuner(
                             self.compat_operator_step(
@@ -709,8 +795,7 @@ impl CompatDslLowerer {
                                 "tuner",
                                 &operator,
                                 Some(attachment),
-                                None,
-                            )?,
+                                None, path)?,
                         )]),
                         CompatPlainOperatorKind::Chart => Ok(vec![PipelineDslStep::Chart(
                             self.compat_operator_step(
@@ -718,8 +803,7 @@ impl CompatDslLowerer {
                                 "chart",
                                 &operator,
                                 Some(attachment),
-                                None,
-                            )?,
+                                None, path)?,
                         )]),
                         CompatPlainOperatorKind::Split => Err(DagMlError::GraphValidation(
                             format!("{path} splitter object cannot receive a parameter generator"),
@@ -740,7 +824,8 @@ impl CompatDslLowerer {
         &mut self,
         values: &[serde_json::Value],
         index: usize,
-        _path: &str,
+        path: &str,
+        model_path: &str,
     ) -> Result<Option<PipelineDslMergeModelStep>> {
         let Some(merge_object) = values[index].as_object() else {
             return Ok(None);
@@ -758,7 +843,20 @@ impl CompatDslLowerer {
         if matches!(merge_mode.as_str(), "features" | "sources") {
             return Ok(None);
         }
-        let operator_step = self.compat_operator_step(Some(next), "model", operator, None, None)?;
+        // The fused merge-model reads only the merge mode and original-data flag.
+        refuse_unconsumed_keys(
+            merge_object,
+            &[
+                "merge",
+                "include_original_data",
+                "include_original",
+                "output_as",
+            ],
+            path,
+            "prediction merge followed by a model",
+        )?;
+        let operator_step =
+            self.compat_operator_step(Some(next), "model", operator, None, None, model_path)?;
         if operator_step.model_input.is_some() {
             return Err(DagMlError::GraphValidation(
                 "named model_input cannot consume a prediction merge".to_string(),
@@ -793,7 +891,8 @@ impl CompatDslLowerer {
         absolute_start: usize,
     ) -> Result<Option<(PipelineDslGeneratorStep, usize)>> {
         let fused_id = generator.id.clone();
-        let mut stages = generator_to_cartesian_stages(generator)?;
+        let mut stages =
+            generator_to_cartesian_stages(generator, &format!("{path}[{}]", absolute_start - 1))?;
         let mut prefix_steps = Vec::new();
         let mut consumed = 0usize;
         while consumed < remaining.len() {
@@ -810,15 +909,20 @@ impl CompatDslLowerer {
                         "{current_path} declares a parameter generator but has no following operator/model step"
                     ))
                 })?;
+                let attachment =
+                    detach_generation_attachment(&remaining[consumed], attachment, &current_path)?;
                 consumed += 1;
                 self.lower_value_with_attachment(
                     next,
                     &format!("{path}[{}]", absolute_start + consumed),
                     attachment,
                 )?
-            } else if let Some(merge_model) =
-                self.lower_merge_followed_by_model(remaining, consumed, &current_path)?
-            {
+            } else if let Some(merge_model) = self.lower_merge_followed_by_model(
+                remaining,
+                consumed,
+                &current_path,
+                &format!("{path}[{}]", absolute_start + consumed + 1),
+            )? {
                 consumed += 1;
                 vec![PipelineDslStep::MergeModel(merge_model)]
             } else {
@@ -847,7 +951,10 @@ impl CompatDslLowerer {
                     ));
                 }
                 let next_has_prediction = generator_step_has_prediction(next_generator);
-                stages.extend(generator_to_cartesian_stages(next_generator.clone())?);
+                stages.extend(generator_to_cartesian_stages(
+                    next_generator.clone(),
+                    &current_path,
+                )?);
                 if next_has_prediction {
                     return Ok(Some((
                         combined_cartesian_generator(fused_id.clone(), stages),
@@ -972,6 +1079,17 @@ impl CompatDslLowerer {
     ) -> Result<PipelineDslBranch> {
         if let Some(object) = value.as_object() {
             if object.contains_key("steps") || object.contains_key("pipeline") {
+                let body = if object.contains_key("steps") {
+                    "steps"
+                } else {
+                    "pipeline"
+                };
+                refuse_unconsumed_keys(
+                    object,
+                    &[body, "id", "selector", "metadata"],
+                    path,
+                    "named branch",
+                )?;
                 let id = object
                     .get("id")
                     .and_then(serde_json::Value::as_str)
@@ -1105,6 +1223,25 @@ impl CompatDslLowerer {
         key: &str,
         path: &str,
     ) -> Result<PipelineDslGeneratorStep> {
+        // `_chain_` takes the first `count` choices when unseeded, exactly like the ordered
+        // template; a capped `_or_` samples there, so the structural lowering refuses its `count`.
+        let consumed: &[&str] = if key == "_chain_" {
+            &["_chain_", "id", "metadata", "count"]
+        } else {
+            &[
+                "_or_",
+                "id",
+                "pick",
+                "arrange",
+                "then_pick",
+                "then_arrange",
+                "_mutex_",
+                "_requires_",
+                "_exclude_",
+                "metadata",
+            ]
+        };
+        refuse_unconsumed_keys(object, consumed, path, key)?;
         let values = object
             .get(key)
             .and_then(serde_json::Value::as_array)
@@ -1143,6 +1280,19 @@ impl CompatDslLowerer {
         object: &serde_json::Map<String, serde_json::Value>,
         path: &str,
     ) -> Result<PipelineDslGeneratorStep> {
+        refuse_unconsumed_keys(
+            object,
+            &[
+                "_cartesian_",
+                "id",
+                "_mutex_",
+                "_requires_",
+                "_exclude_",
+                "metadata",
+            ],
+            path,
+            "_cartesian_",
+        )?;
         let values = object
             .get("_cartesian_")
             .and_then(serde_json::Value::as_array)
@@ -1165,7 +1315,7 @@ impl CompatDslLowerer {
             arrange: None,
             then_pick: None,
             then_arrange: None,
-            count: optional_object_field(object, "count")?,
+            count: None,
             constraints: compat_generator_constraints(object, path)?,
             tail: Vec::new(),
             metadata: compat_generator_metadata(object, "_cartesian_")?,
@@ -1179,6 +1329,16 @@ impl CompatDslLowerer {
         path: &str,
     ) -> Result<PipelineDslGeneratorStage> {
         if let Some(object) = value.as_object() {
+            // A stage keeps only its branches, so a stage generator may carry nothing else.
+            if let Some(keyword) = ["_or_", "_chain_", "_grid_"]
+                .into_iter()
+                .find(|keyword| object.contains_key(*keyword))
+            {
+                refuse_unconsumed_keys(object, &[keyword], path, "_cartesian_ stage")?;
+            }
+            if object.contains_key("_sample_") {
+                return Err(compat_stochastic_refusal(path, "_sample_"));
+            }
             if object.contains_key("_or_") {
                 let generator = self.lower_or_generator(object, "_or_", path)?;
                 return Ok(PipelineDslGeneratorStage {
@@ -1205,15 +1365,6 @@ impl CompatDslLowerer {
                     branches: self.lower_grid_branches(object.get("_grid_").unwrap(), path)?,
                 });
             }
-            if object.contains_key("_sample_") {
-                let generator = self.lower_sample_generator(object, path)?;
-                return Ok(PipelineDslGeneratorStage {
-                    id: format!("stage{index}"),
-                    selector: None,
-                    metadata: BTreeMap::new(),
-                    branches: generator.branches,
-                });
-            }
         }
         Ok(PipelineDslGeneratorStage {
             id: format!("stage{index}"),
@@ -1233,6 +1384,7 @@ impl CompatDslLowerer {
         object: &serde_json::Map<String, serde_json::Value>,
         path: &str,
     ) -> Result<PipelineDslGeneratorStep> {
+        refuse_unconsumed_keys(object, &["_grid_", "id", "metadata"], path, "_grid_")?;
         Ok(PipelineDslGeneratorStep {
             id: explicit_or_generated_node_id(object, "id", || self.next_generator_id())?,
             mode: PipelineDslGeneratorMode::Or,
@@ -1242,108 +1394,11 @@ impl CompatDslLowerer {
             arrange: None,
             then_pick: None,
             then_arrange: None,
-            count: optional_object_field(object, "count")?,
+            count: None,
             constraints: None,
             tail: Vec::new(),
             metadata: compat_generator_metadata(object, "_grid_")?,
         })
-    }
-
-    fn lower_sample_generator(
-        &mut self,
-        object: &serde_json::Map<String, serde_json::Value>,
-        path: &str,
-    ) -> Result<PipelineDslGeneratorStep> {
-        Ok(PipelineDslGeneratorStep {
-            id: explicit_or_generated_node_id(object, "id", || self.next_generator_id())?,
-            mode: PipelineDslGeneratorMode::Or,
-            branches: self.lower_sample_branches(object.get("_sample_").unwrap(), path)?,
-            stages: Vec::new(),
-            pick: None,
-            arrange: None,
-            then_pick: None,
-            then_arrange: None,
-            count: optional_object_field(object, "count")?,
-            constraints: None,
-            tail: Vec::new(),
-            metadata: compat_generator_metadata(object, "_sample_")?,
-        })
-    }
-
-    fn lower_sample_branches(
-        &mut self,
-        value: &serde_json::Value,
-        path: &str,
-    ) -> Result<Vec<PipelineDslBranch>> {
-        let sample = value.as_object().ok_or_else(|| {
-            DagMlError::GraphValidation(format!("{path}._sample_ must be an object"))
-        })?;
-        let rows = compat_sample_rows(sample, path)?;
-        let operator = sample
-            .get("model")
-            .or_else(|| sample.get("tuner"))
-            .or_else(|| sample.get("finetune"))
-            .or_else(|| sample.get("preprocessing"))
-            .or_else(|| sample.get("transform"))
-            .ok_or_else(|| {
-                DagMlError::GraphValidation(format!(
-                    "{path}._sample_ structural lowering requires `model`, `tuner`, `preprocessing` or `transform`"
-                ))
-            })?
-            .clone();
-        let keyword = if sample.contains_key("model") {
-            "model"
-        } else if sample.contains_key("tuner") || sample.contains_key("finetune") {
-            "tuner"
-        } else {
-            "preprocessing"
-        };
-        let fixed_params = sample
-            .iter()
-            .filter(|(key, _)| {
-                !matches!(
-                    key.as_str(),
-                    "model"
-                        | "tuner"
-                        | "finetune"
-                        | "preprocessing"
-                        | "transform"
-                        | "distribution"
-                        | "from"
-                        | "to"
-                        | "num"
-                        | "count"
-                        | "param"
-                        | "tune"
-                )
-            })
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect::<BTreeMap<_, _>>();
-        rows.into_iter()
-            .enumerate()
-            .map(|(index, mut row)| {
-                row.extend(fixed_params.clone());
-                let step = self.compat_operator_step_from_parts(
-                    keyword,
-                    operator.clone(),
-                    row,
-                    None,
-                    None,
-                )?;
-                Ok(PipelineDslBranch {
-                    id: format!("sample{index}"),
-                    selector: None,
-                    metadata: BTreeMap::new(),
-                    steps: vec![if keyword == "model" {
-                        PipelineDslStep::Model(step)
-                    } else if keyword == "tuner" {
-                        PipelineDslStep::Tuner(step)
-                    } else {
-                        PipelineDslStep::Transform(step)
-                    }],
-                })
-            })
-            .collect()
     }
 
     fn lower_grid_branches(
@@ -1380,12 +1435,12 @@ impl CompatDslLowerer {
     ) -> Result<Vec<PipelineDslStep>> {
         if let Some(operator) = row.remove("model") {
             return Ok(vec![PipelineDslStep::Model(
-                self.compat_operator_step_from_parts("model", operator, row, None, None)?,
+                self.compat_operator_step_from_parts("model", operator, row, path)?,
             )]);
         }
         if let Some(operator) = row.remove("tuner").or_else(|| row.remove("finetune")) {
             return Ok(vec![PipelineDslStep::Tuner(
-                self.compat_operator_step_from_parts("tuner", operator, row, None, None)?,
+                self.compat_operator_step_from_parts("tuner", operator, row, path)?,
             )]);
         }
         if let Some(operator) = row
@@ -1394,7 +1449,7 @@ impl CompatDslLowerer {
             .or_else(|| row.remove("transform"))
         {
             return Ok(vec![PipelineDslStep::Transform(
-                self.compat_operator_step_from_parts("preprocessing", operator, row, None, None)?,
+                self.compat_operator_step_from_parts("preprocessing", operator, row, path)?,
             )]);
         }
         Err(DagMlError::GraphValidation(format!(
@@ -1422,16 +1477,22 @@ impl CompatDslLowerer {
         let Some(object) = value.as_object() else {
             return Ok(None);
         };
+        if object.contains_key("_sample_") {
+            return Err(compat_stochastic_refusal(path, "_sample_"));
+        }
+        // `count` is not consumed: the ordered template samples a capped range or grid.
         if let Some(range) = object.get("_range_") {
             return Ok(Some(CompatGenerationAttachment {
                 variants: Vec::new(),
                 param_generators: vec![compat_range_generator(range, object, path)?],
+                consumed_keys: vec!["_range_", "param", "name", "inclusive"],
             }));
         }
         if let Some(range) = object.get("_log_range_") {
             return Ok(Some(CompatGenerationAttachment {
                 variants: Vec::new(),
                 param_generators: vec![compat_log_range_generator(range, object, path)?],
+                consumed_keys: vec!["_log_range_", "param", "name"],
             }));
         }
         if let Some(grid) = object.get("_grid_") {
@@ -1443,6 +1504,7 @@ impl CompatDslLowerer {
                 return Ok(Some(CompatGenerationAttachment {
                     variants: Vec::new(),
                     param_generators: vec![compat_grid_param_generator(grid, object, path)?],
+                    consumed_keys: vec!["_grid_", "name"],
                 }));
             }
         }
@@ -1450,21 +1512,7 @@ impl CompatDslLowerer {
             return Ok(Some(CompatGenerationAttachment {
                 variants: compat_zip_variants(zip, path)?,
                 param_generators: Vec::new(),
-            }));
-        }
-        if let Some(sample) = object.get("_sample_") {
-            if sample.as_object().is_some_and(|sample| {
-                sample.contains_key("model")
-                    || sample.contains_key("tuner")
-                    || sample.contains_key("finetune")
-                    || sample.contains_key("preprocessing")
-                    || sample.contains_key("transform")
-            }) {
-                return Ok(None);
-            }
-            return Ok(Some(CompatGenerationAttachment {
-                variants: compat_sample_variants(sample, path)?,
-                param_generators: Vec::new(),
+                consumed_keys: vec!["_zip_"],
             }));
         }
         Ok(None)
@@ -1477,8 +1525,12 @@ impl CompatDslLowerer {
         operator: &serde_json::Value,
         attachment: Option<CompatGenerationAttachment>,
         fallback_shape: Option<PipelineDslShapePlan>,
+        path: &str,
     ) -> Result<PipelineDslOperatorStep> {
         let id_prefix = compat_node_prefix(keyword);
+        if let Some(object) = object {
+            refuse_unconsumed_operator_keys(object, keyword, attachment.as_ref(), path)?;
+        }
         let mut params = object
             .and_then(|object| object_value_as_map(object.get("params")))
             .unwrap_or_default();
@@ -1493,7 +1545,11 @@ impl CompatDslLowerer {
                     params.insert((*wrapper_key).to_string(), value.clone());
                 }
             }
+            if let Some(train_params) = object.get("train_params") {
+                refuse_nested_generators(train_params, &format!("{path}.train_params"))?;
+            }
         }
+        refuse_nested_operator_generators(operator, &params, path)?;
         let shape = match object.and_then(|object| object.get("shape")) {
             Some(shape) => Some(deserialize_value(
                 shape.clone(),
@@ -1563,10 +1619,10 @@ impl CompatDslLowerer {
         keyword: &str,
         operator: serde_json::Value,
         params: BTreeMap<String, serde_json::Value>,
-        attachment: Option<CompatGenerationAttachment>,
-        shape: Option<PipelineDslShapePlan>,
+        path: &str,
     ) -> Result<PipelineDslOperatorStep> {
-        let mut step = PipelineDslOperatorStep {
+        refuse_nested_operator_generators(&operator, &params, path)?;
+        let step = PipelineDslOperatorStep {
             model_input: None,
             inner_cv: None,
             id: self.next_node_id(compat_node_prefix(keyword))?,
@@ -1585,12 +1641,8 @@ impl CompatDslLowerer {
             tuning: None,
             variants: Vec::new(),
             param_generators: Vec::new(),
-            shape,
+            shape: None,
         };
-        if let Some(attachment) = attachment {
-            step.variants.extend(attachment.variants);
-            step.param_generators.extend(attachment.param_generators);
-        }
         Ok(step)
     }
 
@@ -1729,6 +1781,18 @@ impl CompatDslLowerer {
         path: &str,
         raw_input: bool,
     ) -> Result<()> {
+        // A splitter inside a generator has no structural meaning: its parameters are opaque.
+        for (name, value) in &split.params {
+            if COMPAT_GENERATOR_KEYWORDS.contains(&name.as_str()) {
+                return Err(compat_refusal(
+                    path,
+                    name,
+                    CompatDslRefusalReason::NestedGenerator,
+                    format!("generator `{name}` beside a split would become a splitter parameter; a split cannot be generated"),
+                ));
+            }
+            refuse_nested_generators(value, &format!("{path}.{name}"))?;
+        }
         if !raw_input && split.controller_id.is_some() && split.fold_set.is_none() {
             return Err(DagMlError::GraphValidation(format!(
                 "{path} invokes a split controller after preprocessing or within a branch; controller splits consume the raw input"
@@ -1789,4 +1853,72 @@ impl CompatDslLowerer {
         self.generator_counter += 1;
         Ok(id)
     }
+}
+
+/// Move an attachment declared by its own object onto the following step: the declaring object
+/// may hold only the generator keys.
+fn detach_generation_attachment(
+    declaring: &serde_json::Value,
+    mut attachment: CompatGenerationAttachment,
+    path: &str,
+) -> Result<CompatGenerationAttachment> {
+    if let Some(object) = declaring.as_object() {
+        refuse_unconsumed_keys(
+            object,
+            &attachment.consumed_keys,
+            path,
+            "parameter generator",
+        )?;
+    }
+    attachment.consumed_keys.clear();
+    Ok(attachment)
+}
+
+/// Refuse operator-step keys the lowering would drop, including a second operator keyword.
+fn refuse_unconsumed_operator_keys(
+    object: &serde_json::Map<String, serde_json::Value>,
+    keyword: &str,
+    attachment: Option<&CompatGenerationAttachment>,
+    path: &str,
+) -> Result<()> {
+    let mut operator_keys = compat_operator_keyword_aliases(keyword)
+        .iter()
+        .copied()
+        .filter(|key| object.contains_key(*key));
+    let mut consumed: Vec<&str> = match operator_keys.next() {
+        Some(key) => vec![key],
+        None => COMPAT_PLAIN_OPERATOR_KEYS.to_vec(),
+    };
+    consumed.extend(COMPAT_OPERATOR_STEP_KEYS);
+    consumed.extend(compat_param_aliases(keyword));
+    consumed.extend(compat_wrapper_param_keys(keyword));
+    if let Some(attachment) = attachment {
+        consumed.extend(&attachment.consumed_keys);
+    }
+    refuse_unconsumed_keys(object, &consumed, path, keyword)?;
+    for key in std::iter::once("params").chain(compat_param_aliases(keyword).iter().copied()) {
+        if object.get(key).is_some_and(|value| !value.is_object()) {
+            return Err(compat_refusal(
+                path,
+                key,
+                CompatDslRefusalReason::UnconsumedKey,
+                format!("`{key}` must be an object; any other value would be dropped"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Generator syntax inside an operator or its parameters stays an opaque value in the
+/// structural lowering, so refuse it instead of passing it to the controller.
+fn refuse_nested_operator_generators(
+    operator: &serde_json::Value,
+    params: &BTreeMap<String, serde_json::Value>,
+    path: &str,
+) -> Result<()> {
+    refuse_nested_generators(operator, path)?;
+    for (name, value) in params {
+        refuse_nested_generators(value, &format!("{path}.params.{name}"))?;
+    }
+    Ok(())
 }

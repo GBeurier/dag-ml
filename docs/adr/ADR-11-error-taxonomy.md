@@ -35,6 +35,12 @@ Every error variant carries a `remediation_hint` — a single sentence telling t
 - `repetition_leakage` → "Pass `respect_repetition=True` to your splitter; see ADR-05."
 - `target_missing_exclusion` → "Keep target-missing samples out of the CV universe (FoldSet.target_missing_sample_ids) and keep enough target-observed samples for every fold."
 
+### Compatibility DSL refusals
+
+| Code | Packed | Meaning |
+| --- | --- | --- |
+| `compat_dsl_refused` | `(0, 7)` | The nirs4all-compatible structural lowering met a key it would drop or reinterpret. The context carries `path`, `key`, `reason` (`unconsumed_key`, `stochastic_generator` or `nested_generator`) and `detail`. |
+
 ### Captured host HPO refusals
 
 Both codes are in the existing `runtime` category. The packed values follow the `(category << 16) | code` rule above.

@@ -93,6 +93,17 @@ Every occurrence has an independent ordinal, even when values coincide.
 Python, the CLI, R, WebAssembly and MATLAB/Octave use the same Rust plan.
 Existing structural parameter grids retain their declared behavior.
 
+The nirs4all-compatible structural lowering no longer drops keys it does not
+read. It refuses them with the typed `validation/compat_dsl_refused` error,
+code `(0, 7)`, which names the JSON path and the key. Recipes that previously
+compiled with a silent loss now fail, for example a sibling `_or_` with
+`param` beside `model`. So do `_sample_`, which used to become an
+endpoint-inclusive grid, and `count`, `_seed_` or `_weights_` on generators,
+which used to truncate or be ignored. Generator keywords inside parameter
+values and data-only generators whose selection or constraints a fused model
+would drop are also refused. Expand these recipes with the ordered template
+first.
+
 ### Standalone regression predictions
 
 The typed standalone prediction record preserves sample labels, target order

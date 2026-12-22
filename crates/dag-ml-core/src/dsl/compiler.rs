@@ -44,9 +44,9 @@ pub fn parse_pipeline_dsl_json(data: &[u8]) -> Result<PipelineDslSpec> {
                 DagMlError::GraphValidation(format!("failed to parse pipeline DSL JSON: {error}"))
             })?;
             lower_nirs4all_compat_pipeline_dsl(&value).map_err(|compat_error| {
-                DagMlError::GraphValidation(format!(
-                    "failed to parse pipeline DSL as valid canonical PipelineDslSpec ({strict_error}) or nirs4all-compatible JSON ({compat_error})"
-                ))
+                compat_parse_error(compat_error, || {
+                    format!("valid canonical PipelineDslSpec ({strict_error})")
+                })
             })
         }
         Err(strict_error) => {
@@ -54,11 +54,29 @@ pub fn parse_pipeline_dsl_json(data: &[u8]) -> Result<PipelineDslSpec> {
                 DagMlError::GraphValidation(format!("failed to parse pipeline DSL JSON: {error}"))
             })?;
             lower_nirs4all_compat_pipeline_dsl(&value).map_err(|compat_error| {
-                DagMlError::GraphValidation(format!(
-                    "failed to parse pipeline DSL as canonical PipelineDslSpec ({strict_error}) or nirs4all-compatible JSON ({compat_error})"
-                ))
+                compat_parse_error(compat_error, || {
+                    format!("canonical PipelineDslSpec ({strict_error})")
+                })
             })
         }
+    }
+}
+/// Combine the canonical and compat parse failures. A compat refusal stays typed: it names a
+/// nirs4all construct the structural lowering would otherwise drop or reinterpret.
+fn compat_parse_error(compat_error: DagMlError, canonical: impl FnOnce() -> String) -> DagMlError {
+    match compat_error {
+        DagMlError::CompatDslRefused(mut refusal) => {
+            refusal.detail = format!(
+                "{}; the input is not a {} either",
+                refusal.detail,
+                canonical()
+            );
+            DagMlError::CompatDslRefused(refusal)
+        }
+        compat_error => DagMlError::GraphValidation(format!(
+            "failed to parse pipeline DSL as {} or nirs4all-compatible JSON ({compat_error})",
+            canonical()
+        )),
     }
 }
 pub fn lower_nirs4all_compat_pipeline_dsl(value: &serde_json::Value) -> Result<PipelineDslSpec> {

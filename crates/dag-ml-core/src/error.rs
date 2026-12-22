@@ -140,6 +140,41 @@ pub struct HostHpoCaptureAbortReport {
     pub uncaptured_pending: Vec<u32>,
 }
 
+/// Why the nirs4all-compatible structural lowering refused a DSL key.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompatDslRefusalReason {
+    /// The key is not read by the structural lowering and would be dropped.
+    UnconsumedKey,
+    /// Seeded or capped generator semantics (`_sample_`, `count`, `_seed_`, `_weights_`) that only
+    /// the ordered template reproduces; the structural lowering would turn them into a grid.
+    StochasticGenerator,
+    /// A generator keyword inside an opaque operator, parameter or split value.
+    NestedGenerator,
+}
+
+impl CompatDslRefusalReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::UnconsumedKey => "unconsumed_key",
+            Self::StochasticGenerator => "stochastic_generator",
+            Self::NestedGenerator => "nested_generator",
+        }
+    }
+}
+
+/// Structured refusal of a nirs4all-compatible DSL construct that the structural lowering would
+/// otherwise drop or reinterpret.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CompatDslRefusal {
+    /// JSON path of the object holding the key, for example `pipeline[1]`.
+    pub path: String,
+    /// The refused key.
+    pub key: String,
+    pub reason: CompatDslRefusalReason,
+    pub detail: String,
+}
+
 #[derive(Debug, Error)]
 pub enum DagMlError {
     #[error("invalid identifier `{value}`: {reason}")]
@@ -177,6 +212,9 @@ pub enum DagMlError {
 
     #[error("host HPO predecessor refused: {0}")]
     HostHpoPredecessorRefused(String),
+
+    #[error("nirs4all-compatible DSL refused at `{}` key `{}` ({}): {}", .0.path, .0.key, .0.reason.as_str(), .0.detail)]
+    CompatDslRefused(Box<CompatDslRefusal>),
 }
 
 impl DagMlError {
@@ -243,6 +281,10 @@ impl DagMlError {
                 "Supply the exact sealed publication, the matching owner state and its derived provenance, or start a new search."
                     .to_string()
             }
+            Self::CompatDslRefused(_) => {
+                "Expand nirs4all generator syntax with the ordered template (profile ordered-python-v1) before structural lowering, or remove the key the lowering does not read."
+                    .to_string()
+            }
         }
     }
 
@@ -302,6 +344,12 @@ impl DagMlError {
                     json!(report.uncaptured_pending),
                 );
             }
+            Self::CompatDslRefused(refusal) => {
+                context.insert("path".to_string(), json!(refusal.path));
+                context.insert("key".to_string(), json!(refusal.key));
+                context.insert("reason".to_string(), json!(refusal.reason));
+                context.insert("detail".to_string(), json!(refusal.detail));
+            }
         }
         context
     }
@@ -347,6 +395,7 @@ impl DagMlError {
             Self::HostHpoPredecessorRefused(_) => {
                 ("runtime", "host_hpo_predecessor_refused", "error")
             }
+            Self::CompatDslRefused(_) => ("validation", "compat_dsl_refused", "error"),
         }
     }
 
@@ -365,6 +414,7 @@ impl DagMlError {
             Self::OofValidation(_) => (0, 4),
             Self::OofLeakage(_) => (0, 5),
             Self::TargetMissing(_) => (0, 6),
+            Self::CompatDslRefused(_) => (0, 7),
             Self::ControllerValidation(_) => (3, 1),
             Self::Planning(_) => (1, 1),
             Self::RuntimeValidation(_) => (1, 2),
