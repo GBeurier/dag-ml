@@ -805,6 +805,42 @@ fn a_split_controller_materializes_the_folds_of_a_sweep() {
     assert_run_is_sound(&run, &sweep_configs(), &folds);
 }
 
+#[test]
+fn a_split_controller_receives_the_rows_in_dataset_order() {
+    // The dataset order differs from the sorted sample ids.
+    let order = [3, 1, 0, 2, 7, 5, 6, 4];
+    let mut facts = facts();
+    let records = facts.relations.records.clone();
+    facts.relations.records = order.map(|row| records[row].clone()).to_vec();
+    set_relations(&mut facts, |_, _| {});
+    let build = |facts: &TrainingDataFacts| {
+        compile_training_request(
+            &recipe(
+                r#"[{"split": "toy:blocks", "block": 4}, {"model": "toy:ridge"}]"#,
+                r#""seed":null"#,
+            ),
+            &manifests(),
+            facts,
+        )
+    };
+    let pick = |rows: [usize; 4]| rows.map(|row| sample(order[row])).to_vec();
+    let (first, second) = (pick([0, 1, 2, 3]), pick([4, 5, 6, 7]));
+    let folds = vec![(second.clone(), first.clone()), (first, second)];
+    let run = train(build(&facts).unwrap(), &facts);
+    assert_eq!(materialized_folds(&run.request), folds);
+    assert_run_is_sound(&run, &[config(false, 1, 0.0)], &folds);
+
+    // The dataset may hold rows that are not used for training.
+    let mut rows = order.map(sample).to_vec();
+    rows.insert(3, SampleId::new("held_out").unwrap());
+    facts.input_sample_ids = Some(rows.clone());
+    let request = build(&facts).unwrap();
+    assert_eq!(request.campaign.metadata["input_sample_ids"], json!(rows));
+    facts.input_sample_ids = Some((0..8).map(sample).collect());
+    let error = build(&facts).unwrap_err();
+    assert_eq!(error.code(), "training_recipe_refused");
+}
+
 /// The same search written by hand: one linear graph and one generation
 /// dimension of parameter overrides.
 fn hand_written_request(alphas: &[f64]) -> TrainingRequest {
@@ -1154,6 +1190,41 @@ fn grouped_samples_need_folds_that_keep_the_groups_together() {
 }
 
 #[test]
+fn repeated_units_stay_together_with_or_without_groups() {
+    for grouped in [false, true] {
+        // Samples 0 and 1 come from one unit; every declared group is alone.
+        let mut facts = facts();
+        set_relations(&mut facts, |index, record| {
+            record.metadata.insert(
+                "independent_unit_id".into(),
+                json!(format!("u{}", index.max(1))),
+            );
+            record.group_id = grouped.then(|| GroupId::new(format!("g{index}")).unwrap());
+        });
+        let build = |facts: &TrainingDataFacts| {
+            compile_training_request(
+                &recipe(r#"[{"model": "toy:ridge"}]"#, r#""seed":null"#),
+                &manifests(),
+                facts,
+            )
+        };
+        let error = build(&facts).unwrap_err().to_string();
+        assert!(error.contains("keeps them together"), "{error}");
+        let split = |validation: [usize; 4]| SplitFoldIndices {
+            train: (0..8).filter(|row| !validation.contains(row)).collect(),
+            validation: validation.to_vec(),
+        };
+        facts.declared_folds = vec![split([0, 2, 4, 6]), split([1, 3, 5, 7])];
+        assert!(build(&facts).is_err(), "the unit crosses the folds");
+        facts.declared_folds = vec![split([0, 1, 4, 6]), split([2, 3, 5, 7])];
+        let request = build(&facts).unwrap();
+        let folds = materialized_folds(&request);
+        let run = train(request, &facts);
+        assert_run_is_sound(&run, &[config(false, 1, 0.0)], &folds);
+    }
+}
+
+#[test]
 fn an_attested_test_cohort_is_predicted_only_after_the_refit() {
     let mut facts = facts();
     let without =
@@ -1282,15 +1353,11 @@ fn unrepresentable_recipes_are_refused_with_their_location() {
             "dsl",
             "sources",
         ),
-        // Canonical DSL: a misspelled key and a structural sweep.
-        (
-            r#"{"id": "c", "steps": [{"kind": "model", "id": "model:a", "operator": "toy:ridge", "parms": {"alpha": 1.0}}]}"#.into(),
-            "dsl.steps[0]",
-            "parms",
-        ),
+        // Canonical DSL: a structural sweep.
         (
             r#"{"id": "c", "steps": [{"kind": "model", "id": "model:a", "operator": "toy:ridge",
-                "param_generators": [{"kind": "or", "param": "alpha", "values": [1.0, 2.0]}]}]}"#.into(),
+                "param_generators": [{"kind": "or", "param": "alpha", "values": [1.0, 2.0]}]}]}"#
+                .into(),
             "dsl.steps[0]",
             "variants",
         ),
@@ -1308,8 +1375,17 @@ fn unrepresentable_recipes_are_refused_with_their_location() {
         }
     }
     // The strict lowering keeps its own refusal for syntax it does not read.
-    let error = compile(r#"[{"model": "toy:ridge", "unknown": 1}]"#).unwrap_err();
-    assert_eq!(error.code(), "compat_dsl_refused");
+    for (dsl, key) in [
+        (r#"[{"model": "toy:ridge", "unknown": 1}]"#, "unknown"),
+        (
+            r#"{"id": "c", "steps": [{"kind": "model", "id": "model:a", "operator": "toy:ridge", "parms": {"alpha": 1.0}}]}"#,
+            "parms",
+        ),
+    ] {
+        let error = compile(dsl).unwrap_err();
+        assert_eq!(error.code(), "compat_dsl_refused");
+        assert_eq!(error.context()["key"], json!(key));
+    }
     let error = compile_training_request(
         &recipe(ridge, r#""seed":null"#),
         &manifests(),

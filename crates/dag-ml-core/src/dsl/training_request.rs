@@ -21,7 +21,7 @@ use crate::metrics::RegressionMetricKind;
 use crate::phase::Phase;
 use crate::policy::SplitUnit;
 use crate::relation::SampleRelationSet;
-use crate::selection::{MetricObjective, TRAINING_TIE_BREAK_KEY, TRAINING_TIE_BREAK_ORDINAL};
+use crate::selection::MetricObjective;
 use crate::split::SplitFoldIndices;
 use crate::training::{TrainingDataIdentity, TrainingRequest, TRAINING_REQUEST_SCHEMA_VERSION};
 
@@ -107,15 +107,16 @@ pub struct TrainingTargetFacts {
 #[serde(deny_unknown_fields)]
 pub struct TrainingDataFacts {
     pub envelope: ExternalDataPlanEnvelope,
-    /// One train-partition relation per sample, in provider order.
+    /// One train-partition relation per sample, in dataset order.
     pub relations: SampleRelationSet,
     pub feature_set_id: String,
     pub source_ids: Vec<String>,
     /// Predicted targets, in output order.
     pub targets: Vec<TrainingTargetFacts>,
     pub task: TrainingTask,
-    /// The caller's sample order. It numbers the result rows and
-    /// `declared_folds` index it. Absent: relation order.
+    /// Every row of the caller's dataset, in its order. It numbers the result
+    /// rows and may include rows held out of training. `declared_folds` index
+    /// its training rows. Absent: relation order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_sample_ids: Option<Vec<SampleId>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -238,9 +239,11 @@ pub fn compile_training_request(
     if spec.leakage_policy.is_none() {
         campaign.leakage_policy.split_unit = SplitUnit::Sample;
     }
-    let dependent = has_dependent_samples(&data.relations);
+    // Samples joined by a group, a unit or an origin must stay together.
+    let blocks = data.relations.split_blocks()?;
+    let dependent = blocks.values().collect::<BTreeSet<_>>().len() < blocks.len();
     if dependent {
-        require_groups(&mut campaign.leakage_policy);
+        keep_blocks_together(&mut campaign.leakage_policy, &data.relations);
     }
     campaign.split_invocation = Some(split_invocation(
         spec.split_invocation.as_ref(),
@@ -273,9 +276,10 @@ pub fn compile_training_request(
             .get_or_insert_with(|| feature_namespace(data).to_string());
     }
     identities.sort_by(|left, right| left.requirement_key.cmp(&right.requirement_key));
-    campaign
-        .metadata
-        .insert("input_sample_ids".into(), serde_json::json!(sample_ids));
+    campaign.metadata.insert(
+        "input_sample_ids".into(),
+        serde_json::json!(data.input_sample_ids.as_ref().unwrap_or(&sample_ids)),
+    );
     if let Some(cohort) = &data.envelope.predict_cohort {
         campaign.metadata.insert(
             "external_test_cohort_fingerprint".into(),
@@ -352,7 +356,7 @@ pub fn compile_training_request(
     Ok(request)
 }
 
-/// Check the cohort and return the sample order that declared folds index.
+/// Check the cohort and return the training samples in the caller's order.
 fn admit_data(data: &TrainingDataFacts) -> Result<Vec<SampleId>> {
     if data
         .envelope
@@ -402,23 +406,26 @@ fn admit_data(data: &TrainingDataFacts) -> Result<Vec<SampleId>> {
             seen.len()
         )));
     }
-    match &data.input_sample_ids {
-        Some(ids)
-            if ids.len() != seen.len()
-                || ids.iter().collect::<BTreeSet<_>>() != seen.iter().collect() =>
-        {
-            Err(invalid(
-                "input_sample_ids does not list every training sample exactly once",
-            ))
-        }
-        Some(ids) => Ok(ids.clone()),
-        None => Ok(data
-            .relations
-            .records
-            .iter()
-            .map(|record| record.sample_id.clone())
-            .collect()),
+    let relation_order = data
+        .relations
+        .records
+        .iter()
+        .map(|record| record.sample_id.clone())
+        .collect::<Vec<_>>();
+    let Some(rows) = &data.input_sample_ids else {
+        return Ok(relation_order);
+    };
+    let training = rows
+        .iter()
+        .filter(|sample| seen.contains(*sample))
+        .cloned()
+        .collect::<Vec<_>>();
+    if training.len() != seen.len() || rows.iter().collect::<BTreeSet<_>>().len() != rows.len() {
+        return Err(invalid(
+            "input_sample_ids must list every training sample, and no row twice",
+        ));
     }
+    Ok(training)
 }
 
 fn expand(recipe: &DslTrainingRecipe) -> Result<TemplatePage> {
@@ -475,9 +482,6 @@ fn lower_survivor(
     let mut spec = parse_pipeline_dsl_json(&serde_json::to_vec(&raw)?)?;
     let canonical = serde_json::from_value::<PipelineDslSpec>(raw.clone())
         .is_ok_and(|parsed| validate_pipeline_dsl(&parsed).is_ok());
-    if canonical {
-        refuse_dropped_keys(&raw, &serde_json::to_value(&spec)?, path)?;
-    }
     for (key, present) in [
         ("generation_strategy", spec.generation_strategy.is_some()),
         ("max_variants", spec.max_variants.is_some()),
@@ -531,50 +535,6 @@ fn lower_survivor(
         ));
     }
     Ok(spec)
-}
-
-/// Canonical DSL types ignore unknown keys. Compare the input with what the
-/// parser kept so a misspelled or unsupported key is refused.
-fn refuse_dropped_keys(
-    raw: &serde_json::Value,
-    kept: &serde_json::Value,
-    path: &str,
-) -> Result<()> {
-    match (raw, kept) {
-        (serde_json::Value::Object(raw), serde_json::Value::Object(kept)) => {
-            for (key, value) in raw {
-                let key_path = format!("{path}.{key}");
-                match kept.get(key) {
-                    Some(kept) => refuse_dropped_keys(value, kept, &key_path)?,
-                    // Empty optional fields are not serialized.
-                    None if value.is_null()
-                        || value.as_array().is_some_and(Vec::is_empty)
-                        || value.as_object().is_some_and(serde_json::Map::is_empty) => {}
-                    // A renamed field, refused below as an unsupported sweep.
-                    None if matches!(key.as_str(), "generators" | "finetune_params") => {}
-                    None => {
-                        return Err(refuse(
-                            path,
-                            key,
-                            "the pipeline DSL does not define this key",
-                        ))
-                    }
-                }
-            }
-            Ok(())
-        }
-        (serde_json::Value::Array(raw), serde_json::Value::Array(kept))
-            if raw.len() == kept.len() =>
-        {
-            raw.iter()
-                .zip(kept)
-                .enumerate()
-                .try_for_each(|(index, (raw, kept))| {
-                    refuse_dropped_keys(raw, kept, &format!("{path}[{index}]"))
-                })
-        }
-        _ => Ok(()),
-    }
 }
 
 /// True when no step before the split produces a graph node.
@@ -886,10 +846,6 @@ fn join_survivors(
         "by_source_source_order".into(),
         serde_json::json!([data.feature_set_id]),
     );
-    spec.metadata.insert(
-        TRAINING_TIE_BREAK_KEY.into(),
-        serde_json::json!(TRAINING_TIE_BREAK_ORDINAL),
-    );
     spec.steps = vec![PipelineDslStep::Generator(PipelineDslGeneratorStep {
         id: NodeId::new(SURVIVOR_GENERATOR_ID)?,
         mode: PipelineDslGeneratorMode::Or,
@@ -923,22 +879,18 @@ fn step_metadata_mut<'a>(
     })
 }
 
-/// Samples that share a group, or derive from another sample, must not be
-/// separated by a fold.
-fn has_dependent_samples(relations: &SampleRelationSet) -> bool {
-    let mut groups = BTreeSet::new();
-    relations.records.iter().any(|record| {
-        record.origin_sample_id.is_some()
-            || !groups.insert(
-                record
-                    .group_id
-                    .as_ref()
-                    .map_or(record.sample_id.as_str(), |group| group.as_str()),
-            )
-    })
-}
-
-fn require_groups(policy: &mut LeakageUnitPolicy) {
+/// Keep related samples in one partition of every fold. Declared groups become
+/// the split unit, so every sample needs one. Without groups, the origin rule
+/// keeps units and origins together.
+fn keep_blocks_together(policy: &mut LeakageUnitPolicy, relations: &SampleRelationSet) {
+    policy.forbid_origin_cross_fold = true;
+    if relations
+        .records
+        .iter()
+        .all(|record| record.group_id.is_none())
+    {
+        return;
+    }
     if matches!(
         policy.split_unit,
         SplitUnit::Sample | SplitUnit::PhysicalSample
@@ -949,7 +901,7 @@ fn require_groups(policy: &mut LeakageUnitPolicy) {
 }
 
 /// The campaign split: the DSL split, the declared folds or two folds that
-/// alternate over the relation order.
+/// alternate over the caller's sample order.
 fn split_invocation(
     declared: Option<&SplitInvocation>,
     policy: &LeakageUnitPolicy,
@@ -970,9 +922,21 @@ fn split_invocation(
         if split.leakage_policy == LeakageUnitPolicy::default() {
             split.leakage_policy = policy.clone();
         } else if dependent {
-            require_groups(&mut split.leakage_policy);
+            keep_blocks_together(&mut split.leakage_policy, &data.relations);
         }
         if split.fold_set.is_none() {
+            // The split controller receives the rows in relation order.
+            let relation_order = data.relations.records.iter();
+            if !relation_order
+                .map(|record| &record.sample_id)
+                .eq(sample_ids)
+            {
+                return Err(refuse(
+                    "dsl",
+                    "split",
+                    "the relations are not in the caller's sample order, so the splitter would draw other folds",
+                ));
+            }
             bind_split_controller(&mut split, registry)?;
         }
         return Ok(split);
@@ -989,18 +953,12 @@ fn split_invocation(
             "grouped or derived samples need declared folds or a split that keeps them together",
         ));
     } else {
-        let order = data
-            .relations
-            .records
-            .iter()
-            .map(|record| record.sample_id.clone())
-            .collect::<Vec<_>>();
         let folds = KFoldSpec {
             n_splits: 2,
             shuffle: false,
             seed: None,
         }
-        .split_in_input_order("split:alternating-two-fold", &order)?;
+        .split_in_input_order("split:alternating-two-fold", sample_ids)?;
         ("split:alternating-two-fold", folds)
     };
     Ok(SplitInvocation {
@@ -1049,19 +1007,7 @@ fn declared_fold_set(
         })
         .collect::<Result<Vec<_>>>()?;
     let sample_groups = if dependent {
-        data.relations
-            .records
-            .iter()
-            .map(|record| {
-                Ok((
-                    record.sample_id.clone(),
-                    match &record.group_id {
-                        Some(group) => group.clone(),
-                        None => crate::ids::GroupId::new(record.sample_id.as_str())?,
-                    },
-                ))
-            })
-            .collect::<Result<BTreeMap<_, _>>>()?
+        data.relations.split_blocks()?
     } else {
         BTreeMap::new()
     };

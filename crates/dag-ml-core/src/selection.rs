@@ -353,12 +353,6 @@ impl SelectionDecision {
     }
 }
 
-/// Graph metadata key naming how operator training breaks a tied score.
-/// Absent: lexicographic candidate id, as every earlier request.
-pub const TRAINING_TIE_BREAK_KEY: &str = "training_operator_tie_break";
-/// The first declared variant of a tie wins.
-pub const TRAINING_TIE_BREAK_ORDINAL: &str = "declaration_order";
-
 /// Rank candidates by score. Equal scores keep the order of `candidates`, so the first enumerated
 /// variant wins a tie. The trials of one native HPO study follow their trial number instead.
 pub fn select_candidate(

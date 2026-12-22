@@ -49,13 +49,12 @@ declared folds. They hold no feature or target value.
 3. Several survivors become the branches of one generator, and variant `i` is
    survivor `i`. `campaign.metadata.dsl_survivors` records the profile, the
    seed, the entropy and the choices of every survivor.
-4. A tied score goes to the first survivor. The graph metadata
-   `training_operator_tie_break: "declaration_order"` states this rule.
+4. A tied score goes to the first survivor.
 5. Every graph input is bound to the attested feature set.
 
 | Element | Value when the recipe does not give it |
 | --- | --- |
-| Folds | The declared folds of the data, or two folds that alternate over the relation order |
+| Folds | The declared folds of the data, or two folds that alternate over the caller's sample order |
 | Selection | Minimum RMSE, or maximum balanced accuracy for classification, on out-of-fold predictions |
 | Refit | The selected survivor, on every training row |
 | Campaign seed | 91 |
@@ -63,7 +62,9 @@ declared folds. They hold no feature or target value.
 
 Request, plan and campaign IDs derive from the hash of the recipe and the hash
 of the data facts. A request whose split names a controller has no folds yet:
-call `materialize_training_split` before `execute_training`.
+call `materialize_training_split` before `execute_training`. The split
+controller receives the rows in relation order, which must be the order of the
+caller's dataset.
 
 The function refuses with `validation/training_recipe_refused`, which gives the
 path and the key, when the request cannot represent the recipe:
@@ -74,7 +75,9 @@ path and the key, when the request cannot represent the recipe:
   `param_generators` or generation dimensions;
 - a split that changes between survivors, comes after another step, or is
   declared together with data folds;
-- grouped or derived samples without folds or a split that keep them together;
+- a split controller whose relations are not in the order of `input_sample_ids`;
+- samples that share a group, an independent unit or an origin, without folds or
+  a split that keep them together;
 - a namespaced reference that no manifest declares;
 - a random generator without a seed and without a recorded entropy;
 - more than 10,000 survivors.
