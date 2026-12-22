@@ -299,17 +299,23 @@ this default before graph ports are frozen: a custom bare alias such as
 through `operator_selectors`. Cross-kind matches are rejected and must use
 explicit DSL syntax.
 
-The compatibility lowering is strict. A key it does not read is refused with
-the typed `validation/compat_dsl_refused` error, which names the JSON path, the
-key and the reason, instead of being dropped. This covers a generator keyword
-or `param` beside an operator keyword, a second operator keyword and a
-generator keyword inside an opaque operator, parameter or split value, except
-the transfer operator's own `preprocessing_spec` search. It also
-covers the seeded or capped generator forms whose nirs4all meaning is random
-sampling: `_sample_`, `_seed_`, `_weights_` and `count`. The one exception is
-the `count` of an unseeded `_chain_`, which keeps the first choices. Expand
-these forms with the ordered template (`ordered-python-v1`, CLI
-`expand-template`) and lower the concrete survivors.
+The compatibility lowering accepts a key that has no effect and logs a warning
+with its JSON path. A `name` at the root is a label. A key beside `model` that
+is not an option of the step is a parameter of the model, so
+`{"model": "PLSRegression", "n_components": 5}` fits five components and the
+controller refuses a misspelled name. A canonical step ignores unknown keys. The
+options of `finetune_params` other than those of the schema, such as `seed`, are
+dropped. `pick` comes before `arrange`, and `then_pick` or `then_arrange` alone
+selects among the options. The typed `validation/compat_dsl_refused`
+error names the JSON path, the key and the reason of a construct whose loss
+would change the scores: a generator keyword beside an operator that has no
+sweep of its own there or inside a model, a selection or a constraint that would
+not run, a second operator in one step, `refit_params` that change the final
+model, and the `by_*` options inside a `branch` mapping. A generator keyword
+inside another operator or a split value
+reaches the controller as it is. `count` keeps the first choices, and
+`_sample_` is an even grid that includes both ends; the ordered template
+(`ordered-python-v1`, CLI `expand-template`) draws random values instead.
 A compatibility `branch` value is a list of branches, a `{"branches": [...]}`
 object holding only that list, or an object whose every key names a branch.
 The `mode`, `selector` and `metadata` step options are read beside `branch`;

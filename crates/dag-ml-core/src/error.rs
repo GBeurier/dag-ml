@@ -146,11 +146,9 @@ pub struct HostHpoCaptureAbortReport {
 pub enum CompatDslRefusalReason {
     /// The key is not read by the structural lowering and would be dropped.
     UnconsumedKey,
-    /// Seeded or capped generator semantics (`_sample_`, `count`, `_seed_`, `_weights_`) that only
-    /// the ordered template reproduces; the structural lowering would turn them into a grid.
+    /// A sampled selection (`_sample_`, `count`, `_seed_`, `_weights_`) inside a grid value or a
+    /// generated `branch`, where only the ordered template draws the same options.
     StochasticGenerator,
-    /// A generator keyword inside an opaque operator, parameter or split value.
-    NestedGenerator,
 }
 
 impl CompatDslRefusalReason {
@@ -158,7 +156,6 @@ impl CompatDslRefusalReason {
         match self {
             Self::UnconsumedKey => "unconsumed_key",
             Self::StochasticGenerator => "stochastic_generator",
-            Self::NestedGenerator => "nested_generator",
         }
     }
 }

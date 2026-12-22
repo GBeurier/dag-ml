@@ -1,5 +1,5 @@
-//! Strict nirs4all-compat lowering: every key is either read or refused, and the
-//! generator semantics owned by the ordered template never become a grid.
+//! nirs4all-compat lowering: a key without effect is accepted, as in published releases, and a
+//! search, selection or branch that would be lost is refused.
 
 use super::*;
 use crate::generation::template::{OrderedTemplate, TemplateSpec, ORDERED_PYTHON_V1};
@@ -26,239 +26,331 @@ fn assert_refused(value: serde_json::Value, path: &str, key: &str, reason: Compa
     );
 }
 
-#[test]
-fn refuses_sibling_generator_beside_operator_keyword() {
-    // Probe p1: this used to compile to one Ridge without the alpha sweep.
-    let recipe = json!([
-        {"model": "n4m:models.regularized.ridge", "_or_": [0.25, 4.0], "param": "alpha"}
-    ]);
-    let refusal = refusal(recipe);
-    assert_eq!(refusal.path, "pipeline[0]");
-    assert_eq!(refusal.key, "_or_");
-    assert_eq!(refusal.reason, CompatDslRefusalReason::UnconsumedKey);
-    assert!(refusal.detail.contains("ordered-python-v1"));
-
-    assert_refused(
-        json!([{"_or_": ["SNV", "MSC"], "param": "kind"}, {"model": "Ridge"}]),
-        "pipeline[0]",
-        "param",
-        CompatDslRefusalReason::UnconsumedKey,
-    );
-    // Two operator keywords: the second one used to be dropped.
-    assert_refused(
-        json!([{"preprocessing": "SNV", "model": "Ridge"}]),
-        "pipeline[0]",
-        "model",
-        CompatDslRefusalReason::UnconsumedKey,
-    );
-    assert_refused(
-        json!([{"preprocessing": "SNV", "transform": "MSC"}, {"model": "Ridge"}]),
-        "pipeline[0]",
-        "transform",
-        CompatDslRefusalReason::UnconsumedKey,
-    );
-    assert_refused(
-        json!([{"model": "Ridge", "params": [1, 2]}]),
-        "pipeline[0]",
-        "params",
-        CompatDslRefusalReason::UnconsumedKey,
-    );
+fn canonical(value: serde_json::Value) -> serde_json::Value {
+    let spec = parse(value.clone()).unwrap_or_else(|error| panic!("{value}: {error}"));
+    serde_json::to_value(&spec).unwrap()
 }
 
 #[test]
-fn refuses_seeded_and_capped_generators() {
-    let model = json!({"model": "Ridge"});
-    for (recipe, path, key) in [
+fn a_key_without_effect_is_accepted() {
+    let ridge = json!({"model": "Ridge"});
+    let models = json!({"branch": [[{"model": "PLSRegression"}], [{"model": "Ridge"}]]});
+    for (recipe, same) in [
+        // A name at the root is a label.
         (
-            json!([{"_or_": ["SNV", "MSC"], "_weights_": [1, 2]}, model]),
-            "pipeline[0]",
-            "_weights_",
+            json!({"name": "my pipeline", "pipeline": [ridge]}),
+            json!({"pipeline": [ridge]}),
         ),
         (
-            json!([{"_or_": ["SNV", "MSC"], "_seed_": 3}, model]),
-            "pipeline[0]",
-            "_seed_",
+            json!({"schema_version": "1", "cv": 3, "search": {"seed": 17}, "steps": [ridge]}),
+            json!({"steps": [ridge]}),
         ),
         (
-            json!([{"_or_": ["SNV", "MSC", "Detrend"], "count": 2}, model]),
-            "pipeline[0]",
-            "count",
+            json!({"pipeline": [ridge], "steps": [{"model": "PLSRegression"}]}),
+            json!({"pipeline": [ridge]}),
+        ),
+        // These two options do not change a fit.
+        (
+            json!([{"model": "Ridge", "refit_params": {"verbose": 1, "use_all_partitions": true}}]),
+            json!([ridge]),
+        ),
+        // nirs4all 1.10.0 ignores a key beside `class`, unlike a key beside `model`.
+        (
+            json!([{"class": "sklearn.linear_model.Ridge", "alpha": 7.0}]),
+            json!([{"class": "sklearn.linear_model.Ridge"}]),
         ),
         (
-            json!([{"_chain_": ["SNV", "MSC"], "count": 1, "_seed_": 0}, model]),
-            "pipeline[0]",
-            "_seed_",
+            json!([{"model": "Ridge", "params": [1, 2]}]),
+            json!([ridge]),
         ),
         (
-            json!([{"_cartesian_": [{"_or_": ["SNV", "MSC"]}], "count": 1}, model]),
-            "pipeline[0]",
-            "count",
+            json!([{"_or_": ["SNV", "MSC"], "param": "kind", "_seed_": 3, "_weights_": [1, 2], "_tags_": ["x"]}, ridge]),
+            json!([{"_or_": ["SNV", "MSC"]}, ridge]),
+        ),
+        // A following model runs with every option.
+        (
+            json!([{"_or_": ["SNV", "MSC", "Detrend"], "count": 2}, ridge]),
+            json!([{"_or_": ["SNV", "MSC", "Detrend"]}, ridge]),
+        ),
+        // Each pipeline holds one option, so no pair can meet.
+        (
+            json!([{"_or_": ["SNV", "MSC", "D1"], "_mutex_": [["SNV", "MSC"]], "_requires_": [["SNV", "D1"]]}, ridge]),
+            json!([{"_or_": ["SNV", "MSC", "D1"]}, ridge]),
+        ),
+        // One combination at a time is the product itself.
+        (
+            json!([{"_cartesian_": [{"_or_": ["SNV", "MSC"]}, {"_or_": ["SG", "D1"]}], "pick": 1}, ridge]),
+            json!([{"_cartesian_": [{"_or_": ["SNV", "MSC"]}, {"_or_": ["SG", "D1"]}]}, ridge]),
         ),
         (
-            json!([{"_range_": [1, 10, 1], "param": "n_components", "count": 3}, {"model": "PLSRegression"}]),
-            "pipeline[0]",
-            "count",
+            json!([{"_range_": [1, 3, 1], "param": "n_components", "kernel": "rbf"}, {"model": "PLSRegression"}]),
+            json!([{"_range_": [1, 3, 1], "param": "n_components"}, {"model": "PLSRegression"}]),
         ),
         (
-            json!([{"model": "Ridge", "_grid_": {"alpha": [0.1, 1.0, 10.0]}, "count": 2}]),
-            "pipeline[0]",
-            "count",
+            json!([{"branch": [["SNV"], ["MSC"]], "count": 1}, {"merge": "features", "pick": 1}, ridge]),
+            json!([{"branch": [["SNV"], ["MSC"]]}, {"merge": "features"}, ridge]),
         ),
         (
-            json!([{"_grid_": {"model": ["Ridge"], "alpha": [0.1, 1.0]}, "count": 1}]),
-            "pipeline[0]",
-            "count",
-        ),
-        // `_sample_` in every structural position: step, attachment and cartesian stage.
-        (
-            json!([{"_sample_": {"model": "SVR", "from": 0.001, "to": 1.0, "num": 2, "param": "C"}}]),
-            "pipeline[0]",
-            "_sample_",
+            json!([models, {"merge": "predictions", "id": "merge:unused", "on_missing": "drop"}, ridge]),
+            json!([models, {"merge": "predictions"}, ridge]),
         ),
         (
-            json!([{"_sample_": {"from": 0.0, "to": 1.0, "num": 4}, "param": "alpha"}, model]),
-            "pipeline[0]",
-            "_sample_",
-        ),
-        (
-            json!([{"_chain_": [{"_sample_": {"model": "SVR", "from": 0.1, "to": 1.0, "num": 2, "param": "C"}}]}]),
-            "pipeline[0]._chain_[0]",
-            "_sample_",
-        ),
-        (
-            json!([{"_cartesian_": [{"_sample_": {"from": 0.0, "to": 1.0, "num": 2}}]}, model]),
-            "pipeline[0]._cartesian_[0]",
-            "_sample_",
+            json!([{"model": "Ridge", "tuning": {"engine": "optuna"}, "finetune_params": {"engine": "grid"}}]),
+            json!([{"model": "Ridge", "tuning": {"engine": "optuna"}}]),
         ),
     ] {
-        assert_refused(
-            recipe,
-            path,
-            key,
-            CompatDslRefusalReason::StochasticGenerator,
-        );
+        assert_eq!(canonical(recipe.clone()), canonical(same), "{recipe}");
     }
 }
 
+/// `nirs4all.run` 1.10.0 fits `PLS(5)` for `{"model": PLS, "n_components": 5}`: test RMSE 1.354 with
+/// or without the shorthand, and 2.492 for the default model.
 #[test]
-fn refuses_generator_modifiers_the_structural_lowering_drops() {
-    let model = json!({"model": "Ridge"});
-    // A cartesian or stage selector used to be dropped, enumerating every combination.
-    assert_refused(
-        json!([{"_cartesian_": [{"_or_": ["SNV", "MSC"]}, {"_or_": ["SG", "D1"]}], "pick": 1}, model]),
-        "pipeline[0]",
-        "pick",
-        CompatDslRefusalReason::UnconsumedKey,
+fn a_key_beside_a_model_is_a_parameter_of_the_model() {
+    for (step, params) in [
+        (
+            json!({"model": "PLSRegression", "n_components": 5}),
+            json!({"n_components": 5}),
+        ),
+        // The key beside the model wins, and a misspelled one reaches the controller.
+        (
+            json!({"model": "Ridge", "params": {"alpha": 2.0, "tol": 0.1}, "alpha": 7.0, "parmas": 1}),
+            json!({"alpha": 7.0, "tol": 0.1, "parmas": 1}),
+        ),
+        (
+            json!({"model": "PLSRegression", "_range_": [1, 2, 1], "param": "n_components", "scale": false}),
+            json!({"scale": false}),
+        ),
+        (
+            json!({"model": "Ridge", "name": "r", "na_policy": "auto", "_comment": "x"}),
+            json!({}),
+        ),
+    ] {
+        let compiled = compile(json!([step]));
+        let node = compiled
+            .graph
+            .nodes
+            .iter()
+            .find(|node| node.kind == NodeKind::Model)
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&node.params).unwrap(),
+            params,
+            "{step}"
+        );
+    }
+    // `nirs4all.run` 1.10.0 fits alpha 7 here too, so the model must not keep 3.
+    let compiled = compile(json!([
+        {"model": {"class": "Ridge", "params": {"alpha": 3.0, "tol": 0.1}}, "alpha": 7.0}
+    ]));
+    let node = &compiled.graph.nodes[0];
+    assert_eq!(
+        node.operator,
+        Some(json!({"class": "Ridge", "params": {"tol": 0.1}}))
     );
-    assert_refused(
-        json!([{"_cartesian_": [{"_or_": ["SNV", "MSC", "D1"], "pick": 2}]}, model]),
-        "pipeline[0]._cartesian_[0]",
-        "pick",
-        CompatDslRefusalReason::UnconsumedKey,
-    );
-    // `_chain_` has no selection modifiers in the ordered template.
-    assert_refused(
-        json!([{"_chain_": ["SNV", "MSC"], "pick": 1}, model]),
-        "pipeline[0]",
-        "pick",
-        CompatDslRefusalReason::UnconsumedKey,
-    );
-    assert_refused(
-        json!([{"_or_": ["SNV", "MSC"], "_tags_": ["x"]}, model]),
-        "pipeline[0]",
-        "_tags_",
-        CompatDslRefusalReason::UnconsumedKey,
-    );
-    // An attachment declared alone may hold only its generator keys.
-    assert_refused(
-        json!([{"_range_": [1, 3, 1], "param": "n_components", "kernel": "rbf"}, {"model": "PLSRegression"}]),
-        "pipeline[0]",
-        "kernel",
-        CompatDslRefusalReason::UnconsumedKey,
+    assert_eq!(
+        serde_json::to_value(&node.params).unwrap(),
+        json!({"alpha": 7.0})
     );
 }
 
 #[test]
-fn refuses_data_generator_fusion_that_drops_selection() {
-    // A data-only generator fuses with the following model into one cartesian generator,
-    // which used to drop its constraints, cap and cartesian selector.
-    for (generator, key) in [
+fn refuses_an_operator_or_a_refit_that_would_be_lost() {
+    for (step, key) in [
+        (json!({"class": "MinMaxScaler", "model": "Ridge"}), "class"),
         (
-            json!({"_or_": ["SNV", "MSC", "Detrend"], "_mutex_": [["SNV", "MSC"]]}),
-            "_mutex_",
+            json!({"y_processing": "Standard", "model": "Ridge"}),
+            "model",
         ),
         (
-            json!({"_chain_": ["SNV", "MSC", "Detrend"], "count": 2}),
-            "count",
+            json!({"preprocessing": "SNV", "transform": "MSC"}),
+            "transform",
         ),
+        (json!({"sources": ["a", "b"], "model": "Ridge"}), "model"),
+        (json!({"split": "KFold", "model": "Ridge"}), "model"),
+        // The final model would keep its own parameters.
         (
-            json!({"_cartesian_": [{"_or_": ["SNV", "MSC"]}, {"_or_": ["SG", "D1"]}], "_exclude_": [["SNV", "SG"]]}),
-            "_exclude_",
+            json!({"model": "PLSRegression", "refit_params": {"n_components": 3}}),
+            "refit_params",
         ),
     ] {
         assert_refused(
-            json!([generator, {"model": "Ridge"}]),
+            json!([step, {"model": "Lasso"}]),
             "pipeline[0]",
             key,
             CompatDslRefusalReason::UnconsumedKey,
         );
     }
-    let canonical = json!([
-        {"kind": "generator", "id": "generator:cart", "mode": "cartesian", "pick": 1, "stages": [
-            {"id": "s0", "branches": [
-                {"id": "a", "steps": [{"kind": "transform", "id": "transform:a", "operator": "SNV"}]},
-                {"id": "b", "steps": [{"kind": "transform", "id": "transform:b", "operator": "MSC"}]}
-            ]}
-        ]},
-        {"model": "Ridge"}
-    ]);
-    assert_refused(
-        canonical,
-        "pipeline[0]",
-        "pick",
-        CompatDslRefusalReason::UnconsumedKey,
+}
+
+/// `Ridge` at its default alpha is neither of the two requested models.
+#[test]
+fn refuses_a_search_that_would_not_run() {
+    for recipe in [
+        json!([{"model": "Ridge", "_or_": [0.25, 4.0], "param": "alpha"}]),
+        json!([{"_or_": [{"model": "Ridge", "_or_": [0.25, 4.0], "param": "alpha"}]}]),
+    ] {
+        let refusal = refusal(recipe);
+        assert_eq!(refusal.key, "_or_");
+        assert_eq!(refusal.reason, CompatDslRefusalReason::UnconsumedKey);
+        assert!(refusal.detail.contains("ordered-python-v1"));
+    }
+}
+
+#[test]
+fn refuses_a_selection_that_would_not_run() {
+    let model = json!({"model": "Ridge"});
+    for (generator, path, key) in [
+        (
+            json!({"_cartesian_": [{"_or_": ["SNV", "MSC"]}, {"_or_": ["SG", "D1"]}], "pick": 2}),
+            "pipeline[0]",
+            "pick",
+        ),
+        (
+            json!({"_cartesian_": [{"_or_": ["SNV", "MSC", "D1"], "pick": 2}]}),
+            "pipeline[0]._cartesian_[0]",
+            "pick",
+        ),
+        (
+            json!({"_grid_": {"model": ["Ridge", "Lasso"]}, "_exclude_": [["Ridge", "Lasso"]]}),
+            "pipeline[0]",
+            "_exclude_",
+        ),
+        // The generator fuses with the following model, which drops its constraints.
+        (
+            json!({"_cartesian_": [{"_or_": ["SNV", "MSC"]}, {"_or_": ["SG", "D1"]}], "_exclude_": [["SNV", "SG"]]}),
+            "pipeline[0]",
+            "_exclude_",
+        ),
+    ] {
+        assert_refused(
+            json!([generator, model]),
+            path,
+            key,
+            CompatDslRefusalReason::UnconsumedKey,
+        );
+    }
+}
+
+/// Ends included, as in version 0.12.1.
+#[test]
+fn a_structural_sample_is_an_even_grid() {
+    let models = |recipe: serde_json::Value| {
+        compile(recipe)
+            .graph
+            .nodes
+            .iter()
+            .filter(|node| node.kind == NodeKind::Model)
+            .map(|node| node.params.clone())
+            .collect::<Vec<_>>()
+    };
+    let svr = json!({"_sample_": {
+        "model": "SVR", "distribution": "log_uniform", "from": 0.01, "to": 1.0, "num": 3,
+        "tune": ["C", "gamma"], "kernel": "rbf"
+    }});
+    let expected = [0.01, 0.1, 1.0].map(|value| {
+        BTreeMap::from([
+            ("C".to_string(), json!(value)),
+            ("gamma".to_string(), json!(value)),
+            ("kernel".to_string(), json!("rbf")),
+        ])
+    });
+    assert_eq!(models(json!([svr])), expected);
+    assert_eq!(models(json!([{"_chain_": [svr]}])), expected);
+    assert_eq!(models(json!([{"_cartesian_": [svr]}])), expected);
+    // The same grid as parameter values of the next model.
+    assert_eq!(
+        single_sweep(
+            json!([{"_sample_": {"param": "alpha", "from": 0.0, "to": 1.0, "num": 5}}, {"model": "Ridge"}]),
+            "alpha"
+        ),
+        [0.0, 0.25, 0.5, 0.75, 1.0].map(|value| json!(value))
     );
 }
 
 #[test]
-fn refuses_generators_inside_opaque_values() {
-    assert_refused(
-        json!([{"model": "Ridge", "params": {"alpha": {"_or_": [1, 2]}}}]),
-        "pipeline[0].params.alpha",
-        "_or_",
-        CompatDslRefusalReason::NestedGenerator,
+fn a_count_keeps_the_first_values() {
+    assert_eq!(
+        single_sweep(
+            json!([{"_range_": [1, 10, 1], "param": "n_components", "count": 3}, {"model": "PLSRegression"}]),
+            "n_components"
+        ),
+        [1, 2, 3].map(|value| json!(value))
     );
-    assert_refused(
-        json!([{"model": "Ridge", "model_params": {"alpha": {"_range_": [1, 4, 1]}}}]),
-        "pipeline[0].params.alpha",
-        "_range_",
-        CompatDslRefusalReason::NestedGenerator,
+    assert_eq!(
+        single_sweep(
+            json!([{"model": "Ridge", "_grid_": {"alpha": [0.1, 1.0, 10.0]}, "count": 2}]),
+            "alpha"
+        ),
+        [0.1, 1.0].map(|value| json!(value))
     );
-    assert_refused(
-        json!([{"model": {"class": "Ridge", "params": {"alpha": {"_log_range_": [0.1, 10, 3]}}}}]),
-        "pipeline[0].params.alpha",
-        "_log_range_",
-        CompatDslRefusalReason::NestedGenerator,
-    );
-    assert_refused(
-        json!([{"feature_augmentation": {"_or_": ["SNV", "MSC"], "pick": 1}}, {"model": "Ridge"}]),
-        "pipeline[0]",
-        "_or_",
-        CompatDslRefusalReason::NestedGenerator,
-    );
-    assert_refused(
-        json!([{"model": "Ridge", "train_params": {"epochs": {"_or_": [1, 2]}}}]),
-        "pipeline[0].train_params.epochs",
-        "_or_",
-        CompatDslRefusalReason::NestedGenerator,
-    );
-    // A splitter cannot be generated.
-    assert_refused(
-        json!([{"split": "KFold", "n_splits": {"_or_": [3, 5]}}, {"model": "Ridge"}]),
-        "pipeline[0].n_splits",
-        "_or_",
-        CompatDslRefusalReason::NestedGenerator,
-    );
+}
+
+/// A step has the same sweep alone as inside a list.
+#[test]
+fn a_single_step_keeps_its_sweep() {
+    let pls = json!({"model": "PLSRegression", "_range_": [1, 3, 1], "param": "n_components"});
+    for recipe in [
+        json!([{"_or_": [pls, {"model": "Ridge"}]}]),
+        json!([{"branch": [pls, {"model": "Ridge"}]}]),
+        json!([{"branch": {"a": pls, "b": {"model": "Ridge"}}}]),
+        json!([{"step": pls}]),
+    ] {
+        assert_eq!(
+            single_sweep(recipe, "n_components"),
+            [1, 2, 3].map(|value| json!(value))
+        );
+    }
+}
+
+/// The host controller expands or refuses such a value itself.
+#[test]
+fn refuses_a_generator_inside_a_model() {
+    let sweep = json!({"_range_": [1, 3]});
+    for (step, path, key) in [
+        (
+            json!({"model": "Ridge", "params": {"alpha": sweep}}),
+            "pipeline[0].params.alpha",
+            "_range_",
+        ),
+        (
+            json!({"model": {"class": "Ridge", "params": {"alpha": sweep}}}),
+            "pipeline[0].params.alpha",
+            "_range_",
+        ),
+        (
+            json!({"model": "Bagging", "params": {"estimator": {"class": "Ridge", "alpha": sweep}}}),
+            "pipeline[0].params.estimator.alpha",
+            "_range_",
+        ),
+        (
+            json!({"model": {"_or_": ["Ridge", "Lasso"]}}),
+            "pipeline[0]",
+            "_or_",
+        ),
+    ] {
+        assert_refused(
+            json!([step]),
+            path,
+            key,
+            CompatDslRefusalReason::UnconsumedKey,
+        );
+    }
+}
+
+#[test]
+fn other_operators_receive_a_generator_as_it_is() {
+    let sweep = json!({"_range_": [1, 3]});
+    let compiled = compile(json!([
+        {"feature_augmentation": {"_or_": ["SNV", "MSC"]}, "action": "extend"}, {"model": "Ridge"}
+    ]));
+    assert!(compiled
+        .graph
+        .nodes
+        .iter()
+        .any(|node| node.operator == Some(json!({"_or_": ["SNV", "MSC"]}))));
+    let spec = parse(json!([{"split": "KFold", "n_splits": sweep}, {"model": "Ridge"}])).unwrap();
+    assert_eq!(spec.split_invocation.unwrap().params["n_splits"], sweep);
 }
 
 #[test]
@@ -271,66 +363,6 @@ fn keeps_the_transfer_search_deferred() {
     .unwrap();
     let encoded = serde_json::to_value(&spec).unwrap().to_string();
     assert!(encoded.contains(&config.to_string()), "{encoded}");
-}
-
-#[test]
-fn refuses_generators_at_any_depth_of_an_operator() {
-    let sweep = json!({"_or_": [1, 2]});
-    for (steps, path) in [
-        (
-            json!([{"model": {"class": "Bagging", "params": {"estimator": {"class": "Ridge", "params": {"alpha": sweep}}}}}]),
-            "pipeline[0].params.estimator.params.alpha",
-        ),
-        (
-            json!([{"y_processing": {"class": "Scaler", "params": {"q": sweep}}}, {"model": "Ridge"}]),
-            "pipeline[0].params.q",
-        ),
-        (
-            json!([{"model": "Ridge", "params": {"config": {"other": sweep}}}]),
-            "pipeline[0].params.config.other",
-        ),
-    ] {
-        assert_refused(steps, path, "_or_", CompatDslRefusalReason::NestedGenerator);
-    }
-}
-
-#[test]
-fn refuses_unread_root_and_structure_keys() {
-    assert_refused(
-        json!({"pipeline": [{"model": "Ridge"}], "seed": 42}),
-        "$",
-        "seed",
-        CompatDslRefusalReason::UnconsumedKey,
-    );
-    assert_refused(
-        json!({"pipeline": [{"model": "Ridge"}], "steps": [{"model": "PLSRegression"}]}),
-        "$",
-        "steps",
-        CompatDslRefusalReason::UnconsumedKey,
-    );
-    assert_refused(
-        json!([{"branch": [["SNV"], ["MSC"]], "count": 1}, {"merge": "features"}, {"model": "Ridge"}]),
-        "pipeline[0]",
-        "count",
-        CompatDslRefusalReason::UnconsumedKey,
-    );
-    assert_refused(
-        json!([{"branch": [["SNV"], ["MSC"]]}, {"merge": "features", "pick": 1}, {"model": "Ridge"}]),
-        "pipeline[1]",
-        "pick",
-        CompatDslRefusalReason::UnconsumedKey,
-    );
-    // The fused prediction merge reads only its mode.
-    assert_refused(
-        json!([
-            {"branch": [[{"model": "PLSRegression"}], [{"model": "Ridge"}]]},
-            {"merge": "predictions", "id": "merge:dropped"},
-            {"model": "Ridge"}
-        ]),
-        "pipeline[1]",
-        "id",
-        CompatDslRefusalReason::UnconsumedKey,
-    );
 }
 
 #[test]
@@ -441,10 +473,11 @@ fn a_split_step_keeps_its_parameters_object() {
     assert_eq!(expected["n_splits"], json!(3));
     let nested = json!([{"split": "KFold", "params": {"n_splits": 3}}, {"model": "Ridge"}]);
     assert_eq!(split(nested).unwrap(), expected);
+    // The first value wins, as in version 0.12.1.
     for params in [json!({"n_splits": 5}), json!([3])] {
         let conflicting =
             json!([{"split": "KFold", "n_splits": 3, "params": params}, {"model": "Ridge"}]);
-        assert_eq!(split(conflicting).unwrap_err().code(), "compat_dsl_refused");
+        assert_eq!(split(conflicting).unwrap(), expected);
     }
 }
 
@@ -468,7 +501,8 @@ fn a_fold_set_inside_the_split_is_kept() {
         "split": {"kind": "PredefinedSplit", "fold_set": folds("a", "b")},
         "fold_set": folds("b", "a")
     });
-    assert_eq!(split(conflicting).unwrap_err().code(), "compat_dsl_refused");
+    let beside = json!({"split": "PredefinedSplit", "fold_set": folds("b", "a")});
+    assert_eq!(split(conflicting).unwrap(), split(beside).unwrap());
 }
 
 // ----- meaning of accepted recipes -----
@@ -681,12 +715,16 @@ fn a_mixed_merge_reads_the_branches_that_it_names() {
         json!({"predictions": [0], "features": [3]}),
         json!({"predictions": [0], "features": ["d"]}),
         json!({"predictions": [true]}),
-        json!({"predictions": [0], "aggregate": "mean"}),
         json!({"mode": "predictions", "features": "all"}),
         json!({}),
     ] {
         assert!(parse(recipe(merge.clone())).is_err(), "{merge}");
     }
+    // `aggregate` belongs to an entry of `predictions`. Beside it the key has no effect.
+    assert_eq!(
+        compile(recipe(json!({"predictions": [0], "aggregate": "mean"}))),
+        compile(recipe(json!({"predictions": [0]})))
+    );
 }
 
 #[test]
@@ -720,11 +758,12 @@ fn a_prediction_merge_keeps_its_selection() {
         ]}})),
         json!([{"branch": "choice1", "select": {"top_k": 1}, "metric": "r2", "aggregate": "weighted_mean"}])
     );
-    assert_refused(
-        stack(json!({"merge": {"mode": "predictions", "on_missing": "warn"}})),
-        "pipeline[1]",
-        "on_missing",
-        CompatDslRefusalReason::UnconsumedKey,
+    // A missing prediction is an error for every value of `on_missing`, as in version 0.12.1.
+    assert_eq!(
+        compile(stack(
+            json!({"merge": {"mode": "predictions", "on_missing": "warn"}})
+        )),
+        compile(stack(json!({"merge": "predictions"})))
     );
     for (entry, key) in [
         (json!({"branch": 0, "proba": true}), "proba"),
@@ -746,11 +785,12 @@ fn a_prediction_merge_keeps_its_selection() {
 
 #[test]
 fn a_merge_never_drops_a_branch_or_its_output() {
-    // A branch without a model has no prediction to give.
-    let error = compile_error(json!([branches(), {"merge": "predictions"}, {"model": "Lasso"}]));
-    assert!(
-        error.contains("`choice1` has features and no model"),
-        "{error}"
+    // A prediction merge stacks the models that exist, as version 0.12.1.
+    let compiled = compile(json!([branches(), {"merge": "predictions"}, {"model": "Lasso"}]));
+    let lasso = node_named(&compiled.graph, "Lasso");
+    assert_eq!(
+        inputs(&compiled.graph, &lasso.id),
+        ["prediction PLSRegression"]
     );
 
     // A comment, a plain model name or a transform after the merge still read its output.
@@ -845,7 +885,7 @@ fn constraints_name_options_by_content() {
 }
 
 #[test]
-fn selections_follow_the_ordered_template() {
+fn selections_keep_the_rules_of_version_0_12_1() {
     let models = |modifiers: serde_json::Value| {
         let mut generator = json!({"_or_": [{"model": "A"}, {"model": "B"}, {"model": "C"}]});
         generator
@@ -859,14 +899,18 @@ fn selections_follow_the_ordered_template() {
     };
     let arranged = ["AB", "AC", "BA", "BC", "CA", "CB"];
     assert_eq!(models(json!({"arrange": 2})), arranged);
-    // `arrange` wins over `pick`, and `then_pick` alone selects nothing.
-    assert_eq!(models(json!({"pick": 2, "arrange": 2})), arranged);
-    assert_eq!(models(json!({"then_pick": 2})), ["A", "B", "C"]);
+    // `pick` wins over `arrange`, and a second selection acts on plain options too.
+    let picked = ["AB", "AC", "BC"];
+    assert_eq!(models(json!({"pick": 2, "arrange": 2})), picked);
+    assert_eq!(models(json!({"then_pick": 2})), picked);
+    assert_eq!(models(json!({"then_arrange": 2})), arranged);
     assert_eq!(models(json!({"pick": [2, 3]})), ["AB", "AC", "BC", "ABC"]);
+    let requires = json!([[{"model": "A"}, {"model": "B"}]]);
+    assert_eq!(models(json!({"_requires_": requires})), ["B", "C"]);
 }
 
 #[test]
-fn ranges_give_the_values_of_the_ordered_template() {
+fn ranges_keep_the_numbers_of_the_recipe() {
     let range = |declaration: serde_json::Value| {
         single_sweep(
             json!([declaration, {"model": "PLSRegression"}]),
@@ -881,53 +925,74 @@ fn ranges_give_the_values_of_the_ordered_template() {
         range(json!({"_range_": {"from": 2, "to": 6, "step": 2}})),
         [2, 4, 6].map(|v| json!(v))
     );
-    // No binary noise: 0.3 and not 0.30000000000000004.
+    // Whole numbers stay integers when a decimal point is written, as in version 0.12.1.
+    assert_eq!(
+        range(json!({"_range_": [1, 5, 2.0]})),
+        [1, 3, 5].map(|v| json!(v))
+    );
+    let close = |values: Vec<serde_json::Value>, expected: &[f64]| {
+        assert_eq!(values.len(), expected.len());
+        for (value, expected) in values.iter().zip(expected) {
+            assert!((value.as_f64().unwrap() / expected - 1.0).abs() < 1e-14);
+        }
+        // The ends are the numbers of the recipe.
+        assert_eq!(values[0], json!(expected[0]));
+        assert_eq!(
+            values[values.len() - 1],
+            json!(expected[expected.len() - 1])
+        );
+    };
+    // The sums of version 0.12.1, last digits included.
+    let sums = [
+        0.1,
+        0.2,
+        0.30000000000000004,
+        0.4,
+        0.5,
+        0.6,
+        0.7,
+        0.7999999999999999,
+        0.8999999999999999,
+        0.9999999999999999,
+    ];
     assert_eq!(
         range(json!({"_range_": [0.1, 1.0, 0.1]})),
-        [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0].map(|v| json!(v))
+        sums.map(|v| json!(v))
     );
+    assert_eq!(
+        range(json!({"_range_": [1234567.1234567, 1234568.1234567, 0.5]})),
+        [1234567.1234567, 1234567.6234567, 1234568.1234567].map(|v| json!(v))
+    );
+    // 0.12.1 stopped at 29.9, because its sum for 30 is 30.000000000000156.
     let long = range(json!({"_range_": [0, 30, 0.1]}));
     assert_eq!(long.len(), 301);
+    assert_eq!(long[299], json!(29.900000000000155));
     assert_eq!(long[300], json!(30.0));
+    let open = json!({"_range_": [0, 30, 0.1], "inclusive": false});
+    assert_eq!(range(open), long[..300]);
+    assert_eq!(range(json!({"_range_": [0, 1.05, 0.5]})).len(), 3);
     let log = |declaration: serde_json::Value| {
         single_sweep(json!([declaration, {"model": "Ridge"}]), "alpha")
     };
-    assert_eq!(
+    close(
         log(json!({"_log_range_": [0.001, 100, 6]})),
-        [0.001, 0.01, 0.1, 1.0, 10.0, 100.0].map(|v| json!(v))
+        &[0.001, 0.01, 0.1, 1.0, 10.0, 100.0],
     );
-    assert_eq!(
-        log(json!({"_log_range_": [0.1, 10, 3]})),
-        [0.1, 1.0, 10.0].map(|v| json!(v))
-    );
+    close(log(json!({"_log_range_": [0.1, 10, 3]})), &[0.1, 1.0, 10.0]);
 }
 
 #[test]
-fn refuses_range_options_that_have_no_effect() {
-    for (declaration, path, key) in [
-        (
-            json!({"_range_": {"from": 1, "to": 5, "count": 2}}),
-            "pipeline[0]._range_",
-            "count",
-        ),
-        (
-            json!({"_range_": {"from": 1, "to": 5, "log": true}}),
-            "pipeline[0]._range_",
-            "log",
-        ),
-        (
-            json!({"_range_": {"from": 1, "start": 2, "to": 5}}),
-            "pipeline[0]._range_",
-            "start",
-        ),
-        (
-            json!({"_log_range_": {"from": 1, "to": 5, "step": 2}}),
-            "pipeline[0]._log_range_",
-            "step",
-        ),
+fn range_options_without_effect_are_accepted() {
+    let values = |declaration: serde_json::Value| {
+        single_sweep(json!([declaration, {"model": "PLSRegression"}]), "k")
+    };
+    let expected = [2, 3, 4].map(|value| json!(value));
+    for range in [
+        json!({"start": 2, "stop": 4, "step": 1, "count": 2}),
+        json!({"from": 2, "to": 4, "log": true}),
+        json!({"from": 1, "start": 2, "to": 4}),
     ] {
-        let refusal = refusal(json!([declaration, {"model": "Ridge"}]));
-        assert_eq!((refusal.path.as_str(), refusal.key.as_str()), (path, key));
+        assert_eq!(values(json!({"_range_": range, "param": "k"})), expected);
     }
     for declaration in [
         json!({"_range_": [1, 5, 1], "inclusive": "no"}),
@@ -950,11 +1015,13 @@ fn grids_and_zips_expand_their_inner_generators() {
         .flat_map(|alpha| [0.1, 0.2].map(|tol| row(json!(alpha), json!(tol))))
         .collect::<Vec<_>>();
     assert_eq!(rows, expected);
-    // A zip stops at its shortest list.
-    let rows = sweep(json!([
-        {"_zip_": {"alpha": {"_or_": [1, 2, 3]}, "tol": [0.1, 0.2]}}, {"model": "Ridge"}
-    ]));
-    assert_eq!(rows, [row(json!(1), json!(0.1)), row(json!(2), json!(0.2))]);
+    let zip = |alpha: serde_json::Value| json!([{"_zip_": {"alpha": alpha, "tol": [0.1, 0.2]}}, {"model": "Ridge"}]);
+    let expected = [row(json!(1), json!(0.1)), row(json!(2), json!(0.2))];
+    assert_eq!(sweep(zip(json!([1, 2]))), expected);
+    assert_eq!(sweep(zip(json!({"_or_": [1, 2]}))), expected);
+    // A shorter list would drop a value.
+    let error = parse(zip(json!([1, 2, 3]))).unwrap_err().to_string();
+    assert!(error.contains("equal lengths"), "{error}");
     // The model axis of a structural grid may be a generator as well.
     let compiled = compile(json!([
         {"_grid_": {"model": ["Ridge"], "alpha": [{"_or_": [1, 2]}]}}
@@ -969,22 +1036,6 @@ fn grids_and_zips_expand_their_inner_generators() {
 }
 
 #[test]
-fn refuses_a_step_keyword_beside_a_side_effect() {
-    assert_refused(
-        json!([{"sources": ["a", "b"], "model": "Ridge"}, {"model": "Lasso"}]),
-        "pipeline[0]",
-        "model",
-        CompatDslRefusalReason::UnconsumedKey,
-    );
-    assert_refused(
-        json!([{"split": "KFold", "n_splits": 3, "model": "Ridge"}, {"model": "Lasso"}]),
-        "pipeline[0]",
-        "model",
-        CompatDslRefusalReason::UnconsumedKey,
-    );
-}
-
-#[test]
 fn refuses_branch_options_as_branch_names() {
     for name in [
         "by_metadata",
@@ -992,7 +1043,7 @@ fn refuses_branch_options_as_branch_names() {
         "by_source",
         "by_filter",
         "parallel",
-        "_or_",
+        "_grid_",
     ] {
         let mut branch = serde_json::Map::new();
         branch.insert(name.to_string(), json!(["SNV"]));
@@ -1006,74 +1057,38 @@ fn refuses_branch_options_as_branch_names() {
 }
 
 #[test]
-fn refuses_two_tuning_declarations() {
-    assert_refused(
-        json!([{"model": "Ridge", "tuning": {"engine": "optuna"}, "finetune_params": {"engine": "optuna"}}]),
-        "pipeline[0]",
-        "finetune_params",
-        CompatDslRefusalReason::UnconsumedKey,
-    );
-}
-
-#[test]
-fn tuning_options_reach_the_controller_or_are_refused() {
-    let tuning = json!({"n_trials": 5, "sampler": "random", "seed": 42, "verbose": 0});
+fn unknown_tuning_options_are_dropped() {
+    let tuning = json!({"n_trials": 5, "sampler": "random", "seed": 42, "pruner": "median"});
     let compiled = compile(json!([{"model": "Ridge", "finetune_params": tuning}]));
-    let node = &compiled.graph.nodes[0];
-    assert!(
-        node.metadata.values().any(|value| value == &tuning),
-        "{:?}",
-        node.metadata
-    );
-    assert_refused(
-        json!([{"model": "Ridge", "finetune_params": {"n_trials": 5, "pruner": "median"}}]),
-        "pipeline[0].finetune_params",
-        "pruner",
-        CompatDslRefusalReason::UnconsumedKey,
+    assert_eq!(
+        compiled.graph.nodes[0].metadata["dsl_tuning"],
+        json!({"n_trials": 5, "sampler": "random"})
     );
 }
 
 #[test]
-fn concat_branches_contain_transforms_only() {
-    let recipe = |kind: &str| {
-        json!({"id": "concat", "steps": [
-            {"kind": "concat_transform", "id": "concat:x", "branches": [
-                {"id": "a", "steps": [{"kind": kind, "id": "transform:a", "operator": "SNV"}]},
-                {"id": "b", "steps": [{"id": "transform:b", "operator": "MSC"}]}
-            ]},
-            {"kind": "model", "id": "model:a", "operator": "Ridge"}
-        ]})
-    };
-    parse(recipe("transform")).unwrap();
-    assert!(parse(recipe("model")).is_err());
-}
-
-#[test]
-fn canonical_steps_refuse_unknown_keys() {
+fn canonical_steps_ignore_unknown_keys_but_not_a_search() {
     let model = json!({"kind": "model", "id": "model:a", "operator": "Ridge"});
-    parse(json!({"id": "strict", "steps": [model]})).unwrap();
-    for key in ["typo", "seed"] {
-        let mut step = model.clone();
-        step[key] = json!([1, 2]);
-        let unconsumed = CompatDslRefusalReason::UnconsumedKey;
-        assert_refused(
-            json!({"id": "strict", "steps": [step]}),
-            "pipeline[0]",
-            key,
-            unconsumed,
-        );
-        let mut root = json!({"id": "strict", "steps": [model]});
-        root[key] = json!(1);
-        assert_refused(root, "$", key, unconsumed);
+    let recipe = |step: &serde_json::Value| json!({"id": "strict", "steps": [step]});
+    let plain = parse(recipe(&model)).unwrap();
+    let mut step = model.clone();
+    step["typo"] = json!([1, 2]);
+    assert_eq!(parse(recipe(&step)).unwrap(), plain);
+    let mut root = recipe(&model);
+    root["typo"] = json!(1);
+    assert_eq!(parse(root).unwrap(), plain);
+    // Version 0.12.1 dropped the search and fitted one Ridge at its default alpha.
+    step["_or_"] = json!([0.25, 4.0]);
+    for recipe in [
+        recipe(&step),
+        json!({"id": "strict", "steps": [
+            {"kind": "branch", "id": "branch:a", "branches": [{"id": "a", "steps": [step]}]}
+        ]}),
+    ] {
+        let refusal = refusal(recipe);
+        assert_eq!(refusal.key, "_or_");
+        assert_eq!(refusal.reason, CompatDslRefusalReason::UnconsumedKey);
     }
-    let mut sweep = model.clone();
-    sweep["_range_"] = json!([1, 2]);
-    assert!(parse(json!({"id": "strict", "steps": [sweep, model]})).is_err());
-    let mut step = model;
-    step["param_generators"] = json!([
-        {"kind": "range", "param": "alpha", "start": 1, "stop": 3, "step": 1, "typo": 1}
-    ]);
-    assert!(parse(json!({"id": "strict", "steps": [step]})).is_err());
 }
 
 #[test]

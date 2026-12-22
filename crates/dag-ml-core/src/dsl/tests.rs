@@ -4105,7 +4105,7 @@ fn refuses_generator_choice_without_prediction_output() {
 #[test]
 fn parses_nirs4all_compat_pipeline_and_fuses_data_generators() {
     let spec = parse_pipeline_dsl_json(
-        br#"{
+            br#"{
   "id": "dsl-nirs4all-compat-fused",
   "pipeline": [
     {"sources": ["nir"]},
@@ -4117,17 +4117,14 @@ fn parses_nirs4all_compat_pipeline_and_fuses_data_generators() {
     {"_chain_": [
       {"_grid_": {"model": ["PLSRegression"], "n_components": [5, 10]}},
       {"_grid_": {"model": ["Ridge"], "alpha": [0.1, 1.0]}},
-      {"_or_": [
-        {"model": "SVR", "params": {"C": 0.001, "gamma": 0.001, "kernel": "rbf"}},
-        {"model": "SVR", "params": {"C": 1.0, "gamma": 1.0, "kernel": "rbf"}}
-      ]}
+      {"_sample_": {"model": "SVR", "distribution": "log_uniform", "from": 0.001, "to": 1.0, "num": 2, "tune": ["C", "gamma"], "kernel": "rbf"}}
     ]},
     {"merge": "all"},
     {"model": "Ridge", "id": "model:meta", "params": {"alpha": 0.5}}
   ]
 }"#,
-    )
-    .unwrap();
+        )
+        .unwrap();
 
     assert_eq!(spec.steps.len(), 2);
     assert_eq!(
@@ -5428,15 +5425,15 @@ fn unmerged_branches_never_resume_on_the_original_input() {
         ),
         (
             json!([branch, {"model":"Ridge", "params":{"alpha":{"_or_":[1,2]}}}]),
-            "refused at `pipeline[1].params.alpha` key `_or_` (nested_generator)",
+            "refused at `pipeline[1].params.alpha` key `_or_`",
         ),
         (
             json!([branch, {"model":"Ridge", "model_params":{"alpha":{"_range_":[1,4,1]}}}]),
-            "refused at `pipeline[1].params.alpha` key `_range_` (nested_generator)",
+            "refused at `pipeline[1].params.alpha` key `_range_`",
         ),
         (
             json!([branch, {"model":"Ridge", "input":"z"}]),
-            "refused at `pipeline[1]` key `input` (unconsumed_key)",
+            "cannot share a model with field `input`",
         ),
         (json!([{"branch":[[model],["MSC"]]}, model]), features),
         (

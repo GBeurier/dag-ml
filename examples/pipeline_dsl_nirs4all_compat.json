@@ -61,16 +61,15 @@
           }
         },
         {
-          "_or_": [
-            {
-              "model": "SVR",
-              "params": {"C": 0.001, "gamma": 0.001, "kernel": "rbf"}
-            },
-            {
-              "model": "SVR",
-              "params": {"C": 1.0, "gamma": 1.0, "kernel": "rbf"}
-            }
-          ]
+          "_sample_": {
+            "model": "SVR",
+            "distribution": "log_uniform",
+            "from": 0.001,
+            "to": 1.0,
+            "num": 2,
+            "tune": ["C", "gamma"],
+            "kernel": "rbf"
+          }
         }
       ]
     },

@@ -649,9 +649,9 @@ pub(crate) fn compile_param_generator_dimension(
             node_id,
             name: name.as_deref(),
             param,
-            start,
-            stop,
-            step,
+            start: *start,
+            stop: *stop,
+            step: *step,
             inclusive: *inclusive,
             count: *count,
         }),
@@ -662,18 +662,14 @@ pub(crate) fn compile_param_generator_dimension(
             stop,
             count,
             base,
-        } => compile_numeric_generator(
+        } => compile_log_range_generator(
             node_id,
             name.as_deref(),
             param,
-            "log_range",
-            numeric_generator_values(
-                node_id,
-                param,
-                "_log_range_",
-                serde_json::json!({"from": start, "to": stop, "num": count, "base": base}),
-            )?,
-            None,
+            *start,
+            *stop,
+            *count,
+            *base,
         ),
         PipelineDslParamGenerator::Grid {
             name,
@@ -742,72 +738,144 @@ pub(crate) struct RangeGeneratorSpec<'a> {
     node_id: &'a NodeId,
     name: Option<&'a str>,
     param: &'a str,
-    start: &'a serde_json::Number,
-    stop: &'a serde_json::Number,
-    step: &'a serde_json::Number,
+    start: f64,
+    stop: f64,
+    step: f64,
     inclusive: bool,
     count: Option<usize>,
 }
 pub(crate) fn compile_range_generator(spec: RangeGeneratorSpec<'_>) -> Result<GenerationDimension> {
-    let mut values = numeric_generator_values(
-        spec.node_id,
-        spec.param,
-        "_range_",
-        serde_json::json!([spec.start, spec.stop, spec.step]),
-    )?;
-    if !spec.inclusive {
-        let bounds = [
-            values.last().and_then(serde_json::Value::as_f64),
-            spec.stop.as_f64(),
-        ];
-        if let ([Some(last), Some(stop)], Some(step)) = (bounds, spec.step.as_f64()) {
-            if (last - stop).abs() <= step.abs() * 1e-9 {
-                values.pop();
-            }
-        }
-    }
-    compile_numeric_generator(
-        spec.node_id,
-        spec.name,
-        spec.param,
-        "range",
-        values,
-        spec.count,
-    )
-}
-/// Values of a numeric generator, as the ordered template defines them.
-fn numeric_generator_values(
-    node_id: &NodeId,
-    param: &str,
-    keyword: &str,
-    spec: serde_json::Value,
-) -> Result<Vec<serde_json::Value>> {
-    template::numeric_values(keyword, spec).map_err(|error| {
-        DagMlError::GraphValidation(format!(
-            "pipeline DSL {keyword} generator for `{node_id}.{param}`: {error}"
-        ))
-    })
-}
-fn compile_numeric_generator(
-    node_id: &NodeId,
-    name: Option<&str>,
-    param: &str,
-    suffix: &str,
-    values: Vec<serde_json::Value>,
-    count: Option<usize>,
-) -> Result<GenerationDimension> {
-    if values.is_empty() {
+    validate_param_name(spec.node_id, spec.param)?;
+    validate_count(spec.node_id, spec.name, spec.count)?;
+    validate_finite(spec.node_id, spec.param, "range start", spec.start)?;
+    validate_finite(spec.node_id, spec.param, "range stop", spec.stop)?;
+    validate_finite(spec.node_id, spec.param, "range step", spec.step)?;
+    if spec.step == 0.0 {
         return Err(DagMlError::GraphValidation(format!(
-            "pipeline DSL {suffix} generator for `{node_id}.{param}` produced no values"
+            "pipeline DSL range generator for `{}.{}` has zero step",
+            spec.node_id, spec.param
         )));
     }
-    let values = values
+    if spec.start < spec.stop && spec.step < 0.0 {
+        return Err(DagMlError::GraphValidation(format!(
+            "pipeline DSL range generator for `{}.{}` steps away from stop",
+            spec.node_id, spec.param
+        )));
+    }
+    if spec.start > spec.stop && spec.step > 0.0 {
+        return Err(DagMlError::GraphValidation(format!(
+            "pipeline DSL range generator for `{}.{}` steps away from stop",
+            spec.node_id, spec.param
+        )));
+    }
+    let mut values = Vec::new();
+    let mut current = spec.start;
+    let mut guard = 0usize;
+    while range_contains(current, spec.stop, spec.step, spec.inclusive) {
+        values.push(
+            if spec.start.fract() == 0.0
+                && spec.step.fract() == 0.0
+                && current.fract() == 0.0
+                && current >= i64::MIN as f64
+                && current < i64::MAX as f64
+            {
+                serde_json::Value::from(current as i64)
+            } else {
+                json_number(current, spec.node_id, spec.param)?
+            },
+        );
+        current += spec.step;
+        guard += 1;
+        if guard > 10_000 {
+            return Err(DagMlError::GraphValidation(format!(
+                "pipeline DSL range generator for `{}.{}` produced more than 10000 values",
+                spec.node_id, spec.param
+            )));
+        }
+    }
+    // The rounding errors of the sums can carry the last value past `stop`: `[0, 30, 0.1]` adds up
+    // to 30.000000000000156.
+    let last = spec.start + guard as f64 * spec.step;
+    let rounding = 2.0 * f64::EPSILON * spec.start.abs().max(spec.stop.abs());
+    if spec.inclusive && (last - spec.stop).abs() <= rounding {
+        values.push(json_number(spec.stop, spec.node_id, spec.param)?);
+    }
+    if values.is_empty() {
+        return Err(DagMlError::GraphValidation(format!(
+            "pipeline DSL range generator for `{}.{}` produced no values",
+            spec.node_id, spec.param
+        )));
+    }
+    let wrapped = values
         .into_iter()
         .map(PipelineDslGeneratorValue::Value)
         .collect::<Vec<_>>();
-    let mut dimension = compile_or_generator(node_id, name, param, &values, count)?;
-    dimension.name = generator_dimension_name(node_id, name, Some(param), suffix);
-    Ok(dimension)
+    compile_or_generator(spec.node_id, spec.name, spec.param, &wrapped, spec.count).map(
+        |mut dimension| {
+            dimension.name =
+                generator_dimension_name(spec.node_id, spec.name, Some(spec.param), "range");
+            dimension
+        },
+    )
+}
+pub(crate) fn compile_log_range_generator(
+    node_id: &NodeId,
+    name: Option<&str>,
+    param: &str,
+    start: f64,
+    stop: f64,
+    count: usize,
+    base: f64,
+) -> Result<GenerationDimension> {
+    validate_param_name(node_id, param)?;
+    validate_finite(node_id, param, "log_range start", start)?;
+    validate_finite(node_id, param, "log_range stop", stop)?;
+    validate_finite(node_id, param, "log_range base", base)?;
+    if start <= 0.0 || stop <= 0.0 {
+        return Err(DagMlError::GraphValidation(format!(
+            "pipeline DSL log_range generator for `{node_id}.{param}` requires positive start and stop"
+        )));
+    }
+    if count == 0 || count > 10_000 {
+        return Err(DagMlError::GraphValidation(format!(
+            "pipeline DSL log_range generator for `{node_id}.{param}` has count=0"
+        )));
+    }
+    if base <= 0.0 || (base - 1.0).abs() < f64::EPSILON {
+        return Err(DagMlError::GraphValidation(format!(
+            "pipeline DSL log_range generator for `{node_id}.{param}` requires base > 0 and != 1"
+        )));
+    }
+    let start_log = start.log(base);
+    let stop_log = stop.log(base);
+    let values = if count == 1 {
+        vec![json_number(start, node_id, param)?]
+    } else {
+        (0..count)
+            .map(|index| {
+                let ratio = index as f64 / (count - 1) as f64;
+                json_number(
+                    if index == 0 {
+                        start
+                    } else if index == count - 1 {
+                        stop
+                    } else {
+                        base.powf(start_log + (stop_log - start_log) * ratio)
+                    },
+                    node_id,
+                    param,
+                )
+            })
+            .collect::<Result<Vec<_>>>()?
+    };
+    let wrapped = values
+        .into_iter()
+        .map(PipelineDslGeneratorValue::Value)
+        .collect::<Vec<_>>();
+    compile_or_generator(node_id, name, param, &wrapped, None).map(|mut dimension| {
+        dimension.name = generator_dimension_name(node_id, name, Some(param), "log_range");
+        dimension
+    })
 }
 pub(crate) fn compile_grid_generator(
     node_id: &NodeId,
@@ -1032,6 +1100,68 @@ pub(crate) fn validate_param_name(node_id: &NodeId, param: &str) -> Result<()> {
     }
     Ok(())
 }
+pub(crate) fn validate_finite(
+    node_id: &NodeId,
+    param: &str,
+    field: &str,
+    value: f64,
+) -> Result<()> {
+    if !value.is_finite() {
+        return Err(DagMlError::GraphValidation(format!(
+            "pipeline DSL {field} for `{node_id}.{param}` must be finite"
+        )));
+    }
+    Ok(())
+}
+pub(crate) fn range_contains(current: f64, stop: f64, step: f64, inclusive: bool) -> bool {
+    let epsilon = step.abs() * 1e-12 + f64::EPSILON;
+    if step > 0.0 {
+        if inclusive {
+            current <= stop + epsilon
+        } else {
+            current < stop - epsilon
+        }
+    } else if inclusive {
+        current >= stop - epsilon
+    } else {
+        current > stop + epsilon
+    }
+}
+pub(crate) fn json_number(value: f64, node_id: &NodeId, param: &str) -> Result<serde_json::Value> {
+    let number = serde_json::Number::from_f64(value).ok_or_else(|| {
+        DagMlError::GraphValidation(format!(
+            "pipeline DSL numeric generator for `{node_id}.{param}` produced a non-finite value"
+        ))
+    })?;
+    Ok(serde_json::Value::Number(canonical_generator_number(
+        number,
+    )))
+}
+/// Normalize a generated numeric value to its JSON round-trip *fixpoint*.
+///
+/// `serde_json`'s shortest-decimal float formatting is not always a round-trip
+/// fixpoint: a value such as `0.010000000000000005` renders to that text, but
+/// re-parsing the text and re-rendering yields `0.010000000000000004`. Generator
+/// choices store the value (fingerprinted by the campaign generation spec, which
+/// is re-parsed from JSON at plan time) and derive the choice label from the same
+/// value at compile time (kept verbatim as a string in the graph that backs the
+/// `search_space_fingerprint`). Without normalization the value drifts by one ULP
+/// of decimal text across the compile→serialize→plan JSON round-trip while the
+/// label string does not, so the two fingerprints disagree and planning rejects
+/// the plan (`search_space_fingerprint does not match campaign generation spec`).
+///
+/// One parse→reserialize→parse pass reaches the fixpoint (verified: a second pass
+/// is a no-op for every value), so canonicalizing here — at the single point that
+/// produces every numeric generator value — makes the value its own round-trip
+/// fixpoint. Both the stored value and the derived label then render identically
+/// no matter how many JSON round-trips the artifact takes, so the graph-side and
+/// campaign-side fingerprints agree. Integer-valued and already-stable decimals
+/// (every `range`/`grid` value in practice) are fixpoints already, so this is a
+/// no-op for them.
+pub(crate) fn canonical_generator_number(number: serde_json::Number) -> serde_json::Number {
+    let rendered = number.to_string();
+    serde_json::from_str::<serde_json::Number>(&rendered).unwrap_or(number)
+}
 pub(crate) fn generator_dimension_name(
     node_id: &NodeId,
     name: Option<&str>,
@@ -1154,29 +1284,24 @@ pub(crate) fn expand_or_generator_sequences(
         })
         .collect::<Result<Vec<_>>>()?;
 
-    // `arrange` comes before `pick`, and `then_pick` before `then_arrange`. The second selection
-    // and the constraints act on selections only, as in the ordered template.
-    let primary = first_selection([(step.arrange, true), (step.pick, false)]);
-    let second = first_selection([(step.then_pick, false), (step.then_arrange, true)]);
-    let constrained = has_constraints(step);
-    let choices = match primary {
-        None => options,
-        Some(primary) => {
-            // `count` caps the final list, after the constraints, so only the last unconstrained
-            // selection may stop early.
-            let limit = |last: bool| step.count.filter(|_| last && !constrained);
-            let mut choices =
-                generated_selections(options, &step.id, primary, limit(second.is_none()))?;
-            if let Some(second) = second {
-                for group in &mut choices {
-                    // A group of one is that option; a larger group is no single option.
-                    group.members = vec![group.members.join(GROUP_SEPARATOR)];
-                }
-                choices = generated_selections(choices, &step.id, second, limit(true))?;
-            }
-            prune_sequences_by_constraints(choices, step)?
+    // `pick` comes before `arrange`, and `then_pick` before `then_arrange`. A second selection
+    // also acts on plain options.
+    let selections = [
+        [(step.pick, false), (step.arrange, true)],
+        [(step.then_pick, false), (step.then_arrange, true)],
+    ];
+    // `count` keeps the first survivors of the constraints. Without constraints it also caps each
+    // selection.
+    let limit = step.count.filter(|_| !has_constraints(step));
+    let mut choices = options;
+    for (stage, rules) in selections.into_iter().enumerate() {
+        match first_selection(rules) {
+            Some(rule) => choices = generated_selections(choices, &step.id, rule, limit)?,
+            None if stage == 0 => choices = truncate_generated_sequences(choices, limit),
+            None => {}
         }
-    };
+    }
+    let choices = prune_sequences_by_constraints(choices, step)?;
     // The fixed model tail terminates each survivor. It is appended last, so it is no option of
     // the constraints.
     Ok(append_generator_tail(
@@ -1184,8 +1309,6 @@ pub(crate) fn expand_or_generator_sequences(
         step,
     ))
 }
-/// Separator that no branch id contains.
-const GROUP_SEPARATOR: &str = "\u{1f}";
 type SelectionRule = (PipelineDslSelectionSpec, bool);
 fn first_selection(rules: [(Option<PipelineDslSelectionSpec>, bool); 2]) -> Option<SelectionRule> {
     rules

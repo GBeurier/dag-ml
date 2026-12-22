@@ -96,6 +96,38 @@ pub(crate) fn emit_mixed_join_omission(join: &str, producer: &str, metric: &str)
     warn!("mixed join {join} omits {producer} without complete inner {metric} evidence");
 }
 
+/// Report a key of a compatibility recipe that the structural lowering ignores or passes on as it
+/// is. The path and the key are identifiers; the value is never emitted.
+pub(crate) fn emit_compat_dsl_warning(path: &str, key: &str, effect: &str) {
+    let collected = COMPAT_DSL_WARNINGS.with_borrow_mut(|warnings| {
+        warnings
+            .as_mut()
+            .map(|warnings| warnings.push([path, key, effect].map(str::to_string)))
+            .is_some()
+    });
+    if collected {
+        return;
+    }
+    warn!(
+        path = path,
+        key = key,
+        "nirs4all-compatible DSL key `{key}` at `{path}`: {effect}"
+    );
+}
+
+thread_local! {
+    static COMPAT_DSL_WARNINGS: std::cell::RefCell<Option<Vec<[String; 3]>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run `lower` and return its compatibility warnings (path, key, effect) instead of logging them.
+pub(crate) fn collect_compat_dsl_warnings<T>(lower: impl FnOnce() -> T) -> (T, Vec<[String; 3]>) {
+    let previous = COMPAT_DSL_WARNINGS.replace(Some(Vec::new()));
+    let result = lower();
+    let warnings = COMPAT_DSL_WARNINGS.replace(previous);
+    (result, warnings.unwrap_or_default())
+}
+
 /// Report rejected-provider cleanup failures using stable taxonomy only.
 /// Host error messages may contain sensitive values and are never emitted.
 pub(crate) fn emit_provider_release_failure(error: &crate::DagMlError) {

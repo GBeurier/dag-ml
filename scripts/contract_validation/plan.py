@@ -786,13 +786,8 @@ def validate_pipeline_dsl_fixture(value: Any, label: str) -> None:
     )
     require(isinstance(chain, list), f"{label}._chain_ must be an array")
     chain_keys = {key for step in chain if isinstance(step, dict) for key in step}
-    # `_sample_` is refused by the structural lowering; the ordered template owns sampling.
-    for expected in ("_grid_", "_or_"):
+    for expected in ("_grid_", "_sample_"):
         require(expected in chain_keys, f"{label}._chain_ must exercise `{expected}`")
-    require(
-        "_sample_" not in chain_keys,
-        f"{label}._chain_ must not use `_sample_`, which the structural lowering refuses",
-    )
 
 
 def validate_leakage_policy(value: Any, label: str) -> None:

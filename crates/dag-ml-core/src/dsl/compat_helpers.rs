@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::generation::template::{self, DEFERRED_PREPROCESSING};
+use crate::observability::emit_compat_dsl_warning;
 
 pub(crate) fn optional_root_field<T>(
     root: Option<&serde_json::Map<String, serde_json::Value>>,
@@ -100,14 +101,8 @@ pub(crate) const COMPAT_GENERATOR_KEYWORDS: [&str; 8] = [
     "_sample_",
     "_cartesian_",
 ];
-/// Modifiers the ordered template reads beside a generator keyword.
-const COMPAT_GENERATOR_MODIFIERS: [&str; 13] = [
-    "param",
-    "count",
-    "_seed_",
-    "_weights_",
-    "_tags_",
-    "_metadata_",
+/// Generator keys that choose which pipelines run.
+const COMPAT_SELECTION_KEYS: [&str; 7] = [
     "pick",
     "arrange",
     "then_pick",
@@ -191,43 +186,62 @@ pub(crate) fn compat_refusal(
         detail,
     }))
 }
-/// A JSON parse error. An unknown field is a typed refusal, like an unread key of a
-/// compatibility step.
-pub(crate) fn unknown_field_refusal(
-    path: &str,
-    construct: &str,
-    error: &serde_json::Error,
-) -> DagMlError {
-    let detail = format!("failed to parse {construct} at {path}: {error}");
-    let message = error.to_string();
-    let unknown = message
-        .strip_prefix("unknown field `")
-        .and_then(|rest| rest.split_once('`'));
-    match unknown {
-        Some((key, _)) => compat_refusal(path, key, CompatDslRefusalReason::UnconsumedKey, detail),
-        None => DagMlError::GraphValidation(detail),
+/// Refuse a generator key in a canonical step: the parser drops unknown keys, so the model would
+/// run without its search.
+pub(crate) fn refuse_lost_searches(value: &serde_json::Value, path: &str) -> Result<()> {
+    match value {
+        serde_json::Value::Array(values) => {
+            for (index, value) in values.iter().enumerate() {
+                refuse_lost_searches(value, &format!("{path}[{index}]"))?;
+            }
+        }
+        serde_json::Value::Object(object) => {
+            if let Some(key) = object
+                .keys()
+                .find(|key| COMPAT_GENERATOR_KEYWORDS.contains(&key.as_str()))
+            {
+                return Err(compat_refusal(
+                    path,
+                    key,
+                    CompatDslRefusalReason::UnconsumedKey,
+                    format!("a canonical step does not run `{key}`; use `param_generators`"),
+                ));
+            }
+            for key in ["steps", "branches", "stages"] {
+                if let Some(nested) = object.get(key) {
+                    refuse_lost_searches(nested, &format!("{path}.{key}"))?;
+                }
+            }
+        }
+        _ => {}
     }
+    Ok(())
 }
+/// The options of `tuning` and `finetune_params` that the lowering keeps.
+const TUNING_KEYS: [&str; 8] = [
+    "n_trials",
+    "approach",
+    "eval_mode",
+    "sampler",
+    "metric",
+    "model_params",
+    "train_params",
+    "metadata",
+];
 /// The tuning of a step, written as `tuning` or `finetune_params`.
 pub(crate) fn compat_tuning(
     object: &serde_json::Map<String, serde_json::Value>,
     path: &str,
 ) -> Result<Option<PipelineDslTuningSpec>> {
-    let (key, tuning) = match (object.get("tuning"), object.get("finetune_params")) {
-        (Some(_), Some(_)) => {
-            return Err(compat_refusal(
-                path,
-                "finetune_params",
-                CompatDslRefusalReason::UnconsumedKey,
-                "`tuning` and `finetune_params` both declare the tuning of this step".to_string(),
-            ))
+    for name in ["tuning", "finetune_params"] {
+        if let Some(options) = object.get(name).and_then(serde_json::Value::as_object) {
+            for (key, _) in unread_keys(options, &TUNING_KEYS) {
+                emit_compat_dsl_warning(&format!("{path}.{name}"), key, "the option is not used");
+            }
         }
-        (Some(tuning), None) => ("tuning", tuning),
-        (None, Some(tuning)) => ("finetune_params", tuning),
-        (None, None) => return Ok(None),
-    };
-    serde_json::from_value(tuning.clone())
-        .map_err(|error| unknown_field_refusal(&format!("{path}.{key}"), key, &error))
+    }
+    let finetune = optional_object_field(object, "finetune_params")?;
+    Ok(optional_object_field(object, "tuning")?.or(finetune))
 }
 /// Refuse the stochastic generator `key` at `path`: the ordered template owns its sampling.
 pub(crate) fn compat_stochastic_refusal(path: &str, key: &str) -> DagMlError {
@@ -240,48 +254,130 @@ pub(crate) fn compat_stochastic_refusal(path: &str, key: &str) -> DagMlError {
         ),
     )
 }
-/// Refuse the first key of `object` that the structural lowering does not read, so no
-/// nirs4all key is silently dropped. Comment keys are always ignored.
-pub(crate) fn refuse_unconsumed_keys(
+/// Refuse the first key of `object` that `construct` does not read.
+pub(crate) fn refuse_unread_keys(
     object: &serde_json::Map<String, serde_json::Value>,
     consumed: &[&str],
     path: &str,
     construct: &str,
 ) -> Result<()> {
-    let Some(key) = object
-        .keys()
-        .map(String::as_str)
-        .find(|key| !consumed.contains(key) && !COMPAT_COMMENT_KEYS.contains(key))
-    else {
-        return Ok(());
-    };
+    match unread_keys(object, consumed).next() {
+        Some((key, _)) => Err(compat_refusal(
+            path,
+            key,
+            CompatDslRefusalReason::UnconsumedKey,
+            format!("{construct} does not read `{key}`"),
+        )),
+        None => Ok(()),
+    }
+}
+/// Log every key of `object` that the structural lowering does not read. Such a key has no
+/// effect. A search, a selection or a second operator is refused instead: without it, the scores
+/// would belong to pipelines that the recipe does not ask for.
+pub(crate) fn warn_unread_keys(
+    object: &serde_json::Map<String, serde_json::Value>,
+    consumed: &[&str],
+    path: &str,
+    construct: &str,
+) -> Result<()> {
     let is_generator = object
         .keys()
         .any(|key| COMPAT_GENERATOR_KEYWORDS.contains(&key.as_str()));
-    if is_generator && COMPAT_STOCHASTIC_KEYS.contains(&key) {
-        return Err(compat_stochastic_refusal(path, key));
+    for (key, value) in unread_keys(object, consumed) {
+        // One option at a time is what a generator without a selection runs too.
+        let selects = is_generator
+            && COMPAT_SELECTION_KEYS.contains(&key.as_str())
+            && value.as_u64() != Some(1);
+        let operates = !matches!(construct, "pipeline root" | "range")
+            && key != "kind"
+            && COMPAT_STEP_KEYWORDS.contains(&key.as_str());
+        if operates {
+            return Err(second_operator_refusal(path, key));
+        }
+        if selects || COMPAT_GENERATOR_KEYWORDS.contains(&key.as_str()) {
+            return Err(compat_refusal(
+                path,
+                key,
+                CompatDslRefusalReason::UnconsumedKey,
+                format!(
+                    "the structural {construct} lowering does not run `{key}` here; expand the recipe with the ordered template (profile ordered-python-v1) first"
+                ),
+            ));
+        }
     }
-    let detail = if COMPAT_GENERATOR_KEYWORDS.contains(&key)
-        || COMPAT_GENERATOR_MODIFIERS.contains(&key)
-    {
-        format!(
-            "generator key `{key}` beside a {construct} step is not read by the structural lowering; expand the recipe with the ordered template (profile ordered-python-v1) first"
-        )
-    } else {
-        format!(
-            "key `{key}` is not read by the structural {construct} lowering and would be dropped"
-        )
-    };
-    Err(compat_refusal(
+    for (key, _) in unread_keys(object, consumed) {
+        emit_compat_dsl_warning(path, key, "the key has no effect");
+    }
+    Ok(())
+}
+pub(crate) fn second_operator_refusal(path: &str, key: &str) -> DagMlError {
+    compat_refusal(
         path,
         key,
         CompatDslRefusalReason::UnconsumedKey,
-        detail,
-    ))
+        format!(
+            "a step runs one operator, so `{key}` would be lost here; write it as its own step"
+        ),
+    )
 }
-/// Refuse a generator keyword anywhere inside a value the structural lowering passes on opaquely
-/// (operator, parameters, split parameters): it would reach the controller unexpanded. The one
-/// exception is the transfer operator's own search, which the ordered template defers too.
+
+/// The keys beside `model` that nirs4all applies as parameters of the model, for example
+/// `{"model": "PLSRegression", "n_components": 5}`. They win over `params`.
+pub(crate) fn model_sibling_params(
+    object: &serde_json::Map<String, serde_json::Value>,
+    generated: bool,
+) -> impl Iterator<Item = (&String, &serde_json::Value)> {
+    let has_model = object.contains_key("model");
+    object.iter().filter(move |(key, _)| {
+        let key = key.as_str();
+        let reserved = key.starts_with('_')
+            || (generated && matches!(key, "param" | "count" | "inclusive"))
+            || COMPAT_OPERATOR_STEP_KEYS.contains(&key)
+            || COMPAT_COMMENT_KEYS.contains(&key)
+            || COMPAT_STEP_KEYWORDS.contains(&key)
+            || compat_param_aliases("model").contains(&key)
+            // Options of a nirs4all model step.
+            || matches!(
+                key,
+                "class"
+                    | "refit_params"
+                    | "fit_inputs"
+                    | "steps"
+                    | "fit_on_all"
+                    | "force_layout"
+                    | "na_policy"
+                    | "fill_value"
+            );
+        has_model && !reserved
+    })
+}
+
+/// Refuse `refit_params` that would change the final model: nothing applies them here.
+/// `verbose` and `use_all_partitions` do not change it.
+pub(crate) fn refuse_refit_params(
+    object: &serde_json::Map<String, serde_json::Value>,
+    path: &str,
+) -> Result<()> {
+    let changes = object
+        .get("refit_params")
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|params| {
+            params
+                .keys()
+                .any(|key| !matches!(key.as_str(), "verbose" | "use_all_partitions"))
+        });
+    if changes {
+        return Err(compat_refusal(
+            path,
+            "refit_params",
+            CompatDslRefusalReason::UnconsumedKey,
+            "the final model would be fitted without these parameters".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Refuse a generator inside a model or its parameters: the search would not run.
 pub(crate) fn refuse_nested_generators(value: &serde_json::Value, path: &str) -> Result<()> {
     match value {
         serde_json::Value::Object(object) => {
@@ -292,26 +388,62 @@ pub(crate) fn refuse_nested_generators(value: &serde_json::Value, path: &str) ->
                 return Err(compat_refusal(
                     path,
                     key,
-                    CompatDslRefusalReason::NestedGenerator,
+                    CompatDslRefusalReason::UnconsumedKey,
                     format!(
-                        "generator `{key}` inside an opaque value would reach the controller unexpanded; expand the recipe with the ordered template (profile ordered-python-v1) first"
+                        "the model would receive generator `{key}` unexpanded; expand the recipe with the ordered template (profile ordered-python-v1) first"
                     ),
                 ));
             }
+            object
+                .iter()
+                .filter(|(key, _)| *key != DEFERRED_PREPROCESSING)
+                .try_for_each(|(key, item)| {
+                    refuse_nested_generators(item, &format!("{path}.{key}"))
+                })
+        }
+        serde_json::Value::Array(items) => {
+            items.iter().enumerate().try_for_each(|(index, item)| {
+                refuse_nested_generators(item, &format!("{path}[{index}]"))
+            })
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Keys of `object` outside `consumed`, comments excepted.
+fn unread_keys<'a>(
+    object: &'a serde_json::Map<String, serde_json::Value>,
+    consumed: &'a [&'a str],
+) -> impl Iterator<Item = (&'a String, &'a serde_json::Value)> {
+    object.iter().filter(move |(key, _)| {
+        !consumed.contains(&key.as_str()) && !COMPAT_COMMENT_KEYS.contains(&key.as_str())
+    })
+}
+/// Log every generator keyword inside a value that the structural lowering passes on as it is
+/// (operator, parameters, split parameters): the controller receives it unexpanded. The transfer
+/// operator reads its own search.
+pub(crate) fn warn_nested_generators(value: &serde_json::Value, path: &str) {
+    match value {
+        serde_json::Value::Object(object) => {
             for (key, item) in object {
-                if key != DEFERRED_PREPROCESSING {
-                    refuse_nested_generators(item, &format!("{path}.{key}"))?;
+                if COMPAT_GENERATOR_KEYWORDS.contains(&key.as_str()) {
+                    emit_compat_dsl_warning(
+                        path,
+                        key,
+                        "the controller receives this generator unexpanded",
+                    );
+                } else if key != DEFERRED_PREPROCESSING {
+                    warn_nested_generators(item, &format!("{path}.{key}"));
                 }
             }
         }
         serde_json::Value::Array(items) => {
             for (index, item) in items.iter().enumerate() {
-                refuse_nested_generators(item, &format!("{path}[{index}]"))?;
+                warn_nested_generators(item, &format!("{path}[{index}]"));
             }
         }
         _ => {}
     }
-    Ok(())
 }
 /// The object keys that may hold the operator of a `keyword` step. A plain operator object
 /// (`class`/`function`/`ref`/`type`) is used when none is present.
@@ -747,7 +879,7 @@ pub(crate) fn compat_merge(
         }
     };
     let inner_path = format!("{path}.merge");
-    refuse_unconsumed_keys(
+    warn_unread_keys(
         inner,
         &[
             "mode",
@@ -903,13 +1035,24 @@ fn compat_merge_branches(
             .collect::<Result<_>>()
             .map(Some),
         serde_json::Value::Object(object) if object.contains_key("branches") => {
-            refuse_unconsumed_keys(object, &["branches"], path, "merge")?;
+            warn_unread_keys(object, &["branches"], path, "merge")?;
             compat_merge_branches(&object["branches"], branch, path)
         }
         _ => Err(DagMlError::GraphValidation(format!(
             "{path} must be `all`, a non-empty list of branches or a mapping with `branches`"
         ))),
     }
+}
+/// True for the shorthand forms of a model step.
+pub(crate) fn is_compat_model_value(value: &serde_json::Value) -> bool {
+    value.get("kind").is_none()
+        && (value.get("model").is_some()
+            || (compat_plain_operator_kind(value) == CompatPlainOperatorKind::Model
+                && value.as_object().is_none_or(|object| {
+                    !object
+                        .keys()
+                        .any(|key| COMPAT_STEP_KEYWORDS.contains(&key.as_str()))
+                })))
 }
 /// Replace the positions in a merge of named branches by the branch names. A position follows the
 /// written order, which the lowering does not keep: it sorts the keys of every object.
@@ -1036,11 +1179,11 @@ fn compat_prediction_selector(
     let object = item.as_object().ok_or_else(|| {
         DagMlError::GraphValidation(format!("{path} must be a mapping like the other entries"))
     })?;
-    refuse_unconsumed_keys(
+    refuse_unread_keys(
         object,
         &["branch", "select", "metric", "aggregate", "weight_metric"],
         path,
-        "prediction selector",
+        "a prediction selector",
     )?;
     let reference = object
         .get("branch")
@@ -1260,19 +1403,24 @@ pub(crate) fn generator_step_has_prediction(generator: &PipelineDslGeneratorStep
         || generator.tail.iter().any(step_has_prediction)
 }
 /// Turn a data-only generator into stages of the fused cartesian generator. The fused generator
-/// enumerates every stage combination, so a generator whose selection, cap or constraints would be
-/// lost is refused.
+/// enumerates every stage combination, so a generator whose selection or constraints would be lost
+/// is refused. A `count` caps the search only: every combination runs without it.
 pub(crate) fn generator_to_cartesian_stages(
     generator: PipelineDslGeneratorStep,
     path: &str,
 ) -> Result<Vec<PipelineDslGeneratorStage>> {
-    let constraints = generator.constraints.as_ref();
+    let selects = generator.pick.is_some() || generator.arrange.is_some();
+    // Constraints compare the options of one selection; a single option always satisfies them.
+    let single_option = generator.mode == PipelineDslGeneratorMode::Or && !selects;
+    let constraints = generator.constraints.as_ref().filter(|_| !single_option);
+    if single_option && generator.constraints.is_some() {
+        emit_compat_dsl_warning(path, "constraints", "each pipeline holds a single option");
+    }
     let dropped = [
         ("pick", generator.pick.is_some()),
         ("arrange", generator.arrange.is_some()),
         ("then_pick", generator.then_pick.is_some()),
         ("then_arrange", generator.then_arrange.is_some()),
-        ("count", generator.count.is_some()),
         ("_mutex_", constraints.is_some_and(|c| !c.mutex.is_empty())),
         (
             "_requires_",
@@ -1293,6 +1441,9 @@ pub(crate) fn generator_to_cartesian_stages(
                 generator.id
             ),
         ));
+    }
+    if generator.count.is_some() {
+        emit_compat_dsl_warning(path, "count", "every option runs with the following model");
     }
     match generator.mode {
         PipelineDslGeneratorMode::Cartesian => Ok(generator.stages),
@@ -1401,25 +1552,25 @@ fn compat_swept_param(
 ) -> Result<String> {
     Ok(optional_object_field(object, "param")?.unwrap_or_else(|| default.to_string()))
 }
-/// Read a number of a range mapping under the ordered-template name or its structural alias.
+/// Read a number of a range mapping under one of its names. The last name wins, as in published
+/// releases.
 fn compat_range_number(
     spec: &serde_json::Map<String, serde_json::Value>,
     names: &[&str],
     path: &str,
 ) -> Result<Option<serde_json::Number>> {
-    let mut present = names.iter().filter(|name| spec.contains_key(**name));
+    let mut present = names
+        .iter()
+        .rev()
+        .copied()
+        .filter(|name| spec.contains_key(*name));
     let Some(name) = present.next() else {
         return Ok(None);
     };
-    if let Some(other) = present.next() {
-        return Err(compat_refusal(
-            path,
-            other,
-            CompatDslRefusalReason::UnconsumedKey,
-            format!("`{name}` and `{other}` name the same number"),
-        ));
+    for other in present {
+        emit_compat_dsl_warning(path, other, "another name of the same number is used");
     }
-    match &spec[*name] {
+    match &spec[name] {
         serde_json::Value::Number(number) => Ok(Some(number.clone())),
         _ => Err(DagMlError::GraphValidation(format!(
             "{path}.{name} must be numeric"
@@ -1450,7 +1601,7 @@ fn compat_range_spec(
             .collect::<Result<Vec<_>>>()?,
         serde_json::Value::Object(spec) => {
             let names = [&["from", "start", "to", "stop"], third, optional].concat();
-            refuse_unconsumed_keys(spec, &names, path, "range")?;
+            warn_unread_keys(spec, &names, path, "range")?;
             vec![
                 compat_range_number(spec, &["from", "start"], path)?,
                 compat_range_number(spec, &["to", "stop"], path)?,
@@ -1473,18 +1624,24 @@ fn compat_range_spec(
     };
     Ok((bound("from")?, bound("to")?, numbers.next().flatten()))
 }
+fn finite_number(number: serde_json::Number, path: &str) -> Result<f64> {
+    number
+        .as_f64()
+        .ok_or_else(|| DagMlError::GraphValidation(format!("{path} bound is not finite")))
+}
 pub(crate) fn compat_range_generator(
     value: &serde_json::Value,
     object: &serde_json::Map<String, serde_json::Value>,
     path: &str,
 ) -> Result<PipelineDslParamGenerator> {
-    let (start, stop, step) = compat_range_spec(value, &["step"], &[], &format!("{path}._range_"))?;
+    let path = format!("{path}._range_");
+    let (start, stop, step) = compat_range_spec(value, &["step"], &[], &path)?;
     Ok(PipelineDslParamGenerator::Range {
         name: optional_object_field(object, "name")?,
         param: compat_swept_param(object, "n_components")?,
-        start,
-        stop,
-        step: step.unwrap_or_else(|| 1.into()),
+        start: finite_number(start, &path)?,
+        stop: finite_number(stop, &path)?,
+        step: step.map_or(Ok(1.0), |step| finite_number(step, &path))?,
         inclusive: optional_object_field(object, "inclusive")?.unwrap_or(true),
         count: optional_object_field(object, "count")?,
     })
@@ -1496,11 +1653,6 @@ pub(crate) fn compat_log_range_generator(
 ) -> Result<PipelineDslParamGenerator> {
     let path = format!("{path}._log_range_");
     let (start, stop, count) = compat_range_spec(value, &["num", "count"], &["base"], &path)?;
-    let float = |number: serde_json::Number| {
-        number
-            .as_f64()
-            .ok_or_else(|| DagMlError::GraphValidation(format!("{path} bound is not finite")))
-    };
     let count = match (count, value.is_array()) {
         (Some(count), _) => deserialize_value(serde_json::Value::Number(count), &path)?,
         // The ordered template gives a mapping ten values unless it declares `num`.
@@ -1514,8 +1666,8 @@ pub(crate) fn compat_log_range_generator(
     Ok(PipelineDslParamGenerator::LogRange {
         name: optional_object_field(object, "name")?,
         param: compat_swept_param(object, "alpha")?,
-        start: float(start)?,
-        stop: float(stop)?,
+        start: finite_number(start, &path)?,
+        stop: finite_number(stop, &path)?,
         count,
         base: value
             .get("base")
@@ -1542,7 +1694,7 @@ pub(crate) fn compat_grid_param_generator(
             let mut axis_values = Vec::new();
             for row in compat_mapping_rows("_grid_", &axis, path)? {
                 for value in row.into_values() {
-                    refuse_nested_generators(&value, &format!("{path}._grid_.{key}"))?;
+                    warn_nested_generators(&value, &format!("{path}._grid_.{key}"));
                     axis_values.push(PipelineDslGeneratorValue::Value(value));
                 }
             }
@@ -1559,12 +1711,22 @@ pub(crate) fn compat_zip_variants(
     value: &serde_json::Value,
     path: &str,
 ) -> Result<Vec<PipelineDslVariantChoice>> {
+    // The ordered template stops at the shortest list, which would drop values without a word.
+    let mut length = None;
+    for (key, values) in value.as_object().into_iter().flatten() {
+        let column = compat_mapping_rows("_zip_", &serde_json::json!({ key: values }), path)?.len();
+        if *length.get_or_insert(column) != column {
+            return Err(DagMlError::GraphValidation(format!(
+                "{path}._zip_ arrays must have equal lengths"
+            )));
+        }
+    }
     compat_mapping_rows("_zip_", value, path)?
         .into_iter()
         .enumerate()
         .map(|(index, row)| {
             for (key, value) in &row {
-                refuse_nested_generators(value, &format!("{path}._zip_.{key}"))?;
+                warn_nested_generators(value, &format!("{path}._zip_.{key}"));
             }
             Ok(PipelineDslVariantChoice {
                 label: format!("zip{index}"),
@@ -1573,4 +1735,135 @@ pub(crate) fn compat_zip_variants(
             })
         })
         .collect()
+}
+/// Rows of a structural `_sample_`: an even grid that includes both ends, on a linear or a
+/// logarithmic scale. The ordered template draws random values instead.
+pub(crate) fn compat_sample_rows(
+    object: &serde_json::Map<String, serde_json::Value>,
+    path: &str,
+) -> Result<Vec<BTreeMap<String, serde_json::Value>>> {
+    let param_names = if let Some(param) = object.get("param").and_then(serde_json::Value::as_str) {
+        vec![param.to_string()]
+    } else if let Some(tune) = object.get("tune").and_then(serde_json::Value::as_array) {
+        let params = tune
+            .iter()
+            .map(|value| {
+                value.as_str().map(str::to_string).ok_or_else(|| {
+                    DagMlError::GraphValidation(format!(
+                        "{path}._sample_.tune entries must be strings"
+                    ))
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if params.is_empty() {
+            return Err(DagMlError::GraphValidation(format!(
+                "{path}._sample_.tune cannot be empty"
+            )));
+        }
+        params
+    } else {
+        return Err(DagMlError::GraphValidation(format!(
+            "{path}._sample_ requires `param` or `tune` for deterministic JSON lowering"
+        )));
+    };
+    let from = json_f64(
+        object
+            .get("from")
+            .ok_or_else(|| DagMlError::GraphValidation(format!("{path}._sample_ lacks from")))?,
+        path,
+        "from",
+    )?;
+    let to = json_f64(
+        object
+            .get("to")
+            .ok_or_else(|| DagMlError::GraphValidation(format!("{path}._sample_ lacks to")))?,
+        path,
+        "to",
+    )?;
+    let count = object
+        .get("num")
+        .or_else(|| object.get("count"))
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| DagMlError::GraphValidation(format!("{path}._sample_ lacks num/count")))?
+        .try_into()
+        .map_err(|_| DagMlError::GraphValidation(format!("{path} count exceeds usize")))?;
+    if count == 0 || count > 10_000 {
+        return Err(DagMlError::GraphValidation(format!(
+            "{path}._sample_ count cannot be zero"
+        )));
+    }
+    let distribution = object
+        .get("distribution")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("uniform");
+    if distribution == "log_uniform" && (from <= 0.0 || to <= 0.0) {
+        return Err(DagMlError::GraphValidation(format!(
+            "{path}._sample_ log_uniform requires positive from/to"
+        )));
+    }
+    (0..count)
+        .map(|index| {
+            let ratio = if count == 1 {
+                0.0
+            } else {
+                index as f64 / (count - 1) as f64
+            };
+            let sampled = match distribution {
+                "uniform" => from + (to - from) * ratio,
+                "log_uniform" => {
+                    let start = from.log10();
+                    let stop = to.log10();
+                    10f64.powf(start + (stop - start) * ratio)
+                }
+                other => {
+                    return Err(DagMlError::GraphValidation(format!(
+                        "{path}._sample_ unsupported deterministic distribution `{other}`"
+                    )));
+                }
+            };
+            let sampled = if index == 0 {
+                from
+            } else if index == count - 1 {
+                to
+            } else {
+                sampled
+            };
+            let mut row = BTreeMap::new();
+            let value = serde_json::Value::Number(
+                serde_json::Number::from_f64(sampled).ok_or_else(|| {
+                    DagMlError::GraphValidation(format!(
+                        "{path}._sample_ produced non-finite value"
+                    ))
+                })?,
+            );
+            for param in &param_names {
+                row.insert(param.clone(), value.clone());
+            }
+            Ok(row)
+        })
+        .collect()
+}
+pub(crate) fn compat_sample_variants(
+    value: &serde_json::Value,
+    path: &str,
+) -> Result<Vec<PipelineDslVariantChoice>> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| DagMlError::GraphValidation(format!("{path}._sample_ must be an object")))?;
+    compat_sample_rows(object, path)?
+        .into_iter()
+        .enumerate()
+        .map(|(index, params)| {
+            Ok(PipelineDslVariantChoice {
+                label: format!("sample{index}"),
+                params,
+                value: None,
+            })
+        })
+        .collect()
+}
+pub(crate) fn json_f64(value: &serde_json::Value, path: &str, field: &str) -> Result<f64> {
+    value
+        .as_f64()
+        .ok_or_else(|| DagMlError::GraphValidation(format!("{path}.{field} must be numeric")))
 }

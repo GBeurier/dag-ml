@@ -358,19 +358,7 @@ fn rows<T>(len: usize, limit: Option<usize>, row: impl Fn(usize) -> Result<T>) -
 }
 
 // The structural lowering reads the deterministic generators through the functions below, so
-// both routes share one definition of ranges, products, selections and constraints.
-
-/// Values of a `_range_` or a `_log_range_`.
-pub(crate) fn numeric_values(
-    keyword: &str,
-    spec: serde_json::Value,
-) -> Result<Vec<serde_json::Value>> {
-    let spec = serde_json::from_value(spec).map_err(|error| error.to_string())?;
-    let plan = numeric::build(keyword, &spec, 0, None)?;
-    rows(plan.len, None, |index| {
-        serde_json::to_value(plan.at(index)?.0).map_err(|error| error.to_string())
-    })
-}
+// both routes share one definition of products, selections and constraints.
 
 /// Parameter rows of a `_grid_` or a `_zip_`, with its nested generators expanded. The caller
 /// refuses the sampling keys, which need a seed.
@@ -378,19 +366,26 @@ pub(crate) fn mapping_rows(
     keyword: &str,
     spec: &serde_json::Value,
 ) -> Result<Vec<serde_json::Map<String, serde_json::Value>>> {
+    choices(&serde_json::json!({ keyword: spec }))?
+        .into_iter()
+        .map(|choice| match choice {
+            serde_json::Value::Object(row) => Ok(row),
+            other => Err(format!("{keyword} row is not a mapping: {other}")),
+        })
+        .collect()
+}
+
+/// Every value of an unseeded template, in order. The caller refuses the sampling keys.
+pub(crate) fn choices(template: &serde_json::Value) -> Result<Vec<serde_json::Value>> {
     let template = OrderedTemplate::compile(TemplateSpec {
         profile: ORDERED_PYTHON_V1.to_owned(),
-        template: serde_json::from_value(serde_json::json!({ keyword: spec }))
-            .map_err(|error| error.to_string())?,
+        template: serde_json::from_value(template.clone()).map_err(|error| error.to_string())?,
         constraint_key: None,
         seed: None,
         entropy: 0,
     })?;
     rows(template.len(), None, |index| {
-        match serde_json::to_value(template.root.at(index)?.0).map_err(|error| error.to_string())? {
-            serde_json::Value::Object(row) => Ok(row),
-            other => Err(format!("{keyword} row is not a mapping: {other}")),
-        }
+        serde_json::to_value(template.root.at(index)?.0).map_err(|error| error.to_string())
     })
 }
 

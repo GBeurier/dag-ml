@@ -98,24 +98,27 @@ JSON with seeded draws, weighted choices, exclusions and paged results.
 Every occurrence has an independent ordinal, even when values coincide.
 Python, the CLI, R, WebAssembly and MATLAB/Octave use the same Rust plan.
 
-The nirs4all-compatible structural lowering no longer drops keys it does not
-read. It refuses them with the typed `validation/compat_dsl_refused` error,
-code `(0, 7)`, which names the JSON path and the key. Recipes that previously
-compiled with a silent loss now fail, for example a sibling `_or_` with
-`param` beside `model`. So do `_sample_`, which used to become an
-endpoint-inclusive grid, and `count`, `_seed_` or `_weights_` on generators,
-which used to truncate or be ignored. Generator keywords inside parameter
-values and data-only generators whose selection or constraints a fused model
-would drop are also refused. Expand these recipes with the ordered template
-first.
+The nirs4all-compatible structural lowering no longer loses a search or a
+selection. It refuses them with the typed `validation/compat_dsl_refused` error,
+code `(0, 7)`, which names the JSON path and the key: for example a sibling
+`_or_` with `param` beside `model`, which trained one model with its default
+value, or a selection of transforms that a following model would drop. Expand
+these recipes with the ordered template first. A second operator in one step, a
+generator inside a model and `refit_params` that change the final model are
+refused too. A key beside `model`, such as `n_components`, is now a parameter of
+the model, as in `nirs4all.run`; it used to be ignored. A key that has no effect
+is still accepted, now with a warning in the log. A single step that is an option of an
+`_or_`, a branch or a `step` now runs its own `_range_`, like the same step in a
+list.
 
 Structural parameter grids now use the generator rules of the ordered template,
 so both routes give the same variants. A recipe changes in these cases:
 
-- `_requires_` needs every other member of its group, `_exclude_` removes
-  exactly the listed set, and constraints apply to selections only.
+- `_requires_` needs every other member of its group, and `_exclude_` removes
+  exactly the listed set.
 - Ranges accept floating bounds and `{from, to, step}`. Log ranges accept
-  `{from, to, num, base}`. Computed values are rounded to 12 significant digits.
+  `{from, to, num, base}`. A range no longer loses its last value to the
+  rounding of its sums: `[0, 30, 0.1]` has 301 values instead of 300.
 - `_grid_` expands generators inside its parameter lists.
 
 Samples joined by a group, an independent unit (`independent_unit_id`) or an
@@ -134,15 +137,14 @@ Merges use exactly the branches and the data that the recipe declares:
 - Feature branches stay connected when a model follows a merge of features and
   predictions. Earlier builds could fit this model on the original data.
 - Selections and lists of branches inside `merge` are kept or refused, never
-  dropped. A merge that reads predictions refuses a branch without a model.
+  dropped.
 - A branch position in a merge follows the written order of the branches in every
   host. It used to follow the sorted names of named branches.
 - Models and charts after an unmerged branch of transforms run in every branch.
 - A generator of transforms applies to every step that follows it.
 
-Canonical pipeline steps refuse unknown fields. Put annotations in `metadata`.
-The tuning options `seed` and `verbose`, dropped before, now reach the controller.
-Branch options such as `by_tag`, `by_source` or `parallel`, and names that start
+A canonical step refuses a generator keyword such as `_or_`: it used to drop the
+search and fit one model. Branch options such as `by_tag`, `by_source` or `parallel`, and names that start
 with `_`, cannot be branch names.
 
 ### Model weights

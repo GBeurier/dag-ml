@@ -34,7 +34,13 @@ pub fn compile_pipeline_dsl_with_controller_registry(
 }
 pub fn parse_pipeline_dsl_json(data: &[u8]) -> Result<PipelineDslSpec> {
     match serde_json::from_slice::<PipelineDslSpec>(data) {
-        Ok(spec) if validate_pipeline_dsl(&spec).is_ok() => Ok(spec),
+        Ok(spec) if validate_pipeline_dsl(&spec).is_ok() => {
+            let value = serde_json::from_slice::<serde_json::Value>(data).map_err(|error| {
+                DagMlError::GraphValidation(format!("failed to parse pipeline DSL JSON: {error}"))
+            })?;
+            refuse_lost_searches(&value["steps"], "steps")?;
+            Ok(spec)
+        }
         Ok(spec) => {
             let strict_error = validate_pipeline_dsl(&spec)
                 .err()
@@ -599,13 +605,6 @@ impl PipelineCompiler {
                 Ok(())
             }
             PipelineDslStep::Merge(step) => {
-                if !merge_consumes_branch_data(step) {
-                    refuse_unread_feature_branch(
-                        &step.id,
-                        &state.pending_branch_data,
-                        &step.selectors,
-                    )?;
-                }
                 match self.compile_merge_with_extra(
                     step,
                     &state.pending_predictions,
@@ -625,13 +624,6 @@ impl PipelineCompiler {
                 Ok(())
             }
             PipelineDslStep::MergeModel(step) => {
-                if step.sources.is_empty() {
-                    refuse_unread_feature_branch(
-                        &step.id,
-                        &state.pending_branch_data,
-                        &step.selectors,
-                    )?;
-                }
                 // A residual learner predicts from the same feature stream as
                 // its base branch.  Ordinary stacking keeps its historical
                 // `include_original_data` input instead.
@@ -2513,24 +2505,6 @@ fn validate_nested_mixed_merge(step: &PipelineDslMergeStep) -> Result<()> {
                 "mixed merge needs one all/best/top_k selector per prediction branch".into(),
             ));
         }
-    }
-    Ok(())
-}
-/// A merge that reads predictions only must not follow a branch that has features only, unless
-/// its selectors choose the branches explicitly.
-fn refuse_unread_feature_branch(
-    merge_id: &NodeId,
-    branch_data: &[BranchDataSource],
-    selectors: &[PipelineDslMergeSelector],
-) -> Result<()> {
-    if let Some(data) = branch_data
-        .iter()
-        .find(|data| data.needs_consumer && selectors.is_empty())
-    {
-        return Err(DagMlError::GraphValidation(format!(
-            "pipeline DSL merge `{merge_id}` reads predictions only, but branch `{}` has features and no model; merge both or select the prediction branches",
-            data.branch_id.as_deref().unwrap_or("unnamed")
-        )));
     }
     Ok(())
 }
