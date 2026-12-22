@@ -80,7 +80,7 @@ pub use data::*;
 pub use dsl::*;
 pub use error::{
     CompatDslRefusal, CompatDslRefusalReason, DagMlError, DagMlErrorDescriptor, Result,
-    TargetMissingRefusal, TargetMissingReport,
+    TargetMissingRefusal, TargetMissingReport, TrainingRecipeRefusal,
 };
 pub use fold::*;
 pub use generation::*;

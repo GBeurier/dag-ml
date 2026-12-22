@@ -1,0 +1,132 @@
+[
+  {
+    "artifact_policy": "serializable",
+    "capabilities": [
+      "deterministic",
+      "thread_safe",
+      "process_safe"
+    ],
+    "controller_id": "controller:toy.transform",
+    "controller_version": "1",
+    "data_requirements": null,
+    "fit_scope": "fold_train",
+    "input_ports": [
+      {
+        "cardinality": "one",
+        "description": "",
+        "kind": "data",
+        "name": "x",
+        "representation": "tabular_numeric"
+      }
+    ],
+    "operator_kind": "transform",
+    "operator_selectors": [
+      {
+        "refs": [
+          "toy:scale"
+        ]
+      }
+    ],
+    "output_ports": [
+      {
+        "cardinality": "one",
+        "description": "",
+        "kind": "data",
+        "name": "x_out",
+        "representation": "tabular_numeric"
+      }
+    ],
+    "priority": 0,
+    "rng_policy": "uses_core_seed",
+    "supported_phases": [
+      "FIT_CV",
+      "REFIT",
+      "PREDICT"
+    ]
+  },
+  {
+    "artifact_policy": "serializable",
+    "capabilities": [
+      "deterministic",
+      "thread_safe",
+      "process_safe",
+      "emits_predictions",
+      "consumes_oof_predictions",
+      "emits_artifacts",
+      "stateful"
+    ],
+    "controller_id": "controller:toy.model",
+    "controller_version": "1",
+    "data_requirements": null,
+    "fit_scope": "fold_train",
+    "input_ports": [
+      {
+        "cardinality": "one",
+        "description": "",
+        "kind": "data",
+        "name": "x",
+        "representation": "tabular_numeric"
+      }
+    ],
+    "operator_kind": "model",
+    "operator_selectors": [
+      {
+        "refs": [
+          "toy:ridge",
+          "toy:stack_mean"
+        ]
+      }
+    ],
+    "output_ports": [
+      {
+        "cardinality": "one",
+        "description": "",
+        "kind": "prediction",
+        "name": "oof",
+        "representation": null
+      }
+    ],
+    "priority": 0,
+    "rng_policy": "uses_core_seed",
+    "supported_phases": [
+      "FIT_CV",
+      "REFIT",
+      "PREDICT"
+    ]
+  },
+  {
+    "artifact_policy": "serializable",
+    "capabilities": [
+      "deterministic",
+      "thread_safe",
+      "process_safe"
+    ],
+    "controller_id": "controller:toy.split",
+    "controller_version": "1",
+    "data_requirements": null,
+    "fit_scope": "stateless",
+    "input_ports": [
+      {
+        "cardinality": "one",
+        "description": "",
+        "kind": "data",
+        "name": "x",
+        "representation": "tabular_numeric"
+      }
+    ],
+    "operator_kind": "split",
+    "operator_selectors": [
+      {
+        "refs": [
+          "toy:blocks"
+        ]
+      }
+    ],
+    "output_ports": [],
+    "priority": 0,
+    "rng_policy": "uses_core_seed",
+    "supported_phases": [
+      "PLAN"
+    ]
+  }
+]

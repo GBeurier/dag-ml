@@ -790,6 +790,12 @@ Schemas: `training_request.schema.json`, `parameter_projection.schema.json`,
 
 Normative syntax and examples: [Native training contracts](../TRAINING_CONTRACTS.md).
 
+`dsl_training_recipe.v1.schema.json` describes the recipe that
+`compile_training_request` turns into a `TrainingRequest`. Its fixtures are
+`examples/fixtures/training/dsl_training_recipe.v1.json` and
+`dsl_training_recipe_refusals.v1.json`. The contract is local to DAG-ML and is
+not part of the conformance pack shared with DMD.
+
 Conformance pack: `training_contract_conformance_pack.v1.json`.
 
 These W1 contracts turn the W0 estimator vocabulary into a strict native

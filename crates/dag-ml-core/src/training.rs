@@ -21,7 +21,7 @@ use crate::criteria::TrainingLossRoleReference;
 use crate::data::{data_binding_requirement_key, DataBinding, ExternalDataPlanEnvelope};
 use crate::error::{DagMlError, Result};
 use crate::fold::fold_set_fingerprint;
-use crate::graph::{GraphSpec, NodeKind, PortKind};
+use crate::graph::{GraphSpec, NodeKind, NodeSpec, PortKind};
 use crate::ids::{
     ArtifactId, BundleId, ControllerId, FoldId, GroupId, NodeId, SampleId, VariantId,
 };
@@ -1164,6 +1164,20 @@ pub(crate) fn training_operator_union_plan(
     Ok(Some((union, models)))
 }
 
+/// Models that end an operator alternative. A model without a source index that
+/// feeds another node is an inner model of a stack: its consumer brings it into
+/// the predictor closure.
+fn alternative_terminal_models(graph: &GraphSpec) -> impl Iterator<Item = &NodeSpec> {
+    graph.nodes.iter().filter(|node| {
+        node.kind == NodeKind::Model
+            && (node.metadata.contains_key("source_index")
+                || !graph
+                    .edges
+                    .iter()
+                    .any(|edge| edge.source.node_id == node.id))
+    })
+}
+
 fn training_projection_roots(
     plan: &ExecutionPlan,
     outputs: &[ResolvedTrainingOutput],
@@ -1216,13 +1230,7 @@ fn training_projection_roots(
             );
         }
         let mut roots = Vec::new();
-        for node in plan
-            .graph_plan
-            .graph
-            .nodes
-            .iter()
-            .filter(|node| node.kind == NodeKind::Model)
-        {
+        for node in alternative_terminal_models(&plan.graph_plan.graph) {
             let index = node
                 .metadata
                 .get("source_index")
@@ -3625,13 +3633,7 @@ fn package_operator_influence_plan(
         );
     }
     let mut roots = Vec::new();
-    for node in union
-        .graph_plan
-        .graph
-        .nodes
-        .iter()
-        .filter(|node| node.kind == NodeKind::Model)
-    {
+    for node in alternative_terminal_models(&union.graph_plan.graph) {
         let index = node
             .metadata
             .get("source_index")

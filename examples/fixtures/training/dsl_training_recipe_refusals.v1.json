@@ -1,0 +1,208 @@
+{
+  "schema_refusals": [
+    {
+      "name": "missing_dsl",
+      "recipe": {
+        "schema": "dag-ml.pipeline-dsl.v1"
+      }
+    },
+    {
+      "name": "other_schema",
+      "recipe": {
+        "schema": "dag-ml.pipeline-dsl.v2",
+        "dsl": [
+          {
+            "model": {
+              "class": "toy:ridge",
+              "params": {
+                "feature": 1,
+                "alpha": 0.1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "unknown_member",
+      "recipe": {
+        "schema": "dag-ml.pipeline-dsl.v1",
+        "dsl": [
+          {
+            "model": {
+              "class": "toy:ridge",
+              "params": {
+                "feature": 1,
+                "alpha": 0.1
+              }
+            }
+          }
+        ],
+        "cv": 5
+      }
+    },
+    {
+      "name": "unknown_generation_profile",
+      "recipe": {
+        "schema": "dag-ml.pipeline-dsl.v1",
+        "dsl": [
+          {
+            "model": {
+              "class": "toy:ridge",
+              "params": {
+                "feature": 1,
+                "alpha": 0.1
+              }
+            }
+          }
+        ],
+        "generation": {
+          "profile": "shuffled-v1",
+          "seed": null
+        }
+      }
+    },
+    {
+      "name": "selection_without_metric",
+      "recipe": {
+        "schema": "dag-ml.pipeline-dsl.v1",
+        "dsl": [
+          {
+            "model": {
+              "class": "toy:ridge",
+              "params": {
+                "feature": 1,
+                "alpha": 0.1
+              }
+            }
+          }
+        ],
+        "selection": {
+          "objective": "minimize"
+        }
+      }
+    }
+  ],
+  "compile_refusals": [
+    {
+      "name": "two_models_without_a_choice",
+      "recipe": {
+        "schema": "dag-ml.pipeline-dsl.v1",
+        "dsl": [
+          {
+            "model": {
+              "class": "toy:ridge",
+              "params": {
+                "feature": 1,
+                "alpha": 0.1
+              }
+            }
+          },
+          {
+            "model": {
+              "class": "toy:ridge",
+              "params": {
+                "feature": 1,
+                "alpha": 0.1
+              }
+            }
+          }
+        ]
+      },
+      "code": "training_recipe_refused",
+      "path": "dsl",
+      "key": "steps"
+    },
+    {
+      "name": "unseeded_draw_without_entropy",
+      "recipe": {
+        "schema": "dag-ml.pipeline-dsl.v1",
+        "dsl": [
+          {
+            "_or_": [
+              {
+                "model": {
+                  "class": "toy:ridge",
+                  "params": {
+                    "feature": 0,
+                    "alpha": 0.1
+                  }
+                }
+              },
+              {
+                "model": {
+                  "class": "toy:ridge",
+                  "params": {
+                    "feature": 1,
+                    "alpha": 0.1
+                  }
+                }
+              }
+            ],
+            "count": 1
+          }
+        ]
+      },
+      "code": "training_recipe_refused",
+      "path": "dsl",
+      "key": "generation"
+    },
+    {
+      "name": "tuning_in_the_recipe",
+      "recipe": {
+        "schema": "dag-ml.pipeline-dsl.v1",
+        "dsl": [
+          {
+            "model": "toy:ridge",
+            "finetune_params": {
+              "n_trials": 5
+            }
+          }
+        ]
+      },
+      "code": "training_recipe_refused",
+      "path": "dsl.steps[0]",
+      "key": "tuning"
+    },
+    {
+      "name": "splitter_after_a_transform",
+      "recipe": {
+        "schema": "dag-ml.pipeline-dsl.v1",
+        "dsl": [
+          "toy:scale",
+          {
+            "split": "toy:blocks",
+            "block": 2
+          },
+          {
+            "model": {
+              "class": "toy:ridge",
+              "params": {
+                "feature": 1,
+                "alpha": 0.1
+              }
+            }
+          }
+        ]
+      },
+      "code": "training_recipe_refused",
+      "path": "dsl",
+      "key": "split"
+    },
+    {
+      "name": "key_the_lowering_does_not_read",
+      "recipe": {
+        "schema": "dag-ml.pipeline-dsl.v1",
+        "dsl": [
+          {
+            "model": "toy:ridge",
+            "unknown": 1
+          }
+        ]
+      },
+      "code": "compat_dsl_refused",
+      "path": "pipeline[0]",
+      "key": "unknown"
+    }
+  ]
+}

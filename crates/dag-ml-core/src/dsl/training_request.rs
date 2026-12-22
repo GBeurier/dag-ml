@@ -1,0 +1,1262 @@
+//! One route from a DSL recipe to a signed [`TrainingRequest`].
+//!
+//! [`compile_training_request`] expands the recipe with the ordered template,
+//! lowers every survivor with the strict DSL parser, binds the graph inputs to
+//! the attested data, applies the default policies of the task and signs the
+//! request. A construct that the route cannot carry into the request is refused.
+
+use super::*;
+
+use crate::campaign::stable_json_fingerprint;
+use crate::controller::ControllerManifest;
+use crate::data::ExternalDataPlanEnvelope;
+use crate::error::TrainingRecipeRefusal;
+use crate::estimator_role::ESTIMATOR_METHOD_PARAM;
+use crate::fold::{FoldAssignment, FoldSet, KFoldSpec};
+use crate::generation::template::{
+    OrderedTemplate, TemplatePage, TemplateSpec, TemplateValue, ORDERED_PYTHON_V1,
+};
+use crate::ids::{FoldId, SampleId};
+use crate::metrics::RegressionMetricKind;
+use crate::phase::Phase;
+use crate::policy::SplitUnit;
+use crate::relation::SampleRelationSet;
+use crate::selection::{MetricObjective, TRAINING_TIE_BREAK_KEY, TRAINING_TIE_BREAK_ORDINAL};
+use crate::split::SplitFoldIndices;
+use crate::training::{TrainingDataIdentity, TrainingRequest, TRAINING_REQUEST_SCHEMA_VERSION};
+
+/// Schema tag of a [`DslTrainingRecipe`].
+pub const DSL_TRAINING_RECIPE_SCHEMA: &str = "dag-ml.pipeline-dsl.v1";
+/// Campaign metadata key holding the expansion record and the choices of every
+/// survivor. Survivor `i` is variant `i` of the training plan.
+pub const DSL_SURVIVORS_METADATA_KEY: &str = "dsl_survivors";
+
+/// Seed of a recipe whose DSL declares no `root_seed`.
+const DEFAULT_ROOT_SEED: u64 = 91;
+/// The variant enumeration refuses larger search spaces.
+const MAX_SURVIVORS: usize = 10_000;
+/// Short: controllers build other identifiers from the generated node ids.
+const SURVIVOR_GENERATOR_ID: &str = "sweep";
+const CONTROLLER_SPLIT_ID: &str = "split:campaign";
+
+/// A pipeline DSL with the choices that turn it into a training request.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DslTrainingRecipe {
+    pub schema: String,
+    /// Canonical or nirs4all-compatible DSL, with ordered generator keywords.
+    pub dsl: TemplateValue,
+    #[serde(default)]
+    pub generation: DslGenerationOptions,
+    /// Absent: the default metric of the task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<DslSelectionOptions>,
+    #[serde(default = "default_true")]
+    pub refit: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DslGenerationOptions {
+    pub profile: String,
+    #[serde(default)]
+    pub seed: Option<u64>,
+    /// Required exactly when a random generator has no seed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entropy: Option<u64>,
+}
+
+impl Default for DslGenerationOptions {
+    fn default() -> Self {
+        Self {
+            profile: ORDERED_PYTHON_V1.to_string(),
+            seed: None,
+            entropy: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DslSelectionOptions {
+    pub metric: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub objective: Option<MetricObjective>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrainingTask {
+    Regression,
+    Classification,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrainingTargetFacts {
+    pub name: String,
+    #[serde(default)]
+    pub unit: Option<String>,
+    #[serde(default)]
+    pub class_labels: Vec<String>,
+}
+
+/// Attested facts of one feature set and the targets the model predicts. It
+/// carries identities and declared folds, never feature or target values.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrainingDataFacts {
+    pub envelope: ExternalDataPlanEnvelope,
+    /// One train-partition relation per sample, in provider order.
+    pub relations: SampleRelationSet,
+    pub feature_set_id: String,
+    pub source_ids: Vec<String>,
+    /// Predicted targets, in output order.
+    pub targets: Vec<TrainingTargetFacts>,
+    pub task: TrainingTask,
+    /// The caller's sample order. It numbers the result rows and
+    /// `declared_folds` index it. Absent: relation order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_sample_ids: Option<Vec<SampleId>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub declared_folds: Vec<SplitFoldIndices>,
+}
+
+impl DslTrainingRecipe {
+    /// Strict JSON, decoded directly into ordered maps: the key order of a
+    /// generator is part of its meaning.
+    pub fn from_json(json: &str) -> Result<Self> {
+        crate::canonical::parse_typed_json(json)
+            .map_err(|error| DagMlError::GraphValidation(error.to_string()))?;
+        Ok(serde_json::from_str(json)?)
+    }
+}
+
+impl TrainingDataFacts {
+    pub fn from_json(json: &str) -> Result<Self> {
+        crate::canonical::parse_typed_json(json)
+            .map_err(|error| DagMlError::CampaignValidation(error.to_string()))?;
+        Ok(serde_json::from_str(json)?)
+    }
+}
+
+fn refuse(path: &str, key: &str, detail: impl Into<String>) -> DagMlError {
+    DagMlError::TrainingRecipeRefused(Box::new(TrainingRecipeRefusal {
+        path: path.to_string(),
+        key: key.to_string(),
+        detail: detail.into(),
+    }))
+}
+
+fn invalid(detail: impl Into<String>) -> DagMlError {
+    DagMlError::CampaignValidation(detail.into())
+}
+
+/// Compile a DSL recipe into a signed training request.
+///
+/// One survivor gives its plain graph. Several survivors give one operator
+/// branch each: variant `i` is survivor `i`, equal survivors stay separate and
+/// a tied score goes to the lowest ordinal. The request asks for portable
+/// fitted artifacts; a host that keeps sidecars changes `options.artifacts` and
+/// signs the request again.
+pub fn compile_training_request(
+    recipe: &DslTrainingRecipe,
+    manifests: &[ControllerManifest],
+    data: &TrainingDataFacts,
+) -> Result<TrainingRequest> {
+    if recipe.schema != DSL_TRAINING_RECIPE_SCHEMA {
+        return Err(refuse(
+            "$",
+            "schema",
+            format!("expected `{DSL_TRAINING_RECIPE_SCHEMA}`"),
+        ));
+    }
+    let sample_ids = admit_data(data)?;
+    let mut manifests = manifests.to_vec();
+    manifests.sort_by(|left, right| left.controller_id.cmp(&right.controller_id));
+    let mut registry = ControllerRegistry::new();
+    for manifest in &manifests {
+        registry.register(manifest.clone())?;
+    }
+
+    let page = expand(recipe)?;
+    let mut survivors = Vec::with_capacity(page.variants.len());
+    for variant in &page.variants {
+        let path = if page.total_count == 1 {
+            "dsl".to_string()
+        } else {
+            format!("survivor[{}]", variant.index)
+        };
+        survivors.push(lower_survivor(&variant.value, &registry, data, &path)?);
+    }
+    let sweep = survivors.len() > 1;
+    let spec = join_survivors(survivors, &registry, data)?;
+
+    let mut compiled =
+        compile_pipeline_dsl_with_generation_and_controller_registry(&spec, &registry)?;
+    let output_node = if sweep {
+        let source = PipelineDslSpec {
+            campaign_id: None,
+            root_seed: None,
+            leakage_policy: None,
+            aggregation_policy: None,
+            split_invocation: None,
+            inner_cv: None,
+            campaign_metadata: BTreeMap::new(),
+            ..spec.clone()
+        };
+        compiled.graph.metadata.insert(
+            "training_operator_source_dsl".into(),
+            serde_json::to_value(source)?,
+        );
+        compiled
+            .graph
+            .nodes
+            .iter()
+            .find(|node| node.metadata.get("source_index") == Some(&serde_json::json!(0)))
+            .map(|node| node.id.clone())
+            .ok_or_else(|| invalid("the survivor graph lost its terminal models"))?
+    } else {
+        terminal_model(&compiled.graph, "dsl")?
+    };
+
+    let recipe_hash = stable_json_fingerprint(&serde_json::json!({
+        "template": page.fingerprint, "selection": recipe.selection, "refit": recipe.refit,
+    }))?;
+    let suffix = format!(
+        "{}.{}",
+        &recipe_hash[..32],
+        &stable_json_fingerprint(data)?[..32]
+    );
+    let seed = spec.root_seed.unwrap_or(DEFAULT_ROOT_SEED);
+    let mut campaign = compiled.campaign_template;
+    campaign.id = spec
+        .campaign_id
+        .clone()
+        .unwrap_or_else(|| format!("campaign:dsl:{suffix}"));
+    campaign.root_seed = Some(seed);
+    if spec.leakage_policy.is_none() {
+        campaign.leakage_policy.split_unit = SplitUnit::Sample;
+    }
+    let dependent = has_dependent_samples(&data.relations);
+    if dependent {
+        require_groups(&mut campaign.leakage_policy);
+    }
+    campaign.split_invocation = Some(split_invocation(
+        spec.split_invocation.as_ref(),
+        &campaign.leakage_policy,
+        dependent,
+        &sample_ids,
+        &registry,
+        data,
+    )?);
+    let mut identities = Vec::new();
+    for node in &compiled.graph.nodes {
+        for port in raw_inputs(&compiled.graph, node) {
+            let binding = raw_binding(node, port, &spec.input.representation, data)?;
+            identities.push(TrainingDataIdentity::from_binding_envelope(
+                &binding,
+                &data.envelope,
+            )?);
+            campaign
+                .data_bindings
+                .entry(node.id.clone())
+                .or_default()
+                .push(binding);
+        }
+        let shape = campaign
+            .shape_plans
+            .entry(node.id.clone())
+            .or_insert(default_shape_plan(&node.id, &campaign.aggregation_policy)?);
+        shape
+            .feature_namespace
+            .get_or_insert_with(|| feature_namespace(data).to_string());
+    }
+    identities.sort_by(|left, right| left.requirement_key.cmp(&right.requirement_key));
+    campaign
+        .metadata
+        .insert("input_sample_ids".into(), serde_json::json!(sample_ids));
+    if let Some(cohort) = &data.envelope.predict_cohort {
+        campaign.metadata.insert(
+            "external_test_cohort_fingerprint".into(),
+            serde_json::json!(cohort.cohort_fingerprint),
+        );
+    }
+    campaign.metadata.insert(
+        DSL_SURVIVORS_METADATA_KEY.into(),
+        serde_json::json!({
+            "profile": page.profile, "seed": page.seed, "entropy": page.entropy,
+            "template_fingerprint": page.fingerprint, "total_count": page.total_count,
+            "choices": page.variants.iter().map(|variant| &variant.choices).collect::<Vec<_>>(),
+        }),
+    );
+
+    let output_id = if sweep {
+        "output:source_0"
+    } else {
+        "output:prediction"
+    };
+    let options = training_options(
+        recipe,
+        data,
+        &output_node,
+        output_id,
+        seed,
+        &campaign.aggregation_policy,
+    )?;
+    let mut request = TrainingRequest {
+        schema_version: TRAINING_REQUEST_SCHEMA_VERSION,
+        request_id: format!("training:dsl:{suffix}"),
+        plan_id: format!("plan:dsl:{suffix}"),
+        graph: compiled.graph,
+        campaign,
+        controller_manifests: manifests,
+        data_identities: identities,
+        parameter_patches: Vec::new(),
+        patch_policies: Vec::new(),
+        influence_requirements: Vec::new(),
+        training_losses: Vec::new(),
+        options,
+        request_fingerprint: "0".repeat(64),
+    };
+    request.request_fingerprint = request.compute_fingerprint()?;
+    if recipe.refit {
+        // A split controller has not run yet, so only the plan can be checked.
+        // `materialize_training_split` validates the request with its folds.
+        let plan = crate::plan::build_execution_plan(
+            request.plan_id.clone(),
+            request.graph.clone(),
+            request.campaign.clone(),
+            &registry,
+        )?;
+        if let Some(node) = plan
+            .node_plans
+            .values()
+            .find(|node| !node.supported_phases.contains(&Phase::Refit))
+        {
+            return Err(refuse(
+                node.node_id.as_str(),
+                "refit",
+                format!("controller `{}` does not support REFIT", node.controller_id),
+            ));
+        }
+    }
+    if request
+        .campaign
+        .split_invocation
+        .as_ref()
+        .is_some_and(|split| split.fold_set.is_some())
+    {
+        request.validate()?;
+    }
+    Ok(request)
+}
+
+/// Check the cohort and return the sample order that declared folds index.
+fn admit_data(data: &TrainingDataFacts) -> Result<Vec<SampleId>> {
+    if data
+        .envelope
+        .coordinator_relations
+        .as_ref()
+        .is_some_and(|relations| relations != &data.relations)
+    {
+        return Err(invalid(
+            "training relations differ from the relations of the data envelope",
+        ));
+    }
+    if data.source_ids.is_empty() || data.targets.is_empty() {
+        return Err(invalid(
+            "training needs at least one feature source and one target",
+        ));
+    }
+    if data.task == TrainingTask::Classification && data.targets.len() != 1 {
+        return Err(invalid("classification needs exactly one target"));
+    }
+    let mut seen = BTreeSet::new();
+    for record in &data.relations.records {
+        let sample = &record.sample_id;
+        if record
+            .tags
+            .iter()
+            .filter(|tag| tag.starts_with("partition:"))
+            .ne(["partition:train"])
+        {
+            return Err(invalid(format!(
+                "training sample `{sample}` is not a train-partition row"
+            )));
+        }
+        if record.is_augmented || record.excluded {
+            return Err(invalid(format!(
+                "training sample `{sample}` is augmented or excluded"
+            )));
+        }
+        if !seen.insert(sample.clone()) {
+            return Err(invalid(format!(
+                "training needs one relation per sample; `{sample}` is repeated"
+            )));
+        }
+    }
+    if seen.len() < 4 {
+        return Err(invalid(format!(
+            "training needs at least four samples, got {}",
+            seen.len()
+        )));
+    }
+    match &data.input_sample_ids {
+        Some(ids)
+            if ids.len() != seen.len()
+                || ids.iter().collect::<BTreeSet<_>>() != seen.iter().collect() =>
+        {
+            Err(invalid(
+                "input_sample_ids does not list every training sample exactly once",
+            ))
+        }
+        Some(ids) => Ok(ids.clone()),
+        None => Ok(data
+            .relations
+            .records
+            .iter()
+            .map(|record| record.sample_id.clone())
+            .collect()),
+    }
+}
+
+fn expand(recipe: &DslTrainingRecipe) -> Result<TemplatePage> {
+    let options = &recipe.generation;
+    let compile = |entropy| {
+        OrderedTemplate::compile(TemplateSpec {
+            profile: options.profile.clone(),
+            template: recipe.dsl.clone(),
+            constraint_key: None,
+            seed: options.seed,
+            entropy,
+        })
+        .map_err(|error| refuse("dsl", "generation", error))
+    };
+    let template = compile(options.entropy.unwrap_or(1))?;
+    if template.is_empty() {
+        return Err(refuse(
+            "dsl",
+            "generation",
+            "the generators keep no survivor",
+        ));
+    }
+    if template.len() > MAX_SURVIVORS {
+        return Err(refuse(
+            "dsl",
+            "generation",
+            format!(
+                "{} survivors exceed the limit of {MAX_SURVIVORS}",
+                template.len()
+            ),
+        ));
+    }
+    let page = template
+        .page(0, None)
+        .map_err(|error| refuse("dsl", "generation", error))?;
+    if options.entropy.is_none() && page.entropy != 0 {
+        return Err(refuse(
+            "dsl",
+            "generation",
+            "a random generator without a seed needs an explicit entropy",
+        ));
+    }
+    Ok(page)
+}
+
+/// Lower one concrete survivor, with controller references bound.
+fn lower_survivor(
+    value: &TemplateValue,
+    registry: &ControllerRegistry,
+    data: &TrainingDataFacts,
+    path: &str,
+) -> Result<PipelineDslSpec> {
+    let raw = serde_json::to_value(value)?;
+    let mut spec = parse_pipeline_dsl_json(&serde_json::to_vec(&raw)?)?;
+    let canonical = serde_json::from_value::<PipelineDslSpec>(raw.clone())
+        .is_ok_and(|parsed| validate_pipeline_dsl(&parsed).is_ok());
+    if canonical {
+        refuse_dropped_keys(&raw, &serde_json::to_value(&spec)?, path)?;
+    }
+    for (key, present) in [
+        ("generation_strategy", spec.generation_strategy.is_some()),
+        ("max_variants", spec.max_variants.is_some()),
+        (
+            "generation_dimensions",
+            !spec.generation_dimensions.is_empty(),
+        ),
+        (
+            "generation_constraints",
+            spec.generation_constraints.is_some(),
+        ),
+    ] {
+        if present {
+            return Err(refuse(
+                path,
+                key,
+                "declare the sweep with ordered generator keywords",
+            ));
+        }
+    }
+    if !spec.data_bindings.is_empty() {
+        return Err(refuse(
+            path,
+            "data_bindings",
+            "the training data facts bind the graph inputs",
+        ));
+    }
+    if let Some(sources) = spec.metadata.get("compat_sources") {
+        if sources != &serde_json::json!(data.source_ids) {
+            return Err(refuse(
+                path,
+                "sources",
+                "the declared sources differ from the training data facts",
+            ));
+        }
+    }
+    bind_operators(&mut spec.steps, registry, path)?;
+    let spec = resolve_pipeline_dsl_minimal_aliases(&spec, registry)?;
+    refuse_unsupported_steps(&spec.steps, path)?;
+    if spec
+        .split_invocation
+        .as_ref()
+        .is_some_and(|split| split.fold_set.is_none())
+        && !canonical
+        && !split_reads_raw_input(&raw)
+    {
+        return Err(refuse(
+            path,
+            "split",
+            "a split controller reads the raw input; declare the split before every other step",
+        ));
+    }
+    Ok(spec)
+}
+
+/// Canonical DSL types ignore unknown keys. Compare the input with what the
+/// parser kept so a misspelled or unsupported key is refused.
+fn refuse_dropped_keys(
+    raw: &serde_json::Value,
+    kept: &serde_json::Value,
+    path: &str,
+) -> Result<()> {
+    match (raw, kept) {
+        (serde_json::Value::Object(raw), serde_json::Value::Object(kept)) => {
+            for (key, value) in raw {
+                let key_path = format!("{path}.{key}");
+                match kept.get(key) {
+                    Some(kept) => refuse_dropped_keys(value, kept, &key_path)?,
+                    // Empty optional fields are not serialized.
+                    None if value.is_null()
+                        || value.as_array().is_some_and(Vec::is_empty)
+                        || value.as_object().is_some_and(serde_json::Map::is_empty) => {}
+                    // A renamed field, refused below as an unsupported sweep.
+                    None if matches!(key.as_str(), "generators" | "finetune_params") => {}
+                    None => {
+                        return Err(refuse(
+                            path,
+                            key,
+                            "the pipeline DSL does not define this key",
+                        ))
+                    }
+                }
+            }
+            Ok(())
+        }
+        (serde_json::Value::Array(raw), serde_json::Value::Array(kept))
+            if raw.len() == kept.len() =>
+        {
+            raw.iter()
+                .zip(kept)
+                .enumerate()
+                .try_for_each(|(index, (raw, kept))| {
+                    refuse_dropped_keys(raw, kept, &format!("{path}[{index}]"))
+                })
+        }
+        _ => Ok(()),
+    }
+}
+
+/// True when no step before the split produces a graph node.
+fn split_reads_raw_input(raw: &serde_json::Value) -> bool {
+    let steps = raw
+        .get("pipeline")
+        .or_else(|| raw.get("steps"))
+        .unwrap_or(raw)
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    (1..=steps.len())
+        .filter_map(|length| {
+            lower_nirs4all_compat_pipeline_dsl(&serde_json::json!(steps[..length])).ok()
+        })
+        .find(|prefix| prefix.split_invocation.is_some())
+        // A split declared at the root is not attached to a step.
+        .is_none_or(|prefix| prefix.steps.is_empty())
+}
+
+/// Bind every operator to its controller reference. A registered namespaced
+/// reference `<namespace>:<id>` becomes a plain string, the only form that the
+/// registry resolves exactly, with its parameters and `<id>` on the node.
+fn bind_operators(
+    steps: &mut [PipelineDslStep],
+    registry: &ControllerRegistry,
+    path: &str,
+) -> Result<()> {
+    for (index, step) in steps.iter_mut().enumerate() {
+        let path = format!("{path}.steps[{index}]");
+        match step {
+            PipelineDslStep::Transform(step)
+            | PipelineDslStep::YTransform(step)
+            | PipelineDslStep::Tag(step)
+            | PipelineDslStep::Exclude(step)
+            | PipelineDslStep::Filter(step)
+            | PipelineDslStep::SampleFilter(step)
+            | PipelineDslStep::Augmentation(step)
+            | PipelineDslStep::FeatureAugmentation(step)
+            | PipelineDslStep::SampleAugmentation(step)
+            | PipelineDslStep::DataGeneration(step)
+            | PipelineDslStep::Model(step)
+            | PipelineDslStep::Tuner(step)
+            | PipelineDslStep::Chart(step) => {
+                let inferred = is_minimal_operator_alias(step);
+                bind_operator(
+                    &mut step.operator,
+                    &mut step.params,
+                    inferred,
+                    registry,
+                    &path,
+                )?;
+            }
+            PipelineDslStep::MergeModel(step) => {
+                bind_operator(&mut step.operator, &mut step.params, false, registry, &path)?;
+            }
+            PipelineDslStep::ConcatTransform(step) => {
+                for step in step
+                    .branches
+                    .iter_mut()
+                    .flat_map(|branch| &mut branch.steps)
+                {
+                    let inferred = is_minimal_operator_alias(step);
+                    bind_operator(
+                        &mut step.operator,
+                        &mut step.params,
+                        inferred,
+                        registry,
+                        &path,
+                    )?;
+                }
+            }
+            PipelineDslStep::Branch(step) => {
+                for branch in &mut step.branches {
+                    bind_operators(&mut branch.steps, registry, &path)?;
+                }
+            }
+            PipelineDslStep::Sequential(step) => bind_operators(&mut step.steps, registry, &path)?,
+            PipelineDslStep::Merge(_) | PipelineDslStep::Generator(_) => {}
+        }
+    }
+    Ok(())
+}
+
+/// Split `<namespace>:<id>` when a manifest declares a reference in that namespace.
+fn registered_reference<'a>(registry: &ControllerRegistry, reference: &'a str) -> Option<&'a str> {
+    let (namespace, id) = reference.split_once(':')?;
+    registry
+        .manifests()
+        .flat_map(|manifest| &manifest.operator_selectors)
+        .flat_map(|selector| &selector.refs)
+        .any(|declared| {
+            declared
+                .split_once(':')
+                .is_some_and(|(other, _)| other == namespace)
+        })
+        .then_some(id)
+}
+
+fn bind_operator(
+    operator: &mut serde_json::Value,
+    params: &mut BTreeMap<String, serde_json::Value>,
+    kind_is_inferred: bool,
+    registry: &ControllerRegistry,
+    path: &str,
+) -> Result<()> {
+    if let Some(object) = operator.as_object() {
+        let Some((reference_key, reference)) = ["class", "ref"].into_iter().find_map(|key| {
+            let reference = object.get(key)?.as_str()?;
+            registered_reference(registry, reference)?;
+            Some((key, reference.to_string()))
+        }) else {
+            return Ok(());
+        };
+        for (key, value) in object {
+            match (key.as_str(), value) {
+                (key, _) if key == reference_key => {}
+                ("params", serde_json::Value::Object(embedded)) => {
+                    for (name, value) in embedded {
+                        if params.get(name).is_some_and(|existing| existing != value) {
+                            return Err(refuse(
+                                path,
+                                name,
+                                "the operator and its step declare different values",
+                            ));
+                        }
+                        params.insert(name.clone(), value.clone());
+                    }
+                }
+                _ => {
+                    return Err(refuse(
+                        path,
+                        key,
+                        format!("not a parameter of the registered operator `{reference}`"),
+                    ))
+                }
+            }
+        }
+        *operator = serde_json::Value::String(reference);
+    }
+    let Some(reference) = operator.as_str() else {
+        return Ok(());
+    };
+    let registered = registered_reference(registry, reference);
+    if kind_is_inferred
+        && reference.contains(':')
+        && registry.infer_operator_kind(operator)?.is_none()
+    {
+        return Err(refuse(
+            path,
+            reference,
+            "no registered controller declares this reference",
+        ));
+    }
+    if let Some(id) = registered {
+        bind_method_id(params, id, path)?;
+    }
+    Ok(())
+}
+
+fn bind_method_id(
+    params: &mut BTreeMap<String, serde_json::Value>,
+    id: &str,
+    path: &str,
+) -> Result<()> {
+    let id = serde_json::json!(id);
+    match params.insert(ESTIMATOR_METHOD_PARAM.to_string(), id.clone()) {
+        Some(declared) if declared != id => Err(refuse(
+            path,
+            ESTIMATOR_METHOD_PARAM,
+            "the parameter and the operator reference name different methods",
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Refuse the DSL constructs that need more than one feature binding or that
+/// the training runtime does not execute.
+fn refuse_unsupported_steps(steps: &[PipelineDslStep], path: &str) -> Result<()> {
+    let sweep = "declare the sweep with ordered generator keywords";
+    let tuning = "the training request carries no tuning search";
+    for (index, step) in steps.iter().enumerate() {
+        let path = format!("{path}.steps[{index}]");
+        let refused = match step {
+            PipelineDslStep::Generator(_) => Some(("generator", sweep)),
+            PipelineDslStep::Tuner(_) => Some(("tuner", tuning)),
+            PipelineDslStep::Branch(step) => {
+                for branch in &step.branches {
+                    refuse_unsupported_steps(&branch.steps, &path)?;
+                }
+                (step.mode != PipelineDslBranchMode::Duplication).then_some((
+                    "mode",
+                    "only duplication branches read the single bound feature set",
+                ))
+            }
+            PipelineDslStep::Sequential(step) => {
+                refuse_unsupported_steps(&step.steps, &path)?;
+                None
+            }
+            PipelineDslStep::ConcatTransform(step) => {
+                for step in step.branches.iter().flat_map(|branch| &branch.steps) {
+                    refuse_unsupported_steps(&[PipelineDslStep::Transform(step.clone())], &path)?;
+                }
+                (!step.variants.is_empty() || !step.param_generators.is_empty())
+                    .then_some(("variants", sweep))
+            }
+            PipelineDslStep::Merge(step) => (!step.variants.is_empty()
+                || !step.param_generators.is_empty())
+            .then_some(("variants", sweep)),
+            PipelineDslStep::MergeModel(step) => {
+                if step.tuning.is_some() {
+                    Some(("tuning", tuning))
+                } else {
+                    (!step.variants.is_empty() || !step.param_generators.is_empty())
+                        .then_some(("variants", sweep))
+                }
+            }
+            _ => operator_step_node_kind(step).and_then(|(_, step)| {
+                if step.tuning.is_some() {
+                    Some(("tuning", tuning))
+                } else if step.model_input.is_some() {
+                    Some((
+                        "model_input",
+                        "named inputs need one data binding per source",
+                    ))
+                } else {
+                    (!step.variants.is_empty() || !step.param_generators.is_empty())
+                        .then_some(("variants", sweep))
+                }
+            }),
+        };
+        if let Some((key, detail)) = refused {
+            return Err(refuse(&path, key, detail));
+        }
+    }
+    Ok(())
+}
+
+/// The one model that ends the graph. Every node feeds a sink, so a single
+/// sink also proves that no step is left out of the predictor.
+fn terminal_model(graph: &GraphSpec, path: &str) -> Result<NodeId> {
+    let sources = graph
+        .edges
+        .iter()
+        .map(|edge| &edge.source.node_id)
+        .collect::<BTreeSet<_>>();
+    let sinks = graph
+        .nodes
+        .iter()
+        .filter(|node| !sources.contains(&node.id))
+        .collect::<Vec<_>>();
+    match sinks.as_slice() {
+        [node] if node.kind == NodeKind::Model => Ok(node.id.clone()),
+        _ => Err(refuse(
+            path,
+            "steps",
+            format!(
+                "training needs exactly one terminal model; the pipeline ends in {}",
+                sinks
+                    .iter()
+                    .map(|node| format!("`{}`", node.id))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )),
+    }
+}
+
+/// Join the survivors as the branches of one flat operator generator. Their
+/// terminal models are alternatives of the single logical output source.
+fn join_survivors(
+    survivors: Vec<PipelineDslSpec>,
+    registry: &ControllerRegistry,
+    data: &TrainingDataFacts,
+) -> Result<PipelineDslSpec> {
+    let sweep = survivors.len() > 1;
+    let mut joined: Option<PipelineDslSpec> = None;
+    let mut branches = Vec::with_capacity(survivors.len());
+    for (index, mut survivor) in survivors.into_iter().enumerate() {
+        if !sweep {
+            return Ok(survivor);
+        }
+        let path = format!("survivor[{index}]");
+        let graph = compile_pipeline_dsl_with_controller_registry(&survivor, registry)?;
+        let terminal = terminal_model(&graph, &path)?;
+        step_metadata_mut(&mut survivor.steps, &terminal)
+            .ok_or_else(|| refuse(&path, "steps", "the terminal model is not a declared step"))?
+            .insert("source_index".into(), serde_json::json!(0));
+        branches.push(PipelineDslBranch {
+            id: format!("survivor{index}"),
+            selector: None,
+            metadata: BTreeMap::from([("survivor".to_string(), serde_json::json!(index))]),
+            steps: std::mem::take(&mut survivor.steps),
+        });
+        match &joined {
+            Some(first) if first != &survivor => {
+                return Err(refuse(
+                    &path,
+                    "generation",
+                    "survivors differ outside their steps; the split, seed and policies cannot be generated",
+                ))
+            }
+            Some(_) => {}
+            None => joined = Some(survivor),
+        }
+    }
+    let mut spec = joined.ok_or_else(|| invalid("the recipe has no survivor"))?;
+    spec.metadata.insert(
+        "by_source_source_order".into(),
+        serde_json::json!([data.feature_set_id]),
+    );
+    spec.metadata.insert(
+        TRAINING_TIE_BREAK_KEY.into(),
+        serde_json::json!(TRAINING_TIE_BREAK_ORDINAL),
+    );
+    spec.steps = vec![PipelineDslStep::Generator(PipelineDslGeneratorStep {
+        id: NodeId::new(SURVIVOR_GENERATOR_ID)?,
+        mode: PipelineDslGeneratorMode::Or,
+        branches,
+        stages: Vec::new(),
+        pick: None,
+        arrange: None,
+        then_pick: None,
+        then_arrange: None,
+        count: None,
+        constraints: None,
+        tail: Vec::new(),
+        metadata: BTreeMap::new(),
+    })];
+    Ok(spec)
+}
+
+fn step_metadata_mut<'a>(
+    steps: &'a mut [PipelineDslStep],
+    id: &NodeId,
+) -> Option<&'a mut BTreeMap<String, serde_json::Value>> {
+    steps.iter_mut().find_map(|step| match step {
+        PipelineDslStep::Model(step) if &step.id == id => Some(&mut step.metadata),
+        PipelineDslStep::MergeModel(step) if &step.id == id => Some(&mut step.metadata),
+        PipelineDslStep::Sequential(step) => step_metadata_mut(&mut step.steps, id),
+        PipelineDslStep::Branch(step) => step
+            .branches
+            .iter_mut()
+            .find_map(|branch| step_metadata_mut(&mut branch.steps, id)),
+        _ => None,
+    })
+}
+
+/// Samples that share a group, or derive from another sample, must not be
+/// separated by a fold.
+fn has_dependent_samples(relations: &SampleRelationSet) -> bool {
+    let mut groups = BTreeSet::new();
+    relations.records.iter().any(|record| {
+        record.origin_sample_id.is_some()
+            || !groups.insert(
+                record
+                    .group_id
+                    .as_ref()
+                    .map_or(record.sample_id.as_str(), |group| group.as_str()),
+            )
+    })
+}
+
+fn require_groups(policy: &mut LeakageUnitPolicy) {
+    if matches!(
+        policy.split_unit,
+        SplitUnit::Sample | SplitUnit::PhysicalSample
+    ) {
+        policy.split_unit = SplitUnit::Group;
+    }
+    policy.require_group_ids = true;
+}
+
+/// The campaign split: the DSL split, the declared folds or two folds that
+/// alternate over the relation order.
+fn split_invocation(
+    declared: Option<&SplitInvocation>,
+    policy: &LeakageUnitPolicy,
+    dependent: bool,
+    sample_ids: &[SampleId],
+    registry: &ControllerRegistry,
+    data: &TrainingDataFacts,
+) -> Result<SplitInvocation> {
+    if let Some(split) = declared {
+        if !data.declared_folds.is_empty() {
+            return Err(refuse(
+                "dsl",
+                "split",
+                "the data declares its folds; remove the split",
+            ));
+        }
+        let mut split = split.clone();
+        if split.leakage_policy == LeakageUnitPolicy::default() {
+            split.leakage_policy = policy.clone();
+        } else if dependent {
+            require_groups(&mut split.leakage_policy);
+        }
+        if split.fold_set.is_none() {
+            bind_split_controller(&mut split, registry)?;
+        }
+        return Ok(split);
+    }
+    let (id, fold_set) = if !data.declared_folds.is_empty() {
+        (
+            "split:declared",
+            declared_fold_set(sample_ids, dependent, data)?,
+        )
+    } else if dependent {
+        return Err(refuse(
+            "dsl",
+            "split",
+            "grouped or derived samples need declared folds or a split that keeps them together",
+        ));
+    } else {
+        let order = data
+            .relations
+            .records
+            .iter()
+            .map(|record| record.sample_id.clone())
+            .collect::<Vec<_>>();
+        let folds = KFoldSpec {
+            n_splits: 2,
+            shuffle: false,
+            seed: None,
+        }
+        .split_in_input_order("split:alternating-two-fold", &order)?;
+        ("split:alternating-two-fold", folds)
+    };
+    Ok(SplitInvocation {
+        id: id.to_string(),
+        controller_id: None,
+        leakage_policy: policy.clone(),
+        params: BTreeMap::from([("kind".to_string(), serde_json::json!("precomputed"))]),
+        fold_set: Some(fold_set),
+        split_record: None,
+        refit_scope: Default::default(),
+    })
+}
+
+fn declared_fold_set(
+    sample_ids: &[SampleId],
+    dependent: bool,
+    data: &TrainingDataFacts,
+) -> Result<FoldSet> {
+    if data.declared_folds.len() < 2 {
+        return Err(invalid("training needs at least two declared folds"));
+    }
+    let select = |indices: &[usize]| {
+        indices
+            .iter()
+            .map(|&index| {
+                sample_ids.get(index).cloned().ok_or_else(|| {
+                    invalid(format!(
+                        "declared fold index {index} is outside the {} training samples",
+                        sample_ids.len()
+                    ))
+                })
+            })
+            .collect::<Result<Vec<_>>>()
+    };
+    let folds = data
+        .declared_folds
+        .iter()
+        .enumerate()
+        .map(|(index, fold)| {
+            Ok(FoldAssignment {
+                fold_id: FoldId::new(format!("fold:declared:{index}"))?,
+                train_sample_ids: select(&fold.train)?,
+                validation_sample_ids: select(&fold.validation)?,
+                metadata: BTreeMap::new(),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let sample_groups = if dependent {
+        data.relations
+            .records
+            .iter()
+            .map(|record| {
+                Ok((
+                    record.sample_id.clone(),
+                    match &record.group_id {
+                        Some(group) => group.clone(),
+                        None => crate::ids::GroupId::new(record.sample_id.as_str())?,
+                    },
+                ))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?
+    } else {
+        BTreeMap::new()
+    };
+    Ok(FoldSet {
+        id: "split:declared".to_string(),
+        sample_ids: sample_ids.to_vec(),
+        folds,
+        sample_groups,
+        partition_mode: Default::default(),
+        train_exclusion: Default::default(),
+        target_missing_sample_ids: Vec::new(),
+    })
+}
+
+/// Resolve a split step to its registered controller. DAG-ML computes the fold
+/// set later, from the row indices that this controller returns.
+fn bind_split_controller(split: &mut SplitInvocation, registry: &ControllerRegistry) -> Result<()> {
+    if split.controller_id.is_some() {
+        return Ok(());
+    }
+    let reference = ["class", "ref", "type", "kind"]
+        .into_iter()
+        .find_map(|key| Some((key, split.params.get(key)?.as_str()?.to_string())));
+    let Some((key, reference)) = reference else {
+        return Err(refuse(
+            "dsl",
+            "split",
+            "the split names no controller reference",
+        ));
+    };
+    let node = NodeSpec {
+        id: NodeId::new("split:campaign")?,
+        kind: NodeKind::Split,
+        operator: Some(serde_json::json!(reference)),
+        params: BTreeMap::new(),
+        ports: PortSchema {
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+        },
+        metadata: BTreeMap::new(),
+        seed_label: None,
+    };
+    let manifest = registry
+        .resolve_for_node(&node)
+        .map_err(|error| refuse("dsl", "split", error.to_string()))?;
+    if let Some(id) = registered_reference(registry, &reference) {
+        split.params.remove(key);
+        bind_method_id(&mut split.params, id, "dsl.split")?;
+    }
+    split.controller_id = Some(manifest.controller_id);
+    // The lowering derives the id from the reference; fold ids repeat it.
+    if split.id == format!("split:{}", sanitize_generation_label(&reference))
+        || split.id == "split:compat"
+    {
+        split.id = CONTROLLER_SPLIT_ID.to_string();
+    }
+    Ok(())
+}
+
+/// Data inputs that no edge feeds: they read the bound feature set.
+fn raw_inputs<'a>(graph: &'a GraphSpec, node: &'a NodeSpec) -> impl Iterator<Item = &'a PortSpec> {
+    node.ports.inputs.iter().filter(move |port| {
+        port.kind == PortKind::Data
+            && !graph
+                .edges
+                .iter()
+                .any(|edge| edge.target.node_id == node.id && edge.target.port_name == port.name)
+    })
+}
+
+fn raw_binding(
+    node: &NodeSpec,
+    port: &PortSpec,
+    representation: &str,
+    data: &TrainingDataFacts,
+) -> Result<DataBinding> {
+    Ok(serde_json::from_value(serde_json::json!({
+        "node_id": node.id,
+        "input_name": port.name,
+        "request_id": format!("data:{}", data.feature_set_id),
+        "schema_fingerprint": data.envelope.schema_fingerprint,
+        "plan_fingerprint": data.envelope.plan_fingerprint,
+        "relation_fingerprint": data.envelope.relation_fingerprint,
+        "output_representation": port.representation.as_deref().unwrap_or(representation),
+        "feature_set_id": data.feature_set_id,
+        "source_ids": data.source_ids,
+        "require_relations": true,
+        "view_policy": {
+            "fit_partition": "fold_train",
+            "predict_partition": "fold_validation",
+            "include_augmented_train": false,
+            "include_augmented_validation": false,
+            "include_excluded": false,
+            "require_sample_ids": true,
+            // An attested test cohort is predicted by the refitted model only.
+            "include_refit_test_view": data.envelope.predict_cohort.is_some()
+        },
+        "metadata": {}
+    }))?)
+}
+
+fn feature_namespace(data: &TrainingDataFacts) -> &str {
+    match data.source_ids.as_slice() {
+        [source] => source,
+        _ => &data.feature_set_id,
+    }
+}
+
+/// Fit on fold-train samples and predict fold-validation samples.
+fn default_shape_plan(
+    node_id: &NodeId,
+    aggregation: &AggregationPolicy,
+) -> Result<DataModelShapePlan> {
+    Ok(serde_json::from_value(serde_json::json!({
+        "node_id": node_id,
+        "input_granularity": "sample",
+        "target_granularity": "sample",
+        "fit_rows": "fold_train",
+        "predict_rows": "fold_validation",
+        "target_space": "raw",
+        "aggregation_policy": aggregation,
+        "augmentation_policy": {
+            "sample_scope": "train_only", "feature_scope": "train_only",
+            "require_origin_id": true, "inherit_group": true, "inherit_target": true
+        },
+        "selection_policy": {
+            "scope": "none", "store_masks": true, "allow_schema_mismatch_on_join": false
+        }
+    }))?)
+}
+
+fn training_options(
+    recipe: &DslTrainingRecipe,
+    data: &TrainingDataFacts,
+    output_node: &NodeId,
+    output_id: &str,
+    seed: u64,
+    aggregation: &AggregationPolicy,
+) -> Result<crate::training::TrainingOptions> {
+    let (prediction_kind, default_metric) = match data.task {
+        TrainingTask::Regression => ("regression_point", RegressionMetricKind::Rmse),
+        TrainingTask::Classification => ("class_label", RegressionMetricKind::BalancedAccuracy),
+    };
+    let metric = match &recipe.selection {
+        None => default_metric,
+        Some(selection) => {
+            let metric = RegressionMetricKind::from_name(&selection.metric)
+                .ok_or_else(|| refuse("selection", "metric", "unknown selection metric"))?;
+            if selection
+                .objective
+                .is_some_and(|objective| objective != metric.objective())
+            {
+                return Err(refuse(
+                    "selection",
+                    "objective",
+                    format!("`{}` has the opposite objective", metric.name()),
+                ));
+            }
+            metric
+        }
+    };
+    let targets = &data.targets;
+    Ok(serde_json::from_value(serde_json::json!({
+        "refit": recipe.refit,
+        "refit_strategy": recipe.refit.then_some("refit_one"),
+        "seed": seed,
+        "selection": {
+            "id": format!("selection:{}", metric.name()),
+            "metric": {"name": metric.name(), "objective": metric.objective()},
+            "required_metric_level": aggregation.selection_metric_level,
+            "require_finite": true,
+            "evaluation_scope": "oof"
+        },
+        "selection_output_id": output_id,
+        "outputs": [{
+            "output_id": output_id,
+            "node_id": output_node,
+            "port_name": "oof",
+            "prediction_level": "sample",
+            "unit_level": "physical_sample",
+            "prediction_kind": prediction_kind,
+            "target_names": targets.iter().map(|target| &target.name).collect::<Vec<_>>(),
+            "target_units": targets.iter().map(|target| &target.unit).collect::<Vec<_>>(),
+            "class_labels": targets.iter().map(|target| &target.class_labels).collect::<Vec<_>>(),
+            "output_order": "target_order",
+            "target_space": "raw"
+        }],
+        "scheduler": {"kind": "sequential", "backend": null, "workers": 1},
+        "resources": {
+            "cpu_threads": 1, "memory_bytes": null, "gpu_devices": [], "wall_time_ms": null
+        },
+        "artifacts": {
+            "cv_artifacts": "discard",
+            "prediction_caches": "retain",
+            "fitted_artifacts": "portable_required"
+        }
+    }))?)
+}

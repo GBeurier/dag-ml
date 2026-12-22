@@ -151,18 +151,29 @@ pub fn fold_set_from_split_result(
     Ok(fold_set)
 }
 
-/// The single raw `x` binding a campaign split reads.
+/// The raw `x` binding a campaign split reads. Alternative graph heads may each
+/// bind it; they must then read the same view of the same data.
 fn split_binding(request: &TrainingRequest) -> Result<&DataBinding> {
-    let mut bindings = request
+    let bindings = request
         .campaign
         .data_bindings
         .values()
         .flatten()
-        .filter(|binding| binding.input_name == "x");
-    match (bindings.next(), bindings.next()) {
-        (Some(binding), None) => Ok(binding),
+        .filter(|binding| binding.input_name == "x")
+        .collect::<Vec<_>>();
+    match bindings.as_slice() {
+        [first, others @ ..]
+            if others.iter().all(|other| {
+                DataBinding {
+                    node_id: first.node_id.clone(),
+                    ..(*other).clone()
+                } == **first
+            }) =>
+        {
+            Ok(first)
+        }
         _ => Err(invalid(
-            "a split controller reads exactly one raw `x` data binding of the campaign",
+            "a split controller reads exactly one raw `x` data view of the campaign",
         )),
     }
 }

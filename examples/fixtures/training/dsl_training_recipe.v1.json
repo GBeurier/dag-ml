@@ -1,0 +1,58 @@
+{
+  "schema": "dag-ml.pipeline-dsl.v1",
+  "dsl": [
+    {
+      "split": "toy:blocks",
+      "params": {
+        "block": 2
+      }
+    },
+    {
+      "_or_": [
+        null,
+        "toy:scale"
+      ]
+    },
+    {
+      "_or_": [
+        {
+          "model": {
+            "class": "toy:ridge",
+            "params": {
+              "feature": 0,
+              "alpha": 0.5
+            }
+          }
+        },
+        {
+          "model": {
+            "class": "toy:ridge",
+            "params": {
+              "feature": 1,
+              "alpha": 2.0
+            }
+          }
+        },
+        {
+          "model": {
+            "class": "toy:ridge",
+            "params": {
+              "feature": 1,
+              "alpha": 0.1
+            }
+          }
+        }
+      ],
+      "count": 2
+    }
+  ],
+  "generation": {
+    "profile": "ordered-python-v1",
+    "seed": 7
+  },
+  "selection": {
+    "metric": "rmse",
+    "objective": "minimize"
+  },
+  "refit": true
+}

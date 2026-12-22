@@ -124,3 +124,53 @@ fn cli_rejects_refingerprinted_missing_influence_slot() {
         String::from_utf8_lossy(&output.stderr).contains("exactly cover active capability scopes")
     );
 }
+
+#[test]
+fn cli_compiles_a_dsl_recipe_to_a_training_request() {
+    let root = repo_root();
+    let output = temp_path("dsl_training_request");
+    let run = |recipe: &Path| {
+        Command::new(cli())
+            .current_dir(&root)
+            .arg("compile-training-request")
+            .arg("--recipe")
+            .arg(recipe)
+            .args([
+                "--controllers",
+                "examples/fixtures/training/dsl_training_controllers.v1.json",
+                "--data",
+                "examples/fixtures/training/dsl_training_data.v1.json",
+                "--output",
+            ])
+            .arg(&output)
+            .output()
+            .expect("compile-training-request runs")
+    };
+    let compiled = run(Path::new(
+        "examples/fixtures/training/dsl_training_recipe.v1.json",
+    ));
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let request: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&output).unwrap()).unwrap();
+    std::fs::remove_file(&output).unwrap();
+    assert_eq!(
+        request["campaign"]["metadata"]["dsl_survivors"]["total_count"],
+        4
+    );
+
+    let refused = temp_path("refused_recipe");
+    std::fs::write(
+        &refused,
+        r#"{"schema":"dag-ml.pipeline-dsl.v1","dsl":["toy:scale"]}"#,
+    )
+    .unwrap();
+    let error = run(&refused);
+    std::fs::remove_file(&refused).unwrap();
+    assert!(!error.status.success());
+    assert!(String::from_utf8_lossy(&error.stderr).contains("training recipe refused at `dsl`"));
+    assert!(!output.exists());
+}

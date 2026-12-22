@@ -94,6 +94,15 @@ PREDICTION_CACHE_PAYLOAD_SET_SCHEMA_REL = Path(
 TRAINING_OUTCOME_SCHEMA_REL = Path("docs/contracts/training_outcome.schema.json")
 REPLAY_OUTCOME_SCHEMA_REL = Path("docs/contracts/replay_outcome.schema.json")
 TRAINING_REQUEST_SCHEMA_REL = Path("docs/contracts/training_request.schema.json")
+DSL_TRAINING_RECIPE_SCHEMA_ID = (
+    "https://github.com/GBeurier/dag-ml/schemas/dsl_training_recipe.v1.schema.json"
+)
+DSL_TRAINING_RECIPE_FIXTURE_REL = Path(
+    "examples/fixtures/training/dsl_training_recipe.v1.json"
+)
+DSL_TRAINING_RECIPE_REFUSALS_REL = Path(
+    "examples/fixtures/training/dsl_training_recipe_refusals.v1.json"
+)
 CACHE_NAMESPACE_SCHEMA_REL = Path("docs/contracts/cache_namespace.schema.json")
 PARAMETER_PROJECTION_SCHEMA_REL = Path(
     "docs/contracts/parameter_projection.schema.json"

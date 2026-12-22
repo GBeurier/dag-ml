@@ -40,6 +40,7 @@ Every error variant carries a `remediation_hint` — a single sentence telling t
 | Code | Packed | Meaning |
 | --- | --- | --- |
 | `compat_dsl_refused` | `(0, 7)` | The nirs4all-compatible structural lowering met a key it would drop or reinterpret. The context carries `path`, `key`, `reason` (`unconsumed_key`, `stochastic_generator` or `nested_generator`) and `detail`. |
+| `training_recipe_refused` | `(0, 8)` | `compile_training_request` met a recipe element that the training request cannot represent. The context carries `path`, `key` and `detail`. |
 
 ### Captured host HPO refusals
 

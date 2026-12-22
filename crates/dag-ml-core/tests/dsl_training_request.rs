@@ -1,0 +1,1500 @@
+//! The DSL recipe route, from a recipe to a trained outcome.
+//!
+//! The controllers below fit real, small models on eight samples. Every
+//! expected prediction is recomputed here from the declared folds, without the
+//! runtime, so fold membership, fit scope and selection are checked by value.
+
+use dag_ml_core::generation::template::{OrderedTemplate, TemplateSpec};
+use dag_ml_core::*;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+
+type Rows = BTreeMap<SampleId, Vec<f64>>;
+type FitCall = (Phase, VariantId, Option<FoldId>, Vec<SampleId>);
+
+fn sample(index: usize) -> SampleId {
+    SampleId::new(format!("s{index}")).unwrap()
+}
+
+/// Two features; the target follows the second one with a small residual.
+fn features() -> Rows {
+    [
+        [1.0, 2.0],
+        [2.0, -1.0],
+        [3.0, 4.0],
+        [4.0, 0.5],
+        [5.0, 3.0],
+        [6.0, -2.0],
+        [7.0, 1.0],
+        [8.0, 5.0],
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, row)| (sample(index), row.to_vec()))
+    .collect()
+}
+
+fn targets() -> BTreeMap<SampleId, f64> {
+    [4.1, -1.8, 8.3, 0.7, 6.2, -4.1, 1.9, 9.8]
+        .into_iter()
+        .enumerate()
+        .map(|(index, value)| (sample(index), value))
+        .collect()
+}
+
+/// One-feature ridge regression with an intercept.
+#[derive(Clone, Copy, Debug)]
+struct Line {
+    feature: usize,
+    slope: f64,
+    x_mean: f64,
+    y_mean: f64,
+}
+
+impl Line {
+    fn fit(rows: &Rows, ids: &[SampleId], feature: usize, alpha: f64) -> Self {
+        let y = targets();
+        let count = ids.len() as f64;
+        let x_mean = ids.iter().map(|id| rows[id][feature]).sum::<f64>() / count;
+        let y_mean = ids.iter().map(|id| y[id]).sum::<f64>() / count;
+        let covariance: f64 = ids
+            .iter()
+            .map(|id| (rows[id][feature] - x_mean) * (y[id] - y_mean))
+            .sum();
+        let variance: f64 = ids
+            .iter()
+            .map(|id| (rows[id][feature] - x_mean).powi(2))
+            .sum();
+        Self {
+            feature,
+            slope: covariance / (variance + alpha),
+            x_mean,
+            y_mean,
+        }
+    }
+
+    fn predict(&self, row: &[f64]) -> f64 {
+        self.y_mean + self.slope * (row[self.feature] - self.x_mean)
+    }
+}
+
+/// Divide each feature by its root mean square over the fitted samples. The
+/// scale depends on the fitted rows, so a leak changes the ridge predictions.
+fn scale(rows: &Rows, ids: &[SampleId]) -> Rows {
+    let width = rows.values().next().unwrap().len();
+    let scales = (0..width)
+        .map(|column| {
+            (ids.iter().map(|id| rows[id][column].powi(2)).sum::<f64>() / ids.len() as f64).sqrt()
+        })
+        .collect::<Vec<_>>();
+    rows.iter()
+        .map(|(id, row)| {
+            let row = row.iter().zip(&scales).map(|(value, scale)| value / scale);
+            (id.clone(), row.collect())
+        })
+        .collect()
+}
+
+#[derive(Default)]
+struct Lab {
+    tables: Mutex<Vec<Rows>>,
+    fits: Mutex<Vec<FitCall>>,
+    lines: Mutex<BTreeMap<String, Line>>,
+}
+
+impl Lab {
+    fn publish(&self, rows: Rows, owner: &ControllerId, kind: HandleKind) -> HandleRef {
+        let mut tables = self.tables.lock().unwrap();
+        tables.push(rows);
+        HandleRef {
+            handle: tables.len() as u64,
+            kind,
+            owner_controller: owner.clone(),
+        }
+    }
+
+    fn rows(&self, task: &NodeTask) -> Rows {
+        // A graph head receives a provider view; other nodes a transform output.
+        let handle = task
+            .input_handles
+            .get("x")
+            .or_else(|| task.input_handles.get("data:x"))
+            .unwrap_or_else(|| panic!("no x input in {:?}", task.input_handles.keys()));
+        match handle.kind {
+            HandleKind::Data => self.tables.lock().unwrap()[handle.handle as usize - 1].clone(),
+            _ => features(),
+        }
+    }
+}
+
+struct Provider {
+    relations: SampleRelationSet,
+    identities: Vec<TrainingDataIdentity>,
+}
+
+impl Provider {
+    fn handle(kind: HandleKind) -> HandleRef {
+        HandleRef {
+            handle: 1,
+            kind,
+            owner_controller: ControllerId::new("controller:data").unwrap(),
+        }
+    }
+}
+
+impl RuntimeDataProvider for Provider {
+    fn materialize(&self, _request: &DataMaterializationRequest) -> Result<HandleRef> {
+        Ok(Self::handle(HandleKind::Data))
+    }
+    fn make_view(&self, _request: &DataViewRequest) -> Result<HandleRef> {
+        Ok(Self::handle(HandleKind::DataView))
+    }
+    fn training_data_identity(
+        &self,
+        binding: &DataBinding,
+    ) -> Result<Option<TrainingDataIdentity>> {
+        let key = data_binding_requirement_key(&binding.node_id, &binding.input_name);
+        Ok(self
+            .identities
+            .iter()
+            .find(|identity| identity.requirement_key == key)
+            .cloned())
+    }
+    fn coordinator_relations(&self, _binding: &DataBinding) -> Result<Option<SampleRelationSet>> {
+        Ok(Some(self.relations.clone()))
+    }
+}
+
+struct Operator {
+    id: ControllerId,
+    lab: Arc<Lab>,
+}
+
+impl RuntimeController for Operator {
+    fn controller_id(&self) -> &ControllerId {
+        &self.id
+    }
+
+    fn invoke(&self, task: &NodeTask) -> Result<NodeResult> {
+        let node = &task.node_plan;
+        let ids = |key: &str| {
+            task.data_views
+                .get(key)
+                .and_then(|view| view.sample_ids.clone())
+        };
+        let mut params = node.params.clone();
+        if let Some(variant) = &task.variant {
+            params = variant.effective_params_for_node(&node.node_id, &params)?;
+        }
+        let method = params["method_id"].as_str().unwrap().to_string();
+        let mut result = NodeResult {
+            schema_version: None,
+            node_id: node.node_id.clone(),
+            outputs: BTreeMap::new(),
+            predictions: Vec::new(),
+            classification_probabilities: Vec::new(),
+            observation_predictions: Vec::new(),
+            aggregated_predictions: Vec::new(),
+            explanations: Vec::new(),
+            shape_deltas: Vec::new(),
+            artifacts: Vec::new(),
+            artifact_handles: BTreeMap::new(),
+            fit_influence_diagnostics: Vec::new(),
+            regression_targets: Vec::new(),
+            procedure_results: Vec::new(),
+            operator_elapsed_ns: None,
+            consumed_data_views: BTreeMap::new(),
+            lineage: LineageRecord {
+                record_id: LineageId::new(format!(
+                    "lineage:{}:{}:{}:{}",
+                    node.node_id,
+                    task.phase.as_str(),
+                    task.variant_id
+                        .as_ref()
+                        .map(VariantId::as_str)
+                        .unwrap_or("base"),
+                    task.fold_id.as_ref().map(FoldId::as_str).unwrap_or("full")
+                ))?,
+                run_id: task.run_id.clone(),
+                node_id: node.node_id.clone(),
+                phase: task.phase,
+                controller_id: self.id.clone(),
+                controller_version: node.controller_version.clone(),
+                variant_id: task.variant_id.clone(),
+                fold_id: task.fold_id.clone(),
+                branch_path: task.branch_path.clone(),
+                input_lineage: Vec::new(),
+                artifact_refs: Vec::new(),
+                params_fingerprint: node.params_fingerprint.clone(),
+                data_model_shape_fingerprint: None,
+                aggregation_policy_fingerprint: None,
+                seed: task.seed,
+                unsafe_flags: BTreeSet::new(),
+                metrics: BTreeMap::new(),
+                loss_attestations: Vec::new(),
+                early_stopping_records: Vec::new(),
+                fit_observation: None,
+                target_domain: None,
+            },
+        };
+        if method == "scale" {
+            let fit = ids("data:x").expect("fit view");
+            let rows = scale(&self.lab.rows(task), &fit);
+            self.record(task, fit);
+            result.outputs.insert(
+                "x_out".into(),
+                self.lab.publish(rows, &self.id, HandleKind::Data),
+            );
+            return Ok(result);
+        }
+        let predicted_ids;
+        let values: Vec<Vec<f64>>;
+        let mut fit = Vec::new();
+        if method == "stack_mean" {
+            // Average the out-of-fold rows of the first-level models. Off-fold
+            // inputs carry a phase suffix after the port name.
+            let inputs = task
+                .prediction_inputs
+                .iter()
+                .filter(|(key, _)| key.ends_with(".oof"))
+                .map(|(_, input)| input)
+                .collect::<Vec<_>>();
+            predicted_ids = inputs[0].sample_ids.clone();
+            values = (0..predicted_ids.len())
+                .map(|row| {
+                    let total: f64 = inputs.iter().map(|input| input.values[row][0]).sum();
+                    vec![total / inputs.len() as f64]
+                })
+                .collect();
+        } else {
+            let rows = self.lab.rows(task);
+            fit = ids("data:x").unwrap_or_else(|| {
+                panic!(
+                    "model `{}` has no fit view: {:?}",
+                    node.node_id,
+                    task.data_views.keys()
+                )
+            });
+            let line = Line::fit(
+                &rows,
+                &fit,
+                params
+                    .get("feature")
+                    .map_or(1, |value| value.as_u64().unwrap() as usize),
+                params
+                    .get("alpha")
+                    .map_or(0.0, |value| value.as_f64().unwrap()),
+            );
+            if task.phase == Phase::Refit {
+                self.lab
+                    .lines
+                    .lock()
+                    .unwrap()
+                    .insert(node.node_id.to_string(), line);
+            }
+            predicted_ids = if task.phase == Phase::FitCv {
+                ids("data:x:validation").expect("validation view")
+            } else {
+                fit.clone()
+            };
+            values = predicted_ids
+                .iter()
+                .map(|id| vec![line.predict(&rows[id])])
+                .collect();
+        }
+        self.record(task, fit);
+        result.outputs.insert(
+            "oof".into(),
+            HandleRef {
+                handle: 1,
+                kind: HandleKind::Prediction,
+                owner_controller: self.id.clone(),
+            },
+        );
+        result.predictions.push(PredictionBlock {
+            prediction_id: Some(format!(
+                "prediction:{}:{}:{}",
+                node.node_id,
+                task.phase.as_str(),
+                task.fold_id.as_ref().map(FoldId::as_str).unwrap_or("full")
+            )),
+            producer_node: node.node_id.clone(),
+            producer_port: None,
+            partition: if task.phase == Phase::FitCv {
+                PredictionPartition::Validation
+            } else {
+                PredictionPartition::Final
+            },
+            fold_id: task.fold_id.clone(),
+            sample_ids: predicted_ids.clone(),
+            values,
+            target_names: vec!["protein".into()],
+        });
+        if task.phase == Phase::FitCv {
+            let y = targets();
+            result.regression_targets.push(RegressionTargetBlock {
+                validity_masks: None,
+                level: PredictionLevel::Sample,
+                unit_ids: predicted_ids
+                    .iter()
+                    .cloned()
+                    .map(PredictionUnitId::Sample)
+                    .collect(),
+                values: predicted_ids.iter().map(|id| vec![y[id]]).collect(),
+                target_names: vec!["protein".into()],
+            });
+        } else {
+            let artifact = ArtifactRef {
+                id: ArtifactId::new(format!("artifact:{}", node.node_id))?,
+                kind: "line".into(),
+                controller_id: self.id.clone(),
+                backend: None,
+                uri: None,
+                content_fingerprint: None,
+                size_bytes: Some(8),
+                plugin: None,
+                plugin_version: None,
+                abi_major: None,
+                abi_min_minor: None,
+                native_predictor_descriptor: None,
+                native_estimator_descriptor: None,
+            };
+            result.artifact_handles.insert(
+                artifact.id.clone(),
+                HandleRef {
+                    handle: 1,
+                    kind: HandleKind::Artifact,
+                    owner_controller: self.id.clone(),
+                },
+            );
+            result.lineage.artifact_refs.push(artifact.clone());
+            result.artifacts.push(artifact);
+        }
+        Ok(result)
+    }
+
+    /// Leave out blocks of `block` consecutive samples.
+    fn invoke_split(
+        &self,
+        task: &SplitControllerTask,
+        _data_provider: &dyn RuntimeDataProvider,
+    ) -> Result<SplitControllerResult> {
+        let block = task.params["block"].as_u64().unwrap() as usize;
+        let count = task.sample_ids.len();
+        Ok(SplitControllerResult {
+            schema: SPLIT_CONTROLLER_RESULT_SCHEMA.into(),
+            folds: (0..count)
+                .step_by(block)
+                .map(|start| {
+                    let held = |row: &usize| (start..start + block).contains(row);
+                    SplitFoldIndices {
+                        train: (0..count).filter(|row| !held(row)).collect(),
+                        validation: (0..count).filter(held).collect(),
+                    }
+                })
+                .collect(),
+        })
+    }
+}
+
+impl Operator {
+    fn record(&self, task: &NodeTask, fit: Vec<SampleId>) {
+        self.lab.fits.lock().unwrap().push((
+            task.phase,
+            task.variant_id.clone().unwrap(),
+            task.fold_id.clone(),
+            fit,
+        ));
+    }
+}
+
+fn fixture(name: &str) -> String {
+    std::fs::read_to_string(format!("../../examples/fixtures/training/{name}")).unwrap()
+}
+
+/// A transform, a model and a split controller of the `toy:` namespace.
+fn manifests() -> Vec<ControllerManifest> {
+    serde_json::from_str(&fixture("dsl_training_controllers.v1.json")).unwrap()
+}
+
+/// Eight samples `s0` to `s7` with one regression target.
+fn facts() -> TrainingDataFacts {
+    TrainingDataFacts::from_json(&fixture("dsl_training_data.v1.json")).unwrap()
+}
+
+fn set_relations(facts: &mut TrainingDataFacts, edit: impl Fn(usize, &mut SampleRelation)) {
+    for (index, record) in facts.relations.records.iter_mut().enumerate() {
+        edit(index, record);
+    }
+    facts.envelope.relation_fingerprint = Some(facts.relations.fingerprint().unwrap());
+    facts.envelope.coordinator_relations = Some(facts.relations.clone());
+}
+
+/// The recipe is text: generator semantics depend on its key order.
+fn recipe(dsl: &str, generation: &str) -> DslTrainingRecipe {
+    DslTrainingRecipe::from_json(&format!(
+        r#"{{"schema":"dag-ml.pipeline-dsl.v1","dsl":{dsl},"generation":{{"profile":"ordered-python-v1",{generation}}}}}"#
+    ))
+    .unwrap()
+}
+
+fn compile(dsl: &str) -> Result<TrainingRequest> {
+    compile_training_request(&recipe(dsl, r#""seed":null"#), &manifests(), &facts())
+}
+
+struct Run {
+    request: TrainingRequest,
+    outcome: TrainingOutcome,
+    lab: Arc<Lab>,
+}
+
+fn train(request: TrainingRequest, facts: &TrainingDataFacts) -> Run {
+    let mut request = request;
+    // The toy controllers keep their fitted state in memory.
+    request.options.artifacts.fitted_artifacts = FittedArtifactMode::AllowHostSidecar;
+    request.request_fingerprint = request.compute_fingerprint().unwrap();
+    let lab = Arc::new(Lab::default());
+    let mut controllers = RuntimeControllerRegistry::new();
+    for manifest in &request.controller_manifests {
+        controllers
+            .register(Box::new(Operator {
+                id: manifest.controller_id.clone(),
+                lab: lab.clone(),
+            }))
+            .unwrap();
+    }
+    let provider = Provider {
+        relations: facts.relations.clone(),
+        identities: request.data_identities.clone(),
+    };
+    let request =
+        materialize_training_split(&request, &facts.relations, &provider, &controllers).unwrap();
+    let influence = TrainingInfluenceManifest::derive_for_projection(
+        &request.project().unwrap(),
+        &request,
+        &facts.relations,
+    )
+    .unwrap();
+    let mut store = InMemoryArtifactStore::new();
+    let outcome = execute_training(TrainingExecutionInput {
+        request: &request,
+        outcome_id: "outcome:dsl".into(),
+        run_id: RunId::new("run:dsl").unwrap(),
+        bundle_id: BundleId::new("bundle:dsl").unwrap(),
+        controllers: &controllers,
+        data_provider: &provider,
+        relations: &facts.relations,
+        training_influence: &influence,
+        artifact_store: &mut store,
+        warnings: Vec::new(),
+        diagnostics: BTreeMap::new(),
+    })
+    .unwrap();
+    // The saved outcome validates again, including the ranking and its ties.
+    TrainingOutcome::from_json(&serde_json::to_string(&outcome).unwrap()).unwrap();
+    Run {
+        request,
+        outcome,
+        lab,
+    }
+}
+
+impl Run {
+    fn variants(&self) -> Vec<VariantId> {
+        self.outcome
+            .effective_plan
+            .variants
+            .iter()
+            .map(|variant| variant.variant_id.clone())
+            .collect()
+    }
+
+    fn selected_ordinal(&self) -> usize {
+        self.variants()
+            .iter()
+            .position(|variant| variant == &self.outcome.selected_variant_id)
+            .unwrap()
+    }
+
+    /// Out-of-fold predictions of one variant, by sample.
+    fn oof(&self, ordinal: usize) -> BTreeMap<SampleId, f64> {
+        let variant = &self.variants()[ordinal];
+        let averages = if variant == &self.outcome.selected_variant_id {
+            &self.outcome.oof_averages
+        } else {
+            &self
+                .outcome
+                .variant_oof_averages
+                .iter()
+                .find(|entry| &entry.variant_id == variant)
+                .unwrap()
+                .oof_averages
+        };
+        let terminal = averages.last().unwrap();
+        terminal
+            .predictions
+            .unit_ids
+            .iter()
+            .zip(&terminal.predictions.values)
+            .map(|(unit, row)| match unit {
+                PredictionUnitId::Sample(id) => (id.clone(), row[0]),
+                other => panic!("unexpected unit {other:?}"),
+            })
+            .collect()
+    }
+
+    fn scores(&self) -> BTreeMap<String, f64> {
+        self.outcome
+            .execution_bundle
+            .selections
+            .values()
+            .next()
+            .unwrap()
+            .ranked_candidates
+            .iter()
+            .map(|candidate| (candidate.candidate_id.clone(), candidate.score))
+            .collect()
+    }
+}
+
+struct Config {
+    scaled: bool,
+    feature: usize,
+    alpha: f64,
+}
+
+fn config(scaled: bool, feature: usize, alpha: f64) -> Config {
+    Config {
+        scaled,
+        feature,
+        alpha,
+    }
+}
+
+type Folds = Vec<(Vec<SampleId>, Vec<SampleId>)>;
+
+/// Independent out-of-fold predictions: fit each fold on its training rows only.
+fn expected_oof(config: &Config, folds: &Folds) -> BTreeMap<SampleId, f64> {
+    let mut oof = BTreeMap::new();
+    for (train, validation) in folds {
+        let rows = if config.scaled {
+            scale(&features(), train)
+        } else {
+            features()
+        };
+        let line = Line::fit(&rows, train, config.feature, config.alpha);
+        for id in validation {
+            assert!(oof.insert(id.clone(), line.predict(&rows[id])).is_none());
+        }
+    }
+    oof
+}
+
+fn rmse(oof: &BTreeMap<SampleId, f64>) -> f64 {
+    let y = targets();
+    (oof.iter()
+        .map(|(id, value)| (value - y[id]).powi(2))
+        .sum::<f64>()
+        / oof.len() as f64)
+        .sqrt()
+}
+
+fn assert_close(left: f64, right: f64) {
+    assert!((left - right).abs() < 1e-12, "{left} != {right}");
+}
+
+fn assert_same_oof(left: &BTreeMap<SampleId, f64>, right: &BTreeMap<SampleId, f64>) {
+    assert_eq!(
+        left.keys().collect::<Vec<_>>(),
+        right.keys().collect::<Vec<_>>()
+    );
+    for (id, value) in left {
+        assert_close(*value, right[id]);
+    }
+}
+
+/// The default split: fold 0 validates samples 0, 2, 4 and 6.
+fn alternating() -> Folds {
+    let half = |parity| (parity..8).step_by(2).map(sample).collect::<Vec<_>>();
+    vec![(half(1), half(0)), (half(0), half(1))]
+}
+
+fn materialized_folds(request: &TrainingRequest) -> Folds {
+    request
+        .campaign
+        .split_invocation
+        .as_ref()
+        .unwrap()
+        .fold_set
+        .as_ref()
+        .unwrap()
+        .folds
+        .iter()
+        .map(|fold| {
+            (
+                fold.train_sample_ids.clone(),
+                fold.validation_sample_ids.clone(),
+            )
+        })
+        .collect()
+}
+
+/// Check every fit call and prediction of a run against its configurations.
+fn assert_run_is_sound(run: &Run, configs: &[Config], folds: &Folds) {
+    let variants = run.variants();
+    assert_eq!(variants.len(), configs.len());
+    let scores = run.scores();
+    let mut best = 0;
+    let expected = configs
+        .iter()
+        .map(|config| expected_oof(config, folds))
+        .collect::<Vec<_>>();
+    for (ordinal, oof) in expected.iter().enumerate() {
+        assert_same_oof(&run.oof(ordinal), oof);
+        assert_close(scores[variants[ordinal].as_str()], rmse(oof));
+        if rmse(oof) < rmse(&expected[best]) - 1e-12 {
+            best = ordinal;
+        }
+    }
+    assert_eq!(run.selected_ordinal(), best);
+
+    // Every node of every survivor fits exactly the training rows of its fold.
+    let fits = run.lab.fits.lock().unwrap();
+    let sorted = |ids: &[SampleId]| ids.iter().cloned().collect::<BTreeSet<_>>();
+    let split = run.request.campaign.split_invocation.as_ref().unwrap();
+    let fold_ids = split.fold_set.as_ref().unwrap().folds.iter();
+    let trains = fold_ids
+        .zip(folds)
+        .map(|(fold, (train, _))| (fold.fold_id.clone(), sorted(train)))
+        .collect::<BTreeMap<_, _>>();
+    for (ordinal, config) in configs.iter().enumerate() {
+        let nodes = 1 + usize::from(config.scaled);
+        for (fold, train) in &trains {
+            let calls = fits
+                .iter()
+                .filter(|(phase, variant, call_fold, _)| {
+                    *phase == Phase::FitCv
+                        && variant == &variants[ordinal]
+                        && call_fold.as_ref() == Some(fold)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(calls.len(), nodes, "survivor {ordinal} {fold}");
+            assert!(calls.iter().all(|(.., ids)| &sorted(ids) == train));
+        }
+    }
+    // Only the winner is refitted, on every training row.
+    let refits = fits
+        .iter()
+        .filter(|(phase, ..)| *phase == Phase::Refit)
+        .collect::<Vec<_>>();
+    assert_eq!(refits.len(), 1 + usize::from(configs[best].scaled));
+    let everyone = features().into_keys().collect::<BTreeSet<_>>();
+    for (_, variant, fold, ids) in refits {
+        assert_eq!((variant, fold), (&variants[best], &None));
+        assert_eq!(sorted(ids), everyone);
+    }
+    let lines = run.lab.lines.lock().unwrap();
+    assert_eq!(lines.len(), 1);
+    let ids = features().into_keys().collect::<Vec<_>>();
+    let rows = if configs[best].scaled {
+        scale(&features(), &ids)
+    } else {
+        features()
+    };
+    let refit = Line::fit(&rows, &ids, configs[best].feature, configs[best].alpha);
+    let line = lines.values().next().unwrap();
+    for row in rows.values() {
+        assert_close(line.predict(row), refit.predict(row));
+    }
+}
+
+const SWEEP: &str = r#"[
+    {"_or_": [null, "toy:scale"]},
+    {"_or_": [
+        {"model": {"class": "toy:ridge", "params": {"feature": 0, "alpha": 0.5}}},
+        {"model": {"class": "toy:ridge", "params": {"feature": 1, "alpha": 2.0}}},
+        {"model": {"class": "toy:ridge", "params": {"feature": 1, "alpha": 0.1}}}
+    ]}
+]"#;
+
+fn sweep_configs() -> Vec<Config> {
+    let mut configs = Vec::new();
+    for scaled in [false, true] {
+        for (feature, alpha) in [(0, 0.5), (1, 2.0), (1, 0.1)] {
+            configs.push(config(scaled, feature, alpha));
+        }
+    }
+    configs
+}
+
+#[test]
+fn a_fixed_pipeline_trains_on_the_default_folds() {
+    let request = compile(
+        r#"["toy:scale", {"model": {"class": "toy:ridge", "params": {"feature": 1, "alpha": 0.5}}}]"#,
+    )
+    .unwrap();
+    assert!(!request
+        .graph
+        .metadata
+        .contains_key("training_operator_source_dsl"));
+    let run = train(request, &facts());
+    assert_eq!(materialized_folds(&run.request), alternating());
+    assert_run_is_sound(&run, &[config(true, 1, 0.5)], &alternating());
+}
+
+#[test]
+fn a_sweep_selects_on_out_of_fold_scores_and_refits_the_winner_once() {
+    let run = train(compile(SWEEP).unwrap(), &facts());
+    assert_run_is_sound(&run, &sweep_configs(), &alternating());
+}
+
+#[test]
+fn declared_folds_index_the_declared_sample_order() {
+    let mut facts = facts();
+    let order = [3, 1, 0, 2, 7, 5, 6, 4];
+    facts.input_sample_ids = Some(order.into_iter().map(sample).collect());
+    facts.declared_folds = vec![
+        SplitFoldIndices {
+            train: vec![0, 1, 2, 3, 4],
+            validation: vec![5, 6, 7],
+        },
+        SplitFoldIndices {
+            train: vec![5, 6, 7],
+            validation: vec![0, 1, 2, 3, 4],
+        },
+    ];
+    let pick = |range: std::ops::Range<usize>| range.map(|i| sample(order[i])).collect::<Vec<_>>();
+    let folds = vec![(pick(0..5), pick(5..8)), (pick(5..8), pick(0..5))];
+    let request =
+        compile_training_request(&recipe(SWEEP, r#""seed":null"#), &manifests(), &facts).unwrap();
+    let run = train(request, &facts);
+    assert_run_is_sound(&run, &sweep_configs(), &folds);
+}
+
+#[test]
+fn a_split_controller_materializes_the_folds_of_a_sweep() {
+    let steps = SWEEP.trim_start().strip_prefix('[').unwrap();
+    let request = compile(&format!(
+        r#"[{{"split": "toy:blocks", "params": {{"block": 2}}}}, {steps}"#
+    ))
+    .unwrap();
+    let split = request.campaign.split_invocation.as_ref().unwrap();
+    assert_eq!(
+        split.controller_id.as_ref().unwrap().as_str(),
+        "controller:toy.split"
+    );
+    assert_eq!(
+        split.params,
+        BTreeMap::from([
+            ("block".to_string(), json!(2)),
+            ("method_id".to_string(), json!("blocks"))
+        ])
+    );
+    let folds = (0..4)
+        .map(|fold| {
+            let held = |index: &usize| index / 2 == fold;
+            (
+                (0..8).filter(|index| !held(index)).map(sample).collect(),
+                (0..8).filter(held).map(sample).collect(),
+            )
+        })
+        .collect::<Folds>();
+    let run = train(request, &facts());
+    assert_eq!(materialized_folds(&run.request), folds);
+    assert_run_is_sound(&run, &sweep_configs(), &folds);
+}
+
+/// The same search written by hand: one linear graph and one generation
+/// dimension of parameter overrides.
+fn hand_written_request(alphas: &[f64]) -> TrainingRequest {
+    let facts = facts();
+    let port = |name: &str, kind: &str, representation: Value| {
+        json!({"name": name, "kind": kind, "representation": representation,
+               "cardinality": "one", "description": ""})
+    };
+    let x = port("x", "data", json!("tabular_numeric"));
+    let binding: DataBinding = serde_json::from_value(json!({
+        "node_id": "transform:scale", "input_name": "x", "request_id": "data:hand",
+        "schema_fingerprint": "1".repeat(64), "plan_fingerprint": "2".repeat(64),
+        "relation_fingerprint": facts.envelope.relation_fingerprint,
+        "output_representation": "tabular_numeric", "feature_set_id": "spectra",
+        "source_ids": ["nir"], "require_relations": true,
+        "view_policy": {"fit_partition": "fold_train", "predict_partition": "fold_validation"}
+    }))
+    .unwrap();
+    let folds = alternating();
+    let mut request: TrainingRequest = serde_json::from_value(json!({
+        "schema_version": TRAINING_REQUEST_SCHEMA_VERSION,
+        "request_id": "training:hand", "plan_id": "plan:hand",
+        "graph": {
+            "id": "hand",
+            "interface": {"inputs": [x], "outputs": [port("prediction", "prediction", Value::Null)]},
+            "nodes": [
+                {"id": "transform:scale", "kind": "transform", "operator": "toy:scale",
+                 "params": {"method_id": "scale"}, "metadata": {}, "seed_label": null,
+                 "ports": {"inputs": [x], "outputs": [port("x_out", "data", json!("tabular_numeric"))]}},
+                {"id": "model:ridge", "kind": "model", "operator": "toy:ridge",
+                 "params": {"method_id": "ridge", "feature": 1}, "metadata": {}, "seed_label": null,
+                 "ports": {"inputs": [x], "outputs": [port("oof", "prediction", Value::Null)]}}
+            ],
+            "edges": [{
+                "source": {"node_id": "transform:scale", "port_name": "x_out"},
+                "target": {"node_id": "model:ridge", "port_name": "x"},
+                "contract": {"kind": "data", "representation": "tabular_numeric", "requires_oof": false,
+                             "requires_fold_alignment": true, "propagates_lineage": true}
+            }],
+            "search_space_fingerprint": null, "metadata": {}
+        },
+        "campaign": {
+            "id": "campaign:hand", "root_seed": 7,
+            "split_invocation": {"id": "split:hand", "params": {"kind": "precomputed"}, "fold_set": {
+                "id": "split:hand", "sample_ids": (0..8).map(sample).collect::<Vec<_>>(), "folds": [
+                    {"fold_id": "fold:a", "train_sample_ids": folds[0].0, "validation_sample_ids": folds[0].1},
+                    {"fold_id": "fold:b", "train_sample_ids": folds[1].0, "validation_sample_ids": folds[1].1}
+                ]}},
+            "generation": {"strategy": "cartesian", "max_variants": alphas.len(), "dimensions": [{
+                "name": "alpha", "choices": alphas.iter().enumerate().map(|(index, alpha)| json!({
+                    "label": format!("alpha{index}"), "value": alpha, "active_subsequence": null,
+                    "param_overrides": [{"node_id": "model:ridge", "params": {"alpha": alpha}}]
+                })).collect::<Vec<_>>()
+            }]},
+            "data_bindings": {"transform:scale": [binding]}
+        },
+        "controller_manifests": [],
+        "data_identities": [TrainingDataIdentity::from_binding_envelope(&binding, &facts.envelope).unwrap()],
+        "parameter_patches": [], "patch_policies": [], "influence_requirements": [],
+        "options": {
+            "refit": true, "refit_strategy": "refit_one", "seed": 7,
+            "selection": {"id": "selection:rmse", "metric": {"name": "rmse", "objective": "minimize"},
+                          "required_metric_level": "sample", "require_finite": true, "evaluation_scope": "oof"},
+            "selection_output_id": "output:prediction",
+            "outputs": [{"output_id": "output:prediction", "node_id": "model:ridge", "port_name": "oof",
+                         "prediction_level": "sample", "unit_level": "physical_sample",
+                         "prediction_kind": "regression_point", "target_names": ["protein"],
+                         "target_units": ["percent"], "class_labels": [[]],
+                         "output_order": "target_order", "target_space": "raw"}],
+            "scheduler": {"kind": "sequential", "backend": null, "workers": 1},
+            "resources": {"cpu_threads": 1, "gpu_devices": []},
+            "artifacts": {"cv_artifacts": "discard", "prediction_caches": "retain",
+                          "fitted_artifacts": "allow_host_sidecar"}
+        },
+        "request_fingerprint": "0".repeat(64)
+    }))
+    .unwrap();
+    request.controller_manifests = manifests();
+    request
+        .controller_manifests
+        .sort_by(|left, right| left.controller_id.cmp(&right.controller_id));
+    request
+}
+
+#[test]
+fn a_parameter_sweep_equals_the_hand_written_request() {
+    // In this order the winner is neither first nor last.
+    let alphas = [4.0, 0.02, 60.0];
+    let request = compile(
+        r#"["toy:scale", {"_or_": [
+            {"model": {"class": "toy:ridge", "params": {"feature": 1, "alpha": 4.0}}},
+            {"model": {"class": "toy:ridge", "params": {"feature": 1, "alpha": 0.02}}},
+            {"model": {"class": "toy:ridge", "params": {"feature": 1, "alpha": 60.0}}}
+        ]}]"#,
+    )
+    .unwrap();
+    let dsl = train(request, &facts());
+    let hand = train(hand_written_request(&alphas), &facts());
+    let configs = alphas.map(|alpha| config(true, 1, alpha));
+    assert_run_is_sound(&dsl, &configs, &alternating());
+    assert_run_is_sound(&hand, &configs, &alternating());
+    assert_eq!(dsl.selected_ordinal(), 1);
+    assert_eq!(hand.selected_ordinal(), 1);
+    for ordinal in 0..alphas.len() {
+        assert_eq!(dsl.oof(ordinal), hand.oof(ordinal));
+    }
+    assert_eq!(
+        dsl.outcome.outputs[0].predictions[0].values,
+        hand.outcome.outputs[0].predictions[0].values
+    );
+}
+
+#[test]
+fn equal_survivors_stay_separate_and_the_first_one_wins_a_tie() {
+    let model = |alpha: f64| {
+        format!(r#"{{"model":{{"class":"toy:ridge","params":{{"feature":1,"alpha":{alpha:?}}}}}}}"#)
+    };
+    // Variant ids are hashes, so several positions are needed to prove that the
+    // ordinal, and not the id order, breaks the tie.
+    for worse in 0..4 {
+        let mut models = vec![model(50.0); worse];
+        models.extend(vec![model(0.1); 4]);
+        let request = compile(&format!(r#"[{{"_or_":[{}]}}]"#, models.join(","))).unwrap();
+        let run = train(request, &facts());
+        assert_eq!(run.variants().len(), worse + 4);
+        assert_eq!(
+            run.variants().iter().collect::<BTreeSet<_>>().len(),
+            worse + 4
+        );
+        assert_eq!(run.selected_ordinal(), worse);
+        let decision = run
+            .outcome
+            .execution_bundle
+            .selections
+            .values()
+            .next()
+            .unwrap();
+        // Tied candidates are ranked by ordinal, before the worse survivors.
+        let ranked = decision
+            .ranked_candidates
+            .iter()
+            .map(|candidate| {
+                run.variants()
+                    .iter()
+                    .position(|variant| variant.as_str() == candidate.candidate_id)
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ranked,
+            (worse..worse + 4).chain(0..worse).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn a_requested_rank_refits_that_ordinal() {
+    let mut request = compile(SWEEP).unwrap();
+    request.options.selection.requested_rank = Some(2);
+    let run = train(request, &facts());
+    let mut order = (0..6).collect::<Vec<_>>();
+    let scores = sweep_configs()
+        .iter()
+        .map(|config| rmse(&expected_oof(config, &alternating())))
+        .collect::<Vec<_>>();
+    order.sort_by(|left, right| scores[*left].total_cmp(&scores[*right]));
+    assert_eq!(run.selected_ordinal(), order[1]);
+}
+
+/// Parameters of every survivor's model, in variant order.
+fn survivor_params(request: &TrainingRequest) -> Vec<(u64, Value)> {
+    let mut models = request
+        .graph
+        .nodes
+        .iter()
+        .filter(|node| node.kind == NodeKind::Model)
+        .map(|node| {
+            let ordinal = node.metadata["dsl_generator_choice_metadata"]["survivor"]
+                .as_u64()
+                .unwrap();
+            let mut params = node.params.clone();
+            params.remove("method_id");
+            (ordinal, json!(params))
+        })
+        .collect::<Vec<_>>();
+    models.sort_by_key(|(ordinal, _)| *ordinal);
+    models
+}
+
+#[test]
+fn seeded_generators_keep_the_ordered_template_survivors_and_multiplicity() {
+    let alphas = "0.5, 1.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0";
+    let dsl = format!(
+        r#"[{{"_or_": [{}], "count": 5}}]"#,
+        alphas
+            .split(", ")
+            .map(|alpha| format!(
+                r#"{{"model":{{"class":"toy:ridge","params":{{"alpha":{alpha}}}}}}}"#
+            ))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let mut draws = BTreeSet::new();
+    for seed in 0..6u64 {
+        let request = compile_training_request(
+            &recipe(&dsl, &format!(r#""seed":{seed}"#)),
+            &manifests(),
+            &facts(),
+        )
+        .unwrap();
+        let template = OrderedTemplate::compile(TemplateSpec {
+            profile: "ordered-python-v1".into(),
+            template: serde_json::from_str(&dsl).unwrap(),
+            constraint_key: None,
+            seed: Some(seed),
+            entropy: 0,
+        })
+        .unwrap();
+        let page = template.page(0, None).unwrap();
+        let expected = page
+            .variants
+            .iter()
+            .map(|variant| {
+                let value = serde_json::to_value(&variant.value).unwrap();
+                (variant.index as u64, value[0]["model"]["params"].clone())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(expected.len(), 5);
+        assert_eq!(survivor_params(&request), expected);
+        let record = &request.campaign.metadata[DSL_SURVIVORS_METADATA_KEY];
+        assert_eq!(record["seed"], json!(seed));
+        assert_eq!(record["total_count"], json!(5));
+        assert_eq!(record["template_fingerprint"], json!(page.fingerprint));
+        assert_eq!(
+            record["choices"],
+            json!(page
+                .variants
+                .iter()
+                .map(|variant| &variant.choices)
+                .collect::<Vec<_>>())
+        );
+        draws.insert(serde_json::to_string(&expected).unwrap());
+    }
+    assert!(draws.len() > 1, "the seed must change the draw");
+}
+
+#[test]
+fn an_unseeded_draw_needs_its_entropy_and_replays_from_it() {
+    let dsl = r#"[{"_or_": [
+        {"model": {"class": "toy:ridge", "params": {"alpha": 1.0}}},
+        {"model": {"class": "toy:ridge", "params": {"alpha": 2.0}}},
+        {"model": {"class": "toy:ridge", "params": {"alpha": 3.0}}}
+    ], "count": 2}]"#;
+    let error = compile(dsl).unwrap_err().to_string();
+    assert!(error.contains("explicit entropy"), "{error}");
+    let build = |entropy: u64| {
+        compile_training_request(
+            &recipe(dsl, &format!(r#""seed":null,"entropy":{entropy}"#)),
+            &manifests(),
+            &facts(),
+        )
+        .unwrap()
+    };
+    assert_eq!(build(11), build(11));
+    assert_eq!(
+        build(11).campaign.metadata[DSL_SURVIVORS_METADATA_KEY]["entropy"],
+        json!(11)
+    );
+}
+
+#[test]
+fn ids_follow_the_recipe_and_the_data() {
+    let first = compile(SWEEP).unwrap();
+    assert_eq!(first, compile(SWEEP).unwrap());
+    let mut other = facts();
+    other.envelope.data_content_fingerprint = Some("5".repeat(64));
+    let moved =
+        compile_training_request(&recipe(SWEEP, r#""seed":null"#), &manifests(), &other).unwrap();
+    let edited = compile(&SWEEP.replace("0.1", "0.2")).unwrap();
+    let ids = [&first, &moved, &edited].map(|request| request.request_id.clone());
+    assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), 3);
+    let plans = [&first, &moved, &edited].map(|request| request.plan_id.clone());
+    assert_eq!(plans.iter().collect::<BTreeSet<_>>().len(), 3);
+}
+
+#[test]
+fn a_stacked_survivor_competes_with_a_single_model() {
+    let request = compile(
+        r#"[{"_or_": [
+            {"model": {"class": "toy:ridge", "params": {"feature": 0, "alpha": 1.0}}},
+            [
+                {"branch": [
+                    [{"model": {"class": "toy:ridge", "params": {"feature": 0, "alpha": 0.0}}}],
+                    [{"model": {"class": "toy:ridge", "params": {"feature": 1, "alpha": 0.0}}}]
+                ]},
+                {"merge": "predictions"},
+                {"model": "toy:stack_mean"}
+            ]
+        ]}]"#,
+    )
+    .unwrap();
+    let run = train(request, &facts());
+    let folds = alternating();
+    assert_same_oof(&run.oof(0), &expected_oof(&config(false, 0, 1.0), &folds));
+    let first = expected_oof(&config(false, 0, 0.0), &folds);
+    let second = expected_oof(&config(false, 1, 0.0), &folds);
+    let stacked = first
+        .iter()
+        .map(|(id, value)| (id.clone(), (value + second[id]) / 2.0))
+        .collect::<BTreeMap<_, _>>();
+    let scores = run.scores();
+    assert_close(scores[run.variants()[1].as_str()], rmse(&stacked));
+    assert_eq!(run.selected_ordinal(), 1);
+}
+
+#[test]
+fn grouped_samples_need_folds_that_keep_the_groups_together() {
+    let model = r#"[{"model": "toy:ridge"}]"#;
+    let mut facts = facts();
+    set_relations(&mut facts, |index, record| {
+        record.group_id = Some(GroupId::new(format!("g{}", index / 2)).unwrap());
+    });
+    let build = |facts: &TrainingDataFacts| {
+        compile_training_request(&recipe(model, r#""seed":null"#), &manifests(), facts)
+    };
+    let error = build(&facts).unwrap_err().to_string();
+    assert!(error.contains("keeps them together"), "{error}");
+    let fold = |train: [usize; 4], validation: [usize; 4]| SplitFoldIndices {
+        train: train.to_vec(),
+        validation: validation.to_vec(),
+    };
+    // Samples 0 and 1 are one group.
+    facts.declared_folds = vec![
+        fold([0, 2, 4, 6], [1, 3, 5, 7]),
+        fold([1, 3, 5, 7], [0, 2, 4, 6]),
+    ];
+    assert!(build(&facts).is_err(), "a group crosses the folds");
+    facts.declared_folds = vec![
+        fold([0, 1, 2, 3], [4, 5, 6, 7]),
+        fold([4, 5, 6, 7], [0, 1, 2, 3]),
+    ];
+    let request = build(&facts).unwrap();
+    assert_eq!(request.campaign.leakage_policy.split_unit, SplitUnit::Group);
+    let folds = materialized_folds(&request);
+    let run = train(request, &facts);
+    assert_run_is_sound(&run, &[config(false, 1, 0.0)], &folds);
+}
+
+#[test]
+fn an_attested_test_cohort_is_predicted_only_after_the_refit() {
+    let mut facts = facts();
+    let without =
+        compile_training_request(&recipe(SWEEP, r#""seed":null"#), &manifests(), &facts).unwrap();
+    let held_out: SampleRelationSet = serde_json::from_value(json!({"records": [
+        {"observation_id": "t0", "sample_id": "t0", "tags": ["partition:test"]}
+    ]}))
+    .unwrap();
+    let cohort = PredictCohort::from_relations(
+        PredictCohortRole::ExternalTest,
+        held_out,
+        vec!["protein".into()],
+        "3".repeat(64),
+        Some("4".repeat(64)),
+    )
+    .unwrap();
+    facts.envelope.schema_version = 2;
+    facts.envelope.predict_cohort = Some(cohort.clone());
+    let request =
+        compile_training_request(&recipe(SWEEP, r#""seed":null"#), &manifests(), &facts).unwrap();
+    assert!(request
+        .campaign
+        .data_bindings
+        .values()
+        .flatten()
+        .all(|binding| binding.view_policy.include_refit_test_view));
+    assert_eq!(
+        request.campaign.metadata["external_test_cohort_fingerprint"],
+        json!(cohort.cohort_fingerprint)
+    );
+    // The test rows change neither the folds nor the selection.
+    assert_eq!(request.options, without.options);
+    assert_eq!(
+        request.campaign.split_invocation,
+        without.campaign.split_invocation
+    );
+    assert!(without
+        .campaign
+        .data_bindings
+        .values()
+        .flatten()
+        .all(|binding| !binding.view_policy.include_refit_test_view));
+}
+
+#[test]
+fn cohorts_with_other_rows_are_refused() {
+    let build = |edit: &dyn Fn(usize, &mut SampleRelation)| {
+        let mut facts = facts();
+        set_relations(&mut facts, edit);
+        compile_training_request(
+            &recipe(r#"[{"model": "toy:ridge"}]"#, r#""seed":null"#),
+            &manifests(),
+            &facts,
+        )
+        .unwrap_err()
+        .to_string()
+    };
+    let test_row = build(&|index, record| {
+        if index == 3 {
+            record.tags = vec!["partition:test".into()];
+        }
+    });
+    assert!(test_row.contains("not a train-partition row"), "{test_row}");
+    let excluded = build(&|index, record| record.excluded = index == 3);
+    assert!(excluded.contains("augmented or excluded"), "{excluded}");
+    let repeated = build(&|index, record| {
+        if index == 3 {
+            record.sample_id = sample(2);
+        }
+    });
+    assert!(repeated.contains("one relation per sample"), "{repeated}");
+}
+
+#[test]
+fn unrepresentable_recipes_are_refused_with_their_location() {
+    let ridge = r#"{"model": "toy:ridge"}"#;
+    let refused = [
+        // Two models are neither one pipeline nor a declared choice.
+        (format!("[{ridge}, {ridge}]"), "dsl", "steps"),
+        (r#"["toy:scale"]"#.into(), "dsl", "steps"),
+        // A seed or a split cannot differ between survivors.
+        (
+            format!(r#"{{"root_seed": {{"_or_": [1, 2]}}, "pipeline": [{ridge}]}}"#),
+            "survivor[1]",
+            "generation",
+        ),
+        (
+            format!(r#"[{{"split": "toy:blocks", "block": {{"_or_": [1, 2]}}}}, {ridge}]"#),
+            "survivor[1]",
+            "generation",
+        ),
+        // The split controller would not see the scaled rows.
+        (
+            format!(r#"["toy:scale", {{"split": "toy:blocks", "block": 2}}, {ridge}]"#),
+            "dsl",
+            "split",
+        ),
+        (
+            format!(r#"[{{"split": "toy:unknown"}}, {ridge}]"#),
+            "dsl",
+            "split",
+        ),
+        // The registry, not the spelling of the name, decides the role.
+        (
+            format!(r#"["other:scale", {ridge}]"#),
+            "dsl.steps[0]",
+            "other:scale",
+        ),
+        (
+            r#"[{"model": {"class": "toy:ridge", "params": {}, "alhpa": 1}}]"#.into(),
+            "dsl.steps[0]",
+            "alhpa",
+        ),
+        (
+            r#"[{"model": "toy:ridge", "params": {"method_id": "scale"}}]"#.into(),
+            "dsl.steps[0]",
+            "method_id",
+        ),
+        (
+            r#"[{"model": "toy:ridge", "finetune_params": {"n_trials": 5}}]"#.into(),
+            "dsl.steps[0]",
+            "tuning",
+        ),
+        (
+            format!(r#"[{{"sources": ["mir"]}}, {ridge}]"#),
+            "dsl",
+            "sources",
+        ),
+        // Canonical DSL: a misspelled key and a structural sweep.
+        (
+            r#"{"id": "c", "steps": [{"kind": "model", "id": "model:a", "operator": "toy:ridge", "parms": {"alpha": 1.0}}]}"#.into(),
+            "dsl.steps[0]",
+            "parms",
+        ),
+        (
+            r#"{"id": "c", "steps": [{"kind": "model", "id": "model:a", "operator": "toy:ridge",
+                "param_generators": [{"kind": "or", "param": "alpha", "values": [1.0, 2.0]}]}]}"#.into(),
+            "dsl.steps[0]",
+            "variants",
+        ),
+    ];
+    for (dsl, path, key) in refused {
+        match compile(&dsl) {
+            Err(DagMlError::TrainingRecipeRefused(refusal)) => {
+                assert_eq!(
+                    (refusal.path.as_str(), refusal.key.as_str()),
+                    (path, key),
+                    "{dsl}"
+                );
+            }
+            other => panic!("{dsl} gave {:?}", other.map(|request| request.request_id)),
+        }
+    }
+    // The strict lowering keeps its own refusal for syntax it does not read.
+    let error = compile(r#"[{"model": "toy:ridge", "unknown": 1}]"#).unwrap_err();
+    assert_eq!(error.code(), "compat_dsl_refused");
+    let error = compile_training_request(
+        &recipe(ridge, r#""seed":null"#),
+        &manifests(),
+        &TrainingDataFacts {
+            task: TrainingTask::Classification,
+            targets: vec![],
+            ..facts()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.category(), "validation");
+}
+
+#[test]
+fn a_split_and_declared_folds_are_refused() {
+    let mut facts = facts();
+    facts.declared_folds = vec![
+        SplitFoldIndices {
+            train: (0..4).collect(),
+            validation: (4..8).collect(),
+        },
+        SplitFoldIndices {
+            train: (4..8).collect(),
+            validation: (0..4).collect(),
+        },
+    ];
+    let error = compile_training_request(
+        &recipe(
+            r#"[{"split": "toy:blocks", "block": 2}, {"model": "toy:ridge"}]"#,
+            r#""seed":null"#,
+        ),
+        &manifests(),
+        &facts,
+    )
+    .unwrap_err();
+    assert_eq!(error.code(), "training_recipe_refused");
+}
+
+/// Requests captured from the Core Rust crate for the same recipes and data.
+#[test]
+fn default_policies_equal_the_captured_core_requests() {
+    let capture: Value =
+        serde_json::from_str(include_str!("fixtures/core_native_pipeline_requests.json")).unwrap();
+    let manifests: Vec<ControllerManifest> =
+        serde_json::from_value(capture["manifests"].clone()).unwrap();
+    let cases = capture["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 4);
+    for case in cases {
+        let name = &case["name"];
+        let steps = case["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|step| {
+                let operator = json!({
+                    "class": format!("n4m:{}", step["method_id"].as_str().unwrap()),
+                    "params": step.get("params").cloned().unwrap_or(json!({}))
+                });
+                if step["role"] == "transformer" {
+                    operator
+                } else {
+                    json!({ "model": operator })
+                }
+            })
+            .collect::<Vec<_>>();
+        let facts: TrainingDataFacts = serde_json::from_value(case["data"].clone()).unwrap();
+        let request = compile_training_request(
+            &recipe(&json!(steps).to_string(), r#""seed":null"#),
+            &manifests,
+            &facts,
+        )
+        .unwrap();
+        // Result rows follow the caller's order. The captured Core version
+        // still wrote the relation order here.
+        let relation_order = facts.relations.records.iter().map(|row| &row.sample_id);
+        let order = facts
+            .input_sample_ids
+            .clone()
+            .unwrap_or_else(|| relation_order.cloned().collect());
+        assert_eq!(request.campaign.metadata["input_sample_ids"], json!(order));
+        assert_eq!(
+            comparable(&serde_json::to_value(&request).unwrap()),
+            comparable(&case["request"]),
+            "{name}"
+        );
+    }
+}
+
+/// Drop what may differ between the two routes: identifiers, descriptions,
+/// provenance metadata and the fingerprints derived from them.
+fn comparable(request: &Value) -> Value {
+    let mut request = request.clone();
+    let nodes = request["graph"]["nodes"].as_array().unwrap().clone();
+    let rename = nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| {
+            (
+                node["id"].as_str().unwrap().to_string(),
+                format!("node{index}"),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    fn walk(value: &mut Value, rename: &BTreeMap<String, String>) {
+        match value {
+            Value::String(text) => {
+                if let Some(name) = rename.get(text) {
+                    *text = name.clone();
+                } else if let Some((node, input)) = text.rsplit_once('.') {
+                    if let Some(name) = rename.get(node) {
+                        *text = format!("{name}.{input}");
+                    }
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(|item| walk(item, rename)),
+            Value::Object(object) => {
+                for key in ["identity_fingerprint", "request_id", "fold_id"] {
+                    object.remove(key);
+                }
+                *object = std::mem::take(object)
+                    .into_iter()
+                    .map(|(key, mut value)| {
+                        walk(&mut value, rename);
+                        (rename.get(&key).cloned().unwrap_or(key), value)
+                    })
+                    .collect();
+            }
+            _ => {}
+        }
+    }
+    walk(&mut request, &rename);
+    for key in ["request_id", "plan_id", "request_fingerprint"] {
+        request.as_object_mut().unwrap().remove(key);
+    }
+    let graph = request["graph"].as_object_mut().unwrap();
+    graph.remove("id");
+    graph.remove("metadata");
+    for port in graph["interface"]["inputs"].as_array_mut().unwrap() {
+        port["description"] = json!("");
+    }
+    for port in graph["interface"]["outputs"].as_array_mut().unwrap() {
+        port["description"] = json!("");
+    }
+    for node in graph["nodes"].as_array_mut().unwrap() {
+        node.as_object_mut().unwrap().remove("metadata");
+    }
+    let campaign = request["campaign"].as_object_mut().unwrap();
+    campaign.remove("id");
+    campaign.remove("metadata");
+    // Core writes its single candidate as a one-choice dimension.
+    campaign.remove("generation");
+    let split = campaign["split_invocation"].as_object_mut().unwrap();
+    split.remove("id");
+    split["fold_set"].as_object_mut().unwrap().remove("id");
+    request
+}
+
+#[test]
+fn the_contract_fixtures_compile_or_refuse_as_declared() {
+    let (manifests, facts) = (manifests(), facts());
+    let recipe = DslTrainingRecipe::from_json(&fixture("dsl_training_recipe.v1.json")).unwrap();
+    let run = train(
+        compile_training_request(&recipe, &manifests, &facts).unwrap(),
+        &facts,
+    );
+    // Two scaling choices, each with its two seeded draws out of three models.
+    assert_eq!(run.variants().len(), 4);
+
+    let refusals: Value =
+        serde_json::from_str(&fixture("dsl_training_recipe_refusals.v1.json")).unwrap();
+    let compile = |case: &Value| {
+        DslTrainingRecipe::from_json(&case["recipe"].to_string())
+            .and_then(|recipe| compile_training_request(&recipe, &manifests, &facts))
+    };
+    for case in refusals["schema_refusals"].as_array().unwrap() {
+        assert!(compile(case).is_err(), "{}", case["name"]);
+    }
+    for case in refusals["compile_refusals"].as_array().unwrap() {
+        let error = compile(case).unwrap_err();
+        let context = error.context();
+        assert_eq!(
+            (json!(error.code()), &context["path"], &context["key"]),
+            (case["code"].clone(), &case["path"], &case["key"]),
+            "{}",
+            case["name"]
+        );
+    }
+}

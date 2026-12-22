@@ -12,6 +12,7 @@ from typing import Any
 from referencing import Registry
 
 from .common import (
+    ContractError,
     dagml_tcv1_sha256,
     expect_contract_error,
     reject_duplicate_members,
@@ -39,6 +40,7 @@ from .conformal import (
 from .paths import (
     CONFORMAL_CALIBRATION_SCHEMA_ID,
     CONFORMAL_INT_MAX,
+    DSL_TRAINING_RECIPE_SCHEMA_ID,
     OUTPUT_BINDING_SCHEMA_ID,
     PARAMETER_PATCH_SCHEMA_ID,
     PREDICTION_LEVELS,
@@ -2650,6 +2652,29 @@ def validate_estimator_contract_fixtures(
         "do not exactly match execution bundle cache records",
         f"{label}.incomplete_no_refit_payload_cache",
     )
+
+
+def validate_dsl_training_recipe_contract(
+    registry: Registry,
+    schemas_by_id: dict[str, dict[str, Any]],
+    recipe: Any,
+    refusals: Any,
+) -> None:
+    """Check the recipe schema against its valid and refused fixtures."""
+
+    schema = schemas_by_id[DSL_TRAINING_RECIPE_SCHEMA_ID]
+    validate_draft_2020_instance(recipe, schema, registry, "DSL training recipe")
+    # The schema admits these; only the compiler can refuse them.
+    for case in refusals["compile_refusals"]:
+        label = f"DSL training recipe {case['name']}"
+        validate_draft_2020_instance(case["recipe"], schema, registry, label)
+    for case in refusals["schema_refusals"]:
+        label = f"DSL training recipe {case['name']}"
+        try:
+            validate_draft_2020_instance(case["recipe"], schema, registry, label)
+        except ContractError:
+            continue
+        raise ContractError(f"{label} must fail its schema")
 
 
 def validate_estimator_draft_2020_contracts(

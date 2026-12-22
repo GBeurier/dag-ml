@@ -175,6 +175,17 @@ pub struct CompatDslRefusal {
     pub detail: String,
 }
 
+/// Structured refusal of a DSL training recipe that the training request route
+/// cannot carry without changing its meaning.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TrainingRecipeRefusal {
+    /// Location in the recipe, for example `survivor[3].steps[1]`.
+    pub path: String,
+    /// The refused key or construct.
+    pub key: String,
+    pub detail: String,
+}
+
 #[derive(Debug, Error)]
 pub enum DagMlError {
     #[error("invalid identifier `{value}`: {reason}")]
@@ -215,6 +226,9 @@ pub enum DagMlError {
 
     #[error("nirs4all-compatible DSL refused at `{}` key `{}` ({}): {}", .0.path, .0.key, .0.reason.as_str(), .0.detail)]
     CompatDslRefused(Box<CompatDslRefusal>),
+
+    #[error("training recipe refused at `{}` key `{}`: {}", .0.path, .0.key, .0.detail)]
+    TrainingRecipeRefused(Box<TrainingRecipeRefusal>),
 }
 
 impl DagMlError {
@@ -285,6 +299,10 @@ impl DagMlError {
                 "Expand nirs4all generator syntax with the ordered template (profile ordered-python-v1) before structural lowering, or remove the key the lowering does not read."
                     .to_string()
             }
+            Self::TrainingRecipeRefused(_) => {
+                "Change the refused recipe element, or write the TrainingRequest directly when the DSL route does not support it."
+                    .to_string()
+            }
         }
     }
 
@@ -350,6 +368,11 @@ impl DagMlError {
                 context.insert("reason".to_string(), json!(refusal.reason));
                 context.insert("detail".to_string(), json!(refusal.detail));
             }
+            Self::TrainingRecipeRefused(refusal) => {
+                context.insert("path".to_string(), json!(refusal.path));
+                context.insert("key".to_string(), json!(refusal.key));
+                context.insert("detail".to_string(), json!(refusal.detail));
+            }
         }
         context
     }
@@ -396,6 +419,7 @@ impl DagMlError {
                 ("runtime", "host_hpo_predecessor_refused", "error")
             }
             Self::CompatDslRefused(_) => ("validation", "compat_dsl_refused", "error"),
+            Self::TrainingRecipeRefused(_) => ("validation", "training_recipe_refused", "error"),
         }
     }
 
@@ -415,6 +439,7 @@ impl DagMlError {
             Self::OofLeakage(_) => (0, 5),
             Self::TargetMissing(_) => (0, 6),
             Self::CompatDslRefused(_) => (0, 7),
+            Self::TrainingRecipeRefused(_) => (0, 8),
             Self::ControllerValidation(_) => (3, 1),
             Self::Planning(_) => (1, 1),
             Self::RuntimeValidation(_) => (1, 2),

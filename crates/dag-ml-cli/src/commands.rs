@@ -94,6 +94,20 @@ pub(super) enum Command {
         #[arg(long)]
         output: Option<PathBuf>,
     },
+    /// Compile a DSL recipe and attested data facts to a signed TrainingRequest.
+    CompileTrainingRequest {
+        /// Recipe JSON (`dag-ml.pipeline-dsl.v1`).
+        #[arg(long)]
+        recipe: PathBuf,
+        /// Controller manifest list JSON.
+        #[arg(long)]
+        controllers: PathBuf,
+        /// Attested data facts JSON (`TrainingDataFacts`).
+        #[arg(long)]
+        data: PathBuf,
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
     /// Strictly validate a persisted W1 PortablePredictorPackage.
     ValidatePortablePredictorPackage {
         path: PathBuf,
@@ -1072,6 +1086,30 @@ pub(super) fn run(command: Command) -> Result<()> {
                 format!("failed to project training request at {}", path.display())
             })?;
             emit_json(output.as_ref(), &projection, "training contract projection")?;
+        }
+        Command::CompileTrainingRequest {
+            recipe: recipe_path,
+            controllers,
+            data,
+            output,
+        } => {
+            let recipe = read_external_contract(
+                &recipe_path,
+                "DSL training recipe",
+                DslTrainingRecipe::from_json,
+            )?;
+            let manifests: Vec<ControllerManifest> =
+                read_json(&controllers, "controller manifest list")?;
+            let facts =
+                read_external_contract(&data, "training data facts", TrainingDataFacts::from_json)?;
+            let request =
+                compile_training_request(&recipe, &manifests, &facts).with_context(|| {
+                    format!(
+                        "failed to compile DSL training recipe at {}",
+                        recipe_path.display()
+                    )
+                })?;
+            emit_json(output.as_ref(), &request, "training request")?;
         }
         Command::ValidatePortablePredictorPackage { path } => {
             let json = std::fs::read_to_string(&path).with_context(|| {

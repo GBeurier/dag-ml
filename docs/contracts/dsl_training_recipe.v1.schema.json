@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/GBeurier/dag-ml/schemas/dsl_training_recipe.v1.schema.json",
+  "title": "DAG-ML DSL training recipe v1",
+  "description": "Input of compile_training_request and of the compile-training-request command. Rust remains the semantic validator: it refuses DSL constructs that a TrainingRequest cannot represent.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "dsl"
+  ],
+  "properties": {
+    "schema": {
+      "const": "dag-ml.pipeline-dsl.v1"
+    },
+    "dsl": {
+      "description": "Canonical or nirs4all-compatible pipeline DSL. Generator keywords follow the ordered template, so the key order of generator objects is significant.",
+      "type": [
+        "object",
+        "array"
+      ],
+      "minItems": 1,
+      "minProperties": 1
+    },
+    "generation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "profile"
+      ],
+      "properties": {
+        "profile": {
+          "const": "ordered-python-v1"
+        },
+        "seed": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 18446744073709551615,
+          "default": null,
+          "description": "Seed of the random generator forms."
+        },
+        "entropy": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 18446744073709551615,
+          "description": "Recorded entropy of a random draw without a seed. Required by such a recipe."
+        }
+      },
+      "default": {
+        "profile": "ordered-python-v1",
+        "seed": null
+      }
+    },
+    "selection": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "metric"
+      ],
+      "description": "Absent: minimum RMSE for regression, maximum balanced accuracy for classification.",
+      "properties": {
+        "metric": {
+          "type": "string",
+          "minLength": 1
+        },
+        "objective": {
+          "enum": [
+            "minimize",
+            "maximize",
+            null
+          ]
+        }
+      }
+    },
+    "refit": {
+      "type": "boolean",
+      "default": true,
+      "description": "Refit the selected survivor on every training row."
+    }
+  }
+}

@@ -22,6 +22,63 @@ TrainingRequest
   -> TrainingOutcome reference + PortablePredictorPackage
 ```
 
+## From a DSL recipe to a training request
+
+`compile_training_request(recipe, manifests, data)` builds and signs a
+`TrainingRequest`. The command line exposes the same function:
+
+```bash
+dag-ml-cli compile-training-request \
+  --recipe examples/fixtures/training/dsl_training_recipe.v1.json \
+  --controllers examples/fixtures/training/dsl_training_controllers.v1.json \
+  --data examples/fixtures/training/dsl_training_data.v1.json \
+  --output request.json
+```
+
+The recipe follows `contracts/dsl_training_recipe.v1.schema.json`. The data
+facts (`TrainingDataFacts`) hold the data envelope, one relation per training
+sample, the feature set, its sources, the predicted targets, the task and the
+declared folds. They hold no feature or target value.
+
+1. The [ordered template](ORDERED_TEMPLATES.md) expands the recipe into
+   concrete pipelines, the survivors. Order and repetitions are kept.
+2. The strict DSL lowering reads each survivor. Controller references are
+   resolved by the manifests. The part after the namespace of a registered
+   reference, for example `scale` in `toy:scale`, becomes the `method_id`
+   parameter.
+3. Several survivors become the branches of one generator, and variant `i` is
+   survivor `i`. `campaign.metadata.dsl_survivors` records the profile, the
+   seed, the entropy and the choices of every survivor.
+4. A tied score goes to the first survivor. The graph metadata
+   `training_operator_tie_break: "declaration_order"` states this rule.
+5. Every graph input is bound to the attested feature set.
+
+| Element | Value when the recipe does not give it |
+| --- | --- |
+| Folds | The declared folds of the data, or two folds that alternate over the relation order |
+| Selection | Minimum RMSE, or maximum balanced accuracy for classification, on out-of-fold predictions |
+| Refit | The selected survivor, on every training row |
+| Campaign seed | 91 |
+| Fitted artifacts | Portable. A host that keeps sidecars changes `options.artifacts` and signs again |
+
+Request, plan and campaign IDs derive from the hash of the recipe and the hash
+of the data facts. A request whose split names a controller has no folds yet:
+call `materialize_training_split` before `execute_training`.
+
+The function refuses with `validation/training_recipe_refused`, which gives the
+path and the key, when the request cannot represent the recipe:
+
+- zero or several terminal models, or a terminal node that is not a model;
+- a parameter tuner, a named model input, a branch that selects sources, tags
+  or metadata, and a sweep written with canonical `variants`,
+  `param_generators` or generation dimensions;
+- a split that changes between survivors, comes after another step, or is
+  declared together with data folds;
+- grouped or derived samples without folds or a split that keep them together;
+- a namespaced reference that no manifest declares;
+- a random generator without a seed and without a recorded entropy;
+- more than 10,000 survivors.
+
 ## Initial full-refit relation identities
 
 The initial full-refit envelope, plan bindings and `TrainingDataIdentity` keep

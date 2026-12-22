@@ -104,6 +104,23 @@ values and data-only generators whose selection or constraints a fused model
 would drop are also refused. Expand these recipes with the ordered template
 first.
 
+### Training requests from a DSL recipe
+
+`compile_training_request` and the `compile-training-request` command turn a
+`dag-ml.pipeline-dsl.v1` recipe and attested data facts into a signed
+`TrainingRequest`. Each generated pipeline is one variant, in generator order,
+with repetitions kept. A tied score goes to the first one. Recipes that the
+request cannot represent are refused with `validation/training_recipe_refused`,
+code `(0, 8)`. See [the training contracts](docs/TRAINING_CONTRACTS.md#from-a-dsl-recipe-to-a-training-request).
+
+Operator sweeps in signed training now accept variants that contain an inner
+stack, and a split controller may serve several graph inputs that read the same
+data view.
+
+The compatibility DSL now keeps `params` written beside `split` and a
+`fold_set` written inside it. Both were dropped, so the host used its default
+number of folds. Contradictory values are refused.
+
 ### Standalone regression predictions
 
 The typed standalone prediction record preserves sample labels, target order

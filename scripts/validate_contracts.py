@@ -98,6 +98,8 @@ from scripts.contract_validation.paths import (  # noqa: E402
     DATA_OUTPUT_PROVENANCE_SCHEMA_REL,
     DATA_PLAN_SCHEMA_REL,
     DATA_VIEW_REQUEST_V3_FIXTURE_REL,
+    DSL_TRAINING_RECIPE_FIXTURE_REL,
+    DSL_TRAINING_RECIPE_REFUSALS_REL,
     DATA_VIEW_REQUEST_V3_SCHEMA_REL,
     EXECUTION_BUNDLE_SCHEMA_ID,
     EXECUTION_BUNDLE_SCHEMA_REL,
@@ -255,6 +257,7 @@ from scripts.contract_validation.training import (  # noqa: E402
     contains_runtime_handle as contains_runtime_handle,
     derive_replayable_phases as derive_replayable_phases,
     validate_estimator_contract_fixtures,
+    validate_dsl_training_recipe_contract,
     validate_estimator_draft_2020_contracts,
     validate_portable_lineage_record as validate_portable_lineage_record,
     validate_portable_prediction_caches as validate_portable_prediction_caches,
@@ -516,6 +519,12 @@ def main(argv: list[str] | None = None) -> int:
             local_schema_registry,
             local_schemas_by_id,
             load_json(ROOT / HOST_HPO_CAPTURE_FIXTURE_REL),
+        )
+        validate_dsl_training_recipe_contract(
+            local_schema_registry,
+            local_schemas_by_id,
+            load_json(ROOT / DSL_TRAINING_RECIPE_FIXTURE_REL),
+            load_json(ROOT / DSL_TRAINING_RECIPE_REFUSALS_REL),
         )
         validate_estimator_draft_2020_contracts(
             local_schema_registry,

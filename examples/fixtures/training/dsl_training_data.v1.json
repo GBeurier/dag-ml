@@ -1,0 +1,334 @@
+{
+  "envelope": {
+    "coordinator_relations": {
+      "records": [
+        {
+          "component_observation_ids": [],
+          "derived_unit_id": null,
+          "group_id": null,
+          "is_augmented": false,
+          "observation_id": "o0",
+          "origin_sample_id": null,
+          "quality_flag": null,
+          "rep_id": null,
+          "sample_id": "s0",
+          "sample_influence_weight": null,
+          "source_id": null,
+          "tags": [
+            "partition:train"
+          ],
+          "target_id": null,
+          "unit_id": null,
+          "unit_level": "observation"
+        },
+        {
+          "component_observation_ids": [],
+          "derived_unit_id": null,
+          "group_id": null,
+          "is_augmented": false,
+          "observation_id": "o1",
+          "origin_sample_id": null,
+          "quality_flag": null,
+          "rep_id": null,
+          "sample_id": "s1",
+          "sample_influence_weight": null,
+          "source_id": null,
+          "tags": [
+            "partition:train"
+          ],
+          "target_id": null,
+          "unit_id": null,
+          "unit_level": "observation"
+        },
+        {
+          "component_observation_ids": [],
+          "derived_unit_id": null,
+          "group_id": null,
+          "is_augmented": false,
+          "observation_id": "o2",
+          "origin_sample_id": null,
+          "quality_flag": null,
+          "rep_id": null,
+          "sample_id": "s2",
+          "sample_influence_weight": null,
+          "source_id": null,
+          "tags": [
+            "partition:train"
+          ],
+          "target_id": null,
+          "unit_id": null,
+          "unit_level": "observation"
+        },
+        {
+          "component_observation_ids": [],
+          "derived_unit_id": null,
+          "group_id": null,
+          "is_augmented": false,
+          "observation_id": "o3",
+          "origin_sample_id": null,
+          "quality_flag": null,
+          "rep_id": null,
+          "sample_id": "s3",
+          "sample_influence_weight": null,
+          "source_id": null,
+          "tags": [
+            "partition:train"
+          ],
+          "target_id": null,
+          "unit_id": null,
+          "unit_level": "observation"
+        },
+        {
+          "component_observation_ids": [],
+          "derived_unit_id": null,
+          "group_id": null,
+          "is_augmented": false,
+          "observation_id": "o4",
+          "origin_sample_id": null,
+          "quality_flag": null,
+          "rep_id": null,
+          "sample_id": "s4",
+          "sample_influence_weight": null,
+          "source_id": null,
+          "tags": [
+            "partition:train"
+          ],
+          "target_id": null,
+          "unit_id": null,
+          "unit_level": "observation"
+        },
+        {
+          "component_observation_ids": [],
+          "derived_unit_id": null,
+          "group_id": null,
+          "is_augmented": false,
+          "observation_id": "o5",
+          "origin_sample_id": null,
+          "quality_flag": null,
+          "rep_id": null,
+          "sample_id": "s5",
+          "sample_influence_weight": null,
+          "source_id": null,
+          "tags": [
+            "partition:train"
+          ],
+          "target_id": null,
+          "unit_id": null,
+          "unit_level": "observation"
+        },
+        {
+          "component_observation_ids": [],
+          "derived_unit_id": null,
+          "group_id": null,
+          "is_augmented": false,
+          "observation_id": "o6",
+          "origin_sample_id": null,
+          "quality_flag": null,
+          "rep_id": null,
+          "sample_id": "s6",
+          "sample_influence_weight": null,
+          "source_id": null,
+          "tags": [
+            "partition:train"
+          ],
+          "target_id": null,
+          "unit_id": null,
+          "unit_level": "observation"
+        },
+        {
+          "component_observation_ids": [],
+          "derived_unit_id": null,
+          "group_id": null,
+          "is_augmented": false,
+          "observation_id": "o7",
+          "origin_sample_id": null,
+          "quality_flag": null,
+          "rep_id": null,
+          "sample_id": "s7",
+          "sample_influence_weight": null,
+          "source_id": null,
+          "tags": [
+            "partition:train"
+          ],
+          "target_id": null,
+          "unit_id": null,
+          "unit_level": "observation"
+        }
+      ]
+    },
+    "data_content_fingerprint": "3333333333333333333333333333333333333333333333333333333333333333",
+    "plan_fingerprint": "2222222222222222222222222222222222222222222222222222222222222222",
+    "relation_fingerprint": "4601b6846853d529742d1297bf67f446f0120f5ceedbbbf10b18491c2e69082e",
+    "schema_fingerprint": "1111111111111111111111111111111111111111111111111111111111111111",
+    "schema_version": 1,
+    "target_content_fingerprint": "4444444444444444444444444444444444444444444444444444444444444444"
+  },
+  "feature_set_id": "spectra",
+  "relations": {
+    "records": [
+      {
+        "component_observation_ids": [],
+        "derived_unit_id": null,
+        "group_id": null,
+        "is_augmented": false,
+        "observation_id": "o0",
+        "origin_sample_id": null,
+        "quality_flag": null,
+        "rep_id": null,
+        "sample_id": "s0",
+        "sample_influence_weight": null,
+        "source_id": null,
+        "tags": [
+          "partition:train"
+        ],
+        "target_id": null,
+        "unit_id": null,
+        "unit_level": "observation"
+      },
+      {
+        "component_observation_ids": [],
+        "derived_unit_id": null,
+        "group_id": null,
+        "is_augmented": false,
+        "observation_id": "o1",
+        "origin_sample_id": null,
+        "quality_flag": null,
+        "rep_id": null,
+        "sample_id": "s1",
+        "sample_influence_weight": null,
+        "source_id": null,
+        "tags": [
+          "partition:train"
+        ],
+        "target_id": null,
+        "unit_id": null,
+        "unit_level": "observation"
+      },
+      {
+        "component_observation_ids": [],
+        "derived_unit_id": null,
+        "group_id": null,
+        "is_augmented": false,
+        "observation_id": "o2",
+        "origin_sample_id": null,
+        "quality_flag": null,
+        "rep_id": null,
+        "sample_id": "s2",
+        "sample_influence_weight": null,
+        "source_id": null,
+        "tags": [
+          "partition:train"
+        ],
+        "target_id": null,
+        "unit_id": null,
+        "unit_level": "observation"
+      },
+      {
+        "component_observation_ids": [],
+        "derived_unit_id": null,
+        "group_id": null,
+        "is_augmented": false,
+        "observation_id": "o3",
+        "origin_sample_id": null,
+        "quality_flag": null,
+        "rep_id": null,
+        "sample_id": "s3",
+        "sample_influence_weight": null,
+        "source_id": null,
+        "tags": [
+          "partition:train"
+        ],
+        "target_id": null,
+        "unit_id": null,
+        "unit_level": "observation"
+      },
+      {
+        "component_observation_ids": [],
+        "derived_unit_id": null,
+        "group_id": null,
+        "is_augmented": false,
+        "observation_id": "o4",
+        "origin_sample_id": null,
+        "quality_flag": null,
+        "rep_id": null,
+        "sample_id": "s4",
+        "sample_influence_weight": null,
+        "source_id": null,
+        "tags": [
+          "partition:train"
+        ],
+        "target_id": null,
+        "unit_id": null,
+        "unit_level": "observation"
+      },
+      {
+        "component_observation_ids": [],
+        "derived_unit_id": null,
+        "group_id": null,
+        "is_augmented": false,
+        "observation_id": "o5",
+        "origin_sample_id": null,
+        "quality_flag": null,
+        "rep_id": null,
+        "sample_id": "s5",
+        "sample_influence_weight": null,
+        "source_id": null,
+        "tags": [
+          "partition:train"
+        ],
+        "target_id": null,
+        "unit_id": null,
+        "unit_level": "observation"
+      },
+      {
+        "component_observation_ids": [],
+        "derived_unit_id": null,
+        "group_id": null,
+        "is_augmented": false,
+        "observation_id": "o6",
+        "origin_sample_id": null,
+        "quality_flag": null,
+        "rep_id": null,
+        "sample_id": "s6",
+        "sample_influence_weight": null,
+        "source_id": null,
+        "tags": [
+          "partition:train"
+        ],
+        "target_id": null,
+        "unit_id": null,
+        "unit_level": "observation"
+      },
+      {
+        "component_observation_ids": [],
+        "derived_unit_id": null,
+        "group_id": null,
+        "is_augmented": false,
+        "observation_id": "o7",
+        "origin_sample_id": null,
+        "quality_flag": null,
+        "rep_id": null,
+        "sample_id": "s7",
+        "sample_influence_weight": null,
+        "source_id": null,
+        "tags": [
+          "partition:train"
+        ],
+        "target_id": null,
+        "unit_id": null,
+        "unit_level": "observation"
+      }
+    ]
+  },
+  "source_ids": [
+    "nir"
+  ],
+  "targets": [
+    {
+      "class_labels": [],
+      "name": "protein",
+      "unit": "percent"
+    }
+  ],
+  "task": "regression"
+}
