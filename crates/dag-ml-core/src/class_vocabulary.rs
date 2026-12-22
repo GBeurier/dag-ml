@@ -290,7 +290,7 @@ pub(crate) fn validate_classification_result(
         }
         return Ok(());
     }
-    let mut matched_marked_evidence = 0;
+    let mut matched_evidence = 0;
     for block in &result.predictions {
         validate_classification_block(plan, block)?;
         if block.producer_port.as_deref() != Some("y_hat") {
@@ -322,11 +322,13 @@ pub(crate) fn validate_classification_result(
             })
             .collect::<Vec<_>>();
         let marked = evidence.iter().any(|p| p.point_is_class_label);
+        // PREDICT has no score evidence requirement. A hard decision that
+        // differs from argmax still needs an exact distribution attestation.
         let requires_evidence = matches!(
             block.partition,
             PredictionPartition::Validation | PredictionPartition::Test
         ) && task.phase != crate::Phase::Predict;
-        if (marked || requires_evidence)
+        if (!evidence.is_empty() || requires_evidence)
             && (evidence.len() != 1
                 || evidence[0].sample_ids != block.sample_ids
                 || evidence[0].class_labels
@@ -341,9 +343,8 @@ pub(crate) fn validate_classification_result(
                 "class score evidence must exactly attest the signed distribution and class order",
             );
         }
-        if marked {
-            matched_marked_evidence += 1;
-        } else {
+        matched_evidence += evidence.len();
+        if !marked {
             for (label, distribution) in block.values.iter().zip(&paired[0].values) {
                 let best = crate::runtime::class_id_of_distribution(distribution);
                 if label[0] != best as f64 {
@@ -352,14 +353,8 @@ pub(crate) fn validate_classification_result(
             }
         }
     }
-    if matched_marked_evidence
-        != result
-            .classification_probabilities
-            .iter()
-            .filter(|evidence| evidence.point_is_class_label)
-            .count()
-    {
-        return refuse("orphan marked classification probability evidence");
+    if matched_evidence != result.classification_probabilities.len() {
+        return refuse("orphan signed classification probability evidence");
     }
     for distribution in result
         .predictions

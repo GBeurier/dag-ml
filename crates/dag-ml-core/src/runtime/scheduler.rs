@@ -318,22 +318,28 @@ pub(crate) fn normalize_result_prediction_ports(
             &prediction_ports,
         )?;
     }
-    let primary_port =
-        if crate::class_vocabulary::classification_for_node(plan, &task.node_plan.node_id)?
-            .is_some()
-        {
-            "y_hat"
-        } else {
-            let node = plan
-                .graph_plan
-                .graph
-                .nodes
-                .iter()
-                .find(|node| node.id == task.node_plan.node_id)
-                .expect("normalized node is in its execution graph");
-            primary_prediction_port(node, &prediction_ports)
-        };
+    let signed_classifier =
+        crate::class_vocabulary::classification_for_node(plan, &task.node_plan.node_id)?.is_some();
+    let primary_port = if signed_classifier {
+        "y_hat"
+    } else {
+        let node = plan
+            .graph_plan
+            .graph
+            .nodes
+            .iter()
+            .find(|node| node.id == task.node_plan.node_id)
+            .expect("normalized node is in its execution graph");
+        primary_prediction_port(node, &prediction_ports)
+    };
     crate::class_vocabulary::validate_classification_result(plan, task, result)?;
+    if signed_classifier {
+        // A signed y_hat is always a hard decision, even for an older controller
+        // that attests it by exact argmax agreement instead of a point marker.
+        for evidence in &mut result.classification_probabilities {
+            evidence.point_is_class_label = true;
+        }
+    }
     let auxiliary = auxiliary_prediction_ports_for_node(plan, &task.node_plan.node_id)?;
     for block in &result.predictions {
         if !block

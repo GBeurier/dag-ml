@@ -255,6 +255,7 @@ fn signed_hard_labels_require_exact_probability_evidence_and_round_trip() {
     for (phase, partition, fold_id) in [
         ("FIT_CV", "validation", Some("outer0")),
         ("REFIT", "final", None),
+        ("PREDICT", "final", None),
     ] {
         let task = serde_json::from_value(json!({
             "run_id":"run:example", "node_plan":node, "phase":phase, "fold_id":fold_id
@@ -274,9 +275,12 @@ fn signed_hard_labels_require_exact_probability_evidence_and_round_trip() {
                     "point_is_class_label":true}
             ],
             "lineage":{"record_id":"record:example","run_id":"run:example","node_id":id,"phase":phase,
-                "controller_id":node.controller_id,"controller_version":"1.0.0","params_fingerprint":"example"}
+                "controller_id":node.controller_id,"controller_version":"1.0.0","params_fingerprint":node.params_fingerprint}
         })).unwrap();
         validate_classification_result(&plan, &task, &result).unwrap();
+        if phase == "PREDICT" {
+            result.validate_for_task(&task).unwrap();
+        }
         let wire = serde_json::to_value(&result).unwrap();
         assert_eq!(wire["predictions"][0]["values"], json!([[0.0], [1.0]]));
         let restored = serde_json::from_value(wire).unwrap();
@@ -316,10 +320,22 @@ fn signed_hard_labels_require_exact_probability_evidence_and_round_trip() {
         let mut legacy = result;
         legacy.predictions[0].values = vec![vec![1.0], vec![0.0]];
         legacy.classification_probabilities[0].point_is_class_label = false;
+        let mut mismatched = legacy.clone();
+        mismatched.classification_probabilities[0].values.reverse();
+        assert!(validate_classification_result(&plan, &task, &mismatched).is_err());
+        if phase == "FIT_CV" {
+            let mut normalized = legacy.clone();
+            crate::runtime::normalize_result_prediction_ports(&plan, &task, &mut normalized)
+                .unwrap();
+            assert!(normalized.classification_probabilities[0].point_is_class_label);
+        }
         if partition == "final" {
             legacy.classification_probabilities.clear();
         }
         validate_classification_result(&plan, &task, &legacy).unwrap();
+        if phase == "PREDICT" {
+            legacy.validate_for_task(&task).unwrap();
+        }
     }
 }
 

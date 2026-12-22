@@ -1832,6 +1832,16 @@ impl NodeResult {
             let valid_phase = match task.phase {
                 Phase::FitCv => block.fold_id.is_some(),
                 Phase::Refit => block.fold_id.is_none(),
+                Phase::Predict => {
+                    if !self.regression_targets.is_empty() {
+                        return Err(DagMlError::RuntimeValidation(
+                            "PREDICT hard class evidence must be target-free".to_string(),
+                        ));
+                    }
+                    block.point_is_class_label
+                        && block.partition == PredictionPartition::Final
+                        && block.fold_id.is_none()
+                }
                 _ => false,
             };
             if !valid_phase || block.producer_node != self.node_id || block.fold_id != task.fold_id

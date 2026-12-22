@@ -557,14 +557,68 @@ fn node_result_requires_marked_refit_final_probabilities() {
     let (cv, marked_final) =
         classification_probability_result(Phase::FitCv, PredictionPartition::Final);
     assert!(marked_final.validate_for_task(&cv).is_err());
-    let (predict, marked_final) =
-        classification_probability_result(Phase::Predict, PredictionPartition::Final);
-    assert!(marked_final.validate_for_task(&predict).is_err());
+    let (explain, marked_final) =
+        classification_probability_result(Phase::Explain, PredictionPartition::Final);
+    assert!(marked_final.validate_for_task(&explain).is_err());
 
     let (task, mut test) =
         classification_probability_result(Phase::Refit, PredictionPartition::Test);
     test.classification_probabilities[0].point_is_class_label = false;
     test.validate_for_task(&task).unwrap();
+}
+
+#[test]
+fn node_result_admits_only_target_free_marked_final_in_predict() {
+    let (task, result) =
+        classification_probability_result(Phase::Predict, PredictionPartition::Final);
+    result.validate_for_task(&task).unwrap();
+    let mut scores = Vec::new();
+    let mut targets = Vec::new();
+    apply_result_scoring(
+        &result,
+        &BTreeSet::new(),
+        SCORE_METRICS,
+        &mut scores,
+        &mut targets,
+    )
+    .unwrap();
+    assert!(scores.is_empty() && targets.is_empty());
+
+    let mut unmarked = result.clone();
+    unmarked.classification_probabilities[0].point_is_class_label = false;
+    assert!(unmarked.validate_for_task(&task).is_err());
+    let (test_task, test) =
+        classification_probability_result(Phase::Predict, PredictionPartition::Test);
+    assert!(test.validate_for_task(&test_task).is_err());
+    let mut misplaced = result.clone();
+    misplaced.classification_probabilities[0].sample_ids[0] = SampleId::new("other").unwrap();
+    assert!(misplaced.validate_for_task(&task).is_err());
+    let mut spoofed = result.clone();
+    spoofed.lineage.phase = Phase::Refit;
+    assert!(spoofed.validate_for_task(&task).is_err());
+
+    let mut folded_task = task.clone();
+    let mut folded = result.clone();
+    folded_task.fold_id = Some(FoldId::new("fold:0").unwrap());
+    folded.lineage.fold_id = folded_task.fold_id.clone();
+    folded.predictions[0].fold_id = folded_task.fold_id.clone();
+    folded.classification_probabilities[0].fold_id = folded_task.fold_id.clone();
+    assert!(folded.validate_for_task(&folded_task).is_err());
+
+    let mut with_targets = result;
+    with_targets.regression_targets.push(
+        serde_json::from_value(serde_json::json!({
+            "level":"sample","unit_ids":[{"level":"sample","id":"sample:first"},
+                                         {"level":"sample","id":"sample:second"}],
+            "target_names":["y"],"values":[[1.0],[0.0]]
+        }))
+        .unwrap(),
+    );
+    assert!(with_targets
+        .validate_for_task(&task)
+        .unwrap_err()
+        .to_string()
+        .contains("target-free"));
 }
 
 #[test]
