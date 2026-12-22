@@ -92,7 +92,7 @@ Unlinked V2 directories omit both the manifest entry and the column.
 ### Comparing preprocessing branches
 
 In the compatibility DSL, a duplication branch containing only transforms
-can end with one shared model. For example, `[{"branch":[["SNV"],["MSC"]]},
+can be followed by shared models and charts. For example, `[{"branch":[["SNV"],["MSC"]]},
 {"model":"Ridge","params":{"alpha":1.5}}]` fits a separate Ridge producer
 on each transformed output. CV, selection and refit see the same graph as
 if each branch contained an explicit model. A model before the branch

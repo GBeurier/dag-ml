@@ -1460,18 +1460,23 @@ impl RowMeans {
                 "cross-branch reduction: branches differ in prediction width".to_string(),
             ));
         }
-        self.add_padded(slot, row, weight);
+        self.add_columns(slot, row.iter().copied().enumerate(), weight);
         Ok(())
     }
 
-    /// Add a row whose missing trailing columns count as zeros.
-    fn add_padded(&mut self, slot: usize, row: &[f64], weight: f64) {
+    /// Add the values of a row to the given output columns. The other columns count as zeros.
+    fn add_columns(
+        &mut self,
+        slot: usize,
+        values: impl Iterator<Item = (usize, f64)>,
+        weight: f64,
+    ) {
         if slot == self.sums.len() {
             self.sums.push(vec![0.0; self.width]);
             self.weight_totals.push(0.0);
         }
-        for (sum, value) in self.sums[slot].iter_mut().zip(row) {
-            *sum += value * weight;
+        for (column, value) in values {
+            self.sums[slot][column] += value * weight;
         }
         self.weight_totals[slot] += weight;
     }
@@ -1588,7 +1593,7 @@ pub fn reduce_predictions_across_branches(
 /// Probability-mean fusion for classification: average per-class probability rows across branches,
 /// keyed by `sample_id`, under `merge_node`. Each row of every branch block is treated as a
 /// probability vector over the same `width` classes; rows must be finite, non-negative and sum to
-/// 1 (within `PROBA_SUM_TOLERANCE`). Like [`reduce_predictions_across_branches`] this is
+/// 1 in the precision of the estimator. Like [`reduce_predictions_across_branches`] this is
 /// asymmetric-branch safe — modelless branches contribute no block — and each sample is averaged
 /// only over the branches that predicted it. The fused rows are renormalized so each output row is
 /// itself a valid probability distribution (it already sums to 1 under equal per-branch weight, but
@@ -1621,7 +1626,7 @@ pub fn reduce_proba_mean_across_branches(
                 )));
             }
             let sum = row.iter().sum::<f64>();
-            if (sum - 1.0).abs() > PROBA_SUM_TOLERANCE {
+            if !crate::class_vocabulary::valid_probability_row(row, width) {
                 return Err(DagMlError::OofValidation(format!(
                     "proba-mean fusion: branch `{}` sample `{sample_id}` probabilities sum to {sum}, not 1",
                     block.producer_node
@@ -1658,33 +1663,60 @@ fn different_samples(reduction: &str, producer: impl fmt::Display) -> DagMlError
     ))
 }
 
-/// Class names of the first model that names all `width` classes, or none. Every other named
-/// model must use a prefix of them, because missing classes are padded at the end.
-fn shared_class_names<'a, P: fmt::Display>(
-    models: impl Iterator<Item = (P, &'a [String])> + Clone,
+/// Output class names and, for each model, the output column of each of its class columns.
+///
+/// A model fitted without some class has fewer columns, and only the class names tell which ones.
+/// Models of the full width may be unnamed: they share the column order. Every other model needs
+/// names that the full class list contains. The placeholder names `p0`, `p1`, … give positions,
+/// not classes.
+fn class_columns<'a, P: fmt::Display>(
+    models: impl Iterator<Item = (P, usize, &'a [String])> + Clone,
     width: usize,
-) -> Result<&'a [String]> {
-    let class_names = models
+) -> Result<(&'a [String], Vec<Vec<usize>>)> {
+    let named = |names: &[String]| {
+        !names
+            .iter()
+            .enumerate()
+            .all(|(position, name)| *name == format!("p{position}"))
+    };
+    let output_names = models
         .clone()
-        .map(|(_, names)| names)
+        .map(|(_, _, names)| names)
         .find(|names| names.len() == width)
         .unwrap_or_default();
-    for (producer, names) in models {
-        if !names.is_empty() && !class_names.is_empty() && names != &class_names[..names.len()] {
-            return Err(DagMlError::OofValidation(format!(
-                "per-branch proba-mean model `{producer}` has incompatible class names"
-            )));
-        }
-    }
-    Ok(class_names)
+    let columns = models
+        .map(|(producer, model_width, names)| {
+            if model_width == width && (names.is_empty() || output_names.is_empty()) {
+                return Ok((0..width).collect());
+            }
+            if model_width < width && !(named(names) && named(output_names)) {
+                return Err(DagMlError::OofValidation(format!(
+                    "per-branch proba-mean model `{producer}` has {model_width} of {width} classes; its class names and the full class list are required to place them"
+                )));
+            }
+            let positions = names
+                .iter()
+                .map(|name| output_names.iter().position(|output| output == name))
+                .collect::<Option<Vec<_>>>()
+                .filter(|positions| {
+                    positions.iter().collect::<BTreeSet<_>>().len() == positions.len()
+                });
+            positions.ok_or_else(|| {
+                DagMlError::OofValidation(format!(
+                    "per-branch proba-mean model `{producer}` has incompatible class names"
+                ))
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok((output_names, columns))
 }
 
 /// Average selected classifier models *within one branch* into meta-features.
 ///
 /// This is the legacy per-branch `aggregate: "proba_mean"` operation, distinct
 /// from cross-branch late fusion. A classifier trained without every class may
-/// emit fewer columns; like the legacy merge controller, its missing trailing
-/// class columns contribute zeros. Rows are joined by sample identity, and
+/// emit fewer columns; a missing class contributes zeros in its own column, which
+/// the class names identify. Rows are joined by sample identity, and
 /// every selected model must cover the same samples and fold. The result stays
 /// a prediction block so a downstream stacking node can consume it as OOF.
 pub fn reduce_proba_mean_within_branch(
@@ -1705,27 +1737,32 @@ pub fn reduce_proba_mean_within_branch(
     }
     let sample_ids = &first.sample_ids;
     let expected = sample_ids.iter().collect::<BTreeSet<_>>();
+    let (target_names, columns) = class_columns(
+        model_blocks.iter().map(|block| {
+            let model_width = block.values.first().map_or(0, Vec::len);
+            (
+                &block.producer_node,
+                model_width,
+                block.target_names.as_slice(),
+            )
+        }),
+        width,
+    )?;
     let mut means = RowMeans::new(width);
     let row_positions = sample_ids
         .iter()
         .enumerate()
         .map(|(index, sample)| (sample, index))
         .collect::<BTreeMap<_, _>>();
-    for block in model_blocks {
+    for (block, columns) in model_blocks.iter().zip(&columns) {
         if block.sample_ids.iter().collect::<BTreeSet<_>>() != expected {
             return Err(different_samples("proba-mean", &block.producer_node));
         }
         for (sample, row) in block.sample_ids.iter().zip(&block.values) {
-            means.add_padded(row_positions[sample], row, 1.0);
+            let values = columns.iter().copied().zip(row.iter().copied());
+            means.add_columns(row_positions[sample], values, 1.0);
         }
     }
-    let target_names = shared_class_names(
-        model_blocks
-            .iter()
-            .map(|block| (&block.producer_node, block.target_names.as_slice())),
-        width,
-    )?
-    .to_vec();
     Ok(PredictionBlock {
         prediction_id: None,
         producer_node: branch_node.clone(),
@@ -1734,7 +1771,7 @@ pub fn reduce_proba_mean_within_branch(
         fold_id: first.fold_id.clone(),
         sample_ids: sample_ids.clone(),
         values: means.finish()?,
-        target_names,
+        target_names: target_names.to_vec(),
     })
 }
 
@@ -1838,22 +1875,27 @@ fn reduce_aligned_proba_mean(
     for (model, (values, names)) in models.iter().zip(target_names).enumerate() {
         width = width.max(validate_aligned_model(model, values, names)?);
     }
+    let (_, columns) = class_columns(
+        models
+            .iter()
+            .zip(target_names)
+            .enumerate()
+            .map(|(model, (values, names))| {
+                let model_width = values.first().map_or(0, Vec::len);
+                (aligned_model(model), model_width, names.as_slice())
+            }),
+        width,
+    )?;
     let mut means = RowMeans::new(width);
-    for (model, values) in models.iter().enumerate() {
+    for (model, (values, columns)) in models.iter().zip(&columns).enumerate() {
         if values.len() != first.len() {
             return Err(different_samples("proba-mean", aligned_model(model)));
         }
         for (slot, row) in values.iter().enumerate() {
-            means.add_padded(slot, row, 1.0);
+            let values = columns.iter().copied().zip(row.iter().copied());
+            means.add_columns(slot, values, 1.0);
         }
     }
-    shared_class_names(
-        target_names
-            .iter()
-            .enumerate()
-            .map(|(model, names)| (aligned_model(model), names.as_slice())),
-        width,
-    )?;
     means.finish()
 }
 
@@ -1864,8 +1906,8 @@ fn reduce_aligned_proba_mean(
 /// The caller guarantees that row `i` is the same sample in every matrix, so no
 /// identity join is performed; only the row counts are compared. Arithmetic and
 /// refusals are those of [`reduce_mean_within_branch`] and
-/// [`reduce_proba_mean_within_branch`]. In particular, `proba_mean` pads missing
-/// trailing classes with zeros and never renormalizes.
+/// [`reduce_proba_mean_within_branch`]. In particular, `proba_mean` places the
+/// columns of a model that misses a class by name, and never renormalizes.
 ///
 /// `weights` are only accepted by `weighted_mean`. Without them it is the plain
 /// mean, as in a fit where no model has a usable score. `target_names` has one
@@ -1897,9 +1939,6 @@ pub fn reduce_aligned_stacking_predictions(
         ))),
     }
 }
-
-/// Tolerance on the per-row probability-sum check in [`reduce_proba_mean_across_branches`].
-const PROBA_SUM_TOLERANCE: f64 = 1e-6;
 
 #[cfg(test)]
 mod tests {
@@ -3096,12 +3135,50 @@ mod tests {
             ..complete.clone()
         };
         assert!(reduce_proba_mean_within_branch(&[complete.clone(), wrong_fold], &branch).is_err());
-        let wrong_names = model(
-            "model:wrong-class-order",
-            &["b", "a"],
+        let unknown_class = model(
+            "model:unknown-class",
+            &["b", "d"],
             &[("s1", &[0.6, 0.4]), ("s2", &[0.7, 0.3])],
         );
-        assert!(reduce_proba_mean_within_branch(&[complete, wrong_names], &branch).is_err());
+        assert!(reduce_proba_mean_within_branch(&[complete, unknown_class], &branch).is_err());
+    }
+
+    #[test]
+    fn proba_mean_places_a_missing_middle_class_by_name() {
+        // The second model never saw class 1. Its columns are the classes 0 and 2, so the mean is
+        // ((0.1 + 0.1) / 2, 0.1 / 2, (0.8 + 0.9) / 2). The positions would give (0.1, 0.5, 0.4).
+        let models = || vec![vec![vec![0.1, 0.1, 0.8]], vec![vec![0.1, 0.9]]];
+        let names = |models: [&[&str]; 2]| {
+            models
+                .map(|names| names.iter().map(|name| (*name).to_string()).collect())
+                .to_vec()
+        };
+        let named = names([&["class:0", "class:1", "class:2"], &["class:0", "class:2"]]);
+        let reduced =
+            reduce_aligned_stacking_predictions(models(), "proba_mean", None, Some(named.clone()))
+                .unwrap();
+        for (actual, expected) in reduced[0].iter().zip([0.1, 0.05, 0.85]) {
+            assert!((actual - expected).abs() < 1e-12, "{reduced:?}");
+        }
+        assert_eq!(
+            reduce_stacking_blocks(&models(), "proba_mean", None, &named).unwrap(),
+            reduced
+        );
+        // Without class names, nothing tells which class is missing.
+        for unnamed in [
+            names([&[], &[]]),
+            names([&["class:0", "class:1", "class:2"], &[]]),
+            names([&["p0", "p1", "p2"], &["p0", "p1"]]),
+        ] {
+            assert!(reduce_stacking_blocks(&models(), "proba_mean", None, &unnamed).is_err());
+            assert!(reduce_aligned_stacking_predictions(
+                models(),
+                "proba_mean",
+                None,
+                Some(unnamed)
+            )
+            .is_err());
+        }
     }
 
     #[test]
@@ -3198,8 +3275,17 @@ mod tests {
         }
 
         let models = vec![matrix(0, 2), matrix(1, 3), matrix(2, 1)];
-        let expected = reduce_stacking_blocks(&models, "proba_mean", None, &[]).unwrap();
-        let actual = reduce_aligned_stacking_predictions(models, "proba_mean", None, None).unwrap();
+        let names = [&["a", "b"][..], &["a", "b", "c"], &["c"]]
+            .map(|names| {
+                names
+                    .iter()
+                    .map(|name| (*name).to_string())
+                    .collect::<Vec<_>>()
+            })
+            .to_vec();
+        let expected = reduce_stacking_blocks(&models, "proba_mean", None, &names).unwrap();
+        let actual =
+            reduce_aligned_stacking_predictions(models, "proba_mean", None, Some(names)).unwrap();
         assert_eq!(bits(&actual), bits(&expected));
     }
 
@@ -3245,7 +3331,7 @@ mod tests {
             (vec![one(), one()], Some(vec![0.0, 0.0]), unnamed()),
             (vec![one(), two()], Some(vec![1.0, -1.0]), unnamed()),
         ];
-        let proba: Vec<Case> = vec![(vec![two(), one()], None, names(&[&["a", "b"], &["b"]]))];
+        let proba: Vec<Case> = vec![(vec![two(), one()], None, names(&[&["a", "b"], &["c"]]))];
         for (aggregate, cases) in [
             ("weighted_mean", &shared),
             ("proba_mean", &shared),

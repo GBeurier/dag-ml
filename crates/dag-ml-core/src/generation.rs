@@ -610,62 +610,31 @@ pub fn enumerate_variants(
         .collect()
 }
 
-/// The SHARED constraint-rule core: true when a candidate (identified ONLY through the `present`
-/// membership predicate) violates none of the `constraints`. The rule logic — issubset-mutex,
-/// implication-requires, forbidden-pair-exclude — is defined HERE ONCE; callers supply only "is ref X
-/// present in this candidate" so a single rule core serves every candidate shape:
-///
-/// * [`satisfies_constraints`] (B's cartesian/zip variant pruning) passes a predicate that resolves a
-///   [`ChoiceRef`] against the variant's `dimension -> selected choice` map;
-/// * the operator-generator sequence-build prune (ADR-17 1a/1b) passes a predicate that resolves a
-///   ref against the operator-class SET each merged multi-operator sequence selected.
-///
-/// This mirrors nirs4all's `_generator/constraints.py::apply_all_constraints` (mutex → requires →
-/// exclude), each filter monotone over the input, so a single `retain` pass with this predicate is
-/// order-equivalent to the legacy three sequential passes.
-pub(crate) fn constraints_satisfied<F>(present: F, constraints: &GenerationConstraints) -> bool
-where
-    F: Fn(&ChoiceRef) -> bool,
-{
-    for group in &constraints.mutex {
-        // nirs4all LEGACY mutex semantic (`_generator/constraints.py::_satisfies_mutex`,
-        // `mutex_set.issubset(combo_set)`): a candidate is forbidden ONLY when EVERY member of
-        // the group co-occurs in it ("not all co-occur"), not when merely two-or-more do. For a
-        // PAIR (generator_or_pick_mutex 6->5) "all present" == "count > 1", so this
-        // is byte-identical to the prior `count > 1` rule; the two DIVERGE only for groups of 3+,
-        // where legacy forbids the SINGLE full-co-occurrence candidate and keeps every proper subset.
-        if group.iter().all(&present) {
-            return false;
-        }
-    }
-    for (left, right) in &constraints.requires {
-        if present(left) && !present(right) {
-            return false;
-        }
-    }
-    for (left, right) in &constraints.exclude {
-        if present(left) && present(right) {
-            return false;
-        }
-    }
-    true
-}
-
-/// True when `choices` (a single variant's `dimension -> selected choice` map) violates none of the
-/// `constraints`. A ref is "present" when the variant's choice for `ref.dimension` carries `ref.label`.
-/// Delegates the rule logic to the shared [`constraints_satisfied`] core.
+/// True when a variant violates no cross-dimension constraint. A group of `mutex` forbids the
+/// variant that selects all its choices, `requires` is an implication, and `exclude` forbids the
+/// variants that select both choices of the pair. The options selected inside one generator follow
+/// the ordered template instead (`template::SelectionConstraints`).
 fn satisfies_constraints(
     choices: &BTreeMap<String, GenerationChoice>,
     constraints: &GenerationConstraints,
 ) -> bool {
-    constraints_satisfied(
-        |reference: &ChoiceRef| {
-            choices
-                .get(&reference.dimension)
-                .is_some_and(|choice| choice.label == reference.label)
-        },
-        constraints,
-    )
+    let present = |reference: &ChoiceRef| {
+        choices
+            .get(&reference.dimension)
+            .is_some_and(|choice| choice.label == reference.label)
+    };
+    !(constraints
+        .mutex
+        .iter()
+        .any(|group| group.iter().all(present))
+        || constraints
+            .requires
+            .iter()
+            .any(|(left, right)| present(left) && !present(right))
+        || constraints
+            .exclude
+            .iter()
+            .any(|(left, right)| present(left) && present(right)))
 }
 
 pub fn generation_spec_fingerprint(spec: &GenerationSpec) -> Result<String> {

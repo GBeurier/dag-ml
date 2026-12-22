@@ -91,7 +91,6 @@ The [ordered-python-v1 profile](docs/ORDERED_TEMPLATES.md) expands ordered
 JSON with seeded draws, weighted choices, exclusions and paged results.
 Every occurrence has an independent ordinal, even when values coincide.
 Python, the CLI, R, WebAssembly and MATLAB/Octave use the same Rust plan.
-Existing structural parameter grids retain their declared behavior.
 
 The nirs4all-compatible structural lowering no longer drops keys it does not
 read. It refuses them with the typed `validation/compat_dsl_refused` error,
@@ -103,6 +102,55 @@ which used to truncate or be ignored. Generator keywords inside parameter
 values and data-only generators whose selection or constraints a fused model
 would drop are also refused. Expand these recipes with the ordered template
 first.
+
+Structural parameter grids now use the generator rules of the ordered template,
+so both routes give the same variants. A recipe changes in these cases:
+
+- `_requires_` needs every other member of its group, `_exclude_` removes
+  exactly the listed set, and constraints apply to selections only.
+- `arrange` takes precedence over `pick`, and a size range stops at the number
+  of choices.
+- Ranges accept floating bounds and `{from, to, step}`. Log ranges accept
+  `{from, to, num, base}`. Computed values are rounded to 12 significant digits.
+- `_grid_` expands generators inside its parameter lists.
+
+Samples joined by a group, an independent unit (`independent_unit_id`) or an
+origin (`io.origin_id`) now form one block that folds and nested folds keep
+together. Declared groups used to hide a unit or an origin that spanned several
+groups. `SampleRelationSet::split_blocks` gives the blocks, and `group_id` keeps
+the declared labels. Folds that separate a block are refused. An external test
+cohort may share a group with training, but not a unit or an origin.
+
+Merges use exactly the branches and the data that the recipe declares:
+
+- `merge: "all"` joins the features and the predictions of every branch. It no
+  longer adds the original data. Write `predictions_plus_original` for that.
+- Feature branches stay connected when a model follows a merge of features and
+  predictions. Earlier builds could fit this model on the original data.
+- Selections and lists of branches inside `merge` are kept or refused, never
+  dropped. A merge that reads predictions refuses a branch without a model.
+  A merge refers to named branches by name: a position is refused, because a JSON
+  object does not keep the order of its keys.
+- Models and charts after an unmerged branch of transforms run in every branch.
+- A generator of transforms applies to every step that follows it.
+
+Canonical pipeline steps refuse unknown fields. Put annotations in `metadata`.
+The tuning options `seed` and `verbose`, dropped before, now reach the controller.
+Branch options such as `by_tag`, `by_source` or `parallel`, and names that start
+with `_`, cannot be branch names.
+
+### Ties and model weights
+
+Candidates with equal scores keep the order in which the variants are
+enumerated. The variant ID, a hash, used to decide, so a tie could select an
+arbitrary variant. Trials of one hyperparameter study still follow their trial
+number. Saved outcomes that recorded the old order remain valid.
+
+`proba_mean` places the columns of a classifier that never saw some class by
+class name. It used to assume that the last classes were missing, which gave a
+wrong average when another class was missing. Models without class names must
+now have every class. `weighted_mean` refuses a model that has no validation
+score for the declared metric instead of giving every model the same weight.
 
 ### Training requests from a DSL recipe
 

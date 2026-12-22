@@ -142,8 +142,6 @@ struct FitCv {
 pub(crate) struct RetainedCv {
     limit: usize,
     retain_ranked_results: bool,
-    /// Equal scores keep the order in which candidates arrive.
-    declaration_order: bool,
     fits: Vec<((String, f64), Box<FitCv>)>,
     unscored_default: Option<Box<FitCv>>,
 }
@@ -157,10 +155,6 @@ impl RetainedCv {
             retain_ranked_results: true,
             ..Self::default()
         }
-    }
-
-    pub(crate) fn ties_in_declaration_order(&mut self) {
-        self.declaration_order = true;
     }
 
     pub(crate) fn into_requested(
@@ -197,12 +191,9 @@ impl RetainedCv {
             DagMlError::RuntimeValidation(format!("missing selection metric `{}`", metric.name()))
         })?;
         let key = (candidate.candidate_id.clone(), *score);
+        // Candidates arrive in enumeration order, which is trial order in an HPO study.
         let index = self.fits.partition_point(|(other, _)| {
-            if self.declaration_order {
-                crate::selection::compare_score_values(metric.objective(), other.1, key.1).is_le()
-            } else {
-                crate::selection::compare_scores(metric.objective(), other, &key).is_lt()
-            }
+            crate::selection::compare_score_values(metric.objective(), other.1, key.1).is_le()
         });
         if index < self.limit {
             if self.fits.len() == self.limit {

@@ -3,7 +3,7 @@
 //! cartesian/range/log-range/grid/zip/sample expansion.
 
 use super::*;
-use crate::generation::template::DEFERRED_PREPROCESSING;
+use crate::generation::template::{self, DEFERRED_PREPROCESSING};
 
 pub(crate) fn optional_root_field<T>(
     root: Option<&serde_json::Map<String, serde_json::Value>>,
@@ -41,23 +41,32 @@ where
         None => Ok(None),
     }
 }
-pub(crate) fn compat_merge_field<T>(
+/// Read a merge option under one of its `names`, beside `merge` or inside its mapping.
+fn compat_merge_field<T>(
     object: &serde_json::Map<String, serde_json::Value>,
-    key: &str,
+    inner: &serde_json::Map<String, serde_json::Value>,
+    names: &[&str],
+    path: &str,
 ) -> Result<Option<T>>
 where
     T: DeserializeOwned,
 {
-    let value = object.get(key).or_else(|| {
-        object
-            .get("merge")
-            .and_then(serde_json::Value::as_object)
-            .and_then(|merge| merge.get(key))
-    });
-    match value {
-        Some(value) => Ok(Some(deserialize_value(value.clone(), key)?)),
-        None => Ok(None),
+    let mut declared = [object, inner]
+        .into_iter()
+        .flat_map(|scope| names.iter().map(move |name| (*name, scope.get(*name))))
+        .filter_map(|(name, value)| value.map(|value| (name, value)));
+    let Some((name, value)) = declared.next() else {
+        return Ok(None);
+    };
+    if let Some((other, _)) = declared.find(|(_, other)| *other != value) {
+        return Err(compat_refusal(
+            path,
+            other,
+            CompatDslRefusalReason::UnconsumedKey,
+            format!("merge option `{other}` is declared twice with different values"),
+        ));
     }
+    Ok(Some(deserialize_value(value.clone(), name)?))
 }
 pub(crate) fn deserialize_value<T>(value: serde_json::Value, label: &str) -> Result<T>
 where
@@ -129,6 +138,44 @@ pub(crate) const COMPAT_OPERATOR_STEP_KEYS: [&str; 15] = [
     "policy",
     "name",
 ];
+/// Keywords that each declare a step of their own.
+pub(crate) const COMPAT_STEP_KEYWORDS: [&str; 27] = [
+    "kind",
+    "preprocessing",
+    "processing",
+    "transform",
+    "y_processing",
+    "y_transform",
+    "tag",
+    "exclude",
+    "filter",
+    "sample_filter",
+    "sample_augmentation",
+    "feature_augmentation",
+    "augmentation",
+    "data_generation",
+    "generation",
+    "model",
+    "tuner",
+    "finetune",
+    "chart",
+    "branch",
+    "concat_transform",
+    "merge",
+    "merge_sources",
+    "merge_predictions",
+    "step",
+    "split",
+    "sources",
+];
+/// Names that nirs4all reads as options of a `branch` mapping.
+pub(crate) fn is_reserved_branch_name(name: &str) -> bool {
+    name.starts_with('_')
+        || matches!(
+            name,
+            "by" | "by_tag" | "by_metadata" | "by_filter" | "by_source" | "parallel" | "n_jobs"
+        )
+}
 pub(crate) const COMPAT_PLAIN_OPERATOR_KEYS: [&str; 4] = ["class", "function", "ref", "type"];
 
 pub(crate) fn compat_refusal(
@@ -143,6 +190,44 @@ pub(crate) fn compat_refusal(
         reason,
         detail,
     }))
+}
+/// A JSON parse error. An unknown field is a typed refusal, like an unread key of a
+/// compatibility step.
+pub(crate) fn unknown_field_refusal(
+    path: &str,
+    construct: &str,
+    error: &serde_json::Error,
+) -> DagMlError {
+    let detail = format!("failed to parse {construct} at {path}: {error}");
+    let message = error.to_string();
+    let unknown = message
+        .strip_prefix("unknown field `")
+        .and_then(|rest| rest.split_once('`'));
+    match unknown {
+        Some((key, _)) => compat_refusal(path, key, CompatDslRefusalReason::UnconsumedKey, detail),
+        None => DagMlError::GraphValidation(detail),
+    }
+}
+/// The tuning of a step, written as `tuning` or `finetune_params`.
+pub(crate) fn compat_tuning(
+    object: &serde_json::Map<String, serde_json::Value>,
+    path: &str,
+) -> Result<Option<PipelineDslTuningSpec>> {
+    let (key, tuning) = match (object.get("tuning"), object.get("finetune_params")) {
+        (Some(_), Some(_)) => {
+            return Err(compat_refusal(
+                path,
+                "finetune_params",
+                CompatDslRefusalReason::UnconsumedKey,
+                "`tuning` and `finetune_params` both declare the tuning of this step".to_string(),
+            ))
+        }
+        (Some(tuning), None) => ("tuning", tuning),
+        (None, Some(tuning)) => ("finetune_params", tuning),
+        (None, None) => return Ok(None),
+    };
+    serde_json::from_value(tuning.clone())
+        .map_err(|error| unknown_field_refusal(&format!("{path}.{key}"), key, &error))
 }
 /// Refuse the stochastic generator `key` at `path`: the ordered template owns its sampling.
 pub(crate) fn compat_stochastic_refusal(path: &str, key: &str) -> DagMlError {
@@ -625,64 +710,361 @@ pub(crate) fn compat_augmentation_shape(
         selection_policy: None,
     })
 }
-pub(crate) fn compat_merge_modes(
-    object: &serde_json::Map<String, serde_json::Value>,
-) -> Result<(String, bool, PipelineDslMergeOutput)> {
-    let merge = object
-        .get("merge")
-        .ok_or_else(|| DagMlError::GraphValidation("merge step lacks `merge`".to_string()))?;
-    let merge_object = merge.as_object();
-    let mode = merge
-        .as_str()
-        .or_else(|| {
-            merge_object
-                .and_then(|object| object.get("mode").or_else(|| object.get("strategy")))
-                .and_then(serde_json::Value::as_str)
-        })
-        .map(str::to_string)
-        .unwrap_or_else(|| infer_compat_merge_mode(merge_object));
-    validate_compat_merge_mode(&mode)?;
-    let include_original_data = object
-        .get("include_original_data")
-        .or_else(|| object.get("include_original"))
-        .or_else(|| {
-            merge_object.and_then(|object| {
-                object
-                    .get("include_original_data")
-                    .or_else(|| object.get("include_original"))
-            })
-        })
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(matches!(
-            mode.as_str(),
-            "all" | "mixed" | "predictions_plus_original"
-        ));
-    let output_as = object
-        .get("output_as")
-        .or_else(|| merge_object.and_then(|object| object.get("output_as")))
-        .and_then(serde_json::Value::as_str)
-        .map(compat_merge_output_as)
-        .transpose()?
-        .unwrap_or_else(|| compat_merge_output_for_mode(&mode));
-    Ok((mode, include_original_data, output_as))
+/// A `merge` step, read with the structure rules of nirs4all 1.10.0: `all` joins the features and
+/// the predictions of the branches, and the original data only on request.
+pub(crate) struct CompatMerge {
+    pub(crate) mode: String,
+    pub(crate) output_as: PipelineDslMergeOutput,
+    pub(crate) include_original_data: bool,
+    pub(crate) on_missing: Option<String>,
+    pub(crate) selectors: Vec<PipelineDslMergeSelector>,
+    /// Branches whose features are read; empty means every branch.
+    pub(crate) feature_branches: Vec<String>,
 }
-pub(crate) fn infer_compat_merge_mode(
-    merge_object: Option<&serde_json::Map<String, serde_json::Value>>,
-) -> String {
-    let Some(object) = merge_object else {
-        return "predictions".to_string();
+/// Read the merge declared by `object`. `branch` is the branch step that it closes and `followed`
+/// tells whether another step reads its output.
+pub(crate) fn compat_merge(
+    object: &serde_json::Map<String, serde_json::Value>,
+    branch: Option<&PipelineDslBranchStep>,
+    followed: bool,
+    path: &str,
+) -> Result<CompatMerge> {
+    let empty = serde_json::Map::new();
+    let (declared, inner) = match object.get("merge") {
+        Some(serde_json::Value::Bool(true)) => (Some(auto_merge_mode(branch, path)?), &empty),
+        Some(serde_json::Value::String(mode)) if mode == "auto" => {
+            (Some(auto_merge_mode(branch, path)?), &empty)
+        }
+        Some(serde_json::Value::String(mode)) => (Some(mode.clone()), &empty),
+        Some(serde_json::Value::Object(inner)) => (
+            compat_merge_field(&empty, inner, &["mode", "strategy"], path)?,
+            inner,
+        ),
+        _ => {
+            return Err(DagMlError::GraphValidation(format!(
+                "{path}.merge must be a mode, true or a mapping"
+            )))
+        }
     };
-    let has_predictions = object.contains_key("predictions") || object.contains_key("prediction");
-    let has_features = object.contains_key("features") || object.contains_key("feature");
-    let has_sources = object.contains_key("sources") || object.contains_key("source");
-    match (has_predictions, has_features, has_sources) {
-        (true, true, _) => "all",
-        (true, false, _) => "predictions",
-        (false, true, _) => "features",
-        (false, false, true) => "sources",
-        _ => "predictions",
+    let inner_path = format!("{path}.merge");
+    refuse_unconsumed_keys(
+        inner,
+        &[
+            "mode",
+            "strategy",
+            "predictions",
+            "prediction",
+            "features",
+            "feature",
+            "sources",
+            "source",
+            "concat",
+            "selectors",
+            "on_missing",
+            "include_original_data",
+            "include_original",
+            "output_as",
+        ],
+        &inner_path,
+        "merge",
+    )?;
+    let payload = |names: &[&str]| -> Result<Option<serde_json::Value>> {
+        compat_merge_field(&empty, inner, names, &inner_path)
+    };
+    let predictions = payload(&["predictions", "prediction"])?;
+    let features = payload(&["features", "feature"])?;
+    let sources = payload(&["sources", "source"])?;
+    let concat = payload(&["concat"])?;
+    let mut selectors: Vec<PipelineDslMergeSelector> =
+        compat_merge_field(object, inner, &["selectors"], path)?.unwrap_or_default();
+    let mode = match declared {
+        Some(mode) => match mode.as_str() {
+            "prediction" => "predictions".to_string(),
+            "feature" => "features".to_string(),
+            "source" => "sources".to_string(),
+            _ => mode,
+        },
+        None => match (&predictions, &features, &sources, &concat) {
+            (Some(_), Some(_), None, None) => "all",
+            (Some(_), None, None, None) => "predictions",
+            (None, Some(_), None, None) => "features",
+            (None, None, Some(_), None) => "sources",
+            (None, None, None, Some(_)) => "concat",
+            (None, None, None, None) if !selectors.is_empty() => "predictions",
+            _ => {
+                return Err(DagMlError::GraphValidation(format!(
+                    "{inner_path} must read predictions, features, both, sources or concat"
+                )))
+            }
+        }
+        .to_string(),
+    };
+    validate_compat_merge_mode(&mode)?;
+    let reads_predictions = matches!(
+        mode.as_str(),
+        "predictions" | "predictions_plus_original" | "all" | "mixed"
+    );
+    let reads_features = matches!(mode.as_str(), "features" | "all" | "mixed");
+    for (key, unread) in [
+        ("predictions", predictions.is_some() && !reads_predictions),
+        ("features", features.is_some() && !reads_features),
+        ("sources", sources.is_some() && mode != "sources"),
+        (
+            "concat",
+            concat.is_some_and(|value| value != true)
+                || (inner.contains_key("concat") && mode != "concat"),
+        ),
+        ("selectors", !selectors.is_empty() && !reads_predictions),
+    ] {
+        if unread {
+            return Err(compat_refusal(
+                &inner_path,
+                key,
+                CompatDslRefusalReason::UnconsumedKey,
+                format!("merge mode `{mode}` does not read this `{key}` value"),
+            ));
+        }
     }
-    .to_string()
+    let chosen = predictions
+        .map(|value| compat_prediction_selectors(&value, branch, &inner_path))
+        .transpose()?
+        .unwrap_or_default();
+    if !chosen.is_empty() {
+        if !selectors.is_empty() {
+            return Err(compat_refusal(
+                &inner_path,
+                "selectors",
+                CompatDslRefusalReason::UnconsumedKey,
+                "`predictions` and `selectors` both choose the predictions".to_string(),
+            ));
+        }
+        selectors = chosen;
+    }
+    let mut feature_branches = features
+        .map(|value| compat_merge_branches(&value, branch, &format!("{inner_path}.features")))
+        .transpose()?
+        .flatten()
+        .unwrap_or_default();
+    if feature_branches.is_empty() && reads_features && inner.contains_key("predictions") {
+        if let (false, Some(branch)) = (selectors.is_empty(), branch) {
+            // Name every branch, so that the selectors restrict the predictions only.
+            feature_branches = branch.branches.iter().map(|body| body.id.clone()).collect();
+        }
+    }
+    let output_as = compat_merge_field::<String>(object, inner, &["output_as"], path)?
+        .map(|value| compat_merge_output_as(&value))
+        .transpose()?
+        .unwrap_or_else(|| match compat_merge_output_for_mode(&mode) {
+            // The next step reads the merged predictions as its features.
+            PipelineDslMergeOutput::Predictions if followed => PipelineDslMergeOutput::Features,
+            output => output,
+        });
+    Ok(CompatMerge {
+        include_original_data: compat_merge_field(
+            object,
+            inner,
+            &["include_original_data", "include_original"],
+            path,
+        )?
+        .unwrap_or(mode == "predictions_plus_original"),
+        on_missing: compat_merge_field(object, inner, &["on_missing"], path)?,
+        mode,
+        output_as,
+        selectors,
+        feature_branches,
+    })
+}
+/// `true` and `auto` take the merge that fits the branch step.
+fn auto_merge_mode(branch: Option<&PipelineDslBranchStep>, path: &str) -> Result<String> {
+    let branch = branch.ok_or_else(|| {
+        DagMlError::GraphValidation(format!("{path}.merge needs a branch step just before it"))
+    })?;
+    Ok(match branch.mode {
+        PipelineDslBranchMode::Duplication => "features",
+        PipelineDslBranchMode::BySource => "sources",
+        _ => "concat",
+    }
+    .to_string())
+}
+/// Branch ids named by a merge; `None` means every branch.
+fn compat_merge_branches(
+    value: &serde_json::Value,
+    branch: Option<&PipelineDslBranchStep>,
+    path: &str,
+) -> Result<Option<Vec<String>>> {
+    match value {
+        serde_json::Value::Bool(true) => Ok(None),
+        serde_json::Value::String(all) if all == "all" => Ok(None),
+        serde_json::Value::Array(references) if !references.is_empty() => references
+            .iter()
+            .map(|reference| compat_merge_branch(reference, branch, path))
+            .collect::<Result<_>>()
+            .map(Some),
+        serde_json::Value::Object(object) if object.contains_key("branches") => {
+            refuse_unconsumed_keys(object, &["branches"], path, "merge")?;
+            compat_merge_branches(&object["branches"], branch, path)
+        }
+        _ => Err(DagMlError::GraphValidation(format!(
+            "{path} must be `all`, a non-empty list of branches or a mapping with `branches`"
+        ))),
+    }
+}
+/// Refuse a merge that names a branch by its position when the branches are the keys of an object:
+/// their written order is not kept, so the position could mean another branch.
+pub(crate) fn refuse_positions_of_named_branches(
+    merge: &serde_json::Map<String, serde_json::Value>,
+    earlier: &[serde_json::Value],
+    path: &str,
+) -> Result<()> {
+    let named = earlier
+        .iter()
+        .rev()
+        .find_map(|step| step.get("branch"))
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|branches| branches.len() > 1);
+    let position = ["predictions", "features"].into_iter().find(|key| {
+        let items = match merge.get("merge").and_then(|merge| merge.get(key)) {
+            Some(serde_json::Value::Array(items)) => items.as_slice(),
+            Some(item) => std::slice::from_ref(item),
+            None => &[],
+        };
+        items
+            .iter()
+            .any(|item| item.get("branch").unwrap_or(item).is_number())
+    });
+    match position.filter(|_| named) {
+        Some(key) => Err(compat_refusal(
+            &format!("{path}.merge"),
+            key,
+            CompatDslRefusalReason::UnconsumedKey,
+            "a JSON object does not keep the order of its branches; refer to a named branch by its name"
+                .to_string(),
+        )),
+        None => Ok(()),
+    }
+}
+/// Resolve a branch position or name.
+fn compat_merge_branch(
+    reference: &serde_json::Value,
+    branch: Option<&PipelineDslBranchStep>,
+    path: &str,
+) -> Result<String> {
+    let bodies = branch.map_or(&[][..], |branch| &branch.branches);
+    let position = match reference {
+        serde_json::Value::Number(number) => number
+            .as_u64()
+            .and_then(|position| usize::try_from(position).ok()),
+        serde_json::Value::String(name) => bodies
+            .iter()
+            .enumerate()
+            .position(|(index, body)| body.id == sanitize_branch_id(name, index)),
+        _ => None,
+    };
+    position
+        .and_then(|position| bodies.get(position))
+        .map(|body| body.id.clone())
+        .ok_or_else(|| {
+            DagMlError::GraphValidation(format!(
+                "{path} names branch `{reference}`, which the branch step just before the merge does not have"
+            ))
+        })
+}
+/// Selectors of a `predictions` value; empty means every prediction.
+fn compat_prediction_selectors(
+    value: &serde_json::Value,
+    branch: Option<&PipelineDslBranchStep>,
+    path: &str,
+) -> Result<Vec<PipelineDslMergeSelector>> {
+    let path = format!("{path}.predictions");
+    if let Some(items) = value
+        .as_array()
+        .filter(|items| items.iter().any(serde_json::Value::is_object))
+    {
+        return items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                compat_prediction_selector(item, branch, &format!("{path}[{index}]"))
+            })
+            .collect();
+    }
+    Ok(compat_merge_branches(value, branch, &path)?
+        .unwrap_or_default()
+        .into_iter()
+        .map(|branch| PipelineDslMergeSelector {
+            input_name: None,
+            branch: Some(branch),
+            model: None,
+            select: Some("all".into()),
+            metric: None,
+            aggregate: None,
+            metadata: BTreeMap::new(),
+        })
+        .collect())
+}
+/// One `{branch, select, metric, aggregate, weight_metric}` entry.
+fn compat_prediction_selector(
+    item: &serde_json::Value,
+    branch: Option<&PipelineDslBranchStep>,
+    path: &str,
+) -> Result<PipelineDslMergeSelector> {
+    let refuse = |key: &str, detail: &str| {
+        Err(compat_refusal(
+            path,
+            key,
+            CompatDslRefusalReason::UnconsumedKey,
+            detail.to_string(),
+        ))
+    };
+    let object = item.as_object().ok_or_else(|| {
+        DagMlError::GraphValidation(format!("{path} must be a mapping like the other entries"))
+    })?;
+    refuse_unconsumed_keys(
+        object,
+        &["branch", "select", "metric", "aggregate", "weight_metric"],
+        path,
+        "prediction selector",
+    )?;
+    let reference = object
+        .get("branch")
+        .ok_or_else(|| DagMlError::GraphValidation(format!("{path} lacks `branch`")))?;
+    let select = object
+        .get("select")
+        .cloned()
+        .unwrap_or_else(|| "all".into());
+    if select.is_array() {
+        return refuse("select", "the structural lowering cannot resolve model names; use `selectors` with `{\"models\": [node ids]}`");
+    }
+    let mut metric: Option<String> = optional_object_field(object, "metric")?;
+    if let Some(weight_metric) = optional_object_field::<String>(object, "weight_metric")? {
+        // One native selector has one metric for its ranking and its weights.
+        if select != "all" && metric.as_ref() != Some(&weight_metric) {
+            return refuse(
+                "weight_metric",
+                "a selector cannot rank with one metric and weight with another",
+            );
+        }
+        metric = Some(weight_metric);
+    }
+    let aggregate = match optional_object_field::<String>(object, "aggregate")?.as_deref() {
+        None | Some("separate") => None,
+        Some(operation @ ("mean" | "weighted_mean")) => Some(operation.to_string()),
+        Some(_) => {
+            return refuse(
+                "aggregate",
+                "the structural lowering reads `separate`, `mean` and `weighted_mean`",
+            )
+        }
+    };
+    Ok(PipelineDslMergeSelector {
+        input_name: None,
+        branch: Some(compat_merge_branch(reference, branch, path)?),
+        model: None,
+        select: Some(select),
+        metric,
+        aggregate,
+        metadata: BTreeMap::new(),
+    })
 }
 pub(crate) fn compat_merge_output_for_mode(mode: &str) -> PipelineDslMergeOutput {
     match mode {
@@ -733,36 +1115,82 @@ pub(crate) fn compat_generator_metadata(
     );
     Ok(metadata)
 }
-/// Lower the nirs4all operator-content constraint keywords (`_mutex_` / `_requires_` / `_exclude_`)
-/// off a generator node into a [`PipelineDslGeneratorConstraints`]. Returns `None` when none are
-/// present so a constraint-free generator stays byte-identical. The refs are operator-content labels
-/// (operator-class / branch ids), matched against the generated sequences' selected branch ids at
-/// sequence-build (`expand_*_generator_sequences`).
-pub(crate) fn compat_generator_constraints(
+/// Lower the constraint keywords of a generator. As in the ordered template, a group names an
+/// option by its content; it may also use the explicit `id` of the option. `options` holds the
+/// branch id and the content of every option. An unknown name is refused when the generator is
+/// compiled.
+pub(crate) fn compat_option_constraints(
     object: &serde_json::Map<String, serde_json::Value>,
+    options: &[(String, serde_json::Value)],
     path: &str,
 ) -> Result<Option<PipelineDslGeneratorConstraints>> {
-    let mutex: Vec<Vec<String>> = optional_object_field(object, "_mutex_")?.unwrap_or_default();
-    let requires: Vec<[String; 2]> =
-        optional_object_field(object, "_requires_")?.unwrap_or_default();
-    let exclude: Vec<[String; 2]> = optional_object_field(object, "_exclude_")?.unwrap_or_default();
-    let constraints = PipelineDslGeneratorConstraints {
-        mutex,
-        requires,
-        exclude,
+    let groups = |key: &str| -> Result<Vec<Vec<String>>> {
+        let groups: Vec<Vec<serde_json::Value>> =
+            optional_object_field(object, key)?.unwrap_or_default();
+        groups
+            .iter()
+            .map(|group| {
+                group
+                    .iter()
+                    .map(|member| compat_option_id(member, options, &format!("{path}.{key}")))
+                    .collect()
+            })
+            .collect()
     };
-    if constraints.is_empty() {
-        if object.contains_key("_mutex_")
-            || object.contains_key("_requires_")
-            || object.contains_key("_exclude_")
-        {
-            return Err(DagMlError::GraphValidation(format!(
-                "{path} declares an empty generator constraint keyword"
-            )));
+    let constraints = PipelineDslGeneratorConstraints {
+        mutex: groups("_mutex_")?,
+        requires: groups("_requires_")?,
+        exclude: groups("_exclude_")?,
+    };
+    Ok((!constraints.is_empty()).then_some(constraints))
+}
+fn compat_option_id(
+    member: &serde_json::Value,
+    options: &[(String, serde_json::Value)],
+    path: &str,
+) -> Result<String> {
+    for (id, option) in options {
+        if same_compat_option(option, member, path)? {
+            return Ok(id.clone());
         }
-        return Ok(None);
     }
-    Ok(Some(constraints))
+    member.as_str().map(str::to_string).ok_or_else(|| {
+        DagMlError::GraphValidation(format!("{path} names `{member}`, which is not an option"))
+    })
+}
+fn same_compat_option(
+    left: &serde_json::Value,
+    right: &serde_json::Value,
+    path: &str,
+) -> Result<bool> {
+    template::same_option(left, right)
+        .map_err(|error| DagMlError::GraphValidation(format!("{path}: {error}")))
+}
+/// Branch id and content of every option of a generator. Options with the same content share one
+/// id when the generator has constraints, because the constraints compare contents.
+pub(crate) fn compat_generator_options(
+    object: &serde_json::Map<String, serde_json::Value>,
+    options: &[serde_json::Value],
+    path: &str,
+) -> Result<Vec<(String, serde_json::Value)>> {
+    let constrained = has_compat_constraints(object);
+    let mut named: Vec<(String, serde_json::Value)> = Vec::with_capacity(options.len());
+    for (index, option) in options.iter().enumerate() {
+        let mut id = compat_branch_id(option, index);
+        for (known, content) in named.iter().filter(|_| constrained) {
+            if same_compat_option(content, option, path)? {
+                id.clone_from(known);
+                break;
+            }
+        }
+        named.push((id, option.clone()));
+    }
+    Ok(named)
+}
+pub(crate) fn has_compat_constraints(object: &serde_json::Map<String, serde_json::Value>) -> bool {
+    ["_mutex_", "_requires_", "_exclude_"]
+        .iter()
+        .any(|key| object.get(*key).is_some_and(|value| !value.is_null()))
 }
 pub(crate) fn compat_branch_id(value: &serde_json::Value, index: usize) -> String {
     value
@@ -898,124 +1326,149 @@ pub(crate) fn combined_cartesian_generator(
         )]),
     }
 }
+/// Rows of a deterministic `_grid_` or `_zip_`, expanded by the ordered template. Nested
+/// generators become values; nested sampling is refused because the structural lowering has no
+/// generator seed.
+pub(crate) fn compat_mapping_rows(
+    keyword: &str,
+    value: &serde_json::Value,
+    path: &str,
+) -> Result<Vec<serde_json::Map<String, serde_json::Value>>> {
+    refuse_nested_sampling(value, &format!("{path}.{keyword}"))?;
+    let rows = template::mapping_rows(keyword, value)
+        .map_err(|error| DagMlError::GraphValidation(format!("{path}: {error}")))?;
+    if rows.first().is_none_or(serde_json::Map::is_empty) {
+        return Err(DagMlError::GraphValidation(format!(
+            "{path}.{keyword} has no parameter values"
+        )));
+    }
+    Ok(rows)
+}
 pub(crate) fn compat_grid_rows(
     value: &serde_json::Value,
     path: &str,
 ) -> Result<Vec<BTreeMap<String, serde_json::Value>>> {
-    let object = value
-        .as_object()
-        .ok_or_else(|| DagMlError::GraphValidation(format!("{path}._grid_ must be an object")))?;
-    if object.is_empty() {
-        return Err(DagMlError::GraphValidation(format!(
-            "{path}._grid_ must contain at least one parameter"
-        )));
-    }
-    let entries = object
-        .iter()
-        .map(|(key, value)| {
-            let values = match value {
-                serde_json::Value::Array(values) => values.clone(),
-                _ => vec![value.clone()],
-            };
-            if values.is_empty() {
-                return Err(DagMlError::GraphValidation(format!(
-                    "{path}._grid_.{key} has no values"
-                )));
+    Ok(compat_mapping_rows("_grid_", value, path)?
+        .into_iter()
+        .map(|row| row.into_iter().collect())
+        .collect())
+}
+fn refuse_nested_sampling(value: &serde_json::Value, path: &str) -> Result<()> {
+    match value {
+        serde_json::Value::Object(object) => {
+            let is_generator = COMPAT_GENERATOR_KEYWORDS
+                .iter()
+                .any(|key| object.contains_key(*key));
+            if let Some(key) = COMPAT_STOCHASTIC_KEYS
+                .iter()
+                .find(|key| is_generator && object.contains_key(**key))
+            {
+                return Err(compat_stochastic_refusal(path, key));
             }
-            Ok((key.clone(), values))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let mut entries = entries;
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
-    let cardinality = entries
-        .iter()
-        .try_fold(1usize, |n, (_, values)| n.checked_mul(values.len()));
-    if entries.len() > 256 || cardinality.is_none_or(|n| n > 10_000) {
-        return Err(DagMlError::GraphValidation(
-            "compat grid exceeds allocation limit".into(),
+            object
+                .iter()
+                .try_for_each(|(key, item)| refuse_nested_sampling(item, &format!("{path}.{key}")))
+        }
+        serde_json::Value::Array(items) => {
+            items.iter().enumerate().try_for_each(|(index, item)| {
+                refuse_nested_sampling(item, &format!("{path}[{index}]"))
+            })
+        }
+        _ => Ok(()),
+    }
+}
+/// The swept parameter of a sibling range, `default` when it is not named.
+fn compat_swept_param(
+    object: &serde_json::Map<String, serde_json::Value>,
+    default: &str,
+) -> Result<String> {
+    Ok(optional_object_field(object, "param")?.unwrap_or_else(|| default.to_string()))
+}
+/// Read a number of a range mapping under the ordered-template name or its structural alias.
+fn compat_range_number(
+    spec: &serde_json::Map<String, serde_json::Value>,
+    names: &[&str],
+    path: &str,
+) -> Result<Option<serde_json::Number>> {
+    let mut present = names.iter().filter(|name| spec.contains_key(**name));
+    let Some(name) = present.next() else {
+        return Ok(None);
+    };
+    if let Some(other) = present.next() {
+        return Err(compat_refusal(
+            path,
+            other,
+            CompatDslRefusalReason::UnconsumedKey,
+            format!("`{name}` and `{other}` name the same number"),
         ));
     }
-    let mut rows = Vec::new();
-    build_compat_grid_rows(&entries, 0, &mut BTreeMap::new(), &mut rows);
-    Ok(rows)
+    match &spec[*name] {
+        serde_json::Value::Number(number) => Ok(Some(number.clone())),
+        _ => Err(DagMlError::GraphValidation(format!(
+            "{path}.{name} must be numeric"
+        ))),
+    }
 }
-pub(crate) fn build_compat_grid_rows(
-    entries: &[(String, Vec<serde_json::Value>)],
-    index: usize,
-    current: &mut BTreeMap<String, serde_json::Value>,
-    rows: &mut Vec<BTreeMap<String, serde_json::Value>>,
-) {
-    if index == entries.len() {
-        rows.push(current.clone());
-        return;
+/// Bounds and third number of a `_range_` or `_log_range_` declaration, in its list or mapping
+/// form. `third` names the step or the number of values.
+fn compat_range_spec(
+    value: &serde_json::Value,
+    third: &[&str],
+    optional: &[&str],
+    path: &str,
+) -> Result<(
+    serde_json::Number,
+    serde_json::Number,
+    Option<serde_json::Number>,
+)> {
+    let mut numbers = match value {
+        serde_json::Value::Array(items) if (2..=3).contains(&items.len()) => items
+            .iter()
+            .map(|item| match item {
+                serde_json::Value::Number(number) => Ok(Some(number.clone())),
+                _ => Err(DagMlError::GraphValidation(format!(
+                    "{path} values must be numeric"
+                ))),
+            })
+            .collect::<Result<Vec<_>>>()?,
+        serde_json::Value::Object(spec) => {
+            let names = [&["from", "start", "to", "stop"], third, optional].concat();
+            refuse_unconsumed_keys(spec, &names, path, "range")?;
+            vec![
+                compat_range_number(spec, &["from", "start"], path)?,
+                compat_range_number(spec, &["to", "stop"], path)?,
+                compat_range_number(spec, third, path)?,
+            ]
+        }
+        _ => {
+            return Err(DagMlError::GraphValidation(format!(
+                "{path} must be [from, to, {}] or a mapping",
+                third[0]
+            )))
+        }
     }
-    let (key, values) = &entries[index];
-    for value in values {
-        current.insert(key.clone(), value.clone());
-        build_compat_grid_rows(entries, index + 1, current, rows);
-        current.remove(key);
-    }
+    .into_iter();
+    let mut bound = |name: &str| {
+        numbers
+            .next()
+            .flatten()
+            .ok_or_else(|| DagMlError::GraphValidation(format!("{path} lacks `{name}`")))
+    };
+    Ok((bound("from")?, bound("to")?, numbers.next().flatten()))
 }
 pub(crate) fn compat_range_generator(
     value: &serde_json::Value,
     object: &serde_json::Map<String, serde_json::Value>,
     path: &str,
 ) -> Result<PipelineDslParamGenerator> {
-    let param = object
-        .get("param")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("n_components")
-        .to_string();
-    let (start, stop, step) = if let Some(values) = value.as_array() {
-        if values.len() != 3 {
-            return Err(DagMlError::GraphValidation(format!(
-                "{path}._range_ array must be [start, stop, step]"
-            )));
-        }
-        (
-            json_f64(&values[0], path, "_range_[0]")?,
-            json_f64(&values[1], path, "_range_[1]")?,
-            json_f64(&values[2], path, "_range_[2]")?,
-        )
-    } else if let Some(spec) = value.as_object() {
-        (
-            json_f64(
-                spec.get("start").ok_or_else(|| {
-                    DagMlError::GraphValidation(format!("{path}._range_ lacks start"))
-                })?,
-                path,
-                "start",
-            )?,
-            json_f64(
-                spec.get("stop").ok_or_else(|| {
-                    DagMlError::GraphValidation(format!("{path}._range_ lacks stop"))
-                })?,
-                path,
-                "stop",
-            )?,
-            json_f64(
-                spec.get("step").ok_or_else(|| {
-                    DagMlError::GraphValidation(format!("{path}._range_ lacks step"))
-                })?,
-                path,
-                "step",
-            )?,
-        )
-    } else {
-        return Err(DagMlError::GraphValidation(format!(
-            "{path}._range_ must be an array or object"
-        )));
-    };
+    let (start, stop, step) = compat_range_spec(value, &["step"], &[], &format!("{path}._range_"))?;
     Ok(PipelineDslParamGenerator::Range {
         name: optional_object_field(object, "name")?,
-        param,
+        param: compat_swept_param(object, "n_components")?,
         start,
         stop,
-        step,
-        inclusive: object
-            .get("inclusive")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(true),
+        step: step.unwrap_or_else(|| 1.into()),
+        inclusive: optional_object_field(object, "inclusive")?.unwrap_or(true),
         count: optional_object_field(object, "count")?,
     })
 }
@@ -1024,50 +1477,38 @@ pub(crate) fn compat_log_range_generator(
     object: &serde_json::Map<String, serde_json::Value>,
     path: &str,
 ) -> Result<PipelineDslParamGenerator> {
-    let param = object
-        .get("param")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("alpha")
-        .to_string();
-    let spec = value.as_object().ok_or_else(|| {
-        DagMlError::GraphValidation(format!("{path}._log_range_ must be an object"))
-    })?;
-    let start = json_f64(
-        spec.get("start")
-            .or_else(|| spec.get("from"))
-            .ok_or_else(|| {
-                DagMlError::GraphValidation(format!("{path}._log_range_ lacks start/from"))
-            })?,
-        path,
-        "start",
-    )?;
-    let stop = json_f64(
-        spec.get("stop").or_else(|| spec.get("to")).ok_or_else(|| {
-            DagMlError::GraphValidation(format!("{path}._log_range_ lacks stop/to"))
-        })?,
-        path,
-        "stop",
-    )?;
-    let count = spec
-        .get("count")
-        .or_else(|| spec.get("num"))
-        .and_then(serde_json::Value::as_u64)
-        .ok_or_else(|| DagMlError::GraphValidation(format!("{path}._log_range_ lacks count/num")))?
-        .try_into()
-        .map_err(|_| DagMlError::GraphValidation(format!("{path} count exceeds usize")))?;
+    let path = format!("{path}._log_range_");
+    let (start, stop, count) = compat_range_spec(value, &["num", "count"], &["base"], &path)?;
+    let float = |number: serde_json::Number| {
+        number
+            .as_f64()
+            .ok_or_else(|| DagMlError::GraphValidation(format!("{path} bound is not finite")))
+    };
+    let count = match (count, value.is_array()) {
+        (Some(count), _) => deserialize_value(serde_json::Value::Number(count), &path)?,
+        // The ordered template gives a mapping ten values unless it declares `num`.
+        (None, false) => 10,
+        (None, true) => {
+            return Err(DagMlError::GraphValidation(format!(
+                "{path} must be [from, to, num]"
+            )))
+        }
+    };
     Ok(PipelineDslParamGenerator::LogRange {
         name: optional_object_field(object, "name")?,
-        param,
-        start,
-        stop,
+        param: compat_swept_param(object, "alpha")?,
+        start: float(start)?,
+        stop: float(stop)?,
         count,
-        base: spec
+        base: value
             .get("base")
-            .map(|value| json_f64(value, path, "base"))
+            .map(|base| deserialize_value(base.clone(), &path))
             .transpose()?
             .unwrap_or(10.0),
     })
 }
+/// One axis per parameter, each with the values that the ordered template gives it. The canonical
+/// grid enumerates its parameters in name order.
 pub(crate) fn compat_grid_param_generator(
     value: &serde_json::Value,
     object: &serde_json::Map<String, serde_json::Value>,
@@ -1078,18 +1519,17 @@ pub(crate) fn compat_grid_param_generator(
         .ok_or_else(|| DagMlError::GraphValidation(format!("{path}._grid_ must be an object")))?;
     let params = grid
         .iter()
-        .map(|(key, value)| {
-            let values = match value {
-                serde_json::Value::Array(values) => values.clone(),
-                _ => vec![value.clone()],
-            };
-            Ok((
-                key.clone(),
-                values
-                    .into_iter()
-                    .map(PipelineDslGeneratorValue::Value)
-                    .collect::<Vec<_>>(),
-            ))
+        .map(|(key, values)| {
+            let axis =
+                serde_json::Value::Object([(key.clone(), values.clone())].into_iter().collect());
+            let mut axis_values = Vec::new();
+            for row in compat_mapping_rows("_grid_", &axis, path)? {
+                for value in row.into_values() {
+                    refuse_nested_generators(&value, &format!("{path}._grid_.{key}"))?;
+                    axis_values.push(PipelineDslGeneratorValue::Value(value));
+                }
+            }
+            Ok((key.clone(), axis_values))
         })
         .collect::<Result<BTreeMap<_, _>>>()?;
     Ok(PipelineDslParamGenerator::Grid {
@@ -1102,48 +1542,18 @@ pub(crate) fn compat_zip_variants(
     value: &serde_json::Value,
     path: &str,
 ) -> Result<Vec<PipelineDslVariantChoice>> {
-    let object = value
-        .as_object()
-        .ok_or_else(|| DagMlError::GraphValidation(format!("{path}._zip_ must be an object")))?;
-    let mut length = None;
-    let mut columns = Vec::new();
-    for (key, value) in object {
-        let values = value.as_array().ok_or_else(|| {
-            DagMlError::GraphValidation(format!("{path}._zip_.{key} must be an array"))
-        })?;
-        if let Some(expected) = length {
-            if values.len() != expected {
-                return Err(DagMlError::GraphValidation(format!(
-                    "{path}._zip_ arrays must have equal lengths"
-                )));
+    compat_mapping_rows("_zip_", value, path)?
+        .into_iter()
+        .enumerate()
+        .map(|(index, row)| {
+            for (key, value) in &row {
+                refuse_nested_generators(value, &format!("{path}._zip_.{key}"))?;
             }
-        } else {
-            length = Some(values.len());
-        }
-        columns.push((key.clone(), values.clone()));
-    }
-    let length = length.unwrap_or(0);
-    if length == 0 {
-        return Err(DagMlError::GraphValidation(format!(
-            "{path}._zip_ must contain non-empty arrays"
-        )));
-    }
-    Ok((0..length)
-        .map(|index| {
-            let params = columns
-                .iter()
-                .map(|(key, values)| (key.clone(), values[index].clone()))
-                .collect::<BTreeMap<_, _>>();
-            PipelineDslVariantChoice {
+            Ok(PipelineDslVariantChoice {
                 label: format!("zip{index}"),
-                params,
+                params: row.into_iter().collect(),
                 value: None,
-            }
+            })
         })
-        .collect())
-}
-pub(crate) fn json_f64(value: &serde_json::Value, path: &str, field: &str) -> Result<f64> {
-    value
-        .as_f64()
-        .ok_or_else(|| DagMlError::GraphValidation(format!("{path}.{field} must be numeric")))
+        .collect()
 }

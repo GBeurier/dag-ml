@@ -136,6 +136,8 @@ impl CompatDslLowerer {
         }
         let values = canonical_values.as_slice();
         let mut lowered = Vec::new();
+        // Index of the value that gave each lowered step.
+        let mut origins = Vec::new();
         let mut index = 0usize;
         while index < values.len() {
             let current_path = format!("{path}[{index}]");
@@ -147,106 +149,133 @@ impl CompatDslLowerer {
                 index += 1;
                 continue;
             }
-            if let Some(attachment) =
-                self.parse_attached_generation(&values[index], &current_path)?
-            {
-                if value_can_receive_generation_attachment(&values[index]) {
-                    let mut attached = self.lower_value_with_attachment(
-                        &values[index],
-                        &current_path,
-                        attachment,
-                    )?;
-                    lowered.append(&mut attached);
-                    index += 1;
-                    continue;
-                }
-                let next = values.get(index + 1).ok_or_else(|| {
-                    DagMlError::GraphValidation(format!(
-                        "{current_path} declares a parameter generator but has no following operator/model step"
-                    ))
-                })?;
-                let attachment =
-                    detach_generation_attachment(&values[index], attachment, &current_path)?;
-                let mut attached = self.lower_value_with_attachment(
-                    next,
-                    &format!("{path}[{}]", index + 1),
-                    attachment,
-                )?;
-                lowered.append(&mut attached);
-                index += 2;
-                continue;
-            }
-            if let Some(merge_model) = self.lower_merge_followed_by_model(
-                values,
-                index,
-                &current_path,
-                &format!("{path}[{}]", index + 1),
-            )? {
-                lowered.push(PipelineDslStep::MergeModel(merge_model));
-                index += 2;
-                continue;
-            }
-
-            let steps = self.lower_value_as_steps(&values[index], &current_path)?;
+            let (steps, consumed) = self.lower_value_at(values, index, path, lowered.last())?;
             if let [PipelineDslStep::Generator(generator)] = steps.as_slice() {
                 if !generator_step_has_prediction(generator) {
                     let mut scratch = self.clone();
-                    if let Some((combined, consumed)) = scratch
-                        .combine_data_generator_with_following(
-                            generator.clone(),
-                            &values[index + 1..],
-                            path,
-                            index + 1,
-                        )?
-                    {
+                    if let Some((combined, next)) = scratch.combine_data_generator_with_following(
+                        generator.clone(),
+                        values,
+                        path,
+                        index + consumed,
+                    )? {
                         *self = scratch;
                         lowered.push(PipelineDslStep::Generator(combined));
-                        index += consumed + 1;
+                        origins.push(index);
+                        index = next;
                         continue;
                     }
                 }
             }
+            origins.extend(steps.iter().map(|_| index + consumed - 1));
             lowered.extend(steps);
-            index += 1;
+            index += consumed;
         }
         // Only shorthand has an implicit continuation. Resolve attachments and
         // explicit joins first so a generator cannot lose its search semantics.
-        if let (
-            [.., PipelineDslStep::Branch(branch), PipelineDslStep::Model(model)],
-            [.., source, tail],
-        ) = (lowered.as_mut_slice(), values)
-        {
-            if source.get("branch").is_some() && tail.get("kind").is_none() {
-                Self::lower_shared_branch_model(
-                    branch,
-                    model,
-                    tail,
-                    &format!("{path}[{}]", values.len() - 1),
-                )?;
-                lowered.pop();
+        Self::share_branch_continuation(&mut lowered, &origins, values, path)?;
+        Ok(lowered)
+    }
+
+    /// Lower the value at `index` with the values that it attaches to. Returns the steps and the
+    /// number of values read. `previous` is the step that the value continues.
+    fn lower_value_at(
+        &mut self,
+        values: &[serde_json::Value],
+        index: usize,
+        path: &str,
+        previous: Option<&PipelineDslStep>,
+    ) -> Result<(Vec<PipelineDslStep>, usize)> {
+        let value = &values[index];
+        let current_path = format!("{path}[{index}]");
+        if let Some(attachment) = self.parse_attached_generation(value, &current_path)? {
+            if value_can_receive_generation_attachment(value) {
+                let steps = self.lower_value_with_attachment(value, &current_path, attachment)?;
+                return Ok((steps, 1));
+            }
+            let next = next_step_index(values, index).ok_or_else(|| {
+                DagMlError::GraphValidation(format!(
+                    "{current_path} declares a parameter generator but has no following operator/model step"
+                ))
+            })?;
+            let attachment = detach_generation_attachment(value, attachment, &current_path)?;
+            let steps = self.lower_value_with_attachment(
+                &values[next],
+                &format!("{path}[{next}]"),
+                attachment,
+            )?;
+            return Ok((steps, next - index + 1));
+        }
+        if let Some(object) = value.as_object() {
+            if object.contains_key("merge") && !object.contains_key("kind") {
+                return self.lower_merge_at(object, values, index, path, previous);
             }
         }
-        Ok(lowered)
+        Ok((self.lower_value_as_steps(value, &current_path)?, 1))
+    }
+
+    /// Models and charts that follow an open branch run inside every branch.
+    fn share_branch_continuation(
+        lowered: &mut Vec<PipelineDslStep>,
+        origins: &[usize],
+        values: &[serde_json::Value],
+        path: &str,
+    ) -> Result<()> {
+        let Some(position) = lowered
+            .iter()
+            .rposition(|step| matches!(step, PipelineDslStep::Branch(_)))
+        else {
+            return Ok(());
+        };
+        let shorthand = values[origins[position]].get("branch").is_some()
+            && origins[position + 1..]
+                .iter()
+                .all(|index| values[*index].get("kind").is_none());
+        let tail = &lowered[position + 1..];
+        if !shorthand
+            || !tail
+                .iter()
+                .any(|step| matches!(step, PipelineDslStep::Model(_)))
+            || !tail
+                .iter()
+                .all(|step| matches!(step, PipelineDslStep::Model(_) | PipelineDslStep::Chart(_)))
+        {
+            return Ok(());
+        }
+        let tail = lowered.split_off(position + 1);
+        let Some(PipelineDslStep::Branch(branch)) = lowered.last_mut() else {
+            unreachable!("the branch position was found above");
+        };
+        for (step, index) in tail.iter().zip(&origins[position + 1..]) {
+            Self::share_branch_step(branch, step, &values[*index], &format!("{path}[{index}]"))?;
+        }
+        Ok(())
     }
 
     /// Emit ordinary branch-local models so fit, lineage and replay use the
     /// same topology as an explicitly written pipeline.
-    fn lower_shared_branch_model(
+    fn share_branch_step(
         branch: &mut PipelineDslBranchStep,
-        model: &PipelineDslOperatorStep,
+        step: &PipelineDslStep,
         tail: &serde_json::Value,
         path: &str,
     ) -> Result<()> {
+        let (PipelineDslStep::Model(model) | PipelineDslStep::Chart(model)) = step else {
+            unreachable!("only models and charts continue a branch");
+        };
         let explicit_id = tail.get("id").is_some();
         if branch.mode != PipelineDslBranchMode::Duplication
             || branch.selector.is_some()
             || branch.branches.iter().any(|body| {
                 body.selector.is_some()
                     || body.steps.is_empty()
-                    || !body
-                        .steps
-                        .iter()
-                        .all(|step| matches!(step, PipelineDslStep::Transform(_)))
+                    || !body.steps.iter().all(|step| match step {
+                        PipelineDslStep::Transform(_) => true,
+                        PipelineDslStep::Model(shared) | PipelineDslStep::Chart(shared) => {
+                            shared.metadata.contains_key("dsl_shared_model_path")
+                        }
+                        _ => false,
+                    })
             })
         {
             return Err(DagMlError::GraphValidation(format!(
@@ -276,6 +305,7 @@ impl CompatDslLowerer {
                 !matches!(
                     key.as_str(),
                     "model"
+                        | "chart"
                         | "class"
                         | "function"
                         | "ref"
@@ -326,7 +356,10 @@ impl CompatDslLowerer {
             local
                 .metadata
                 .insert("dsl_shared_model_path".into(), path.into());
-            body.steps.push(PipelineDslStep::Model(local));
+            body.steps.push(match step {
+                PipelineDslStep::Chart(_) => PipelineDslStep::Chart(local),
+                _ => PipelineDslStep::Model(local),
+            });
         }
         Ok(())
     }
@@ -352,6 +385,18 @@ impl CompatDslLowerer {
             return Ok(true);
         }
         if let Some(split) = object.get("split") {
+            // Other siblings are splitter parameters; a step keyword is not.
+            if let Some(key) = object
+                .keys()
+                .find(|key| *key != "split" && COMPAT_STEP_KEYWORDS.contains(&key.as_str()))
+            {
+                return Err(compat_refusal(
+                    path,
+                    key,
+                    CompatDslRefusalReason::UnconsumedKey,
+                    format!("step keyword `{key}` beside a split would become a splitter parameter; declare it as its own step"),
+                ));
+            }
             self.set_split_invocation(
                 self.lower_split_invocation(split, object, path)?,
                 path,
@@ -360,6 +405,7 @@ impl CompatDslLowerer {
             return Ok(true);
         }
         if let Some(sources) = object.get("sources") {
+            refuse_unconsumed_keys(object, &["sources"], path, "sources")?;
             self.metadata
                 .insert("compat_sources".to_string(), sources.clone());
             return Ok(true);
@@ -406,11 +452,7 @@ impl CompatDslLowerer {
             serde_json::Value::Object(object) => {
                 if object.contains_key("kind") {
                     let step = serde_json::from_value::<PipelineDslStep>(value.clone()).map_err(
-                        |error| {
-                            DagMlError::GraphValidation(format!(
-                                "failed to parse canonical DSL step at {path}: {error}"
-                            ))
-                        },
+                        |error| unknown_field_refusal(path, "canonical DSL step", &error),
                     )?;
                     return Ok(vec![step]);
                 }
@@ -596,26 +638,9 @@ impl CompatDslLowerer {
                     )]);
                 }
                 if object.contains_key("merge") {
-                    refuse_unconsumed_keys(
-                        object,
-                        &[
-                            "merge",
-                            "include_original_data",
-                            "include_original",
-                            "output_as",
-                            "on_missing",
-                            "selectors",
-                            "metadata",
-                            "id",
-                            "seed_label",
-                            "representation",
-                            "shape",
-                        ],
-                        path,
-                        "merge",
-                    )?;
+                    let merge = compat_merge(object, None, false, path)?;
                     return Ok(vec![PipelineDslStep::Merge(
-                        self.lower_merge_step(object, path)?,
+                        self.lower_merge_step(object, merge, path)?,
                     )]);
                 }
                 if let Some(step_value) = object.get("step") {
@@ -820,119 +845,76 @@ impl CompatDslLowerer {
         }
     }
 
-    fn lower_merge_followed_by_model(
+    /// Lower a merge. A model that directly follows a prediction merge is fused with it.
+    fn lower_merge_at(
         &mut self,
+        object: &serde_json::Map<String, serde_json::Value>,
         values: &[serde_json::Value],
         index: usize,
         path: &str,
-        model_path: &str,
-    ) -> Result<Option<PipelineDslMergeModelStep>> {
-        let Some(merge_object) = values[index].as_object() else {
-            return Ok(None);
+        previous: Option<&PipelineDslStep>,
+    ) -> Result<(Vec<PipelineDslStep>, usize)> {
+        let current_path = format!("{path}[{index}]");
+        let branch = match previous {
+            Some(PipelineDslStep::Branch(branch)) => Some(branch),
+            _ => None,
         };
-        if !merge_object.contains_key("merge") {
-            return Ok(None);
+        let next = next_step_index(values, index);
+        refuse_positions_of_named_branches(object, &values[..index], &current_path)?;
+        let merge = compat_merge(object, branch, next.is_some(), &current_path)?;
+        let next_model = next.filter(|next| {
+            matches!(
+                merge.mode.as_str(),
+                "predictions" | "predictions_plus_original"
+            ) && is_compat_model_value(&values[*next])
+        });
+        if let Some(next) = next_model {
+            let (steps, consumed) = self.lower_value_at(values, next, path, None)?;
+            if let [PipelineDslStep::Model(model)] = steps.as_slice() {
+                let step = fuse_merge_with_model(object, merge, model.clone(), &current_path)?;
+                return Ok((
+                    vec![PipelineDslStep::MergeModel(step)],
+                    next - index + consumed,
+                ));
+            }
+            return Err(DagMlError::GraphValidation(format!(
+                "{path}[{next}] is not a single model after a prediction merge"
+            )));
         }
-        let Some(next) = values.get(index + 1).and_then(serde_json::Value::as_object) else {
-            return Ok(None);
-        };
-        let Some(operator) = next.get("model") else {
-            return Ok(None);
-        };
-        let (merge_mode, include_original_data, _) = compat_merge_modes(merge_object)?;
-        if matches!(merge_mode.as_str(), "features" | "sources") {
-            return Ok(None);
-        }
-        // The fused merge-model reads only the merge mode and original-data flag.
-        refuse_unconsumed_keys(
-            merge_object,
-            &[
-                "merge",
-                "include_original_data",
-                "include_original",
-                "output_as",
-            ],
-            path,
-            "prediction merge followed by a model",
-        )?;
-        let operator_step =
-            self.compat_operator_step(Some(next), "model", operator, None, None, model_path)?;
-        if operator_step.model_input.is_some() {
-            return Err(DagMlError::GraphValidation(
-                "named model_input cannot consume a prediction merge".to_string(),
-            ));
-        }
-        Ok(Some(PipelineDslMergeModelStep {
-            inner_cv: operator_step.inner_cv,
-            id: operator_step.id,
-            operator: operator_step.operator,
-            sources: Vec::new(),
-            source_ports: BTreeMap::new(),
-            prediction_output_ports: Vec::new(),
-            params: operator_step.params,
-            metadata: operator_step.metadata,
-            selectors: Vec::new(),
-            seed_label: operator_step.seed_label,
-            include_original_data,
-            merge_mode,
-            train_params: operator_step.train_params,
-            tuning: operator_step.tuning,
-            variants: operator_step.variants,
-            param_generators: operator_step.param_generators,
-            shape: operator_step.shape,
-        }))
+        let step = self.lower_merge_step(object, merge, &current_path)?;
+        Ok((vec![PipelineDslStep::Merge(step)], 1))
     }
 
+    /// Give every choice of a data-only generator the steps that follow it, up to the end of the
+    /// list. A merge of the generated predictions themselves stays outside. Returns the generator
+    /// and the index of the first value that it does not contain.
     fn combine_data_generator_with_following(
         &mut self,
         generator: PipelineDslGeneratorStep,
-        remaining: &[serde_json::Value],
+        values: &[serde_json::Value],
         path: &str,
-        absolute_start: usize,
+        start: usize,
     ) -> Result<Option<(PipelineDslGeneratorStep, usize)>> {
         let fused_id = generator.id.clone();
         let mut stages =
-            generator_to_cartesian_stages(generator, &format!("{path}[{}]", absolute_start - 1))?;
-        let mut prefix_steps = Vec::new();
-        let mut consumed = 0usize;
-        while consumed < remaining.len() {
-            let current_path = format!("{path}[{}]", absolute_start + consumed);
-            if self.consume_side_effect_step(&remaining[consumed], &current_path, false)? {
-                consumed += 1;
+            generator_to_cartesian_stages(generator, &format!("{path}[{}]", start - 1))?;
+        let mut steps = Vec::new();
+        let mut origins = Vec::new();
+        let mut has_prediction = false;
+        let mut index = start;
+        while index < values.len() {
+            let current_path = format!("{path}[{index}]");
+            if self.consume_side_effect_step(&values[index], &current_path, false)? {
+                index += 1;
                 continue;
             }
-            let steps = if let Some(attachment) =
-                self.parse_attached_generation(&remaining[consumed], &current_path)?
-            {
-                let next = remaining.get(consumed + 1).ok_or_else(|| {
-                    DagMlError::GraphValidation(format!(
-                        "{current_path} declares a parameter generator but has no following operator/model step"
-                    ))
-                })?;
-                let attachment =
-                    detach_generation_attachment(&remaining[consumed], attachment, &current_path)?;
-                consumed += 1;
-                self.lower_value_with_attachment(
-                    next,
-                    &format!("{path}[{}]", absolute_start + consumed),
-                    attachment,
-                )?
-            } else if let Some(merge_model) = self.lower_merge_followed_by_model(
-                remaining,
-                consumed,
-                &current_path,
-                &format!("{path}[{}]", absolute_start + consumed + 1),
-            )? {
-                consumed += 1;
-                vec![PipelineDslStep::MergeModel(merge_model)]
-            } else {
-                self.lower_value_as_steps(&remaining[consumed], &current_path)?
-            };
-            consumed += 1;
-            if steps.is_empty() {
-                continue;
+            let merges_choices = values[index].get("merge").is_some()
+                && !matches!(steps.last(), Some(PipelineDslStep::Branch(_)));
+            if has_prediction && merges_choices {
+                break;
             }
-            if let [PipelineDslStep::Generator(next_generator)] = steps.as_slice() {
+            let (next_steps, consumed) = self.lower_value_at(values, index, path, steps.last())?;
+            if let [PipelineDslStep::Generator(next_generator)] = next_steps.as_slice() {
                 // A following generator that carries a model TAIL (ADR-17 item 5 slice B) is a prediction
                 // boundary: `generator_to_cartesian_stages` would DROP its tail (the tail is neither a stage
                 // branch nor a fusable selector), silently losing the terminal model. So it must NOT be fused —
@@ -943,41 +925,42 @@ impl CompatDslLowerer {
                 if !next_generator.tail.is_empty() {
                     return Ok(None);
                 }
-                if !prefix_steps.is_empty() {
+                if !steps.is_empty() {
+                    Self::share_branch_continuation(&mut steps, &origins, values, path)?;
                     stages.push(single_stage(
                         format!("stage{}", stages.len()),
                         "prefix",
-                        std::mem::take(&mut prefix_steps),
+                        std::mem::take(&mut steps),
                     ));
+                    origins.clear();
                 }
-                let next_has_prediction = generator_step_has_prediction(next_generator);
+                has_prediction |= generator_step_has_prediction(next_generator);
                 stages.extend(generator_to_cartesian_stages(
                     next_generator.clone(),
                     &current_path,
                 )?);
-                if next_has_prediction {
-                    return Ok(Some((
-                        combined_cartesian_generator(fused_id.clone(), stages),
-                        consumed,
-                    )));
-                }
-                continue;
+            } else {
+                has_prediction |= next_steps.iter().any(step_has_prediction);
+                origins.extend(next_steps.iter().map(|_| index + consumed - 1));
+                steps.extend(next_steps);
             }
-            let has_prediction = steps.iter().any(step_has_prediction);
-            prefix_steps.extend(steps);
-            if has_prediction {
-                stages.push(single_stage(
-                    format!("stage{}", stages.len()),
-                    "then",
-                    std::mem::take(&mut prefix_steps),
-                ));
-                return Ok(Some((
-                    combined_cartesian_generator(fused_id.clone(), stages),
-                    consumed,
-                )));
-            }
+            index += consumed;
         }
-        Ok(None)
+        if !has_prediction {
+            return Ok(None);
+        }
+        if !steps.is_empty() {
+            Self::share_branch_continuation(&mut steps, &origins, values, path)?;
+            stages.push(single_stage(
+                format!("stage{}", stages.len()),
+                "then",
+                steps,
+            ));
+        }
+        Ok(Some((
+            combined_cartesian_generator(fused_id, stages),
+            index,
+        )))
     }
 
     fn lower_branch_step(
@@ -1016,6 +999,17 @@ impl CompatDslLowerer {
                             "{path}.branch.{name} is not a step list: declare the `{name}` option beside `branch`, or give a branch named `{name}` a step list"
                         )));
                     }
+                }
+                if let Some(name) = branch_object
+                    .keys()
+                    .find(|name| is_reserved_branch_name(name))
+                {
+                    return Err(compat_refusal(
+                        &format!("{path}.branch"),
+                        name,
+                        CompatDslRefusalReason::UnconsumedKey,
+                        format!("`{name}` is an nirs4all branch option, not a branch name; the structural lowering does not expand it"),
+                    ));
                 }
                 if let Some(value) = branch_object.get("branches") {
                     let values = value.as_array().ok_or_else(|| {
@@ -1192,21 +1186,45 @@ impl CompatDslLowerer {
     fn lower_merge_step(
         &mut self,
         object: &serde_json::Map<String, serde_json::Value>,
-        _path: &str,
+        merge: CompatMerge,
+        path: &str,
     ) -> Result<PipelineDslMergeStep> {
-        let (merge_mode, include_original_data, output_as) = compat_merge_modes(object)?;
+        refuse_unconsumed_keys(
+            object,
+            &[
+                "merge",
+                "include_original_data",
+                "include_original",
+                "output_as",
+                "on_missing",
+                "selectors",
+                "metadata",
+                "id",
+                "seed_label",
+                "representation",
+                "shape",
+            ],
+            path,
+            "merge",
+        )?;
         let mut metadata: BTreeMap<String, serde_json::Value> =
             optional_object_field(object, "metadata")?.unwrap_or_default();
-        if let Some(merge) = object.get("merge").filter(|merge| merge.is_object()) {
-            metadata.insert("dsl_compat_merge".to_string(), merge.clone());
+        if let Some(declared) = object.get("merge").filter(|merge| merge.is_object()) {
+            metadata.insert("dsl_compat_merge".to_string(), declared.clone());
+        }
+        if !merge.feature_branches.is_empty() {
+            metadata.insert(
+                "feature_branches".to_string(),
+                merge.feature_branches.into(),
+            );
         }
         Ok(PipelineDslMergeStep {
             id: explicit_or_generated_node_id(object, "id", || self.next_node_id("merge"))?,
-            merge_mode,
-            output_as,
-            include_original_data,
-            on_missing: compat_merge_field(object, "on_missing")?,
-            selectors: compat_merge_field(object, "selectors")?.unwrap_or_default(),
+            merge_mode: merge.mode,
+            output_as: merge.output_as,
+            include_original_data: merge.include_original_data,
+            on_missing: merge.on_missing,
+            selectors: merge.selectors,
             source_ports: BTreeMap::new(),
             metadata,
             seed_label: optional_object_field(object, "seed_label")?,
@@ -1246,12 +1264,13 @@ impl CompatDslLowerer {
             .get(key)
             .and_then(serde_json::Value::as_array)
             .ok_or_else(|| DagMlError::GraphValidation(format!("{path}.{key} must be an array")))?;
+        let options = compat_generator_options(object, values, path)?;
         let branches = values
             .iter()
             .enumerate()
             .map(|(index, value)| {
                 Ok(PipelineDslBranch {
-                    id: compat_branch_id(value, index),
+                    id: options[index].0.clone(),
                     selector: None,
                     metadata: BTreeMap::new(),
                     steps: self
@@ -1269,7 +1288,7 @@ impl CompatDslLowerer {
             then_pick: optional_object_field(object, "then_pick")?,
             then_arrange: optional_object_field(object, "then_arrange")?,
             count: optional_object_field(object, "count")?,
-            constraints: compat_generator_constraints(object, path)?,
+            constraints: compat_option_constraints(object, &options, path)?,
             tail: Vec::new(),
             metadata: compat_generator_metadata(object, key)?,
         })
@@ -1299,13 +1318,24 @@ impl CompatDslLowerer {
             .ok_or_else(|| {
                 DagMlError::GraphValidation(format!("{path}._cartesian_ must be an array"))
             })?;
-        let stages = values
-            .iter()
-            .enumerate()
-            .map(|(index, value)| {
-                self.lower_cartesian_stage(value, index, &format!("{path}._cartesian_[{index}]"))
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let mut contents = Vec::new();
+        let mut stages = Vec::with_capacity(values.len());
+        for (index, value) in values.iter().enumerate() {
+            let (stage, stage_contents) =
+                self.lower_cartesian_stage(value, index, &format!("{path}._cartesian_[{index}]"))?;
+            stages.push(stage);
+            contents.extend(stage_contents);
+        }
+        let options = compat_generator_options(object, &contents, path)?;
+        if has_compat_constraints(object) {
+            // Constraints compare the options of every stage, so the ids are shared too.
+            let branches = stages
+                .iter_mut()
+                .flat_map(|stage: &mut PipelineDslGeneratorStage| &mut stage.branches);
+            for (branch, (id, _)) in branches.zip(&options) {
+                branch.id.clone_from(id);
+            }
+        }
         Ok(PipelineDslGeneratorStep {
             id: explicit_or_generated_node_id(object, "id", || self.next_generator_id())?,
             mode: PipelineDslGeneratorMode::Cartesian,
@@ -1316,18 +1346,19 @@ impl CompatDslLowerer {
             then_pick: None,
             then_arrange: None,
             count: None,
-            constraints: compat_generator_constraints(object, path)?,
+            constraints: compat_option_constraints(object, &options, path)?,
             tail: Vec::new(),
             metadata: compat_generator_metadata(object, "_cartesian_")?,
         })
     }
 
+    /// Returns the stage and the content of each of its options.
     fn lower_cartesian_stage(
         &mut self,
         value: &serde_json::Value,
         index: usize,
         path: &str,
-    ) -> Result<PipelineDslGeneratorStage> {
+    ) -> Result<(PipelineDslGeneratorStage, Vec<serde_json::Value>)> {
         if let Some(object) = value.as_object() {
             // A stage keeps only its branches, so a stage generator may carry nothing else.
             if let Some(keyword) = ["_or_", "_chain_", "_grid_"]
@@ -1339,44 +1370,51 @@ impl CompatDslLowerer {
             if object.contains_key("_sample_") {
                 return Err(compat_stochastic_refusal(path, "_sample_"));
             }
-            if object.contains_key("_or_") {
-                let generator = self.lower_or_generator(object, "_or_", path)?;
-                return Ok(PipelineDslGeneratorStage {
-                    id: format!("stage{index}"),
-                    selector: None,
-                    metadata: BTreeMap::new(),
-                    branches: generator.branches,
-                });
+            for keyword in ["_or_", "_chain_"] {
+                if let Some(values) = object.get(keyword).and_then(serde_json::Value::as_array) {
+                    let generator = self.lower_or_generator(object, keyword, path)?;
+                    return Ok((
+                        PipelineDslGeneratorStage {
+                            id: format!("stage{index}"),
+                            selector: None,
+                            metadata: BTreeMap::new(),
+                            branches: generator.branches,
+                        },
+                        values.clone(),
+                    ));
+                }
             }
-            if object.contains_key("_chain_") {
-                let generator = self.lower_or_generator(object, "_chain_", path)?;
-                return Ok(PipelineDslGeneratorStage {
-                    id: format!("stage{index}"),
-                    selector: None,
-                    metadata: BTreeMap::new(),
-                    branches: generator.branches,
-                });
-            }
-            if object.contains_key("_grid_") {
-                return Ok(PipelineDslGeneratorStage {
-                    id: format!("stage{index}"),
-                    selector: None,
-                    metadata: BTreeMap::new(),
-                    branches: self.lower_grid_branches(object.get("_grid_").unwrap(), path)?,
-                });
+            if let Some(grid) = object.get("_grid_") {
+                let branches = self.lower_grid_branches(grid, path)?;
+                let contents = branches
+                    .iter()
+                    .map(|branch| branch.metadata["compat_grid_row"].clone())
+                    .collect();
+                return Ok((
+                    PipelineDslGeneratorStage {
+                        id: format!("stage{index}"),
+                        selector: None,
+                        metadata: BTreeMap::new(),
+                        branches,
+                    },
+                    contents,
+                ));
             }
         }
-        Ok(PipelineDslGeneratorStage {
-            id: format!("stage{index}"),
-            selector: None,
-            metadata: BTreeMap::new(),
-            branches: vec![PipelineDslBranch {
-                id: "option0".to_string(),
+        Ok((
+            PipelineDslGeneratorStage {
+                id: format!("stage{index}"),
                 selector: None,
                 metadata: BTreeMap::new(),
-                steps: self.lower_pipeline_fragment(value, path)?,
-            }],
-        })
+                branches: vec![PipelineDslBranch {
+                    id: "option0".to_string(),
+                    selector: None,
+                    metadata: BTreeMap::new(),
+                    steps: self.lower_pipeline_fragment(value, path)?,
+                }],
+            },
+            vec![value.clone()],
+        ))
     }
 
     fn lower_grid_generator(
@@ -1576,9 +1614,10 @@ impl CompatDslLowerer {
             representation: optional_object_field_from_option(object, "representation")?,
             train_params: optional_object_field_from_option(object, "train_params")?
                 .unwrap_or_default(),
-            tuning: optional_object_field_from_option(object, "tuning")?.or(
-                optional_object_field_from_option(object, "finetune_params")?,
-            ),
+            tuning: match object {
+                Some(object) => compat_tuning(object, path)?,
+                None => None,
+            },
             variants: optional_object_field_from_option(object, "variants")?.unwrap_or_default(),
             param_generators: optional_object_field_from_option(object, "generators")?
                 .unwrap_or_default(),
@@ -1888,6 +1927,90 @@ impl CompatDslLowerer {
         self.generator_counter += 1;
         Ok(id)
     }
+}
+
+/// Index of the next value after `index` that is a step.
+fn next_step_index(values: &[serde_json::Value], index: usize) -> Option<usize> {
+    (index + 1..values.len()).find(|next| match &values[*next] {
+        serde_json::Value::Null => false,
+        serde_json::Value::Object(object) => !is_comment_only_object(object),
+        _ => true,
+    })
+}
+
+/// True for the shorthand forms of a model step.
+fn is_compat_model_value(value: &serde_json::Value) -> bool {
+    value.get("kind").is_none()
+        && (value.get("model").is_some()
+            || (compat_plain_operator_kind(value) == CompatPlainOperatorKind::Model
+                && value.as_object().is_none_or(|object| {
+                    !object
+                        .keys()
+                        .any(|key| COMPAT_STEP_KEYWORDS.contains(&key.as_str()))
+                })))
+}
+
+/// Fuse a prediction merge with the model that reads it.
+fn fuse_merge_with_model(
+    object: &serde_json::Map<String, serde_json::Value>,
+    merge: CompatMerge,
+    model: PipelineDslOperatorStep,
+    path: &str,
+) -> Result<PipelineDslMergeModelStep> {
+    refuse_unconsumed_keys(
+        object,
+        &[
+            "merge",
+            "include_original_data",
+            "include_original",
+            "output_as",
+            "on_missing",
+            "selectors",
+        ],
+        path,
+        "prediction merge followed by a model",
+    )?;
+    // The scheduler always refuses a missing prediction of a stacked model.
+    if let Some(policy) = merge.on_missing.filter(|policy| policy != "error") {
+        return Err(compat_refusal(
+            path,
+            "on_missing",
+            CompatDslRefusalReason::UnconsumedKey,
+            format!("a prediction merge followed by a model cannot apply on_missing `{policy}`"),
+        ));
+    }
+    if merge.output_as == PipelineDslMergeOutput::Sources {
+        return Err(compat_refusal(
+            path,
+            "output_as",
+            CompatDslRefusalReason::UnconsumedKey,
+            "a prediction merge followed by a model has no source output".to_string(),
+        ));
+    }
+    if model.model_input.is_some() {
+        return Err(DagMlError::GraphValidation(
+            "named model_input cannot consume a prediction merge".to_string(),
+        ));
+    }
+    Ok(PipelineDslMergeModelStep {
+        inner_cv: model.inner_cv,
+        id: model.id,
+        operator: model.operator,
+        sources: Vec::new(),
+        source_ports: BTreeMap::new(),
+        prediction_output_ports: Vec::new(),
+        params: model.params,
+        metadata: model.metadata,
+        selectors: merge.selectors,
+        seed_label: model.seed_label,
+        include_original_data: merge.include_original_data,
+        merge_mode: merge.mode,
+        train_params: model.train_params,
+        tuning: model.tuning,
+        variants: model.variants,
+        param_generators: model.param_generators,
+        shape: model.shape,
+    })
 }
 
 /// Move an attachment declared by its own object onto the following step: the declaring object

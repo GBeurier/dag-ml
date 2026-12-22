@@ -18,9 +18,9 @@ pub(crate) use crate::data::{
 pub(crate) use crate::error::{CompatDslRefusal, CompatDslRefusalReason, DagMlError, Result};
 pub(crate) use crate::fold::NestedCvSpec;
 pub(crate) use crate::generation::{
-    constraints_satisfied, generation_spec_fingerprint, ChoiceRef, GenerationChoice,
-    GenerationConstraints, GenerationDimension, GenerationParamOverride, GenerationSpec,
-    GenerationStrategy, OperatorVariantModel,
+    generation_spec_fingerprint, ChoiceRef, GenerationChoice, GenerationConstraints,
+    GenerationDimension, GenerationParamOverride, GenerationSpec, GenerationStrategy,
+    OperatorVariantModel,
 };
 pub(crate) use crate::graph::{
     EdgeContract, EdgeSpec, GraphInterface, GraphSpec, NodeKind, NodeSpec, PortCardinality,

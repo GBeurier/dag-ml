@@ -160,7 +160,7 @@ fn generation_refuses_the_cartesian_product_before_materialization() {
 }
 
 #[test]
-fn operator_pick_range_is_bounded_before_collecting_sizes() {
+fn operator_pick_range_stops_at_the_number_of_options() {
     let mut value = json!({"id":"pick-bounds", "steps":[{
         "kind":"generator","id":"generator:choices","mode":"or","pick":[1,1],
         "branches":[
@@ -172,7 +172,9 @@ fn operator_pick_range_is_bounded_before_collecting_sizes() {
     compile_pipeline_dsl_with_generation(&valid).unwrap();
     value["steps"][0]["pick"] = json!([1, u64::MAX]);
     let huge: PipelineDslSpec = serde_json::from_value(value).unwrap();
-    assert!(compile_pipeline_dsl_with_generation(&huge).is_err());
+    // Sizes 1 and 2 of two options: left, right and the sequence left then right.
+    let compiled = compile_pipeline_dsl_with_generation(&huge).unwrap();
+    assert_eq!(compiled.graph.nodes.len(), 1 + 1 + 2);
 }
 
 #[test]
@@ -245,7 +247,7 @@ fn hpo_space_bounds_are_checked_without_loading_the_native_optimizer() {
 }
 
 #[test]
-fn native_hpo_ties_use_trial_numbers_and_ordinary_candidates_stay_lexical() {
+fn native_hpo_ties_use_trial_numbers_and_ordinary_candidates_keep_their_order() {
     let policy: SelectionPolicy = serde_json::from_value(
         json!({"id":"ties","metric":{"name":"rmse","objective":"minimize"}}),
     )
@@ -256,7 +258,13 @@ fn native_hpo_ties_use_trial_numbers_and_ordinary_candidates_stay_lexical() {
             ["hpo:scope:a:trial:10", "hpo:scope:a:trial:2"],
             "hpo:scope:a:trial:2",
         ),
+        (["model:2", "model:10"], "model:2"),
         (["model:10", "model:2"], "model:10"),
+        // Trials of two studies have no common numbering.
+        (
+            ["hpo:scope:b:trial:9", "hpo:scope:a:trial:1"],
+            "hpo:scope:b:trial:9",
+        ),
     ] {
         let candidates = ids
             .into_iter()

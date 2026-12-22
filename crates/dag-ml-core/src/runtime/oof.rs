@@ -1327,7 +1327,7 @@ pub(crate) fn apply_stacking_prediction_aggregations(
                     selector.metric.as_deref().unwrap_or("rmse"),
                     candidate_score_folds,
                     candidate_variant,
-                )
+                )?
             } else {
                 None
             };
@@ -1942,33 +1942,40 @@ fn select_stacking_inputs<'a>(
         .collect())
 }
 
-/// Legacy weighted mean uses inverse validation error and falls back to equal
-/// weights when no usable validation evidence remains. Fold/variant scoping
-/// matches producer selection; weights use the mean of eligible fold scores.
+/// Weights from the inverse validation error, or from the score of a maximized metric. Fold and
+/// variant scoping match producer selection; each model uses the mean of its eligible fold scores.
+/// `None` means that every score gives a zero weight, and the models then count equally. A model
+/// without a score cannot be weighted, so it is refused.
 fn stacking_model_weights(
     blocks: &[PredictionBlock],
     scores: &[RegressionMetricReport],
     metric: &str,
     folds: Option<&BTreeSet<FoldId>>,
     variant: Option<&VariantId>,
-) -> Option<Vec<f64>> {
-    stacking_weights_for_reports(
-        blocks
-            .iter()
-            .map(|block| (&block.producer_node, block.producer_port.as_deref())),
-        scores.iter().map(|report| StackingWeightReport {
-            producer_node: &report.producer_node,
-            producer_port: report.producer_port.as_deref(),
-            partition: &report.partition,
-            level: Some(&report.level),
-            fold_id: report.fold_id.as_ref(),
-            variant_id: report.variant_id.as_ref(),
-            metrics: &report.metrics,
-        }),
-        metric,
-        folds,
-        variant,
-    )
+) -> Result<Option<Vec<f64>>> {
+    let reports = scores.iter().map(|report| StackingWeightReport {
+        producer_node: &report.producer_node,
+        producer_port: report.producer_port.as_deref(),
+        partition: &report.partition,
+        level: Some(&report.level),
+        fold_id: report.fold_id.as_ref(),
+        variant_id: report.variant_id.as_ref(),
+        metrics: &report.metrics,
+    });
+    let producers = blocks
+        .iter()
+        .map(|block| (&block.producer_node, block.producer_port.as_deref()));
+    for producer in producers.clone() {
+        if mean_validation_score(producer, reports.clone(), metric, folds, variant).is_none() {
+            return Err(DagMlError::OofValidation(format!(
+                "stacking weighted_mean has no validation `{metric}` for model `{}`; declare a metric that every selected model reports",
+                producer.0
+            )));
+        }
+    }
+    Ok(stacking_weights_for_reports(
+        producers, reports, metric, folds, variant,
+    ))
 }
 
 /// The score report fields needed to weight a stacking producer.
@@ -1982,7 +1989,35 @@ pub struct StackingWeightReport<'a> {
     pub metrics: &'a BTreeMap<String, f64>,
 }
 
-/// Return unnormalized weights in producer order, or no usable weights.
+/// Mean of the finite fold scores of one producer in the requested fold and variant scope.
+fn mean_validation_score<'a>(
+    (producer_node, producer_port): (&NodeId, Option<&str>),
+    reports: impl Iterator<Item = StackingWeightReport<'a>>,
+    metric: &str,
+    folds: Option<&BTreeSet<FoldId>>,
+    variant: Option<&VariantId>,
+) -> Option<f64> {
+    let (total, count) = reports
+        .filter(|report| {
+            report.producer_node == producer_node
+                && report.producer_port == producer_port
+                && report.partition == &PredictionPartition::Validation
+                && report.level == Some(&PredictionLevel::Sample)
+                && report
+                    .fold_id
+                    .is_some_and(|fold| folds.is_none_or(|ids| ids.contains(fold)))
+                && variant.is_none_or(|id| report.variant_id == Some(id))
+        })
+        .filter_map(|report| report.metrics.get(metric))
+        .filter(|value| value.is_finite())
+        .fold((-0.0, 0usize), |(sum, count), score| {
+            (sum + score, count + 1)
+        });
+    (count > 0).then(|| total / count as f64)
+}
+
+/// Return unnormalized weights in producer order, or no usable weights. A producer without a score
+/// has weight zero; the native fit refuses it first.
 pub fn stacking_weights_for_reports<'a>(
     producers: impl IntoIterator<Item = (&'a NodeId, Option<&'a str>)>,
     reports: impl Iterator<Item = StackingWeightReport<'a>> + Clone,
@@ -1994,29 +2029,10 @@ pub fn stacking_weights_for_reports<'a>(
         .is_some_and(|kind| kind.objective() == crate::selection::MetricObjective::Maximize);
     let weights = producers
         .into_iter()
-        .map(|(producer_node, producer_port)| {
-            let (total, count) = reports
-                .clone()
-                .filter(|report| {
-                    report.producer_node == producer_node
-                        && report.producer_port == producer_port
-                        && report.partition == &PredictionPartition::Validation
-                        && report.level == Some(&PredictionLevel::Sample)
-                        && report
-                            .fold_id
-                            .is_some_and(|fold| folds.is_none_or(|ids| ids.contains(fold)))
-                        && variant.is_none_or(|id| report.variant_id == Some(id))
-                })
-                .filter_map(|report| report.metrics.get(metric))
-                .filter(|value| value.is_finite())
-                .fold((-0.0, 0usize), |(sum, count), score| {
-                    (sum + score, count + 1)
-                });
-            let score = (count > 0).then(|| total / count as f64);
-            match score {
+        .map(|producer| {
+            match mean_validation_score(producer, reports.clone(), metric, folds, variant) {
                 Some(score) if score.is_finite() && higher_better => score.max(0.0),
                 Some(score) if score.is_finite() && score >= 0.0 => 1.0 / (score + 1e-10),
-                Some(_) => 0.0,
                 _ => 0.0,
             }
         })

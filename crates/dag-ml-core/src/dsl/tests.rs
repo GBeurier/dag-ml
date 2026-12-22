@@ -4122,7 +4122,7 @@ fn parses_nirs4all_compat_pipeline_and_fuses_data_generators() {
         {"model": "SVR", "params": {"C": 1.0, "gamma": 1.0, "kernel": "rbf"}}
       ]}
     ]},
-    {"merge": "all"},
+    {"merge": "predictions_plus_original"},
     {"model": "Ridge", "id": "model:meta", "params": {"alpha": 0.5}}
   ]
 }"#,
@@ -4372,7 +4372,7 @@ fn parses_compat_tuner_minimal_alias_and_wrappers() {
   "pipeline": [
     "SNV",
     {"tuner": "OptunaTuner", "id": "tuner:compat", "n_trials": 3, "metric": "rmse"},
-    {"merge": "all"},
+    {"merge": "predictions"},
     {"model": "Ridge"}
   ]
 }"#,
@@ -5413,12 +5413,7 @@ fn unmerged_branches_never_resume_on_the_original_input() {
     for (recipe, refusal) in [
         (json!([branch, "Center", model]), unmerged),
         (json!([branch, {"y_processing":"Scale"}, model]), unmerged),
-        (json!([branch, model, model]), unmerged),
         (json!([branch, {"tuner":"Tuner"}]), unmerged),
-        (
-            json!([{"_or_":["SNV","MSC"]}, {"branch":[["Detrend"],["Gaussian"]]}, model]),
-            unmerged,
-        ),
         (
             json!([branch, {"model":"Ridge", "id":"model:shared"}]),
             "cannot reuse one explicit model id",
@@ -5428,7 +5423,7 @@ fn unmerged_branches_never_resume_on_the_original_input() {
             generation,
         ),
         (
-            json!([branch, {"model":"Ridge", "finetune_params":{"alpha":1}}]),
+            json!([branch, {"model":"Ridge", "finetune_params":{"n_trials":1}}]),
             generation,
         ),
         (

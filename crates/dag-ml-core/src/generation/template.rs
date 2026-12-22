@@ -309,18 +309,17 @@ impl Plan {
                 .ok_or("Template count overflow")?
         };
         let mappings = keys.is_some();
+        let widths = children.iter().map(|plan| plan.len).collect::<Vec<_>>();
         Ok(Self::new(len, move |i| {
-            let mut stride = len;
+            let positions = if zip {
+                vec![i; children.len()]
+            } else {
+                product_positions(&widths, i)
+            };
             let mut values = Vec::with_capacity(children.len());
             let mut choices = Vec::new();
-            for plan in &children {
-                let pos = if zip {
-                    i
-                } else {
-                    stride /= plan.len;
-                    i / stride % plan.len
-                };
-                let (value, trace) = plan.at(pos)?;
+            for (plan, position) in children.iter().zip(positions) {
+                let (value, trace) = plan.at(position)?;
                 values.push(value);
                 choices.extend(trace);
             }
@@ -331,6 +330,126 @@ impl Plan {
             Ok((value, choices))
         })
         .mappings(mappings))
+    }
+}
+
+/// Position on each axis of row `index` of a Cartesian product. The last axis varies fastest.
+fn product_positions(widths: &[usize], mut index: usize) -> Vec<usize> {
+    let mut positions = vec![0; widths.len()];
+    for (position, width) in positions.iter_mut().zip(widths).rev() {
+        *position = index % width;
+        index /= width;
+    }
+    positions
+}
+
+/// Largest number of rows that the structural lowering materializes for one generator.
+pub(crate) const MAX_STRUCTURAL_ROWS: usize = 10_000;
+
+/// Build the first `limit` rows of a space of `len` rows.
+fn rows<T>(len: usize, limit: Option<usize>, row: impl Fn(usize) -> Result<T>) -> Result<Vec<T>> {
+    let len = limit.map_or(len, |limit| limit.min(len));
+    if len > MAX_STRUCTURAL_ROWS {
+        return Err(format!(
+            "generator has {len} rows, more than {MAX_STRUCTURAL_ROWS}"
+        ));
+    }
+    (0..len).map(row).collect()
+}
+
+// The structural lowering reads the deterministic generators through the functions below, so
+// both routes share one definition of ranges, products, selections and constraints.
+
+/// Values of a `_range_` or a `_log_range_`.
+pub(crate) fn numeric_values(
+    keyword: &str,
+    spec: serde_json::Value,
+) -> Result<Vec<serde_json::Value>> {
+    let spec = serde_json::from_value(spec).map_err(|error| error.to_string())?;
+    let plan = numeric::build(keyword, &spec, 0, None)?;
+    rows(plan.len, None, |index| {
+        serde_json::to_value(plan.at(index)?.0).map_err(|error| error.to_string())
+    })
+}
+
+/// Parameter rows of a `_grid_` or a `_zip_`, with its nested generators expanded. The caller
+/// refuses the sampling keys, which need a seed.
+pub(crate) fn mapping_rows(
+    keyword: &str,
+    spec: &serde_json::Value,
+) -> Result<Vec<serde_json::Map<String, serde_json::Value>>> {
+    let template = OrderedTemplate::compile(TemplateSpec {
+        profile: ORDERED_PYTHON_V1.to_owned(),
+        template: serde_json::from_value(serde_json::json!({ keyword: spec }))
+            .map_err(|error| error.to_string())?,
+        constraint_key: None,
+        seed: None,
+        entropy: 0,
+    })?;
+    rows(template.len(), None, |index| {
+        match serde_json::to_value(template.root.at(index)?.0).map_err(|error| error.to_string())? {
+            serde_json::Value::Object(row) => Ok(row),
+            other => Err(format!("{keyword} row is not a mapping: {other}")),
+        }
+    })
+}
+
+/// Rows of a Cartesian product, as one position per axis.
+pub(crate) fn product_rows(widths: &[usize], limit: Option<usize>) -> Result<Vec<Vec<usize>>> {
+    let len = widths
+        .iter()
+        .try_fold(1usize, |len, width| len.checked_mul(*width))
+        .ok_or("Template count overflow")?;
+    rows(len, limit, |index| Ok(product_positions(widths, index)))
+}
+
+/// Selections of `min` to `max` options out of `n`: combinations for pick, permutations for
+/// arrange. An upper bound above `n` selects up to `n` options.
+pub(crate) fn selection_rows(
+    n: usize,
+    (min, max): (usize, usize),
+    ordered: bool,
+    limit: Option<usize>,
+) -> Result<Vec<Vec<usize>>> {
+    let selection = Selection::simple(n, min, max, ordered)?;
+    rows(selection.len(), limit, |index| {
+        Ok(selection
+            .at(index)?
+            .into_iter()
+            .map(|(position, _)| position)
+            .collect())
+    })
+}
+
+/// True when two JSON values name the same option in a constraint group.
+pub(crate) fn same_option(left: &serde_json::Value, right: &serde_json::Value) -> Result<bool> {
+    let read = |value: &serde_json::Value| {
+        serde_json::from_value::<Value>(value.clone()).map_err(|error| error.to_string())
+    };
+    Ok(equivalent(&read(left)?, &read(right)?, None))
+}
+
+/// Selection constraints of one generator. The groups of `_mutex_` may not be selected together,
+/// the first member of a `_requires_` group needs all the others, and an `_exclude_` group
+/// removes exactly that set of options.
+pub(crate) struct SelectionConstraints<'a, T> {
+    pub(crate) mutex: Vec<&'a [T]>,
+    pub(crate) requires: Vec<&'a [T]>,
+    pub(crate) exclude: Vec<&'a [T]>,
+}
+
+impl<T> SelectionConstraints<'_, T> {
+    pub(crate) fn allow(&self, items: &[T], same: impl Fn(&T, &T) -> bool) -> bool {
+        let contains = |group: &[T], value: &T| group.iter().any(|entry| same(entry, value));
+        let includes = |group: &[T]| group.iter().all(|member| contains(items, member));
+        !(self.mutex.iter().any(|group| includes(group))
+            || self.requires.iter().any(|group| {
+                matches!(group, [first, rest @ ..] if contains(items, first) && !includes(rest))
+            })
+            || self
+                .exclude
+                .iter()
+                .any(|group| includes(group) && items.iter().all(|item| contains(group, item))))
     }
 }
 
@@ -770,10 +889,14 @@ fn filter_constraints(plan: Plan, node: &Object, key: Option<&str>) -> Result<Pl
             .map(|group| require_array(group, key))
             .collect()
     };
-    let mutex = groups("_mutex_")?;
-    let requires = groups("_requires_")?;
-    let exclude = groups("_exclude_")?;
-    if (mutex.is_empty() && requires.is_empty() && exclude.is_empty())
+    let constraints = SelectionConstraints {
+        mutex: groups("_mutex_")?,
+        requires: groups("_requires_")?,
+        exclude: groups("_exclude_")?,
+    };
+    if (constraints.mutex.is_empty()
+        && constraints.requires.is_empty()
+        && constraints.exclude.is_empty())
         || plan.len == 0
         || !matches!(plan.at(0)?.0, Value::Array(_))
     {
@@ -784,16 +907,9 @@ fn filter_constraints(plan: Plan, node: &Object, key: Option<&str>) -> Result<Pl
         let (Value::Array(items), _) = plan.at(index)? else {
             return Err("Selection constraints require lists of members".into());
         };
-        let contains = |group: &[Value], value: &Value| {
-            group.iter().any(|entry| equivalent(entry, value, key))
-        };
-        let includes = |group: &[Value]| group.iter().all(|member| contains(&items, member));
-        if mutex.iter().any(|group| includes(group))
-            || requires.iter().any(|group| matches!(group, [first, rest @ ..] if contains(&items, first) && !includes(rest)))
-            || exclude.iter().any(|group| includes(group) && items.iter().all(|v| contains(group, v))) {
-            continue;
+        if constraints.allow(&items, |left, right| equivalent(left, right, key)) {
+            survivors.push(index);
         }
-        survivors.push(index);
     }
     Ok(plan.select(survivors))
 }

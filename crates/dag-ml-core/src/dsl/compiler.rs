@@ -599,6 +599,13 @@ impl PipelineCompiler {
                 Ok(())
             }
             PipelineDslStep::Merge(step) => {
+                if !merge_consumes_branch_data(step) {
+                    refuse_unread_feature_branch(
+                        &step.id,
+                        &state.pending_branch_data,
+                        &step.selectors,
+                    )?;
+                }
                 match self.compile_merge_with_extra(
                     step,
                     &state.pending_predictions,
@@ -618,6 +625,13 @@ impl PipelineCompiler {
                 Ok(())
             }
             PipelineDslStep::MergeModel(step) => {
+                if step.sources.is_empty() {
+                    refuse_unread_feature_branch(
+                        &step.id,
+                        &state.pending_branch_data,
+                        &step.selectors,
+                    )?;
+                }
                 // A residual learner predicts from the same feature stream as
                 // its base branch.  Ordinary stacking keeps its historical
                 // `include_original_data` input instead.
@@ -1367,23 +1381,16 @@ impl PipelineCompiler {
         let mut prediction_inputs = prediction_inputs;
         let mut selected_data = Vec::new();
         let branch_data_inputs = if let Some(features) = step.metadata.get("feature_branches") {
-            if step.merge_mode != "mixed"
-                || step.output_as != PipelineDslMergeOutput::Features
-                || step.include_original_data
-                || step.selectors.is_empty()
-                || !matches!(step.on_missing.as_deref(), Some("error" | "warn"))
-                || step
-                    .metadata
-                    .get("prediction_feature_execution")
-                    .and_then(serde_json::Value::as_str)
-                    != Some("native_oof_v1")
-                || step
-                    .metadata
-                    .get("stacking_oof_execution")
-                    .and_then(serde_json::Value::as_str)
-                    != Some("nested_oof_v1")
-            {
-                return Err(DagMlError::GraphValidation(format!("mixed merge `{}` needs nested OOF, selected predictions, feature output, no original data and on_missing=error or warn", step.id)));
+            let native_execution = ["prediction_feature_execution", "stacking_oof_execution"]
+                .iter()
+                .any(|key| step.metadata.contains_key(*key));
+            if native_execution {
+                validate_nested_mixed_merge(step)?;
+            } else if !consumes_branch_data {
+                return Err(DagMlError::GraphValidation(format!(
+                    "pipeline DSL merge `{}` names feature_branches but does not read branch features",
+                    step.id
+                )));
             }
             let names: Vec<String> = serde_json::from_value(features.clone())?;
             if names.is_empty() || names.iter().collect::<BTreeSet<_>>().len() != names.len() {
@@ -1400,39 +1407,27 @@ impl PipelineCompiler {
                             "unknown mixed feature branch `{name}`"
                         ))
                     })?;
-                if input.source.node_id.is_none() {
+                if native_execution && input.source.node_id.is_none() {
                     return Err(DagMlError::GraphValidation(format!(
                         "mixed feature branch `{name}` requires a processed data output"
                     )));
                 }
                 selected_data.push(input.clone());
             }
-            let mut branches = BTreeSet::new();
-            for selector in &step.selectors {
-                if !selector
-                    .branch
-                    .as_ref()
-                    .is_some_and(|id| branches.insert(id))
-                    || selector.input_name.is_some()
-                    || selector.aggregate.is_some()
-                    || selector.model.is_some()
-                    || !selector
-                        .select
+            let branches = step
+                .selectors
+                .iter()
+                .map(|selector| selector.branch.as_ref())
+                .collect::<Option<BTreeSet<_>>>()
+                .unwrap_or_default();
+            if !branches.is_empty() {
+                prediction_inputs.retain(|source| {
+                    source
+                        .branch_id
                         .as_ref()
-                        .is_some_and(|v| v == "all" || v == "best" || v.get("top_k").is_some())
-                {
-                    return Err(DagMlError::GraphValidation(
-                        "mixed merge needs one all/best/top_k selector per prediction branch"
-                            .into(),
-                    ));
-                }
+                        .is_some_and(|id| branches.contains(id))
+                });
             }
-            prediction_inputs.retain(|source| {
-                source
-                    .branch_id
-                    .as_ref()
-                    .is_some_and(|id| branches.contains(id))
-            });
             selected_data.as_slice()
         } else if consumes_branch_data {
             branch_data
@@ -1440,6 +1435,15 @@ impl PipelineCompiler {
             &[]
         };
         let prediction_inputs = prediction_inputs.as_slice();
+        if matches!(step.merge_mode.as_str(), "all" | "mixed")
+            && step.output_as == PipelineDslMergeOutput::Features
+            && branch_data_inputs.is_empty()
+        {
+            return Err(DagMlError::GraphValidation(format!(
+                "pipeline DSL merge `{}` reads features and predictions, but no branch features precede it",
+                step.id
+            )));
+        }
         if prediction_inputs.is_empty()
             && branch_data_inputs.is_empty()
             && !step.include_original_data
@@ -2474,6 +2478,60 @@ pub(crate) fn rewrite_merge_selectors(
             }
         }
     }
+}
+/// The native nested execution of a mixed merge supports one contract only.
+fn validate_nested_mixed_merge(step: &PipelineDslMergeStep) -> Result<()> {
+    let declares = |key: &str, value: &str| {
+        step.metadata.get(key).and_then(serde_json::Value::as_str) == Some(value)
+    };
+    if step.merge_mode != "mixed"
+        || step.output_as != PipelineDslMergeOutput::Features
+        || step.include_original_data
+        || step.selectors.is_empty()
+        || !matches!(step.on_missing.as_deref(), Some("error" | "warn"))
+        || !declares("prediction_feature_execution", "native_oof_v1")
+        || !declares("stacking_oof_execution", "nested_oof_v1")
+    {
+        return Err(DagMlError::GraphValidation(format!("mixed merge `{}` needs nested OOF, selected predictions, feature output, no original data and on_missing=error or warn", step.id)));
+    }
+    let mut branches = BTreeSet::new();
+    for selector in &step.selectors {
+        if !selector
+            .branch
+            .as_ref()
+            .is_some_and(|id| branches.insert(id))
+            || selector.input_name.is_some()
+            || selector.aggregate.is_some()
+            || selector.model.is_some()
+            || !selector
+                .select
+                .as_ref()
+                .is_some_and(|v| v == "all" || v == "best" || v.get("top_k").is_some())
+        {
+            return Err(DagMlError::GraphValidation(
+                "mixed merge needs one all/best/top_k selector per prediction branch".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+/// A merge that reads predictions only must not follow a branch that has features only, unless
+/// its selectors choose the branches explicitly.
+fn refuse_unread_feature_branch(
+    merge_id: &NodeId,
+    branch_data: &[BranchDataSource],
+    selectors: &[PipelineDslMergeSelector],
+) -> Result<()> {
+    if let Some(data) = branch_data
+        .iter()
+        .find(|data| data.needs_consumer && selectors.is_empty())
+    {
+        return Err(DagMlError::GraphValidation(format!(
+            "pipeline DSL merge `{merge_id}` reads predictions only, but branch `{}` has features and no model; merge both or select the prediction branches",
+            data.branch_id.as_deref().unwrap_or("unnamed")
+        )));
+    }
+    Ok(())
 }
 pub(crate) fn validate_merge_selectors(
     merge_id: &NodeId,

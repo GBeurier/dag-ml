@@ -1,6 +1,9 @@
 //! Pipeline DSL spec types: the root spec, data/prediction ports, the step
 //! enum and its variants, param generators, branches, sequences, generators,
 //! selection, concat/merge steps, the shape plan, and `CompiledPipelineDsl`.
+//!
+//! Every input type refuses unknown fields, so no part of a recipe is dropped silently. The
+//! `metadata` maps carry free annotations.
 
 use super::*;
 
@@ -17,6 +20,7 @@ pub(crate) fn has_opaque_named_inputs(metadata: &BTreeMap<String, serde_json::Va
         .is_some()
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PipelineDslSpec {
     pub id: String,
     #[serde(default)]
@@ -55,6 +59,7 @@ pub struct PipelineDslSpec {
     pub metadata: BTreeMap<String, serde_json::Value>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PipelineDslDataPort {
     #[serde(default = "default_input_name")]
     pub name: String,
@@ -82,6 +87,7 @@ impl Default for PipelineDslDataPort {
     }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PipelineDslPredictionPort {
     #[serde(default = "default_output_name")]
     pub name: String,
@@ -162,6 +168,7 @@ pub enum PipelineDslStep {
     Chart(PipelineDslOperatorStep),
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PipelineDslOperatorStep {
     pub id: NodeId,
     pub operator: serde_json::Value,
@@ -320,6 +327,7 @@ pub(crate) fn validate_named_model_input_spec(spec: &ModelInputSpec) -> Result<(
     Ok(())
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PipelineDslTuningSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub n_trials: Option<usize>,
@@ -329,6 +337,12 @@ pub struct PipelineDslTuningSpec {
     pub eval_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sampler: Option<String>,
+    /// Seed of the search. The controller reads it with the other options.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+    /// Progress output of the search. It does not change the result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verbose: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metric: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -339,6 +353,7 @@ pub struct PipelineDslTuningSpec {
     pub metadata: BTreeMap<String, serde_json::Value>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PipelineDslVariantChoice {
     pub label: String,
     #[serde(default)]
@@ -347,7 +362,7 @@ pub struct PipelineDslVariantChoice {
     pub value: Option<serde_json::Value>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PipelineDslParamGenerator {
     Or {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -361,9 +376,11 @@ pub enum PipelineDslParamGenerator {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
         param: String,
-        start: f64,
-        stop: f64,
-        step: f64,
+        /// Integers and floats stay distinct, as in the ordered template: only a range whose
+        /// three numbers are integers yields integers.
+        start: serde_json::Number,
+        stop: serde_json::Number,
+        step: serde_json::Number,
         #[serde(default = "default_true")]
         inclusive: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -415,12 +432,14 @@ pub enum PipelineDslGeneratorValue {
     Value(serde_json::Value),
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PipelineDslGenerationDimension {
     pub name: String,
     #[serde(default)]
     pub choices: Vec<PipelineDslGenerationChoice>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PipelineDslGenerationConstraints {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mutex: Vec<Vec<PipelineDslChoiceRef>>,
@@ -430,11 +449,13 @@ pub struct PipelineDslGenerationConstraints {
     pub exclude: Vec<[PipelineDslChoiceRef; 2]>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PipelineDslChoiceRef {
     pub dimension: String,
     pub label: String,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PipelineDslGenerationChoice {
     pub label: String,
     #[serde(default)]
@@ -445,12 +466,14 @@ pub struct PipelineDslGenerationChoice {
     pub active_subsequence: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PipelineDslGenerationParamOverride {
     pub node_id: NodeId,
     #[serde(default)]
     pub params: BTreeMap<String, serde_json::Value>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PipelineDslBranchStep {
     #[serde(default)]
     pub mode: PipelineDslBranchMode,
@@ -472,6 +495,7 @@ pub enum PipelineDslBranchMode {
     ByFilter,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PipelineDslBranch {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -482,6 +506,7 @@ pub struct PipelineDslBranch {
     pub steps: Vec<PipelineDslStep>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PipelineDslSequenceStep {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<NodeId>,
@@ -491,6 +516,7 @@ pub struct PipelineDslSequenceStep {
     pub steps: Vec<PipelineDslStep>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PipelineDslGeneratorStep {
     pub id: NodeId,
     #[serde(default)]
@@ -543,18 +569,19 @@ pub enum PipelineDslGeneratorMode {
 /// Operator-content pruning constraints on a [`PipelineDslGeneratorStep`] (ADR-17 1a/1b). Each ref is
 /// an operator-content label — a generator branch/option id (`_or_`) or branch id (`_cartesian_`),
 /// the operator class nirs4all carries in its `_mutex_`/`_requires_`/`_exclude_`. The keywords mirror
-/// the nirs4all generation oracle (`_generator/constraints.py`): `mutex` = the full group may not all
-/// co-occur (issubset), `requires` = `[a, b]` means a present requires b present, `exclude` = `[a, b]`
-/// is a forbidden pair. Compiled to a single-dimension [`GenerationConstraints`] over the operator
-/// dimension and applied during sequence-build, NOT carried onto `OperatorVariantModel.generation_spec`.
+/// the ordered template: the options of a `mutex` group may not all be selected together, the first
+/// option of a `requires` group needs all the others, and an `exclude` group removes the selection
+/// made of exactly these options. Constraints apply to the selections of pick, arrange and cartesian
+/// generators during sequence-build, NOT carried onto `OperatorVariantModel.generation_spec`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PipelineDslGeneratorConstraints {
     #[serde(default, alias = "_mutex_", skip_serializing_if = "Vec::is_empty")]
     pub mutex: Vec<Vec<String>>,
     #[serde(default, alias = "_requires_", skip_serializing_if = "Vec::is_empty")]
-    pub requires: Vec<[String; 2]>,
+    pub requires: Vec<Vec<String>>,
     #[serde(default, alias = "_exclude_", skip_serializing_if = "Vec::is_empty")]
-    pub exclude: Vec<[String; 2]>,
+    pub exclude: Vec<Vec<String>>,
 }
 impl PipelineDslGeneratorConstraints {
     pub fn is_empty(&self) -> bool {
@@ -562,6 +589,7 @@ impl PipelineDslGeneratorConstraints {
     }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PipelineDslGeneratorStage {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -578,6 +606,7 @@ pub enum PipelineDslSelectionSpec {
     Range([usize; 2]),
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PipelineDslConcatTransformStep {
     pub id: NodeId,
     #[serde(default)]
@@ -596,12 +625,35 @@ pub struct PipelineDslConcatTransformStep {
     pub shape: Option<PipelineDslShapePlan>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PipelineDslConcatBranch {
     pub id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "concat_branch_steps")]
     pub steps: Vec<PipelineDslOperatorStep>,
 }
+/// The steps of a concat branch are transforms. They may say so with `"kind": "transform"`.
+fn concat_branch_steps<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Vec<PipelineDslOperatorStep>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let mut steps = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    for step in &mut steps {
+        let kind = step.as_object_mut().and_then(|step| step.remove("kind"));
+        if let Some(kind) = kind.filter(|kind| kind != "transform") {
+            return Err(serde::de::Error::custom(format!(
+                "a concat branch contains transforms only, not {kind}"
+            )));
+        }
+    }
+    steps
+        .into_iter()
+        .map(|step| serde_json::from_value(step).map_err(serde::de::Error::custom))
+        .collect()
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PipelineDslMergeStep {
     pub id: NodeId,
     #[serde(default = "default_merge_mode")]
@@ -640,6 +692,7 @@ pub enum PipelineDslMergeOutput {
     Sources,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PipelineDslMergeSelector {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_name: Option<String>,
@@ -657,6 +710,7 @@ pub struct PipelineDslMergeSelector {
     pub metadata: BTreeMap<String, serde_json::Value>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PipelineDslMergeModelStep {
     pub id: NodeId,
     pub operator: serde_json::Value,
@@ -701,6 +755,7 @@ pub struct PipelineDslMergeModelStep {
     pub inner_cv: Option<NestedCvSpec>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PipelineDslShapePlan {
     #[serde(default)]
     pub input_granularity: Option<Granularity>,

@@ -3,6 +3,7 @@
 //! permutation builders, and generated-sequence namespacing.
 
 use super::*;
+use crate::generation::template;
 
 #[derive(Clone, Debug)]
 pub(crate) struct GeneratedSequence {
@@ -648,9 +649,9 @@ pub(crate) fn compile_param_generator_dimension(
             node_id,
             name: name.as_deref(),
             param,
-            start: *start,
-            stop: *stop,
-            step: *step,
+            start,
+            stop,
+            step,
             inclusive: *inclusive,
             count: *count,
         }),
@@ -661,14 +662,18 @@ pub(crate) fn compile_param_generator_dimension(
             stop,
             count,
             base,
-        } => compile_log_range_generator(
+        } => compile_numeric_generator(
             node_id,
             name.as_deref(),
             param,
-            *start,
-            *stop,
-            *count,
-            *base,
+            "log_range",
+            numeric_generator_values(
+                node_id,
+                param,
+                "_log_range_",
+                serde_json::json!({"from": start, "to": stop, "num": count, "base": base}),
+            )?,
+            None,
         ),
         PipelineDslParamGenerator::Grid {
             name,
@@ -737,137 +742,72 @@ pub(crate) struct RangeGeneratorSpec<'a> {
     node_id: &'a NodeId,
     name: Option<&'a str>,
     param: &'a str,
-    start: f64,
-    stop: f64,
-    step: f64,
+    start: &'a serde_json::Number,
+    stop: &'a serde_json::Number,
+    step: &'a serde_json::Number,
     inclusive: bool,
     count: Option<usize>,
 }
 pub(crate) fn compile_range_generator(spec: RangeGeneratorSpec<'_>) -> Result<GenerationDimension> {
-    validate_param_name(spec.node_id, spec.param)?;
-    validate_count(spec.node_id, spec.name, spec.count)?;
-    validate_finite(spec.node_id, spec.param, "range start", spec.start)?;
-    validate_finite(spec.node_id, spec.param, "range stop", spec.stop)?;
-    validate_finite(spec.node_id, spec.param, "range step", spec.step)?;
-    if spec.step == 0.0 {
-        return Err(DagMlError::GraphValidation(format!(
-            "pipeline DSL range generator for `{}.{}` has zero step",
-            spec.node_id, spec.param
-        )));
-    }
-    if spec.start < spec.stop && spec.step < 0.0 {
-        return Err(DagMlError::GraphValidation(format!(
-            "pipeline DSL range generator for `{}.{}` steps away from stop",
-            spec.node_id, spec.param
-        )));
-    }
-    if spec.start > spec.stop && spec.step > 0.0 {
-        return Err(DagMlError::GraphValidation(format!(
-            "pipeline DSL range generator for `{}.{}` steps away from stop",
-            spec.node_id, spec.param
-        )));
-    }
-    let mut values = Vec::new();
-    let mut current = spec.start;
-    let mut guard = 0usize;
-    while range_contains(current, spec.stop, spec.step, spec.inclusive) {
-        values.push(
-            if spec.start.fract() == 0.0
-                && spec.step.fract() == 0.0
-                && current.fract() == 0.0
-                && current >= i64::MIN as f64
-                && current < i64::MAX as f64
-            {
-                serde_json::Value::from(current as i64)
-            } else {
-                json_number(current, spec.node_id, spec.param)?
-            },
-        );
-        current += spec.step;
-        guard += 1;
-        if guard > 10_000 {
-            return Err(DagMlError::GraphValidation(format!(
-                "pipeline DSL range generator for `{}.{}` produced more than 10000 values",
-                spec.node_id, spec.param
-            )));
+    let mut values = numeric_generator_values(
+        spec.node_id,
+        spec.param,
+        "_range_",
+        serde_json::json!([spec.start, spec.stop, spec.step]),
+    )?;
+    if !spec.inclusive {
+        let bounds = [
+            values.last().and_then(serde_json::Value::as_f64),
+            spec.stop.as_f64(),
+        ];
+        if let ([Some(last), Some(stop)], Some(step)) = (bounds, spec.step.as_f64()) {
+            if (last - stop).abs() <= step.abs() * 1e-9 {
+                values.pop();
+            }
         }
     }
-    if values.is_empty() {
-        return Err(DagMlError::GraphValidation(format!(
-            "pipeline DSL range generator for `{}.{}` produced no values",
-            spec.node_id, spec.param
-        )));
-    }
-    let wrapped = values
-        .into_iter()
-        .map(PipelineDslGeneratorValue::Value)
-        .collect::<Vec<_>>();
-    compile_or_generator(spec.node_id, spec.name, spec.param, &wrapped, spec.count).map(
-        |mut dimension| {
-            dimension.name =
-                generator_dimension_name(spec.node_id, spec.name, Some(spec.param), "range");
-            dimension
-        },
+    compile_numeric_generator(
+        spec.node_id,
+        spec.name,
+        spec.param,
+        "range",
+        values,
+        spec.count,
     )
 }
-pub(crate) fn compile_log_range_generator(
+/// Values of a numeric generator, as the ordered template defines them.
+fn numeric_generator_values(
+    node_id: &NodeId,
+    param: &str,
+    keyword: &str,
+    spec: serde_json::Value,
+) -> Result<Vec<serde_json::Value>> {
+    template::numeric_values(keyword, spec).map_err(|error| {
+        DagMlError::GraphValidation(format!(
+            "pipeline DSL {keyword} generator for `{node_id}.{param}`: {error}"
+        ))
+    })
+}
+fn compile_numeric_generator(
     node_id: &NodeId,
     name: Option<&str>,
     param: &str,
-    start: f64,
-    stop: f64,
-    count: usize,
-    base: f64,
+    suffix: &str,
+    values: Vec<serde_json::Value>,
+    count: Option<usize>,
 ) -> Result<GenerationDimension> {
-    validate_param_name(node_id, param)?;
-    validate_finite(node_id, param, "log_range start", start)?;
-    validate_finite(node_id, param, "log_range stop", stop)?;
-    validate_finite(node_id, param, "log_range base", base)?;
-    if start <= 0.0 || stop <= 0.0 {
+    if values.is_empty() {
         return Err(DagMlError::GraphValidation(format!(
-            "pipeline DSL log_range generator for `{node_id}.{param}` requires positive start and stop"
+            "pipeline DSL {suffix} generator for `{node_id}.{param}` produced no values"
         )));
     }
-    if count == 0 || count > 10_000 {
-        return Err(DagMlError::GraphValidation(format!(
-            "pipeline DSL log_range generator for `{node_id}.{param}` has count=0"
-        )));
-    }
-    if base <= 0.0 || (base - 1.0).abs() < f64::EPSILON {
-        return Err(DagMlError::GraphValidation(format!(
-            "pipeline DSL log_range generator for `{node_id}.{param}` requires base > 0 and != 1"
-        )));
-    }
-    let start_log = start.log(base);
-    let stop_log = stop.log(base);
-    let values = if count == 1 {
-        vec![json_number(start, node_id, param)?]
-    } else {
-        (0..count)
-            .map(|index| {
-                let ratio = index as f64 / (count - 1) as f64;
-                json_number(
-                    if index == 0 {
-                        start
-                    } else if index == count - 1 {
-                        stop
-                    } else {
-                        base.powf(start_log + (stop_log - start_log) * ratio)
-                    },
-                    node_id,
-                    param,
-                )
-            })
-            .collect::<Result<Vec<_>>>()?
-    };
-    let wrapped = values
+    let values = values
         .into_iter()
         .map(PipelineDslGeneratorValue::Value)
         .collect::<Vec<_>>();
-    compile_or_generator(node_id, name, param, &wrapped, None).map(|mut dimension| {
-        dimension.name = generator_dimension_name(node_id, name, Some(param), "log_range");
-        dimension
-    })
+    let mut dimension = compile_or_generator(node_id, name, param, &values, count)?;
+    dimension.name = generator_dimension_name(node_id, name, Some(param), suffix);
+    Ok(dimension)
 }
 pub(crate) fn compile_grid_generator(
     node_id: &NodeId,
@@ -889,26 +829,19 @@ pub(crate) fn compile_grid_generator(
             )));
         }
     }
-    if params.len() > 256 {
-        return Err(DagMlError::GraphValidation(
-            "grid exceeds 256 dimensions".into(),
-        ));
-    }
-    let entries = params
-        .iter()
-        .map(|(param, values)| (param.as_str(), values.as_slice()))
-        .collect::<Vec<_>>();
-    let mut rows = Vec::<BTreeMap<String, PipelineDslGeneratorValue>>::new();
-    build_grid_rows(&entries, 0, &mut BTreeMap::new(), &mut rows, count);
-    if rows.len() > 10_000 {
-        return Err(DagMlError::GraphValidation(
-            "grid exceeds 10000 rows".into(),
-        ));
-    }
+    let widths = params.values().map(Vec::len).collect::<Vec<_>>();
+    let rows = generator_rows(node_id, template::product_rows(&widths, count))?;
     let choices = rows
         .into_iter()
         .enumerate()
-        .map(|(index, row)| multi_param_generation_choice(node_id, index, row))
+        .map(|(index, row)| {
+            let row = params
+                .iter()
+                .zip(row)
+                .map(|((param, values), position)| (param.clone(), values[position].clone()))
+                .collect();
+            multi_param_generation_choice(node_id, index, row)
+        })
         .collect::<Result<Vec<_>>>()?;
     Ok(GenerationDimension {
         name: generator_dimension_name(node_id, name, None, "grid"),
@@ -941,44 +874,23 @@ pub(crate) fn compile_pick_arrange_generator(
             "pipeline DSL {mode:?} generator for `{node_id}.{param}` has no sizes"
         )));
     }
-    let mut selections = Vec::<Vec<usize>>::new();
     if sizes.iter().collect::<BTreeSet<_>>().len() != sizes.len() {
         return Err(DagMlError::GraphValidation(
             "generator sizes must be distinct".into(),
         ));
     }
-    for size in sizes {
-        if *size == 0 || *size > values.len() || *size > 256 {
+    let mut selections = Vec::<Vec<usize>>::new();
+    for &size in sizes {
+        if size == 0 || size > values.len() {
             return Err(DagMlError::GraphValidation(format!(
                 "pipeline DSL {mode:?} generator for `{node_id}.{param}` has invalid size `{size}`"
             )));
         }
-        match mode {
-            PickArrangeMode::Pick => build_combinations(
-                values.len(),
-                *size,
-                0,
-                &mut Vec::new(),
-                &mut selections,
-                count,
-            ),
-            PickArrangeMode::Arrange => build_permutations(
-                values.len(),
-                *size,
-                &mut BTreeSet::new(),
-                &mut Vec::new(),
-                &mut selections,
-                count,
-            ),
-        }
-        if count.is_some_and(|limit| selections.len() >= limit) {
-            break;
-        }
-    }
-    if selections.len() > 10_000 {
-        return Err(DagMlError::GraphValidation(
-            "selection exceeds 10000 rows".into(),
-        ));
+        let ordered = mode == PickArrangeMode::Arrange;
+        selections.extend(generator_rows(
+            node_id,
+            template::selection_rows(values.len(), (size, size), ordered, count),
+        )?);
     }
     let mut choices = selections
         .into_iter()
@@ -1085,89 +997,14 @@ pub(crate) fn multi_param_generation_choice(
         active_subsequence: None,
     })
 }
-pub(crate) fn build_grid_rows(
-    entries: &[(&str, &[PipelineDslGeneratorValue])],
-    entry_index: usize,
-    current: &mut BTreeMap<String, PipelineDslGeneratorValue>,
-    rows: &mut Vec<BTreeMap<String, PipelineDslGeneratorValue>>,
-    count: Option<usize>,
-) {
-    let count = Some(count.unwrap_or(10_001).min(10_001));
-    if count.is_some_and(|limit| rows.len() >= limit) {
-        return;
-    }
-    if entry_index == entries.len() {
-        rows.push(current.clone());
-        return;
-    }
-    let (param, values) = entries[entry_index];
-    for value in values {
-        current.insert(param.to_string(), value.clone());
-        build_grid_rows(entries, entry_index + 1, current, rows, count);
-        current.remove(param);
-        if count.is_some_and(|limit| rows.len() >= limit) {
-            break;
-        }
-    }
-}
-pub(crate) fn build_combinations(
-    value_count: usize,
-    size: usize,
-    start: usize,
-    current: &mut Vec<usize>,
-    selections: &mut Vec<Vec<usize>>,
-    count: Option<usize>,
-) {
-    let count = Some(count.unwrap_or(10_001).min(10_001));
-    if count.is_some_and(|limit| selections.len() >= limit) {
-        return;
-    }
-    if current.len() == size {
-        selections.push(current.clone());
-        return;
-    }
-    let remaining = size - current.len();
-    if value_count < remaining {
-        return;
-    }
-    for index in start..=value_count - remaining {
-        current.push(index);
-        build_combinations(value_count, size, index + 1, current, selections, count);
-        current.pop();
-        if count.is_some_and(|limit| selections.len() >= limit) {
-            break;
-        }
-    }
-}
-pub(crate) fn build_permutations(
-    value_count: usize,
-    size: usize,
-    used: &mut BTreeSet<usize>,
-    current: &mut Vec<usize>,
-    selections: &mut Vec<Vec<usize>>,
-    count: Option<usize>,
-) {
-    let count = Some(count.unwrap_or(10_001).min(10_001));
-    if count.is_some_and(|limit| selections.len() >= limit) {
-        return;
-    }
-    if current.len() == size {
-        selections.push(current.clone());
-        return;
-    }
-    for index in 0..value_count {
-        if used.contains(&index) {
-            continue;
-        }
-        used.insert(index);
-        current.push(index);
-        build_permutations(value_count, size, used, current, selections, count);
-        current.pop();
-        used.remove(&index);
-        if count.is_some_and(|limit| selections.len() >= limit) {
-            break;
-        }
-    }
+/// Rows computed by the ordered template for the structural generator `id`.
+pub(crate) fn generator_rows<T>(
+    id: &NodeId,
+    rows: std::result::Result<Vec<T>, String>,
+) -> Result<Vec<T>> {
+    rows.map_err(|error| {
+        DagMlError::GraphValidation(format!("pipeline DSL generator `{id}`: {error}"))
+    })
 }
 pub(crate) fn apply_choice_count(choices: &mut Vec<GenerationChoice>, count: Option<usize>) {
     if let Some(limit) = count {
@@ -1194,68 +1031,6 @@ pub(crate) fn validate_param_name(node_id: &NodeId, param: &str) -> Result<()> {
         )));
     }
     Ok(())
-}
-pub(crate) fn validate_finite(
-    node_id: &NodeId,
-    param: &str,
-    field: &str,
-    value: f64,
-) -> Result<()> {
-    if !value.is_finite() {
-        return Err(DagMlError::GraphValidation(format!(
-            "pipeline DSL {field} for `{node_id}.{param}` must be finite"
-        )));
-    }
-    Ok(())
-}
-pub(crate) fn range_contains(current: f64, stop: f64, step: f64, inclusive: bool) -> bool {
-    let epsilon = step.abs() * 1e-12 + f64::EPSILON;
-    if step > 0.0 {
-        if inclusive {
-            current <= stop + epsilon
-        } else {
-            current < stop - epsilon
-        }
-    } else if inclusive {
-        current >= stop - epsilon
-    } else {
-        current > stop + epsilon
-    }
-}
-pub(crate) fn json_number(value: f64, node_id: &NodeId, param: &str) -> Result<serde_json::Value> {
-    let number = serde_json::Number::from_f64(value).ok_or_else(|| {
-        DagMlError::GraphValidation(format!(
-            "pipeline DSL numeric generator for `{node_id}.{param}` produced a non-finite value"
-        ))
-    })?;
-    Ok(serde_json::Value::Number(canonical_generator_number(
-        number,
-    )))
-}
-/// Normalize a generated numeric value to its JSON round-trip *fixpoint*.
-///
-/// `serde_json`'s shortest-decimal float formatting is not always a round-trip
-/// fixpoint: a value such as `0.010000000000000005` renders to that text, but
-/// re-parsing the text and re-rendering yields `0.010000000000000004`. Generator
-/// choices store the value (fingerprinted by the campaign generation spec, which
-/// is re-parsed from JSON at plan time) and derive the choice label from the same
-/// value at compile time (kept verbatim as a string in the graph that backs the
-/// `search_space_fingerprint`). Without normalization the value drifts by one ULP
-/// of decimal text across the compile→serialize→plan JSON round-trip while the
-/// label string does not, so the two fingerprints disagree and planning rejects
-/// the plan (`search_space_fingerprint does not match campaign generation spec`).
-///
-/// One parse→reserialize→parse pass reaches the fixpoint (verified: a second pass
-/// is a no-op for every value), so canonicalizing here — at the single point that
-/// produces every numeric generator value — makes the value its own round-trip
-/// fixpoint. Both the stored value and the derived label then render identically
-/// no matter how many JSON round-trips the artifact takes, so the graph-side and
-/// campaign-side fingerprints agree. Integer-valued and already-stable decimals
-/// (every `range`/`grid` value in practice) are fixpoints already, so this is a
-/// no-op for them.
-pub(crate) fn canonical_generator_number(number: serde_json::Number) -> serde_json::Number {
-    let rendered = number.to_string();
-    serde_json::from_str::<serde_json::Number>(&rendered).unwrap_or(number)
 }
 pub(crate) fn generator_dimension_name(
     node_id: &NodeId,
@@ -1379,38 +1154,46 @@ pub(crate) fn expand_or_generator_sequences(
         })
         .collect::<Result<Vec<_>>>()?;
 
-    // ADR-17 1a/1b ORDER: `count` must truncate the POST-prune survivor list (legacy
-    // `expand_spec`: prune the FULL expansion, then cap). So when constraints are present we suppress
-    // the per-stage `count` cap and generate the full pick/arrange expansion; `count` is applied as the
-    // single final truncate after `prune_sequences_by_constraints`. With no constraints the prune is a
-    // no-op and the per-stage cap is kept (byte-identical to before).
-    let has_constraints = step.constraints.as_ref().is_some_and(|c| !c.is_empty());
-    let gen_count = if has_constraints { None } else { step.count };
-
-    let choices = if let Some(sizes) = selection_sizes(step.pick, options.len())? {
-        generated_pick_sequences(&options, &step.id, "pick", &sizes, gen_count)?
-    } else if let Some(sizes) = selection_sizes(step.arrange, options.len())? {
-        generated_arrange_sequences(&options, &step.id, "arrange", &sizes, gen_count)?
-    } else {
-        truncate_generated_sequences(options, gen_count)
+    // `arrange` comes before `pick`, and `then_pick` before `then_arrange`. The second selection
+    // and the constraints act on selections only, as in the ordered template.
+    let primary = first_selection([(step.arrange, true), (step.pick, false)]);
+    let second = first_selection([(step.then_pick, false), (step.then_arrange, true)]);
+    let constrained = has_constraints(step);
+    let choices = match primary {
+        None => options,
+        Some(primary) => {
+            // `count` caps the final list, after the constraints, so only the last unconstrained
+            // selection may stop early.
+            let limit = |last: bool| step.count.filter(|_| last && !constrained);
+            let mut choices =
+                generated_selections(options, &step.id, primary, limit(second.is_none()))?;
+            if let Some(second) = second {
+                for group in &mut choices {
+                    // A group of one is that option; a larger group is no single option.
+                    group.members = vec![group.members.join(GROUP_SEPARATOR)];
+                }
+                choices = generated_selections(choices, &step.id, second, limit(true))?;
+            }
+            prune_sequences_by_constraints(choices, step)?
+        }
     };
-
-    let choices = if let Some(sizes) = selection_sizes(step.then_pick, choices.len())? {
-        generated_pick_sequences(&choices, &step.id, "then_pick", &sizes, gen_count)?
-    } else if let Some(sizes) = selection_sizes(step.then_arrange, choices.len())? {
-        generated_arrange_sequences(&choices, &step.id, "then_arrange", &sizes, gen_count)?
-    } else {
-        choices
-    };
-    // Prune by operator-content constraints, THEN apply `count` as the final truncate so the cap
-    // counts SURVIVORS in legacy order. Append the fixed model tail (if any) to each pruned survivor
-    // LAST, so the constraint member set + `count` stay operator-content-only (the tail terminates the
-    // survivor, it is not a selectable operator option).
-    let choices = prune_sequences_by_constraints(choices, step)?;
+    // The fixed model tail terminates each survivor. It is appended last, so it is no option of
+    // the constraints.
     Ok(append_generator_tail(
         truncate_generated_sequences(choices, step.count),
         step,
     ))
+}
+/// Separator that no branch id contains.
+const GROUP_SEPARATOR: &str = "\u{1f}";
+type SelectionRule = (PipelineDslSelectionSpec, bool);
+fn first_selection(rules: [(Option<PipelineDslSelectionSpec>, bool); 2]) -> Option<SelectionRule> {
+    rules
+        .into_iter()
+        .find_map(|(spec, ordered)| spec.map(|spec| (spec, ordered)))
+}
+fn has_constraints(step: &PipelineDslGeneratorStep) -> bool {
+    step.constraints.as_ref().is_some_and(|c| !c.is_empty())
 }
 pub(crate) fn expand_cartesian_generator_sequences(
     step: &PipelineDslGeneratorStep,
@@ -1476,24 +1259,10 @@ pub(crate) fn expand_cartesian_generator_sequences(
         stage_options.push(options);
     }
 
-    // ADR-17 1b ORDER: with constraints, `count` must cap the POST-prune survivors (legacy: prune the
-    // FULL cartesian, then truncate). Suppress the in-build `count` cap so the full product is
-    // enumerated, prune, then truncate. With no constraints the in-build cap is kept (byte-identical).
-    let has_constraints = step.constraints.as_ref().is_some_and(|c| !c.is_empty());
-    let build_count = if has_constraints { None } else { step.count };
-
-    let mut rows = Vec::<Vec<usize>>::new();
-    if stage_options.len() > 256 {
-        return Err(DagMlError::GraphValidation(
-            "cartesian exceeds 256 stages".into(),
-        ));
-    }
-    build_cartesian_indices(&stage_options, 0, &mut Vec::new(), &mut rows, build_count);
-    if rows.len() > 10_000 {
-        return Err(DagMlError::GraphValidation(
-            "cartesian generator exceeds 10000 rows".into(),
-        ));
-    }
+    // `count` caps the constraint survivors.
+    let widths = stage_options.iter().map(Vec::len).collect::<Vec<_>>();
+    let limit = step.count.filter(|_| !has_constraints(step));
+    let rows = generator_rows(&step.id, template::product_rows(&widths, limit))?;
     let mut choices = Vec::with_capacity(rows.len());
     for (choice_index, row) in rows.into_iter().enumerate() {
         let selected = row
@@ -1506,52 +1275,56 @@ pub(crate) fn expand_cartesian_generator_sequences(
             selected,
         )?);
     }
-    // Prune by operator-content constraints over the FULL cartesian (stable order), THEN truncate to
-    // `count` so the cap counts survivors. With no constraints the prune is a no-op. Append the fixed
-    // model tail (if any) to each survivor LAST (after prune + truncate), so the tail terminates each
-    // multi-operator survivor without entering the constraint member set.
     let choices = prune_sequences_by_constraints(choices, step)?;
     Ok(append_generator_tail(
         truncate_generated_sequences(choices, step.count),
         step,
     ))
 }
-/// Apply a generator's operator-content constraints (`_mutex_` / `_requires_` / `_exclude_`) to the
-/// already-merged multi-operator sequences, returning ONLY the survivors in their original
-/// (input-stable) order — mirroring nirs4all `OrStrategy._apply_constraints` /
-/// `apply_all_constraints`, which prunes the expanded operator-class lists in place.
-///
-/// Each sequence's operator-content MEMBER SET is the set of selected branch ids it carries (the
-/// branch-id segment of each `labels` entry: bare for `_or_`, the `branch` part of `stage:branch` for
-/// `_cartesian_`). A constraint ref (an operator-content label) is "present" when its original form
-/// is in that member set, so the SHARED [`constraints_satisfied`](crate::generation::constraints_satisfied)
-/// rule core (the SAME one B's `satisfies_constraints` uses) decides each sequence with an
-/// operator-class-in-set predicate. Constraint refs are validated against the union of all member
-/// sets so an unknown operator-content label fails loudly at compile time (parity with the DSL
-/// constraint resolver).
+/// Keep the sequences that the `_mutex_`, `_requires_` and `_exclude_` groups of the generator
+/// allow. The groups name branch ids, and the ordered template owns the rules.
 pub(crate) fn prune_sequences_by_constraints(
     sequences: Vec<GeneratedSequence>,
     step: &PipelineDslGeneratorStep,
 ) -> Result<Vec<GeneratedSequence>> {
-    let Some(constraints) = &step.constraints else {
+    let Some(constraints) = step.constraints.as_ref().filter(|c| !c.is_empty()) else {
         return Ok(sequences);
     };
-    if constraints.is_empty() {
-        return Ok(sequences);
-    }
-    // The operator dimension name is synthetic — the prune is single-dimension, so every ref shares it.
-    let dimension = format!("{}.operators", step.id);
-    let generation_constraints =
-        compile_operator_content_constraints(constraints, &dimension, &sequences, step)?;
+    let stage_branches = step.stages.iter().flat_map(|stage| &stage.branches);
+    let known = step
+        .branches
+        .iter()
+        .chain(stage_branches)
+        .map(|branch| branch.id.as_str())
+        .collect::<BTreeSet<_>>();
+    let groups = |groups: &'_ [Vec<String>]| -> Result<()> {
+        for group in groups {
+            if group.is_empty() {
+                return Err(DagMlError::GraphValidation(format!(
+                    "pipeline DSL generator `{}` has an empty constraint group",
+                    step.id
+                )));
+            }
+            if let Some(label) = group.iter().find(|label| !known.contains(label.as_str())) {
+                return Err(DagMlError::GraphValidation(format!(
+                    "pipeline DSL generator `{}` constraint references unknown operator `{label}`",
+                    step.id
+                )));
+            }
+        }
+        Ok(())
+    };
+    groups(&constraints.mutex)?;
+    groups(&constraints.requires)?;
+    groups(&constraints.exclude)?;
+    let rules = template::SelectionConstraints {
+        mutex: constraints.mutex.iter().map(Vec::as_slice).collect(),
+        requires: constraints.requires.iter().map(Vec::as_slice).collect(),
+        exclude: constraints.exclude.iter().map(Vec::as_slice).collect(),
+    };
     let survivors = sequences
         .into_iter()
-        .filter(|sequence| {
-            let members = sequence_member_set(sequence);
-            constraints_satisfied(
-                |reference: &ChoiceRef| members.contains(&reference.label),
-                &generation_constraints,
-            )
-        })
+        .filter(|sequence| rules.allow(&sequence.members, |left, right| left == right))
         .collect::<Vec<_>>();
     if survivors.is_empty() {
         return Err(DagMlError::GraphValidation(format!(
@@ -1561,180 +1334,37 @@ pub(crate) fn prune_sequences_by_constraints(
     }
     Ok(survivors)
 }
-/// The operator-content member set of a merged sequence: its STRUCTURED `members` (each option's
-/// original source branch id), keyed identically to constraint-ref resolution. Taken from the
-/// structured field, never re-parsed from the display `labels`, so colon-bearing branch ids resolve
-/// correctly (canonical branch ids allow `:`).
-fn sequence_member_set(sequence: &GeneratedSequence) -> BTreeSet<String> {
-    sequence.members.iter().cloned().collect()
-}
-/// Resolve a generator's operator-content [`PipelineDslGeneratorConstraints`] into a single-dimension
-/// [`GenerationConstraints`] (every ref under the synthetic operator `dimension`), validating group
-/// shape (mutex >= 2 distinct refs; a requires/exclude pair has two distinct refs) and that every ref
-/// is a real operator-content label (sanitized branch id present in some sequence's member set).
-fn compile_operator_content_constraints(
-    constraints: &PipelineDslGeneratorConstraints,
-    dimension: &str,
-    sequences: &[GeneratedSequence],
-    step: &PipelineDslGeneratorStep,
-) -> Result<GenerationConstraints> {
-    let valid = sequences
-        .iter()
-        .flat_map(sequence_member_set)
-        .collect::<BTreeSet<_>>();
-    let lower = |label: &str| -> Result<ChoiceRef> {
-        let sanitized = label.to_string();
-        if !valid.contains(&sanitized) {
-            return Err(DagMlError::GraphValidation(format!(
-                "pipeline DSL generator `{}` constraint references unknown operator `{label}`",
-                step.id
-            )));
-        }
-        Ok(ChoiceRef {
-            dimension: dimension.to_string(),
-            label: sanitized,
-        })
+/// Sequences selected from `options` by pick or arrange, in the order of the ordered template.
+fn generated_selections(
+    options: Vec<GeneratedSequence>,
+    generator_id: &NodeId,
+    (spec, ordered): SelectionRule,
+    limit: Option<usize>,
+) -> Result<Vec<GeneratedSequence>> {
+    let (min, max) = match spec {
+        PipelineDslSelectionSpec::Single(size) => (size, size),
+        PipelineDslSelectionSpec::Range([min, max]) => (min, max),
     };
-    let mut mutex = Vec::with_capacity(constraints.mutex.len());
-    for group in &constraints.mutex {
-        if group.len() < 2 {
-            return Err(DagMlError::GraphValidation(format!(
-                "pipeline DSL generator `{}` mutex group requires at least two operators",
-                step.id
-            )));
-        }
-        let lowered = group
-            .iter()
-            .map(|label| lower(label))
-            .collect::<Result<Vec<_>>>()?;
-        let distinct = lowered.iter().collect::<BTreeSet<_>>();
-        if distinct.len() != lowered.len() {
-            return Err(DagMlError::GraphValidation(format!(
-                "pipeline DSL generator `{}` mutex group repeats an operator",
-                step.id
-            )));
-        }
-        mutex.push(lowered);
+    if min == 0 || min > max || min > options.len() {
+        return Err(DagMlError::GraphValidation(format!(
+            "pipeline DSL generator `{generator_id}` selection of {min} to {max} options is outside 1..={}",
+            options.len()
+        )));
     }
-    let lower_pair =
-        |label: &str, name: &str, pair: &[String; 2]| -> Result<(ChoiceRef, ChoiceRef)> {
-            let left = lower(&pair[0])?;
-            let right = lower(&pair[1])?;
-            if left == right {
-                return Err(DagMlError::GraphValidation(format!(
-                    "pipeline DSL generator `{}` {name} pair repeats operator `{label}`",
-                    step.id
-                )));
-            }
-            Ok((left, right))
-        };
-    let requires = constraints
-        .requires
-        .iter()
-        .map(|pair| lower_pair(&pair[0], "requires", pair))
-        .collect::<Result<Vec<_>>>()?;
-    let exclude = constraints
-        .exclude
-        .iter()
-        .map(|pair| lower_pair(&pair[0], "exclude", pair))
-        .collect::<Result<Vec<_>>>()?;
-    Ok(GenerationConstraints {
-        mutex,
-        requires,
-        exclude,
+    generator_rows(
+        generator_id,
+        template::selection_rows(options.len(), (min, max), ordered, limit),
+    )?
+    .into_iter()
+    .enumerate()
+    .map(|(index, selection)| {
+        let selected = selection
+            .into_iter()
+            .map(|option_index| options[option_index].clone())
+            .collect::<Vec<_>>();
+        merge_generated_sequence(generator_choice_id(generator_id, index), selected)
     })
-}
-pub(crate) fn generated_pick_sequences(
-    options: &[GeneratedSequence],
-    generator_id: &NodeId,
-    mode: &str,
-    sizes: &[usize],
-    count: Option<usize>,
-) -> Result<Vec<GeneratedSequence>> {
-    let mut selections = Vec::<Vec<usize>>::new();
-    if sizes.iter().collect::<BTreeSet<_>>().len() != sizes.len() {
-        return Err(DagMlError::GraphValidation(
-            "generator sizes must be distinct".into(),
-        ));
-    }
-    for size in sizes {
-        if *size == 0 || *size > options.len() || *size > 256 {
-            return Err(DagMlError::GraphValidation(format!(
-                "pipeline DSL generator `{generator_id}` {mode} size {size} is outside 1..={}",
-                options.len()
-            )));
-        }
-        build_combinations(
-            options.len(),
-            *size,
-            0,
-            &mut Vec::new(),
-            &mut selections,
-            count,
-        );
-    }
-    if selections.len() > 10_000 {
-        return Err(DagMlError::GraphValidation(
-            "selection exceeds 10000 rows".into(),
-        ));
-    }
-    selections
-        .into_iter()
-        .enumerate()
-        .map(|(index, selection)| {
-            let selected = selection
-                .into_iter()
-                .map(|option_index| options[option_index].clone())
-                .collect::<Vec<_>>();
-            merge_generated_sequence(generator_choice_id(generator_id, index), selected)
-        })
-        .collect()
-}
-pub(crate) fn generated_arrange_sequences(
-    options: &[GeneratedSequence],
-    generator_id: &NodeId,
-    mode: &str,
-    sizes: &[usize],
-    count: Option<usize>,
-) -> Result<Vec<GeneratedSequence>> {
-    let mut selections = Vec::<Vec<usize>>::new();
-    if sizes.iter().collect::<BTreeSet<_>>().len() != sizes.len() {
-        return Err(DagMlError::GraphValidation(
-            "generator sizes must be distinct".into(),
-        ));
-    }
-    for size in sizes {
-        if *size == 0 || *size > options.len() || *size > 256 {
-            return Err(DagMlError::GraphValidation(format!(
-                "pipeline DSL generator `{generator_id}` {mode} size {size} is outside 1..={}",
-                options.len()
-            )));
-        }
-        build_permutations(
-            options.len(),
-            *size,
-            &mut BTreeSet::new(),
-            &mut Vec::new(),
-            &mut selections,
-            count,
-        );
-    }
-    if selections.len() > 10_000 {
-        return Err(DagMlError::GraphValidation(
-            "selection exceeds 10000 rows".into(),
-        ));
-    }
-    selections
-        .into_iter()
-        .enumerate()
-        .map(|(index, selection)| {
-            let selected = selection
-                .into_iter()
-                .map(|option_index| options[option_index].clone())
-                .collect::<Vec<_>>();
-            merge_generated_sequence(generator_choice_id(generator_id, index), selected)
-        })
-        .collect()
+    .collect()
 }
 pub(crate) fn merge_generated_sequence(
     id: String,
@@ -1802,55 +1432,6 @@ pub(crate) fn append_generator_tail(
         sequence.steps.extend(step.tail.iter().cloned());
     }
     sequences
-}
-pub(crate) fn build_cartesian_indices<T>(
-    stages: &[Vec<T>],
-    stage_index: usize,
-    current: &mut Vec<usize>,
-    rows: &mut Vec<Vec<usize>>,
-    count: Option<usize>,
-) {
-    let count = Some(count.unwrap_or(10_001).min(10_001));
-    if count.is_some_and(|limit| rows.len() >= limit) {
-        return;
-    }
-    if stage_index == stages.len() {
-        rows.push(current.clone());
-        return;
-    }
-    for option_index in 0..stages[stage_index].len() {
-        current.push(option_index);
-        build_cartesian_indices(stages, stage_index + 1, current, rows, count);
-        current.pop();
-        if count.is_some_and(|limit| rows.len() >= limit) {
-            break;
-        }
-    }
-}
-pub(crate) fn selection_sizes(
-    selection: Option<PipelineDslSelectionSpec>,
-    option_count: usize,
-) -> Result<Option<Vec<usize>>> {
-    selection
-        .map(|selection| match selection {
-            PipelineDslSelectionSpec::Single(size) => {
-                if size == 0 || size > option_count {
-                    return Err(DagMlError::GraphValidation(
-                        "pipeline DSL generator selection size cannot be zero".to_string(),
-                    ));
-                }
-                Ok(vec![size])
-            }
-            PipelineDslSelectionSpec::Range([start, stop]) => {
-                if start == 0 || stop == 0 || start > stop || stop > option_count {
-                    return Err(DagMlError::GraphValidation(format!(
-                        "pipeline DSL generator selection range [{start}, {stop}] is invalid"
-                    )));
-                }
-                Ok((start..=stop).collect())
-            }
-        })
-        .transpose()
 }
 pub(crate) fn generator_choice_id(generator_id: &NodeId, choice_index: usize) -> String {
     format!("{generator_id}:choice{choice_index}")
