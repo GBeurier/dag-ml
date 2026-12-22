@@ -22,6 +22,9 @@ optional variant ID alongside the run ID. Controllers that retain feature
 buffers across phases must scope their leases to both identifiers so that
 discarded variants can release their buffers while the winners remain live.
 
+The file of `--node-results-output` now also lists the results of the variants
+that were not selected.
+
 ### Optional ONNX graph admission
 
 Enable the `onnx-linear` feature on `dag-ml-core` to inspect one closed
