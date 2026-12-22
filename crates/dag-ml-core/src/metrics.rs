@@ -1610,8 +1610,8 @@ pub(crate) fn cross_fold_validation_reports_min_folds(
             // No y_true was emitted for this producer (e.g. mock controllers) — nothing to score.
             continue;
         }
-        // Projected stacking features retain their scalar averages. Hard decisions
-        // use a vote even when a classifier supplies an independent distribution.
+        // Projected stacking features retain their scalar averages. Class decisions are reduced
+        // to one class per sample.
         let (metrics, kind) = scoring.for_output(producer, producer_port);
         let classification = kind.map_or_else(
             || {
@@ -1709,19 +1709,6 @@ fn fold_probabilities<'a>(
         return Err(DagMlError::OofValidation(
             "cross-fold classification probabilities are incomplete or mix point semantics".into(),
         ));
-    }
-    if let Some(first) = matched.first().filter(|block| block.point_is_class_label) {
-        if matched.iter().skip(1).any(|block| {
-            block.class_labels.len() != first.class_labels.len()
-                || block
-                    .class_labels
-                    .iter()
-                    .any(|label| !first.class_labels.contains(label))
-        }) {
-            return Err(DagMlError::OofValidation(
-                "fixed class axes differ across folds".into(),
-            ));
-        }
     }
     Ok(matched)
 }
@@ -1894,8 +1881,9 @@ pub(crate) fn cross_fold_ensemble_reports(
     Ok(output)
 }
 
-/// Use actual decisions for OOF votes. Held-out ensembles use the aligned
-/// mean distribution when supplied, with the established confidence weighting.
+/// A sample that several folds predict gets the best class of its mean distribution, or the most
+/// frequent decision when no distribution is supplied. A class that a fold lacks counts as zero.
+/// A sample validated once keeps its decision. Weights include the confidence of each row.
 fn reduce_classification_folds(
     blocks: &[PredictionBlock],
     probability_blocks: &[ClassificationProbabilityBlock],
@@ -2006,7 +1994,6 @@ fn reduce_classification_folds(
         }
     };
     let mut distributions = Vec::new();
-    let hard = probability_rows.is_empty() || (validation && !projected);
     for sample_id in &average.sample_ids {
         let observations = &votes[sample_id];
         if partition == PredictionPartition::Test && observations.len() != blocks.len() {
@@ -2014,12 +2001,9 @@ fn reduce_classification_folds(
                 "classification test folds have inconsistent sample identities".into(),
             ));
         }
+        let hard = probability_rows.is_empty() || (validation && observations.len() == 1);
         let mut scores = vec![0.0; classes.len()];
-        let mut decisions = if hard {
-            vec![0.0; classes.len()]
-        } else {
-            Vec::new()
-        };
+        let mut decisions = vec![0.0; classes.len()];
         let mut total = 0.0;
         for &(fold_index, position) in observations {
             let base_weight = weights.map_or(1.0, |weights| weights[fold_index]);
@@ -2028,7 +2012,7 @@ fn reduce_classification_folds(
                     "classification fold weight must be finite and non-negative".into(),
                 ));
             }
-            if hard {
+            if hard && !projected {
                 decisions[index(&blocks[fold_index].values[position][0])] += base_weight;
             }
             if let Some((rows, columns)) = probability_rows.get(fold_index) {

@@ -87,7 +87,7 @@ fn assert_average(block: &OofAverageBlock, expected: &[(&str, f64, f64)]) {
 }
 
 #[test]
-fn marked_validation_reports_score_hard_points_and_preserve_mean_probabilities() {
+fn a_fold_scores_its_decisions_and_repeats_average_the_probabilities() {
     use PredictionPartition::Validation;
     let blocks = [
         point(Validation, "f0", &[("a", 0.0), ("b", 1.0)]),
@@ -135,18 +135,102 @@ fn marked_validation_reports_score_hard_points_and_preserve_mean_probabilities()
     };
     let result = report(&probabilities).unwrap();
     assert_eq!(result.reports.len(), 1);
-    assert_eq!(result.reports[0].metrics["accuracy"], 1.0);
-    assert_average(&result.oof_averages[0], &[("a", 1.0, 0.8), ("b", 0.0, 0.2)]);
+    assert_eq!(result.reports[0].metrics["accuracy"], 0.0);
+    assert_average(&result.oof_averages[0], &[("a", 0.0, 0.8), ("b", 1.0, 0.2)]);
     assert!(report(&probabilities[..2]).is_err());
     let mut mixed = probabilities.clone();
     mixed[0].point_is_class_label = false;
     assert!(report(&mixed).is_err());
-    let mut partial = probabilities;
-    partial[0].class_labels.push(2.0);
-    for row in &mut partial[0].values {
-        row.push(0.0);
+}
+
+/// Version 0.12.1 gives accuracy 1.0 here. One vote per repeat would give 0.25.
+#[test]
+fn repeated_validations_select_the_class_of_the_mean_probability() {
+    use PredictionPartition::Validation;
+    let class_one = [
+        ("a", [0.05, 0.6, 0.6]),
+        ("b", [0.95, 0.4, 0.4]),
+        ("c", [0.05, 0.6, 0.6]),
+        ("d", [0.9, 0.8, 0.7]),
+    ];
+    let mut blocks = Vec::new();
+    let mut probabilities = Vec::new();
+    let mut y = Vec::new();
+    for repeat in 0..3 {
+        let rows = class_one.map(|(id, p)| (id, [1.0 - p[repeat], p[repeat]]));
+        let decisions = rows.map(|(id, p)| (id, f64::from(u8::from(p[1] > p[0]))));
+        let block = point(Validation, &format!("f{repeat}"), &decisions);
+        probabilities.push(evidence(&block, [0.0, 1.0], &rows));
+        y.push(targets(&block, &[0.0, 1.0, 0.0, 1.0]));
+        blocks.push(block);
     }
-    assert!(report(&partial).is_err());
+    let result = cross_fold_validation_reports_with_probabilities(
+        &blocks,
+        &probabilities,
+        &y,
+        &METRICS,
+        FoldPartitionMode::Resampled,
+    )
+    .unwrap();
+    assert_eq!(result.reports[0].metrics["accuracy"], 1.0);
+    assert_average(
+        &result.oof_averages[0],
+        &[
+            ("a", 0.0, 1.75 / 3.0),
+            ("b", 1.0, 1.25 / 3.0),
+            ("c", 0.0, 1.75 / 3.0),
+            ("d", 1.0, 0.2),
+        ],
+    );
+}
+
+/// The training rows of a fold can lack a rare class: its probability is zero there.
+#[test]
+fn a_fold_without_one_class_is_averaged_with_the_others() {
+    use PredictionPartition::Validation;
+    let blocks = [
+        point(Validation, "f0", &[("a", 2.0), ("b", 0.0)]),
+        point(Validation, "f1", &[("a", 1.0), ("b", 1.0)]),
+    ];
+    let mut complete = evidence(
+        &blocks[0],
+        [0.0, 1.0],
+        &[("a", [0.2, 0.3]), ("b", [0.7, 0.2])],
+    );
+    complete.class_labels.push(2.0);
+    complete.values[0].push(0.5);
+    complete.values[1].push(0.1);
+    let partial = evidence(
+        &blocks[1],
+        [0.0, 1.0],
+        &[("a", [0.4, 0.6]), ("b", [0.4, 0.6])],
+    );
+    let y = [
+        targets(&blocks[0], &[1.0, 0.0]),
+        targets(&blocks[1], &[1.0, 0.0]),
+    ];
+    let result = cross_fold_validation_reports_with_probabilities(
+        &blocks,
+        &[complete, partial],
+        &y,
+        &METRICS,
+        FoldPartitionMode::Resampled,
+    )
+    .unwrap();
+    assert_eq!(result.reports[0].metrics["accuracy"], 1.0);
+    let average = &result.oof_averages[0];
+    assert_eq!(average.predictions.values, [[1.0], [0.0]]);
+    let distribution = average.classification_probabilities.as_ref().unwrap();
+    assert_eq!(distribution.class_labels, [0.0, 1.0, 2.0]);
+    for (row, expected) in distribution
+        .values
+        .iter()
+        .zip([[0.3, 0.45, 0.25], [0.55, 0.4, 0.05]])
+    {
+        for (value, expected) in row.iter().zip(expected) {
+            assert!((value - expected).abs() < 1e-12);
+        }
+    }
 }
 
 #[test]

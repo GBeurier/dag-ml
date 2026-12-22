@@ -198,6 +198,14 @@ is an error even when small samples may yield unbounded intervals. The
 general score quantile accepts signed scores. Absolute residual radii
 remain non-negative. See [ADR-20](docs/adr/ADR-20-conformal-calibration-ownership.md).
 
+### Class decisions of the folds
+
+The score of one fold uses the decisions of the classifier. It used to take the
+class of the highest probability, which can differ, for example for
+`SVC(probability=True)`. The average of repeated folds still takes the class of
+the mean probability, but its predicted values are now classes instead of means
+of class numbers.
+
 ### Prediction diagnostics
 
 The score catalogue now identifies the aligned operand and ranking objective
