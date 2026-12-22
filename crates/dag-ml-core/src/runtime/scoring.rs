@@ -57,6 +57,8 @@ fn unit_score_metrics(spec: &GlobalOofAggregationSpec) -> &'static [RegressionMe
 pub(crate) struct TrainingScoreKinds {
     pub(crate) outputs: BTreeMap<(NodeId, Option<String>), crate::training::PredictionKind>,
     pub(crate) pooled_binary: Option<NodeId>,
+    /// Metrics by which a stack ranks a producer. Its reports keep them for a later replay.
+    pub(crate) ranking: BTreeSet<(NodeId, String)>,
 }
 
 impl TrainingScoreKinds {
@@ -254,10 +256,18 @@ pub(crate) fn retain_metric_families(
         }
         report.metrics.retain(|name, _| {
             let base = name.split(':').next().expect("metric name has a base");
-            RegressionMetricKind::from_name(base).is_none_or(|metric| {
-                RegressionMetricKind::resolve_for_prediction_kind(base, metric.objective(), *kind)
+            let ranks = kinds
+                .ranking
+                .contains(&(report.producer_node.clone(), base.to_string()));
+            ranks
+                || RegressionMetricKind::from_name(base).is_none_or(|metric| {
+                    RegressionMetricKind::resolve_for_prediction_kind(
+                        base,
+                        metric.objective(),
+                        *kind,
+                    )
                     .is_ok()
-            })
+                })
         });
     }
 }
@@ -787,8 +797,9 @@ pub(crate) fn apply_result_scoring(
     Ok(())
 }
 
-/// The probability metrics by which the consumers of `producer` rank or weight its predictions.
-fn ranking_probability_metrics(plan: &ExecutionPlan, producer: &NodeId) -> BTreeSet<&'static str> {
+/// The metrics by which the consumers of `producer` rank or weight its predictions. A selection
+/// without a metric uses `rmse`.
+fn ranking_metrics(plan: &ExecutionPlan, producer: &NodeId) -> BTreeSet<&'static str> {
     let graph = &plan.graph_plan.graph;
     let consumers = graph
         .edges
@@ -804,37 +815,79 @@ fn ranking_probability_metrics(plan: &ExecutionPlan, producer: &NodeId) -> BTree
             let selectors = node
                 .metadata
                 .get("selectors")
-                .and_then(serde_json::Value::as_array);
-            selectors
+                .and_then(serde_json::Value::as_array)
                 .into_iter()
                 .flatten()
-                .filter_map(|selector| selector.get("metric"))
-                .chain(node.metadata.get("stacking_test_metric"))
+                .filter_map(|selector| {
+                    let field = |name| selector.get(name).filter(|value| !value.is_null());
+                    let ranks = field("select").is_some_and(|select| select != "all")
+                        || field("aggregate").is_some_and(|mode| mode == "weighted_mean");
+                    let metric = field("metric").and_then(serde_json::Value::as_str);
+                    metric.or(ranks.then_some("rmse"))
+                });
+            let fold = node
+                .metadata
+                .get("stacking_test_aggregation")
+                .and_then(serde_json::Value::as_str)
+                .filter(|mode| matches!(*mode, "best" | "weighted"))
+                .map(|_| "rmse");
+            let test = node
+                .metadata
+                .get("stacking_test_metric")
+                .and_then(serde_json::Value::as_str)
+                .or(fold);
+            selectors.chain(test).collect::<Vec<_>>()
         })
-        .filter_map(serde_json::Value::as_str)
         .filter_map(crate::metrics::describe_score_metric)
-        .filter(|metric| {
-            metric.diagnostic_operand == Some(crate::metrics::ValidationOperand::Probabilities)
-        })
         .map(|metric| metric.canonical_name)
         .collect()
 }
 
-/// Add the probability scores that a stack needs to the validation reports of one classifier. A
-/// score that is undefined in a fold stays absent, and the selection then refuses the metric.
-pub(crate) fn add_ranking_probability_scores(
+/// Add the scores that a stack ranks by to the validation reports of one model. The report of a
+/// classifier holds class metrics only: numeric errors are then those of its class numbers, and
+/// probability metrics need its distributions. A score that is undefined in a fold stays absent,
+/// and the selection then refuses the metric.
+pub(crate) fn add_ranking_scores(
     plan: &ExecutionPlan,
     result: &NodeResult,
+    kinds: &mut TrainingScoreKinds,
     reports: &mut [RegressionMetricReport],
-) {
-    let metrics = ranking_probability_metrics(plan, &result.node_id);
+) -> Result<()> {
+    let metrics = ranking_metrics(plan, &result.node_id);
     if metrics.is_empty() {
-        return;
+        return Ok(());
     }
+    kinds.ranking.extend(
+        metrics
+            .iter()
+            .map(|metric| (result.node_id.clone(), (*metric).to_string())),
+    );
     for report in reports.iter_mut().filter(|report| {
         report.partition == PredictionPartition::Validation
             && report.level == PredictionLevel::Sample
     }) {
+        let numeric = metrics
+            .iter()
+            .filter(|metric| !report.metrics.contains_key(**metric))
+            .filter_map(|metric| RegressionMetricKind::from_name(metric))
+            .collect::<Vec<_>>();
+        let scored = result.predictions.iter().find(|block| {
+            block.producer_node == report.producer_node
+                && block.producer_port == report.producer_port
+                && block.partition == report.partition
+                && block.fold_id == report.fold_id
+        });
+        if let (false, Some(block)) = (numeric.is_empty(), scored) {
+            if let Some(targets) = result
+                .regression_targets
+                .iter()
+                .find(|targets| sample_targets_match_block(block, targets))
+            {
+                report
+                    .metrics
+                    .extend(score_regression_prediction_block(block, targets, &numeric)?.metrics);
+            }
+        }
         let attested = result
             .classification_probabilities
             .iter()
@@ -889,6 +942,7 @@ pub(crate) fn add_ranking_probability_scores(
             }
         }
     }
+    Ok(())
 }
 
 pub(crate) fn apply_result_prediction_aggregation(

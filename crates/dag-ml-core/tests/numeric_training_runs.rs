@@ -6,7 +6,7 @@
 //! sets of the folds are computed here from the declared split, not from what
 //! the runtime delivers.
 
-use dag_ml_core::cv_refit::{compile_cv_refit_campaign, execute_cv_refit};
+use dag_ml_core::cv_refit::{compile_cv_refit_campaign, execute_cv_refit, CvRefitCampaign};
 use dag_ml_core::*;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -326,8 +326,10 @@ impl Operator {
             .iter()
             .map(|id| design(&fit_rows[id]))
             .collect::<Vec<_>>();
-        // A classifier learns whether the target is positive and predicts a probability.
+        // A classifier learns whether the target is positive and predicts a probability, or the
+        // class itself.
         let classify = params.contains_key("classify");
+        let decide = params.get("classify") == Some(&json!("label"));
         let observed = |id: &SampleId| match self.target(id) {
             target if classify => f64::from(target > 0.0),
             target => target,
@@ -376,7 +378,7 @@ impl Operator {
                 (scope.clone(), name.clone()),
                 ids.iter().cloned().zip(values.clone()).collect(),
             );
-            if classify && partition == PredictionPartition::Validation {
+            if decide || classify && partition == PredictionPartition::Validation {
                 let distribution = |row: &Vec<f64>| vec![1.0 - row[0], row[0]];
                 result
                     .classification_probabilities
@@ -388,9 +390,15 @@ impl Operator {
                         sample_ids: ids.clone(),
                         class_labels: vec![0.0, 1.0],
                         values: values.iter().map(distribution).collect(),
-                        point_is_class_label: false,
+                        point_is_class_label: decide,
                     });
             }
+            let values = if decide {
+                let label = |row: &Vec<f64>| vec![f64::from(row[0] > 0.5)];
+                values.iter().map(label).collect()
+            } else {
+                values
+            };
             result.predictions.push(PredictionBlock {
                 prediction_id: Some(format!("{}:{name}", result.lineage.record_id)),
                 producer_node: node.node_id.clone(),
@@ -664,7 +672,14 @@ struct Run {
 
 /// Train, then refit the `top_k` best variants.
 fn execute(recipe: &str, world: &World, top_k: usize) -> Result<(Arc<Lab>, Value)> {
-    let campaign = compile_cv_refit_campaign(recipe, envelope(), &manifests())?;
+    run(
+        compile_cv_refit_campaign(recipe, envelope(), &manifests())?,
+        world,
+        top_k,
+    )
+}
+
+fn run(campaign: CvRefitCampaign, world: &World, top_k: usize) -> Result<(Arc<Lab>, Value)> {
     let lab = Arc::new(Lab::default());
     let mut controllers = RuntimeControllerRegistry::new();
     for kind in ["transform", "augmentation", "mixed_join", "model"] {
@@ -938,31 +953,97 @@ fn a_weighted_mean_needs_the_validation_score_of_every_model() {
     );
 }
 
+/// The best of two models `c1` and `c2`, chosen by `metric` for a final model.
+fn selecting_stack(metric: &str, classify: Value, columns: [Value; 2]) -> String {
+    let model = |id: &str, columns: &Value| {
+        let mut params = json!({"columns": columns, "alpha": 0.1});
+        if !classify.is_null() {
+            params["classify"] = classify.clone();
+        }
+        json!({"kind": "model", "id": id, "operator": {"type": "Ridge"}, "params": params})
+    };
+    recipe(
+        json!([
+            {"kind": "branch", "mode": "duplication", "branches": [
+                {"id": "p", "metadata": {"retain_model_predictions": true},
+                 "steps": [model("model:c1", &columns[0]), model("model:c2", &columns[1])]},
+                {"id": "q", "steps": [model("model:c0", &json!([0]))]}]},
+            {"kind": "merge_model", "id": "model:final", "operator": {"type": "Ridge"},
+             "params": {"alpha": 0.2}, "include_original_data": false,
+             "merge_mode": "predictions",
+             "selectors": [{"branch": "p", "select": "best", "metric": metric}],
+             "metadata": {"stacking_oof_execution": "nested_oof_v1",
+                          "stacking_refit_oof": "partitioned_inner_v1"}}
+        ]),
+        &["model:c1", "model:c2", "model:c0"],
+    )
+}
+
+/// The final model reads the expected producer in each outer fold.
+fn assert_selected(lab: &Lab, expected: [&str; 3], context: &str) {
+    let fits = lab.fits.lock().unwrap();
+    for (fold, model) in ["fold0", "fold1", "fold2"].into_iter().zip(expected) {
+        let (_, fit) = fits
+            .iter()
+            .find(|((phase, node, _, id), _)| {
+                *phase == Phase::FitCv
+                    && node.as_str() == "model:final"
+                    && id.as_ref().is_some_and(|id| id.as_str() == fold)
+            })
+            .unwrap();
+        assert_eq!(fit.columns, [model], "{context} in {fold}");
+    }
+}
+
+/// A recipe must name the metric of a selection. A compiled graph may leave it out: DAG-ML then ranks
+/// by `rmse`, for classifiers by the error of their class numbers, as in version 0.12.1.
+#[test]
+fn a_stack_without_a_metric_ranks_classifiers_by_rmse() {
+    // The mean RMSE of the labels in the two inner folds, computed with scikit-learn. Model `c1`
+    // reads column 1: 0.7866 in each outer fold. Model `c2` reads column 2: 0.5, 0.8660, 0.8660.
+    let expected = ["model:c2", "model:c1", "model:c1"];
+    let recipe = selecting_stack("rmse", json!("label"), [json!([1]), json!([2])]);
+    for named in [true, false] {
+        let mut campaign = compile_cv_refit_campaign(&recipe, envelope(), &manifests()).unwrap();
+        if !named {
+            let graph = &mut campaign.plan.graph_plan.graph;
+            let last = graph
+                .nodes
+                .iter_mut()
+                .find(|node| node.id.as_str() == "model:final")
+                .unwrap();
+            let selector = last.metadata.get_mut("selectors").unwrap()[0]
+                .as_object_mut()
+                .unwrap();
+            assert_eq!(selector.remove("metric"), Some(json!("rmse")));
+            campaign.plan.graph_fingerprint = stable_json_fingerprint(graph).unwrap();
+        }
+        let (lab, payload) = run(campaign, &World::new(), 1).unwrap();
+        assert_selected(&lab, expected, "rmse of the labels");
+        // A saved run repeats the selection, so its reports keep the metric.
+        let kept = payload["scores"]["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|report| {
+                report["producer_node"] == "model:c1"
+                    && report["partition"] == "validation"
+                    && report["fold_id"] != "avg"
+            })
+            .collect::<Vec<_>>();
+        assert!(!kept.is_empty());
+        for report in kept {
+            assert!(report["metrics"]["rmse"].is_f64(), "{report}");
+            assert!(report["metrics"]["accuracy"].is_f64(), "{report}");
+        }
+    }
+}
+
 #[test]
 fn a_stack_selects_its_classifiers_by_auc_or_log_loss() {
     let recipe = |metric: &str, classify: bool| {
-        let model = |id: &str, columns: Value| {
-            let mut params = json!({"columns": columns, "alpha": 0.1});
-            if classify {
-                params["classify"] = json!(true);
-            }
-            json!({"kind": "model", "id": id, "operator": {"type": "Ridge"}, "params": params})
-        };
-        recipe(
-            json!([
-                {"kind": "branch", "mode": "duplication", "branches": [
-                    {"id": "p", "metadata": {"retain_model_predictions": true},
-                     "steps": [model("model:c1", json!([1, 2])), model("model:c2", json!([2]))]},
-                    {"id": "q", "steps": [model("model:c0", json!([0]))]}]},
-                {"kind": "merge_model", "id": "model:final", "operator": {"type": "Ridge"},
-                 "params": {"alpha": 0.2}, "include_original_data": false,
-                 "merge_mode": "predictions",
-                 "selectors": [{"branch": "p", "select": "best", "metric": metric}],
-                 "metadata": {"stacking_oof_execution": "nested_oof_v1",
-                              "stacking_refit_oof": "partitioned_inner_v1"}}
-            ]),
-            &["model:c1", "model:c2", "model:c0"],
-        )
+        let classify = if classify { json!(true) } else { Value::Null };
+        selecting_stack(metric, classify, [json!([1, 2]), json!([2])])
     };
     // The best mean validation score of the inner folds, computed with scikit-learn. The first
     // declared model is rarely the answer, and the two metrics differ in `fold2`.
@@ -971,18 +1052,7 @@ fn a_stack_selects_its_classifiers_by_auc_or_log_loss() {
         ("log_loss", ["model:c2", "model:c2", "model:c2"]),
     ] {
         let (lab, _) = execute(&recipe(metric, true), &World::new(), 1).unwrap();
-        let fits = lab.fits.lock().unwrap();
-        for (fold, model) in ["fold0", "fold1", "fold2"].into_iter().zip(expected) {
-            let (_, fit) = fits
-                .iter()
-                .find(|((phase, node, _, id), _)| {
-                    *phase == Phase::FitCv
-                        && node.as_str() == "model:final"
-                        && id.as_ref().is_some_and(|id| id.as_str() == fold)
-                })
-                .unwrap();
-            assert_eq!(fit.columns, [model], "{metric} in {fold}");
-        }
+        assert_selected(&lab, expected, metric);
         // Without probabilities the metric cannot be computed, and no model is chosen by default.
         let error = execute(&recipe(metric, false), &World::new(), 1)
             .err()

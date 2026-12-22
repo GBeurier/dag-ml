@@ -214,7 +214,12 @@ fn collect_result_scores(
         &mut ctx.score_collector,
         &mut ctx.regression_target_records,
     )?;
-    add_ranking_probability_scores(plan, result, &mut ctx.score_collector[scored..]);
+    add_ranking_scores(
+        plan,
+        result,
+        &mut ctx.training_score_kinds,
+        &mut ctx.score_collector[scored..],
+    )?;
     ctx.classification_probability_blocks
         .extend(result.classification_probabilities.iter().cloned());
     Ok(())
