@@ -310,24 +310,150 @@ pub(crate) fn reassemble_branch_merge_off_fold(
         .iter()
         .find(|node| node.id == node_plan.node_id)
         .and_then(|node| node.metadata.get("refit_prediction_partition"));
-    if declared_partition.is_some_and(|value| !matches!(value.as_str(), Some("test" | "final"))) {
-        return Err(DagMlError::RuntimeValidation(
-            "native merge refit_prediction_partition must be test or final".to_string(),
-        ));
-    }
-    let final_refit = scope.phase == Phase::Refit
-        && declared_partition.and_then(serde_json::Value::as_str) == Some("final");
-    // The phase pins EXACTLY which off-fold partition to consume: REFIT predicts
-    // the held-out test set (`Test`), PREDICT new data (`Final`). Filtering by the
-    // phase-expected partition (not just "non-Validation") keeps a stale `Final`
-    // (from a prior REFIT/PREDICT in the same context) or any `Train` block out of
-    // a REFIT merge, and lets a PREDICT-after-REFIT in one context pick `Final`
-    // cleanly without tripping the multi-block "mixes variants" guard.
-    let expected_partition = if final_refit {
-        PredictionPartition::Final
-    } else {
-        expected_off_fold_partition(scope.phase)
+    let (fitted, both) = match declared_partition.map(serde_json::Value::as_str) {
+        None | Some(Some("test")) => (false, false),
+        Some(Some("final")) => (true, false),
+        Some(Some("final_and_test")) if reduction == MergeReduction::Concat && node_plan.output_nodes.is_empty() => (true, true),
+        _ => return Err(DagMlError::RuntimeValidation(
+            "native merge refit_prediction_partition must be test, final, or final_and_test for terminal concat".to_string(),
+        )),
     };
+    let explicit_refit = scope.phase == Phase::Refit && fitted;
+    let assemble = |partition| {
+        merge_off_fold_partition(
+            plan,
+            node_plan,
+            ctx,
+            scope,
+            reduction,
+            phase_results,
+            partition,
+        )
+    };
+    let Some(MergedPartition {
+        mut predictions,
+        mut regression_targets,
+    }) = assemble(
+        (explicit_refit || (both && scope.phase == Phase::Predict))
+            .then_some(PredictionPartition::Final),
+    )?
+    else {
+        return Ok(None);
+    };
+    // A fitted concat can report both resubstitution and held-out predictions
+    // without fitting the branches again. Keep the two scoring cohorts disjoint.
+    if explicit_refit && both {
+        if let Some(test) = assemble(Some(PredictionPartition::Test))? {
+            let fitted: BTreeSet<_> = predictions[0].sample_ids.iter().collect();
+            if test.predictions[0]
+                .sample_ids
+                .iter()
+                .any(|id| fitted.contains(id))
+            {
+                return Err(DagMlError::RuntimeValidation(
+                    "concat REFIT training and test samples overlap".to_string(),
+                ));
+            }
+            predictions.extend(test.predictions);
+            regression_targets.extend(test.regression_targets);
+        }
+    }
+
+    // Lineage links every contributing branch (for this variant, off-fold).
+    let branch_inputs: BTreeSet<&NodeId> = node_plan.input_nodes.iter().collect();
+    let mut input_lineage: Vec<LineageId> = Vec::new();
+    let mut link = |record: &LineageRecord| {
+        if branch_inputs.contains(&record.node_id)
+            && record.phase == scope.phase
+            && record.fold_id.is_none()
+            && record.variant_id == variant_id
+        {
+            input_lineage.push(record.record_id.clone());
+        }
+    };
+    if both {
+        for result in phase_results {
+            link(&result.lineage);
+        }
+    } else {
+        for record in ctx.lineage.records() {
+            link(record);
+        }
+    }
+
+    let variant_suffix = variant_id
+        .as_ref()
+        .map(|variant| format!(":{variant}"))
+        .unwrap_or_default();
+    let phase_label = scope.phase.as_str();
+    let lineage = LineageRecord {
+        record_id: LineageId::new(format!(
+            "lineage:{}:{phase_label}{variant_suffix}",
+            node_plan.node_id
+        ))?,
+        run_id: ctx.run_id.clone(),
+        node_id: node_plan.node_id.clone(),
+        phase: scope.phase,
+        controller_id: node_plan.controller_id.clone(),
+        controller_version: node_plan.controller_version.clone(),
+        variant_id,
+        fold_id: None,
+        branch_path: Vec::new(),
+        input_lineage,
+        artifact_refs: Vec::new(),
+        params_fingerprint: node_plan.params_fingerprint.clone(),
+        data_model_shape_fingerprint: None,
+        aggregation_policy_fingerprint: None,
+        seed: None,
+        unsafe_flags: BTreeSet::new(),
+        metrics: BTreeMap::new(),
+        loss_attestations: Vec::new(),
+        early_stopping_records: Vec::new(),
+        fit_observation: None,
+        target_domain: None,
+    };
+
+    Ok(Some(NodeResult {
+        schema_version: None,
+        classification_probabilities: Vec::new(),
+        consumed_data_views: std::collections::BTreeMap::new(),
+        node_id: node_plan.node_id.clone(),
+        outputs: BTreeMap::new(),
+        predictions,
+        observation_predictions: Vec::new(),
+        aggregated_predictions: Vec::new(),
+        explanations: Vec::new(),
+        shape_deltas: Vec::new(),
+        artifacts: Vec::new(),
+        artifact_handles: BTreeMap::new(),
+        fit_influence_diagnostics: Vec::new(),
+        regression_targets,
+        procedure_results: Vec::new(),
+        operator_elapsed_ns: None,
+        lineage,
+    }))
+}
+
+struct MergedPartition {
+    predictions: Vec<PredictionBlock>,
+    regression_targets: Vec<RegressionTargetBlock>,
+}
+
+/// An explicit partition reads only the current invocation. Other
+/// profiles use the phase's off-fold store, as before.
+fn merge_off_fold_partition(
+    plan: &ExecutionPlan,
+    node_plan: &NodePlan,
+    ctx: &RunContext,
+    scope: &PhaseScope,
+    reduction: MergeReduction,
+    phase_results: &[NodeResult],
+    current: Option<PredictionPartition>,
+) -> Result<Option<MergedPartition>> {
+    let variant_id = scope.variant_id.clone();
+    let final_refit = scope.phase == Phase::Refit && current == Some(PredictionPartition::Final);
+    let current_only = current.is_some();
+    let expected_partition = current.unwrap_or_else(|| expected_off_fold_partition(scope.phase));
 
     // Gather each branch's off-fold (test / predict) block: `fold_id == None`,
     // partition == the phase-expected partition, scoped to the active variant. A
@@ -343,19 +469,17 @@ pub(crate) fn reassemble_branch_merge_off_fold(
         let edge = native_merge_prediction_edge(plan, node_plan, branch_id)?;
         // The explicit fitted-output profile reads this invocation's REFIT
         // results, never Final blocks left by an earlier PREDICT in the store.
-        let current_refits = phase_results.iter().filter(|result| {
+        let current_results = phase_results.iter().filter(|result| {
             result.node_id == *branch_id
-                && result.lineage.phase == Phase::Refit
+                && result.lineage.phase == scope.phase
                 && result.lineage.variant_id == variant_id
                 && result.lineage.fold_id.is_none()
         });
-        let blocks: Vec<&PredictionBlock> = if final_refit {
-            current_refits
+        let blocks: Vec<&PredictionBlock> = if current_only {
+            current_results
                 .clone()
                 .flat_map(|result| &result.predictions)
-                .filter(|block| {
-                    block.partition == PredictionPartition::Final && block.fold_id.is_none()
-                })
+                .filter(|block| block.partition == expected_partition && block.fold_id.is_none())
                 .collect()
         } else {
             ctx.prediction_store
@@ -457,11 +581,11 @@ pub(crate) fn reassemble_branch_merge_off_fold(
             }
             Ok(())
         };
-        if final_refit {
+        if current_only {
             // A Final prediction can also belong to a previous PREDICT phase.
             // Pair only current REFIT evidence, with the same identity check
             // as scoring. A branch without observed targets stays unscored.
-            for targets in current_refits
+            for targets in current_results
                 .flat_map(|result| &result.regression_targets)
                 .filter(|targets| sample_targets_match_block(block, targets))
             {
@@ -535,27 +659,19 @@ pub(crate) fn reassemble_branch_merge_off_fold(
     .into_iter()
     .collect();
 
-    // Lineage links every contributing branch (for this variant, off-fold).
-    let branch_inputs: BTreeSet<&NodeId> = node_plan.input_nodes.iter().collect();
-    let mut input_lineage: Vec<LineageId> = Vec::new();
-    for record in ctx.lineage.records() {
-        if branch_inputs.contains(&record.node_id)
-            && record.phase == scope.phase
-            && record.fold_id.is_none()
-            && record.variant_id == variant_id
-        {
-            input_lineage.push(record.record_id.clone());
-        }
-    }
-
     let variant_suffix = variant_id
         .as_ref()
         .map(|variant| format!(":{variant}"))
         .unwrap_or_default();
     let phase_label = scope.phase.as_str();
+    let suffix = if current_only && partition == PredictionPartition::Test {
+        ":test"
+    } else {
+        ""
+    };
     let merged = PredictionBlock {
         prediction_id: Some(format!(
-            "merge:{}:{phase_label}{variant_suffix}",
+            "merge:{}:{phase_label}{variant_suffix}{suffix}",
             node_plan.node_id
         )),
         producer_node: node_plan.node_id.clone(),
@@ -568,53 +684,11 @@ pub(crate) fn reassemble_branch_merge_off_fold(
     };
     merged.validate_content()?;
 
-    let lineage = LineageRecord {
-        record_id: LineageId::new(format!(
-            "lineage:{}:{phase_label}{variant_suffix}",
-            node_plan.node_id
-        ))?,
-        run_id: ctx.run_id.clone(),
-        node_id: node_plan.node_id.clone(),
-        phase: scope.phase,
-        controller_id: node_plan.controller_id.clone(),
-        controller_version: node_plan.controller_version.clone(),
-        variant_id,
-        fold_id: None,
-        branch_path: Vec::new(),
-        input_lineage,
-        artifact_refs: Vec::new(),
-        params_fingerprint: node_plan.params_fingerprint.clone(),
-        data_model_shape_fingerprint: None,
-        aggregation_policy_fingerprint: None,
-        seed: None,
-        unsafe_flags: BTreeSet::new(),
-        metrics: BTreeMap::new(),
-        loss_attestations: Vec::new(),
-        early_stopping_records: Vec::new(),
-        fit_observation: None,
-        target_domain: None,
-    };
-
     let predictions =
         label_fusion_predictions(reduction, merged, &label_names, &regression_targets)?;
-    Ok(Some(NodeResult {
-        schema_version: None,
-        classification_probabilities: Vec::new(),
-        consumed_data_views: std::collections::BTreeMap::new(),
-        node_id: node_plan.node_id.clone(),
-        outputs: BTreeMap::new(),
+    Ok(Some(MergedPartition {
         predictions,
-        observation_predictions: Vec::new(),
-        aggregated_predictions: Vec::new(),
-        explanations: Vec::new(),
-        shape_deltas: Vec::new(),
-        artifacts: Vec::new(),
-        artifact_handles: BTreeMap::new(),
-        fit_influence_diagnostics: Vec::new(),
         regression_targets,
-        procedure_results: Vec::new(),
-        operator_elapsed_ns: None,
-        lineage,
     }))
 }
 

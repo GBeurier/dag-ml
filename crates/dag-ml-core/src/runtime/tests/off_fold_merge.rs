@@ -13,9 +13,21 @@ fn refit_capable_model_manifest(id: &str) -> ControllerManifest {
 /// FIT_CV + REFIT + PREDICT, so the base branch nodes also run off-fold (REFIT
 /// predicts the held-out test set). Used by the off-fold merge tests.
 fn refit_merge_plan_and_provider(plan_id: &str) -> (ExecutionPlan, InMemoryDataProvider) {
+    refit_concat_fixture(plan_id, None)
+}
+
+fn refit_concat_fixture(
+    plan_id: &str,
+    profile: Option<&str>,
+) -> (ExecutionPlan, InMemoryDataProvider) {
     let node_a = branch_model_node("model:site__A", "A");
     let node_b = branch_model_node("model:site__B", "B");
-    let merge = concat_merge_node("merge:sites", &["model:site__A", "model:site__B"]);
+    let mut merge = concat_merge_node("merge:sites", &["model:site__A", "model:site__B"]);
+    if let Some(profile) = profile {
+        merge
+            .metadata
+            .insert("refit_prediction_partition".into(), json!(profile));
+    }
     let graph = GraphSpec {
         id: format!("graph:{plan_id}"),
         interface: GraphInterface::default(),
@@ -87,12 +99,16 @@ fn refit_merge_plan_and_provider(plan_id: &str) -> (ExecutionPlan, InMemoryDataP
         .register(merge_controller_manifest("controller:merge"))
         .unwrap();
     let plan = build_execution_plan(plan_id, graph, campaign, &registry).unwrap();
-    let envelope = sample_relations_envelope(&[
+    let mut relations = vec![
         ("sample:1", "A"),
         ("sample:2", "B"),
         ("sample:3", "A"),
         ("sample:4", "B"),
-    ]);
+    ];
+    if profile == Some("final_and_test") {
+        relations.extend([("sample:5", "A"), ("sample:6", "B")]);
+    }
+    let envelope = sample_relations_envelope(&relations);
     let provider = InMemoryDataProvider::with_envelope(
         ControllerId::new("controller:data").unwrap(),
         envelope,
@@ -354,6 +370,231 @@ fn concat_merge_reassembles_and_scores_refit_test_predictions() {
         test_reports[0].metrics["rmse"].abs() < 1e-9,
         "offset 0 -> test RMSE 0"
     );
+}
+
+#[test]
+fn concat_merge_final_and_test_uses_current_refit_cohorts() {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Case {
+        Both,
+        SparseTest,
+        NoTest,
+        WrongFinal,
+        Overlap,
+    }
+
+    struct SplitRefitController {
+        inner: OffFoldScoringController,
+        case: Case,
+    }
+
+    impl RuntimeController for SplitRefitController {
+        fn controller_id(&self) -> &ControllerId {
+            self.inner.controller_id()
+        }
+
+        fn invoke(&self, task: &NodeTask) -> Result<NodeResult> {
+            let mut result = self.inner.invoke(task)?;
+            assert_eq!(task.phase, Phase::Refit);
+            let branch_b = task.node_plan.node_id.as_str() == "model:site__B";
+            let final_block = result.predictions.first_mut().unwrap();
+            final_block.partition = if branch_b && self.case == Case::WrongFinal {
+                PredictionPartition::Train
+            } else {
+                PredictionPartition::Final
+            };
+            // Both the Final and held-out Test truth is independently identifiable by sample ID.
+            if self.case != Case::NoTest && !(self.case == Case::SparseTest && branch_b) {
+                let (sample, truth) = match (branch_b, self.case) {
+                    (false, _) => ("sample:5", 5.0),
+                    (true, Case::Overlap) => ("sample:1", 1.0),
+                    (true, _) => ("sample:6", 6.0),
+                };
+                let sample_id = SampleId::new(sample).unwrap();
+                let mut test = final_block.clone();
+                test.prediction_id = Some(format!("pred:{}:test", task.node_plan.node_id));
+                test.partition = PredictionPartition::Test;
+                test.sample_ids = vec![sample_id.clone()];
+                test.values = vec![vec![truth - 3.0]];
+                result.predictions.push(test);
+                let mut targets = result.regression_targets[0].clone();
+                targets.unit_ids = vec![crate::aggregation::PredictionUnitId::Sample(sample_id)];
+                targets.values = vec![vec![truth]];
+                result.regression_targets.push(targets);
+            }
+            Ok(result)
+        }
+    }
+
+    for case in [
+        Case::Both,
+        Case::SparseTest,
+        Case::NoTest,
+        Case::WrongFinal,
+        Case::Overlap,
+    ] {
+        let (plan, provider) =
+            refit_concat_fixture("plan:merge.final-and-test", Some("final_and_test"));
+        let merge_id = NodeId::new("merge:sites").unwrap();
+        let variant = plan.variants[0].variant_id.clone();
+        let mut controllers = RuntimeControllerRegistry::new();
+        controllers
+            .register(Box::new(SplitRefitController {
+                inner: OffFoldScoringController {
+                    id: ControllerId::new("controller:model").unwrap(),
+                    handle: 1,
+                    sample_sites: merge_sample_sites(),
+                    value_offset: 2.0,
+                },
+                case,
+            }))
+            .unwrap();
+        let mut ctx = RunContext::new(RunId::new("run:merge.final-and-test").unwrap(), Some(7));
+        let branch_b = NodeId::new("model:site__B").unwrap();
+
+        // Prior predictions and truth have the same branch and cohort identities.
+        // They cannot satisfy missing current data or affect current measurements.
+        for (partition, ids) in [
+            (PredictionPartition::Final, vec!["sample:2", "sample:4"]),
+            (PredictionPartition::Test, vec!["sample:6"]),
+        ] {
+            let sample_ids = ids
+                .into_iter()
+                .map(|id| SampleId::new(id).unwrap())
+                .collect::<Vec<_>>();
+            ctx.regression_target_records
+                .push(crate::metrics::RegressionTargetRecord {
+                    producer_node: branch_b.clone(),
+                    producer_port: None,
+                    variant_id: Some(variant.clone()),
+                    partition: partition.clone(),
+                    fold_id: None,
+                    block: crate::metrics::RegressionTargetBlock {
+                        validity_masks: None,
+                        level: PredictionLevel::Sample,
+                        unit_ids: sample_ids
+                            .iter()
+                            .cloned()
+                            .map(crate::aggregation::PredictionUnitId::Sample)
+                            .collect(),
+                        values: vec![vec![-99.0]; sample_ids.len()],
+                        target_names: vec!["y".into()],
+                    },
+                });
+            ctx.prediction_store
+                .append(PredictionBlock {
+                    prediction_id: Some(format!("stale:{partition:?}")),
+                    producer_node: branch_b.clone(),
+                    producer_port: None,
+                    partition,
+                    fold_id: None,
+                    values: vec![vec![999.0]; sample_ids.len()],
+                    sample_ids,
+                    target_names: vec!["y".into()],
+                })
+                .unwrap();
+        }
+
+        let execution = SequentialScheduler.execute_campaign_phase_with_data_provider(
+            &plan,
+            &controllers,
+            &provider,
+            &mut ctx,
+            Phase::Refit,
+        );
+        if matches!(case, Case::WrongFinal | Case::Overlap) {
+            let error = execution.unwrap_err().to_string();
+            assert!(
+                match case {
+                    Case::WrongFinal =>
+                        error.contains("Final") && error.contains(branch_b.as_str()),
+                    _ => error.contains("overlap") || error.contains("disjoint"),
+                },
+                "{case:?}: {error}"
+            );
+            assert!(ctx
+                .prediction_store
+                .blocks()
+                .iter()
+                .all(|block| block.producer_node != merge_id));
+            continue;
+        }
+
+        let results = execution.unwrap();
+        let merged = results
+            .iter()
+            .filter(|result| result.node_id == merge_id)
+            .collect::<Vec<_>>();
+        assert_eq!(merged.len(), 1);
+        let merged = merged[0];
+        assert_eq!(merged.lineage.phase, Phase::Refit);
+        assert_eq!(merged.lineage.variant_id.as_ref(), Some(&variant));
+        assert!(merged.lineage.fold_id.is_none());
+        let input_lineage = results
+            .iter()
+            .filter(|result| result.node_id != merge_id)
+            .map(|result| &result.lineage.record_id)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(input_lineage.len(), 2);
+        assert_eq!(
+            merged.lineage.input_lineage.iter().collect::<BTreeSet<_>>(),
+            input_lineage
+        );
+        let reports = ctx
+            .score_collector
+            .iter()
+            .filter(|report| report.producer_node == merge_id)
+            .collect::<Vec<_>>();
+
+        let test_ids: &[&str] = match case {
+            Case::Both => &["sample:5", "sample:6"],
+            Case::SparseTest => &["sample:5"],
+            _ => &[],
+        };
+        let expected = [
+            (
+                PredictionPartition::Final,
+                &["sample:1", "sample:2", "sample:3", "sample:4"][..],
+                2.0_f64,
+            ),
+            (PredictionPartition::Test, test_ids, -3.0),
+        ];
+        let count = if test_ids.is_empty() { 1 } else { 2 };
+        assert_eq!(merged.predictions.len(), count);
+        assert_eq!(reports.len(), count);
+        let mut prediction_ids = BTreeSet::new();
+        for (partition, ids, offset) in expected.into_iter().filter(|(_, ids, _)| !ids.is_empty()) {
+            let block = merged
+                .predictions
+                .iter()
+                .find(|block| block.partition == partition)
+                .unwrap();
+            let report = reports
+                .iter()
+                .find(|report| report.partition == partition)
+                .unwrap();
+            assert!(block.fold_id.is_none());
+            assert!(prediction_ids.insert(block.prediction_id.as_ref().unwrap()));
+            assert_eq!(&report.prediction_id, &block.prediction_id);
+            assert_eq!(report.variant_id.as_ref(), Some(&variant));
+            assert_eq!(report.row_count, ids.len());
+            assert_eq!(report.metrics["rmse"], offset.abs());
+            assert_eq!(
+                block
+                    .sample_ids
+                    .iter()
+                    .map(|id| id.as_str())
+                    .collect::<Vec<_>>(),
+                ids
+            );
+            for (id, value) in ids.iter().zip(&block.values) {
+                assert_eq!(
+                    value.as_slice(),
+                    &[ScoringBranchController::y_true(id) + offset]
+                );
+            }
+        }
+    }
 }
 
 fn fusion_refit_fixture(final_profile: bool) -> (ExecutionPlan, InMemoryDataProvider) {
