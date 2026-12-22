@@ -131,6 +131,7 @@ impl CompatDslLowerer {
         path: &str,
     ) -> Result<Vec<PipelineDslStep>> {
         let mut canonical_values = values.to_vec();
+        name_merged_branch_positions(&mut canonical_values);
         for value in &mut canonical_values {
             value.sort_all_objects();
         }
@@ -860,7 +861,6 @@ impl CompatDslLowerer {
             _ => None,
         };
         let next = next_step_index(values, index);
-        refuse_positions_of_named_branches(object, &values[..index], &current_path)?;
         let merge = compat_merge(object, branch, next.is_some(), &current_path)?;
         let next_model = next.filter(|next| {
             matches!(

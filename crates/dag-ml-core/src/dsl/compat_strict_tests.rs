@@ -632,10 +632,11 @@ fn merge_reads_the_original_data_only_on_request() {
 
 #[test]
 fn a_mixed_merge_reads_the_branches_that_it_names() {
+    // The first branch is `z`: a position follows the written order, not the names.
     let recipe = |merge: serde_json::Value| {
         json!([
             {"branch": {
-                "a": ["Detrend", {"model": "PLSRegression"}],
+                "z": ["Detrend", {"model": "PLSRegression"}],
                 "b": ["MSC", {"model": "Ridge"}],
                 "c": ["SNV"]
             }},
@@ -645,18 +646,18 @@ fn a_mixed_merge_reads_the_branches_that_it_names() {
     };
     for (merge, expected) in [
         (
-            json!({"predictions": ["a"], "features": ["c"]}),
+            json!({"predictions": [0], "features": [2]}),
             vec!["data SNV", "prediction PLSRegression"],
         ),
         (
-            json!({"predictions": ["b"], "features": ["a", "c"]}),
+            json!({"predictions": ["b"], "features": ["z", "c"]}),
             vec!["data Detrend", "data SNV", "prediction Ridge"],
         ),
         (
-            json!({"predictions": ["b"], "features": "all"}),
+            json!({"predictions": [1], "features": "all"}),
             vec!["data Detrend", "data MSC", "data SNV", "prediction Ridge"],
         ),
-        (json!({"features": ["b"]}), vec!["data MSC"]),
+        (json!({"features": [1]}), vec!["data MSC"]),
     ] {
         let compiled = compile(recipe(merge.clone()));
         let join = compiled
@@ -666,30 +667,25 @@ fn a_mixed_merge_reads_the_branches_that_it_names() {
             .find(|node| matches!(node.kind, NodeKind::MixedJoin | NodeKind::FeatureJoin))
             .unwrap();
         assert_eq!(inputs(&compiled.graph, &join.id), expected, "{merge}");
+        // The same steps inside a branch.
+        let nested = compile(json!([{"branch": {"outer": recipe(merge.clone())}}]));
+        let join = nested
+            .graph
+            .nodes
+            .iter()
+            .find(|node| matches!(node.kind, NodeKind::MixedJoin | NodeKind::FeatureJoin))
+            .unwrap();
+        assert_eq!(inputs(&nested.graph, &join.id), expected, "nested {merge}");
     }
     for merge in [
-        json!({"predictions": ["a"], "features": ["d"]}),
+        json!({"predictions": [0], "features": [3]}),
+        json!({"predictions": [0], "features": ["d"]}),
         json!({"predictions": [true]}),
-        json!({"predictions": ["a"], "aggregate": "mean"}),
+        json!({"predictions": [0], "aggregate": "mean"}),
         json!({"mode": "predictions", "features": "all"}),
         json!({}),
     ] {
         assert!(parse(recipe(merge.clone())).is_err(), "{merge}");
-    }
-    // The keys of a JSON object have no reliable order, so `2` could be any of them.
-    for (merge, key) in [
-        (json!({"predictions": ["a"], "features": [2]}), "features"),
-        (
-            json!({"predictions": [{"branch": 0, "select": "best"}]}),
-            "predictions",
-        ),
-    ] {
-        assert_refused(
-            recipe(merge),
-            "pipeline[1].merge",
-            key,
-            CompatDslRefusalReason::UnconsumedKey,
-        );
     }
 }
 
@@ -750,7 +746,7 @@ fn a_prediction_merge_keeps_its_selection() {
 
 #[test]
 fn a_merge_never_drops_a_branch_or_its_output() {
-    // nirs4all 1.10.0 refuses this recipe too (MERGE-E011).
+    // A branch without a model has no prediction to give.
     let error = compile_error(json!([branches(), {"merge": "predictions"}, {"model": "Lasso"}]));
     assert!(
         error.contains("`choice1` has features and no model"),

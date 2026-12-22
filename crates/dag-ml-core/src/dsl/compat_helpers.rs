@@ -909,38 +909,53 @@ fn compat_merge_branches(
         ))),
     }
 }
-/// Refuse a merge that names a branch by its position when the branches are the keys of an object:
-/// their written order is not kept, so the position could mean another branch.
-pub(crate) fn refuse_positions_of_named_branches(
-    merge: &serde_json::Map<String, serde_json::Value>,
-    earlier: &[serde_json::Value],
-    path: &str,
-) -> Result<()> {
-    let named = earlier
-        .iter()
-        .rev()
-        .find_map(|step| step.get("branch"))
-        .and_then(serde_json::Value::as_object)
-        .is_some_and(|branches| branches.len() > 1);
-    let position = ["predictions", "features"].into_iter().find(|key| {
-        let items = match merge.get("merge").and_then(|merge| merge.get(key)) {
-            Some(serde_json::Value::Array(items)) => items.as_slice(),
-            Some(item) => std::slice::from_ref(item),
-            None => &[],
-        };
-        items
-            .iter()
-            .any(|item| item.get("branch").unwrap_or(item).is_number())
-    });
-    match position.filter(|_| named) {
-        Some(key) => Err(compat_refusal(
-            &format!("{path}.merge"),
-            key,
-            CompatDslRefusalReason::UnconsumedKey,
-            "a JSON object does not keep the order of its branches; refer to a named branch by its name"
-                .to_string(),
-        )),
-        None => Ok(()),
+/// Replace the positions in a merge of named branches by the branch names. A position follows the
+/// written order, which the lowering does not keep: it sorts the keys of every object.
+pub(crate) fn name_merged_branch_positions(values: &mut [serde_json::Value]) {
+    let mut names: Option<Vec<String>> = None;
+    for value in values {
+        if let Some(branches) = value.get("branch") {
+            names = branches
+                .as_object()
+                .filter(|branches| !branches.contains_key("branches"))
+                .map(|branches| branches.keys().cloned().collect());
+        }
+        let merge = value
+            .get_mut("merge")
+            .and_then(|merge| merge.as_object_mut());
+        if let (Some(names), Some(merge)) = (&names, merge) {
+            for key in ["predictions", "features"] {
+                let items = match merge.get_mut(key) {
+                    Some(serde_json::Value::Array(items)) => items.as_mut_slice(),
+                    Some(item) => std::slice::from_mut(item),
+                    None => continue,
+                };
+                for item in items {
+                    let reference = match item {
+                        serde_json::Value::Object(selection) => match selection.get_mut("branch") {
+                            Some(reference) => reference,
+                            None => continue,
+                        },
+                        reference => reference,
+                    };
+                    let position = reference.as_u64().and_then(|n| usize::try_from(n).ok());
+                    if let Some(name) = position.and_then(|position| names.get(position)) {
+                        *reference = name.clone().into();
+                    }
+                }
+            }
+        }
+        // Nested lists, while their objects still have the written order.
+        name_nested_branch_positions(value);
+    }
+}
+fn name_nested_branch_positions(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Array(values) => name_merged_branch_positions(values),
+        serde_json::Value::Object(object) => {
+            object.values_mut().for_each(name_nested_branch_positions)
+        }
+        _ => {}
     }
 }
 /// Resolve a branch position or name.
