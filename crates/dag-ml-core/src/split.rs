@@ -122,16 +122,11 @@ pub fn fold_set_from_split_result(
             metadata: BTreeMap::new(),
         });
     }
-    let groups = relations.split_blocks()?;
-    let fold_set = FoldSet {
+    let mut fold_set = FoldSet {
         id: task.split_id.clone(),
         sample_ids: task.sample_ids.clone(),
         folds,
-        sample_groups: task
-            .sample_ids
-            .iter()
-            .filter_map(|id| groups.get(id).map(|group| (id.clone(), group.clone())))
-            .collect(),
+        sample_groups: BTreeMap::new(),
         partition_mode: if validation_counts.iter().all(|count| *count == 1) {
             FoldPartitionMode::Partition
         } else {
@@ -142,12 +137,20 @@ pub fn fold_set_from_split_result(
     };
     // The declared-fold-set checks under the campaign and split policies:
     // duplicates, overlap, groups, origins, repetitions and relation coverage,
-    // whatever the controller returned.
+    // whatever the controller returned. The blocks come after them, so that a
+    // refusal names the declared relation and not the label of its block.
     crate::admit_fold_set(
         &fold_set,
         Some(relations),
         &[campaign_policy, &invocation.leakage_policy],
     )?;
+    let blocks = relations.split_blocks()?;
+    fold_set.sample_groups = task
+        .sample_ids
+        .iter()
+        .filter_map(|id| blocks.get(id).map(|block| (id.clone(), block.clone())))
+        .collect();
+    fold_set.validate()?;
     Ok(fold_set)
 }
 
@@ -509,6 +512,29 @@ mod tests {
             &invocation(),
         )
         .is_err());
+        // A unit that joins two declared groups: the message names the unit.
+        let mut united = relations(&["a", "b", "c", "d"]);
+        for row in [0, 1] {
+            united.records[row]
+                .metadata
+                .insert("independent_unit_id".into(), serde_json::json!("leaf"));
+        }
+        let split = |folds| {
+            fold_set_from_split_result(
+                &task(&united),
+                &folds,
+                &united,
+                &Default::default(),
+                &invocation(),
+            )
+        };
+        let error = split(result(&[(&[0, 2], &[1, 3])]))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("leaks independent unit `leaf`"), "{error}");
+        let labels = split(result(&[(&[0, 1], &[2, 3])])).unwrap().sample_groups;
+        let labels = labels.values().map(|l| l.as_str()).collect::<Vec<_>>();
+        assert_eq!(labels, ["a", "a", "c", "d"]);
         let plain = relations(&["", "", "", ""]);
         let task_plain = task(&plain);
         for bad in [
