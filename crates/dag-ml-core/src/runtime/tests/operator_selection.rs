@@ -1048,7 +1048,7 @@ fn select_best_operator_variant_from_models_enumerates_multiple_generators() {
     use crate::metrics::RegressionMetricKind;
 
     // Independent operator generators form a Cartesian product. No host targets
-    // means SELECT is off, so the run keeps its default variant.
+    // means SELECT is off, so the run has no winner.
     let (plan, model) = operator_select_union();
     let mut second = model.clone();
     second.generator_id = NodeId::new("generator:other").unwrap();

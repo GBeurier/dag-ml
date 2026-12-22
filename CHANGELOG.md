@@ -32,6 +32,12 @@ shapes, fitted attributes and the profile's exact encoding. The caller
 supplies inference. The default build has no protobuf dependency from
 this feature.
 
+### Class probabilities in replays
+
+Replay outcomes V3 carry the class probabilities that a classifier controller
+returns, in an optional `classification_probabilities` list. Replays of other
+models keep their bytes and fingerprints.
+
 ### Prediction and score references
 
 Multi-target binary classification can opt into pooled balanced accuracy,
@@ -129,8 +135,8 @@ Merges use exactly the branches and the data that the recipe declares:
   predictions. Earlier builds could fit this model on the original data.
 - Selections and lists of branches inside `merge` are kept or refused, never
   dropped. A merge that reads predictions refuses a branch without a model.
-  A merge refers to named branches by name: a position is refused, because a JSON
-  object does not keep the order of its keys.
+- A branch position in a merge follows the written order of the branches in every
+  host. It used to follow the sorted names of named branches.
 - Models and charts after an unmerged branch of transforms run in every branch.
 - A generator of transforms applies to every step that follows it.
 
@@ -151,6 +157,13 @@ class name. It used to assume that the last classes were missing, which gave a
 wrong average when another class was missing. Models without class names must
 now have every class. `weighted_mean` refuses a model that has no validation
 score for the declared metric instead of giving every model the same weight.
+
+A stack that selects its best models or folds refuses a metric that some
+candidate does not report in every fold. It used to keep the first declared
+model without a message, for example with `auc` or `log_loss`. These two metrics
+are now computed for classifiers that give their class probabilities, and each
+known metric ranks in its own direction. A sweep whose controllers return no
+targets is refused instead of training its first variant.
 
 ### Training requests from a DSL recipe
 

@@ -10,7 +10,9 @@ mod discovery;
 pub use discovery::*;
 
 mod population_report;
+mod probability;
 pub use population_report::*;
+pub(crate) use probability::probability_score;
 
 use std::collections::{BTreeMap, BTreeSet};
 

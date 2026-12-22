@@ -326,10 +326,12 @@ fn stacking_selection_ignores_test_scores_and_rejects_duplicate_producers() {
             "level": "sample", "row_count": 1, "target_width": 1, "metrics": {"rmse": 0.01}}]
     }))
     .unwrap();
-    assert_eq!(
-        request.selected_producer_nodes().unwrap(),
-        vec![NodeId::new("model:a").unwrap()]
-    );
+    // Neither a test score nor the declared order can replace a validation score.
+    assert!(request
+        .selected_producer_nodes()
+        .unwrap_err()
+        .to_string()
+        .contains("no validation `rmse` in every fold for model `model:a`"));
     request.producer_nodes.push(NodeId::new("model:a").unwrap());
     assert!(request
         .selected_producer_nodes()
@@ -386,11 +388,73 @@ fn stacking_best_fold_uses_validation_score_only_and_stable_ties() {
     assert_eq!(weights[1], weights[2]);
     assert!((weights.iter().sum::<f64>() - 1.0).abs() < 1e-12);
     request.metric = "r2".to_string();
-    assert_eq!(request.selected_fold_id().unwrap().as_str(), "fold:0");
+    for error in [
+        request.selected_fold_id().unwrap_err(),
+        request.normalized_weights().unwrap_err(),
+    ] {
+        assert!(error.to_string().contains("no validation `r2`"), "{error}");
+    }
+    request.metric = "rmse".to_string();
     request.fold_ids.push(FoldId::new("fold:0").unwrap());
     assert!(request
         .selected_fold_id()
         .unwrap_err()
         .to_string()
         .contains("distinct fold ids"));
+}
+
+#[test]
+fn stacking_selection_uses_the_direction_of_every_known_metric() {
+    let request = |metric: &str, scores: [Option<f64>; 2]| -> StackingProducerSelectionRequest {
+        let reports = ["model:a", "model:b"]
+            .into_iter()
+            .zip(scores)
+            .map(|(producer, score)| {
+                let mut metrics = json!({"balanced_accuracy": 0.5});
+                if let Some(score) = score {
+                    metrics[metric] = json!(score);
+                }
+                json!({"producer_node": producer, "partition": "validation",
+                       "fold_id": "fold:0", "level": "sample", "row_count": 1,
+                       "target_width": 1, "metrics": metrics})
+            })
+            .collect::<Vec<_>>();
+        serde_json::from_value(json!({
+            "producer_nodes": ["model:a", "model:b"], "select": "best", "metric": metric,
+            "fold_ids": ["fold:0"], "reports": reports
+        }))
+        .unwrap()
+    };
+    for (metric, winner) in [
+        ("roc_auc", "model:b"),
+        ("accuracy", "model:b"),
+        ("matthews_corrcoef", "model:b"),
+        ("log_loss", "model:a"),
+        ("mape", "model:a"),
+    ] {
+        let selected = request(metric, [Some(0.2), Some(0.9)]).selected_producer_nodes();
+        assert_eq!(
+            selected.unwrap(),
+            [NodeId::new(winner).unwrap()],
+            "{metric}"
+        );
+        for scores in [[None, Some(0.9)], [Some(0.2), None], [None, None]] {
+            for select in [
+                json!("best"),
+                json!({"top_k": 1}),
+                json!({"fold_candidates_top_k": 1}),
+            ] {
+                let mut request = request(metric, scores);
+                request.select = select;
+                assert!(request.selected_producer_nodes().is_err(), "{metric}");
+            }
+        }
+    }
+    // An unknown metric has no direction, and a signed bias ranks nothing.
+    for metric in ["custom", "bias"] {
+        let error = request(metric, [Some(0.2), Some(0.9)])
+            .selected_producer_nodes()
+            .unwrap_err();
+        assert!(error.to_string().contains("cannot rank"), "{error}");
+    }
 }

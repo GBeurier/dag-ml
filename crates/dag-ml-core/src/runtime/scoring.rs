@@ -787,6 +787,110 @@ pub(crate) fn apply_result_scoring(
     Ok(())
 }
 
+/// The probability metrics by which the consumers of `producer` rank or weight its predictions.
+fn ranking_probability_metrics(plan: &ExecutionPlan, producer: &NodeId) -> BTreeSet<&'static str> {
+    let graph = &plan.graph_plan.graph;
+    let consumers = graph
+        .edges
+        .iter()
+        .filter(|edge| edge.source.node_id == *producer)
+        .map(|edge| &edge.target.node_id)
+        .collect::<BTreeSet<_>>();
+    graph
+        .nodes
+        .iter()
+        .filter(|node| consumers.contains(&node.id))
+        .flat_map(|node| {
+            let selectors = node
+                .metadata
+                .get("selectors")
+                .and_then(serde_json::Value::as_array);
+            selectors
+                .into_iter()
+                .flatten()
+                .filter_map(|selector| selector.get("metric"))
+                .chain(node.metadata.get("stacking_test_metric"))
+        })
+        .filter_map(serde_json::Value::as_str)
+        .filter_map(crate::metrics::describe_score_metric)
+        .filter(|metric| {
+            metric.diagnostic_operand == Some(crate::metrics::ValidationOperand::Probabilities)
+        })
+        .map(|metric| metric.canonical_name)
+        .collect()
+}
+
+/// Add the probability scores that a stack needs to the validation reports of one classifier. A
+/// score that is undefined in a fold stays absent, and the selection then refuses the metric.
+pub(crate) fn add_ranking_probability_scores(
+    plan: &ExecutionPlan,
+    result: &NodeResult,
+    reports: &mut [RegressionMetricReport],
+) {
+    let metrics = ranking_probability_metrics(plan, &result.node_id);
+    if metrics.is_empty() {
+        return;
+    }
+    for report in reports.iter_mut().filter(|report| {
+        report.partition == PredictionPartition::Validation
+            && report.level == PredictionLevel::Sample
+    }) {
+        let attested = result
+            .classification_probabilities
+            .iter()
+            .find(|block| {
+                block.producer_node == report.producer_node
+                    && block.producer_port == report.producer_port
+                    && block.partition == report.partition
+                    && block.fold_id == report.fold_id
+            })
+            .map(|block| (block.class_labels.clone(), &block.sample_ids, &block.values));
+        // A signed classifier emits its distributions on a port of their own. Its labels are the
+        // positions of the class columns.
+        let signed = || {
+            result
+                .predictions
+                .iter()
+                .find(|block| {
+                    block.producer_node == report.producer_node
+                        && block.producer_port.as_deref() == Some("probabilities")
+                        && block.partition == report.partition
+                        && block.fold_id == report.fold_id
+                })
+                .map(|block| {
+                    let classes = (0..block.values.first().map_or(0, Vec::len)).map(|id| id as f64);
+                    (classes.collect(), &block.sample_ids, &block.values)
+                })
+        };
+        let Some((class_labels, sample_ids, values)) = attested.or_else(signed) else {
+            continue;
+        };
+        let observed = result
+            .regression_targets
+            .iter()
+            .filter(|targets| {
+                targets.level == PredictionLevel::Sample && targets.validity_masks.is_none()
+            })
+            .flat_map(|targets| targets.unit_ids.iter().zip(&targets.values))
+            .filter_map(|(unit, row)| match (unit, row.as_slice()) {
+                (PredictionUnitId::Sample(sample), [label]) => Some((sample, *label)),
+                _ => None,
+            })
+            .collect::<BTreeMap<_, _>>();
+        let rows = sample_ids
+            .iter()
+            .zip(values)
+            .map(|(sample, row)| Some((row.as_slice(), *observed.get(sample)?)))
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default();
+        for metric in &metrics {
+            if let Some(score) = crate::metrics::probability_score(metric, &class_labels, &rows) {
+                report.metrics.insert((*metric).to_string(), score);
+            }
+        }
+    }
+}
+
 pub(crate) fn apply_result_prediction_aggregation(
     plan: &ExecutionPlan,
     controllers: &RuntimeControllerRegistry,

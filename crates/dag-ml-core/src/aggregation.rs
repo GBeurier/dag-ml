@@ -3073,6 +3073,19 @@ mod tests {
         assert_eq!(asymmetric.sample_ids, vec![sid("s1"), sid("s2")]);
         assert!((asymmetric.values[1][1] - 0.7).abs() < 1e-12);
 
+        // Rows of a float32 estimator sum to 1 only in its own precision.
+        let single = [0.700_002_f32, 0.3].map(f64::from);
+        assert!((single.iter().sum::<f64>() - 1.0).abs() > 1e-6);
+        let fused = reduce_proba_mean_across_branches(
+            &[
+                branch("branch:b0", &[("s1", single)]),
+                branch("branch:b1", &[("s1", [0.5, 0.5])]),
+            ],
+            &merge,
+        )
+        .unwrap();
+        assert!((fused.values[0][0] - 0.6).abs() < 1e-5);
+
         // Rows that are not probability vectors are rejected.
         assert!(reduce_proba_mean_across_branches(
             &[branch("branch:b0", &[("s1", [0.8, 0.4])])],

@@ -868,7 +868,7 @@ pub(crate) fn rank_mixed_columns(
                         && r.partition == PredictionPartition::Validation
                         && r.level == PredictionLevel::Sample
                         && r.fold_id.as_ref().is_some_and(|id| folds.contains(id))
-                        && r.metrics.get(&metric).is_some_and(|v| v.is_finite())
+                        && reported_score(&r.metrics, &metric).is_some()
                 })
                 .collect::<Vec<_>>();
             if folds.is_empty()
@@ -1426,8 +1426,47 @@ pub struct StackingFoldSelectionRequest {
     pub reports: Vec<RegressionMetricReport>,
 }
 
+/// The direction in which a declared metric ranks models.
+fn ranking_objective(metric: &str) -> Result<crate::selection::MetricObjective> {
+    crate::metrics::describe_score_metric(metric)
+        .and_then(|descriptor| descriptor.objective)
+        .ok_or_else(|| {
+            DagMlError::RuntimeValidation(format!(
+                "stacking cannot rank models by `{metric}`: unsupported metric"
+            ))
+        })
+}
+
+/// The finite value of a declared metric, under its name or its canonical name.
+fn reported_score(metrics: &BTreeMap<String, f64>, metric: &str) -> Option<f64> {
+    metrics
+        .get(metric)
+        .or_else(|| metrics.get(crate::metrics::describe_score_metric(metric)?.canonical_name))
+        .copied()
+        .filter(|score| score.is_finite())
+}
+
+fn missing_ranking_score(metric: &str, producer: &NodeId) -> DagMlError {
+    DagMlError::OofValidation(format!(
+        "stacking has no validation `{metric}` in every fold for model `{producer}`; declare a metric that every candidate model reports"
+    ))
+}
+
+/// Order scores from best to worst under one objective.
+fn compare_ranking_scores(
+    objective: crate::selection::MetricObjective,
+    left: f64,
+    right: f64,
+) -> std::cmp::Ordering {
+    match objective {
+        crate::selection::MetricObjective::Maximize => right.total_cmp(&left),
+        crate::selection::MetricObjective::Minimize => left.total_cmp(&right),
+    }
+}
+
 impl StackingFoldSelectionRequest {
-    pub fn selected_fold_id(&self) -> Result<FoldId> {
+    /// One validation score for each fold, in the declared fold order.
+    fn fold_scores(&self) -> Result<Vec<f64>> {
         if self.fold_ids.is_empty()
             || self.fold_ids.iter().collect::<BTreeSet<_>>().len() != self.fold_ids.len()
         {
@@ -1435,107 +1474,52 @@ impl StackingFoldSelectionRequest {
                 "stacking fold selection needs distinct fold ids".to_string(),
             ));
         }
-        let kind = RegressionMetricKind::from_name(&self.metric).ok_or_else(|| {
-            DagMlError::RuntimeValidation(format!(
-                "stacking fold selection has unsupported metric `{}`",
-                self.metric
-            ))
-        })?;
-        let mut ranked = self
-            .fold_ids
-            .iter()
-            .enumerate()
-            .filter_map(|(index, fold_id)| {
-                self.reports
-                    .iter()
-                    .find(|report| {
-                        report.producer_node == self.producer_node
-                            && report.partition == PredictionPartition::Validation
-                            && report.fold_id.as_ref() == Some(fold_id)
-                            && report
-                                .metrics
-                                .get(&self.metric)
-                                .is_some_and(|score| score.is_finite())
-                    })
-                    .and_then(|report| report.metrics.get(&self.metric))
-                    .map(|score| (index, *score))
-            })
-            .collect::<Vec<_>>();
-        if ranked.is_empty() {
-            return Ok(self.fold_ids[0].clone());
-        }
-        let higher_better = kind.objective() == crate::selection::MetricObjective::Maximize;
-        ranked.sort_by(|left, right| {
-            let order = if higher_better {
-                right.1.total_cmp(&left.1)
-            } else {
-                left.1.total_cmp(&right.1)
-            };
-            order.then_with(|| left.0.cmp(&right.0))
-        });
-        Ok(self.fold_ids[ranked[0].0].clone())
-    }
-
-    /// Objective-aware fold weights in the declared fold order. A missing
-    /// validation report contributes zero; absent usable evidence falls back
-    /// to a uniform mean, never to a test-derived weight.
-    pub fn normalized_weights(&self) -> Result<Vec<f64>> {
-        if self.fold_ids.is_empty()
-            || self.fold_ids.iter().collect::<BTreeSet<_>>().len() != self.fold_ids.len()
-        {
-            return Err(DagMlError::RuntimeValidation(
-                "stacking fold weights need distinct fold ids".to_string(),
-            ));
-        }
-        let kind = RegressionMetricKind::from_name(&self.metric).ok_or_else(|| {
-            DagMlError::RuntimeValidation(format!(
-                "stacking fold weights have unsupported metric `{}`",
-                self.metric
-            ))
-        })?;
-        if kind.objective() == crate::selection::MetricObjective::Minimize
-            && self.reports.iter().any(|report| {
-                report.producer_node == self.producer_node
-                    && report.partition == PredictionPartition::Validation
-                    && report
-                        .fold_id
-                        .as_ref()
-                        .is_some_and(|fold| self.fold_ids.contains(fold))
-                    && report
-                        .metrics
-                        .get(&self.metric)
-                        .is_some_and(|score| *score < 0.0)
-            })
-        {
-            return Err(DagMlError::RuntimeValidation(
-                "stacking error metrics cannot be negative".into(),
-            ));
-        }
-        let higher_better = kind.objective() == crate::selection::MetricObjective::Maximize;
-        let mut weights = self
-            .fold_ids
+        self.fold_ids
             .iter()
             .map(|fold_id| {
                 self.reports
                     .iter()
-                    .find(|report| {
+                    .filter(|report| {
                         report.producer_node == self.producer_node
                             && report.partition == PredictionPartition::Validation
                             && report.fold_id.as_ref() == Some(fold_id)
                     })
-                    .and_then(|report| report.metrics.get(&self.metric))
-                    .filter(|score| score.is_finite())
-                    .map_or(0.0, |score| {
-                        if higher_better {
-                            score.max(0.0)
-                        } else if *score >= 0.0 {
-                            1.0 / (score + 1e-10)
-                        } else {
-                            0.0
-                        }
-                    })
+                    .find_map(|report| reported_score(&report.metrics, &self.metric))
+                    .ok_or_else(|| missing_ranking_score(&self.metric, &self.producer_node))
             })
-            .collect::<Vec<_>>();
+            .collect()
+    }
+
+    pub fn selected_fold_id(&self) -> Result<FoldId> {
+        let objective = ranking_objective(&self.metric)?;
+        let scores = self.fold_scores()?;
+        let best = (0..scores.len())
+            .min_by(|left, right| compare_ranking_scores(objective, scores[*left], scores[*right]))
+            .expect("distinct fold ids are not empty");
+        Ok(self.fold_ids[best].clone())
+    }
+
+    /// Objective-aware fold weights in the declared fold order. The weights are equal when no
+    /// score of a maximized metric is positive. A fold without a score is refused.
+    pub fn normalized_weights(&self) -> Result<Vec<f64>> {
+        let objective = ranking_objective(&self.metric)?;
+        let scores = self.fold_scores()?;
+        let mut weights = match objective {
+            crate::selection::MetricObjective::Maximize => {
+                scores.iter().map(|score| score.max(0.0)).collect()
+            }
+            crate::selection::MetricObjective::Minimize => {
+                if scores.iter().any(|score| *score < 0.0) {
+                    return Err(DagMlError::RuntimeValidation(
+                        "stacking error metrics cannot be negative".into(),
+                    ));
+                }
+                scores
+                    .iter()
+                    .map(|score| 1.0 / (score + 1e-10))
+                    .collect::<Vec<_>>()
+            }
+        };
         let total: f64 = weights.iter().sum();
         if total > 0.0 {
             for weight in &mut weights {
@@ -1549,6 +1533,48 @@ impl StackingFoldSelectionRequest {
 }
 
 impl StackingProducerSelectionRequest {
+    /// The fold scores of the candidate models, in report order. A candidate without a score in
+    /// each fold cannot be ranked, so it is refused.
+    fn validation_scores(&self) -> Result<Vec<(&NodeId, f64)>> {
+        let mut scores = Vec::new();
+        let mut scored = BTreeMap::<&NodeId, BTreeSet<&FoldId>>::new();
+        for report in &self.reports {
+            let Some(fold) = report.fold_id.as_ref() else {
+                continue;
+            };
+            if report.partition != PredictionPartition::Validation
+                || report.level != PredictionLevel::Sample
+                || !(self.fold_ids.is_empty() || self.fold_ids.contains(fold))
+                || self
+                    .variant_id
+                    .as_ref()
+                    .is_some_and(|variant| report.variant_id.as_ref() != Some(variant))
+            {
+                continue;
+            }
+            let Some(producer) = self
+                .producer_nodes
+                .iter()
+                .find(|producer| **producer == report.producer_node)
+            else {
+                continue;
+            };
+            if let Some(score) = reported_score(&report.metrics, &self.metric) {
+                scores.push((producer, score));
+                scored.entry(producer).or_default().insert(fold);
+            }
+        }
+        let folds = self.fold_ids.iter().collect::<BTreeSet<_>>().len().max(1);
+        match self
+            .producer_nodes
+            .iter()
+            .find(|producer| scored.get(producer).map_or(0, BTreeSet::len) < folds)
+        {
+            Some(producer) => Err(missing_ranking_score(&self.metric, producer)),
+            None => Ok(scores),
+        }
+    }
+
     pub fn selected_producer_nodes(&self) -> Result<Vec<NodeId>> {
         if self.producer_nodes.is_empty()
             || self.producer_nodes.iter().collect::<BTreeSet<_>>().len()
@@ -1629,59 +1655,25 @@ impl StackingProducerSelectionRequest {
                 "stacking selection needs a valid top_k and metric".to_string(),
             ));
         }
-        let mut ranked =
-            self.producer_nodes
-                .iter()
-                .enumerate()
-                .filter_map(|(index, producer)| {
-                    self.reports
-                        .iter()
-                        .filter(|report| {
-                            report.producer_node == *producer
-                                && report.partition == PredictionPartition::Validation
-                                && report.level == PredictionLevel::Sample
-                                && report.fold_id.as_ref().is_some_and(|fold| {
-                                    self.fold_ids.is_empty() || self.fold_ids.contains(fold)
-                                })
-                                && self.variant_id.as_ref().is_none_or(|variant| {
-                                    report.variant_id.as_ref() == Some(variant)
-                                })
-                        })
-                        .filter_map(|report| {
-                            report
-                                .metrics
-                                .get(&self.metric)
-                                .copied()
-                                .filter(|v| v.is_finite())
-                        })
-                        .collect::<Vec<_>>()
-                        .split_first()
-                        .map(|(first, rest)| {
-                            (
-                                index,
-                                (first + rest.iter().sum::<f64>()) / (rest.len() + 1) as f64,
-                            )
-                        })
-                })
-                .collect::<Vec<_>>();
-        if ranked.is_empty() {
-            return Ok(self.producer_nodes.iter().take(limit).cloned().collect());
-        }
-        let higher_better = crate::metrics::RegressionMetricKind::from_name(&self.metric)
-            .is_some_and(|kind| kind.objective() == crate::selection::MetricObjective::Maximize)
-            || matches!(self.metric.as_str(), "f1" | "auc");
-        ranked.sort_by(|left, right| {
-            let order = if higher_better {
-                right.1.total_cmp(&left.1)
-            } else {
-                left.1.total_cmp(&right.1)
-            };
-            order.then_with(|| left.0.cmp(&right.0))
-        });
+        let objective = ranking_objective(&self.metric)?;
+        let scores = self.validation_scores()?;
+        let mut ranked = self
+            .producer_nodes
+            .iter()
+            .map(|producer| {
+                let scores = scores
+                    .iter()
+                    .filter(|(candidate, _)| *candidate == producer)
+                    .map(|(_, score)| *score)
+                    .collect::<Vec<_>>();
+                (producer, scores.iter().sum::<f64>() / scores.len() as f64)
+            })
+            .collect::<Vec<_>>();
+        ranked.sort_by(|left, right| compare_ranking_scores(objective, left.1, right.1));
         Ok(ranked
             .into_iter()
             .take(limit)
-            .map(|(index, _)| self.producer_nodes[index].clone())
+            .map(|(producer, _)| producer.clone())
             .collect())
     }
 
@@ -1699,60 +1691,32 @@ impl StackingProducerSelectionRequest {
                     "stacking fold_candidates_top_k must be a positive integer".to_string(),
                 )
             })?;
-        let kind = RegressionMetricKind::from_name(&self.metric).ok_or_else(|| {
-            DagMlError::RuntimeValidation(format!(
-                "stacking fold candidate selection has unsupported metric `{}`",
-                self.metric
-            ))
-        })?;
-        let ascending = config
-            .get("ascending")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(kind.objective() != crate::selection::MetricObjective::Maximize);
-        let allowed = self.fold_ids.iter().collect::<BTreeSet<_>>();
-        let producers = self.producer_nodes.iter().collect::<BTreeSet<_>>();
-        let mut candidates = self
-            .reports
-            .iter()
-            .enumerate()
-            .filter_map(|(index, report)| {
-                let fold = report.fold_id.as_ref()?;
-                let score = *report.metrics.get(&self.metric)?;
-                (report.partition == PredictionPartition::Validation
-                    && report.level == PredictionLevel::Sample
-                    && score.is_finite()
-                    && producers.contains(&report.producer_node)
-                    && (allowed.is_empty() || allowed.contains(fold))
-                    && self
-                        .variant_id
-                        .as_ref()
-                        .is_none_or(|variant| report.variant_id.as_ref() == Some(variant)))
-                .then_some((index, &report.producer_node, score))
-            })
-            .collect::<Vec<_>>();
-        if candidates.is_empty() {
-            return Err(DagMlError::RuntimeValidation(format!(
-                "stacking fold candidate selection has no validation `{}` scores in its fold scope",
-                self.metric,
-            )));
-        }
-        candidates.sort_by(|left, right| {
-            (if ascending {
-                left.2.total_cmp(&right.2)
-            } else {
-                right.2.total_cmp(&left.2)
-            })
-            .then_with(|| left.0.cmp(&right.0))
-        });
+        let objective = self.candidate_objective(config)?;
+        let mut candidates = self.validation_scores()?;
+        candidates.sort_by(|left, right| compare_ranking_scores(objective, left.1, right.1));
         let mut seen = BTreeSet::new();
         Ok(candidates
             .into_iter()
             .take(limit)
-            .filter_map(|(_, producer, _)| {
-                seen.insert((*producer).clone())
-                    .then_some((*producer).clone())
-            })
+            .filter(|(producer, _)| seen.insert(*producer))
+            .map(|(producer, _)| producer.clone())
             .collect())
+    }
+
+    /// The metric direction, unless the selection declares `ascending`.
+    fn candidate_objective(
+        &self,
+        config: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<crate::selection::MetricObjective> {
+        use crate::selection::MetricObjective::{Maximize, Minimize};
+        let objective = ranking_objective(&self.metric)?;
+        Ok(
+            match config.get("ascending").and_then(serde_json::Value::as_bool) {
+                Some(true) => Minimize,
+                Some(false) => Maximize,
+                None => objective,
+            },
+        )
     }
 
     fn selected_diverse_candidate_nodes(&self, config: &serde_json::Value) -> Result<Vec<NodeId>> {
@@ -1766,57 +1730,21 @@ impl StackingProducerSelectionRequest {
                     "stacking diverse_fold_candidates needs a positive max_per_class".to_string(),
                 )
             })?;
-        let kind = RegressionMetricKind::from_name(&self.metric).ok_or_else(|| {
-            DagMlError::RuntimeValidation(format!(
-                "stacking diverse fold selection has unsupported metric `{}`",
-                self.metric
-            ))
-        })?;
-        let ascending = config
-            .get("ascending")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(kind.objective() != crate::selection::MetricObjective::Maximize);
-        let allowed = self.fold_ids.iter().collect::<BTreeSet<_>>();
-        let producers = self.producer_nodes.iter().collect::<BTreeSet<_>>();
-        let mut classes: BTreeMap<&str, Vec<(usize, &NodeId, f64)>> = BTreeMap::new();
-        for (index, report) in self.reports.iter().enumerate() {
-            let Some(fold) = report.fold_id.as_ref() else {
-                continue;
-            };
-            let Some(score) = report.metrics.get(&self.metric).copied() else {
-                continue;
-            };
-            if report.partition != PredictionPartition::Validation
-                || report.level != PredictionLevel::Sample
-                || !score.is_finite()
-                || !producers.contains(&report.producer_node)
-                || (!allowed.is_empty() && !allowed.contains(fold))
-                || self
-                    .variant_id
-                    .as_ref()
-                    .is_some_and(|variant| report.variant_id.as_ref() != Some(variant))
-            {
-                continue;
-            }
-            let class = self
-                .producer_classes
-                .get(&report.producer_node)
-                .ok_or_else(|| {
-                    DagMlError::RuntimeValidation(format!(
-                        "stacking diverse fold selection lacks class for producer `{}`",
-                        report.producer_node
-                    ))
-                })?;
+        let objective = match config.as_object() {
+            Some(config) => self.candidate_objective(config)?,
+            None => ranking_objective(&self.metric)?,
+        };
+        let mut classes: BTreeMap<&str, Vec<(&NodeId, f64)>> = BTreeMap::new();
+        for (producer, score) in self.validation_scores()? {
+            let class = self.producer_classes.get(producer).ok_or_else(|| {
+                DagMlError::RuntimeValidation(format!(
+                    "stacking diverse fold selection lacks class for producer `{producer}`"
+                ))
+            })?;
             classes
                 .entry(class.as_str())
                 .or_default()
-                .push((index, &report.producer_node, score));
-        }
-        if classes.is_empty() {
-            return Err(DagMlError::RuntimeValidation(format!(
-                "stacking diverse fold selection has no validation `{}` scores in its fold scope",
-                self.metric,
-            )));
+                .push((producer, score));
         }
         let preferred = config
             .get("preferred_classes")
@@ -1841,15 +1769,8 @@ impl StackingProducerSelectionRequest {
             let candidates = classes
                 .get_mut(class)
                 .expect("class order came from groups");
-            candidates.sort_by(|left, right| {
-                (if ascending {
-                    left.2.total_cmp(&right.2)
-                } else {
-                    right.2.total_cmp(&left.2)
-                })
-                .then_with(|| left.0.cmp(&right.0))
-            });
-            for (_, producer, _) in candidates.iter().take(max_per_class) {
+            candidates.sort_by(|left, right| compare_ranking_scores(objective, left.1, right.1));
+            for (producer, _) in candidates.iter().take(max_per_class) {
                 selected.insert((*producer).clone());
             }
         }
@@ -1962,6 +1883,7 @@ fn stacking_model_weights(
         variant_id: report.variant_id.as_ref(),
         metrics: &report.metrics,
     });
+    ranking_objective(metric)?;
     let producers = blocks
         .iter()
         .map(|block| (&block.producer_node, block.producer_port.as_deref()));
@@ -2008,8 +1930,7 @@ fn mean_validation_score<'a>(
                     .is_some_and(|fold| folds.is_none_or(|ids| ids.contains(fold)))
                 && variant.is_none_or(|id| report.variant_id == Some(id))
         })
-        .filter_map(|report| report.metrics.get(metric))
-        .filter(|value| value.is_finite())
+        .filter_map(|report| reported_score(report.metrics, metric))
         .fold((-0.0, 0usize), |(sum, count), score| {
             (sum + score, count + 1)
         });
@@ -2025,8 +1946,10 @@ pub fn stacking_weights_for_reports<'a>(
     folds: Option<&BTreeSet<FoldId>>,
     variant: Option<&VariantId>,
 ) -> Option<Vec<f64>> {
-    let higher_better = crate::metrics::RegressionMetricKind::from_name(metric)
-        .is_some_and(|kind| kind.objective() == crate::selection::MetricObjective::Maximize);
+    let higher_better = matches!(
+        ranking_objective(metric),
+        Ok(crate::selection::MetricObjective::Maximize)
+    );
     let weights = producers
         .into_iter()
         .map(|producer| {

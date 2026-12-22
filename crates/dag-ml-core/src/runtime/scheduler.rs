@@ -206,6 +206,7 @@ fn collect_result_scores(
             )?;
         }
     }
+    let scored = ctx.score_collector.len();
     apply_result_scoring(
         result,
         &ports,
@@ -213,6 +214,7 @@ fn collect_result_scores(
         &mut ctx.score_collector,
         &mut ctx.regression_target_records,
     )?;
+    add_ranking_probability_scores(plan, result, &mut ctx.score_collector[scored..]);
     ctx.classification_probability_blocks
         .extend(result.classification_probabilities.iter().cloned());
     Ok(())

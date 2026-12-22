@@ -18,6 +18,9 @@ type Rows = BTreeMap<SampleId, Vec<f64>>;
 /// Phase, node, variant and fold of one controller call.
 type Scope = (Phase, NodeId, Option<VariantId>, Option<FoldId>);
 
+/// The predictions of one controller call, by partition.
+type Predictions = BTreeMap<(Scope, String), Rows>;
+
 fn id(text: impl AsRef<str>) -> SampleId {
     SampleId::new(text.as_ref()).unwrap()
 }
@@ -75,7 +78,7 @@ struct Fit {
 struct Lab {
     tables: Mutex<Vec<Rows>>,
     fits: Mutex<BTreeMap<Scope, Fit>>,
-    predictions: Mutex<BTreeMap<(Scope, String), BTreeMap<SampleId, Vec<f64>>>>,
+    predictions: Mutex<Predictions>,
 }
 
 /// Ridge regression with an intercept, by the normal equations.
@@ -323,9 +326,24 @@ impl Operator {
             .iter()
             .map(|id| design(&fit_rows[id]))
             .collect::<Vec<_>>();
-        let y = fit_ids.iter().map(|id| self.target(id)).collect::<Vec<_>>();
+        // A classifier learns whether the target is positive and predicts a probability.
+        let classify = params.contains_key("classify");
+        let observed = |id: &SampleId| match self.target(id) {
+            target if classify => f64::from(target > 0.0),
+            target => target,
+        };
+        let y = fit_ids.iter().map(observed).collect::<Vec<_>>();
         let weights = ridge(&x, &y, params["alpha"].as_f64().unwrap());
-        self.remember(scope, weights.clone(), Vec::new());
+        let sources = task.prediction_inputs.iter();
+        let sources = sources
+            .filter(|(key, _)| key.ends_with(".oof"))
+            .map(|(_, input)| input.producer_node.to_string())
+            .collect();
+        self.remember(scope, weights.clone(), sources);
+        let predict = |row: &[f64]| match apply(&weights, row) {
+            value if classify => value.clamp(0.0, 1.0),
+            value => value,
+        };
 
         let mut surfaces = Vec::new();
         if task.phase == Phase::FitCv {
@@ -351,13 +369,28 @@ impl Operator {
                 .collect::<Vec<_>>();
             let values = ids
                 .iter()
-                .map(|id| vec![apply(&weights, &design(&rows[id]))])
+                .map(|id| vec![predict(&design(&rows[id]))])
                 .collect::<Vec<_>>();
             let name = format!("{partition:?}");
             self.lab.predictions.lock().unwrap().insert(
                 (scope.clone(), name.clone()),
                 ids.iter().cloned().zip(values.clone()).collect(),
             );
+            if classify && partition == PredictionPartition::Validation {
+                let distribution = |row: &Vec<f64>| vec![1.0 - row[0], row[0]];
+                result
+                    .classification_probabilities
+                    .push(ClassificationProbabilityBlock {
+                        producer_node: node.node_id.clone(),
+                        producer_port: None,
+                        partition: partition.clone(),
+                        fold_id: task.fold_id.clone(),
+                        sample_ids: ids.clone(),
+                        class_labels: vec![0.0, 1.0],
+                        values: values.iter().map(distribution).collect(),
+                        point_is_class_label: false,
+                    });
+            }
             result.predictions.push(PredictionBlock {
                 prediction_id: Some(format!("{}:{name}", result.lineage.record_id)),
                 producer_node: node.node_id.clone(),
@@ -371,7 +404,7 @@ impl Operator {
             result.regression_targets.push(RegressionTargetBlock {
                 validity_masks: None,
                 level: PredictionLevel::Sample,
-                values: ids.iter().map(|id| vec![self.world.y[id]]).collect(),
+                values: ids.iter().map(|id| vec![observed(id)]).collect(),
                 unit_ids: ids.into_iter().map(PredictionUnitId::Sample).collect(),
                 target_names: vec!["y".into()],
             });
@@ -624,7 +657,7 @@ fn sweep_recipe() -> String {
 
 struct Run {
     fits: BTreeMap<Scope, Fit>,
-    predictions: BTreeMap<(Scope, String), BTreeMap<SampleId, Vec<f64>>>,
+    predictions: Predictions,
     /// The chosen variant, the mixed columns and every validation score.
     selection: Value,
 }
@@ -906,4 +939,61 @@ fn a_weighted_mean_needs_the_validation_score_of_every_model() {
         error.contains("no validation `log_loss` for model `model:p1`"),
         "{error}"
     );
+}
+
+#[test]
+fn a_stack_selects_its_classifiers_by_auc_or_log_loss() {
+    let recipe = |metric: &str, classify: bool| {
+        let model = |id: &str, columns: Value| {
+            let mut params = json!({"columns": columns, "alpha": 0.1});
+            if classify {
+                params["classify"] = json!(true);
+            }
+            json!({"kind": "model", "id": id, "operator": {"type": "Ridge"}, "params": params})
+        };
+        recipe(
+            json!([
+                {"kind": "branch", "mode": "duplication", "branches": [
+                    {"id": "p", "metadata": {"retain_model_predictions": true},
+                     "steps": [model("model:c1", json!([1, 2])), model("model:c2", json!([2]))]},
+                    {"id": "q", "steps": [model("model:c0", json!([0]))]}]},
+                {"kind": "merge_model", "id": "model:final", "operator": {"type": "Ridge"},
+                 "params": {"alpha": 0.2}, "include_original_data": false,
+                 "merge_mode": "predictions",
+                 "selectors": [{"branch": "p", "select": "best", "metric": metric}],
+                 "metadata": {"stacking_oof_execution": "nested_oof_v1",
+                              "stacking_refit_oof": "partitioned_inner_v1"}}
+            ]),
+            &["model:c1", "model:c2", "model:c0"],
+        )
+    };
+    // The best mean validation score of the inner folds, computed with scikit-learn. The first
+    // declared model is rarely the answer, and the two metrics differ in `fold2`.
+    for (metric, expected) in [
+        ("auc", ["model:c2", "model:c2", "model:c1"]),
+        ("log_loss", ["model:c2", "model:c2", "model:c2"]),
+    ] {
+        let (lab, _) = execute(&recipe(metric, true), &World::new(), 1).unwrap();
+        let fits = lab.fits.lock().unwrap();
+        for (fold, model) in ["fold0", "fold1", "fold2"].into_iter().zip(expected) {
+            let (_, fit) = fits
+                .iter()
+                .find(|((phase, node, _, id), _)| {
+                    *phase == Phase::FitCv
+                        && node.as_str() == "model:final"
+                        && id.as_ref().is_some_and(|id| id.as_str() == fold)
+                })
+                .unwrap();
+            assert_eq!(fit.columns, [model], "{metric} in {fold}");
+        }
+        // Without probabilities the metric cannot be computed, and no model is chosen by default.
+        let error = execute(&recipe(metric, false), &World::new(), 1)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains(&format!("no validation `{metric}`")),
+            "{error}"
+        );
+    }
 }
