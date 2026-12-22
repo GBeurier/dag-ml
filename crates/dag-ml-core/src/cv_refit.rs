@@ -145,6 +145,7 @@ pub(crate) struct RetainedCv {
     /// Equal scores keep the order in which candidates arrive.
     declaration_order: bool,
     fits: Vec<((String, f64), Box<FitCv>)>,
+    unscored_default: Option<Box<FitCv>>,
 }
 
 impl RetainedCv {
@@ -187,6 +188,9 @@ impl RetainedCv {
         mut results: Vec<NodeResult>,
     ) -> crate::Result<()> {
         let Some(candidate) = candidate else {
+            if self.unscored_default.is_none() && self.fits.is_empty() {
+                self.unscored_default = Some(Box::new(FitCv { context, results }));
+            }
             return Ok(());
         };
         let score = candidate.metrics.get(metric.name()).ok_or_else(|| {
@@ -255,10 +259,13 @@ where
             }
             return Ok(resolved);
         }
-        // No candidate can stand in for a selection that has no evidence.
-        return Err(DagMlError::RuntimeValidation(
-            "variant selection requires validation scores for its candidate plans".into(),
-        ));
+        // A generator's union graph is a different model (a stack). It
+        // cannot be used as if it were one of the evaluated choices.
+        if !models.is_empty() {
+            return Err(DagMlError::RuntimeValidation(
+                "operator selection requires validation scores for its candidate plans".into(),
+            ));
+        }
     }
     let variant_id = plan
         .variants
@@ -330,6 +337,16 @@ where
             &mut run_fit_cv,
         )?
     };
+    if let Some(first) = retained.unscored_default {
+        // Parameter selection without any host targets keeps the plan's
+        // documented default variant. Its original fold run is still valid.
+        return Ok(PreparedRefit {
+            resolved,
+            context: first.context,
+            results: first.results,
+            additional: Vec::new(),
+        });
+    }
     if resolved.ranked_variant_ids.is_empty() {
         let mut context = RunContext::new(run_id.clone(), Some(root_seed));
         context.variant_id = Some(resolved.variant_id.clone());

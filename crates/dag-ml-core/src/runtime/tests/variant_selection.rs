@@ -914,8 +914,8 @@ fn select_best_variant_by_cv_no_targets_returns_none() {
     use crate::metrics::RegressionMetricKind;
 
     // The model emits well-formed, fold-disjoint validation OOF (s1 for fold:0, s2 for fold:1) but NO
-    // regression_targets, so native scoring is genuinely off. The function returns Ok(None) and the
-    // caller refuses the sweep. (A dedicated `emit_targets = false` controller is used rather
+    // regression_targets, so native scoring is genuinely off. The function returns Ok(None) so the
+    // caller keeps its default variant. (A dedicated `emit_targets = false` controller is used rather
     // than the generic mock, whose binding-less fallback would emit the same sample in both folds — a
     // non-unique OOF set the mandatory coverage gate now rejects.)
     let plan = build_execution_plan(
@@ -958,8 +958,8 @@ fn select_best_variant_by_cv_no_targets_returns_none() {
 
     assert!(selected.is_none());
 
-    // A training run refuses the sweep: no variant can be preferred without a score.
-    let error = crate::cv_refit::prepare_refit_with_scheduler(
+    let mut fits = Vec::new();
+    let prepared = crate::cv_refit::prepare_refit_with_scheduler(
         &plan,
         &[],
         &run_id,
@@ -968,13 +968,21 @@ fn select_best_variant_by_cv_no_targets_returns_none() {
         None,
         1,
         |candidate, ctx| {
+            fits.push(ctx.variant_id.clone().unwrap());
             SequentialScheduler.execute_campaign_phase(candidate, &controllers, ctx, Phase::FitCv)
         },
     )
-    .err()
-    .unwrap()
-    .to_string();
-    assert!(error.contains("requires validation scores"), "{error}");
+    .unwrap();
+    assert_eq!(
+        fits,
+        plan.variants
+            .iter()
+            .map(|v| v.variant_id.clone())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(prepared.context.variant_id.as_ref(), fits.first());
+    assert!(prepared.resolved.ranked_variant_ids.is_empty());
+    assert!(!prepared.results.is_empty());
 }
 
 #[test]

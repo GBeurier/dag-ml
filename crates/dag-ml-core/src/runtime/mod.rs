@@ -976,7 +976,7 @@ pub struct VariantValidationPredictions {
 ///
 /// Native scoring is opt-in: it only happens when the host emits `regression_targets`. So this
 /// returns `Ok(None)` when NO variant produced a cross-fold OOF average (scoring is off, the normal
-/// case today). The training entry points then refuse to choose a variant.
+/// case today) — the caller should then fall back to its default variant, behaving exactly as before.
 /// When EVERY variant scored, it returns `Ok(Some(best))`. A partially-scored set (some variants
 /// scored, others not) is an inconsistent host and is rejected so variants are never ranked unfairly.
 ///
@@ -1443,7 +1443,7 @@ where
                 "variants produced scores but no cross-fold OOF average; cannot rank — need >=2 folds or an explicit score target".to_string(),
             ));
         }
-        // Native scoring is genuinely off (no host targets): there is no winner to report.
+        // Native scoring is genuinely off (no host targets) — let the caller keep its default variant.
         return Ok(None);
     }
     if candidates.len() != variants.len() {

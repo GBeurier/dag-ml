@@ -157,8 +157,7 @@ A stack that selects its best models or folds refuses a metric that some
 candidate does not report in every fold. It used to keep the first declared
 model without a message, for example with `auc` or `log_loss`. These two metrics
 are now computed for classifiers that give their class probabilities, and each
-known metric ranks in its own direction. A sweep whose controllers return no
-targets is refused instead of training its first variant.
+known metric ranks in its own direction.
 
 ### Training requests from a DSL recipe
 
