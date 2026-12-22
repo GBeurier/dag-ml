@@ -1465,8 +1465,8 @@ fn compare_ranking_scores(
 }
 
 impl StackingFoldSelectionRequest {
-    /// One validation score for each fold, in the declared fold order.
-    fn fold_scores(&self) -> Result<Vec<f64>> {
+    /// One validation score for each fold, in the declared fold order. `None` when no fold has one.
+    fn fold_scores(&self) -> Result<Option<Vec<f64>>> {
         if self.fold_ids.is_empty()
             || self.fold_ids.iter().collect::<BTreeSet<_>>().len() != self.fold_ids.len()
         {
@@ -1474,7 +1474,8 @@ impl StackingFoldSelectionRequest {
                 "stacking fold selection needs distinct fold ids".to_string(),
             ));
         }
-        self.fold_ids
+        let scores = self
+            .fold_ids
             .iter()
             .map(|fold_id| {
                 self.reports
@@ -1485,14 +1486,32 @@ impl StackingFoldSelectionRequest {
                             && report.fold_id.as_ref() == Some(fold_id)
                     })
                     .find_map(|report| reported_score(&report.metrics, &self.metric))
-                    .ok_or_else(|| missing_ranking_score(&self.metric, &self.producer_node))
             })
-            .collect()
+            .collect::<Vec<_>>();
+        if scores.iter().all(Option::is_none) {
+            return Ok(None);
+        }
+        scores
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .map(Some)
+            .ok_or_else(|| missing_ranking_score(&self.metric, &self.producer_node))
     }
 
+    /// Refuse a run in which no fold has the declared validation score.
+    fn require_scores(&self) -> Result<()> {
+        ranking_objective(&self.metric)?;
+        self.fold_scores()?
+            .map(|_| ())
+            .ok_or_else(|| missing_ranking_score(&self.metric, &self.producer_node))
+    }
+
+    /// The best fold by validation score. Without any score it is the first declared fold.
     pub fn selected_fold_id(&self) -> Result<FoldId> {
         let objective = ranking_objective(&self.metric)?;
-        let scores = self.fold_scores()?;
+        let Some(scores) = self.fold_scores()? else {
+            return Ok(self.fold_ids[0].clone());
+        };
         let best = (0..scores.len())
             .min_by(|left, right| compare_ranking_scores(objective, scores[*left], scores[*right]))
             .expect("distinct fold ids are not empty");
@@ -1500,11 +1519,11 @@ impl StackingFoldSelectionRequest {
     }
 
     /// Objective-aware fold weights in the declared fold order. The weights are equal when no
-    /// score of a maximized metric is positive. A fold without a score is refused.
+    /// fold has a score or no score of a maximized metric is positive.
     pub fn normalized_weights(&self) -> Result<Vec<f64>> {
         let objective = ranking_objective(&self.metric)?;
-        let scores = self.fold_scores()?;
-        let mut weights = match objective {
+        let scores = self.fold_scores()?.unwrap_or_default();
+        let mut weights: Vec<f64> = match objective {
             crate::selection::MetricObjective::Maximize => {
                 scores.iter().map(|score| score.max(0.0)).collect()
             }
@@ -1514,10 +1533,7 @@ impl StackingFoldSelectionRequest {
                         "stacking error metrics cannot be negative".into(),
                     ));
                 }
-                scores
-                    .iter()
-                    .map(|score| 1.0 / (score + 1e-10))
-                    .collect::<Vec<_>>()
+                scores.iter().map(|score| 1.0 / (score + 1e-10)).collect()
             }
         };
         let total: f64 = weights.iter().sum();
@@ -1526,55 +1542,70 @@ impl StackingFoldSelectionRequest {
                 *weight /= total;
             }
         } else {
-            weights.fill(1.0 / self.fold_ids.len() as f64);
+            weights = vec![1.0 / self.fold_ids.len() as f64; self.fold_ids.len()];
         }
         Ok(weights)
     }
 }
 
 impl StackingProducerSelectionRequest {
-    /// The fold scores of the candidate models, in report order. A candidate without a score in
-    /// each fold cannot be ranked, so it is refused.
-    fn validation_scores(&self) -> Result<Vec<(&NodeId, f64)>> {
-        let mut scores = Vec::new();
-        let mut scored = BTreeMap::<&NodeId, BTreeSet<&FoldId>>::new();
-        for report in &self.reports {
-            let Some(fold) = report.fold_id.as_ref() else {
-                continue;
-            };
-            if report.partition != PredictionPartition::Validation
-                || report.level != PredictionLevel::Sample
-                || !(self.fold_ids.is_empty() || self.fold_ids.contains(fold))
-                || self
-                    .variant_id
-                    .as_ref()
-                    .is_some_and(|variant| report.variant_id.as_ref() != Some(variant))
-            {
-                continue;
-            }
-            let Some(producer) = self
-                .producer_nodes
-                .iter()
-                .find(|producer| **producer == report.producer_node)
-            else {
-                continue;
-            };
-            if let Some(score) = reported_score(&report.metrics, &self.metric) {
-                scores.push((producer, score));
-                scored.entry(producer).or_default().insert(fold);
-            }
+    /// Refuse a run that ranks its models when none of them has the declared validation score.
+    fn require_scores(&self) -> Result<()> {
+        let ranks = self.select == "best" || self.select.get("top_k").is_some();
+        if ranks && self.reported_scores().is_empty() {
+            return Err(missing_ranking_score(&self.metric, &self.producer_nodes[0]));
         }
-        let folds = self.fold_ids.iter().collect::<BTreeSet<_>>().len().max(1);
-        match self
-            .producer_nodes
-            .iter()
-            .find(|producer| scored.get(producer).map_or(0, BTreeSet::len) < folds)
-        {
-            Some(producer) => Err(missing_ranking_score(&self.metric, producer)),
-            None => Ok(scores),
-        }
+        Ok(())
     }
 
+    /// The validation scores of the candidate models with their folds, in report order.
+    fn reported_scores(&self) -> Vec<(&NodeId, &FoldId, f64)> {
+        self.reports
+            .iter()
+            .filter(|report| {
+                report.partition == PredictionPartition::Validation
+                    && report.level == PredictionLevel::Sample
+                    && self
+                        .variant_id
+                        .as_ref()
+                        .is_none_or(|variant| report.variant_id.as_ref() == Some(variant))
+            })
+            .filter_map(|report| {
+                let fold = report.fold_id.as_ref()?;
+                let producer = self
+                    .producer_nodes
+                    .iter()
+                    .find(|producer| **producer == report.producer_node)?;
+                let score = reported_score(&report.metrics, &self.metric)?;
+                (self.fold_ids.is_empty() || self.fold_ids.contains(fold))
+                    .then_some((producer, fold, score))
+            })
+            .collect()
+    }
+
+    /// The scores of [`Self::reported_scores`]. A candidate without a score in each fold cannot be
+    /// ranked, so it is refused.
+    fn validation_scores(&self) -> Result<Vec<(&NodeId, f64)>> {
+        let scores = self.reported_scores();
+        let folds = self.fold_ids.iter().collect::<BTreeSet<_>>().len().max(1);
+        for producer in &self.producer_nodes {
+            let scored = scores
+                .iter()
+                .filter(|(candidate, _, _)| *candidate == producer)
+                .map(|(_, fold, _)| fold)
+                .collect::<BTreeSet<_>>();
+            if scored.len() < folds {
+                return Err(missing_ranking_score(&self.metric, producer));
+            }
+        }
+        Ok(scores
+            .into_iter()
+            .map(|(producer, _, score)| (producer, score))
+            .collect())
+    }
+
+    /// The selected models. Without any validation score, `best` and `top_k` follow the declared
+    /// order.
     pub fn selected_producer_nodes(&self) -> Result<Vec<NodeId>> {
         if self.producer_nodes.is_empty()
             || self.producer_nodes.iter().collect::<BTreeSet<_>>().len()
@@ -1654,6 +1685,9 @@ impl StackingProducerSelectionRequest {
             return Err(DagMlError::RuntimeValidation(
                 "stacking selection needs a valid top_k and metric".to_string(),
             ));
+        }
+        if self.reported_scores().is_empty() {
+            return Ok(self.producer_nodes.iter().take(limit).cloned().collect());
         }
         let objective = ranking_objective(&self.metric)?;
         let scores = self.validation_scores()?;
@@ -1851,6 +1885,7 @@ fn select_stacking_inputs<'a>(
             BTreeMap::new()
         },
     };
+    request.require_scores()?;
     let selected = request.selected_producer_nodes()?;
     Ok(selected
         .iter()
@@ -2229,7 +2264,7 @@ pub(crate) fn collect_off_fold_prediction_input(
             .and_then(|node| node.metadata.get("stacking_test_metric"))
             .and_then(serde_json::Value::as_str)
             .unwrap_or("rmse");
-        Some(StackingFoldSelectionRequest {
+        let request = StackingFoldSelectionRequest {
             producer_node: edge.source.node_id.clone(),
             fold_ids: fold_set
                 .folds
@@ -2242,7 +2277,9 @@ pub(crate) fn collect_off_fold_prediction_input(
             } else {
                 ctx.score_collector.clone()
             },
-        })
+        };
+        request.require_scores()?;
+        Some(request)
     } else {
         None
     };

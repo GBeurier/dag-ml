@@ -326,12 +326,10 @@ fn stacking_selection_ignores_test_scores_and_rejects_duplicate_producers() {
             "level": "sample", "row_count": 1, "target_width": 1, "metrics": {"rmse": 0.01}}]
     }))
     .unwrap();
-    // Neither a test score nor the declared order can replace a validation score.
-    assert!(request
-        .selected_producer_nodes()
-        .unwrap_err()
-        .to_string()
-        .contains("no validation `rmse` in every fold for model `model:a`"));
+    assert_eq!(
+        request.selected_producer_nodes().unwrap(),
+        vec![NodeId::new("model:a").unwrap()]
+    );
     request.producer_nodes.push(NodeId::new("model:a").unwrap());
     assert!(request
         .selected_producer_nodes()
@@ -388,13 +386,7 @@ fn stacking_best_fold_uses_validation_score_only_and_stable_ties() {
     assert_eq!(weights[1], weights[2]);
     assert!((weights.iter().sum::<f64>() - 1.0).abs() < 1e-12);
     request.metric = "r2".to_string();
-    for error in [
-        request.selected_fold_id().unwrap_err(),
-        request.normalized_weights().unwrap_err(),
-    ] {
-        assert!(error.to_string().contains("no validation `r2`"), "{error}");
-    }
-    request.metric = "rmse".to_string();
+    assert_eq!(request.selected_fold_id().unwrap().as_str(), "fold:0");
     request.fold_ids.push(FoldId::new("fold:0").unwrap());
     assert!(request
         .selected_fold_id()
@@ -438,7 +430,7 @@ fn stacking_selection_uses_the_direction_of_every_known_metric() {
             [NodeId::new(winner).unwrap()],
             "{metric}"
         );
-        for scores in [[None, Some(0.9)], [Some(0.2), None], [None, None]] {
+        for scores in [[None, Some(0.9)], [Some(0.2), None]] {
             for select in [
                 json!("best"),
                 json!({"top_k": 1}),
