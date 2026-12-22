@@ -161,6 +161,9 @@ pub struct PortableRefitReplayOutcomeV3 {
     pub plan_id: String,
     pub phase: Phase,
     pub outputs: Vec<BoundTrainingOutput>,
+    /// Class probabilities of the final PREDICT blocks in `outputs`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub classification_probabilities: Vec<crate::runtime::ClassificationProbabilityBlock>,
     pub explanations: Vec<ExplanationBlock>,
     pub lineage: Vec<LineageRecord>,
     pub warnings: Vec<String>,
@@ -314,6 +317,7 @@ impl PortableRefitReplayOutcomeV3 {
             output.validate(&package.outcome.effective_plan)?;
             validate_replay_bound_output_blocks(output)?;
         }
+        validate_replay_probabilities(&self.outputs, &self.classification_probabilities)?;
         validate_replay_explanations(
             &package.outcome.effective_plan,
             bindings.values().copied(),
@@ -440,6 +444,9 @@ pub struct TrainingReplayOutcome {
     pub outputs: Vec<BoundTrainingOutput>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conformal_intervals: Vec<ConformalIntervalBlock>,
+    /// Class probabilities of the final PREDICT blocks in `outputs`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub classification_probabilities: Vec<crate::runtime::ClassificationProbabilityBlock>,
     pub explanations: Vec<ExplanationBlock>,
     pub lineage: Vec<LineageRecord>,
     pub warnings: Vec<String>,
@@ -615,6 +622,14 @@ impl TrainingReplayOutcome {
         for output in &self.outputs {
             validate_replay_bound_output_blocks(output)?;
         }
+        if self.schema_version < TRAINING_REPLAY_OUTCOME_SCHEMA_VERSION
+            && !self.classification_probabilities.is_empty()
+        {
+            return contract_error(
+                "training replay outcome V1/V2 cannot carry class probabilities; migrate to V3",
+            );
+        }
+        validate_replay_probabilities(&self.outputs, &self.classification_probabilities)?;
         for interval in &self.conformal_intervals {
             let output = self
                 .outputs
@@ -1475,6 +1490,7 @@ pub fn execute_attached_training_replay(
     }
 
     let outputs = bind_attached_replay_outputs(input.source, input.request, &results)?;
+    let classification_probabilities = replay_probabilities(&outputs, &results);
     let conformal_intervals = input
         .source
         .conformal_calibration
@@ -1531,6 +1547,7 @@ pub fn execute_attached_training_replay(
         prediction_cache_store: false,
         outputs,
         conformal_intervals,
+        classification_probabilities,
         explanations,
         lineage,
         warnings: input.warnings,
@@ -1858,6 +1875,7 @@ pub fn execute_loaded_predictor_replay(
     }
 
     let outputs = bind_package_replay_outputs(package, input.request, &results)?;
+    let classification_probabilities = replay_probabilities(&outputs, &results);
     let conformal_intervals = package
         .conformal_calibration
         .as_ref()
@@ -1913,6 +1931,7 @@ pub fn execute_loaded_predictor_replay(
         prediction_cache_store: false,
         outputs,
         conformal_intervals,
+        classification_probabilities,
         explanations,
         lineage,
         warnings: input.warnings,
@@ -2007,6 +2026,7 @@ pub fn execute_loaded_portable_refit_replay_v3(
         );
     }
     let outputs = bind_refit_package_replay_outputs(input.package, input.request, &results)?;
+    let classification_probabilities = replay_probabilities(&outputs, &results);
     let explanations = bind_attached_replay_explanations(
         &input.package.outcome.effective_plan,
         &input.package.outcome.output_bindings,
@@ -2034,6 +2054,7 @@ pub fn execute_loaded_portable_refit_replay_v3(
         plan_id: input.package.outcome.effective_plan.id.clone(),
         phase: input.request.phase,
         outputs,
+        classification_probabilities,
         explanations,
         lineage,
         warnings: input.warnings,
@@ -2708,6 +2729,70 @@ fn bind_replay_outputs(
     }
     outputs.sort_by(|left, right| left.binding.binding_id.cmp(&right.binding.binding_id));
     Ok(outputs)
+}
+
+fn is_probability_of(
+    block: &crate::runtime::ClassificationProbabilityBlock,
+    point: &crate::oof::PredictionBlock,
+) -> bool {
+    block.producer_node == point.producer_node
+        && block.producer_port == point.producer_port
+        && block.partition == point.partition
+        && block.fold_id == point.fold_id
+        && block.sample_ids == point.sample_ids
+}
+
+/// Class probabilities that the controllers returned with the bound predictions.
+fn replay_probabilities(
+    outputs: &[BoundTrainingOutput],
+    results: &[crate::runtime::NodeResult],
+) -> Vec<crate::runtime::ClassificationProbabilityBlock> {
+    results
+        .iter()
+        .flat_map(|result| &result.classification_probabilities)
+        .filter(|block| {
+            outputs
+                .iter()
+                .flat_map(|output| &output.predictions)
+                .any(|point| {
+                    block.producer_node == point.producer_node
+                        && block.producer_port == point.producer_port
+                        && block.partition == point.partition
+                        && block.fold_id == point.fold_id
+                })
+        })
+        .cloned()
+        .collect()
+}
+
+fn validate_replay_probabilities(
+    outputs: &[BoundTrainingOutput],
+    probabilities: &[crate::runtime::ClassificationProbabilityBlock],
+) -> Result<()> {
+    for (index, block) in probabilities.iter().enumerate() {
+        block.validate()?;
+        let point = outputs
+            .iter()
+            .flat_map(|output| &output.predictions)
+            .find(|point| is_probability_of(block, point));
+        let Some(point) = point else {
+            return contract_error("replay class probabilities have no matching prediction block");
+        };
+        if probabilities[..index]
+            .iter()
+            .any(|other| is_probability_of(other, point))
+        {
+            return contract_error("replay prediction block has class probabilities twice");
+        }
+        if point
+            .values
+            .iter()
+            .any(|row| row.len() != 1 || !block.class_labels.contains(&row[0]))
+        {
+            return contract_error("replay class label is outside its probability columns");
+        }
+    }
+    Ok(())
 }
 
 fn apply_replay_conformal_intervals(

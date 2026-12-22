@@ -202,6 +202,7 @@ struct CallState {
     artifact_only_refit: Mutex<bool>,
     score_auxiliary: Mutex<bool>,
     auxiliary_class_decisions: bool,
+    predict_class_decisions: bool,
     emit_extra_fit_cv_partitions: Mutex<bool>,
     emit_explicit_model_ports: Mutex<bool>,
     predict_sample_ids: Mutex<Option<Vec<SampleId>>>,
@@ -710,7 +711,12 @@ impl RuntimeController for TrainingController {
         let output_port = if is_model { "oof" } else { "x_out" };
         let classification_probabilities = predictions
             .iter()
-            .filter(|_| !is_model && self.state.auxiliary_class_decisions)
+            .filter(|block| {
+                !is_model && self.state.auxiliary_class_decisions
+                    || self.state.predict_class_decisions
+                        && task.phase == Phase::Predict
+                        && block.producer_port.as_deref() == Some("oof")
+            })
             .map(|block| ClassificationProbabilityBlock {
                 producer_node: block.producer_node.clone(),
                 producer_port: block.producer_port.clone(),
@@ -2548,7 +2554,10 @@ fn native_training_refuses_native_hpo_before_provider_data_work() {
 fn attached_training_replay_predict_rebinds_current_cohort_without_mutating_source() {
     let mut fixture = fixture(true, false);
     add_model_probability_port(&mut fixture);
-    let state = Arc::new(CallState::default());
+    let state = Arc::new(CallState {
+        predict_class_decisions: true,
+        ..Default::default()
+    });
     *state.emit_explicit_model_ports.lock().unwrap() = true;
     let mut store = InMemoryArtifactStore::new();
     let source = run(&fixture, state.clone(), &provider(&fixture), &mut store)
@@ -2615,6 +2624,40 @@ fn attached_training_replay_predict_rebinds_current_cohort_without_mutating_sour
             .map(|output| output.predictions.len())
             .sum::<usize>()
     );
+    let [probabilities] = replay.classification_probabilities.as_slice() else {
+        panic!("one class probability block for the one bound prediction");
+    };
+    assert_eq!(
+        probabilities.sample_ids,
+        replay.outputs[0].predictions[0].sample_ids
+    );
+    assert_eq!(probabilities.class_labels, vec![0.0, 5.0]);
+    assert!(probabilities
+        .values
+        .iter()
+        .all(|row| row == &vec![0.7, 0.3]));
+    let reloaded =
+        TrainingReplayOutcome::from_json(&serde_json::to_string(&replay).unwrap()).unwrap();
+    assert_eq!(reloaded, replay);
+    let refusal = |change: &dyn Fn(&mut TrainingReplayOutcome)| {
+        let mut changed = replay.clone();
+        change(&mut changed);
+        resign_replay_outcome(&mut changed);
+        changed.validate().unwrap_err().to_string()
+    };
+    assert!(
+        refusal(&|changed| changed.classification_probabilities[0].sample_ids.reverse())
+            .contains("no matching prediction block")
+    );
+    assert!(
+        refusal(&|changed| changed.classification_probabilities[0].class_labels[0] = 1.0)
+            .contains("outside its probability columns")
+    );
+    assert!(refusal(&|changed| {
+        let twice = changed.classification_probabilities[0].clone();
+        changed.classification_probabilities.push(twice);
+    })
+    .contains("twice"));
     assert!(state.count(Phase::Predict, "model:base") > 0);
 }
 
@@ -5314,7 +5357,10 @@ fn d8_loaded_predictor_replays_predict_without_source_training_outcome() {
     let mut fixture = fixture(true, false);
     add_model_probability_port(&mut fixture);
     add_explain_support(&mut fixture);
-    let state = Arc::new(CallState::default());
+    let state = Arc::new(CallState {
+        predict_class_decisions: true,
+        ..Default::default()
+    });
     *state.emit_explicit_model_ports.lock().unwrap() = true;
     let mut store = InMemoryArtifactStore::new();
     let source = run(&fixture, state.clone(), &provider(&fixture), &mut store)
@@ -5387,6 +5433,11 @@ fn d8_loaded_predictor_replays_predict_without_source_training_outcome() {
                     && block.producer_port.as_deref() == Some(output.binding.port_name.as_str())
             })
     }));
+    assert_eq!(replay.classification_probabilities.len(), 1);
+    assert_eq!(
+        replay.classification_probabilities[0].sample_ids,
+        replay.outputs[0].predictions[0].sample_ids
+    );
     replay
         .validate_against_package(loaded.package(), &request)
         .unwrap();

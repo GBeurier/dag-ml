@@ -27,6 +27,7 @@
     "prediction_cache_store": {"const": false},
     "outputs": {"type": "array", "items": {"$ref": "https://github.com/GBeurier/dag-ml/schemas/bound_training_output.v2.schema.json"}},
     "conformal_intervals": {"type": "array", "items": {"$ref": "#/$defs/interval"}},
+    "classification_probabilities": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/probability_block"}},
     "explanations": {"type": "array", "items": {"$ref": "https://github.com/GBeurier/dag-ml/schemas/node_result.v1.schema.json#/$defs/explanation_block"}},
     "lineage": {"type": "array", "items": {"$ref": "https://github.com/GBeurier/dag-ml/schemas/node_result.v1.schema.json#/$defs/lineage_record"}},
     "warnings": {"type": "array", "items": {"type": "string"}},
@@ -71,6 +72,7 @@
     },
     "ids": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}},
     "cell": {"oneOf": [{"type": "object", "additionalProperties": false, "required": ["status", "lower", "upper"], "properties": {"status": {"const": "finite"}, "lower": {"type": "number"}, "upper": {"type": "number"}}}, {"type": "object", "additionalProperties": false, "required": ["status"], "properties": {"status": {"const": "unbounded"}}}]},
+    "probability_block": {"type": "object", "additionalProperties": false, "required": ["producer_node", "partition", "fold_id", "sample_ids", "class_labels", "values", "point_is_class_label"], "properties": {"producer_node": {"$ref": "#/$defs/id"}, "producer_port": {"type": "string", "minLength": 1}, "partition": {"const": "final"}, "fold_id": {"type": "null"}, "sample_ids": {"$ref": "#/$defs/ids"}, "class_labels": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "number"}}, "values": {"type": "array", "minItems": 1, "items": {"type": "array", "minItems": 1, "items": {"type": "number", "minimum": 0}}}, "point_is_class_label": {"const": true}}},
     "interval": {"type": "object", "additionalProperties": false, "required": ["schema_version", "binding_id", "sample_ids", "intervals", "calibration_fingerprint", "point_prediction_fingerprint"], "properties": {"schema_version": {"const": 2}, "binding_id": {"$ref": "#/$defs/id"}, "sample_ids": {"$ref": "#/$defs/ids"}, "intervals": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": false, "required": ["coverage", "cells"], "properties": {"coverage": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1}, "cells": {"type": "array", "items": {"type": "array", "items": {"$ref": "#/$defs/cell"}}}}}}, "calibration_fingerprint": {"$ref": "#/$defs/sha"}, "point_prediction_fingerprint": {"$ref": "#/$defs/sha"}}}
   }
 }

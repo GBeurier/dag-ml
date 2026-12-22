@@ -132,6 +132,7 @@ and the strict WASM JSON numeric-token boundary.
 | Plan/bundle | `bundle_id`, `plan_id` | Must match the source outcome and effective plan. |
 | Counts | `result_count`, `lineage_record_count`, four block counts, `controller_count` | Must equal the actual arrays, blocks and unique controllers. |
 | Result | `outputs`, `explanations`, `lineage` | Sorted, cross-linked, phase-valid portable results. |
+| Class probabilities | `classification_probabilities` | V3 only, present for a classifier whose controller returns them. Each block has the sample order of its prediction block in `outputs`, and the predicted label is one of its `class_labels`. |
 | Runtime policy | `prediction_cache_store` | `false` in public forward replay V1; replay does not persist a new training cache. |
 | Diagnostics | `warnings`, `diagnostics` | Sorted unique non-blank warnings and strict scalar portable diagnostics. |
 

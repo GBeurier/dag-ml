@@ -311,7 +311,7 @@
     },
     {
       "path": "docs/contracts/training_replay_outcome.v3.schema.json",
-      "sha256": "605d8040f6f376182dcb41ee8edd4aa98de85e1b0e31b18bddaaa7e05f16c3f4",
+      "sha256": "bbe2e90ed038eed9f5c425e8369d8983f44d3fd8fb1fa8037763e84a15d7bce7",
       "kind": "schema"
     },
     {
@@ -606,5 +606,5 @@
     "d4_replay_legacy_wrapper_rejects_explicit_port",
     "d4_score_set_v2_duplicate_port_aware_key"
   ],
-  "pack_checksum": "01cfea3b59f1003542f7500e0185f3f218e8bc31590b2ce2fcb15b74d734dc2d"
+  "pack_checksum": "28a437edfe208b42d061047d45ae9c091f3bc8eb15b11a7e5bc98451f7bbd9cc"
 }
