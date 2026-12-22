@@ -353,9 +353,35 @@ impl SelectionDecision {
     }
 }
 
+/// Graph metadata key naming how operator training breaks a tied score.
+/// Absent: lexicographic candidate id, as every earlier request.
+pub const TRAINING_TIE_BREAK_KEY: &str = "training_operator_tie_break";
+/// The first declared variant of a tie wins.
+pub const TRAINING_TIE_BREAK_ORDINAL: &str = "declaration_order";
+
+/// True when the graph resolves tied scores by variant order.
+pub(crate) fn ties_follow_declaration(
+    metadata: &std::collections::BTreeMap<String, serde_json::Value>,
+) -> bool {
+    metadata
+        .get(TRAINING_TIE_BREAK_KEY)
+        .and_then(serde_json::Value::as_str)
+        == Some(TRAINING_TIE_BREAK_ORDINAL)
+}
+
 pub fn select_candidate(
     policy: &SelectionPolicy,
     candidates: &[CandidateScore],
+) -> Result<SelectionDecision> {
+    rank_candidates(policy, candidates, false)
+}
+
+/// Rank like [`select_candidate`]; with `declaration_order`, equal scores keep
+/// the order of `candidates` instead of comparing candidate ids.
+pub(crate) fn rank_candidates(
+    policy: &SelectionPolicy,
+    candidates: &[CandidateScore],
+    declaration_order: bool,
 ) -> Result<SelectionDecision> {
     policy.validate()?;
     if candidates.is_empty() {
@@ -395,7 +421,14 @@ pub fn select_candidate(
         scored.push((candidate.candidate_id.clone(), score));
     }
 
-    scored.sort_by(|left, right| compare_scores(policy.metric.objective, left, right));
+    // The sort is stable: without an id comparison, ties keep declaration order.
+    scored.sort_by(|left, right| {
+        if declaration_order {
+            compare_score_values(policy.metric.objective, left.1, right.1)
+        } else {
+            compare_scores(policy.metric.objective, left, right)
+        }
+    });
     let ranked_candidates = scored
         .iter()
         .enumerate()
@@ -482,16 +515,19 @@ pub fn select_candidate_groups(
     Ok(decisions)
 }
 
+pub(crate) fn compare_score_values(objective: MetricObjective, left: f64, right: f64) -> Ordering {
+    match objective {
+        MetricObjective::Minimize => left.total_cmp(&right),
+        MetricObjective::Maximize => right.total_cmp(&left),
+    }
+}
+
 pub(crate) fn compare_scores(
     objective: MetricObjective,
     left: &(String, f64),
     right: &(String, f64),
 ) -> Ordering {
-    let score_order = match objective {
-        MetricObjective::Minimize => left.1.total_cmp(&right.1),
-        MetricObjective::Maximize => right.1.total_cmp(&left.1),
-    };
-    score_order.then_with(|| {
+    compare_score_values(objective, left.1, right.1).then_with(|| {
         match (
             left.0.rsplit_once(":trial:"),
             right.0.rsplit_once(":trial:"),

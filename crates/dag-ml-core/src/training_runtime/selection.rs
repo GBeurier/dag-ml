@@ -349,6 +349,11 @@ where
         .ok_or_else(|| {
             DagMlError::RuntimeValidation("operator selection producer has no source index".into())
         })?;
+    let declaration_order =
+        crate::selection::ties_follow_declaration(&union.graph_plan.graph.metadata);
+    if declaration_order {
+        retained.ties_in_declaration_order();
+    }
     let mut candidates = Vec::new();
     let mut reports = Vec::new();
     let mut predictions = Vec::new();
@@ -378,7 +383,7 @@ where
         reports.extend(result.selection.validation_reports);
         predictions.extend(result.selection.variant_validation_predictions);
     }
-    let decision = select_candidate(
+    let decision = crate::selection::rank_candidates(
         &SelectionPolicy {
             id: "selection:operator_source".into(),
             metric: SelectionMetric {
@@ -394,6 +399,7 @@ where
             reduction_id: None,
         },
         &candidates,
+        declaration_order,
     )?;
     Ok(Some(VariantSelectionOutcome {
         selection: VariantSelection {

@@ -1137,11 +1137,16 @@ impl TrainingOutcome {
                 "training outcome selection reports do not exactly cover plan variants",
             );
         }
-        let candidates = reports_by_variant
-            .into_iter()
+        // Candidates follow the declared variant order, which breaks ties when
+        // the signed graph asks for it.
+        let candidates = self
+            .effective_plan
+            .variants
+            .iter()
+            .filter_map(|variant| reports_by_variant.remove_entry(&variant.variant_id))
             .map(|(variant_id, report)| report.into_candidate_score(variant_id.as_str()))
             .collect::<Result<Vec<_>>>()?;
-        let reconstructed = select_candidate(
+        let reconstructed = crate::selection::rank_candidates(
             &SelectionPolicy {
                 id: decision.policy_id.clone(),
                 metric: SelectionMetric {
@@ -1157,6 +1162,10 @@ impl TrainingOutcome {
                 reduction_id: decision.reduction_id.clone(),
             },
             &candidates,
+            operator_union.is_some()
+                && crate::selection::ties_follow_declaration(
+                    &self.effective_plan.graph_plan.graph.metadata,
+                ),
         )?;
         if &reconstructed != decision {
             return contract_error(
