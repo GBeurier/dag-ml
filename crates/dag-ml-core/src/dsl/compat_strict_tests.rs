@@ -1215,3 +1215,120 @@ fn every_step_after_a_data_generator_belongs_to_its_choices() {
         [["SNV", "Ridge", "Lasso"], ["MSC", "Ridge", "Lasso"]]
     );
 }
+
+/// The transforms before each model, for example `SNV > PCA > Ridge`.
+fn model_paths(recipe: serde_json::Value) -> Vec<String> {
+    let graph = compile(recipe).graph;
+    let mut paths = graph
+        .nodes
+        .iter()
+        .filter(|node| node.kind == NodeKind::Model)
+        .map(|model| {
+            let mut path = vec![operator(model)];
+            let mut id = &model.id;
+            while let Some(edge) = graph.edges.iter().find(|edge| &edge.target.node_id == id) {
+                id = &edge.source.node_id;
+                path.push(operator_of(&graph, id));
+            }
+            path.reverse();
+            path.join(" > ")
+        })
+        .collect::<Vec<_>>();
+    paths.sort();
+    paths
+}
+
+/// Version 0.12.1 ignored the first step: it fitted `Ridge` on the raw input. The expected fits
+/// are the nested pipelines, one per pair of branches, as in `tests/integration/pipeline/
+/// test_branch_nested.py` of nirs4all 1.10.0: "Multiple sequential branch steps create Cartesian
+/// product" and `test_two_sequential_branches_cartesian_product`.
+#[test]
+fn consecutive_branch_steps_are_nested() {
+    let ridge = json!({"model": "Ridge"});
+    let nested = [
+        "MSC > PCA > Ridge",
+        "MSC > SG > Ridge",
+        "SNV > PCA > Ridge",
+        "SNV > SG > Ridge",
+    ];
+    for recipe in [
+        json!([{"branch": [["SNV"], ["MSC"]]}, {"branch": [["PCA"], ["SG"]]}, ridge]),
+        json!([{"branch": ["SNV", "MSC"]}, {"_comment": "then"}, {"branch": [["PCA", ridge], ["SG", ridge]]}]),
+        json!([{"branch": {"s": "SNV", "m": "MSC"}}, {"branch": {"p": ["PCA"], "g": ["SG"]}}, ridge]),
+    ] {
+        assert_eq!(model_paths(recipe), nested);
+    }
+    assert_eq!(
+        model_paths(json!([
+            {"branch": [["SNV"]]}, {"branch": [["PCA"], ["SG"]]}, {"branch": [["D1"], ["D2"]]}, ridge
+        ])),
+        [
+            "SNV > PCA > D1 > Ridge",
+            "SNV > PCA > D2 > Ridge",
+            "SNV > SG > D1 > Ridge",
+            "SNV > SG > D2 > Ridge"
+        ]
+    );
+    // The merge joins the four nested branches, named after both steps.
+    let compiled = compile(json!([
+        {"branch": {"s": ["SNV"], "m": ["MSC"]}}, {"branch": {"p": ["PCA"], "g": ["SG"]}},
+        {"merge": {"features": ["s_g"]}}, ridge
+    ]));
+    let join = compiled
+        .graph
+        .nodes
+        .iter()
+        .find(|node| node.kind == NodeKind::FeatureJoin)
+        .unwrap();
+    assert_eq!(inputs(&compiled.graph, &join.id), ["data SG"]);
+    // Models end the first branches, so the second step reads the input of both.
+    assert_eq!(
+        model_paths(json!([{"branch": [["SNV", ridge]]}, {"branch": [["MSC", ridge]]}])),
+        ["MSC > Ridge", "SNV > Ridge"]
+    );
+    // A copied search would choose separately in every copy.
+    let error = parse(json!([
+        {"branch": [["SNV"], ["MSC"]]}, {"branch": [[{"_or_": ["PCA", "SG"]}]]}, ridge
+    ]))
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("only feature transforms"), "{error}");
+}
+
+/// Version 0.12.1 chained the choices: `SNV > MSC`, and gave the model the raw input. The page
+/// `user_guide/pipelines/branching.md` of nirs4all 1.10.0 says of `{"branch": {"_or_": [SNV(), MSC(),
+/// FirstDerivative()]}}` before a model: "This expands to 3 branches".
+#[test]
+fn a_generated_branch_has_one_branch_per_choice() {
+    let ridge = json!({"model": "Ridge"});
+    assert_eq!(
+        model_paths(json!([{"branch": {"_or_": ["SNV", "MSC"]}}, ridge])),
+        ["MSC > Ridge", "SNV > Ridge"]
+    );
+    assert_eq!(
+        model_paths(json!([{"branch": {"_or_": [["SNV", {"model": "PLS"}], ["MSC", ridge]]}}])),
+        ["MSC > Ridge", "SNV > PLS"]
+    );
+    assert_eq!(
+        model_paths(json!([{"branch": {"_or_": ["SNV", "MSC", "D1"], "pick": 2}}, ridge])),
+        ["MSC > D1 > Ridge", "SNV > D1 > Ridge", "SNV > MSC > Ridge"]
+    );
+    assert_refused(
+        json!([{"branch": {"_or_": ["SNV", "MSC"], "count": 1}}, ridge]),
+        "pipeline[0].branch",
+        "_or_",
+        CompatDslRefusalReason::UnconsumedKey,
+    );
+    // Models that read the same data keep the graph of version 0.12.1.
+    let compiled = compile(json!([{"branch": {"_or_": [ridge, {"model": "PLS"}]}}]));
+    assert_eq!(
+        compiled
+            .graph
+            .nodes
+            .iter()
+            .map(|node| node.id.as_str())
+            .collect::<Vec<_>>(),
+        ["model:compat.0", "model:compat.1"]
+    );
+    assert!(compiled.graph.edges.is_empty());
+}

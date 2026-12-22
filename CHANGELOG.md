@@ -142,6 +142,9 @@ Merges use exactly the branches and the data that the recipe declares:
   host. It used to follow the sorted names of named branches.
 - Models and charts after an unmerged branch of transforms run in every branch.
 - A generator of transforms applies to every step that follows it.
+- Consecutive `branch` steps of transforms are nested, and
+  `{"branch": {"_or_": [...]}}` has one branch per choice. The models used to
+  read the original data, or data of another choice.
 
 A canonical step refuses a generator keyword such as `_or_`: it used to drop the
 search and fit one model. Branch options such as `by_tag`, `by_source` or `parallel`, and names that start

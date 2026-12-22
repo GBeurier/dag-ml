@@ -1043,6 +1043,41 @@ fn compat_merge_branches(
         ))),
     }
 }
+/// The branches of a whole `branch` value written as an `_or_`: one branch per choice, in the order
+/// of the ordered template. A search cannot replace them, because every choice is kept.
+pub(crate) fn generated_branches(
+    branch: &serde_json::Value,
+    path: &str,
+) -> Result<Option<serde_json::Value>> {
+    let Some(generator) = branch.as_object() else {
+        return Ok(None);
+    };
+    if !generator.contains_key("_or_")
+        || keeps_or_as_branch(generator)
+        || generator
+            .keys()
+            .any(|key| key != "_or_" && !COMPAT_SELECTION_KEYS.contains(&key.as_str()))
+    {
+        return Ok(None);
+    }
+    refuse_nested_sampling(branch, path)?;
+    let choices = template::choices(branch)
+        .map_err(|error| DagMlError::GraphValidation(format!("{path}: {error}")))?;
+    let bodies = choices
+        .into_iter()
+        .map(|choice| serde_json::Value::Array(branch_body_steps(choice)))
+        .collect();
+    Ok(Some(serde_json::Value::Array(bodies)))
+}
+/// One choice, or models that all read the same data, are the same fits in one branch named
+/// `_or_`. Published releases compile them so.
+pub(crate) fn keeps_or_as_branch(branch: &serde_json::Map<String, serde_json::Value>) -> bool {
+    branch.len() == 1
+        && branch
+            .get("_or_")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|choices| choices.len() == 1 || choices.iter().all(is_compat_model_value))
+}
 /// True for the shorthand forms of a model step.
 pub(crate) fn is_compat_model_value(value: &serde_json::Value) -> bool {
     value.get("kind").is_none()
@@ -1053,6 +1088,129 @@ pub(crate) fn is_compat_model_value(value: &serde_json::Value) -> bool {
                         .keys()
                         .any(|key| COMPAT_STEP_KEYWORDS.contains(&key.as_str()))
                 })))
+}
+fn branch_body_steps(body: serde_json::Value) -> Vec<serde_json::Value> {
+    match body {
+        serde_json::Value::Null => Vec::new(),
+        serde_json::Value::Array(steps) => steps,
+        step => vec![step],
+    }
+}
+/// Nest consecutive branch steps: every branch of the first one continues with every branch of the
+/// next one, the first varying slowest. Models inside the first step end its branches, so such a
+/// step stays independent. The nested step takes the position of the last one.
+pub(crate) fn nest_consecutive_branches(values: &mut [serde_json::Value]) {
+    let mut previous: Option<usize> = None;
+    for index in 0..values.len() {
+        let is_comment = values[index]
+            .as_object()
+            .is_some_and(is_comment_only_object);
+        if values[index].is_null() || is_comment {
+            continue;
+        }
+        if let Some(first) = previous {
+            if let Some(branches) = nested_branches(&values[first], &values[index]) {
+                values[first] = serde_json::json!({"_comment": "nested in the next branch step"});
+                values[index] = serde_json::json!({ "branch": branches });
+            }
+        }
+        previous = Some(index);
+    }
+}
+fn nested_branches(
+    first: &serde_json::Value,
+    second: &serde_json::Value,
+) -> Option<serde_json::Value> {
+    let (first, second) = (plain_branches(first)?, plain_branches(second)?);
+    if !first
+        .iter()
+        .all(|(_, steps)| steps.iter().all(is_plain_transform))
+        // A copied search would choose separately in every copy.
+        || (first.len() > 1
+            && second
+                .iter()
+                .any(|(_, steps)| steps.iter().any(contains_generator)))
+    {
+        return None;
+    }
+    let mut named = serde_json::Map::new();
+    let mut listed = Vec::new();
+    for (outer, prefix) in &first {
+        for (inner, steps) in &second {
+            let steps: serde_json::Value = [prefix.as_slice(), steps.as_slice()].concat().into();
+            if let (Some(outer), Some(inner)) = (outer, inner) {
+                named.insert(format!("{outer}_{inner}"), steps.clone());
+            }
+            listed.push(steps);
+        }
+    }
+    Some(if named.len() == listed.len() {
+        named.into()
+    } else {
+        listed.into()
+    })
+}
+/// Name and steps of every branch of a step that holds a list or a mapping of branches only.
+fn plain_branches(
+    value: &serde_json::Value,
+) -> Option<Vec<(Option<String>, Vec<serde_json::Value>)>> {
+    let object = value.as_object()?;
+    if object
+        .keys()
+        .any(|key| key != "branch" && !COMPAT_COMMENT_KEYS.contains(&key.as_str()))
+    {
+        return None;
+    }
+    let branches: Vec<_> = match object.get("branch")? {
+        serde_json::Value::Array(bodies) if bodies.iter().all(|body| body.get("id").is_none()) => {
+            bodies
+                .iter()
+                .map(|body| (None, branch_body_steps(body.clone())))
+                .collect()
+        }
+        serde_json::Value::Object(bodies)
+            if !bodies.keys().any(|name| {
+                is_reserved_branch_name(name)
+                    || matches!(name.as_str(), "branches" | "mode" | "selector" | "metadata")
+            }) =>
+        {
+            bodies
+                .iter()
+                .map(|(name, body)| (Some(name.clone()), branch_body_steps(body.clone())))
+                .collect()
+        }
+        _ => return None,
+    };
+    (!branches.is_empty()).then_some(branches)
+}
+fn is_plain_transform(step: &serde_json::Value) -> bool {
+    match step {
+        serde_json::Value::Null => true,
+        serde_json::Value::String(_) => {
+            compat_plain_operator_kind(step) == CompatPlainOperatorKind::Transform
+        }
+        serde_json::Value::Object(object) => {
+            is_comment_only_object(object)
+                || (compat_plain_operator_kind(step) == CompatPlainOperatorKind::Transform
+                    && !object.keys().any(|key| {
+                        matches!(key.as_str(), "kind" | "id")
+                            || COMPAT_GENERATOR_KEYWORDS.contains(&key.as_str())
+                            || (COMPAT_STEP_KEYWORDS.contains(&key.as_str())
+                                && !compat_operator_keyword_aliases("preprocessing")
+                                    .contains(&key.as_str()))
+                    }))
+        }
+        _ => false,
+    }
+}
+fn contains_generator(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(object) => object.iter().any(|(key, item)| {
+            COMPAT_GENERATOR_KEYWORDS.contains(&key.as_str()) || contains_generator(item)
+        }),
+        serde_json::Value::Array(items) => items.iter().any(contains_generator),
+        _ => false,
+    }
 }
 /// Replace the positions in a merge of named branches by the branch names. A position follows the
 /// written order, which the lowering does not keep: it sorts the keys of every object.

@@ -134,6 +134,16 @@ impl CompatDslLowerer {
         path: &str,
     ) -> Result<Vec<PipelineDslStep>> {
         let mut canonical_values = values.to_vec();
+        for (index, value) in canonical_values.iter_mut().enumerate() {
+            if let Some(branch) = value.get_mut("branch") {
+                if let Some(branches) =
+                    generated_branches(branch, &format!("{path}[{index}].branch"))?
+                {
+                    *branch = branches;
+                }
+            }
+        }
+        nest_consecutive_branches(&mut canonical_values);
         name_merged_branch_positions(&mut canonical_values);
         for value in &mut canonical_values {
             value.sort_all_objects();
@@ -975,6 +985,8 @@ impl CompatDslLowerer {
         path: &str,
     ) -> Result<PipelineDslBranchStep> {
         let branch_value = object.get("branch").expect("checked by caller");
+        let generated = generated_branches(branch_value, &format!("{path}.branch"))?;
+        let branch_value = generated.as_ref().unwrap_or(branch_value);
         let mode = optional_object_field(object, "mode")?.unwrap_or_default();
         let selector = object.get("selector").cloned();
         let metadata = optional_object_field(object, "metadata")?.unwrap_or_default();
@@ -1006,10 +1018,9 @@ impl CompatDslLowerer {
                         )));
                     }
                 }
-                if let Some(name) = branch_object
-                    .keys()
-                    .find(|name| is_reserved_branch_name(name))
-                {
+                if let Some(name) = branch_object.keys().find(|name| {
+                    is_reserved_branch_name(name) && !keeps_or_as_branch(branch_object)
+                }) {
                     return Err(compat_refusal(
                         &format!("{path}.branch"),
                         name,

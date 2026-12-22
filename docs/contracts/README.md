@@ -316,6 +316,8 @@ inside another operator or a split value
 reaches the controller as it is. `count` keeps the first choices, and
 `_sample_` is an even grid that includes both ends; the ordered template
 (`ordered-python-v1`, CLI `expand-template`) draws random values instead.
+Consecutive `branch` steps of transforms are nested, the first one varying
+slowest, and `{"branch": {"_or_": [...]}}` has one branch per choice.
 A compatibility `branch` value is a list of branches, a `{"branches": [...]}`
 object holding only that list, or an object whose every key names a branch.
 The `mode`, `selector` and `metadata` step options are read beside `branch`;
