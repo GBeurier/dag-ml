@@ -38,17 +38,15 @@ pub(crate) const SCORE_METRICS: &[RegressionMetricKind] = &[
     RegressionMetricKind::F1,
 ];
 
-/// The experimental-unit contract declares one task for the cohort. Physical
-/// scores and unit-level scores must use the same family, including REFIT.
-pub(super) fn unit_score_metrics(
-    specs: &BTreeMap<NodeId, GlobalOofAggregationSpec>,
-) -> &'static [RegressionMetricKind] {
-    if specs.values().any(|spec| spec.class_labels.is_some()) {
-        &[
-            RegressionMetricKind::Accuracy,
-            RegressionMetricKind::BalancedAccuracy,
-            RegressionMetricKind::F1,
-        ]
+const CLASS_METRICS: &[RegressionMetricKind] = &[
+    RegressionMetricKind::Accuracy,
+    RegressionMetricKind::BalancedAccuracy,
+    RegressionMetricKind::F1,
+];
+
+fn unit_score_metrics(spec: &GlobalOofAggregationSpec) -> &'static [RegressionMetricKind] {
+    if spec.class_labels.is_some() {
+        CLASS_METRICS
     } else {
         SCORE_METRICS
     }
@@ -57,6 +55,40 @@ pub(super) fn unit_score_metrics(
 /// Operation-local output kinds. None is admitted only for a sole declared prediction port.
 pub(crate) type TrainingScoreKinds =
     BTreeMap<(NodeId, Option<String>), crate::training::PredictionKind>;
+
+/// Generic metric requests are explicit. A scheduler may instead bind the
+/// family independently for each declared or attested prediction output.
+#[derive(Clone, Copy)]
+pub(crate) enum ScoreMetrics<'a> {
+    Requested(&'a [RegressionMetricKind]),
+    Typed(&'a TrainingScoreKinds),
+}
+
+impl<'a> ScoreMetrics<'a> {
+    pub(crate) fn for_output(
+        self,
+        node: &NodeId,
+        port: &Option<String>,
+    ) -> (
+        &'a [RegressionMetricKind],
+        Option<crate::training::PredictionKind>,
+    ) {
+        use crate::training::PredictionKind;
+        match self {
+            Self::Requested(metrics) => (metrics, None),
+            Self::Typed(kinds) => {
+                let kind = kinds.get(&(node.clone(), port.clone())).copied();
+                let metrics = match kind {
+                    Some(PredictionKind::ClassLabel) => CLASS_METRICS,
+                    // Numerical calculation reports stay generic until retention.
+                    // Class IDs are nominal and cannot be scored as magnitudes.
+                    _ => SCORE_METRICS,
+                };
+                (metrics, kind)
+            }
+        }
+    }
+}
 
 pub(crate) fn training_score_kinds(
     graph: &crate::graph::GraphSpec,
@@ -327,7 +359,7 @@ pub(crate) fn apply_global_oof_aggregation(
             crate::metrics::score_independent_unit_block(
                 &scored.predictions,
                 &scored.y_true,
-                unit_score_metrics(specs),
+                unit_score_metrics(spec),
                 key,
             )?
         } else {
@@ -551,7 +583,7 @@ pub(crate) fn sample_targets_match_block(
 pub(crate) fn apply_result_scoring(
     result: &NodeResult,
     auxiliary_ports: &BTreeSet<String>,
-    metrics: &[RegressionMetricKind],
+    scoring: ScoreMetrics<'_>,
     collector: &mut Vec<RegressionMetricReport>,
     target_records: &mut Vec<RegressionTargetRecord>,
 ) -> Result<()> {
@@ -591,6 +623,7 @@ pub(crate) fn apply_result_scoring(
                     block.producer_node
                 )));
             }
+            let (metrics, _) = scoring.for_output(&block.producer_node, &block.producer_port);
             let mut report = if let Some(probabilities) = probability_blocks.first() {
                 score_prediction_with_class_probabilities(block, probabilities, targets, metrics)?
             } else {
@@ -646,6 +679,7 @@ pub(crate) fn apply_result_scoring(
                     )));
                 }
             }
+            let (metrics, _) = scoring.for_output(&block.producer_node, &block.producer_port);
             let mut report = score_regression_aggregated_block(block, targets, metrics)?;
             report.variant_id = result.lineage.variant_id.clone();
             report.target_domain = result.lineage.target_domain.clone();
@@ -1157,7 +1191,7 @@ pub(crate) fn apply_independent_unit_scope_reports(
         let mut report = crate::metrics::score_independent_unit_block(
             &scored.predictions,
             &scored.y_true,
-            unit_score_metrics(specs),
+            unit_score_metrics(spec),
             key,
         )?;
         report.variant_id = record.variant_id.clone();

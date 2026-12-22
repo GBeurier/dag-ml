@@ -49,7 +49,7 @@ pub(crate) use crate::ids::{
 #[cfg(test)]
 pub(crate) use crate::metrics::cross_fold_validation_reports;
 pub(crate) use crate::metrics::{
-    cross_fold_test_reports, cross_fold_train_reports, reassemble_merge_targets,
+    cross_fold_ensemble_reports, reassemble_merge_targets,
     score_prediction_with_class_probabilities, score_regression_aggregated_block,
     score_regression_prediction_block, OofAverageBlock, RegressionMetricKind,
     RegressionMetricReport, RegressionTargetBlock, RegressionTargetRecord, ScoreSet,
@@ -269,7 +269,8 @@ type ControllerResources =
 
 #[derive(Clone, Debug)]
 pub struct RunContext {
-    /// Bound output kinds used when retaining reports; calculation reports stay generic.
+    /// Bound output kinds for fold reduction and report retention. Class
+    /// decisions never enter a numerical scoring family.
     pub(crate) training_score_kinds: TrainingScoreKinds,
     pub(crate) target_domain_policy: Option<crate::target_domain::TargetDomainPolicy>,
     pub(crate) target_domain_folds: BTreeSet<FoldId>,
@@ -693,7 +694,7 @@ impl RunContext {
                 })
                 .cloned()
                 .collect::<Vec<_>>(),
-            unit_score_metrics(&self.global_oof_aggregation),
+            ScoreMetrics::Typed(&self.training_score_kinds),
             partition_mode,
             classification_producers,
         )?;
@@ -792,13 +793,14 @@ impl RunContext {
             .cloned()
             .collect::<Vec<_>>();
         self.validate_ensemble_variant_scope()?;
-        let outcome = cross_fold_test_reports(
+        let outcome = cross_fold_ensemble_reports(
+            PredictionPartition::Test,
             &blocks,
             &self.classification_probability_blocks,
             &targets,
             &reports,
             selection_metric,
-            unit_score_metrics(&self.global_oof_aggregation),
+            ScoreMetrics::Typed(&self.training_score_kinds),
         )?;
         self.score_collector.extend(outcome.reports);
         self.test_ensemble_blocks.extend(outcome.oof_averages);
@@ -844,13 +846,14 @@ impl RunContext {
             .cloned()
             .collect::<Vec<_>>();
         self.validate_ensemble_variant_scope()?;
-        let outcome = cross_fold_train_reports(
+        let outcome = cross_fold_ensemble_reports(
+            PredictionPartition::TrainPool,
             &blocks,
             &self.classification_probability_blocks,
             &targets,
             &self.score_collector,
             selection_metric,
-            unit_score_metrics(&self.global_oof_aggregation),
+            ScoreMetrics::Typed(&self.training_score_kinds),
         )?;
         self.score_collector.extend(outcome.reports);
         self.train_ensemble_blocks.extend(outcome.oof_averages);

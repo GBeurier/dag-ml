@@ -577,7 +577,7 @@ fn node_result_admits_only_target_free_marked_final_in_predict() {
     apply_result_scoring(
         &result,
         &BTreeSet::new(),
-        SCORE_METRICS,
+        ScoreMetrics::Requested(SCORE_METRICS),
         &mut scores,
         &mut targets,
     )

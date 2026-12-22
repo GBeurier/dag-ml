@@ -1470,7 +1470,7 @@ pub fn cross_fold_validation_reports_with_classification(
         prediction_blocks,
         probability_blocks,
         target_records,
-        metrics,
+        crate::runtime::ScoreMetrics::Requested(metrics),
         partition_mode,
         classification_producers,
     )
@@ -1484,7 +1484,7 @@ pub(crate) fn cross_fold_validation_reports_min_folds(
     prediction_blocks: &[PredictionBlock],
     probability_blocks: &[ClassificationProbabilityBlock],
     target_records: &[RegressionTargetRecord],
-    metrics: &[RegressionMetricKind],
+    scoring: crate::runtime::ScoreMetrics<'_>,
     partition_mode: FoldPartitionMode,
     classification_producers: &BTreeSet<NodeId>,
 ) -> Result<CrossFoldValidation> {
@@ -1530,21 +1530,27 @@ pub(crate) fn cross_fold_validation_reports_min_folds(
         }
         // Projected stacking features retain their scalar averages. Hard decisions
         // use a vote even when a classifier supplies an independent distribution.
-        let classification = classification_producers.contains(producer)
-            || (!metrics.is_empty()
-                && metrics.iter().all(|metric| {
-                    matches!(
-                        metric,
-                        RegressionMetricKind::Accuracy
-                            | RegressionMetricKind::BalancedAccuracy
-                            | RegressionMetricKind::F1
-                    )
-                }))
-            || probability_blocks.iter().any(|candidate| {
-                candidate.producer_node == *producer
-                    && candidate.producer_port == *producer_port
-                    && candidate.partition == PredictionPartition::Validation
-            });
+        let (metrics, kind) = scoring.for_output(producer, producer_port);
+        let classification = kind.map_or_else(
+            || {
+                classification_producers.contains(producer)
+                    || (!metrics.is_empty()
+                        && metrics.iter().all(|metric| {
+                            matches!(
+                                metric,
+                                RegressionMetricKind::Accuracy
+                                    | RegressionMetricKind::BalancedAccuracy
+                                    | RegressionMetricKind::F1
+                            )
+                        }))
+                    || probability_blocks.iter().any(|candidate| {
+                        candidate.producer_node == *producer
+                            && candidate.producer_port == *producer_port
+                            && candidate.partition == PredictionPartition::Validation
+                    })
+            },
+            |kind| kind == crate::training::PredictionKind::ClassLabel,
+        );
         let (average, probability_average) = if classification {
             reduce_classification_folds(
                 blocks,
@@ -1649,7 +1655,52 @@ pub fn cross_fold_test_reports(
     selection_metric: RegressionMetricKind,
     metrics: &[RegressionMetricKind],
 ) -> Result<CrossFoldValidation> {
-    let classification = matches!(
+    cross_fold_ensemble_reports(
+        PredictionPartition::Test,
+        prediction_blocks,
+        probability_blocks,
+        target_records,
+        validation_reports,
+        selection_metric,
+        crate::runtime::ScoreMetrics::Requested(metrics),
+    )
+}
+
+/// Report the average prediction of CV estimators on the whole training pool.
+/// Per-fold `Train` reports remain scoped to each estimator's fit rows; the
+/// separate `TrainPool` blocks provide one prediction from every fold estimator
+/// for every training sample. These are report-only and never enter OOF selection.
+pub fn cross_fold_train_reports(
+    prediction_blocks: &[PredictionBlock],
+    probability_blocks: &[ClassificationProbabilityBlock],
+    target_records: &[RegressionTargetRecord],
+    validation_reports: &[RegressionMetricReport],
+    selection_metric: RegressionMetricKind,
+    metrics: &[RegressionMetricKind],
+) -> Result<CrossFoldValidation> {
+    cross_fold_ensemble_reports(
+        PredictionPartition::TrainPool,
+        prediction_blocks,
+        probability_blocks,
+        target_records,
+        validation_reports,
+        selection_metric,
+        crate::runtime::ScoreMetrics::Requested(metrics),
+    )
+}
+
+pub(crate) fn cross_fold_ensemble_reports(
+    partition: PredictionPartition,
+    prediction_blocks: &[PredictionBlock],
+    probability_blocks: &[ClassificationProbabilityBlock],
+    target_records: &[RegressionTargetRecord],
+    validation_reports: &[RegressionMetricReport],
+    selection_metric: RegressionMetricKind,
+    scoring: crate::runtime::ScoreMetrics<'_>,
+) -> Result<CrossFoldValidation> {
+    let test = partition == PredictionPartition::Test;
+    let scope = if test { "test" } else { "train" };
+    let default_classification = matches!(
         selection_metric,
         RegressionMetricKind::Accuracy
             | RegressionMetricKind::BalancedAccuracy
@@ -1658,7 +1709,7 @@ pub fn cross_fold_test_reports(
     let mut by_producer: BTreeMap<(NodeId, Option<String>), Vec<PredictionBlock>> = BTreeMap::new();
     for block in prediction_blocks
         .iter()
-        .filter(|block| block.partition == PredictionPartition::Test && block.fold_id.is_some())
+        .filter(|block| block.partition == partition && block.fold_id.is_some())
     {
         by_producer
             .entry((block.producer_node.clone(), block.producer_port.clone()))
@@ -1677,40 +1728,48 @@ pub fn cross_fold_test_reports(
             let fold = block.fold_id.as_ref().expect("filtered above");
             if !folds.insert(fold.clone()) {
                 return Err(DagMlError::OofValidation(format!(
-                    "producer `{producer}` has duplicate test fold `{fold}`"
+                    "producer `{producer}` has duplicate {scope} fold `{fold}`"
                 )));
             }
-            if block.sample_ids.iter().cloned().collect::<BTreeSet<_>>() != expected {
+            if test && block.sample_ids.iter().cloned().collect::<BTreeSet<_>>() != expected {
                 return Err(DagMlError::OofValidation(format!(
                     "producer `{producer}` has inconsistent test sample identities across CV folds"
                 )));
             }
         }
         let targets =
-            combine_partition_targets(&producer, &port, target_records, PredictionPartition::Test)?;
+            combine_partition_targets(&producer, &port, target_records, partition.clone())?;
         if targets.unit_ids.is_empty() {
             continue;
         }
+        let (metrics, kind) = scoring.for_output(&producer, &port);
+        let classification = kind.map_or(default_classification, |kind| {
+            kind == crate::training::PredictionKind::ClassLabel
+        });
         let mut scores = Vec::with_capacity(blocks.len());
-        for block in &blocks {
-            let report = validation_reports.iter().find(|report| {
-                report.producer_node == producer
-                    && report.producer_port == port
-                    && report.partition == PredictionPartition::Validation
-                    && report.fold_id == block.fold_id
-                    && report.level == PredictionLevel::Sample
-            });
-            let Some(report) = report else {
-                continue;
-            };
-            let score = report.metrics.get(selection_metric.name()).ok_or_else(|| {
-                DagMlError::OofValidation(format!(
-                    "producer `{producer}` test fold {:?} has no validation score for `{}`",
-                    block.fold_id,
-                    selection_metric.name()
-                ))
-            })?;
-            scores.push(*score);
+        // A metric for another output family cannot weight this ensemble.
+        // Leave the unweighted estimate available as for a sparse fold.
+        if classification == default_classification {
+            for block in &blocks {
+                let report = validation_reports.iter().find(|report| {
+                    report.producer_node == producer
+                        && report.producer_port == port
+                        && report.partition == PredictionPartition::Validation
+                        && report.fold_id == block.fold_id
+                        && report.level == PredictionLevel::Sample
+                });
+                let Some(report) = report else {
+                    continue;
+                };
+                let score = report.metrics.get(selection_metric.name()).ok_or_else(|| {
+                    DagMlError::OofValidation(format!(
+                        "producer `{producer}` {scope} fold {:?} has no validation score for `{}`",
+                        block.fold_id,
+                        selection_metric.name()
+                    ))
+                })?;
+                scores.push(*score);
+            }
         }
         let weights = (scores.len() == blocks.len())
             .then(|| validation_score_weights(&scores, selection_metric.objective()));
@@ -1718,13 +1777,13 @@ pub fn cross_fold_test_reports(
             if label == "w_avg" && weights.is_none() {
                 continue;
             }
-            let (average, evidence) = if classification {
+            let (mut average, evidence) = if classification {
                 reduce_classification_folds(
                     &blocks,
                     probability_blocks,
                     weights,
                     label,
-                    PredictionPartition::Test,
+                    partition.clone(),
                 )?
             } else {
                 (
@@ -1732,109 +1791,9 @@ pub fn cross_fold_test_reports(
                     None,
                 )
             };
-            output.reports.push(score_regression_prediction_block(
-                &average, &targets, metrics,
-            )?);
-            output
-                .oof_averages
-                .push(oof_average_block(&average, &targets, evidence));
-        }
-    }
-    Ok(output)
-}
-
-/// Report the average prediction of CV estimators on the whole training pool.
-/// Per-fold `Train` reports remain scoped to each estimator's fit rows; the
-/// separate `TrainPool` blocks provide one prediction from every fold estimator
-/// for every training sample. These are report-only and never enter OOF selection.
-pub fn cross_fold_train_reports(
-    prediction_blocks: &[PredictionBlock],
-    probability_blocks: &[ClassificationProbabilityBlock],
-    target_records: &[RegressionTargetRecord],
-    validation_reports: &[RegressionMetricReport],
-    selection_metric: RegressionMetricKind,
-    metrics: &[RegressionMetricKind],
-) -> Result<CrossFoldValidation> {
-    let classification = matches!(
-        selection_metric,
-        RegressionMetricKind::Accuracy
-            | RegressionMetricKind::BalancedAccuracy
-            | RegressionMetricKind::F1
-    );
-    let mut by_producer: BTreeMap<(NodeId, Option<String>), Vec<PredictionBlock>> = BTreeMap::new();
-    for block in prediction_blocks.iter().filter(|block| {
-        block.partition == PredictionPartition::TrainPool && block.fold_id.is_some()
-    }) {
-        by_producer
-            .entry((block.producer_node.clone(), block.producer_port.clone()))
-            .or_default()
-            .push(block.clone());
-    }
-    let mut output = CrossFoldValidation::default();
-    for ((producer, port), blocks) in by_producer {
-        if blocks.len() < 2 {
-            continue;
-        }
-        let mut folds = BTreeSet::new();
-        for block in &blocks {
-            block.validate_content()?;
-            if !folds.insert(block.fold_id.clone().expect("filtered above")) {
-                return Err(DagMlError::OofValidation(format!(
-                    "producer `{producer}` has duplicate train fold {:?}",
-                    block.fold_id
-                )));
+            if !test {
+                average.partition = PredictionPartition::Train;
             }
-        }
-        let targets = combine_partition_targets(
-            &producer,
-            &port,
-            target_records,
-            PredictionPartition::TrainPool,
-        )?;
-        if targets.unit_ids.is_empty() {
-            continue;
-        }
-        let mut scores = Vec::with_capacity(blocks.len());
-        for block in &blocks {
-            let report = validation_reports.iter().find(|report| {
-                report.producer_node == producer
-                    && report.producer_port == port
-                    && report.partition == PredictionPartition::Validation
-                    && report.fold_id == block.fold_id
-                    && report.level == PredictionLevel::Sample
-            });
-            let Some(report) = report else { continue };
-            let score = report.metrics.get(selection_metric.name()).ok_or_else(|| {
-                DagMlError::OofValidation(format!(
-                    "producer `{producer}` train fold {:?} has no validation score for `{}`",
-                    block.fold_id,
-                    selection_metric.name()
-                ))
-            })?;
-            scores.push(*score);
-        }
-        let weights = (scores.len() == blocks.len())
-            .then(|| validation_score_weights(&scores, selection_metric.objective()));
-        for (label, weights) in [("avg", None), ("w_avg", weights.as_deref())] {
-            if label == "w_avg" && weights.is_none() {
-                continue;
-            }
-            let (average, evidence) = if classification {
-                reduce_classification_folds(
-                    &blocks,
-                    probability_blocks,
-                    weights,
-                    label,
-                    PredictionPartition::TrainPool,
-                )?
-            } else {
-                (
-                    reduce_predictions_across_folds(&blocks, weights, label)?,
-                    None,
-                )
-            };
-            let mut average = average;
-            average.partition = PredictionPartition::Train;
             output.reports.push(score_regression_prediction_block(
                 &average, &targets, metrics,
             )?);
@@ -2652,6 +2611,89 @@ mod tests {
         )
         .unwrap();
         assert_training_emission_family(&all_metrics.reports, PredictionKind::RegressionPoint);
+    }
+
+    #[test]
+    fn one_model_can_emit_both_a_class_decision_and_a_numeric_estimate() {
+        let producer = NodeId::new("model:mixed").unwrap();
+        let kinds = BTreeMap::from([
+            (
+                (producer.clone(), Some("class".to_string())),
+                PredictionKind::ClassLabel,
+            ),
+            (
+                (producer.clone(), Some("estimate".to_string())),
+                PredictionKind::RegressionPoint,
+            ),
+        ]);
+        let scoring = crate::runtime::ScoreMetrics::Typed(&kinds);
+        for partition in [
+            PredictionPartition::Validation,
+            PredictionPartition::TrainPool,
+            PredictionPartition::Test,
+        ] {
+            let mut blocks = Vec::new();
+            let mut targets = Vec::new();
+            for (_, port) in kinds.keys() {
+                for (fold, value) in [("fold:0", 2.0), ("fold:1", 0.0)] {
+                    let fold_id = Some(FoldId::new(fold).unwrap());
+                    blocks.push(PredictionBlock {
+                        prediction_id: None,
+                        producer_node: producer.clone(),
+                        producer_port: port.clone(),
+                        partition: partition.clone(),
+                        fold_id: fold_id.clone(),
+                        sample_ids: vec![sid("s0")],
+                        values: vec![vec![value]],
+                        target_names: vec!["y".into()],
+                    });
+                    targets.push(RegressionTargetRecord {
+                        producer_node: producer.clone(),
+                        producer_port: port.clone(),
+                        variant_id: None,
+                        partition: partition.clone(),
+                        fold_id,
+                        block: RegressionTargetBlock {
+                            validity_masks: None,
+                            level: PredictionLevel::Sample,
+                            unit_ids: vec![sample_unit("s0")],
+                            values: vec![vec![0.0]],
+                            target_names: vec!["y".into()],
+                        },
+                    });
+                }
+            }
+            let result = if partition == PredictionPartition::Validation {
+                cross_fold_validation_reports_min_folds(
+                    2,
+                    &blocks,
+                    &[],
+                    &targets,
+                    scoring,
+                    FoldPartitionMode::Resampled,
+                    &BTreeSet::from([producer.clone()]),
+                )
+            } else {
+                cross_fold_ensemble_reports(
+                    partition,
+                    &blocks,
+                    &[],
+                    &targets,
+                    &[],
+                    RegressionMetricKind::Accuracy,
+                    scoring,
+                )
+            }
+            .unwrap();
+            assert_eq!(result.reports.len(), 2);
+            assert_eq!(result.reports[0].producer_port.as_deref(), Some("class"));
+            assert_eq!(result.reports[0].metrics["accuracy"], 1.0);
+            assert!(!result.reports[0].metrics.contains_key("rmse"));
+            assert_eq!(result.reports[1].metrics["rmse"], 1.0);
+            // Tied hard votes choose the first ordered class, independent of fold order.
+            assert_eq!(result.oof_averages[0].predictions.values, vec![vec![0.0]]);
+            assert_eq!(result.oof_averages[1].predictions.values, vec![vec![1.0]]);
+        }
     }
 
     #[test]
