@@ -126,6 +126,21 @@ fn round_trips_exact_class_names_and_scope_specific_decisions() {
         for row in &view.predictions {
             let axis = view.classification_axis(row);
             assert_eq!(axis, manifest["classification_axes"].get(0));
+            let names = view
+                .classification_vocabulary(row)
+                .unwrap()
+                .map(|value| value.label_names);
+            assert_eq!(
+                names,
+                match ensemble {
+                    "legacy" => None,
+                    "hard_vote" => Some(vec![json!("café"), json!("水🧬")]),
+                    _ => Some(vec![
+                        json!(9007199254740993_i64),
+                        json!(9007199254740997_i64)
+                    ]),
+                }
+            );
         }
     }
 }

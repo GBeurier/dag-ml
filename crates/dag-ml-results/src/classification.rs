@@ -40,7 +40,7 @@ impl Axis {
         )
     }
 
-    fn validate(&self) -> Result<()> {
+    fn vocabulary(&self) -> Result<ClassVocabulary> {
         let label_names = self
             .label_names
             .iter()
@@ -57,13 +57,15 @@ impl Axis {
                 _ => Err(validation("unknown class label type")),
             })
             .collect::<Result<Vec<_>>>()?;
-        ClassVocabulary {
+        let vocabulary = ClassVocabulary {
             schema_version: self.schema_version,
             class_labels: self.class_labels.clone(),
             label_names,
-        }
-        .validate()
-        .map_err(|error| validation(format!("invalid class vocabulary: {error}")))
+        };
+        vocabulary
+            .validate()
+            .map_err(|error| validation(format!("invalid class vocabulary: {error}")))?;
+        Ok(vocabulary)
     }
 
     fn check(&self, row: &NativePredictionRow) -> Result<()> {
@@ -128,6 +130,23 @@ fn scope(row: &NativePredictionRow) -> Option<Scope<'_>> {
 }
 
 impl NativeResultsView {
+    /// Recover the typed vocabulary for the exact producer, output port and
+    /// variant. Large int64 labels never pass through floating-point values.
+    pub fn classification_vocabulary(
+        &self,
+        row: &NativePredictionRow,
+    ) -> Result<Option<ClassVocabulary>> {
+        self.classification_axis(row)
+            .map(|axis| {
+                Axis::deserialize(axis)
+                    .map_err(|error| {
+                        validation(format!("invalid fixed classification axis: {error}"))
+                    })?
+                    .vocabulary()
+            })
+            .transpose()
+    }
+
     /// Resolve a linked prediction's fixed class axis without loading any estimator.
     /// A target-domain report has its own fold-specific interpretation instead.
     pub fn classification_axis(&self, row: &NativePredictionRow) -> Option<&Value> {
@@ -155,7 +174,7 @@ pub(super) fn validate(manifest: &Value, rows: &[NativePredictionRow]) -> Result
         return Err(validation("empty classification axes"));
     }
     for axis in &axes {
-        axis.validate()?;
+        axis.vocabulary()?;
         if by_scope.insert(axis.scope(), axis).is_some() {
             return Err(validation("ambiguous classification axis"));
         }
