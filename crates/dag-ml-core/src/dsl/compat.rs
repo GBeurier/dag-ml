@@ -1661,7 +1661,7 @@ impl CompatDslLowerer {
         let mut controller_id = optional_object_field(object, "controller_id")?;
         let mut leakage_policy =
             optional_object_field(object, "leakage_policy")?.unwrap_or_default();
-        let fold_set = optional_object_field(object, "fold_set")?;
+        let mut fold_set = optional_object_field(object, "fold_set")?;
         match split {
             serde_json::Value::String(kind) => {
                 params.insert("kind".to_string(), serde_json::Value::String(kind.clone()));
@@ -1676,6 +1676,20 @@ impl CompatDslLowerer {
                 }
                 if let Some(policy) = optional_object_field(split_object, "leakage_policy")? {
                     leakage_policy = policy;
+                }
+                if let Some(nested) = optional_object_field(split_object, "fold_set")? {
+                    if fold_set
+                        .as_ref()
+                        .is_some_and(|declared| declared != &nested)
+                    {
+                        return Err(compat_refusal(
+                            path,
+                            "fold_set",
+                            CompatDslRefusalReason::UnconsumedKey,
+                            "the split and its step declare different fold sets".to_string(),
+                        ));
+                    }
+                    fold_set = Some(nested);
                 }
                 if let Some(explicit_params) = object_value_as_map(split_object.get("params")) {
                     params.extend(explicit_params);
@@ -1695,13 +1709,34 @@ impl CompatDslLowerer {
                 )));
             }
         }
-        for (key, value) in object {
-            if !matches!(
+        let step_params = object_value_as_map(object.get("params"));
+        if step_params.is_none() && object.get("params").is_some_and(|value| !value.is_null()) {
+            return Err(compat_refusal(
+                path,
+                "params",
+                CompatDslRefusalReason::UnconsumedKey,
+                "split `params` must be an object".to_string(),
+            ));
+        }
+        let siblings = object.iter().filter(|(key, _)| {
+            !matches!(
                 key.as_str(),
                 "split" | "id" | "controller_id" | "leakage_policy" | "fold_set" | "params"
-            ) {
-                params.entry(key.clone()).or_insert_with(|| value.clone());
+            )
+        });
+        for (key, value) in siblings
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .chain(step_params.unwrap_or_default())
+        {
+            if params.get(&key).is_some_and(|existing| existing != &value) {
+                return Err(compat_refusal(
+                    path,
+                    &key,
+                    CompatDslRefusalReason::UnconsumedKey,
+                    format!("split parameter `{key}` is declared twice with different values"),
+                ));
             }
+            params.insert(key, value);
         }
         Ok(SplitInvocation {
             split_record: None,

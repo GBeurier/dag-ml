@@ -439,3 +439,40 @@ fn ordered_template_survivors_lower_strictly() {
     }
     assert_eq!(alphas, [0.25, 4.0, 0.25, 4.0]);
 }
+
+#[test]
+fn a_split_step_keeps_its_parameters_object() {
+    let split = |value| parse(value).map(|spec| spec.split_invocation.unwrap().params);
+    let expected = split(json!([{"split": "KFold", "n_splits": 3}, {"model": "Ridge"}])).unwrap();
+    assert_eq!(expected["n_splits"], json!(3));
+    let nested = json!([{"split": "KFold", "params": {"n_splits": 3}}, {"model": "Ridge"}]);
+    assert_eq!(split(nested).unwrap(), expected);
+    for params in [json!({"n_splits": 5}), json!([3])] {
+        let conflicting =
+            json!([{"split": "KFold", "n_splits": 3, "params": params}, {"model": "Ridge"}]);
+        assert_eq!(split(conflicting).unwrap_err().code(), "compat_dsl_refused");
+    }
+}
+
+#[test]
+fn a_fold_set_inside_the_split_is_kept() {
+    let folds = |first: &str, second: &str| {
+        json!({"id": "folds", "sample_ids": ["a", "b"], "folds": [
+            {"fold_id": "f0", "train_sample_ids": [first], "validation_sample_ids": [second]},
+            {"fold_id": "f1", "train_sample_ids": [second], "validation_sample_ids": [first]}
+        ]})
+    };
+    let split = |step| {
+        parse(json!([step, {"model": "Ridge"}])).map(|spec| spec.split_invocation.unwrap().fold_set)
+    };
+    let nested = json!({"split": {"kind": "PredefinedSplit", "fold_set": folds("a", "b")}});
+    let beside = json!({"split": "PredefinedSplit", "fold_set": folds("a", "b")});
+    let kept = split(nested).unwrap();
+    assert!(kept.is_some());
+    assert_eq!(kept, split(beside).unwrap());
+    let conflicting = json!({
+        "split": {"kind": "PredefinedSplit", "fold_set": folds("a", "b")},
+        "fold_set": folds("b", "a")
+    });
+    assert_eq!(split(conflicting).unwrap_err().code(), "compat_dsl_refused");
+}
