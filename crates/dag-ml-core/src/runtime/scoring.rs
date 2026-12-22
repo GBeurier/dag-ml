@@ -56,6 +56,24 @@ fn unit_score_metrics(spec: &GlobalOofAggregationSpec) -> &'static [RegressionMe
 pub(crate) type TrainingScoreKinds =
     BTreeMap<(NodeId, Option<String>), crate::training::PredictionKind>;
 
+/// Bind only the decision port, including intermediate classifiers in a stacked graph.
+pub(crate) fn bind_class_score_kind(
+    kinds: &mut TrainingScoreKinds,
+    node: &NodeId,
+    port: &Option<String>,
+) -> Result<()> {
+    use crate::training::PredictionKind;
+    let kind = kinds
+        .entry((node.clone(), port.clone()))
+        .or_insert(PredictionKind::ClassLabel);
+    if *kind != PredictionKind::ClassLabel {
+        return Err(DagMlError::RuntimeValidation(format!(
+            "class decisions contradict the declared output kind of node `{node}`",
+        )));
+    }
+    Ok(())
+}
+
 /// Generic metric requests are explicit. A scheduler may instead bind the
 /// family independently for each declared or attested prediction output.
 #[derive(Clone, Copy)]

@@ -201,6 +201,7 @@ struct CallState {
     invalid_refit_output: Mutex<bool>,
     artifact_only_refit: Mutex<bool>,
     score_auxiliary: Mutex<bool>,
+    auxiliary_class_decisions: bool,
     emit_extra_fit_cv_partitions: Mutex<bool>,
     emit_explicit_model_ports: Mutex<bool>,
     predict_sample_ids: Mutex<Option<Vec<SampleId>>>,
@@ -707,9 +708,33 @@ impl RuntimeController for TrainingController {
             })
             .collect();
         let output_port = if is_model { "oof" } else { "x_out" };
+        let classification_probabilities = predictions
+            .iter()
+            .filter(|_| !is_model && self.state.auxiliary_class_decisions)
+            .map(|block| ClassificationProbabilityBlock {
+                producer_node: block.producer_node.clone(),
+                producer_port: block.producer_port.clone(),
+                partition: block.partition.clone(),
+                fold_id: block.fold_id.clone(),
+                sample_ids: block.sample_ids.clone(),
+                class_labels: vec![0.0, 5.0],
+                values: block
+                    .values
+                    .iter()
+                    .map(|point| {
+                        if point[0] == 0.0 {
+                            vec![0.7, 0.3]
+                        } else {
+                            vec![0.2, 0.8]
+                        }
+                    })
+                    .collect(),
+                point_is_class_label: true,
+            })
+            .collect();
         Ok(NodeResult {
             schema_version: None,
-            classification_probabilities: Vec::new(),
+            classification_probabilities,
             consumed_data_views: std::collections::BTreeMap::new(),
             node_id: task.node_plan.node_id.clone(),
             outputs: BTreeMap::from([(
@@ -3713,6 +3738,43 @@ fn explicit_selection_output_controls_multi_producer_ranking() {
     );
     let decision = outcome.execution_bundle.selections.values().next().unwrap();
     assert_eq!(decision.selected_candidate_id, fixture.preferred.as_str());
+}
+
+#[test]
+fn intermediate_classifier_scores_survive_revalidation_without_becoming_a_public_output() {
+    let fixture = fixture(false, true);
+    let state = Arc::new(CallState {
+        score_auxiliary: Mutex::new(true),
+        auxiliary_class_decisions: true,
+        ..Default::default()
+    });
+    let mut store = InMemoryArtifactStore::new();
+    let mut outcome = run(&fixture, state, &provider(&fixture), &mut store).unwrap();
+    assert_eq!(outcome.outputs.len(), 1);
+    assert_eq!(outcome.outputs[0].binding.node_id, node("model:base"));
+    let report = outcome
+        .score_set
+        .reports
+        .iter_mut()
+        .find(|report| {
+            report.producer_node == node("transform:snv")
+                && report.variant_id.as_ref() == Some(&outcome.selected_variant_id)
+                && report
+                    .fold_id
+                    .as_ref()
+                    .is_some_and(|fold| fold.as_str() == "avg")
+        })
+        .unwrap();
+    assert!(report.metrics.contains_key("balanced_accuracy"));
+    assert!(!report.metrics.contains_key("rmse"));
+    *report.metrics.get_mut("f1").unwrap() += 0.25;
+    outcome.execution_bundle.scores = Some(outcome.score_set.clone());
+    resign_outcome(&mut outcome);
+    assert!(outcome
+        .validate()
+        .unwrap_err()
+        .to_string()
+        .contains("OOF average values disagree"));
 }
 
 #[test]

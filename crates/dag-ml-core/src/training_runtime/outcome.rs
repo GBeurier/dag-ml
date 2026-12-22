@@ -129,7 +129,42 @@ impl TrainingOutcome {
                 }
             })
             .collect::<Vec<_>>();
-        Ok(crate::runtime::training_score_kinds(graph, &outputs))
+        let mut kinds = crate::runtime::training_score_kinds(graph, &outputs);
+        // A stacked classifier's base models are absent from the public output
+        // bindings. Recover their metric family from the same signed operator or
+        // decision evidence used at execution, never from the reported scores.
+        for node in &graph.nodes {
+            if let Some(operator) = &node.operator {
+                if crate::class_vocabulary::operator_classification(operator)?.is_some() {
+                    crate::runtime::bind_class_score_kind(
+                        &mut kinds,
+                        &node.id,
+                        &Some("y_hat".into()),
+                    )?;
+                }
+            }
+        }
+        for average in self
+            .oof_averages
+            .iter()
+            .chain(&self.ensemble_averages)
+            .chain(
+                self.variant_oof_averages
+                    .iter()
+                    .flat_map(|variant| &variant.oof_averages),
+            )
+        {
+            if let Some(evidence) = &average.classification_probabilities {
+                if evidence.point_is_class_label {
+                    crate::runtime::bind_class_score_kind(
+                        &mut kinds,
+                        &evidence.producer_node,
+                        &evidence.producer_port,
+                    )?;
+                }
+            }
+        }
+        Ok(kinds)
     }
 
     fn validate_oof_average_blocks(

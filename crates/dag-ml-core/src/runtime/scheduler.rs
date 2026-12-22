@@ -182,7 +182,6 @@ fn collect_result_scores(
     result: &NodeResult,
 ) -> Result<()> {
     let ports = auxiliary_prediction_ports_for_node(plan, &result.node_id)?;
-    use crate::training::PredictionKind;
     let signed = crate::class_vocabulary::classification_for_node(plan, &result.node_id)?.is_some();
     let class_units = ctx
         .global_oof_aggregation
@@ -200,17 +199,11 @@ fn collect_result_scores(
             evidence.point_is_class_label && evidence.producer_port == block.producer_port
         });
         if signed || class_units || hard_decision {
-            let key = (block.producer_node.clone(), block.producer_port.clone());
-            let kind = ctx
-                .training_score_kinds
-                .entry(key)
-                .or_insert(PredictionKind::ClassLabel);
-            if *kind != PredictionKind::ClassLabel {
-                return Err(DagMlError::RuntimeValidation(format!(
-                    "class decisions contradict the declared output kind of node `{}`",
-                    result.node_id
-                )));
-            }
+            bind_class_score_kind(
+                &mut ctx.training_score_kinds,
+                &block.producer_node,
+                &block.producer_port,
+            )?;
         }
     }
     apply_result_scoring(
