@@ -277,8 +277,36 @@ fn is_unwritten_default(path: &str, key: &str, value: &serde_json::Value) -> boo
     }
 }
 
-/// [`refuse_unread_fields`] for the canonical steps, the split invocation and the
-/// fold sets inside a compatible recipe.
+/// Refuse the split settings at any depth of parameters that no split controller
+/// reads. Both splits of a chain are such parameters: the `fold_set` of an entry was
+/// compared at its place in the recipe, and metadata is free text.
+fn refuse_split_settings(params: &serde_json::Value, path: &str) -> Result<()> {
+    match params {
+        serde_json::Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                refuse_split_settings(item, &format!("{path}[{index}]"))?;
+            }
+        }
+        serde_json::Value::Object(fields) => {
+            for (key, value) in fields {
+                let setting = UNWRITTEN_SPLIT_DEFAULTS
+                    .iter()
+                    .any(|(name, _, _)| *name == key);
+                if setting && !is_unwritten_default(path, key, value) {
+                    return Err(refuse_unread_field(path, key, value));
+                }
+                if !matches!(key.as_str(), "fold_set" | "metadata") {
+                    refuse_split_settings(value, &format!("{path}.{key}"))?;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// [`refuse_unread_fields`] for the canonical steps, the split invocation, the fold
+/// sets, the leakage policies and the inner folds inside a compatible recipe.
 fn refuse_unread_step_fields(raw: &serde_json::Value, path: &str) -> Result<()> {
     match raw {
         serde_json::Value::Array(items) => {
@@ -301,6 +329,12 @@ fn refuse_unread_step_fields(raw: &serde_json::Value, path: &str) -> Result<()> 
                         .ok()
                         .map(serde_json::to_value),
                     "fold_set" => serde_json::from_value::<FoldSet>(value.clone())
+                        .ok()
+                        .map(serde_json::to_value),
+                    "leakage_policy" => serde_json::from_value::<LeakageUnitPolicy>(value.clone())
+                        .ok()
+                        .map(serde_json::to_value),
+                    "inner_cv" => serde_json::from_value::<NestedCvSpec>(value.clone())
                         .ok()
                         .map(serde_json::to_value),
                     _ => None,
@@ -706,19 +740,28 @@ fn lower_survivor(
     if canonical {
         refuse_unread_fields(&raw, &serde_json::to_value(&spec)?, path)?;
     } else {
+        // Only the root has these objects. Below it, the names can be parameters.
+        for (key, read) in [
+            (
+                "aggregation_policy",
+                serde_json::to_value(&spec.aggregation_policy)?,
+            ),
+            ("input", serde_json::to_value(&spec.input)?),
+            ("output", serde_json::to_value(&spec.output)?),
+        ] {
+            if let Some(value) = raw.get(key) {
+                refuse_unread_fields(value, &read, &format!("{path}.{key}"))?;
+            }
+        }
         refuse_unread_step_fields(&raw, path)?;
     }
     // Given folds leave no split controller to read these keys as its parameters.
     if let Some(split) = &spec.split_invocation {
         if split.fold_set.is_some() {
-            let path = format!("{path}.split");
-            for (key, _, _) in UNWRITTEN_SPLIT_DEFAULTS {
-                if let Some(value) = split.params.get(key) {
-                    if !is_unwritten_default(&path, key, value) {
-                        return Err(refuse_unread_field(&path, key, value));
-                    }
-                }
-            }
+            refuse_split_settings(
+                &serde_json::to_value(&split.params)?,
+                &format!("{path}.split"),
+            )?;
         }
     }
     for (key, present) in [

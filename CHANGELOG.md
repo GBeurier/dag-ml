@@ -218,7 +218,9 @@ and `4.0` give one request. The request records the recipe in
 `campaign.metadata.dsl_training_recipe`. A key that nothing reads is refused, for
 example `refit_scope` outside `split_invocation`. In a canonical recipe or step, it
 is ignored when its value is null, false or empty, with a warning in the log on an
-operator step: `fit_intercept: false` belongs in `params`.
+operator step: `fit_intercept: false` belongs in `params`. A recipe with `pipeline`
+follows the same rule in `leakage_policy`, `aggregation_policy`, `input`, `output`,
+`inner_cv` and the parameters of splits that give their folds.
 
 This route joins the columns of named branches in their written order, as
 nirs4all does. A step such as Savitzky-Golay after the merge depends on it. The

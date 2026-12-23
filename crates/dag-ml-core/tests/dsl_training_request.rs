@@ -1645,6 +1645,92 @@ fn split_settings_are_refused_where_nothing_reads_them() {
     );
 }
 
+/// The canonical form refuses the same keys. A compatible recipe lost them without a message.
+#[test]
+fn unread_keys_in_the_policies_and_splits_of_a_compatible_recipe_are_refused() {
+    let refused = |dsl: &Value, path: &str, key: &str| match compile(&dsl.to_string()) {
+        Err(DagMlError::TrainingRecipeRefused(refusal)) => {
+            assert_eq!(
+                (refusal.path.as_str(), refusal.key.as_str()),
+                (path, key),
+                "{dsl}"
+            );
+            refusal.detail
+        }
+        other => panic!("{dsl} gave {:?}", other.map(|request| request.request_id)),
+    };
+    let policies = [
+        ("leakage_policy", json!({"split_unit": "sample"})),
+        ("aggregation_policy", json!({"aggregation_level": "sample"})),
+        ("input", json!({"description": "spectra"})),
+        ("output", json!({"description": "protein"})),
+        ("inner_cv", json!({"kind": "kfold", "n_splits": 2})),
+    ];
+    for (object, value) in &policies {
+        for (key, unread) in [
+            ("refit_scope", "holdout_train"),
+            ("partition_mode", "resampled"),
+            ("train_exclusion", "fold_local"),
+            ("selection_metric_levl", "group"),
+        ] {
+            let mut dsl = given_folds(false, false);
+            dsl[*object] = value.clone();
+            dsl[*object][key] = json!(unread);
+            refused(&dsl, &format!("dsl.{object}"), key);
+        }
+    }
+
+    // Two splits, one of which gives the folds: no controller reads their parameters.
+    let mut folds = given_folds(false, false)["split_invocation"]["fold_set"].take();
+    folds["partition_mode"] = json!("resampled");
+    folds["folds"][0]["metadata"] = json!({"refit_scope": "free text"});
+    let chain = json!([
+        {"split": "precomputed", "fold_set": folds},
+        {"split": "toy:blocks", "block": 2},
+        {"model": "toy:ridge"}
+    ]);
+    let split = compile(&chain.to_string())
+        .unwrap()
+        .campaign
+        .split_invocation
+        .unwrap();
+    assert_eq!(
+        split.fold_set.unwrap().partition_mode,
+        FoldPartitionMode::Resampled
+    );
+    for index in [0_usize, 1] {
+        let mut dsl = chain.clone();
+        dsl[index]["refit_scope"] = json!("holdout_train");
+        let path = format!("dsl.split.compat_split_chain[{index}].params");
+        assert_eq!(
+            refused(&dsl, &path, "refit_scope"),
+            "nothing reads the value \"holdout_train\" here; the key belongs in `split_invocation`"
+        );
+    }
+    let mut misspelled = chain.clone();
+    misspelled[1]["leakage_policy"] = json!({"split_unt": "group"});
+    refused(&misspelled, "dsl[1].leakage_policy", "split_unt");
+
+    // One level deeper than the parameters of the split.
+    for canonical in [true, false] {
+        let mut nested = given_folds(canonical, false);
+        nested["split_invocation"]["params"]["params"] = json!({"refit_scope": "holdout_train"});
+        refused(&nested, "dsl.split.params", "refit_scope");
+    }
+
+    // The known keys, comments and unknown keys without a value stay accepted.
+    let mut accepted = given_folds(false, false);
+    for (object, value) in &policies[..4] {
+        accepted[*object] = value.clone();
+        accepted[*object]["_comment"] = json!("free text");
+        accepted[*object]["refit_scope"] = Value::Null;
+        accepted[*object]["other"] = json!(false);
+    }
+    accepted["metadata"] = json!({"refit_scope": "free text"});
+    accepted["campaign_metadata"] = json!({"partition_mode": "free text"});
+    compile(&accepted.to_string()).unwrap();
+}
+
 #[test]
 fn split_settings_are_kept_where_the_split_reads_them() {
     let split = |dsl: &Value| {

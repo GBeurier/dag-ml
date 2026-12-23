@@ -87,14 +87,16 @@ path and the key, when the request cannot represent the recipe:
 - a namespaced reference that no manifest declares;
 - a key that the compiler does not read. A key beside `model` is a parameter of
   the model: the owner of the operator, or its controller, refuses an unknown one.
-  In a canonical recipe or step, such a key is ignored when its value is null,
-  false or empty. On an operator step a warning in the log then names it: write
+  In a canonical recipe or step, in a split, and in the policies, `input`,
+  `output` and `inner_cv` of a compatible (`pipeline`) recipe, such a key is
+  ignored when its value is null, false or empty. On an operator step a warning in the log then names it: write
   `fit_intercept: false` in `params`, not beside it;
 - `refit_scope` outside `split_invocation`, and `partition_mode` or
   `train_exclusion` outside its `fold_set`, even with their default values
   `full_train`, `partition` and `relations`. When a split gives its folds, its
-  parameters cannot hold these keys either. A split controller receives its
-  parameters as written, so it must refuse an unknown one;
+  parameters cannot hold these keys either, at any depth except in `metadata`.
+  With two split steps, this applies to the parameters of both. A split
+  controller receives its parameters as written, so it must refuse an unknown one;
 - a random generator without a seed and without a recorded entropy;
 - more than 10,000 survivors.
 
