@@ -2029,6 +2029,15 @@ fn ranked_training_retains_parameter_and_operator_cv_without_reexecuting_candida
     }
 }
 
+/// Whether a report keeps its R2 for a constant truth. A single validation fold does not.
+fn keeps_r2_of_constant_truth(report: &RegressionMetricReport) -> bool {
+    report.partition != PredictionPartition::Validation
+        || report
+            .fold_id
+            .as_ref()
+            .is_some_and(|fold| matches!(fold.as_str(), "avg" | "w_avg"))
+}
+
 #[test]
 fn native_training_refit_and_no_refit_are_deterministic_and_auditable() {
     let refit = fixture(true, false);
@@ -2067,22 +2076,19 @@ fn native_training_refit_and_no_refit_are_deterministic_and_auditable() {
                 assert_eq!(report.partition, PredictionPartition::Validation);
                 assert_eq!(report.level, PredictionLevel::Sample);
                 assert_eq!(report.target_names, ["protein"]);
+                // Every true value is zero, so the fold reports have no R2.
+                let mut expected = vec!["mae", "mae:protein", "mse", "mse:protein"];
+                if keeps_r2_of_constant_truth(report) {
+                    expected.extend(["r2", "r2:protein"]);
+                }
+                expected.extend(["rmse", "rmse:protein"]);
                 assert_eq!(
                     report
                         .metrics
                         .keys()
                         .map(String::as_str)
                         .collect::<Vec<_>>(),
-                    [
-                        "mae",
-                        "mae:protein",
-                        "mse",
-                        "mse:protein",
-                        "r2",
-                        "r2:protein",
-                        "rmse",
-                        "rmse:protein"
-                    ]
+                    expected
                 );
                 let expected_rmse: f64 = if report.variant_id.as_ref() == Some(&refit.preferred) {
                     0.0
@@ -3850,7 +3856,12 @@ fn training_report_families_follow_each_bound_output_in_a_mixed_operation() {
             &["accuracy", "balanced_accuracy", "f1"]
         } else {
             assert_eq!(report.producer_node, node("model:base"));
-            &["mae", "mse", "r2", "rmse"]
+            // Every true value is zero, so the fold reports have no R2.
+            if keeps_r2_of_constant_truth(report) {
+                &["mae", "mse", "r2", "rmse"]
+            } else {
+                &["mae", "mse", "rmse"]
+            }
         };
         assert_eq!(
             report

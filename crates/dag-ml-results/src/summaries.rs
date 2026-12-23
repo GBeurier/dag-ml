@@ -15,7 +15,7 @@ use super::{validation, NativePredictionRow, NativeResultsView, Result, ScoreLin
 /// Score maps go from partition (`train`, `val`, `test`) to metric name.
 /// A fold mean requires a measurement on every fold. Auxiliary metrics
 /// missing on some folds are absent from this summary, but stay in the rows.
-/// So is a primary `r2` in `val`: it is undefined in a validation fold of one row.
+/// So is a primary `r2` in `val`: a validation fold with one true value has none.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct LinkedScoreSummary {
     /// Variant of the prediction rows, including rows whose report is untagged.
@@ -499,7 +499,7 @@ mod tests {
         );
     }
 
-    /// DAG-ML withholds the R2 of a validation fold of one row. The pooled score stays available.
+    /// DAG-ML withholds the R2 of a validation fold with one true value. The pooled score stays available.
     #[test]
     fn an_undefined_fold_r2_has_no_mean_and_keeps_the_pooled_selection_score() {
         let mut rows = vec![

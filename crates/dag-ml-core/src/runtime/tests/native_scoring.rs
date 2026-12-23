@@ -70,6 +70,25 @@ fn native_scoring_collects_reports_and_builds_score_set() {
         },
     };
 
+    // A constant truth has no variance to explain: the fold reports its errors without an R2.
+    let mut constant = targets.clone();
+    constant.values = vec![vec![2.0], vec![2.0]];
+    for (truth, defined) in [(&targets, true), (&constant, false)] {
+        let mut reports = Vec::new();
+        apply_result_scoring(
+            &make(vec![truth.clone()]),
+            &BTreeSet::new(),
+            ScoreMetrics::Requested(SCORE_METRICS),
+            &mut reports,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert!(reports[0].metrics.contains_key("rmse"));
+        for name in ["r2", "r2:y"] {
+            assert_eq!(reports[0].metrics.contains_key(name), defined);
+        }
+    }
+
     // Targets present -> the result is scored natively and collectable into a ScoreSet.
     let mut ctx = RunContext::new(RunId::new("run:t").unwrap(), None);
     apply_result_scoring(

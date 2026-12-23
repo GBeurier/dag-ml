@@ -555,19 +555,25 @@ FIT_CV requirements:
    prediction blocks (`mse`, `rmse`, `mae`, `r2`) and refuses positional-only
    or mismatched unit sets. Metric reports preserve the scored prediction
    origin: producer node, partition, optional fold and optional prediction id.
-   The report of a validation fold with fewer than two scored rows, or fewer
-   than two observed values of a target, has no `r2`: one row has no variance.
-   Its other metrics, and the `r2` of the pooled out-of-fold rows, are reported.
+   The report of a validation fold has no `r2` when the observed truth of a
+   target has no variance: one scored row, or several rows with the same true
+   value. The test is a total sum of squares of zero, exact for equal values.
+   `r2` is the mean over the targets, so one such target leaves it undefined;
+   `r2:<target>` stays for the others. The other metrics of the fold, and the
+   `r2` of the pooled out-of-fold rows, are reported.
 5. Selection must declare which metric level is authoritative. Selection
    policies can require a `metric_level`, and candidates whose metric metadata
    is missing or comes from another level are rejected before ranking.
-   Every choice that would compare the `r2` of such a small validation fold is
+   Every choice that would compare the `r2` of such a validation fold is
    refused with the fold and its row count: a reduction of fold scores in a host
    search, pruning, the ranking or weighting of the models and folds of a stack,
-   and `select_candidate` on a report of one row. Use `rmse`, or select by the
+   and `select_candidate` on such a report. Use `rmse`, or select by the
    pooled score. A host search with `fold_score_reduction` or pruning, and a
-   native search with a pruner, refuse before the first trial. A stored report
-   that still holds the former value, 1.0 or 0.0, is refused in the same way.
+   native search with a pruner, refuse a fold of one row before the first trial.
+   They refuse a constant truth when the first candidate is scored: the plan and
+   the data provider hold no target values. A stored report of one row that still
+   holds the former value, 1.0 or 0.0, is refused in the same way. A stored report
+   of several rows does not show that its truth was constant.
 6. OOF joins use the declared aggregation level and must not mix raw and
    aggregated predictions implicitly.
 7. Replay-facing prediction contracts carry `prediction_level` explicitly.
@@ -1062,7 +1068,8 @@ and FoldSet. A single holdout uses its actual fold report; multiple folds use
 their native OOF average by default. An optional fingerprinted
 `fold_score_reduction` (`mean`, `best`, `robust_best`) instead selects from the
 actual report of every declared fold. It refuses `r2` when a fold validates
-fewer than two rows, as with leave-one-out. The mean is an unweighted mean of fold
+fewer than two rows, as with leave-one-out, or a constant truth, as with
+leave-one-specimen-out. The mean is an unweighted mean of fold
 metrics, not a pooled OOF metric; best follows the declared metric direction.
 All folds require finite observed scores, including robust_best: errors never
 become ignored folds or penalty values. Reduced selection evidence is retained

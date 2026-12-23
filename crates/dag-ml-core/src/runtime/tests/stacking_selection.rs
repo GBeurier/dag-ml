@@ -452,13 +452,15 @@ fn stacking_best_fold_uses_validation_score_only_and_stable_ties() {
 
 #[test]
 fn stacking_never_ranks_or_weights_by_the_r2_of_a_one_row_fold() {
-    // A report of an earlier version stores 0.0 or 1.0 for one row. A new one stores no value.
-    for (rows, stored) in [(1, true), (1, false), (2, true)] {
+    // A report of an earlier version stores 0.0 or 1.0 for one row. A new one stores no value,
+    // nor does it for the three rows of a fold with a constant truth.
+    for (rows, stored) in [(1, true), (1, false), (2, true), (3, false)] {
         let reports = [("model:a", "fold:0", 0.25), ("model:a", "fold:1", 0.5)]
             .into_iter()
             .chain([("model:b", "fold:0", 0.75), ("model:b", "fold:1", 1.0)])
             .map(|(producer, fold, r2)| {
-                let mut metrics = json!({"rmse": 1.0 - r2});
+                let error = 1.0 - r2;
+                let mut metrics = json!({"mae": error, "mse": error, "rmse": error});
                 if stored {
                     metrics["r2"] = json!(r2);
                 }
@@ -475,10 +477,11 @@ fn stacking_never_ranks_or_weights_by_the_r2_of_a_one_row_fold() {
             }
             Err(error) => {
                 assert!(!defined(metric), "{error}");
-                assert!(
-                    error.to_string().contains("`fold:0`, which has 1 row"),
-                    "{error}"
-                );
+                let reason = match rows {
+                    1 => "`fold:0`, which has 1 row",
+                    _ => "`fold:0`, which has 3 rows but a single true value of a target",
+                };
+                assert!(error.to_string().contains(reason), "{error}");
             }
         };
         for metric in ["rmse", "r2"] {

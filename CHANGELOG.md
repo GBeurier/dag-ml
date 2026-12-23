@@ -170,7 +170,7 @@ A canonical step refuses a generator keyword such as `_or_`: it used to drop the
 search and fit one model. Branch options such as `by_tag`, `by_source` or `parallel`, and names that start
 with `_`, cannot be branch names.
 
-### R2 of validation folds with one row
+### R2 of validation folds with one row or a constant truth
 
 The R2 of one row is undefined. It used to be 1.0 for an exact prediction and
 0.0 otherwise, so a search with leave-one-out folds that reduced the R2 of the
@@ -184,8 +184,14 @@ Runs that only report `r2`, or select by the pooled out-of-fold `r2`, still
 complete with the same selection. The reports of such small folds no longer hold
 `r2` or its per-target values, and score summaries then hold no `val` mean of
 `r2`. When a run selects by `r2`, the `w_avg` ensemble of its train or test
-predictions then gives every fold the same weight. A fold of two or more rows keeps its
-value, also when its truth is constant.
+predictions then gives every fold the same weight.
+
+The same rule holds for a fold of several rows whose true values are all equal, for
+example when all spectra of one specimen are held out together. Its R2 was also 1.0 or
+0.0. The true values are only known when a fold is scored, so a search refuses such a
+fold when it scores the first candidate, not before the first trial. With several
+targets, one constant target leaves the mean R2 of the fold undefined. Direct scoring
+functions keep their values.
 
 ### Model weights
 

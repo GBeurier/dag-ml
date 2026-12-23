@@ -443,8 +443,9 @@ impl RegressionMetricReport {
         Ok(())
     }
 
-    /// Remove the R2 of a validation fold in which a target has fewer than two scored rows. One
-    /// row has no variance, so its value would only tell whether the prediction is exact.
+    /// Remove the R2 of a validation fold in which the truth of a target has no variance, as with
+    /// one scored row. Its value would only tell whether the predictions are exact. The R2 of
+    /// several targets is the mean of theirs, so it is undefined with one of them.
     pub(crate) fn withhold_undefined_fold_r2(&mut self, targets: &RegressionTargetBlock) {
         if self.partition != PredictionPartition::Validation {
             return;
@@ -452,30 +453,27 @@ impl RegressionMetricReport {
         let r2 = RegressionMetricKind::R2.name();
         let names = target_metric_names(self.target_width, &self.target_names);
         for (column, name) in names.iter().enumerate() {
-            let observed = targets
-                .validity_masks
-                .as_ref()
-                .map_or(self.row_count, |masks| {
-                    masks.iter().filter(|row| row[column]).count()
-                });
-            if observed < MIN_R2_FOLD_ROWS {
+            let masks = targets.validity_masks.as_ref();
+            let truth = targets
+                .values
+                .iter()
+                .enumerate()
+                .filter(|(row, _)| masks.is_none_or(|masks| masks[*row][column]))
+                .map(|(_, values)| values[column])
+                .collect::<Vec<_>>();
+            if total_sum_of_squares(&truth) == 0.0 {
                 self.metrics.remove(&format!("{r2}:{name}"));
                 self.metrics.remove(r2);
             }
         }
     }
 
-    /// Whether this validation report has too few rows for an R2. Reports of earlier versions hold
-    /// a value for a single row, so the row count decides. A target with missing values is known by
-    /// its withheld R2: the scorer always computes the four numeric metrics together.
+    /// Whether the R2 of this validation report is undefined. Reports of earlier versions hold a
+    /// value for a single row, so the row count decides. A constant truth is known by the withheld
+    /// R2: the scorer always computes the four numeric metrics together.
     pub(crate) fn fold_r2_is_undefined(&self) -> bool {
-        let reports = |metric: RegressionMetricKind| self.metrics.contains_key(metric.name());
         self.partition == PredictionPartition::Validation
-            && (self.row_count < MIN_R2_FOLD_ROWS
-                || (!reports(RegressionMetricKind::R2)
-                    && reports(RegressionMetricKind::Mse)
-                    && reports(RegressionMetricKind::Rmse)
-                    && reports(RegressionMetricKind::Mae)))
+            && (self.row_count < MIN_R2_FOLD_ROWS || r2_is_withheld(&self.metrics))
     }
 
     /// Refuse to choose anything from the undefined R2 of this validation fold.
@@ -851,15 +849,25 @@ fn is_r2(metric: &str) -> bool {
         .is_some_and(|known| known.canonical_name == RegressionMetricKind::R2.name())
 }
 
+fn r2_is_withheld(metrics: &BTreeMap<String, f64>) -> bool {
+    let reports = |metric: RegressionMetricKind| metrics.contains_key(metric.name());
+    !reports(RegressionMetricKind::R2)
+        && reports(RegressionMetricKind::Mse)
+        && reports(RegressionMetricKind::Rmse)
+        && reports(RegressionMetricKind::Mae)
+}
+
 fn undefined_fold_r2(fold: Option<&str>, rows: usize) -> DagMlError {
     let fold = fold.map_or_else(String::new, |fold| format!(" `{fold}`"));
-    let size = match rows {
-        1 => "1 row".to_string(),
-        rows if rows < MIN_R2_FOLD_ROWS => format!("{rows} rows"),
-        rows => format!("{rows} rows but fewer than two observed values of a target"),
+    let reason = match rows {
+        1 => "which has 1 row: R2 needs at least two".to_string(),
+        rows if rows < MIN_R2_FOLD_ROWS => format!("which has {rows} rows: R2 needs at least two"),
+        rows => format!(
+            "which has {rows} rows but a single true value of a target: R2 needs at least two different ones"
+        ),
     };
     DagMlError::OofValidation(format!(
-        "metric `r2` is undefined in validation fold{fold}, which has {size}: R2 needs at least two; use `rmse`, or select by the pooled out-of-fold score of several folds"
+        "metric `r2` is undefined in validation fold{fold}, {reason}; use `rmse`, or select by the pooled out-of-fold score of several folds"
     ))
 }
 
@@ -881,20 +889,27 @@ pub(crate) fn refuse_undefined_r2_folds(
     }
 }
 
-/// Refuse to rank a candidate by an R2 that its report computed on fewer than two rows.
+/// Refuse to rank a candidate by an R2 that is undefined in its report.
 pub(crate) fn refuse_undefined_candidate_r2(
     metric: &str,
-    metadata: &BTreeMap<String, serde_json::Value>,
+    candidate: &CandidateScore,
 ) -> Result<()> {
-    let rows = metadata
+    let text = |key: &str| {
+        candidate
+            .metadata
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+    };
+    let rows = candidate
+        .metadata
         .get("row_count")
         .and_then(serde_json::Value::as_u64)
         .and_then(|rows| usize::try_from(rows).ok());
+    let withheld = text("partition") == Some("validation") && r2_is_withheld(&candidate.metrics);
     match rows {
-        Some(rows) if rows < MIN_R2_FOLD_ROWS && is_r2(metric) => Err(undefined_fold_r2(
-            metadata.get("fold_id").and_then(serde_json::Value::as_str),
-            rows,
-        )),
+        Some(rows) if is_r2(metric) && (rows < MIN_R2_FOLD_ROWS || withheld) => {
+            Err(undefined_fold_r2(text("fold_id"), rows))
+        }
         _ => Ok(()),
     }
 }
@@ -1387,42 +1402,41 @@ fn balanced_accuracy(pairs: impl Iterator<Item = (f64, f64)>) -> f64 {
 }
 
 fn r2_for_target(target_idx: usize, predictions: &[&[f64]], targets: &[&[f64]]) -> f64 {
-    // A constant target has no variance to explain. Detect it exactly: the
-    // unshifted sum of squares of a constant such as 0.1 is not exactly zero.
-    if let Some(first) = targets.first().map(|row| row[target_idx]) {
-        if targets.iter().all(|row| row[target_idx] == first) {
-            return if predictions.iter().all(|row| row[target_idx] == first) {
-                1.0
-            } else {
-                0.0
-            };
-        }
-    }
-    let mean = targets.iter().map(|row| row[target_idx]).sum::<f64>() / targets.len() as f64;
-    let ss_res = predictions
+    let truth = targets
         .iter()
-        .zip(targets.iter())
-        .map(|(prediction, target)| {
-            let error = prediction[target_idx] - target[target_idx];
-            error * error
-        })
-        .sum::<f64>();
-    let ss_tot = targets
+        .map(|row| row[target_idx])
+        .collect::<Vec<_>>();
+    let errors = predictions
         .iter()
-        .map(|target| {
-            let centered = target[target_idx] - mean;
-            centered * centered
-        })
-        .sum::<f64>();
+        .zip(&truth)
+        .map(|(prediction, target)| prediction[target_idx] - target)
+        .collect::<Vec<_>>();
+    let ss_tot = total_sum_of_squares(&truth);
     if ss_tot == 0.0 {
-        if ss_res == 0.0 {
+        // Without variance, the value only tells whether the predictions are exact.
+        return if errors.iter().all(|error| *error == 0.0) {
             1.0
         } else {
             0.0
-        }
-    } else {
-        1.0 - ss_res / ss_tot
+        };
     }
+    1.0 - errors.iter().map(|error| error * error).sum::<f64>() / ss_tot
+}
+
+/// The denominator of R2: the sum of squares of a truth around its mean. It is exactly zero
+/// for a constant truth, whose rounded mean can differ from it, as with 0.1.
+fn total_sum_of_squares(truth: &[f64]) -> f64 {
+    if truth.iter().all(|value| *value == truth[0]) {
+        return 0.0;
+    }
+    let mean = truth.iter().sum::<f64>() / truth.len() as f64;
+    truth
+        .iter()
+        .map(|value| {
+            let centered = value - mean;
+            centered * centered
+        })
+        .sum::<f64>()
 }
 
 fn target_metric_names(width: usize, target_names: &[String]) -> Vec<String> {
@@ -2597,9 +2611,11 @@ mod tests {
         assert_training_emission_family(&all_metrics.reports, PredictionKind::ClassLabel);
     }
 
+    /// Two targets of a validation fold. `truth` gives the values of the second one.
     fn fold_report(
         rows: usize,
         masks: Option<Vec<Vec<bool>>>,
+        truth: fn(usize) -> f64,
     ) -> (RegressionMetricReport, RegressionTargetBlock) {
         let units = (0..rows).map(|row| format!("s:{row}")).collect::<Vec<_>>();
         let names = vec!["a".to_string(), "b".to_string()];
@@ -2617,7 +2633,7 @@ mod tests {
             validity_masks: masks,
             level: PredictionLevel::Sample,
             unit_ids: units.iter().map(|id| sample_unit(id)).collect(),
-            values: (0..rows).map(|row| vec![row as f64, 0.0]).collect(),
+            values: (0..rows).map(|row| vec![row as f64, truth(row)]).collect(),
             target_names: names,
         };
         let report =
@@ -2627,9 +2643,11 @@ mod tests {
     }
 
     #[test]
-    fn the_r2_of_a_validation_fold_needs_two_scored_rows_of_each_target() {
-        let remaining = |rows, masks| {
-            let (mut report, targets) = fold_report(rows, masks);
+    fn the_r2_of_a_validation_fold_needs_two_true_values_of_each_target() {
+        let varying: fn(usize) -> f64 = |row| row as f64;
+        let constant: fn(usize) -> f64 = |_| 0.1;
+        let remaining = |rows, masks, truth: fn(usize) -> f64| {
+            let (mut report, targets) = fold_report(rows, masks, truth);
             report.withhold_undefined_fold_r2(&targets);
             report.validate().unwrap();
             let names = report
@@ -2643,27 +2661,32 @@ mod tests {
             assert!(report.metrics.contains_key("rmse:b"));
             (names, error.map_err(|error| error.to_string()))
         };
-        let (names, error) = remaining(1, None);
+        let (names, error) = remaining(1, None, varying);
         assert!(names.is_empty());
         assert!(error.unwrap_err().contains(
             "validation fold `fold:0`, which has 1 row: R2 needs at least two; use `rmse`"
         ));
-        // Two rows are enough, also when the truth of a target is constant.
         assert_eq!(
-            remaining(2, None),
+            remaining(2, None, varying),
             (vec!["r2".into(), "r2:a".into(), "r2:b".into()], Ok(()))
         );
-        let (names, error) = remaining(2, Some(vec![vec![true, true], vec![true, false]]));
-        assert_eq!(names, ["r2:a"]);
-        assert!(error
-            .unwrap_err()
-            .contains("2 rows but fewer than two observed values of a target"));
+        // One target with a constant truth leaves the mean of the targets undefined. The rounded
+        // mean of three values 0.1 is not 0.1.
+        for (rows, masks, truth) in [
+            (2, Some(vec![vec![true, true], vec![true, false]]), varying),
+            (3, None, constant),
+        ] {
+            let (names, error) = remaining(rows, masks, truth);
+            assert_eq!(names, ["r2:a"]);
+            let message = format!("has {rows} rows but a single true value of a target");
+            assert!(error.unwrap_err().contains(&message));
+        }
     }
 
     #[test]
     fn a_stored_r2_of_one_row_is_refused_and_other_partitions_keep_theirs() {
         // Earlier versions stored 1.0 or 0.0 for one row.
-        let (mut report, targets) = fold_report(1, None);
+        let (mut report, targets) = fold_report(1, None, |_| 0.0);
         assert!(report.metrics.contains_key("r2"));
         assert!(report.refuse_undefined_fold_r2("r2_score").is_err());
         report.partition = PredictionPartition::Test;

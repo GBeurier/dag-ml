@@ -402,7 +402,7 @@ pub(crate) fn rank_candidates(
             )));
         }
         validate_candidate_metric_level(policy, candidate)?;
-        crate::metrics::refuse_undefined_candidate_r2(&policy.metric.name, &candidate.metadata)?;
+        crate::metrics::refuse_undefined_candidate_r2(&policy.metric.name, candidate)?;
         let score = candidate
             .metrics
             .get(&policy.metric.name)
@@ -739,6 +739,23 @@ mod tests {
             let decision = select_candidate(policy, &candidates(rows)).unwrap();
             assert_eq!(decision.selected_candidate_id, "model:b");
         }
+        // The report of a fold with a constant truth has the three errors and no R2.
+        let mut constant = candidates(3);
+        for candidate in &mut constant {
+            candidate.metrics = ["mae", "mse", "rmse"]
+                .map(|name| (name.to_string(), 1.0))
+                .into();
+            candidate
+                .metadata
+                .insert("partition".to_string(), serde_json::json!("validation"));
+        }
+        let error = select_candidate(&policy, &constant)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("`fold:3`, which has 3 rows but a single true value of a target"),
+            "{error}"
+        );
     }
 
     #[test]

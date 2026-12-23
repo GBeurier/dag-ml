@@ -79,8 +79,9 @@ def _campaign(folds: list[list[int]] = FOLDS) -> tuple[dict[str, Any], dict[str,
 class _Model(_RealTerminalCallback):
     """Return the stored predictions of the candidate."""
 
-    def __init__(self) -> None:
+    def __init__(self, truth: list[float] = TRUTH) -> None:
         super().__init__()
+        self.truth = truth
         self.candidates: list[int] = []
 
     def __call__(self, task: dict[str, Any]) -> dict[str, Any]:
@@ -91,7 +92,7 @@ class _Model(_RealTerminalCallback):
         rows = [SAMPLES.index(name) for name in prediction["sample_ids"]]
         prediction["values"] = [[float(PREDICTED[candidate][row])] for row in rows]
         result["regression_targets"][0]["values"] = [
-            [float(TRUTH[row])] for row in rows
+            [float(self.truth[row])] for row in rows
         ]
         return result
 
@@ -194,3 +195,38 @@ def test_leave_one_out_never_compares_the_r2_of_single_rows() -> None:
         [metrics.r2_score(truth, row) for row in predicted], rel=1e-12
     )
     assert pooled["selected_trial_index"] == 1
+
+
+def test_leave_one_specimen_out_never_compares_the_r2_of_a_constant_truth() -> None:
+    # Four specimens with three spectra each: every fold holds one true value.
+    folds = [[0, 1, 2], [3, 4, 5], [6, 7, 8], [9, 10, 11]]
+    truth = numpy.repeat([0.1, 1.1, 0.3, 0.7], 3)
+    predicted = numpy.array(PREDICTED)
+    model = _Model(truth)
+    with pytest.raises(
+        dag_ml.DagMlError,
+        match="`fold:0`, which has 3 rows but a single true value.* use `rmse`",
+    ):
+        _search("r2", model, folds=folds, reduction="mean")
+    # The true values are known after the folds of the first candidate only.
+    assert set(model.candidates) == {0}
+
+    def rmse(rows: Any, row: Any) -> float:
+        return float(numpy.sqrt(((truth[rows] - row[rows]) ** 2).mean()))
+
+    expected = [numpy.mean([rmse(rows, row) for rows in folds]) for row in predicted]
+    reduced = _search(
+        "rmse", _Model(truth), folds=folds, reduction="mean", direction="minimize"
+    )
+    assert [trial["score"] for trial in reduced["trials"]] == pytest.approx(expected)
+    assert reduced["selected_trial_index"] == numpy.argmin(expected) == 1
+    # The pooled R2 has four true values. The folds report their errors only.
+    expected = [metrics.r2_score(truth, row) for row in predicted]
+    pooled = _search("r2", _Model(truth), folds=folds)
+    assert [trial["score"] for trial in pooled["trials"]] == pytest.approx(
+        expected, rel=1e-12
+    )
+    assert pooled["selected_trial_index"] == numpy.argmax(expected) == 1
+    for report in pooled["trials"][0]["scores"]["reports"]:
+        assert "rmse" in report["metrics"]
+        assert ("r2" in report["metrics"]) == (report["fold_id"] in ("avg", "w_avg"))
