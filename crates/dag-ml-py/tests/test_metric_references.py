@@ -10,6 +10,9 @@ import pytest
 
 numpy = pytest.importorskip("numpy")
 metrics = pytest.importorskip("sklearn.metrics")
+UndefinedMetricWarning = pytest.importorskip(
+    "sklearn.exceptions"
+).UndefinedMetricWarning
 
 
 def _descriptors() -> dict[str, dict[str, Any]]:
@@ -227,6 +230,26 @@ def test_the_targets_have_equal_weights_after_their_own_normalization() -> None:
         assert reduced == {name: pytest.approx(values.mean(), rel=1e-12)}
     # A hand count: SEP is sqrt(10 / 4) and sqrt(48 / 4).
     assert per_target["sep"].mean() == pytest.approx((2.5**0.5 + 12**0.5) / 2)
+
+
+def test_one_row_has_errors_but_no_r2() -> None:
+    truth, predicted = numpy.array([[1.0, 3.0]]), numpy.array([[1.25, 3.25]])
+    raw = {"multioutput": "raw_values"}
+    with pytest.warns(UndefinedMetricWarning):
+        assert numpy.isnan(metrics.r2_score(truth, predicted, **raw)).all()
+    for name, score in [
+        ("rmse", metrics.root_mean_squared_error),
+        ("mae", metrics.mean_absolute_error),
+    ]:
+        values = score(truth, predicted, **raw)
+        reports = [{name: float(value)} for value in values]
+        assert dag_ml.aggregate_regression_diagnostics(reports, 1, metric=name) == {
+            name: 0.25
+        }
+    # A constant target gives a finite R2 in the report. One row leaves it undefined.
+    reduced = dag_ml.aggregate_regression_diagnostics([{"r2": 0.0}] * 2, 1, metric="r2")
+    assert list(reduced) == ["r2"]
+    assert numpy.isnan(reduced["r2"])
 
 
 def test_binary_decisions_need_more_than_one_half() -> None:
