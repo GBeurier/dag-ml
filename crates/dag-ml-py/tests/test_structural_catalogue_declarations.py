@@ -128,6 +128,26 @@ def test_recipes_keep_the_declared_order_and_every_parameter(reverse: bool) -> N
     assert len(set(names)) == len(names) == 6
 
 
+def test_a_chain_keeps_two_operators_of_one_class() -> None:
+    narrow = {**SMOOTH, "id": "narrow", "params": {"window_length": 3}}
+    for chain in ([SMOOTH, narrow], [narrow, SMOOTH]):
+        dsl = _dsl([[], chain], [RIDGE, PLS])
+        for step in dsl["steps"][0]["stages"][0]["branches"][1]["steps"]:
+            step["operator"] = {"class": "witness.smooth"}
+        catalogue = _catalogue(dsl)
+        # The two last recipes hold the chain, in its declared order.
+        assert [recipe[:-1] for recipe in _recipes(catalogue)] == [
+            [],
+            [],
+            *[[("smooth", step["params"]) for step in chain]] * 2,
+        ]
+
+
+def test_two_steps_of_a_chain_need_two_names() -> None:
+    with pytest.raises(dag_ml.DagMlError, match="reuses node id `smooth`"):
+        _catalogue(_dsl([[], [SMOOTH, SMOOTH]], [RIDGE, PLS]))
+
+
 def test_the_seal_changes_with_the_order_and_with_a_parameter() -> None:
     dsl = _dsl([[], [SCALE]], [RIDGE, PLS])
     seal = _catalogue(dsl)["catalogue_fingerprint"]
