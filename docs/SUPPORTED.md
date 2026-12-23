@@ -154,8 +154,9 @@ It requires complete inner validation evidence for every producer, even
 when `on_missing` is `warn`.
 
 The scheduler ranks complete inner validation reports in each outer
-training fold. Columns identify the rank slots in selector order. The
-winning producers can differ between folds. At CV completion the scheduler
+training fold. The rank of a model comes from the mean of its fold scores,
+not from one score over the pooled rows. Columns identify the rank slots
+in selector order. The winning producers can differ between folds. At CV completion the scheduler
 freezes the deployment producers from all inner reports for that variant.
 REFIT uses their outer OOF predictions in that order. The Python and CLI
 bundle paths retain the producer IDs in `mixed_columns` for replay.
