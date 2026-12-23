@@ -25,6 +25,7 @@ use arrow_array::{
 use arrow_schema::{DataType, Field, Schema};
 use bytes::Bytes;
 use parquet::arrow::{arrow_reader::ParquetRecordBatchReaderBuilder, ArrowWriter};
+use parquet::basic::Compression;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -155,14 +156,16 @@ pub struct NativeResultsView {
 pub fn read_native_results(run_dir: impl AsRef<Path>) -> Result<NativeResultsView> {
     let read = |name| std::fs::read(run_dir.as_ref().join(name));
     let (manifest, scores) = (read(MANIFEST_FILENAME)?, read(SCORE_SET_FILENAME)?);
-    read_native_results_bytes(&manifest, &scores, read(PREDICTIONS_FILENAME)?)
+    read_native_results_bytes(&manifest, &scores, read(PREDICTIONS_FILENAME)?, true)
 }
 
 /// Read the three members of a native results V2 directory from memory.
+/// Without `compression`, a compressed `predictions.parquet` is refused.
 pub fn read_native_results_bytes(
     manifest: &[u8],
     score_set: &[u8],
     predictions: Vec<u8>,
+    compression: bool,
 ) -> Result<NativeResultsView> {
     let manifest = read_json(manifest, "manifest")?;
     validate_manifest(&manifest)?;
@@ -185,6 +188,7 @@ pub fn read_native_results_bytes(
 
     let predictions = read_prediction_rows(
         predictions,
+        compression,
         manifest.get("score_links").is_some(),
         score_links::has_target_mask(&manifest),
         manifest.get("independent_units").is_some(),
@@ -612,12 +616,19 @@ fn require_fixed_filename(files: &Map<String, Value>, key: &str, expected: &str)
 
 fn read_prediction_rows(
     bytes: Vec<u8>,
+    compression: bool,
     linked: bool,
     masked: bool,
     units: bool,
 ) -> Result<Vec<NativePredictionRow>> {
     let builder = ParquetRecordBatchReaderBuilder::try_new(Bytes::from(bytes))
         .map_err(|error| validation(format!("predictions.parquet cannot be opened: {error}")))?;
+    let groups = builder.metadata().row_groups().iter();
+    let mut codecs = groups.flat_map(|group| group.columns().iter().map(|c| c.compression()));
+    if let Some(codec) = codecs.find(|codec| !compression && *codec != Compression::UNCOMPRESSED) {
+        let refusal = format!("predictions.parquet must have no compression, not {codec}");
+        return Err(validation(refusal));
+    }
     if builder.schema().column_with_name("score_links").is_some() != linked {
         return Err(validation(
             "manifest.score_links and Parquet score_links column disagree",
@@ -2159,6 +2170,22 @@ mod tests {
             .flat_map(|group| group.columns())
             .all(|column| matches!(column.compression(), parquet::basic::Compression::ZSTD(_))));
         drop(reader);
+        let read = |name: &str| fs::read(fixture.path().join(name)).unwrap();
+        let uncompressed = |predictions| {
+            super::read_native_results_bytes(
+                &read(super::MANIFEST_FILENAME),
+                &read(super::SCORE_SET_FILENAME),
+                predictions,
+                false,
+            )
+        };
+        assert_eq!(uncompressed(read(PREDICTIONS_FILENAME)).unwrap(), expected);
+        let refusal = uncompressed(fs::read(&compressed_path).unwrap()).unwrap_err();
+        assert!(
+            refusal.to_string().contains("predictions.parquet")
+                && refusal.to_string().contains("ZSTD"),
+            "{refusal}"
+        );
         fs::rename(compressed_path, fixture.path().join(PREDICTIONS_FILENAME)).unwrap();
         assert_eq!(read_native_results(fixture.path()).unwrap(), expected);
     }
