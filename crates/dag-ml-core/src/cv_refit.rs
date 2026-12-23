@@ -230,7 +230,7 @@ fn resolve_candidates<F>(
     run_id: &RunId,
     root_seed: u64,
     selection_metric: RegressionMetricKind,
-    retained: Option<&mut RetainedCv>,
+    mut retained: Option<&mut RetainedCv>,
     run_fit_cv: &mut F,
 ) -> crate::Result<ResolvedRefitVariant>
 where
@@ -244,7 +244,7 @@ where
             Some(root_seed),
             selection_metric,
             None,
-            retained,
+            retained.as_deref_mut(),
             run_fit_cv,
         )?;
         if let Some(selected) = selected {
@@ -259,12 +259,21 @@ where
             }
             return Ok(resolved);
         }
-        // A generator's union graph is a different model (a stack). It
-        // cannot be used as if it were one of the evaluated choices.
+        // Without scores there is no choice between the operators. The plan
+        // that holds all of them runs, as in the published releases.
         if !models.is_empty() {
-            return Err(DagMlError::RuntimeValidation(
-                "operator selection requires validation scores for its candidate plans".into(),
-            ));
+            if let Some(retained) = retained.as_deref_mut() {
+                retained.unscored_default = None;
+            }
+            return resolve_candidates(
+                plan,
+                &[],
+                run_id,
+                root_seed,
+                selection_metric,
+                retained,
+                run_fit_cv,
+            );
         }
     }
     let variant_id = plan

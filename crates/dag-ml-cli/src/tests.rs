@@ -1439,19 +1439,32 @@ fn operator_sweep_node_results_carry_every_variant_and_its_label() {
     );
     assert_eq!(both.refit_result_count, 2 * captured.refit_result_count);
 
-    let error = dag_ml_core::cv_refit::prepare_refit_with_scheduler(
+    // Without scores there is no choice: the plan with every operator runs, as in 0.12.1.
+    let mut fitted = Vec::new();
+    let prepared = dag_ml_core::cv_refit::prepare_refit_with_scheduler(
         &plan,
         std::slice::from_ref(&model),
         &RunId::new("run:operator.unscored").unwrap(),
         7,
         RegressionMetricKind::Rmse,
         None,
-        1,
-        |_, _| Ok(Vec::new()),
+        2,
+        |fold_plan, context| {
+            fitted.push((
+                fold_plan.node_plans.len(),
+                context.variant_id.clone().unwrap(),
+            ));
+            Ok(Vec::new())
+        },
     )
-    .err()
-    .expect("an operator union cannot stand in for an unscored selection");
-    assert!(error.to_string().contains("requires validation scores"));
+    .unwrap();
+    let whole = (plan.node_plans.len(), plan.variants[0].variant_id.clone());
+    assert_eq!(fitted.last(), Some(&whole));
+    assert_eq!(prepared.context.variant_id, Some(whole.1.clone()));
+    assert_eq!(prepared.resolved.variant_id, whole.1);
+    assert!(prepared.resolved.pruned_plan.is_none());
+    assert!(prepared.resolved.ranked_variant_ids.is_empty());
+    assert!(prepared.additional.is_empty());
 }
 
 #[test]
