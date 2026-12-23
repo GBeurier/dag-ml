@@ -112,7 +112,7 @@ pub const PROCEDURE_RESULTS_CONTENT_TYPES: [ProcedureResultsContentType; 5] = [
 pub enum FacetRefusal {
     #[error("unsupported facet operation `{operation}`")]
     UnsupportedOperation { operation: String },
-    #[error("owner content for `{artifact_id}` is unresolved")]
+    #[error("owner content for `{artifact_id}` is unresolved: absent, or of a type that this version does not know")]
     UnresolvedOwnerContent { artifact_id: String },
     #[error("facet mismatch: {detail}")]
     Mismatch { detail: String },
@@ -133,12 +133,12 @@ pub enum FacetRefusal {
     InvalidPayload { detail: String },
     #[error("invalid facet structure: {detail}")]
     InvalidStructure { detail: String },
-    #[error("invalid owner JSON: {source}")]
+    #[error("invalid owner JSON: {}", name_later_version(source))]
     Json {
         #[from]
         source: serde_json::Error,
     },
-    #[error("{context}: {source}")]
+    #[error("{context}: {}", name_later_version(source))]
     OwnerValidation {
         context: &'static str,
         #[source]
@@ -153,6 +153,15 @@ impl From<DagMlError> for FacetRefusal {
             source,
         }
     }
+}
+
+/// The text of an error; a name that a closed contract does not know is that of a later version.
+pub fn name_later_version(error: impl std::fmt::Display) -> String {
+    let mut text = error.to_string();
+    if text.contains("unknown field") || text.contains("unknown variant") {
+        text.push_str("; a later version may have written it");
+    }
+    text
 }
 
 pub type FacetResult<T> = std::result::Result<T, FacetRefusal>;
@@ -516,7 +525,7 @@ fn strict_decode<T: DeserializeOwned + Serialize>(json: &str) -> FacetResult<T> 
     decoder.end()?;
     if !ignored.is_empty() {
         return Err(error(format!(
-            "unknown owner fields: {}",
+            "unknown owner fields, written by a later version: {}",
             ignored.join(", ")
         )));
     }
@@ -747,7 +756,7 @@ pub fn validate_owner_facet_bytes(
     };
     if content.version != version {
         return Err(error(
-            "content type version differs from current owner payload version",
+            "content type version is not the payload version that this version reads",
         ));
     }
     let fingerprint = if profile != "dagml_tcv1" {
