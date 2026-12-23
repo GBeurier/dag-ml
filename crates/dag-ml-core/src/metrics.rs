@@ -26,7 +26,7 @@ use crate::aggregation::{
     reduce_predictions_across_folds, AggregatedPredictionBlock, PredictionUnitId,
 };
 use crate::error::{DagMlError, Result};
-use crate::fold::FoldPartitionMode;
+use crate::fold::{FoldPartitionMode, FoldSet};
 use crate::ids::{FoldId, NodeId, SampleId, VariantId};
 use crate::metric_provider::{
     builtin_metric_reference, builtin_metric_registry, MetricEvaluationScope, MetricEvaluationTask,
@@ -443,6 +443,52 @@ impl RegressionMetricReport {
         Ok(())
     }
 
+    /// Remove the R2 of a validation fold in which a target has fewer than two scored rows. One
+    /// row has no variance, so its value would only tell whether the prediction is exact.
+    pub(crate) fn withhold_undefined_fold_r2(&mut self, targets: &RegressionTargetBlock) {
+        if self.partition != PredictionPartition::Validation {
+            return;
+        }
+        let r2 = RegressionMetricKind::R2.name();
+        let names = target_metric_names(self.target_width, &self.target_names);
+        for (column, name) in names.iter().enumerate() {
+            let observed = targets
+                .validity_masks
+                .as_ref()
+                .map_or(self.row_count, |masks| {
+                    masks.iter().filter(|row| row[column]).count()
+                });
+            if observed < MIN_R2_FOLD_ROWS {
+                self.metrics.remove(&format!("{r2}:{name}"));
+                self.metrics.remove(r2);
+            }
+        }
+    }
+
+    /// Whether this validation report has too few rows for an R2. Reports of earlier versions hold
+    /// a value for a single row, so the row count decides. A target with missing values is known by
+    /// its withheld R2: the scorer always computes the four numeric metrics together.
+    pub(crate) fn fold_r2_is_undefined(&self) -> bool {
+        let reports = |metric: RegressionMetricKind| self.metrics.contains_key(metric.name());
+        self.partition == PredictionPartition::Validation
+            && (self.row_count < MIN_R2_FOLD_ROWS
+                || (!reports(RegressionMetricKind::R2)
+                    && reports(RegressionMetricKind::Mse)
+                    && reports(RegressionMetricKind::Rmse)
+                    && reports(RegressionMetricKind::Mae)))
+    }
+
+    /// Refuse to choose anything from the undefined R2 of this validation fold.
+    pub(crate) fn refuse_undefined_fold_r2(&self, metric: &str) -> Result<()> {
+        if is_r2(metric) && self.fold_r2_is_undefined() {
+            return Err(undefined_fold_r2(
+                self.fold_id.as_ref().map(FoldId::as_str),
+                self.row_count,
+            ));
+        }
+        Ok(())
+    }
+
     pub fn into_candidate_score(self, candidate_id: impl Into<String>) -> Result<CandidateScore> {
         self.validate()?;
         let mut metadata = BTreeMap::from([
@@ -794,6 +840,62 @@ impl ScoreSet {
             }
         }
         Ok(())
+    }
+}
+
+/// Fewest rows of a validation fold for which R2 is defined.
+const MIN_R2_FOLD_ROWS: usize = 2;
+
+fn is_r2(metric: &str) -> bool {
+    describe_score_metric(metric)
+        .is_some_and(|known| known.canonical_name == RegressionMetricKind::R2.name())
+}
+
+fn undefined_fold_r2(fold: Option<&str>, rows: usize) -> DagMlError {
+    let fold = fold.map_or_else(String::new, |fold| format!(" `{fold}`"));
+    let size = match rows {
+        1 => "1 row".to_string(),
+        rows if rows < MIN_R2_FOLD_ROWS => format!("{rows} rows"),
+        rows => format!("{rows} rows but fewer than two observed values of a target"),
+    };
+    DagMlError::OofValidation(format!(
+        "metric `r2` is undefined in validation fold{fold}, which has {size}: R2 needs at least two; use `rmse`, or select by the pooled out-of-fold score of several folds"
+    ))
+}
+
+/// Refuse a search that would compare the R2 of single folds when a fold is too small for one.
+pub(crate) fn refuse_undefined_r2_folds(
+    metric: RegressionMetricKind,
+    folds: &FoldSet,
+) -> Result<()> {
+    let small = folds
+        .folds
+        .iter()
+        .find(|fold| fold.validation_sample_ids.len() < MIN_R2_FOLD_ROWS);
+    match small {
+        Some(fold) if metric == RegressionMetricKind::R2 => Err(undefined_fold_r2(
+            Some(fold.fold_id.as_str()),
+            fold.validation_sample_ids.len(),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Refuse to rank a candidate by an R2 that its report computed on fewer than two rows.
+pub(crate) fn refuse_undefined_candidate_r2(
+    metric: &str,
+    metadata: &BTreeMap<String, serde_json::Value>,
+) -> Result<()> {
+    let rows = metadata
+        .get("row_count")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|rows| usize::try_from(rows).ok());
+    match rows {
+        Some(rows) if rows < MIN_R2_FOLD_ROWS && is_r2(metric) => Err(undefined_fold_r2(
+            metadata.get("fold_id").and_then(serde_json::Value::as_str),
+            rows,
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -1833,6 +1935,11 @@ pub(crate) fn cross_fold_ensemble_reports(
                 let Some(report) = report else {
                     continue;
                 };
+                // Folds without a defined R2 count equally in this reported ensemble.
+                if selection_metric == RegressionMetricKind::R2 && report.fold_r2_is_undefined() {
+                    scores.push(None);
+                    continue;
+                }
                 let score = report.metrics.get(selection_metric.name()).ok_or_else(|| {
                     DagMlError::OofValidation(format!(
                         "producer `{producer}` {scope} fold {:?} has no validation score for `{}`",
@@ -1840,11 +1947,15 @@ pub(crate) fn cross_fold_ensemble_reports(
                         selection_metric.name()
                     ))
                 })?;
-                scores.push(*score);
+                scores.push(Some(*score));
             }
         }
-        let weights = (scores.len() == blocks.len())
-            .then(|| validation_score_weights(&scores, selection_metric.objective()));
+        let weights = (scores.len() == blocks.len()).then(|| {
+            scores.into_iter().collect::<Option<Vec<_>>>().map_or_else(
+                || vec![1.0; blocks.len()],
+                |scores| validation_score_weights(&scores, selection_metric.objective()),
+            )
+        });
         for (label, weights) in [("avg", None), ("w_avg", weights.as_deref())] {
             if label == "w_avg" && weights.is_none() {
                 continue;
@@ -2484,6 +2595,149 @@ mod tests {
         )
         .unwrap();
         assert_training_emission_family(&all_metrics.reports, PredictionKind::ClassLabel);
+    }
+
+    fn fold_report(
+        rows: usize,
+        masks: Option<Vec<Vec<bool>>>,
+    ) -> (RegressionMetricReport, RegressionTargetBlock) {
+        let units = (0..rows).map(|row| format!("s:{row}")).collect::<Vec<_>>();
+        let names = vec!["a".to_string(), "b".to_string()];
+        let block = PredictionBlock {
+            prediction_id: None,
+            producer_node: NodeId::new("model:fold").unwrap(),
+            producer_port: None,
+            partition: PredictionPartition::Validation,
+            fold_id: Some(FoldId::new("fold:0").unwrap()),
+            sample_ids: units.iter().map(|id| sid(id)).collect(),
+            values: (0..rows).map(|row| vec![row as f64, 1.0]).collect(),
+            target_names: names.clone(),
+        };
+        let targets = RegressionTargetBlock {
+            validity_masks: masks,
+            level: PredictionLevel::Sample,
+            unit_ids: units.iter().map(|id| sample_unit(id)).collect(),
+            values: (0..rows).map(|row| vec![row as f64, 0.0]).collect(),
+            target_names: names,
+        };
+        let report =
+            score_regression_prediction_block(&block, &targets, crate::runtime::SCORE_METRICS)
+                .unwrap();
+        (report, targets)
+    }
+
+    #[test]
+    fn the_r2_of_a_validation_fold_needs_two_scored_rows_of_each_target() {
+        let remaining = |rows, masks| {
+            let (mut report, targets) = fold_report(rows, masks);
+            report.withhold_undefined_fold_r2(&targets);
+            report.validate().unwrap();
+            let names = report
+                .metrics
+                .keys()
+                .filter(|name| name.starts_with("r2"))
+                .cloned()
+                .collect::<Vec<_>>();
+            let error = report.refuse_undefined_fold_r2("r2");
+            report.refuse_undefined_fold_r2("rmse").unwrap();
+            assert!(report.metrics.contains_key("rmse:b"));
+            (names, error.map_err(|error| error.to_string()))
+        };
+        let (names, error) = remaining(1, None);
+        assert!(names.is_empty());
+        assert!(error.unwrap_err().contains(
+            "validation fold `fold:0`, which has 1 row: R2 needs at least two; use `rmse`"
+        ));
+        // Two rows are enough, also when the truth of a target is constant.
+        assert_eq!(
+            remaining(2, None),
+            (vec!["r2".into(), "r2:a".into(), "r2:b".into()], Ok(()))
+        );
+        let (names, error) = remaining(2, Some(vec![vec![true, true], vec![true, false]]));
+        assert_eq!(names, ["r2:a"]);
+        assert!(error
+            .unwrap_err()
+            .contains("2 rows but fewer than two observed values of a target"));
+    }
+
+    #[test]
+    fn a_stored_r2_of_one_row_is_refused_and_other_partitions_keep_theirs() {
+        // Earlier versions stored 1.0 or 0.0 for one row.
+        let (mut report, targets) = fold_report(1, None);
+        assert!(report.metrics.contains_key("r2"));
+        assert!(report.refuse_undefined_fold_r2("r2_score").is_err());
+        report.partition = PredictionPartition::Test;
+        let expected = report.clone();
+        report.withhold_undefined_fold_r2(&targets);
+        assert_eq!(report, expected);
+        report.refuse_undefined_fold_r2("r2").unwrap();
+    }
+
+    #[test]
+    fn folds_without_a_defined_r2_count_equally_in_a_test_ensemble() {
+        let producer = NodeId::new("model:test-ensemble").unwrap();
+        let target = RegressionTargetBlock {
+            validity_masks: None,
+            level: PredictionLevel::Sample,
+            unit_ids: vec![sample_unit("test:0"), sample_unit("test:1")],
+            values: vec![vec![1.0], vec![3.0]],
+            target_names: vec!["y".to_string()],
+        };
+        let blocks = [("fold:0", [0.0, 2.0]), ("fold:1", [2.0, 4.0])].map(|(fold, values)| {
+            PredictionBlock {
+                prediction_id: None,
+                producer_node: producer.clone(),
+                producer_port: None,
+                partition: PredictionPartition::Test,
+                fold_id: Some(FoldId::new(fold).unwrap()),
+                sample_ids: vec![sid("test:0"), sid("test:1")],
+                values: values.into_iter().map(|value| vec![value]).collect(),
+                target_names: vec!["y".to_string()],
+            }
+        });
+        let records = blocks
+            .iter()
+            .map(|block| RegressionTargetRecord {
+                producer_node: producer.clone(),
+                producer_port: None,
+                variant_id: None,
+                partition: PredictionPartition::Test,
+                fold_id: block.fold_id.clone(),
+                block: target.clone(),
+            })
+            .collect::<Vec<_>>();
+        let weighted = |rows| {
+            let reports = blocks
+                .iter()
+                .zip([0.0, 1.0])
+                .map(|(block, score)| {
+                    let metrics = [RegressionMetricKind::R2];
+                    let mut report =
+                        score_regression_prediction_block(block, &target, &metrics).unwrap();
+                    report.partition = PredictionPartition::Validation;
+                    report.row_count = rows;
+                    report.metrics.insert("r2".to_string(), score);
+                    report
+                })
+                .collect::<Vec<_>>();
+            let metrics = [RegressionMetricKind::Rmse];
+            cross_fold_test_reports(
+                &blocks,
+                &[],
+                &records,
+                &reports,
+                RegressionMetricKind::R2,
+                &metrics,
+            )
+            .unwrap()
+            .oof_averages
+            .remove(1)
+            .predictions
+            .values
+        };
+        assert_eq!(weighted(1), vec![vec![1.0], vec![3.0]]);
+        // The second fold has almost the whole weight when both scores are defined.
+        assert!((weighted(2)[0][0] - 2.0).abs() < 1e-6);
     }
 
     #[test]

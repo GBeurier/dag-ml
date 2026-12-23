@@ -579,6 +579,69 @@ pub(super) fn durable_host_fixture(
     (plan, controllers, provider, request)
 }
 
+/// The two folds of this campaign leave one sample out.
+#[test]
+fn host_hpo_refuses_to_compare_the_r2_of_one_row_folds() {
+    let (plan, controllers, provider, mut request) = durable_host_fixture(false);
+    let search = |request: &HostHpoSearchRequest| {
+        let mut proposals = DurableHostProposals {
+            asked: Vec::new(),
+            told: Vec::new(),
+            failed: Vec::new(),
+        };
+        let result = SequentialScheduler.execute_host_hpo_search(
+            &plan,
+            &controllers,
+            &provider,
+            request,
+            &mut proposals,
+        );
+        (result, proposals.asked)
+    };
+    // RMSE is defined for one row: the smallest offset wins.
+    for reduction in [None, Some(HostHpoFoldReduction::Mean)] {
+        request.fold_score_reduction = reduction;
+        let result = search(&request).0.unwrap();
+        assert_eq!(result.selected_trial_index, 0);
+        assert_eq!(result.selected_params["n_components"], json!(1.0));
+    }
+    request.metric = RegressionMetricKind::R2;
+    request.direction = crate::selection::MetricObjective::Maximize;
+    for (reduction, pruning) in [
+        (Some(HostHpoFoldReduction::Mean), false),
+        (Some(HostHpoFoldReduction::Best), false),
+        (Some(HostHpoFoldReduction::RobustBest), false),
+        (None, true),
+    ] {
+        request.fold_score_reduction = reduction;
+        request.progressive_pruning = pruning;
+        let (result, asked) = search(&request);
+        let error = result.unwrap_err().to_string();
+        assert!(
+            error.contains(
+                "metric `r2` is undefined in validation fold `fold:0`, which has 1 row: R2 needs at least two; use `rmse`, or select by the pooled out-of-fold score"
+            ),
+            "{error}"
+        );
+        assert!(asked.is_empty(), "refused before the first trial");
+    }
+    // The score of both folds together has two rows, so it still selects.
+    request.fold_score_reduction = None;
+    request.progressive_pruning = false;
+    let pooled = search(&request).0.unwrap();
+    assert_eq!(pooled.selected_trial_index, 0);
+    for trial in &pooled.trials {
+        for report in &trial.scores.reports {
+            assert!(report.metrics.contains_key("rmse"));
+            assert_eq!(
+                report.metrics.contains_key("r2"),
+                report.row_count == 2,
+                "a fold report has no R2, the pooled one has it"
+            );
+        }
+    }
+}
+
 #[test]
 fn browser_hpo_worker_window_reduces_out_of_order_native_results() {
     let (plan, controllers, _, mut request) = durable_host_fixture(false);

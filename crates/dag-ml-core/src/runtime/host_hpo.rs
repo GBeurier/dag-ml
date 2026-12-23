@@ -275,6 +275,15 @@ impl HostHpoSearchRequest {
             ));
         }
         self.validated_phase_budgets()?;
+        if let Some(folds) = &plan.fold_set {
+            // The score of all folds together has every row, so it needs no minimum per fold.
+            if self.fold_score_reduction.is_some()
+                || self.progressive_pruning
+                || folds.folds.len() == 1
+            {
+                crate::metrics::refuse_undefined_r2_folds(self.metric, folds)?;
+            }
+        }
         crate::python_torch_profile::validate_torch_search(plan, self)?;
         if let Some(catalogue) = &self.structural_catalogue {
             if catalogue.topology_contract.is_some() && self.progressive_pruning {

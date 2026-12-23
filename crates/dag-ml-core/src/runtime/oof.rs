@@ -859,18 +859,27 @@ pub(crate) fn rank_mixed_columns(
             .collect::<Vec<_>>();
         let mut scored = Vec::new();
         let mut evidence = Vec::new();
+        // The other selections take the declared columns and compare no score.
+        let ranks = select != "all" && select.get("models").is_none();
         for producer in producers {
-            let scores = reports
-                .iter()
-                .filter(|r| {
-                    r.producer_node == producer
-                        && r.variant_id.as_ref() == Some(variant)
-                        && r.partition == PredictionPartition::Validation
-                        && r.level == PredictionLevel::Sample
-                        && r.fold_id.as_ref().is_some_and(|id| folds.contains(id))
-                        && reported_score(&r.metrics, &metric).is_some()
-                })
-                .collect::<Vec<_>>();
+            let mut scores = Vec::new();
+            for report in reports.iter().filter(|r| {
+                r.producer_node == producer
+                    && r.variant_id.as_ref() == Some(variant)
+                    && r.partition == PredictionPartition::Validation
+                    && r.level == PredictionLevel::Sample
+                    && r.fold_id.as_ref().is_some_and(|id| folds.contains(id))
+            }) {
+                let undefined = report.refuse_undefined_fold_r2(&metric);
+                if ranks {
+                    undefined?;
+                    if reported_score(&report.metrics, &metric).is_some() {
+                        scores.push(report);
+                    }
+                } else if undefined.is_err() || reported_score(&report.metrics, &metric).is_some() {
+                    scores.push(report);
+                }
+            }
             if folds.is_empty()
                 || scores.len() != folds.len()
                 || scores
@@ -1474,17 +1483,28 @@ impl StackingFoldSelectionRequest {
                 "stacking fold selection needs distinct fold ids".to_string(),
             ));
         }
+        let validation = self
+            .reports
+            .iter()
+            .filter(|report| {
+                report.producer_node == self.producer_node
+                    && report.partition == PredictionPartition::Validation
+                    && report
+                        .fold_id
+                        .as_ref()
+                        .is_some_and(|fold| self.fold_ids.contains(fold))
+            })
+            .collect::<Vec<_>>();
+        for report in &validation {
+            report.refuse_undefined_fold_r2(&self.metric)?;
+        }
         let scores = self
             .fold_ids
             .iter()
             .map(|fold_id| {
-                self.reports
+                validation
                     .iter()
-                    .filter(|report| {
-                        report.producer_node == self.producer_node
-                            && report.partition == PredictionPartition::Validation
-                            && report.fold_id.as_ref() == Some(fold_id)
-                    })
+                    .filter(|report| report.fold_id.as_ref() == Some(fold_id))
                     .find_map(|report| reported_score(&report.metrics, &self.metric))
             })
             .collect::<Vec<_>>();
@@ -1552,41 +1572,45 @@ impl StackingProducerSelectionRequest {
     /// Refuse a run that ranks its models when none of them has the declared validation score.
     fn require_scores(&self) -> Result<()> {
         let ranks = self.select == "best" || self.select.get("top_k").is_some();
-        if ranks && self.reported_scores().is_empty() {
+        if ranks && self.reported_scores()?.is_empty() {
             return Err(missing_ranking_score(&self.metric, &self.producer_nodes[0]));
         }
         Ok(())
     }
 
     /// The validation scores of the candidate models with their folds, in report order.
-    fn reported_scores(&self) -> Vec<(&NodeId, &FoldId, f64)> {
-        self.reports
-            .iter()
-            .filter(|report| {
-                report.partition == PredictionPartition::Validation
-                    && report.level == PredictionLevel::Sample
-                    && self
-                        .variant_id
-                        .as_ref()
-                        .is_none_or(|variant| report.variant_id.as_ref() == Some(variant))
-            })
-            .filter_map(|report| {
-                let fold = report.fold_id.as_ref()?;
-                let producer = self
-                    .producer_nodes
-                    .iter()
-                    .find(|producer| **producer == report.producer_node)?;
-                let score = reported_score(&report.metrics, &self.metric)?;
-                (self.fold_ids.is_empty() || self.fold_ids.contains(fold))
-                    .then_some((producer, fold, score))
-            })
-            .collect()
+    fn reported_scores(&self) -> Result<Vec<(&NodeId, &FoldId, f64)>> {
+        let mut scores = Vec::new();
+        for report in self.reports.iter().filter(|report| {
+            report.partition == PredictionPartition::Validation
+                && report.level == PredictionLevel::Sample
+                && self
+                    .variant_id
+                    .as_ref()
+                    .is_none_or(|variant| report.variant_id.as_ref() == Some(variant))
+        }) {
+            let producer = self
+                .producer_nodes
+                .iter()
+                .find(|producer| **producer == report.producer_node);
+            let (Some(fold), Some(producer)) = (&report.fold_id, producer) else {
+                continue;
+            };
+            if !self.fold_ids.is_empty() && !self.fold_ids.contains(fold) {
+                continue;
+            }
+            report.refuse_undefined_fold_r2(&self.metric)?;
+            if let Some(score) = reported_score(&report.metrics, &self.metric) {
+                scores.push((producer, fold, score));
+            }
+        }
+        Ok(scores)
     }
 
     /// The scores of [`Self::reported_scores`]. A candidate without a score in each fold cannot be
     /// ranked, so it is refused.
     fn validation_scores(&self) -> Result<Vec<(&NodeId, f64)>> {
-        let scores = self.reported_scores();
+        let scores = self.reported_scores()?;
         let folds = self.fold_ids.iter().collect::<BTreeSet<_>>().len().max(1);
         for producer in &self.producer_nodes {
             let scored = scores
@@ -1686,7 +1710,7 @@ impl StackingProducerSelectionRequest {
                 "stacking selection needs a valid top_k and metric".to_string(),
             ));
         }
-        if self.reported_scores().is_empty() {
+        if self.reported_scores()?.is_empty() {
             return Ok(self.producer_nodes.iter().take(limit).cloned().collect());
         }
         let objective = ranking_objective(&self.metric)?;
@@ -1920,6 +1944,20 @@ pub(crate) fn stacking_model_weights(
         metrics: &report.metrics,
     });
     ranking_objective(metric)?;
+    for report in scores.iter().filter(|report| {
+        report.level == PredictionLevel::Sample
+            && blocks.iter().any(|block| {
+                block.producer_node == report.producer_node
+                    && block.producer_port == report.producer_port
+            })
+            && report
+                .fold_id
+                .as_ref()
+                .is_some_and(|fold| folds.is_none_or(|ids| ids.contains(fold)))
+            && variant.is_none_or(|id| report.variant_id.as_ref() == Some(id))
+    }) {
+        report.refuse_undefined_fold_r2(metric)?;
+    }
     let producers = blocks
         .iter()
         .map(|block| (&block.producer_node, block.producer_port.as_deref()));

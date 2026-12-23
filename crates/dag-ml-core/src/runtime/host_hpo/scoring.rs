@@ -78,6 +78,7 @@ fn host_hpo_metric(
     report: &crate::metrics::RegressionMetricReport,
     metric: RegressionMetricKind,
 ) -> Result<f64> {
+    report.refuse_undefined_fold_r2(metric.name())?;
     report
         .metrics
         .get(metric.name())

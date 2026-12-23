@@ -465,6 +465,7 @@ enum HpoCandidateFitCvOutcome {
 struct HpoFoldFeedback<'a> {
     trial_id: i64,
     selection: &'a RuntimeHpoSelectionTarget,
+    prunes: bool,
     session: &'a mut dyn RuntimeTunerSession,
 }
 
@@ -512,6 +513,11 @@ impl SequentialScheduler {
         plan.validate()?;
         hpo.validate_for_plan(plan)?;
         validate_hpo_progressive_fold_topology(plan)?;
+        // Trials are compared by the score of all folds. Only a pruner compares single folds.
+        let prunes = hpo.study.optimizer.pruner != crate::hpo::HpoPruner::None;
+        if let (true, Some(folds)) = (prunes, &plan.fold_set) {
+            crate::metrics::refuse_undefined_r2_folds(hpo.selection.metric, folds)?;
+        }
         admit_plan_fold_set(plan, data_provider)?;
         let controller = controllers.get(&hpo.controller_id).ok_or_else(|| {
             DagMlError::RuntimeValidation(format!(
@@ -617,6 +623,7 @@ impl SequentialScheduler {
                 let mut feedback = HpoFoldFeedback {
                     trial_id: proposal.trial_id,
                     selection: &hpo.selection,
+                    prunes,
                     session: session.as_mut(),
                 };
                 self.execute_hpo_candidate_fit_cv(
@@ -890,6 +897,14 @@ impl SequentialScheduler {
                     fold_reports.len()
                 )));
             };
+            if let Err(error) =
+                fold_report.refuse_undefined_fold_r2(feedback.selection.metric.name())
+            {
+                if feedback.prunes {
+                    return Err(error);
+                }
+                continue;
+            }
             let score = fold_report
                 .metrics
                 .get(feedback.selection.metric.name())
@@ -995,6 +1010,7 @@ impl SequentialScheduler {
                 fold.fold_id
             )));
         };
+        report.refuse_undefined_fold_r2(request.metric.name())?;
         let score = report
             .metrics
             .get(request.metric.name())
@@ -1072,6 +1088,7 @@ impl SequentialScheduler {
                     fold.fold_id
                 )));
             };
+            report.refuse_undefined_fold_r2(request.metric.name())?;
             let score = report
                 .metrics
                 .get(request.metric.name())
@@ -4253,6 +4270,8 @@ mod hpo_scheduler_tests {
         trace: Arc<Mutex<Vec<String>>>,
         checkpoint: HpoCheckpointArtifact,
         history_len: u32,
+        metric: RegressionMetricKind,
+        direction: HpoDirection,
         completed: BTreeMap<i64, f64>,
         failed: BTreeMap<i64, RuntimeHpoFailure>,
         prune_at: Option<(i64, i32)>,
@@ -4318,6 +4337,8 @@ mod hpo_scheduler_tests {
                 proposals: proposals.into_iter().rev().collect(),
                 trace: Arc::clone(&self.trace),
                 history_len: self.history_len,
+                metric: context.selection.metric,
+                direction: context.selection.direction,
                 completed: BTreeMap::new(),
                 failed: BTreeMap::new(),
                 prune_at: self.prune_at,
@@ -4427,8 +4448,8 @@ mod hpo_scheduler_tests {
             Ok(Some(RuntimeHpoIncumbent {
                 trial_id,
                 score,
-                metric: "rmse".to_string(),
-                direction: HpoDirection::Minimize,
+                metric: self.metric.name().to_string(),
+                direction: self.direction,
                 variant_id: variants.get(&trial_id).cloned().unwrap(),
             }))
         }
@@ -4876,6 +4897,59 @@ mod hpo_scheduler_tests {
             .unwrap()
             .iter()
             .any(|event| event == "tell_failed"));
+
+        // Each fold validates one row, so its R2 is undefined. A pruner would compare it. Without
+        // a pruner the trials are compared by the R2 of both folds together.
+        let r2_trace = Arc::new(Mutex::new(Vec::new()));
+        let mut r2_controllers = RuntimeControllerRegistry::new();
+        r2_controllers
+            .register(Box::new(HpoTestTuner {
+                id: ControllerId::new("controller:tuner").unwrap(),
+                trace: Arc::clone(&r2_trace),
+                history_len: 0,
+                proposal_count: 1,
+                prune_at: None,
+            }))
+            .unwrap();
+        r2_controllers
+            .register(Box::new(HpoTestModel {
+                id: ControllerId::new("controller:model").unwrap(),
+                trace: Arc::clone(&r2_trace),
+                fail_variant: None,
+                score_by_trial: false,
+            }))
+            .unwrap();
+        let mut r2_hpo = hpo.clone();
+        r2_hpo.selection.metric = RegressionMetricKind::R2;
+        r2_hpo.selection.direction = HpoDirection::Maximize;
+        r2_hpo.study.optimizer.metric = HpoMetric::R2;
+        r2_hpo.study.optimizer.direction = HpoDirection::Maximize;
+        r2_hpo.study.optimizer.pruner = HpoPruner::Median;
+        let error = SequentialScheduler
+            .execute_hpo_campaign(&plan, &r2_controllers, &provider, &ctx, &r2_hpo)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("validation fold `fold:0`, which has 1 row"),
+            "{error}"
+        );
+        assert!(r2_trace.lock().unwrap().is_empty());
+        r2_hpo.study.optimizer.pruner = HpoPruner::None;
+        let pooled = SequentialScheduler
+            .execute_hpo_campaign(&plan, &r2_controllers, &provider, &ctx, &r2_hpo)
+            .unwrap();
+        assert_eq!(pooled.incumbent.score, 1.0);
+        assert_eq!(
+            r2_trace.lock().unwrap().as_slice(),
+            [
+                "session_factory",
+                "ask",
+                "model_cv",
+                "model_cv",
+                "tell",
+                "checkpoint"
+            ]
+        );
 
         // A resampled fold set has no stable resource meaning across steps:
         // refuse it before the session factory, model or intermediate path.

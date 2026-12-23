@@ -15,6 +15,7 @@ use super::{validation, NativePredictionRow, NativeResultsView, Result, ScoreLin
 /// Score maps go from partition (`train`, `val`, `test`) to metric name.
 /// A fold mean requires a measurement on every fold. Auxiliary metrics
 /// missing on some folds are absent from this summary, but stay in the rows.
+/// So is a primary `r2` in `val`: it is undefined in a validation fold of one row.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct LinkedScoreSummary {
     /// Variant of the prediction rows, including rows whose report is untagged.
@@ -282,9 +283,10 @@ fn summarize(
         None => {
             // Each map is keyed by a subset of the union of observed folds.
             // Equal cardinality therefore proves identical fold identities.
-            for metrics in fold_scores.values_mut() {
+            for (partition, metrics) in &mut fold_scores {
                 metrics.retain(|_, folds| folds.len() == cv_fold_count);
-                if !metrics.contains_key(&first.metric) {
+                let undefined = partition == "val" && first.metric == "r2";
+                if !undefined && !metrics.contains_key(&first.metric) {
                     return refuse("primary metric must cover the same folds in every partition");
                 }
             }
@@ -494,6 +496,33 @@ mod tests {
                 "cv_basis": "fold_mean", "selection_basis": "oof",
                 "selection_val_score": 2.5, "validation_fingerprint": null
             }])
+        );
+    }
+
+    /// DAG-ML withholds the R2 of a validation fold of one row. The pooled score stays available.
+    #[test]
+    fn an_undefined_fold_r2_has_no_mean_and_keeps_the_pooled_selection_score() {
+        let mut rows = vec![
+            row("v", "val", Some("fold0"), 1.0),
+            row("v", "val", Some("fold1"), 3.0),
+            row("v", "val", Some("avg"), 2.5),
+        ];
+        for row in &mut rows {
+            row.metric = "r2".into();
+            row.val_score = None;
+        }
+        rows[2]
+            .scores
+            .insert("val".into(), json!({"rmse": 2.5, "r2": 0.75}));
+        rows[2].val_score = Some(0.75);
+        let summary = view(rows).linked_score_summaries().unwrap().remove(0);
+        assert_eq!(
+            serde_json::to_value(&summary.cv_scores).unwrap(),
+            json!({"val": {"rmse": 2.0}})
+        );
+        assert_eq!(
+            (summary.selection_basis, summary.selection_val_score),
+            ("oof", Some(0.75))
         );
     }
 

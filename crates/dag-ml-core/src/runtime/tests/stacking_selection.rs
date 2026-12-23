@@ -438,6 +438,9 @@ fn stacking_best_fold_uses_validation_score_only_and_stable_ties() {
     assert_eq!(weights[1], weights[2]);
     assert!((weights.iter().sum::<f64>() - 1.0).abs() < 1e-12);
     request.metric = "r2".to_string();
+    for report in &mut request.reports {
+        report.row_count = 2;
+    }
     assert_eq!(request.selected_fold_id().unwrap().as_str(), "fold:0");
     request.fold_ids.push(FoldId::new("fold:0").unwrap());
     assert!(request
@@ -445,6 +448,92 @@ fn stacking_best_fold_uses_validation_score_only_and_stable_ties() {
         .unwrap_err()
         .to_string()
         .contains("distinct fold ids"));
+}
+
+#[test]
+fn stacking_never_ranks_or_weights_by_the_r2_of_a_one_row_fold() {
+    // A report of an earlier version stores 0.0 or 1.0 for one row. A new one stores no value.
+    for (rows, stored) in [(1, true), (1, false), (2, true)] {
+        let reports = [("model:a", "fold:0", 0.25), ("model:a", "fold:1", 0.5)]
+            .into_iter()
+            .chain([("model:b", "fold:0", 0.75), ("model:b", "fold:1", 1.0)])
+            .map(|(producer, fold, r2)| {
+                let mut metrics = json!({"rmse": 1.0 - r2});
+                if stored {
+                    metrics["r2"] = json!(r2);
+                }
+                json!({"producer_node": producer, "partition": "validation", "fold_id": fold,
+                       "level": "sample", "row_count": rows, "target_width": 1,
+                       "metrics": metrics})
+            })
+            .collect::<Vec<_>>();
+        let defined = |metric: &str| metric == "rmse" || rows == 2;
+        let check = |result: Result<String>, metric: &str, expected: &str| match result {
+            Ok(value) => {
+                assert!(defined(metric), "{metric} of {rows} rows");
+                assert_eq!(value, expected);
+            }
+            Err(error) => {
+                assert!(!defined(metric), "{error}");
+                assert!(
+                    error.to_string().contains("`fold:0`, which has 1 row"),
+                    "{error}"
+                );
+            }
+        };
+        for metric in ["rmse", "r2"] {
+            for select in [
+                json!("best"),
+                json!({"top_k": 1}),
+                json!({"fold_candidates_top_k": 1}),
+                json!("all"),
+                json!({"models": ["model:b"]}),
+            ] {
+                let request: StackingProducerSelectionRequest = serde_json::from_value(json!({
+                    "producer_nodes": ["model:a", "model:b"], "select": select,
+                    "metric": metric, "fold_ids": ["fold:0", "fold:1"], "reports": reports
+                }))
+                .unwrap();
+                let selected = request
+                    .selected_producer_nodes()
+                    .map(|nodes| nodes.last().unwrap().to_string());
+                if select == "all" || select.get("models").is_some() {
+                    // Nothing is compared, so an undefined score changes nothing.
+                    assert_eq!(selected.unwrap(), "model:b");
+                } else {
+                    check(selected, metric, "model:b");
+                }
+            }
+            let folds: StackingFoldSelectionRequest = serde_json::from_value(json!({
+                "producer_node": "model:a", "fold_ids": ["fold:0", "fold:1"],
+                "metric": metric, "reports": reports
+            }))
+            .unwrap();
+            check(
+                folds.selected_fold_id().map(|fold| fold.to_string()),
+                metric,
+                "fold:1",
+            );
+            let best = |weights: Vec<f64>| (weights[1] > weights[0]).to_string();
+            check(folds.normalized_weights().map(best), metric, "true");
+            let blocks = ["model:a", "model:b"].map(|producer| PredictionBlock {
+                prediction_id: None,
+                producer_node: NodeId::new(producer).unwrap(),
+                producer_port: None,
+                partition: PredictionPartition::Validation,
+                fold_id: Some(FoldId::new("fold:0").unwrap()),
+                sample_ids: vec![SampleId::new("s1").unwrap()],
+                values: vec![vec![0.5]],
+                target_names: vec!["y".to_string()],
+            });
+            check(
+                stacking_model_weights(&blocks, &folds.reports, metric, None, None)
+                    .map(|weights| best(weights.unwrap())),
+                metric,
+                "true",
+            );
+        }
+    }
 }
 
 #[test]

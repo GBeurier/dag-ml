@@ -734,6 +734,7 @@ pub(crate) fn apply_result_scoring(
                     matches!(name.as_str(), "accuracy" | "balanced_accuracy" | "f1")
                 });
             }
+            report.withhold_undefined_fold_r2(targets);
             collector.push(report);
             // Retain y_true (tagged with its variant/fold/partition) so the OOF average can be
             // scored later, per-variant.
@@ -791,6 +792,7 @@ pub(crate) fn apply_result_scoring(
                     matches!(name.as_str(), "accuracy" | "balanced_accuracy" | "f1")
                 });
             }
+            report.withhold_undefined_fold_r2(targets);
             collector.push(report);
         }
     }
@@ -886,6 +888,7 @@ pub(crate) fn add_ranking_scores(
                 report
                     .metrics
                     .extend(score_regression_prediction_block(block, targets, &numeric)?.metrics);
+                report.withhold_undefined_fold_r2(targets);
             }
         }
         let attested = result
@@ -1446,6 +1449,7 @@ pub(crate) fn apply_independent_unit_scope_reports(
             key,
         )?;
         report.variant_id = record.variant_id.clone();
+        report.withhold_undefined_fold_r2(&scored.y_true);
         outcome.reports.push(report);
     }
     Ok(outcome)

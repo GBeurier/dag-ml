@@ -555,9 +555,19 @@ FIT_CV requirements:
    prediction blocks (`mse`, `rmse`, `mae`, `r2`) and refuses positional-only
    or mismatched unit sets. Metric reports preserve the scored prediction
    origin: producer node, partition, optional fold and optional prediction id.
+   The report of a validation fold with fewer than two scored rows, or fewer
+   than two observed values of a target, has no `r2`: one row has no variance.
+   Its other metrics, and the `r2` of the pooled out-of-fold rows, are reported.
 5. Selection must declare which metric level is authoritative. Selection
    policies can require a `metric_level`, and candidates whose metric metadata
    is missing or comes from another level are rejected before ranking.
+   Every choice that would compare the `r2` of such a small validation fold is
+   refused with the fold and its row count: a reduction of fold scores in a host
+   search, pruning, the ranking or weighting of the models and folds of a stack,
+   and `select_candidate` on a report of one row. Use `rmse`, or select by the
+   pooled score. A host search with `fold_score_reduction` or pruning, and a
+   native search with a pruner, refuse before the first trial. A stored report
+   that still holds the former value, 1.0 or 0.0, is refused in the same way.
 6. OOF joins use the declared aggregation level and must not mix raw and
    aggregated predictions implicitly.
 7. Replay-facing prediction contracts carry `prediction_level` explicitly.
@@ -1051,7 +1061,8 @@ trial, and fingerprints of the request, graph, controller registry, campaign
 and FoldSet. A single holdout uses its actual fold report; multiple folds use
 their native OOF average by default. An optional fingerprinted
 `fold_score_reduction` (`mean`, `best`, `robust_best`) instead selects from the
-actual report of every declared fold. The mean is an unweighted mean of fold
+actual report of every declared fold. It refuses `r2` when a fold validates
+fewer than two rows, as with leave-one-out. The mean is an unweighted mean of fold
 metrics, not a pooled OOF metric; best follows the declared metric direction.
 All folds require finite observed scores, including robust_best: errors never
 become ignored folds or penalty values. Reduced selection evidence is retained

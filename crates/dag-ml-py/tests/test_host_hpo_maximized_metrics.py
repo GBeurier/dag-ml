@@ -38,7 +38,7 @@ SCORES = {
 }
 
 
-def _campaign() -> tuple[dict[str, Any], dict[str, Any]]:
+def _campaign(folds: list[list[int]] = FOLDS) -> tuple[dict[str, Any], dict[str, Any]]:
     dsl = _terminal_dsl()
     fold_set = dsl["split_invocation"]["fold_set"]
     fold_set["sample_ids"] = SAMPLES
@@ -51,7 +51,7 @@ def _campaign() -> tuple[dict[str, Any], dict[str, Any]]:
             "validation_sample_ids": [SAMPLES[index] for index in rows],
             "metadata": {},
         }
-        for number, rows in enumerate(FOLDS)
+        for number, rows in enumerate(folds)
     ]
     envelope = _terminal_envelope().to_dict()
     envelope["schema_version"] = 1
@@ -99,7 +99,7 @@ class _Model(_RealTerminalCallback):
 def _search(
     metric: str, model: _Model, *, direction: str = "maximize", **options: Any
 ) -> dict[str, Any]:
-    dsl, envelope = _campaign()
+    dsl, envelope = _campaign(options.pop("folds", FOLDS))
     request = {
         "target_node": "model:terminal",
         "trial_budget": len(PREDICTED),
@@ -173,3 +173,24 @@ def test_a_direction_that_contradicts_the_metric_is_refused_before_a_fit() -> No
         with pytest.raises(dag_ml.DagMlError, match="direction"):
             _search(metric, model, direction=direction)
         assert model.candidates == []
+
+
+def test_leave_one_out_never_compares_the_r2_of_single_rows() -> None:
+    truth, predicted = numpy.array(TRUTH), numpy.array(PREDICTED)
+    folds = [[row] for row in range(len(SAMPLES))]
+    model = _Model()
+    with pytest.raises(dag_ml.DagMlError, match="has 1 row: .* use `rmse`"):
+        _search("r2", model, folds=folds, reduction="mean")
+    assert model.candidates == []
+    # The other scores of one row are defined, and so is the R2 of all rows together.
+    expected = [numpy.abs(truth - row).mean() for row in predicted]
+    reduced = _search(
+        "rmse", _Model(), folds=folds, reduction="mean", direction="minimize"
+    )
+    assert [trial["score"] for trial in reduced["trials"]] == pytest.approx(expected)
+    assert reduced["selected_trial_index"] == 1
+    pooled = _search("r2", _Model(), folds=folds)
+    assert [trial["score"] for trial in pooled["trials"]] == pytest.approx(
+        [metrics.r2_score(truth, row) for row in predicted], rel=1e-12
+    )
+    assert pooled["selected_trial_index"] == 1

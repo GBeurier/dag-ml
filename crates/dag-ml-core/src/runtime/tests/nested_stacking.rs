@@ -1822,6 +1822,20 @@ fn mixed_selection_uses_inner_scores_and_freezes_the_order_for_refit() {
     unranked.graph_plan.graph.edges.reverse();
     let reversed = rank_mixed_columns(&unranked, &join, &reports, &inner, &variant).unwrap();
     assert_eq!(reversed, order);
+    // The R2 of one row ranks nothing. An unranked join takes every column and stays valid.
+    let mut one_row = reports.clone();
+    for report in &mut one_row {
+        report.row_count = 1;
+        report.metrics = BTreeMap::from([("rmse".to_string(), 1.0)]);
+    }
+    let error = rank_mixed_columns(&plan, &join, &one_row, &inner, &variant)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("`inner`, which has 1 row"), "{error}");
+    assert_eq!(
+        rank_mixed_columns(&unranked, &join, &one_row, &inner, &variant).unwrap(),
+        order
+    );
     reports.remove(1);
     assert!(rank_mixed_columns(&unranked, &join, &reports, &inner, &variant).is_err());
     assert!(rank_mixed_columns(&plan, &join, &reports, &inner, &variant).is_err());

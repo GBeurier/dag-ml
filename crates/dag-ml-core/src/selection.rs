@@ -402,6 +402,7 @@ pub(crate) fn rank_candidates(
             )));
         }
         validate_candidate_metric_level(policy, candidate)?;
+        crate::metrics::refuse_undefined_candidate_r2(&policy.metric.name, &candidate.metadata)?;
         let score = candidate
             .metrics
             .get(&policy.metric.name)
@@ -706,6 +707,38 @@ mod tests {
         )
         .is_err());
         assert!(select_candidate(&policy, &[candidate("model:a", 1.0)]).is_err());
+    }
+
+    #[test]
+    fn the_r2_of_a_single_row_ranks_no_candidate() {
+        let mut policy = rmse_policy();
+        policy.metric = SelectionMetric {
+            name: "r2".to_string(),
+            objective: MetricObjective::Maximize,
+        };
+        let candidates = |rows: usize| {
+            [("model:a", 0.0), ("model:b", 1.0)].map(|(id, r2)| CandidateScore {
+                candidate_id: id.to_string(),
+                metrics: BTreeMap::from([("r2".to_string(), r2), ("rmse".to_string(), 1.0 - r2)]),
+                metadata: BTreeMap::from([
+                    ("row_count".to_string(), serde_json::json!(rows)),
+                    ("fold_id".to_string(), serde_json::json!("fold:3")),
+                ]),
+            })
+        };
+        let error = select_candidate(&policy, &candidates(1))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(
+                "metric `r2` is undefined in validation fold `fold:3`, which has 1 row: R2 needs at least two; use `rmse`"
+            ),
+            "{error}"
+        );
+        for (policy, rows) in [(&policy, 2), (&rmse_policy(), 1)] {
+            let decision = select_candidate(policy, &candidates(rows)).unwrap();
+            assert_eq!(decision.selected_candidate_id, "model:b");
+        }
     }
 
     #[test]

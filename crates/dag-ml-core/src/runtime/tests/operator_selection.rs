@@ -688,13 +688,21 @@ fn bound_operator_union_filters_every_candidate_by_declared_source_and_port() {
                 report.producer_port.as_deref(),
                 Some(output.port_name.as_str())
             );
+            // Each fold validates one row, so only the pooled reports have an R2.
+            let pooled = matches!(report.fold_id.as_ref().unwrap().as_str(), "avg" | "w_avg");
+            let expected = [
+                "mae", "mae:y", "mse", "mse:y", "r2", "r2:y", "rmse", "rmse:y",
+            ]
+            .into_iter()
+            .filter(|name| pooled || !name.starts_with("r2"))
+            .collect::<Vec<_>>();
             assert_eq!(
                 report
                     .metrics
                     .keys()
                     .map(String::as_str)
                     .collect::<Vec<_>>(),
-                ["mae", "mae:y", "mse", "mse:y", "r2", "r2:y", "rmse", "rmse:y"]
+                expected
             );
             report.producer_node.clone()
         })

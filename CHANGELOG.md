@@ -170,6 +170,23 @@ A canonical step refuses a generator keyword such as `_or_`: it used to drop the
 search and fit one model. Branch options such as `by_tag`, `by_source` or `parallel`, and names that start
 with `_`, cannot be branch names.
 
+### R2 of validation folds with one row
+
+The R2 of one row is undefined. It used to be 1.0 for an exact prediction and
+0.0 otherwise, so a search with leave-one-out folds that reduced the R2 of the
+folds gave every candidate 0.0 and kept the first one. DAG-ML now refuses to
+search, prune, rank or weight by the `r2` of a validation fold with fewer than
+two rows. The message names the fold and its size, and proposes `rmse` or the
+pooled out-of-fold score. This also holds for the reports of earlier versions,
+for example when a stored stack ranks or weights its models by them.
+
+Runs that only report `r2`, or select by the pooled out-of-fold `r2`, still
+complete with the same selection. The reports of such small folds no longer hold
+`r2` or its per-target values, and score summaries then hold no `val` mean of
+`r2`. When a run selects by `r2`, the `w_avg` ensemble of its train or test
+predictions then gives every fold the same weight. A fold of two or more rows keeps its
+value, also when its truth is constant.
+
 ### Model weights
 
 `proba_mean` places the columns of a classifier that never saw some class by
