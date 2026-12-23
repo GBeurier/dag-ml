@@ -49,6 +49,21 @@ def test_calibration_returns_row_ordered_scores_for_all_rows_and_groups() -> Non
         assert dag_ml.calibrate_aligned_conformal(values, points, **options) == expected
 
 
+def test_repeated_scans_give_one_score_per_unit() -> None:
+    # The largest score of each specimen is 5, 3 and 4. Counting the six rows
+    # as independent gives the radii 3, 5 and infinity.
+    truth, points = _column([1.0, -5.0, 2.0, 3.0, 4.0, -0.5]), _column([0.0] * 6)
+    units = ["a", "a", "b", "b", "c", "c"]
+    assert dag_ml.calibrate_aligned_conformal(
+        truth, points, [0.5, 0.75, 0.9], unit_keys=units
+    ) == (([5.0, 3.0, 4.0], [4.0, 5.0, INF]), {})
+    overall, groups = dag_ml.calibrate_aligned_conformal(
+        truth, points, [0.5], group_keys=["x"] * 3 + ["y"] * 3, unit_keys=units
+    )
+    assert overall == ([5.0, 3.0, 4.0], [4.0])
+    assert groups == {"x": ([5.0, 2.0], [5.0]), "y": ([3.0, 4.0], [4.0])}
+
+
 def test_joint_max_scores_each_row_by_its_largest_residual() -> None:
     assert dag_ml.calibrate_aligned_conformal(
         [[1.0, -4.0], [3.0, 0.0]],
@@ -108,6 +123,17 @@ def test_shared_radius_and_finite_metrics() -> None:
     assert (metrics["n_missed_below"], metrics["n_missed_above"]) == (0, 1)
 
 
+def test_overflow_and_empty_predictions() -> None:
+    """The bounds are those of IEEE arithmetic, as in NumPy."""
+    lower, upper = dag_ml.apply_aligned_conformal([[1e308], [-1e308]], 0.5, 1e308)
+    assert (lower, upper) == ([[0.0], [-INF]], [[INF], [0.0]])
+    metrics = dag_ml.evaluate_aligned_conformal([[-1.0], [-1.0]], lower, upper, 0.5)
+    assert metrics["mean_width"] == metrics["median_width"] == INF
+    assert metrics["mean_interval_score"] == INF
+    assert (metrics["n_covered"], metrics["n_missed_below"]) == (1, 1)
+    assert dag_ml.apply_aligned_conformal([], 0.5, 1.0) == ([], [])
+
+
 @pytest.mark.parametrize(
     ("function", "arguments", "options", "message"),
     [
@@ -151,6 +177,12 @@ def test_shared_radius_and_finite_metrics() -> None:
             ([[1.0]], [[1.0]], [0.5]),
             {"group_keys": []},
             "0 group keys for 1 rows",
+        ),
+        (
+            "calibrate_aligned_conformal",
+            ([[1.0]], [[1.0]], [0.5]),
+            {"unit_keys": []},
+            "0 unit keys for 1 rows",
         ),
         ("apply_aligned_conformal", ([[1.0]], 1.0, 1.0), {}, "coverage"),
         ("apply_aligned_conformal", ([[1.0]], 0.5, -1.0), {}, "non-negative"),
@@ -198,7 +230,6 @@ def test_shared_radius_and_finite_metrics() -> None:
             {},
             "row counts differ",
         ),
-        ("evaluate_aligned_conformal", ([[1.0]], [[-INF]], [[2.0]], 0.5), {}, "finite"),
         ("evaluate_aligned_conformal", ([[1.0]], [[INF]], [[-INF]], 0.5), {}, "finite"),
         ("evaluate_aligned_conformal", ([[1.0]], [[2.0]], [[0.0]], 0.5), {}, "ordered"),
     ],

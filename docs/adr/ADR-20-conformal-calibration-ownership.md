@@ -128,24 +128,30 @@ The aligned array profile in DAG-ML 0.13 covers the existing host use of
 split absolute residuals on a frozen regression predictor. The Rust and
 Python array APIs share these rules.
 
-- The caller supplies one row per physical sample after matching identities
-  and target columns. The caller retains the evidence for alignment, origin
-  disjointness and predictor identity. Array arithmetic alone cannot establish
-  any of those facts or attest a portable predictor.
-- A scalar marginal response has one column. Joint coverage uses one score
-  per row, the maximum absolute residual across that row's targets. The
-  retained scores preserve input order. Each coverage uses the exact decimal
-  rank in decision 7, with the unbounded small-sample policy.
+- The caller supplies one row per physical sample, or several rows with a unit
+  key for each, after matching identities and target columns. The caller retains
+  the evidence for alignment, origin disjointness and predictor identity. Array
+  arithmetic alone cannot establish any of those facts or attest a portable
+  predictor.
+- A scalar marginal response has one column. In joint coverage, the score of a
+  row is the maximum absolute residual across its targets. Without unit keys,
+  each row gives one score. With `unit_keys`, the rows of one specimen, such as
+  its repeated scans, are not independent: the specimen gives one score, the
+  largest of its rows, and the rank counts specimens. The retained scores follow
+  the input order, or the first row of each specimen. Each coverage uses the
+  exact decimal rank in decision 7, with the unbounded small-sample policy.
 - Fixed strata use opaque keys declared before seeing calibration residuals.
-  Each stratum uses its own ordered subsequence of scores and its own sample
-  count. Its coverage statement requires exchangeability within that
+  Each stratum uses the scores of its own rows, in order, and its own count of
+  rows or specimens. Its coverage statement requires exchangeability within that
   stratum. A global radius cannot replace a missing stratum. Rehydration
   checks each retained group against the global scores and row keys.
-- Points, residuals and finite endpoints use binary64 arithmetic. Finite
-  overflow is an error. A small radius may round both endpoints to the
-  point. Unbounded states stay tagged in Rust. Python may represent them
-  in memory as positive infinity for a radius and paired negative and
-  positive infinities for the bounds.
+- Points, residuals and endpoints use binary64 arithmetic. A residual that
+  overflows is an error. An endpoint beyond the binary64 range is infinite, so
+  that the interval still contains the exact one. A width, a penalty or a score
+  that needs it is infinite too. Predictions without rows give no interval. A
+  small radius may round both endpoints to the point. Unbounded states stay
+  tagged in Rust. Python may represent them in memory as positive infinity for a
+  radius and paired negative and positive infinities for the bounds.
 - Coverage counts rows and includes both boundaries. A miss below in any
   column takes precedence over a simultaneous miss above. Width and
   interval score include every cell. Unbounded cells make their means

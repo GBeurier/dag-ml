@@ -44,13 +44,17 @@ pub(crate) fn conformal_score_quantiles(
 }
 
 /// Return the scores and radii over all rows, then those of each group.
-#[pyfunction(signature = (truth, points, coverages, *, multi_target="marginal", group_keys=None))]
+///
+/// `unit_keys` names the specimen of each row. Its rows, for example repeated
+/// scans, then give one score: the largest. The rank counts specimens.
+#[pyfunction(signature = (truth, points, coverages, *, multi_target="marginal", group_keys=None, unit_keys=None))]
 pub(crate) fn calibrate_aligned_conformal(
     truth: &Bound<'_, PyAny>,
     points: &Bound<'_, PyAny>,
     coverages: Vec<f64>,
     multi_target: &str,
     group_keys: Option<Vec<String>>,
+    unit_keys: Option<Vec<String>>,
 ) -> PyResult<(ScoresAndRadii, BTreeMap<String, ScoresAndRadii>)> {
     let policy = match multi_target {
         "marginal" => ConformalMultiTargetPolicy::Marginal,
@@ -61,13 +65,13 @@ pub(crate) fn calibrate_aligned_conformal(
             )))
         }
     };
-    let calibration = aligned::calibrate(
-        &matrix(truth, "truth")?,
-        &matrix(points, "points")?,
-        &coverages,
-        policy,
-        group_keys.as_deref(),
-    )
+    let truth = matrix(truth, "truth")?;
+    let points = matrix(points, "points")?;
+    let groups = group_keys.as_deref();
+    let calibration = match &unit_keys {
+        Some(units) => aligned::calibrate_units(&truth, &points, &coverages, policy, groups, units),
+        None => aligned::calibrate(&truth, &points, &coverages, policy, groups),
+    }
     .map_err(refusal)?;
     let to_python = |part: aligned::CalibrationScores| (part.scores, radii_to_python(part.radii));
     Ok((

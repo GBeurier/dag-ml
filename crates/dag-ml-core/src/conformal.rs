@@ -238,6 +238,12 @@ pub enum ConformalError {
     #[error("group key at row {row} must be non-empty")]
     EmptyGroupKey { row: usize },
 
+    #[error("got {actual} unit keys for {expected} rows")]
+    UnitKeyCount { expected: usize, actual: usize },
+
+    #[error("unit key at row {row} must be non-empty")]
+    EmptyUnitKey { row: usize },
+
     #[error("group key {group:?} at row {row} has no calibrated radius")]
     UnknownGroup { row: usize, group: String },
 
@@ -465,7 +471,9 @@ pub fn regression_conformal_metrics(
     interval: &RegressionConformalInterval,
     multi_target_policy: ConformalMultiTargetPolicy,
 ) -> Result<Vec<RegressionConformalMetrics>, ConformalError> {
-    let mut measurements = interval_measurements(truth, interval, multi_target_policy)?;
+    validate_interval_matrix(&interval.cells)?;
+    let mut measurements =
+        interval_measurements(truth, interval, multi_target_policy, checked_finite)?;
     let marginal = multi_target_policy == ConformalMultiTargetPolicy::Marginal;
     measurements
         .iter_mut()
@@ -475,6 +483,9 @@ pub fn regression_conformal_metrics(
         })
         .collect()
 }
+
+/// Accepts or refuses one result of the interval arithmetic.
+type ArithmeticCheck = fn(f64, &'static str) -> Result<f64, ConformalError>;
 
 #[derive(Default)]
 struct IntervalMeasurements {
@@ -510,12 +521,13 @@ impl IntervalMeasurements {
         value: f64,
         cell: RegressionIntervalCell,
         scale: f64,
+        check: ArithmeticCheck,
     ) -> Result<IntervalPosition, ConformalError> {
         self.n_cells += 1;
         let RegressionIntervalCell::Finite { lower, upper } = cell else {
             return Ok(IntervalPosition::Inside);
         };
-        let width = checked_finite(upper - lower, "interval width")?;
+        let width = check(upper - lower, "interval width")?;
         let (position, distance) = if value < lower {
             (IntervalPosition::Below, lower - value)
         } else if value > upper {
@@ -523,13 +535,13 @@ impl IntervalMeasurements {
         } else {
             (IntervalPosition::Inside, 0.0)
         };
-        let penalty = checked_finite(
-            scale * checked_finite(distance, "interval miss distance")?,
+        let penalty = check(
+            scale * check(distance, "interval miss distance")?,
             "Winkler miss penalty",
         )?;
         self.finite_widths.push(width);
         self.finite_scores
-            .push(checked_finite(width + penalty, "Winkler interval score")?);
+            .push(check(width + penalty, "Winkler interval score")?);
         Ok(position)
     }
 
@@ -581,22 +593,23 @@ impl IntervalMeasurements {
 }
 
 /// Accumulate each cell once. Marginals count one observation per target,
-/// while a joint interval counts one observation per physical row.
+/// while a joint interval counts one observation per physical row. The caller
+/// has validated the interval cells.
 fn interval_measurements(
     truth: &[Vec<f64>],
     interval: &RegressionConformalInterval,
     policy: ConformalMultiTargetPolicy,
+    check: ArithmeticCheck,
 ) -> Result<Vec<IntervalMeasurements>, ConformalError> {
     validate_conformal_coverages(&[interval.coverage])?;
     let target_count = validate_finite_matrix(truth, "truth", false)?;
-    let interval_target_count = validate_interval_matrix(&interval.cells)?;
     if truth.len() != interval.cells.len() {
         return Err(ConformalError::MatrixRowCountMismatch {
             left: "truth",
             right: "interval",
         });
     }
-    if target_count != interval_target_count {
+    if interval.cells.iter().any(|row| row.len() != target_count) {
         return Err(ConformalError::MatrixTargetCountMismatch {
             left: "truth",
             right: "interval",
@@ -613,7 +626,7 @@ fn interval_measurements(
         let mut row_position = IntervalPosition::Inside;
         for (target, (&value, &cell)) in row.iter().zip(cells).enumerate() {
             let measures = &mut evidence[if joint { 0 } else { target }];
-            let position = measures.measure(value, cell, scale)?;
+            let position = measures.measure(value, cell, scale, check)?;
             if joint {
                 row_position = row_position.max(position);
             } else {
@@ -1118,6 +1131,9 @@ pub(crate) fn validate_quantiles(
 fn checked_mean(values: &[f64], operation: &'static str) -> Result<f64, ConformalError> {
     if values.is_empty() {
         return Err(ConformalError::MetricCountTooLarge);
+    }
+    if values.contains(&f64::INFINITY) {
+        return Ok(f64::INFINITY);
     }
     let count = u64::try_from(values.len()).map_err(|_| ConformalError::MetricCountTooLarge)?;
     let mut sum = 0.0_f64;

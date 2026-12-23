@@ -55,6 +55,7 @@ def calibrate_aligned_conformal(
     *,
     multi_target: Literal["marginal", "joint_max"] = ...,
     group_keys: Sequence[str] | None = ...,
+    unit_keys: Sequence[str] | None = ...,
 ) -> tuple[tuple[list[float], list[float]], dict[str, tuple[list[float], list[float]]]]: ...
 def apply_aligned_conformal(
     points: Any,

@@ -46,6 +46,42 @@ pub fn calibrate(
     policy: ConformalMultiTargetPolicy,
     group_keys: Option<&[String]>,
 ) -> Result<AlignedCalibration, ConformalError> {
+    calibrate_rows(truth, points, coverages, policy, group_keys, None)
+}
+
+/// Calibrate like [`calibrate`], with one score per independent unit.
+///
+/// Rows with the same unit key measure one specimen, for example its repeated
+/// scans. They are not independent, so a unit has a single score: its largest
+/// row score. The rank then counts units. Scores follow the first row of each
+/// unit, over all rows and within each group. A unit whose rows are in two
+/// groups has one score in each, from its rows in that group.
+pub fn calibrate_units(
+    truth: &[Vec<f64>],
+    points: &[Vec<f64>],
+    coverages: &[f64],
+    policy: ConformalMultiTargetPolicy,
+    group_keys: Option<&[String]>,
+    unit_keys: &[String],
+) -> Result<AlignedCalibration, ConformalError> {
+    calibrate_rows(
+        truth,
+        points,
+        coverages,
+        policy,
+        group_keys,
+        Some(unit_keys),
+    )
+}
+
+fn calibrate_rows(
+    truth: &[Vec<f64>],
+    points: &[Vec<f64>],
+    coverages: &[f64],
+    policy: ConformalMultiTargetPolicy,
+    group_keys: Option<&[String]>,
+    unit_keys: Option<&[String]>,
+) -> Result<AlignedCalibration, ConformalError> {
     const TRUTH: &str = "truth";
     const POINTS: &str = "point predictions";
     let target_count = validate_finite_matrix(truth, TRUTH, false)?;
@@ -71,6 +107,9 @@ pub fn calibrate(
     if let Some(keys) = group_keys {
         validate_group_keys(keys, truth.len())?;
     }
+    if let Some(keys) = unit_keys {
+        validate_unit_keys(keys, truth.len())?;
+    }
 
     let scores = truth
         .iter()
@@ -78,18 +117,39 @@ pub fn calibrate(
         .map(|(truth, points)| row_score(truth, points))
         .collect::<Result<Vec<_>, _>>()?;
 
-    let mut group_scores = BTreeMap::<&str, Vec<f64>>::new();
-    for (key, score) in group_keys.unwrap_or_default().iter().zip(&scores) {
-        group_scores.entry(key).or_default().push(*score);
+    let mut group_rows = BTreeMap::<&str, Vec<usize>>::new();
+    for (row, key) in group_keys.unwrap_or_default().iter().enumerate() {
+        group_rows.entry(key).or_default().push(row);
     }
-    let groups = group_scores
+    let calibrated = |rows: &mut dyn Iterator<Item = usize>| {
+        let scores = match unit_keys {
+            Some(keys) => unit_scores(rows.map(|row| (keys[row].as_str(), scores[row]))),
+            None => rows.map(|row| scores[row]).collect(),
+        };
+        calibration_scores(scores, coverages)
+    };
+    let groups = group_rows
         .into_iter()
-        .map(|(key, scores)| Ok((key.to_owned(), calibration_scores(scores, coverages)?)))
+        .map(|(key, rows)| Ok((key.to_owned(), calibrated(&mut rows.into_iter())?)))
         .collect::<Result<BTreeMap<_, _>, ConformalError>>()?;
     Ok(AlignedCalibration {
-        all: calibration_scores(scores, coverages)?,
+        all: calibrated(&mut (0..scores.len()))?,
         groups,
     })
+}
+
+/// Largest score of each unit, in the order of its first row.
+fn unit_scores<'a>(rows: impl Iterator<Item = (&'a str, f64)>) -> Vec<f64> {
+    let mut positions = BTreeMap::<&str, usize>::new();
+    let mut scores = Vec::<f64>::new();
+    for (key, score) in rows {
+        let position = *positions.entry(key).or_insert(scores.len());
+        match scores.get_mut(position) {
+            Some(largest) => *largest = largest.max(score),
+            None => scores.push(score),
+        }
+    }
+    scores
 }
 
 /// Return order statistics of finite, possibly signed nonconformity scores.
@@ -125,15 +185,18 @@ pub fn score_quantiles(
 /// Without `groups`, `radius` applies to every row. With `groups`, given as the
 /// row keys and the radius of each group, every row uses its own group radius.
 /// `radius` is then validated but never applied: an unknown key is refused.
-/// Unbounded radii give unbounded cells; a finite endpoint that overflows is
-/// refused. A radius below the resolution of its point may be absorbed.
+/// Unbounded radii give unbounded cells. An endpoint beyond the binary64 range
+/// is infinite, so that the interval still contains the exact one. No row gives
+/// no cell. A radius below the resolution of its point may be absorbed.
 pub fn apply(
     points: &[Vec<f64>],
     coverage: f64,
     radius: ConformalRadius,
     groups: Option<(&[String], &BTreeMap<String, ConformalRadius>)>,
 ) -> Result<RegressionConformalInterval, ConformalError> {
-    validate_finite_matrix(points, "point predictions", false)?;
+    if !points.is_empty() {
+        validate_finite_matrix(points, "point predictions", false)?;
+    }
     validate_conformal_coverages(&[coverage])?;
     if !is_valid_radius(radius) {
         return Err(ConformalError::InvalidRadius {
@@ -165,12 +228,12 @@ pub fn apply(
                         })?
                 }
             };
-            points
+            Ok(points
                 .iter()
                 .map(|point| interval_cell(*point, radius))
-                .collect::<Result<Vec<_>, ConformalError>>()
+                .collect::<Vec<_>>())
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<_>, ConformalError>>()?;
     Ok(RegressionConformalInterval { coverage, cells })
 }
 
@@ -191,13 +254,30 @@ pub struct AlignedMetrics {
 
 /// Count each row once. A miss below takes precedence over a simultaneous
 /// miss above. A mixture of bounded and unbounded rows can have a finite
-/// median width, even though its mean width and score are unbounded.
+/// median width, even though its mean width and score are unbounded. One
+/// infinite endpoint, or a width or penalty beyond the binary64 range, counts
+/// as infinite.
 pub fn evaluate(
     truth: &[Vec<f64>],
     interval: &RegressionConformalInterval,
 ) -> Result<AlignedMetrics, ConformalError> {
-    let mut rows =
-        super::interval_measurements(truth, interval, ConformalMultiTargetPolicy::JointMax)?;
+    for (row, cells) in interval.cells.iter().enumerate() {
+        let ordered = |cell: &RegressionIntervalCell| match *cell {
+            RegressionIntervalCell::Finite { lower, upper } => {
+                lower <= upper && lower < f64::INFINITY && upper > f64::NEG_INFINITY
+            }
+            RegressionIntervalCell::Unbounded => true,
+        };
+        if let Some(target) = cells.iter().position(|cell| !ordered(cell)) {
+            return Err(ConformalError::InvalidIntervalCell { row, target });
+        }
+    }
+    let mut rows = super::interval_measurements(
+        truth,
+        interval,
+        ConformalMultiTargetPolicy::JointMax,
+        |value, _| Ok(value),
+    )?;
     let evidence = &mut rows[0];
     let summary = evidence.summarize(interval.coverage, None, true)?;
     Ok(AlignedMetrics {
@@ -266,6 +346,19 @@ fn validate_group_keys(keys: &[String], row_count: usize) -> Result<(), Conforma
     }
 }
 
+fn validate_unit_keys(keys: &[String], row_count: usize) -> Result<(), ConformalError> {
+    if keys.len() != row_count {
+        return Err(ConformalError::UnitKeyCount {
+            expected: row_count,
+            actual: keys.len(),
+        });
+    }
+    match keys.iter().position(String::is_empty) {
+        Some(row) => Err(ConformalError::EmptyUnitKey { row }),
+        None => Ok(()),
+    }
+}
+
 fn is_valid_radius(radius: ConformalRadius) -> bool {
     match radius {
         ConformalRadius::Finite(value) => value.is_finite() && value >= 0.0,
@@ -273,18 +366,15 @@ fn is_valid_radius(radius: ConformalRadius) -> bool {
     }
 }
 
-fn interval_cell(
-    point: f64,
-    radius: ConformalRadius,
-) -> Result<RegressionIntervalCell, ConformalError> {
+fn interval_cell(point: f64, radius: ConformalRadius) -> RegressionIntervalCell {
     let ConformalRadius::Finite(radius) = radius else {
-        return Ok(RegressionIntervalCell::Unbounded);
+        return RegressionIntervalCell::Unbounded;
     };
     let radius = normalized_zero(radius);
-    Ok(RegressionIntervalCell::Finite {
-        lower: checked_finite(point - radius, "finite conformal lower endpoint")?,
-        upper: checked_finite(point + radius, "finite conformal upper endpoint")?,
-    })
+    RegressionIntervalCell::Finite {
+        lower: point - radius,
+        upper: point + radius,
+    }
 }
 
 #[cfg(test)]
@@ -371,6 +461,70 @@ mod tests {
     }
 
     #[test]
+    fn repeated_scans_give_one_score_per_unit() {
+        // Row scores 1, 5, 2, 3, 4, 0.5. The largest of each specimen: 5, 3, 4. For n scores the
+        // rank is ceil((n + 1) * coverage): 2, 3 and 4 of 3 for these coverages.
+        let truth = column(&[1.0, -5.0, 2.0, 3.0, 4.0, -0.5]);
+        let points = column(&[0.0; 6]);
+        let coverages = [0.5, 0.75, 0.9];
+        let units = keys(&["a", "a", "b", "b", "c", "c"]);
+        let expected = |scores: &[f64], radii: [ConformalRadius; 3]| CalibrationScores {
+            scores: scores.to_vec(),
+            radii: radii.to_vec(),
+        };
+        let by_unit = |groups: Option<&[String]>, units: &[String]| {
+            calibrate_units(&truth, &points, &coverages, Marginal, groups, units).unwrap()
+        };
+        let result = by_unit(None, &units);
+        assert_eq!(
+            result.all,
+            expected(&[5.0, 3.0, 4.0], [Finite(4.0), Finite(5.0), Unbounded])
+        );
+        assert!(result.groups.is_empty());
+
+        // The rows of a unit need not be adjacent. Unit `b` is in both groups: 2 in `x`, 3 in `y`.
+        let groups = keys(&["x", "x", "x", "y", "y", "y"]);
+        let result = by_unit(Some(&groups), &units);
+        assert_eq!(
+            result.groups,
+            BTreeMap::from([
+                (
+                    "x".to_owned(),
+                    expected(&[5.0, 2.0], [Finite(5.0), Unbounded, Unbounded])
+                ),
+                (
+                    "y".to_owned(),
+                    expected(&[3.0, 4.0], [Finite(4.0), Unbounded, Unbounded])
+                ),
+            ])
+        );
+        let result = by_unit(None, &keys(&["a", "b", "c", "a", "b", "c"]));
+        assert_eq!(result.all.scores, [3.0, 5.0, 2.0]);
+
+        // One row per unit is the calibration without units.
+        let rows = keys(&["1", "2", "3", "4", "5", "6"]);
+        assert_eq!(
+            by_unit(Some(&groups), &rows),
+            calibrate(&truth, &points, &coverages, Marginal, Some(&groups)).unwrap()
+        );
+
+        let refused = |units: &[String]| {
+            calibrate_units(&truth, &points, &coverages, Marginal, None, units).unwrap_err()
+        };
+        assert_eq!(
+            refused(&units[..5]),
+            ConformalError::UnitKeyCount {
+                expected: 6,
+                actual: 5
+            }
+        );
+        assert_eq!(
+            refused(&keys(&["a", "a", "", "b", "c", "c"])),
+            ConformalError::EmptyUnitKey { row: 2 }
+        );
+    }
+
+    #[test]
     fn score_quantiles_share_the_exact_rank_kernel() {
         let scores = (1_u8..=24).rev().map(f64::from).collect::<Vec<_>>();
         // A binary64 product would select rank 8 for coverage 0.28.
@@ -433,6 +587,40 @@ mod tests {
                 vec![cell(-0.5, 0.2), cell(0.0, 0.2)],
             ]
         );
+    }
+
+    #[test]
+    fn endpoints_beyond_binary64_are_infinite_on_one_side() {
+        let bounds = |points: &[f64]| {
+            let interval = apply(&column(points), 0.5, Finite(1e308), None).unwrap();
+            let metrics = evaluate(&column(points), &interval).unwrap();
+            let cells = interval.cells.iter().map(|row| row[0]).collect::<Vec<_>>();
+            (cells, metrics)
+        };
+        let finite = |lower, upper| RegressionIntervalCell::Finite { lower, upper };
+        let (cells, metrics) = bounds(&[1e308, -1e308]);
+        assert_eq!(
+            cells,
+            [finite(0.0, f64::INFINITY), finite(f64::NEG_INFINITY, 0.0)]
+        );
+        assert_eq!(metrics.observed_coverage, 1.0);
+        assert_eq!(metrics.mean_width, Some(f64::INFINITY));
+        assert_eq!(metrics.median_width, Some(f64::INFINITY));
+        assert_eq!(metrics.mean_interval_score, Some(f64::INFINITY));
+
+        // Finite endpoints, width 2e308.
+        let (cells, metrics) = bounds(&[0.0]);
+        assert_eq!(cells, [finite(-1e308, 1e308)]);
+        assert_eq!(metrics.mean_width, Some(f64::INFINITY));
+
+        // Only the miss penalty exceeds the range: the widths stay finite.
+        let narrow = apply(&column(&[0.0, 0.0]), 0.5, Finite(1.0), None).unwrap();
+        let metrics = evaluate(&column(&[1e308, 1.0]), &narrow).unwrap();
+        assert_eq!(metrics.mean_width, Some(2.0));
+        assert_eq!(metrics.mean_interval_score, Some(f64::INFINITY));
+        assert_eq!((metrics.n_missed_above, metrics.n_covered), (1, 1));
+
+        assert!(apply(&[], 0.5, Finite(1.0), None).unwrap().cells.is_empty());
     }
 
     #[test]
@@ -533,10 +721,6 @@ mod tests {
                 Err(ConformalError::InvalidRadius { .. })
             ));
         }
-        assert!(matches!(
-            apply(&column(&[f64::MAX]), 0.9, Finite(f64::MAX), None),
-            Err(ConformalError::ArithmeticOverflow { .. })
-        ));
         assert!(matches!(
             apply(&column(&[f64::NAN]), 0.9, Unbounded, None),
             Err(ConformalError::NonFiniteMatrixValue { .. })
