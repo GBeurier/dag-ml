@@ -206,7 +206,7 @@ const UNWRITTEN_FIELDS: &[&str] = &[
     "id", "include_augmented_cv_train_predictions", "include_augmented_refit_predictions",
     "include_refit_test_view", "input_name", "leakage_policy", "match_key", "metadata",
     "method", "method_id", "metric", "missing_source_policy", "model", "model_params", "mutex",
-    "n_trials", "name", "on_missing", "pick", "reducer_id", "reference_source_id",
+    "n_trials", "name", "on_missing", "params", "pick", "reducer_id", "reference_source_id",
     "representation", "representation_plan", "requires", "sampler", "seed", "select",
     "selector", "split_invocation", "split_record", "stages", "tail", "target_level",
     "target_missing_sample_ids", "then_arrange", "then_pick", "unit_level", "unsafe_flags",
