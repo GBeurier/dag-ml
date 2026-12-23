@@ -1727,7 +1727,9 @@ fn unread_keys_in_the_policies_and_splits_of_a_compatible_recipe_are_refused() {
         accepted[*object]["other"] = json!(false);
     }
     accepted["metadata"] = json!({"refit_scope": "free text"});
-    accepted["campaign_metadata"] = json!({"partition_mode": "free text"});
+    accepted["campaign_metadata"] =
+        json!({"partition_mode": "free text", "leakage_policy": {"note": "free text"}});
+    accepted["_comment"] = json!({"leakage_policy": {"note": "free text"}});
     compile(&accepted.to_string()).unwrap();
 }
 

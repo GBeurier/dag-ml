@@ -323,8 +323,9 @@ fn refuse_unread_step_fields(raw: &serde_json::Value, path: &str) -> Result<()> 
             for (key, value) in fields {
                 let path = format!("{path}.{key}");
                 let read = match key.as_str() {
-                    // The owners of the operators read these values.
-                    "params" | "metadata" => continue,
+                    // The owners of the operators read `params`. The others are free text.
+                    "params" | "metadata" | "campaign_metadata" | "_comment" | "comment"
+                    | "description" => continue,
                     "split_invocation" => serde_json::from_value::<SplitInvocation>(value.clone())
                         .ok()
                         .map(serde_json::to_value),
