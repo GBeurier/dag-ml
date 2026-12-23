@@ -303,6 +303,7 @@ version = "0.13.0"
 dependencies = [
  "arrow-array",
  "arrow-schema",
+ "bytes",
  "dag-ml-core",
  "parquet",
  "serde",
