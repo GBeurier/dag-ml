@@ -2108,6 +2108,16 @@ mod tests {
     }
 
     #[test]
+    fn ignores_a_column_of_a_later_version() {
+        let fixture = Fixture::new();
+        let expected = read_native_results(fixture.path()).unwrap();
+        let path = fixture.path().join(PREDICTIONS_FILENAME);
+        rewrite_column(&path, "later", list_f64(&[1.0]));
+        assert!(parquet_column_type(&path, "later").is_some());
+        assert_eq!(read_native_results(fixture.path()).unwrap(), expected);
+    }
+
+    #[test]
     #[cfg(feature = "compression")]
     fn reads_real_zstd_compressed_parquet_without_changing_native_results() {
         let fixture = Fixture::new();
@@ -2484,6 +2494,7 @@ mod tests {
     }
 
     /// Replace one column of a single-batch projection with raw on-disk values.
+    /// Replace this column, or add it.
     fn rewrite_column(path: &std::path::Path, name: &str, values: ArrayRef) {
         let reader = parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(
             fs::File::open(path).unwrap(),
@@ -2491,15 +2502,20 @@ mod tests {
         .unwrap();
         let schema = Arc::clone(reader.schema());
         let batch = reader.build().unwrap().next().unwrap().unwrap();
-        let index = schema.index_of(name).unwrap();
         let mut fields = schema
             .fields()
             .iter()
             .map(|field| field.as_ref().clone())
             .collect::<Vec<_>>();
-        fields[index] = Field::new(name, values.data_type().clone(), false);
+        let field = Field::new(name, values.data_type().clone(), false);
         let mut columns = batch.columns().to_vec();
-        columns[index] = values;
+        if let Ok(index) = schema.index_of(name) {
+            fields[index] = field;
+            columns[index] = values;
+        } else {
+            fields.push(field);
+            columns.push(values);
+        }
         let schema = Arc::new(Schema::new(fields));
         let batch = RecordBatch::try_new(Arc::clone(&schema), columns).unwrap();
         let mut writer =
