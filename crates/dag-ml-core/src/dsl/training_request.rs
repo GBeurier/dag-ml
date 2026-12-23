@@ -12,7 +12,7 @@ use crate::controller::ControllerManifest;
 use crate::data::ExternalDataPlanEnvelope;
 use crate::error::TrainingRecipeRefusal;
 use crate::estimator_role::ESTIMATOR_METHOD_PARAM;
-use crate::fold::{FoldAssignment, FoldSet, KFoldSpec};
+use crate::fold::{FoldAssignment, FoldPartitionMode, FoldSet, KFoldSpec};
 use crate::generation::template::{
     OrderedTemplate, TemplatePage, TemplateSpec, TemplateValue, ORDERED_PYTHON_V1,
 };
@@ -1309,9 +1309,6 @@ fn declared_fold_set(
     dependent: bool,
     data: &TrainingDataFacts,
 ) -> Result<FoldSet> {
-    if data.declared_folds.len() < 2 {
-        return Err(invalid("training needs at least two declared folds"));
-    }
     let select = |indices: &[usize]| {
         indices
             .iter()
@@ -1330,6 +1327,11 @@ fn declared_fold_set(
         .iter()
         .enumerate()
         .map(|(index, fold)| {
+            if fold.train.is_empty() {
+                return Err(invalid(format!(
+                    "declared fold {index} has no training samples"
+                )));
+            }
             Ok(FoldAssignment {
                 fold_id: FoldId::new(format!("fold:declared:{index}"))?,
                 train_sample_ids: select(&fold.train)?,
@@ -1343,12 +1345,25 @@ fn declared_fold_set(
     } else {
         BTreeMap::new()
     };
+    let mut visits = data
+        .declared_folds
+        .iter()
+        .flat_map(|fold| fold.validation.iter().copied())
+        .collect::<Vec<_>>();
+    visits.sort_unstable();
+    // Folds that validate every sample once are a partition. Other lists, one
+    // fold included, are resampled.
+    let partition_mode = if visits.into_iter().eq(0..sample_ids.len()) {
+        FoldPartitionMode::Partition
+    } else {
+        FoldPartitionMode::Resampled
+    };
     Ok(FoldSet {
         id: "split:declared".to_string(),
         sample_ids: sample_ids.to_vec(),
         folds,
         sample_groups,
-        partition_mode: Default::default(),
+        partition_mode,
         train_exclusion: Default::default(),
         target_missing_sample_ids: Vec::new(),
     })

@@ -450,6 +450,10 @@ struct Run {
 }
 
 fn train(request: TrainingRequest, facts: &TrainingDataFacts) -> Run {
+    try_train(request, facts).unwrap()
+}
+
+fn try_train(request: TrainingRequest, facts: &TrainingDataFacts) -> Result<Run> {
     let mut request = request;
     // The toy controllers keep their fitted state in memory.
     request.options.artifacts.fitted_artifacts = FittedArtifactMode::AllowHostSidecar;
@@ -489,15 +493,14 @@ fn train(request: TrainingRequest, facts: &TrainingDataFacts) -> Run {
         artifact_store: &mut store,
         warnings: Vec::new(),
         diagnostics: BTreeMap::new(),
-    })
-    .unwrap();
+    })?;
     // The saved outcome validates again, including the ranking and its ties.
     TrainingOutcome::from_json(&serde_json::to_string(&outcome).unwrap()).unwrap();
-    Run {
+    Ok(Run {
         request,
         outcome,
         lab,
-    }
+    })
 }
 
 impl Run {
@@ -770,6 +773,128 @@ fn declared_folds_index_the_declared_sample_order() {
         compile_training_request(&recipe(SWEEP, r#""seed":null"#), &manifests(), &facts).unwrap();
     let run = train(request, &facts);
     assert_run_is_sound(&run, &sweep_configs(), &folds);
+}
+
+type FoldRows<'a> = (&'a [usize], &'a [usize]);
+
+/// Facts whose data declares these folds of row positions.
+fn declaring(folds: &[FoldRows]) -> TrainingDataFacts {
+    let mut facts = facts();
+    let folds = folds.iter().map(|(train, validation)| SplitFoldIndices {
+        train: train.to_vec(),
+        validation: validation.to_vec(),
+    });
+    facts.declared_folds = folds.collect();
+    facts
+}
+
+fn declared(dsl: &str, facts: &TrainingDataFacts) -> Result<TrainingRequest> {
+    compile_training_request(&recipe(dsl, r#""seed":null"#), &manifests(), facts)
+}
+
+fn partition_mode(request: &TrainingRequest) -> FoldPartitionMode {
+    let split = request.campaign.split_invocation.as_ref().unwrap();
+    split.fold_set.as_ref().unwrap().partition_mode
+}
+
+#[test]
+fn one_declared_fold_ranks_on_its_validation_rows_and_refits_on_every_row() {
+    let facts = declaring(&[(&[0, 2, 3, 5, 6], &[1, 4, 7])]);
+    for (dsl, configs) in [
+        (SWEEP, sweep_configs()),
+        (r#"[{"model": "toy:ridge"}]"#, vec![config(false, 1, 0.0)]),
+    ] {
+        let run = train(declared(dsl, &facts).unwrap(), &facts);
+        assert_eq!(partition_mode(&run.request), FoldPartitionMode::Resampled);
+        let folds = materialized_folds(&run.request);
+        assert_eq!(folds[0].1, [1, 4, 7].map(sample));
+        assert_run_is_sound(&run, &configs, &folds);
+        assert!(run.outcome.holdout.is_none());
+    }
+}
+
+#[test]
+fn declared_folds_may_validate_a_row_several_times_or_never() {
+    // Rows 0 and 4 are validated twice. Row 7 is only trained on.
+    let facts = declaring(&[
+        (&[2, 3, 5, 6, 7], &[0, 1, 4]),
+        (&[0, 1, 3, 4, 7], &[2, 5, 6]),
+        (&[1, 2, 5, 6, 7], &[0, 3, 4]),
+    ]);
+    let run = train(declared(SWEEP, &facts).unwrap(), &facts);
+    assert_eq!(partition_mode(&run.request), FoldPartitionMode::Resampled);
+    let folds = materialized_folds(&run.request);
+    let scores = run.scores();
+    for (ordinal, config) in sweep_configs().iter().enumerate() {
+        let mut visits = BTreeMap::<SampleId, Vec<f64>>::new();
+        for fold in &folds {
+            for (id, value) in expected_oof(config, &vec![fold.clone()]) {
+                visits.entry(id).or_default().push(value);
+            }
+        }
+        let average = visits
+            .into_iter()
+            .map(|(id, values)| (id, values.iter().sum::<f64>() / values.len() as f64))
+            .collect();
+        assert_same_oof(&run.oof(ordinal), &average);
+        assert_close(scores[run.variants()[ordinal].as_str()], rmse(&average));
+    }
+}
+
+#[test]
+fn a_declared_partition_keeps_its_request() {
+    let facts = declaring(&[
+        (&[4, 5, 6, 7], &[0, 1, 2, 3]),
+        (&[0, 1, 2, 3], &[4, 5, 6, 7]),
+    ]);
+    let request = declared(SWEEP, &facts).unwrap();
+    assert_eq!(partition_mode(&request), FoldPartitionMode::Partition);
+    assert_eq!(
+        request.request_id,
+        "training:dsl:0b57df446e281ed8e7d2679f3a99ab1a.a36950015dabe288889bfade1b8d9378"
+    );
+    assert_eq!(
+        request.request_fingerprint,
+        "9c706a781a37e67f27986414a889102707ca6b7830f41e55525513e658a55ccc"
+    );
+}
+
+#[test]
+fn a_declared_fold_that_leaks_or_validates_nothing_is_refused() {
+    let model = r#"[{"model": "toy:ridge"}]"#;
+    let refused = |facts: &TrainingDataFacts, expected: &str| {
+        let error = declared(model, facts).unwrap_err().to_string();
+        assert!(error.contains(expected), "{error} lacks {expected}");
+    };
+    refused(&declaring(&[(&[0, 1, 2], &[2, 3])]), "overlap");
+    refused(&declaring(&[(&[0, 1, 2, 3], &[])]), "no validation samples");
+    refused(
+        &declaring(&[(&[], &[0, 1, 2, 3, 4, 5, 6, 7])]),
+        "no training samples",
+    );
+    refused(&declaring(&[(&[0, 1, 2], &[3, 3])]), "duplicate");
+    refused(
+        &declaring(&[(&[0, 1, 2], &[8])]),
+        "outside the 8 training samples",
+    );
+    // Rows 0 and 1 are one group; the only fold separates them.
+    let mut facts = declaring(&[(&[0, 2, 3, 4], &[1, 5, 6, 7])]);
+    set_relations(&mut facts, |index, record| {
+        record.group_id = Some(GroupId::new(format!("g{}", index / 2)).unwrap());
+    });
+    refused(&facts, "train/validation");
+}
+
+#[test]
+fn a_stack_on_one_declared_fold_is_refused() {
+    let facts = declaring(&[(&[0, 2, 3, 5, 6], &[1, 4, 7])]);
+    let request = declared(STACK, &facts).unwrap();
+    // The refit of the last model reads an out-of-fold value of every row.
+    let error = try_train(request, &facts).err().unwrap().to_string();
+    assert!(
+        error.contains("do not cover the refit sample universe"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -1406,6 +1531,15 @@ fn ids_follow_the_recipe_and_the_data() {
     let plans = [&first, &moved, &edited].map(|request| request.plan_id.clone());
     assert_eq!(plans.iter().collect::<BTreeSet<_>>().len(), 3);
 }
+
+const STACK: &str = r#"[
+    {"branch": [
+        [{"model": {"class": "toy:ridge", "params": {"feature": 0, "alpha": 0.0}}}],
+        [{"model": {"class": "toy:ridge", "params": {"feature": 1, "alpha": 0.0}}}]
+    ]},
+    {"merge": "predictions"},
+    {"model": "toy:stack_mean"}
+]"#;
 
 #[test]
 fn a_stacked_survivor_competes_with_a_single_model() {

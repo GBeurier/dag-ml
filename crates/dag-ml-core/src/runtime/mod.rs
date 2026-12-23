@@ -312,9 +312,9 @@ pub struct RunContext {
     /// still available to the scheduler/meta learner, but can never enter
     /// selection or cross-fold score aggregation.
     pub(crate) validation_scoring_fold_ids: Option<BTreeSet<FoldId>>,
-    /// A `holdout_train` REFIT scope scores its one resampled holdout fold as
-    /// the validation score; every other plan needs at least two folds.
-    holdout_scoring: bool,
+    /// A `holdout_train` REFIT scope and a training request of one fold score
+    /// that fold as the validation score; every other plan needs two folds.
+    pub(crate) holdout_scoring: bool,
     /// Wall-clock controller call durations, in execution order. Never part of
     /// a fingerprint, lineage or content digest.
     pub(crate) node_timings: Vec<NodeTiming>,

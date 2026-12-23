@@ -182,6 +182,10 @@ selects the earliest of these trials. It used to stop with "native HPO incumbent
 score is tied", for example when TPE proposed the same parameters twice. A score
 that differs from the evidence of its trial is still refused.
 
+### Declared folds of a training request
+
+`compile_training_request` accepts one declared fold, and folds that validate a row several times or never; one fold ranks the variants on its validation rows.
+
 ### R2 of validation folds with one row or a constant truth
 
 The R2 of one row is undefined. It used to be 1.0 for an exact prediction and

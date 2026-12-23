@@ -36,7 +36,7 @@ impl NativeTrainingScheduler {
         // only after the raw sample OOF rows have been reassembled, so an aggregate unit is never
         // accidentally reduced one fold at a time.
         ctx.configure_global_oof_aggregation(plan, data_provider)?;
-        match self {
+        let results = match self {
             Self::Sequential(scheduler) => scheduler.execute_campaign_phase_with_data_provider(
                 plan,
                 controllers,
@@ -51,7 +51,14 @@ impl NativeTrainingScheduler {
                 ctx,
                 Phase::FitCv,
             ),
-        }
+        }?;
+        // A request of one fold is ranked on the validation rows of that fold,
+        // whichever rows the refit uses.
+        ctx.holdout_scoring |= plan
+            .fold_set
+            .as_ref()
+            .is_some_and(|set| set.folds.len() == 1);
+        Ok(results)
     }
 
     fn refit(
