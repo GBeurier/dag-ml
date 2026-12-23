@@ -198,20 +198,20 @@ pub fn validate_class_vocabulary_plan(plan: &ExecutionPlan) -> Result<()> {
     Ok(())
 }
 
-/// A complete distribution, in the precision that the estimator computed.
+/// A complete distribution, from an estimator or as a mean of such rows.
 ///
-/// A row whose values are all exact `f32` values comes from a `f32` estimator.
-/// Its sum may miss one by `sqrt(f32::EPSILON)`, the rule of scikit-learn for
-/// such probabilities. Rows are never normalized.
+/// Its sum may miss one by `sqrt(f32::EPSILON)`. Above it, the log loss of
+/// scikit-learn warns about `f32` probabilities. A mean of `f32` rows, for
+/// example over folds, keeps their distance to one and is no longer an exact
+/// `f32` value, so one limit applies to every row. Rows are never normalized.
 pub(crate) fn valid_probability_row(row: &[f64], class_count: usize) -> bool {
-    let tolerance = if row.iter().all(|p| f64::from(*p as f32) == *p) {
-        f64::from(f32::EPSILON).sqrt()
-    } else {
-        1e-6
-    };
     row.len() == class_count
         && row.iter().all(|p| p.is_finite() && (0.0..=1.0).contains(p))
-        && (row.iter().sum::<f64>() - 1.0).abs() <= tolerance
+        && (row.iter().sum::<f64>() - 1.0).abs() <= probability_sum_tolerance()
+}
+
+pub(crate) fn probability_sum_tolerance() -> f64 {
+    f64::from(f32::EPSILON).sqrt()
 }
 
 /// Check the declared class domain, order and prediction surface of a classifier.

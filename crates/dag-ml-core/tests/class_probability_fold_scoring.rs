@@ -309,3 +309,48 @@ fn held_out_soft_ensembles_align_axes_and_use_row_confidence_for_weights() {
     mixed[1].point_is_class_label = false;
     assert!(report(&mixed).is_err());
 }
+
+/// GaussianNB of scikit-learn on `f32` spectra returns rows such as these.
+#[test]
+fn five_folds_average_single_precision_probabilities() {
+    use PredictionPartition::{Test, Validation};
+    let first = [0.1_f32, 0.2, 0.3, 0.4, 0.15];
+    let folds = ["f0", "f1", "f2", "f3", "f4"];
+    let rows = first.map(|p| [f64::from(p), f64::from(1.000_002 - p)]);
+    let mean = [0, 1].map(|class| rows.iter().map(|row| row[class]).sum::<f64>() / 5.0);
+    assert!((mean[0] + mean[1] - 1.0).abs() > 1e-6);
+    assert!(mean.iter().any(|p| f64::from(*p as f32) != *p));
+
+    let blocks = folds.map(|fold| point(Test, fold, &[("a", 1.0)]));
+    let probabilities: Vec<_> = blocks
+        .iter()
+        .zip(rows)
+        .map(|(block, row)| evidence(block, [0.0, 1.0], &[("a", row)]))
+        .collect();
+    let y: Vec<_> = blocks.iter().map(|block| targets(block, &[1.0])).collect();
+    let validation_reports: Vec<_> = folds
+        .iter()
+        .map(|fold| {
+            let block = point(Validation, fold, &[("b", 1.0)]);
+            score_regression_prediction_block(&block, &targets(&block, &[1.0]).block, &METRICS)
+                .unwrap()
+        })
+        .collect();
+    let result = cross_fold_test_reports(
+        &blocks,
+        &probabilities,
+        &y,
+        &validation_reports,
+        METRICS[0],
+        &METRICS,
+    )
+    .unwrap();
+    assert_eq!(result.reports[0].metrics["accuracy"], 1.0);
+    let average = result.oof_averages[0]
+        .classification_probabilities
+        .as_ref()
+        .unwrap();
+    for (value, expected) in average.values[0].iter().zip(mean) {
+        assert!((value - expected).abs() < 1e-12);
+    }
+}

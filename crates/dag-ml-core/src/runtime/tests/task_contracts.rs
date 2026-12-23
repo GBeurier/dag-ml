@@ -537,7 +537,7 @@ fn node_result_pairs_class_probabilities_by_scope_and_sample_identity() {
 }
 
 #[test]
-fn probability_row_sum_follows_the_precision_of_the_estimator() {
+fn probability_rows_may_miss_one_by_single_precision_rounding() {
     let check = |row: [f64; 2]| {
         let (_, mut result) =
             classification_probability_result(Phase::FitCv, PredictionPartition::Validation);
@@ -549,9 +549,12 @@ fn probability_row_sum_follows_the_precision_of_the_estimator() {
     let single = [0.3_f32, 0.700_002_f32].map(f64::from);
     assert!((single.iter().sum::<f64>() - 1.0).abs() > 1e-6);
     check(single).unwrap();
-    // The same distance in double precision is an error of the estimator.
-    assert!(check([0.3, 0.700_002]).is_err());
+    // The mean of such rows over folds is no longer an exact f32 value.
+    check([0.3, 0.700_002]).unwrap();
     assert!(check([0.3_f32, 0.701_f32].map(f64::from)).is_err());
+    assert!(check([0.3, 0.699]).is_err());
+    assert!(check([-0.1, 1.1]).is_err());
+    assert!(check([f64::NAN, 1.0]).is_err());
 }
 
 #[test]

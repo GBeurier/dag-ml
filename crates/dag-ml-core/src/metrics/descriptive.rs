@@ -93,7 +93,8 @@ pub fn probability_class(mut values: impl ExactSizeIterator<Item = f64>) -> Resu
     } else {
         first_maximum(checked)
     };
-    if !valid || (count > 1 && (total - 1.0).abs() > 1e-6) {
+    let tolerance = crate::class_vocabulary::probability_sum_tolerance();
+    if !valid || (count > 1 && (total - 1.0).abs() > tolerance) {
         return Err(DagMlError::RuntimeValidation(
             "expected one positive probability or a distribution summing to one".into(),
         ));
@@ -242,8 +243,16 @@ mod tests {
         ] {
             assert_eq!(probability_class(row.into_iter()).unwrap(), expected);
         }
+        // GaussianNB of scikit-learn on f32 spectra, one row and its mean with another fold.
+        let single = [0.3_f32, 0.700_002_f32].map(f64::from);
+        let mean = [(single[0] + 0.1) / 2.0, (single[1] + 0.900_002) / 2.0];
+        for row in [single, mean] {
+            assert!((row.iter().sum::<f64>() - 1.0).abs() > 1e-6);
+            assert_eq!(probability_class(row.into_iter()).unwrap(), 1);
+        }
         for row in [
             vec![],
+            vec![0.3, 0.701],
             vec![f64::NAN],
             vec![1.01],
             vec![0.0, 0.1],
