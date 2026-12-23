@@ -533,3 +533,109 @@ fn combine_validation_targets_rejects_conflicting_ground_truth() {
         "got: {err}"
     );
 }
+
+/// Emit the final decisions of a model with two binary targets.
+struct IndicatorRefitController(OofEdgeController);
+
+impl RuntimeController for IndicatorRefitController {
+    fn controller_id(&self) -> &ControllerId {
+        self.0.controller_id()
+    }
+
+    fn invoke(&self, task: &NodeTask) -> Result<NodeResult> {
+        let mut result = self.0.invoke(task)?;
+        let target_names = vec!["a".to_string(), "b".to_string()];
+        let block = &mut result.predictions[0];
+        block.sample_ids = ["s1", "s2"].map(|id| SampleId::new(id).unwrap()).to_vec();
+        block.values = vec![vec![0.0, 1.0], vec![0.0, 1.0]];
+        block.target_names = target_names.clone();
+        result.regression_targets = vec![crate::metrics::RegressionTargetBlock {
+            level: PredictionLevel::Sample,
+            unit_ids: block
+                .sample_ids
+                .iter()
+                .cloned()
+                .map(crate::aggregation::PredictionUnitId::Sample)
+                .collect(),
+            values: vec![vec![0.0, 1.0], vec![1.0, 1.0]],
+            target_names,
+            validity_masks: None,
+        }];
+        Ok(result)
+    }
+}
+
+#[test]
+fn a_separate_refit_pools_the_declared_binary_targets() {
+    let mut graph = oof_edge_graph();
+    graph.nodes.truncate(1);
+    graph.edges.clear();
+    graph.metadata.insert(
+        "classification_report".to_string(),
+        json!({"profile": crate::metrics::POOLED_BINARY_PROFILE, "node_id": "model:base"}),
+    );
+    let plan = build_execution_plan(
+        "plan:indicators.refit",
+        graph,
+        oof_edge_campaign(),
+        &oof_edge_manifests(BTreeSet::from([Phase::FitCv, Phase::Refit])),
+    )
+    .unwrap();
+    let mut controllers = RuntimeControllerRegistry::new();
+    controllers
+        .register(Box::new(IndicatorRefitController(OofEdgeController {
+            id: ControllerId::new("controller:model").unwrap(),
+            base_partition: Some(PredictionPartition::Final),
+            sample_mode: OofSampleMode::Aligned,
+        })))
+        .unwrap();
+    let provider = InMemoryDataProvider::new(ControllerId::new("controller:data").unwrap());
+    let parallel = ParallelScheduler::new(2).unwrap();
+    for entry in 0..4 {
+        let mut ctx = RunContext::new(RunId::new("run:indicators.refit").unwrap(), Some(11));
+        let mut store = InMemoryArtifactStore::new();
+        match entry {
+            0 => SequentialScheduler.execute_campaign_phase_with_data_provider(
+                &plan,
+                &controllers,
+                &provider,
+                &mut ctx,
+                Phase::Refit,
+            ),
+            1 => SequentialScheduler.execute_campaign_phase_with_data_provider_and_artifact_store(
+                &plan,
+                &controllers,
+                &provider,
+                &mut store,
+                &mut ctx,
+                Phase::Refit,
+            ),
+            2 => parallel.execute_campaign_phase_with_data_provider(
+                &plan,
+                &controllers,
+                &provider,
+                &mut ctx,
+                Phase::Refit,
+            ),
+            _ => parallel.execute_campaign_phase_with_data_provider_and_artifact_store(
+                &plan,
+                &controllers,
+                &provider,
+                &mut store,
+                &mut ctx,
+                Phase::Refit,
+            ),
+        }
+        .unwrap();
+        let [report] = ctx.score_collector.as_slice() else {
+            panic!("one final report is expected");
+        };
+        // The mean of the two targets is 0.75. Over the four decisions the
+        // recalls are 1 and 2/3, as in scikit-learn.
+        assert!((report.metrics["balanced_accuracy"] - 5.0 / 6.0).abs() < 1e-12);
+        assert_eq!(
+            report.metric_profile.as_deref(),
+            Some(crate::metrics::POOLED_BINARY_PROFILE)
+        );
+    }
+}

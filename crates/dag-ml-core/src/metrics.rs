@@ -535,9 +535,12 @@ impl RegressionMetricReport {
         let mut metrics = self.metrics;
         if let Some(profile) = self.metric_profile {
             metadata.insert("metric_profile".into(), serde_json::json!(profile));
-            // This profile is report-only except for RMSE. Neither defined nor
-            // undefined diagnostic values can become selectable objectives.
-            metrics.retain(|metric, _| metric == "rmse");
+            // The RMSE ratios are report-only: neither defined nor undefined
+            // diagnostic values can become selectable objectives. The pooled
+            // class metrics are the score of the model, so they stay selectable.
+            if profile != POOLED_BINARY_PROFILE {
+                metrics.retain(|metric, _| metric == "rmse");
+            }
         }
         if !self.undefined_metrics.is_empty() {
             metadata.insert(
@@ -4007,6 +4010,9 @@ mod tests {
         for key in ["balanced_accuracy:a", "balanced_accuracy:b"] {
             assert_close(pooled.metrics[key], 0.5);
         }
+        // Selection ranks a candidate by the same pooled score.
+        let candidate = pooled.into_candidate_score("candidate:pooled").unwrap();
+        assert_close(candidate.metrics["balanced_accuracy"], 0.75);
         predictions.values[3] = vec![1.0, 0.0];
         let perfect = score_sample_block(&predictions, &targets, metrics, true).unwrap();
         assert_close(perfect.metrics["balanced_accuracy"], 1.0);

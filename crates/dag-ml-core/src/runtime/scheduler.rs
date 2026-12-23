@@ -1423,6 +1423,10 @@ impl SequentialScheduler {
         {
             return Err(DagMlError::RuntimeValidation("run context mixes several variants; prediction dependencies and grouped scoring require a variant-specific RunContext".into()));
         }
+        if phase == Phase::Refit {
+            ctx.training_score_kinds
+                .bind_classification_report(&plan.graph_plan.graph)?;
+        }
         if phase == Phase::FitCv {
             ctx.configure_global_oof_aggregation(plan, data_provider)?;
             let campaigns = nested_stacking_campaign_plans(plan)?;
@@ -1518,6 +1522,10 @@ impl SequentialScheduler {
                 || plan.campaign.aggregation_policy.grouping_key.is_some())
         {
             return Err(DagMlError::RuntimeValidation("run context mixes several variants; prediction dependencies and grouped scoring require a variant-specific RunContext".into()));
+        }
+        if phase == Phase::Refit {
+            ctx.training_score_kinds
+                .bind_classification_report(&plan.graph_plan.graph)?;
         }
         if phase == Phase::FitCv {
             ctx.configure_global_oof_aggregation(plan, data_provider)?;
@@ -3272,6 +3280,10 @@ impl ParallelScheduler {
         {
             return Err(DagMlError::RuntimeValidation("run context mixes several variants; prediction dependencies and grouped scoring require a variant-specific RunContext".into()));
         }
+        if phase == Phase::Refit {
+            ctx.training_score_kinds
+                .bind_classification_report(&plan.graph_plan.graph)?;
+        }
         if phase == Phase::FitCv {
             ctx.configure_global_oof_aggregation(plan, data_provider)?;
         }
@@ -3353,6 +3365,10 @@ impl ParallelScheduler {
                 || plan.campaign.aggregation_policy.grouping_key.is_some())
         {
             return Err(DagMlError::RuntimeValidation("run context mixes several variants; prediction dependencies and grouped scoring require a variant-specific RunContext".into()));
+        }
+        if phase == Phase::Refit {
+            ctx.training_score_kinds
+                .bind_classification_report(&plan.graph_plan.graph)?;
         }
         if matches!(phase, Phase::FitCv | Phase::Refit)
             && !nested_stacking_campaign_plans(plan)?.is_empty()
