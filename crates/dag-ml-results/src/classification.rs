@@ -165,18 +165,29 @@ impl Axis {
             }
             return Ok(());
         }
+        let average = matches!(
+            primary.report.fold_id.as_ref().map(|id| id.as_str()),
+            Some("avg" | "w_avg")
+        );
+        // A host can send class decisions without probabilities for folds that validate a
+        // sample several times. Their average is a vote and has no distribution.
+        if average
+            && primary.report.partition == PredictionPartition::Validation
+            && row.y_proba.is_empty()
+            && row.y_proba_shape.is_empty()
+        {
+            return Ok(());
+        }
         if row.y_proba_shape != [count as i64, width as i64] {
             return Err(validation(
                 "class probabilities must cover the exact sample and vocabulary axes",
             ));
         }
-        let ensemble = matches!(
-            primary.report.partition,
-            PredictionPartition::Train | PredictionPartition::Test
-        ) && matches!(
-            primary.report.fold_id.as_ref().map(|id| id.as_str()),
-            Some("avg" | "w_avg")
-        );
+        let ensemble = average
+            && matches!(
+                primary.report.partition,
+                PredictionPartition::Train | PredictionPartition::Test
+            );
         for (probabilities, point) in row.y_proba.chunks_exact(width).zip(&row.y_pred) {
             let best = probability_class(probabilities.iter().copied())
                 .map_err(|error| validation(format!("invalid probability row: {error}")))?;

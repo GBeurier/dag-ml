@@ -282,6 +282,67 @@ fn refuses_invalid_class_axes_and_probability_surfaces() {
     }
 }
 
+/// Folds that validate a sample several times are reduced by vote when the
+/// host sends no probabilities for them. The other rows keep theirs.
+#[test]
+fn a_vote_over_repeated_validations_has_no_probabilities() {
+    let (mut manifest, mut scores, mut rows) = fixture();
+    for fold in ["avg", "w_avg"] {
+        let mut report = scores["reports"][0].clone();
+        report["fold_id"] = json!(fold);
+        scores["reports"].as_array_mut().unwrap().push(report);
+        let mut row = serde_json::to_value(&rows[0]).unwrap();
+        row["fold_id"] = json!(fold);
+        row["score_links"]["val"]["report"]["fold_id"] = json!(fold);
+        row["y_proba"] = json!([]);
+        row["y_proba_shape"] = json!([]);
+        rows.push(serde_json::from_value(row).unwrap());
+    }
+    manifest["score_set_hash"] = json!(score_set_hash(&scores));
+    let output = Scratch::new();
+    write_native_results(
+        output.path(),
+        manifest.clone(),
+        scores.clone(),
+        rows.clone(),
+    )
+    .unwrap();
+    let view = read_native_results(output.path()).unwrap();
+    assert_eq!(view.predictions, rows);
+
+    // Rows 0 to 4 are one fold or the final model, 5 to 8 the held-out and
+    // training averages, 9 and 10 the votes added above.
+    for index in 0..9 {
+        let mut changed = rows.clone();
+        changed[index].y_proba.clear();
+        changed[index].y_proba_shape.clear();
+        let output = Scratch::new();
+        let result = write_native_results(output.path(), manifest.clone(), scores.clone(), changed);
+        assert!(
+            matches!(result, Err(NativeResultsError::Validation(_))),
+            "row {index}: {result:?}"
+        );
+    }
+    for case in ["undeclared_point", "empty_width", "unnormalized"] {
+        let mut changed = rows.clone();
+        match case {
+            "undeclared_point" => changed[9].y_pred[0] = 2.0,
+            "empty_width" => changed[9].y_proba_shape = vec![2, 0],
+            "unnormalized" => {
+                changed[9].y_proba = vec![0.5, 0.75, 0.9, 0.1];
+                changed[9].y_proba_shape = vec![2, 2];
+            }
+            _ => unreachable!(),
+        }
+        let output = Scratch::new();
+        let result = write_native_results(output.path(), manifest.clone(), scores.clone(), changed);
+        assert!(
+            matches!(result, Err(NativeResultsError::Validation(_))),
+            "{case}: {result:?}"
+        );
+    }
+}
+
 #[test]
 fn reader_rejects_replaced_class_axis_even_with_intact_scores_and_parquet() {
     let (mut manifest, scores, rows) = fixture();
