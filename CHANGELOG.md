@@ -12,8 +12,8 @@ without a refit. Only validation contributes to model selection.
 The CLI and Python executor retain the original fold results used to rank
 variants. Each selected variant continues to refit in its own run context,
 so stochastic models publish the same predictions that determined selection.
-Operator sweeps with no validation scores now fail explicitly. Native
-training also keeps the original parameter or operator execution when an
+Without validation scores, an operator sweep still fits and refits all its
+operators. Native training also keeps the original parameter or operator execution when an
 explicit rank is requested. Reconstructed HPO studies still have to match
 their recorded validation evidence.
 
@@ -34,6 +34,15 @@ preserve physical row order. Inspection checks graph structure, tensor
 shapes, fitted attributes and the profile's exact encoding. The caller
 supplies inference. The default build has no protobuf dependency from
 this feature.
+
+### Single precision class probabilities
+
+Rows of a classifier that returns `float32` probabilities sum to one only
+within `float32` rounding. They are accepted up to 0.000345, the value above
+which `log_loss` of scikit-learn warns, and so are their means over folds and repetitions. Version 0.12.1
+refused them from 0.000001, and from 0.00000001 for a source that some samples
+lack. One limit applies to every row, because a mean of `float32` rows is no
+longer a `float32` value.
 
 ### Class probabilities in replays
 
@@ -135,8 +144,16 @@ Merges use exactly the branches and the data that the recipe declares:
 
 - `merge: "all"` after a branch step joins the features and the predictions of
   every branch. It no longer adds the original data. Write
-  `predictions_plus_original` for that. Without a branch step it still reads the
-  predictions and the original data.
+  `predictions_plus_original` for that. Without a branch step, or after branches
+  that change no column, a model that follows still reads the predictions and the
+  original data once. Such branches hold models, target transforms, tags, filters
+  or sample augmentations, or a generator that ends in models. With a transform
+  between this merge and the model, the merged features still hold the data of
+  each branch and the original data, as before.
+- `top_k` above the number of models of a branch reads all its models, with a
+  warning. `compile_training_request` refuses it, as it refuses every key that
+  the lowering reports. A selection on a branch that holds an `_or_` of models applies to
+  these models. It used to be ignored.
 - Feature branches stay connected when a model follows a merge of features and
   predictions. Earlier builds could fit this model on the original data.
 - Selections and lists of branches inside `merge` are kept or refused, never
@@ -159,7 +176,9 @@ with `_`, cannot be branch names.
 class name. The names keep the order of the full class list. It used to assume that the last classes were missing, which gave a
 wrong average when another class was missing. Models without class names must
 now have every class. `weighted_mean` refuses a model that has no validation
-score for the declared metric instead of giving every model the same weight.
+score for the declared metric when other models have one. It used to leave this
+model out of the mean. When no model has a score, as for class probabilities,
+the models count equally, as before.
 
 A stack that selects its best models or folds refuses a metric that some
 candidate does not report in every fold. It used to keep the first declared
@@ -175,6 +194,18 @@ known metric ranks in its own direction.
 with repetitions kept. A tied score goes to the first one. Recipes that the
 request cannot represent are refused with `validation/training_recipe_refused`,
 code `(0, 8)`. See [the training contracts](docs/TRAINING_CONTRACTS.md#from-a-dsl-recipe-to-a-training-request).
+
+`compile_training_request_with` submits each operator to its owner before the
+request is signed. The owner can type, complete or refuse the parameters, so `4`
+and `4.0` give one request. The request records the recipe in
+`campaign.metadata.dsl_training_recipe`. A key that nothing reads is refused, for
+example `refit_scope` outside `split_invocation`. In a canonical recipe or step, it
+is ignored when its value is null, false or empty, with a warning in the log on an
+operator step: `fit_intercept: false` belongs in `params`.
+
+This route joins the columns of named branches in their written order, as
+nirs4all does. A step such as Savitzky-Golay after the merge depends on it. The
+direct lowering still sorts the names of the branches, as in 0.12.1.
 
 Operator sweeps in signed training now accept variants that contain an inner
 stack, and a split controller may serve several graph inputs that read the same
@@ -196,8 +227,10 @@ Existing package conformal records keep their own decimal convention.
 The Rust and Python APIs accept aligned regression arrays for marginal
 single-target or simultaneous joint-max calibration, application and
 evaluation. Fixed strata retain their own scores in cohort order. An unseen
-stratum is an error. Finite endpoints follow binary64 arithmetic. Overflow
-is an error even when small samples may yield unbounded intervals. The
+stratum is an error. Endpoints follow binary64 arithmetic: one beyond its range
+is infinite, and so are the widths and scores that need it. `unit_keys` names
+the specimen of each row. Its rows, such as repeated scans, then give one score,
+the largest, and the rank counts specimens. The
 general score quantile accepts signed scores. Absolute residual radii
 remain non-negative. See [ADR-20](docs/adr/ADR-20-conformal-calibration-ownership.md).
 
@@ -207,7 +240,9 @@ The score of one fold uses the decisions of the classifier. It used to take the
 class of the highest probability, which can differ, for example for
 `SVC(probability=True)`. The average of repeated folds still takes the class of
 the mean probability, but its predicted values are now classes instead of means
-of class numbers.
+of class numbers. A host may also send class decisions without probabilities. The
+validation rows `avg` and `w_avg` are then votes, and the result tables accept them
+without probabilities. Every other row of a mean-probability output needs them.
 
 ### Prediction diagnostics
 
@@ -215,7 +250,10 @@ The score catalogue now identifies the aligned operand and ranking objective
 for each supported score and alias. The Python binding exposes the catalogue,
 a checked first-maximum decision for class probabilities, descriptive
 per-target reductions and a validation report plan. Pooled diagnostics and
-means across complete folds remain separate from the selection scores.
+means across complete folds remain separate from the selection scores. In the
+reduction of grouped predictions, `outlier_threshold` excludes no row when the
+classes are declared or their probabilities are given: the distance between two
+class numbers has no meaning.
 
 ## [0.12.1] - 2026-12-19
 
