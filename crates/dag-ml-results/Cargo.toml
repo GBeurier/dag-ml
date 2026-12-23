@@ -10,11 +10,17 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 
+[features]
+default = ["compression"]
+# Read compressed files too. zstd does not build for browsers; the writer does not compress.
+compression = ["parquet/default"]
+
 [dependencies]
 dag-ml-core.workspace = true
 arrow-array = "60.1.0"
 arrow-schema = "60.1.0"
-parquet = { version = "60.2.0", features = ["arrow"] }
+bytes = "1"
+parquet = { version = "60.2.0", default-features = false, features = ["arrow"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

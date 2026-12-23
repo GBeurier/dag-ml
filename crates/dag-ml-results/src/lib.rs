@@ -11,7 +11,7 @@
 //! the fixed paths.  That keeps a corrupt manifest from redirecting a results
 //! read outside its run directory.
 
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::io;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -23,6 +23,7 @@ use arrow_array::{
     ListArray, RecordBatch, StringArray,
 };
 use arrow_schema::{DataType, Field, Schema};
+use bytes::Bytes;
 use parquet::arrow::{arrow_reader::ParquetRecordBatchReaderBuilder, ArrowWriter};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -152,11 +153,21 @@ pub struct NativeResultsView {
 /// opened.  In particular, artifact references are metadata only: this reader
 /// never resolves a URI, deserializes an artifact, or executes user payloads.
 pub fn read_native_results(run_dir: impl AsRef<Path>) -> Result<NativeResultsView> {
-    let run_dir = run_dir.as_ref();
-    let manifest = read_json(run_dir.join(MANIFEST_FILENAME), "manifest")?;
+    let read = |name| std::fs::read(run_dir.as_ref().join(name));
+    let (manifest, scores) = (read(MANIFEST_FILENAME)?, read(SCORE_SET_FILENAME)?);
+    read_native_results_bytes(&manifest, &scores, read(PREDICTIONS_FILENAME)?)
+}
+
+/// Read the three members of a native results V2 directory from memory.
+pub fn read_native_results_bytes(
+    manifest: &[u8],
+    score_set: &[u8],
+    predictions: Vec<u8>,
+) -> Result<NativeResultsView> {
+    let manifest = read_json(manifest, "manifest")?;
     validate_manifest(&manifest)?;
 
-    let score_set = read_json(run_dir.join(SCORE_SET_FILENAME), "score set")?;
+    let score_set = read_json(score_set, "score set")?;
     if !score_set.is_object() {
         return Err(validation("score_set.json must contain a JSON object"));
     }
@@ -173,7 +184,7 @@ pub fn read_native_results(run_dir: impl AsRef<Path>) -> Result<NativeResultsVie
     }
 
     let predictions = read_prediction_rows(
-        &run_dir.join(PREDICTIONS_FILENAME),
+        predictions,
         manifest.get("score_links").is_some(),
         score_links::has_target_mask(&manifest),
         manifest.get("independent_units").is_some(),
@@ -540,9 +551,8 @@ where
     Arc::new(builder.finish())
 }
 
-fn read_json(path: impl AsRef<Path>, label: &str) -> Result<Value> {
-    let bytes = std::fs::read(path)?;
-    serde_json::from_slice(&bytes)
+fn read_json(bytes: &[u8], label: &str) -> Result<Value> {
+    serde_json::from_slice(bytes)
         .map_err(|error| validation(format!("{label} is not valid JSON: {error}")))
 }
 
@@ -601,13 +611,12 @@ fn require_fixed_filename(files: &Map<String, Value>, key: &str, expected: &str)
 }
 
 fn read_prediction_rows(
-    path: &Path,
+    bytes: Vec<u8>,
     linked: bool,
     masked: bool,
     units: bool,
 ) -> Result<Vec<NativePredictionRow>> {
-    let file = File::open(path)?;
-    let builder = ParquetRecordBatchReaderBuilder::try_new(file)
+    let builder = ParquetRecordBatchReaderBuilder::try_new(Bytes::from(bytes))
         .map_err(|error| validation(format!("predictions.parquet cannot be opened: {error}")))?;
     if builder.schema().column_with_name("score_links").is_some() != linked {
         return Err(validation(
@@ -2099,6 +2108,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "compression")]
     fn reads_real_zstd_compressed_parquet_without_changing_native_results() {
         let fixture = Fixture::new();
         let expected = read_native_results(fixture.path()).expect("fixture must read");

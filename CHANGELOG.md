@@ -79,6 +79,8 @@ differ from the enclosing storage ID. A REFIT that produced a measured
 final or test report uses the ordinary output links instead. Lineage alone
 does not attest to the bytes or behavior of an external host archive.
 
+`read_native_results_bytes` reads the three result files from memory. The Cargo feature `compression` of `dag-ml-results`, on by default, reads compressed Parquet files; without it the crate builds for browsers.
+
 ### Model inputs and folds
 
 In the compatibility DSL, a shared terminal estimator after a duplication
