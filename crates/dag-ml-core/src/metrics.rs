@@ -2302,6 +2302,36 @@ mod tests {
     }
 
     #[test]
+    fn fold_weights_are_positive_for_zero_and_negative_scores() {
+        use MetricObjective::{Maximize, Minimize};
+        // Each expected weight is written by hand from the published formula.
+        let cases: [(MetricObjective, &[f64], &[f64]); 9] = [
+            // Equal scores weigh the same, also at zero and below.
+            (Maximize, &[0.0, 0.0], &[1.0, 1.0]),
+            (Maximize, &[-0.5, -0.5, -0.5], &[1.0, 1.0, 1.0]),
+            (Minimize, &[0.0, 0.0], &[1.0, 1.0]),
+            // Maximized: the excess over the lowest score, at least 1e-8.
+            (Maximize, &[-0.25, -0.5], &[0.25, 1e-8]),
+            (Maximize, &[-0.5, 0.0, 0.25], &[1e-8, 0.5, 0.75]),
+            (Maximize, &[0.0, 0.5], &[1e-8, 0.5]),
+            // Minimized: the inverse of the score, shifted above zero when needed.
+            (Minimize, &[1.0, 2.0, 4.0], &[1.0, 0.5, 0.25]),
+            (Minimize, &[0.0, 1.0], &[1e8, 1.0 / 1.000_000_01]),
+            (Minimize, &[-1.0, 1.0], &[1e8, 1.0 / 2.000_000_01]),
+        ];
+        for (objective, scores, expected) in cases {
+            let weights = validation_score_weights(scores, objective);
+            assert_eq!(weights.len(), expected.len());
+            for (weight, expected) in weights.iter().zip(expected) {
+                assert!(
+                    (weight - expected).abs() <= 1e-12 * expected,
+                    "{objective:?} {scores:?}: {weights:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn constant_targets_score_r2_by_exact_match_only() {
         let targets = [[0.1, 7.0], [0.1, 7.0], [0.1, 7.0]];
         assert_eq!(

@@ -759,6 +759,44 @@ mod tests {
     }
 
     #[test]
+    fn a_candidate_without_a_finite_score_is_never_chosen() {
+        for objective in [MetricObjective::Minimize, MetricObjective::Maximize] {
+            let mut policy = rmse_policy();
+            policy.metric.objective = objective;
+            for (score, reason) in [
+                (f64::NAN, "candidate `model:a` metric `rmse` is NaN"),
+                (
+                    f64::INFINITY,
+                    "candidate `model:a` metric `rmse` is not finite",
+                ),
+                (
+                    f64::NEG_INFINITY,
+                    "candidate `model:a` metric `rmse` is not finite",
+                ),
+            ] {
+                let candidates = [candidate("model:a", score), candidate("model:b", 1.0)];
+                policy.require_finite = true;
+                let error = select_candidate(&policy, &candidates)
+                    .unwrap_err()
+                    .to_string();
+                assert!(error.contains(reason), "{error}");
+
+                // Without the early check, an infinite score may lose but it cannot win.
+                policy.require_finite = false;
+                let wins = score.is_infinite()
+                    && (score > 0.0) == (objective == MetricObjective::Maximize);
+                match select_candidate(&policy, &candidates) {
+                    Ok(decision) => {
+                        assert!(score.is_infinite() && !wins);
+                        assert_eq!(decision.selected_candidate_id, "model:b");
+                    }
+                    Err(error) => assert!(score.is_nan() || wins, "{error}"),
+                }
+            }
+        }
+    }
+
+    #[test]
     fn d9_negative_row_level_metric_cannot_drive_sample_refit() {
         let mut policy = rmse_policy();
         policy.required_metric_level = Some(PredictionLevel::Sample);
