@@ -184,7 +184,7 @@ that differs from the evidence of its trial is still refused.
 
 ### Declared folds of a training request
 
-`compile_training_request` accepts one declared fold, and folds that validate a row several times or never; one fold ranks the variants on its validation rows.
+`compile_training_request` accepts one declared fold, and folds that validate a row several times or never; one fold ranks the variants on its validation rows. The optional `declared_fold_ids` of the data facts names the folds in the request and the results.
 
 ### R2 of validation folds with one row or a constant truth
 

@@ -860,6 +860,29 @@ fn a_declared_partition_keeps_its_request() {
 }
 
 #[test]
+fn the_names_of_the_declared_folds_reach_the_results() {
+    let mut facts = declaring(&[(&[0, 2, 3, 5, 6], &[1, 4, 7])]);
+    let unnamed = declared(SWEEP, &facts).unwrap();
+    assert!(!serde_json::to_string(&facts)
+        .unwrap()
+        .contains("declared_fold_ids"));
+    let name = FoldId::new("holdout").unwrap();
+    facts.declared_fold_ids = vec![name.clone()];
+    let run = train(declared(SWEEP, &facts).unwrap(), &facts);
+    assert_ne!(run.request.request_id, unnamed.request_id);
+    let folds = materialized_folds(&unnamed);
+    let split = run.request.campaign.split_invocation.as_ref().unwrap();
+    assert_eq!(split.fold_set.as_ref().unwrap().folds[0].fold_id, name);
+    let reports = &run.outcome.score_set.reports;
+    assert!(reports.iter().any(|r| r.fold_id.as_ref() == Some(&name)));
+    assert_run_is_sound(&run, &sweep_configs(), &folds);
+
+    facts.declared_fold_ids.push(FoldId::new("other").unwrap());
+    let error = declared(SWEEP, &facts).unwrap_err().to_string();
+    assert!(error.contains("1 declared folds have 2 names"), "{error}");
+}
+
+#[test]
 fn a_declared_fold_that_leaks_or_validates_nothing_is_refused() {
     let model = r#"[{"model": "toy:ridge"}]"#;
     let refused = |facts: &TrainingDataFacts, expected: &str| {

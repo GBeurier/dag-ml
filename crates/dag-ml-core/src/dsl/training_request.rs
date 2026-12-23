@@ -126,6 +126,9 @@ pub struct TrainingDataFacts {
     pub input_sample_ids: Option<Vec<SampleId>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declared_folds: Vec<SplitFoldIndices>,
+    /// The name of each declared fold. Absent: `fold:declared:<index>`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub declared_fold_ids: Vec<FoldId>,
 }
 
 /// One operator of an expanded pipeline, with its reference and kind resolved.
@@ -622,6 +625,13 @@ fn admit_data(data: &TrainingDataFacts) -> Result<Vec<SampleId>> {
     }
     if data.task == TrainingTask::Classification && data.targets.len() != 1 {
         return Err(invalid("classification needs exactly one target"));
+    }
+    if ![0, data.declared_folds.len()].contains(&data.declared_fold_ids.len()) {
+        return Err(invalid(format!(
+            "{} declared folds have {} names",
+            data.declared_folds.len(),
+            data.declared_fold_ids.len()
+        )));
     }
     let mut seen = BTreeSet::new();
     for record in &data.relations.records {
@@ -1332,8 +1342,9 @@ fn declared_fold_set(
                     "declared fold {index} has no training samples"
                 )));
             }
+            let name = data.declared_fold_ids.get(index).cloned();
             Ok(FoldAssignment {
-                fold_id: FoldId::new(format!("fold:declared:{index}"))?,
+                fold_id: name.map_or_else(|| FoldId::new(format!("fold:declared:{index}")), Ok)?,
                 train_sample_ids: select(&fold.train)?,
                 validation_sample_ids: select(&fold.validation)?,
                 metadata: BTreeMap::new(),
