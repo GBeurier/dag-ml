@@ -220,6 +220,14 @@ fn stacking_weights_need_the_score_of_every_model() {
     let weights = |reports: &[crate::metrics::RegressionMetricReport]| {
         stacking_model_weights(&blocks, reports, "rmse", None, None)
     };
+    // The class probabilities of a model have no report: the models count equally.
+    let mut probabilities = blocks.clone();
+    for block in &mut probabilities {
+        block.producer_port = Some("proba".to_string());
+    }
+    let labels = [report(&models[0], 1.0), report(&models[1], 4.0)];
+    let equal = stacking_model_weights(&probabilities, &labels, "rmse", None, None);
+    assert_eq!(equal.unwrap(), None);
     let error = weights(&[]).unwrap_err().to_string();
     assert!(
         error.contains("no validation `rmse` for model `model:a`"),

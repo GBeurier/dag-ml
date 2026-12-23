@@ -200,7 +200,8 @@ class name. The names keep the order of the full class list. It used to assume t
 wrong average when another class was missing. Models without class names must
 now have every class. `weighted_mean` refuses a model that has no validation
 score for the declared metric. It used to leave this model out of the mean, or
-to compute a plain mean when no model had a score.
+to compute a plain mean when no model had a score. Class probabilities have no
+such score: their models still count equally.
 
 A stack that selects its best models or folds refuses a metric that some
 candidate does not report in every fold. It used to keep the first declared
