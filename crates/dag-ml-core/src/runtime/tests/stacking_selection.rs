@@ -180,6 +180,58 @@ fn stacking_best_selector_uses_validation_score_before_meta_fit() {
     assert_eq!(inputs.values().next().unwrap().producer_node, second);
 }
 
+/// Class probabilities have no validation score: the models then count equally, as in version 0.12.1.
+/// Beside scored models, a model without a score would silently leave the mean, so it is refused.
+#[test]
+fn stacking_weights_need_the_score_of_every_model_or_of_none() {
+    let models = ["model:a", "model:b"].map(|id| NodeId::new(id).unwrap());
+    let fold = FoldId::new("fold:0").unwrap();
+    let blocks = models
+        .iter()
+        .map(|model| PredictionBlock {
+            prediction_id: None,
+            producer_node: model.clone(),
+            producer_port: None,
+            partition: PredictionPartition::Validation,
+            fold_id: Some(fold.clone()),
+            sample_ids: vec![SampleId::new("s1").unwrap()],
+            values: vec![vec![0.5]],
+            target_names: vec!["y".to_string()],
+        })
+        .collect::<Vec<_>>();
+    let report = |model: &NodeId, rmse| crate::metrics::RegressionMetricReport {
+        metric_profile: None,
+        undefined_metrics: BTreeMap::new(),
+        target_domain: None,
+        grouping_key: None,
+        prediction_id: None,
+        producer_node: model.clone(),
+        producer_port: None,
+        variant_id: None,
+        variant_label: None,
+        partition: PredictionPartition::Validation,
+        fold_id: Some(fold.clone()),
+        level: PredictionLevel::Sample,
+        row_count: 1,
+        target_width: 1,
+        target_names: vec!["y".to_string()],
+        metrics: BTreeMap::from([("rmse".to_string(), rmse)]),
+    };
+    let weights = |reports: &[crate::metrics::RegressionMetricReport]| {
+        stacking_model_weights(&blocks, reports, "rmse", None, None)
+    };
+    assert_eq!(weights(&[]).unwrap(), None);
+    let scored = weights(&[report(&models[0], 1.0), report(&models[1], 4.0)])
+        .unwrap()
+        .unwrap();
+    assert!((scored[0] / scored[1] - 4.0).abs() < 1e-6);
+    let error = weights(&[report(&models[0], 1.0)]).unwrap_err().to_string();
+    assert!(
+        error.contains("no validation `rmse` for model `model:b`"),
+        "{error}"
+    );
+}
+
 #[test]
 fn stacking_fold_candidate_top_k_uses_only_inner_validation_scores() {
     let mut plan = fixture_plan("plan:stacking.fold-candidates");

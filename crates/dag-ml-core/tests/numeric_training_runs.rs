@@ -923,9 +923,10 @@ fn equal_scores_rank_the_variants_by_their_id() {
     assert_eq!(payload["selected_refit_variant_ids"], json!(ids));
 }
 
+/// No regression model reports a log loss. The models then count equally, as in version 0.12.1.
 #[test]
-fn a_weighted_mean_needs_the_validation_score_of_every_model() {
-    let recipe = |metric: &str| {
+fn a_weighted_mean_without_any_score_is_the_plain_mean() {
+    let recipe = |aggregate: &str, metric: &str| {
         recipe(
             json!([
                 {"kind": "branch", "mode": "duplication", "branches": prediction_branches()},
@@ -933,7 +934,7 @@ fn a_weighted_mean_needs_the_validation_score_of_every_model() {
                  "params": {"alpha": 0.2}, "include_original_data": false,
                  "merge_mode": "predictions",
                  "selectors": [{"branch": "p", "select": "all", "metric": metric,
-                                "aggregate": "weighted_mean"}],
+                                "aggregate": aggregate}],
                  "metadata": {"stacking_oof_execution": "nested_oof_v1",
                               "stacking_refit_oof": "partitioned_inner_v1"}}
             ]),
@@ -941,16 +942,20 @@ fn a_weighted_mean_needs_the_validation_score_of_every_model() {
         )
     };
     let world = World::new();
-    execute(&recipe("rmse"), &world, 1).unwrap();
-    // A regression run reports no log loss.
-    let error = execute(&recipe("log_loss"), &world, 1)
-        .err()
-        .unwrap()
-        .to_string();
-    assert!(
-        error.contains("no validation `log_loss` for model `model:p1`"),
-        "{error}"
-    );
+    let final_models = |aggregate: &str, metric: &str| {
+        let (lab, _) = execute(&recipe(aggregate, metric), &world, 1).unwrap();
+        let fits = lab.fits.lock().unwrap();
+        let states = fits
+            .iter()
+            .filter(|((_, node, _, _), _)| node.as_str() == "model:final")
+            .map(|(_, fit)| fit.state.clone())
+            .collect::<Vec<_>>();
+        assert!(!states.is_empty());
+        states
+    };
+    let plain = final_models("mean", "rmse");
+    assert_eq!(final_models("weighted_mean", "log_loss"), plain);
+    assert_ne!(final_models("weighted_mean", "rmse"), plain);
 }
 
 /// The best of two models `c1` and `c2`, chosen by `metric` for a final model.
@@ -1020,7 +1025,8 @@ fn a_stack_without_a_metric_ranks_classifiers_by_rmse() {
         }
         let (lab, payload) = run(campaign, &World::new(), 1).unwrap();
         assert_selected(&lab, expected, "rmse of the labels");
-        // A saved run repeats the selection, so its reports keep the metric.
+        // A saved run repeats the selection, so the reports of its folds keep the metric. The two
+        // average rows take no part in a selection.
         let kept = payload["scores"]["reports"]
             .as_array()
             .unwrap()
@@ -1028,7 +1034,7 @@ fn a_stack_without_a_metric_ranks_classifiers_by_rmse() {
             .filter(|report| {
                 report["producer_node"] == "model:c1"
                     && report["partition"] == "validation"
-                    && report["fold_id"] != "avg"
+                    && !matches!(report["fold_id"].as_str(), Some("avg" | "w_avg"))
             })
             .collect::<Vec<_>>();
         assert!(!kept.is_empty());

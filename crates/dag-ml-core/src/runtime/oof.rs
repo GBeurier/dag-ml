@@ -351,10 +351,10 @@ pub(crate) fn expand_available_prediction_input(
         return Err(DagMlError::OofValidation(format!("authentic OOF rows for source `{source}` do not exactly match signed presence, width or columns")));
     }
     if matches!(input.source_port.as_str(), "proba" | "probabilities")
-        && input.values.iter().any(|row| {
-            row.iter().any(|value| !(0.0..=1.0).contains(value))
-                || (row.iter().sum::<f64>() - 1.0).abs() > 1e-8
-        })
+        && input
+            .values
+            .iter()
+            .any(|row| !crate::class_vocabulary::valid_probability_row(row, width))
     {
         return Err(DagMlError::OofValidation(
             "present probability features are not authentic distributions".into(),
@@ -1900,9 +1900,10 @@ fn select_stacking_inputs<'a>(
 
 /// Weights from the inverse validation error, or from the score of a maximized metric. Fold and
 /// variant scoping match producer selection; each model uses the mean of its eligible fold scores.
-/// `None` means that every score gives a zero weight, and the models then count equally. A model
-/// without a score cannot be weighted, so it is refused.
-fn stacking_model_weights(
+/// `None` means that the models count equally: none of them reports the metric, as for class
+/// probabilities, or every score gives a zero weight. When only some models report the metric, the
+/// others would silently leave the mean, so this is refused.
+pub(crate) fn stacking_model_weights(
     blocks: &[PredictionBlock],
     scores: &[RegressionMetricReport],
     metric: &str,
@@ -1922,13 +1923,20 @@ fn stacking_model_weights(
     let producers = blocks
         .iter()
         .map(|block| (&block.producer_node, block.producer_port.as_deref()));
-    for producer in producers.clone() {
-        if mean_validation_score(producer, reports.clone(), metric, folds, variant).is_none() {
-            return Err(DagMlError::OofValidation(format!(
-                "stacking weighted_mean has no validation `{metric}` for model `{}`; declare a metric that every selected model reports",
-                producer.0
-            )));
-        }
+    let unscored = producers
+        .clone()
+        .filter(|producer| {
+            mean_validation_score(*producer, reports.clone(), metric, folds, variant).is_none()
+        })
+        .collect::<Vec<_>>();
+    if unscored.len() == blocks.len() {
+        return Ok(None);
+    }
+    if let Some(producer) = unscored.first() {
+        return Err(DagMlError::OofValidation(format!(
+            "stacking weighted_mean has no validation `{metric}` for model `{}`; declare a metric that every selected model reports",
+            producer.0
+        )));
     }
     Ok(stacking_weights_for_reports(
         producers, reports, metric, folds, variant,

@@ -195,6 +195,30 @@ fn full_class_distributions_expand_by_id_without_padding_prediction_blocks() {
 }
 
 #[test]
+fn single_precision_distributions_of_a_partial_source_are_accepted() {
+    let signed = signed(true);
+    let requested = &signed.sample_ids[..1];
+    let expand = |row: Vec<f64>| {
+        expand_available_prediction_input(
+            &signed,
+            "nir",
+            sparse_input(
+                "proba",
+                requested,
+                vec![row],
+                vec!["0.0".into(), "1.0".into()],
+            ),
+            requested,
+            &[true],
+        )
+    };
+    let single = vec![f64::from(0.3_f32), f64::from(0.700_002_f32)];
+    assert!((single.iter().sum::<f64>() - 1.0).abs() > 1e-6);
+    assert_eq!(expand(single.clone()).unwrap().values, vec![single]);
+    assert!(expand(vec![0.3, 0.701]).is_err());
+}
+
+#[test]
 fn entirely_absent_source_has_features_only_and_requires_paired_masks() {
     let signed = signed(true);
     let requested = &signed.sample_ids[..2];
