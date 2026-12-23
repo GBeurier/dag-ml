@@ -103,6 +103,10 @@ balanced group folds with caller-supplied tie order. Keep the materialized
 fold set for replay. The existing sorted split API is unchanged. The R and
 MATLAB bindings also expose graph compilation through the existing C ABI.
 
+A fold set labelled with its blocks of related samples is now admitted again
+when a block joins several groups, or when only some samples have a group. The
+refusal named a sample that has one group "in relations" and another "in fold set".
+
 ### Ordered search templates
 
 The [ordered-python-v1 profile](docs/ORDERED_TEMPLATES.md) expands ordered

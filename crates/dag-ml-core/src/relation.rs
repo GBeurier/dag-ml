@@ -754,7 +754,8 @@ fn validate_combo_record(
 }
 
 /// `sample_groups` holds declared groups or the blocks they belong to. A label
-/// that is not the declared group must be shared by the whole block.
+/// that is not the declared group must be shared by the whole block, and be the
+/// label of that block or belong to a block joined by a unit or an origin.
 fn validate_fold_set_groups(
     fold_set: &FoldSet,
     relations: &SampleRelationSet,
@@ -779,7 +780,7 @@ fn validate_fold_set_groups(
         .filter(|record| {
             hard_relations(record).any(|(_, label)| label != record.sample_id.as_str())
         })
-        .map(|record| &record.sample_id)
+        .map(|record| &blocks[&record.sample_id])
         .collect::<BTreeSet<_>>();
     let mut block_labels = BTreeMap::<&GroupId, BTreeSet<&GroupId>>::new();
     for (sample_id, fold_group) in &fold_set.sample_groups {
@@ -788,7 +789,8 @@ fn validate_fold_set_groups(
         }
     }
     for (sample_id, fold_group) in fold_set.sample_groups.iter().filter(contradicts) {
-        if !related.contains(sample_id) || block_labels[&blocks[sample_id]].len() != 1 {
+        let block = &blocks[sample_id];
+        if block_labels[block].len() != 1 || !(block == fold_group || related.contains(block)) {
             return Err(DagMlError::CampaignValidation(format!(
                 "sample `{sample_id}` has group `{}` in relations but `{fold_group}` in fold set",
                 sample_to_group[sample_id]
@@ -1026,6 +1028,62 @@ mod tests {
         }
         // Without a unit, a label that contradicts the group is still refused.
         assert!(admit(&joined(&[]), ["g1", "g1", "g3", "g4"]).is_err());
+    }
+
+    #[test]
+    fn a_fold_set_labelled_with_its_blocks_is_admitted_again() {
+        let policy = LeakageUnitPolicy {
+            split_unit: SplitUnit::Group,
+            ..LeakageUnitPolicy::default()
+        };
+        // s1 and s2 share a unit; s3 joins them only through the group of s2.
+        let mut through_group = joined(&[
+            (1, INDEPENDENT_UNIT_KEY, "u"),
+            (2, INDEPENDENT_UNIT_KEY, "u"),
+        ]);
+        through_group.records[2].group_id = Some(gid("g2"));
+        // s1 is the origin of s2, which has the smaller group label.
+        let mut origin = joined(&[]);
+        origin.records[0].group_id = Some(gid("g9"));
+        origin.records[1].origin_sample_id = Some(sid("s1"));
+        // Only s1 and s2 have a group: blocks are labelled with sample ids.
+        let mut partly_grouped = joined(&[]);
+        partly_grouped.records[1].group_id = Some(gid("g1"));
+        partly_grouped.records[2].group_id = None;
+        partly_grouped.records[3].group_id = None;
+        for (relations, labels) in [
+            (through_group, ["g1", "g1", "g1", "g4"]),
+            (origin, ["g2", "g2", "g3", "g4"]),
+            (partly_grouped, ["s1", "s1", "s3", "s4"]),
+        ] {
+            let mut folds = fold_set();
+            for (fold, moved) in folds.folds.iter_mut().zip([true, false]) {
+                let (from, to) = if moved {
+                    (&mut fold.train_sample_ids, &mut fold.validation_sample_ids)
+                } else {
+                    (&mut fold.validation_sample_ids, &mut fold.train_sample_ids)
+                };
+                from.retain(|id| *id != sid("s3"));
+                to.push(sid("s3"));
+            }
+            relations
+                .validate_against_fold_set(&folds, &policy)
+                .unwrap();
+            folds.sample_groups = relations.split_blocks().unwrap();
+            assert_eq!(
+                folds.sample_groups.values().cloned().collect::<Vec<_>>(),
+                labels.map(gid)
+            );
+            folds.validate().unwrap();
+            relations
+                .validate_against_fold_set(&folds, &policy)
+                .unwrap_or_else(|error| panic!("{labels:?}: {error}"));
+            // One label for a part of the block is still refused.
+            folds.sample_groups.insert(sid("s2"), gid("x"));
+            assert!(relations
+                .validate_against_fold_set(&folds, &policy)
+                .is_err());
+        }
     }
 
     #[test]
