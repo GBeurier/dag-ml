@@ -29,10 +29,11 @@ def test_grouped_probability_evidence_keeps_axis_and_validates_every_row() -> No
         dag_ml.aggregate_prediction_groups(
             [7, 42], [0, 0], y_proba=[[0.25, 0.25], [0.75, 0.75]],
         )
-    with pytest.raises(dag_ml.DagMlError, match="class labels"):
-        dag_ml.aggregate_prediction_groups(
-            [7, 42], [0, 0], y_proba=probabilities, outlier_threshold=0.95,
-        )
+    # Class numbers have no distance, so the option excludes no row.
+    kept = dag_ml.aggregate_prediction_groups(
+        [7, 42], [0, 0], y_proba=probabilities, y_true=[42, 7], outlier_threshold=0.95,
+    )
+    assert kept == actual
 
 
 def test_score_discovery_distinguishes_diagnostic_operand_from_selection() -> None:

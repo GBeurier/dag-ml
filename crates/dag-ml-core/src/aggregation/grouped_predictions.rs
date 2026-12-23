@@ -56,7 +56,8 @@ enum Reduction<'a> {
 /// to an integer. Inference preserves an explicitly requested numeric median.
 ///
 /// `outlier_threshold` enables the modified z-score exclusion, computed from
-/// `y_pred` alone for regression. Class ordinals have no numeric distance.
+/// `y_pred` alone for regression. Class ordinals have no numeric distance, so the
+/// option excludes no row of a classification.
 /// Empty inputs give empty outputs.
 #[allow(clippy::too_many_arguments)]
 pub fn aggregate_prediction_groups(
@@ -95,10 +96,11 @@ pub fn aggregate_prediction_groups(
             ))
         }
     };
-    let cutoff = outlier_threshold.map(modified_z_cutoff).transpose()?;
-    if cutoff.is_some() && (classification == Some(true) || y_proba.is_some()) {
-        return refuse("modified z-score exclusion is undefined for class labels".to_string());
-    }
+    // The distance between two class numbers has no meaning, so class labels have no outliers.
+    let cutoff = outlier_threshold
+        .map(modified_z_cutoff)
+        .transpose()?
+        .filter(|_| classification != Some(true) && y_proba.is_none());
     validate_finite("y_pred", y_pred)?;
     if let Some(truth) = y_true {
         validate_column("y_true", truth, y_pred.len())?;
@@ -505,6 +507,29 @@ mod tests {
     }
 
     #[test]
+    fn means_of_single_precision_distributions_are_reduced() {
+        let first = [0.3_f32, 0.700_002_f32].map(f64::from);
+        let mean = [(first[0] + 0.1) / 2.0, (first[1] + 0.900_002) / 2.0];
+        let rows = [first[0], first[1], mean[0], mean[1]];
+        let result = aggregate_prediction_groups(
+            &[1.0, 1.0],
+            &[0, 0],
+            None,
+            Some((&rows, 2)),
+            "mean",
+            Some(true),
+            None,
+            None,
+        )
+        .unwrap();
+        let reduced = result.probabilities.unwrap();
+        for class in 0..2 {
+            let expected = (rows[class] + rows[class + 2]) / 2.0;
+            assert!((reduced[0][class] - expected).abs() < 1e-12);
+        }
+    }
+
+    #[test]
     fn modified_z_exclusion_uses_predictions_and_filters_every_column() {
         // Median 0, deviation 1: the last row scores 0.6745 * 7.5.
         let y_pred = [-2.0, -1.0, -1.0, 0.0, 1.0, 1.0, 7.5];
@@ -540,7 +565,7 @@ mod tests {
     fn outlier_exclusion_cannot_depend_on_class_numbering() {
         for class in [4.0, 10.0] {
             for probabilities in [None, Some((&[0.4, 0.6].repeat(5)[..], 2))] {
-                let err = aggregate_prediction_groups(
+                let result = aggregate_prediction_groups(
                     &[1.0, 2.0, 3.0, 2.0, class],
                     &[0; 5],
                     None,
@@ -550,8 +575,9 @@ mod tests {
                     Some(0.95),
                     None,
                 )
-                .unwrap_err();
-                assert!(err.to_string().contains("undefined for class labels"));
+                .unwrap();
+                assert_eq!(result.outliers_excluded, [0]);
+                assert_eq!(result.group_sizes, [5]);
             }
         }
     }
