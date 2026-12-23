@@ -48,13 +48,19 @@ declared folds. They hold no feature or target value.
    parameter.
 3. Several survivors become the branches of one generator, and variant `i` is
    survivor `i`. `campaign.metadata.dsl_survivors` records the profile, the
-   seed, the entropy and the choices of every survivor.
+   seed, the entropy and the choices of every survivor, and
+   `campaign.metadata.dsl_training_recipe` the recipe. In both records a whole
+   number is written as an integer.
 4. A tied score goes to the first survivor.
-5. Every graph input is bound to the attested feature set.
+5. `compile_training_request_with` submits each operator, with its kind and its
+   parameters, to the owner of the operators before the request is signed. The
+   owner can write each number in its declared type, so `4` and `4.0` give one
+   request, complete the parameters or refuse the operator.
+6. Every graph input is bound to the attested feature set.
 
 | Element | Value when the recipe does not give it |
 | --- | --- |
-| Folds | The declared folds of the data, or two folds that alternate over the caller's sample order |
+| Folds | The declared folds of the data, or two folds that alternate over the sample relations |
 | Selection | Minimum RMSE, or maximum balanced accuracy for classification, on out-of-fold predictions |
 | Refit | The selected survivor, on every training row |
 | Campaign seed | 91 |
@@ -63,8 +69,9 @@ declared folds. They hold no feature or target value.
 Request, plan and campaign IDs derive from the hash of the recipe and the hash
 of the data facts. A request whose split names a controller has no folds yet:
 call `materialize_training_split` before `execute_training`. The split
-controller receives the rows in relation order, which must be the order of the
-caller's dataset.
+controller receives the rows in relation order. `input_sample_ids` gives the row
+order of the caller. It numbers the declared folds and the results, and does not
+change the other folds.
 
 The function refuses with `validation/training_recipe_refused`, which gives the
 path and the key, when the request cannot represent the recipe:
@@ -75,10 +82,19 @@ path and the key, when the request cannot represent the recipe:
   `param_generators` or generation dimensions;
 - a split that changes between survivors, comes after another step, or is
   declared together with data folds;
-- a split controller whose relations are not in the order of `input_sample_ids`;
 - samples that share a group, an independent unit or an origin, without folds or
   a split that keep them together;
 - a namespaced reference that no manifest declares;
+- a key that the compiler does not read. A key beside `model` is a parameter of
+  the model: the owner of the operator, or its controller, refuses an unknown one.
+  In a canonical recipe or step, such a key is ignored when its value is null,
+  false or empty. On an operator step a warning in the log then names it: write
+  `fit_intercept: false` in `params`, not beside it;
+- `refit_scope` outside `split_invocation`, and `partition_mode` or
+  `train_exclusion` outside its `fold_set`, even with their default values
+  `full_train`, `partition` and `relations`. When a split gives its folds, its
+  parameters cannot hold these keys either. A split controller receives its
+  parameters as written, so it must refuse an unknown one;
 - a random generator without a seed and without a recorded entropy;
 - more than 10,000 survivors.
 

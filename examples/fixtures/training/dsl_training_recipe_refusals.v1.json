@@ -195,14 +195,230 @@
         "schema": "dag-ml.pipeline-dsl.v1",
         "dsl": [
           {
-            "model": "toy:ridge",
+            "sample_filter": "toy:scale",
             "unknown": 1
+          },
+          {
+            "model": "toy:ridge"
           }
         ]
       },
-      "code": "compat_dsl_refused",
-      "path": "pipeline[0]",
+      "code": "training_recipe_refused",
+      "path": "dsl.pipeline[0]",
       "key": "unknown"
+    },
+    {
+      "name": "refit_scope_outside_the_split",
+      "recipe": {
+        "schema": "dag-ml.pipeline-dsl.v1",
+        "dsl": {
+          "id": "scopes",
+          "split_invocation": {
+            "id": "split:given",
+            "params": {
+              "kind": "precomputed"
+            },
+            "fold_set": {
+              "id": "folds:given",
+              "sample_ids": [
+                "s0",
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5",
+                "s6",
+                "s7"
+              ],
+              "folds": [
+                {
+                  "fold_id": "fold:a",
+                  "train_sample_ids": [
+                    "s4",
+                    "s5",
+                    "s6",
+                    "s7"
+                  ],
+                  "validation_sample_ids": [
+                    "s0",
+                    "s1",
+                    "s2",
+                    "s3"
+                  ]
+                },
+                {
+                  "fold_id": "fold:b",
+                  "train_sample_ids": [
+                    "s0",
+                    "s1",
+                    "s2",
+                    "s3"
+                  ],
+                  "validation_sample_ids": [
+                    "s4",
+                    "s5",
+                    "s6",
+                    "s7"
+                  ]
+                }
+              ]
+            }
+          },
+          "steps": [
+            {
+              "kind": "model",
+              "id": "model:a",
+              "operator": "toy:ridge"
+            }
+          ],
+          "refit_scope": "holdout_train"
+        }
+      },
+      "code": "training_recipe_refused",
+      "path": "dsl",
+      "key": "refit_scope"
+    },
+    {
+      "name": "partition_mode_outside_the_fold_set",
+      "recipe": {
+        "schema": "dag-ml.pipeline-dsl.v1",
+        "dsl": {
+          "id": "scopes",
+          "split_invocation": {
+            "id": "split:given",
+            "params": {
+              "kind": "precomputed"
+            },
+            "fold_set": {
+              "id": "folds:given",
+              "sample_ids": [
+                "s0",
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5",
+                "s6",
+                "s7"
+              ],
+              "folds": [
+                {
+                  "fold_id": "fold:a",
+                  "train_sample_ids": [
+                    "s4",
+                    "s5",
+                    "s6",
+                    "s7"
+                  ],
+                  "validation_sample_ids": [
+                    "s0",
+                    "s1",
+                    "s2",
+                    "s3"
+                  ]
+                },
+                {
+                  "fold_id": "fold:b",
+                  "train_sample_ids": [
+                    "s0",
+                    "s1",
+                    "s2",
+                    "s3"
+                  ],
+                  "validation_sample_ids": [
+                    "s4",
+                    "s5",
+                    "s6",
+                    "s7"
+                  ]
+                }
+              ]
+            },
+            "partition_mode": "resampled"
+          },
+          "steps": [
+            {
+              "kind": "model",
+              "id": "model:a",
+              "operator": "toy:ridge"
+            }
+          ]
+        }
+      },
+      "code": "training_recipe_refused",
+      "path": "dsl.split_invocation",
+      "key": "partition_mode"
+    },
+    {
+      "name": "train_exclusion_outside_the_fold_set",
+      "recipe": {
+        "schema": "dag-ml.pipeline-dsl.v1",
+        "dsl": {
+          "id": "scopes",
+          "split_invocation": {
+            "id": "split:given",
+            "params": {
+              "kind": "precomputed"
+            },
+            "fold_set": {
+              "id": "folds:given",
+              "sample_ids": [
+                "s0",
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5",
+                "s6",
+                "s7"
+              ],
+              "folds": [
+                {
+                  "fold_id": "fold:a",
+                  "train_sample_ids": [
+                    "s4",
+                    "s5",
+                    "s6",
+                    "s7"
+                  ],
+                  "validation_sample_ids": [
+                    "s0",
+                    "s1",
+                    "s2",
+                    "s3"
+                  ]
+                },
+                {
+                  "fold_id": "fold:b",
+                  "train_sample_ids": [
+                    "s0",
+                    "s1",
+                    "s2",
+                    "s3"
+                  ],
+                  "validation_sample_ids": [
+                    "s4",
+                    "s5",
+                    "s6",
+                    "s7"
+                  ]
+                }
+              ]
+            },
+            "train_exclusion": "fold_local"
+          },
+          "steps": [
+            {
+              "kind": "model",
+              "id": "model:a",
+              "operator": "toy:ridge"
+            }
+          ]
+        }
+      },
+      "code": "training_recipe_refused",
+      "path": "dsl.split_invocation",
+      "key": "train_exclusion"
     }
   ]
 }

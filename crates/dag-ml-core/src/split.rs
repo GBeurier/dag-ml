@@ -186,9 +186,8 @@ fn split_binding(request: &TrainingRequest) -> Result<&DataBinding> {
 /// invocation names no controller, or already carries a fold set (declared or
 /// materialized), is returned unchanged.
 ///
-/// The split universe is every attested training sample, in relation order. The
-/// caller supplies the relations in dataset order: many splitters depend on it,
-/// so another order draws other folds from the same seed.
+/// The split universe is every attested training sample, in relation order. Many
+/// splitters depend on it: another order draws other folds from the same seed.
 /// Excluded or augmented relations are refused in this version. A
 /// materialized fold set declares no target-missing samples: a split
 /// controller that reads targets must refuse rows whose targets are missing

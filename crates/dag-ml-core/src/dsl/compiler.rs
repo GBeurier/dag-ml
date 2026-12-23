@@ -33,6 +33,14 @@ pub fn compile_pipeline_dsl_with_controller_registry(
     Ok(compile_pipeline_dsl_with_generation_and_controller_registry(spec, registry)?.graph)
 }
 pub fn parse_pipeline_dsl_json(data: &[u8]) -> Result<PipelineDslSpec> {
+    parse_dsl_json(data, CompatDslLowerer::default())
+}
+/// [`parse_pipeline_dsl_json`], with the named branches of a compatible recipe in their written
+/// order, as nirs4all joins them.
+pub(crate) fn parse_pipeline_dsl_json_in_written_order(data: &[u8]) -> Result<PipelineDslSpec> {
+    parse_dsl_json(data, CompatDslLowerer::in_written_branch_order())
+}
+fn parse_dsl_json(data: &[u8], lowerer: CompatDslLowerer) -> Result<PipelineDslSpec> {
     match serde_json::from_slice::<PipelineDslSpec>(data) {
         Ok(spec) if validate_pipeline_dsl(&spec).is_ok() => {
             let value = serde_json::from_slice::<serde_json::Value>(data).map_err(|error| {
@@ -49,7 +57,7 @@ pub fn parse_pipeline_dsl_json(data: &[u8]) -> Result<PipelineDslSpec> {
             let value = serde_json::from_slice::<serde_json::Value>(data).map_err(|error| {
                 DagMlError::GraphValidation(format!("failed to parse pipeline DSL JSON: {error}"))
             })?;
-            lower_nirs4all_compat_pipeline_dsl(&value).map_err(|compat_error| {
+            lowerer.lower_root(&value).map_err(|compat_error| {
                 compat_parse_error(compat_error, || {
                     format!("valid canonical PipelineDslSpec ({strict_error})")
                 })
@@ -59,7 +67,7 @@ pub fn parse_pipeline_dsl_json(data: &[u8]) -> Result<PipelineDslSpec> {
             let value = serde_json::from_slice::<serde_json::Value>(data).map_err(|error| {
                 DagMlError::GraphValidation(format!("failed to parse pipeline DSL JSON: {error}"))
             })?;
-            lower_nirs4all_compat_pipeline_dsl(&value).map_err(|compat_error| {
+            lowerer.lower_root(&value).map_err(|compat_error| {
                 compat_parse_error(compat_error, || {
                     format!("canonical PipelineDslSpec ({strict_error})")
                 })
@@ -928,6 +936,8 @@ impl PipelineCompiler {
                     step.id, choice.id
                 )));
             }
+            // A merge names the branch around the generator, not the choice inside it.
+            let branch_id = branch_id_from_metadata(&extra_metadata);
             let prediction_count = choice_state.pending_predictions.len();
             for (prediction_index, prediction) in
                 choice_state.pending_predictions.into_iter().enumerate()
@@ -944,6 +954,7 @@ impl PipelineCompiler {
                 };
                 predictions.push(PredictionSource {
                     input_name,
+                    branch_id: branch_id.clone().or(prediction.branch_id.clone()),
                     ..prediction
                 });
             }

@@ -665,6 +665,153 @@ fn merge_reads_the_original_data_only_on_request() {
 }
 
 #[test]
+fn merge_all_after_models_reads_the_original_data_once() {
+    // No branch changes the data, so version 0.12.1 gives the next model the predictions and one
+    // copy of the original data. A second copy would halve the penalty of a ridge model.
+    let models = json!([[{"model": "PLSRegression"}], [{"model": "Ridge"}]]);
+    for recipe in [
+        json!([{"branch": models}, {"merge": "all"}, {"model": "Lasso"}]),
+        json!([{"branch": models}, {"merge": {"predictions": "all", "features": "all"}}, {"model": "Lasso"}]),
+    ] {
+        let compiled = compile(recipe);
+        assert_eq!(compiled.graph.nodes.len(), 3);
+        let lasso = node_named(&compiled.graph, "Lasso");
+        assert_eq!(
+            inputs(&compiled.graph, &lasso.id),
+            ["data raw", "prediction PLSRegression", "prediction Ridge"]
+        );
+    }
+    // The same for branches that change the targets, the tags or the rows, but no column. A
+    // generator and a stack inside a branch hand on predictions, not their preprocessing.
+    let y_scaler = json!({"y_processing": "MinMaxScaler"});
+    let stack = json!([
+        {"branch": [["SNV", {"model": "PLSRegression"}], [{"model": "SVR"}]]},
+        {"merge": "predictions"},
+        {"model": "ElasticNet"}
+    ]);
+    let pls = "prediction PLSRegression";
+    for (branch, predictions) in [
+        (json!([y_scaler, {"model": "PLSRegression"}]), vec![pls]),
+        (json!([[y_scaler, {"model": "PLSRegression"}]]), vec![pls]),
+        (
+            json!([{"tag": "Outliers"}, {"model": "PLSRegression"}]),
+            vec![pls],
+        ),
+        (
+            json!([{"exclude": "Outliers"}, {"model": "PLSRegression"}]),
+            vec![pls],
+        ),
+        (
+            json!([{"filter": "Outliers"}, {"model": "PLSRegression"}]),
+            vec![pls],
+        ),
+        (
+            json!([{"sample_filter": "Outliers"}, {"model": "PLSRegression"}]),
+            vec![pls],
+        ),
+        (
+            json!([{"sample_augmentation": "Noise"}, {"model": "PLSRegression"}]),
+            vec![pls],
+        ),
+        (
+            json!([{"_or_": ["SNV", "MSC"]}, {"model": "PLSRegression"}]),
+            vec![pls, pls],
+        ),
+        (stack, vec!["prediction ElasticNet"]),
+    ] {
+        let mut expected = vec!["data raw"];
+        expected.extend(predictions);
+        expected.push("prediction Ridge");
+        for second in [
+            json!([{"model": "Ridge"}]),
+            json!([y_scaler, {"model": "Ridge"}]),
+        ] {
+            let compiled = compile(
+                json!([{"branch": [branch, second]}, {"merge": "all"}, {"model": "Lasso"}]),
+            );
+            let lasso = node_named(&compiled.graph, "Lasso");
+            assert_eq!(inputs(&compiled.graph, &lasso.id), expected, "{branch}");
+        }
+    }
+    // Without a branch, version 0.12.1 accepts one model before the merge and refuses two.
+    let compiled =
+        compile(json!([{"model": "PLSRegression"}, {"merge": "all"}, {"model": "Lasso"}]));
+    assert_eq!(compiled.graph.nodes.len(), 2);
+    let lasso = node_named(&compiled.graph, "Lasso");
+    assert_eq!(
+        inputs(&compiled.graph, &lasso.id),
+        ["data raw", "prediction PLSRegression"]
+    );
+    let error = compile_error(
+        json!([{"model": "PLSRegression"}, {"model": "Ridge"}, {"merge": "all"}, {"model": "Lasso"}]),
+    );
+    assert!(error.contains("duplicate input port `oof`"), "{error}");
+}
+
+/// As in version 0.12.1, a canonical step ignores a parameter written beside `params`. The training
+/// route accepts it with an empty value only, and names it.
+#[test]
+fn an_ignored_key_of_a_canonical_step_is_named() {
+    let fixture = |name: &str| {
+        std::fs::read_to_string(format!("../../examples/fixtures/training/{name}")).unwrap()
+    };
+    let manifests: Vec<crate::controller::ControllerManifest> =
+        serde_json::from_str(&fixture("dsl_training_controllers.v1.json")).unwrap();
+    let facts = TrainingDataFacts::from_json(&fixture("dsl_training_data.v1.json")).unwrap();
+    let step = json!({"kind": "model", "id": "model:a", "operator": "toy:ridge", "tuning": null,
+        "fit_intercept": false});
+    for (dsl, path) in [
+        (json!({"id": "c", "steps": [step]}), "dsl.steps[0]"),
+        (json!(["toy:scale", step]), "dsl[1]"),
+    ] {
+        let recipe = json!({"schema": DSL_TRAINING_RECIPE_SCHEMA, "dsl": dsl});
+        let recipe = DslTrainingRecipe::from_json(&recipe.to_string()).unwrap();
+        let (request, warnings) = crate::observability::collect_compat_dsl_warnings(|| {
+            compile_training_request(&recipe, &manifests, &facts).unwrap()
+        });
+        assert_eq!(warnings, [[path, "fit_intercept", "the key has no effect"]]);
+        let mut nodes = request.graph.nodes.iter();
+        let model = nodes.find(|node| node.id.as_str() == "model:a").unwrap();
+        assert!(!model.params.contains_key("fit_intercept"));
+    }
+}
+
+#[test]
+fn named_branches_join_in_their_written_order() {
+    let recipe = serde_json::to_vec(&json!([
+        {"branch": {
+            "zeta": [{"branch": {"y": ["SNV"], "b": ["MSC"]}}, {"merge": "features"}],
+            "alpha": ["Detrend"]
+        }},
+        {"merge": "features"},
+        "SavitzkyGolay",
+        {"model": "Ridge"}
+    ]))
+    .unwrap();
+    let joins = |spec: PipelineDslSpec| {
+        compile_pipeline_dsl(&spec)
+            .unwrap()
+            .nodes
+            .iter()
+            .filter(|node| node.kind == NodeKind::FeatureJoin)
+            .map(|node| {
+                let ports = node.ports.inputs.iter();
+                ports.map(|port| port.name.clone()).collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        joins(parse_pipeline_dsl_json_in_written_order(&recipe).unwrap()),
+        [["y_x", "b_x"], ["zeta_x", "alpha_x"]]
+    );
+    // The direct lowering sorts the names, as in version 0.12.1.
+    assert_eq!(
+        joins(parse_pipeline_dsl_json(&recipe).unwrap()),
+        [["b_x", "y_x"], ["alpha_x", "zeta_x"]]
+    );
+}
+
+#[test]
 fn a_mixed_merge_reads_the_branches_that_it_names() {
     // The first branch is `z`: a position follows the written order, not the names.
     let recipe = |merge: serde_json::Value| {
@@ -758,6 +905,32 @@ fn a_prediction_merge_keeps_its_selection() {
         ]}})),
         json!([{"branch": "choice1", "select": {"top_k": 1}, "metric": "r2", "aggregate": "weighted_mean"}])
     );
+    // The best two models of a branch with one model are that model.
+    assert_eq!(
+        selectors(json!({"merge": {"predictions": [
+            {"branch": 0, "select": {"top_k": 2}, "metric": "rmse"}, {"branch": 1}
+        ]}})),
+        json!([
+            {"branch": "choice0", "select": "all", "metric": "rmse"},
+            {"branch": "choice1", "select": "all"}
+        ])
+    );
+    // A branch may hold a choice of models. The selection counts them all.
+    let chosen = |top_k: u64| {
+        let compiled = compile(json!([
+            {"branch": [
+                [{"_or_": [{"model": "PLSRegression"}, {"model": "SVR"}]}],
+                [{"model": "Ridge"}]
+            ]},
+            {"merge": {"predictions": [
+                {"branch": 0, "select": {"top_k": top_k}, "metric": "rmse"}
+            ]}},
+            {"model": "Lasso"}
+        ]));
+        node_named(&compiled.graph, "Lasso").metadata["selectors"][0]["select"].clone()
+    };
+    assert_eq!(chosen(1), json!({"top_k": 1}));
+    assert_eq!(chosen(3), json!("all"));
     // A missing prediction is an error for every value of `on_missing`, as in version 0.12.1.
     assert_eq!(
         compile(stack(

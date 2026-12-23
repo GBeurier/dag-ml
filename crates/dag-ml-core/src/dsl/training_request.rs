@@ -1,7 +1,7 @@
 //! One route from a DSL recipe to a signed [`TrainingRequest`].
 //!
 //! [`compile_training_request`] expands the recipe with the ordered template,
-//! lowers every survivor with the strict DSL parser, binds the graph inputs to
+//! lowers every survivor with the DSL parser, binds the graph inputs to
 //! the attested data, applies the default policies of the task and signs the
 //! request. A construct that the route cannot carry into the request is refused.
 
@@ -18,10 +18,11 @@ use crate::generation::template::{
 };
 use crate::ids::{FoldId, SampleId};
 use crate::metrics::RegressionMetricKind;
+use crate::observability::{collect_compat_dsl_warnings, emit_compat_dsl_warning};
 use crate::phase::Phase;
-use crate::policy::SplitUnit;
+use crate::policy::{AugmentationPolicy, SplitUnit};
 use crate::relation::SampleRelationSet;
-use crate::selection::MetricObjective;
+use crate::selection::{MetricObjective, TRAINING_TIE_BREAK_KEY, TRAINING_TIE_BREAK_ORDINAL};
 use crate::split::SplitFoldIndices;
 use crate::training::{TrainingDataIdentity, TrainingRequest, TRAINING_REQUEST_SCHEMA_VERSION};
 
@@ -30,6 +31,9 @@ pub const DSL_TRAINING_RECIPE_SCHEMA: &str = "dag-ml.pipeline-dsl.v1";
 /// Campaign metadata key holding the expansion record and the choices of every
 /// survivor. Survivor `i` is variant `i` of the training plan.
 pub const DSL_SURVIVORS_METADATA_KEY: &str = "dsl_survivors";
+/// Campaign metadata key holding the recipe itself, as
+/// [`DslTrainingRecipe::signed_value`] writes it.
+pub const DSL_TRAINING_RECIPE_METADATA_KEY: &str = "dsl_training_recipe";
 
 /// Seed of a recipe whose DSL declares no `root_seed`.
 const DEFAULT_ROOT_SEED: u64 = 91;
@@ -107,7 +111,8 @@ pub struct TrainingTargetFacts {
 #[serde(deny_unknown_fields)]
 pub struct TrainingDataFacts {
     pub envelope: ExternalDataPlanEnvelope,
-    /// One train-partition relation per sample, in dataset order.
+    /// One train-partition relation per sample. Default folds and split
+    /// controllers deal the samples in this order.
     pub relations: SampleRelationSet,
     pub feature_set_id: String,
     pub source_ids: Vec<String>,
@@ -116,12 +121,25 @@ pub struct TrainingDataFacts {
     pub task: TrainingTask,
     /// Every row of the caller's dataset, in its order. It numbers the result
     /// rows and may include rows held out of training. `declared_folds` index
-    /// its training rows. Absent: relation order.
+    /// its training rows; no other fold depends on it. Absent: relation order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_sample_ids: Option<Vec<SampleId>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declared_folds: Vec<SplitFoldIndices>,
 }
+
+/// One operator of an expanded pipeline, with its reference and kind resolved.
+/// The owner of the operator may type, complete or refuse its parameters; the
+/// request is assembled and signed from what it leaves.
+pub struct DslOperatorBinding<'a> {
+    pub path: &'a str,
+    pub kind: NodeKind,
+    pub operator: &'a serde_json::Value,
+    pub params: &'a mut BTreeMap<String, serde_json::Value>,
+    pub augmentation_policy: Option<&'a AugmentationPolicy>,
+}
+
+type AdmitOperator<'a> = dyn FnMut(DslOperatorBinding<'_>) -> Result<()> + 'a;
 
 impl DslTrainingRecipe {
     /// Strict JSON, decoded directly into ordered maps: the key order of a
@@ -130,6 +148,12 @@ impl DslTrainingRecipe {
         crate::canonical::parse_typed_json(json)
             .map_err(|error| DagMlError::GraphValidation(error.to_string()))?;
         Ok(serde_json::from_str(json)?)
+    }
+
+    /// The recipe as the request signs it: a stored recipe belongs to a request
+    /// when both values are equal.
+    pub fn signed_value(&self) -> Result<serde_json::Value> {
+        Ok(whole_numbers(serde_json::to_value(self)?))
     }
 }
 
@@ -149,6 +173,149 @@ fn refuse(path: &str, key: &str, detail: impl Into<String>) -> DagMlError {
     }))
 }
 
+/// Fields of an operator step that the canonical types do not write when they
+/// hold their default, and `kind`, which a step of a concat branch does not have.
+const UNWRITTEN_OPERATOR_FIELDS: [&str; 16] = [
+    "data_output_ports",
+    "finetune_params",
+    "generators",
+    "inner_cv",
+    "kind",
+    "model_input",
+    "param_generators",
+    "prediction_output_ports",
+    "selectors",
+    "shape",
+    "source_ports",
+    "sources",
+    "terminal_procedures",
+    "train_params",
+    "tuning",
+    "variants",
+];
+
+/// Keys that the canonical types read in one object only, and do not write there
+/// when they hold their default: the key, that object and the default.
+const UNWRITTEN_SPLIT_DEFAULTS: [(&str, &str, &str); 3] = [
+    ("refit_scope", "split_invocation", "full_train"),
+    ("partition_mode", "fold_set", "partition"),
+    ("train_exclusion", "fold_set", "relations"),
+];
+
+/// The canonical types ignore an unknown field without a warning. `read` is
+/// `raw` parsed and written again: a field that it lacks was not read.
+fn refuse_unread_fields(
+    raw: &serde_json::Value,
+    read: &serde_json::Value,
+    path: &str,
+) -> Result<()> {
+    use serde_json::Value;
+    match (raw, read) {
+        (Value::Object(raw), Value::Object(read)) => {
+            for (key, value) in raw {
+                let name = match key.as_str() {
+                    "finetune_params" => "tuning",
+                    "generators" => "param_generators",
+                    "_mutex_" => "mutex",
+                    "_requires_" => "requires",
+                    "_exclude_" => "exclude",
+                    key => key,
+                };
+                if let Some(read) = read.get(key).or_else(|| read.get(name)) {
+                    refuse_unread_fields(value, read, &format!("{path}.{key}"))?;
+                } else if !matches!(key.as_str(), "_comment" | "comment" | "description") {
+                    if !is_unwritten_default(path, key, value) {
+                        return Err(refuse_unread_field(path, key, value));
+                    }
+                    // An operator parameter such as `fit_intercept: false` belongs in `params`.
+                    if raw.contains_key("operator")
+                        && !UNWRITTEN_OPERATOR_FIELDS.contains(&key.as_str())
+                    {
+                        emit_compat_dsl_warning(path, key, "the key has no effect");
+                    }
+                }
+            }
+        }
+        (Value::Array(raw), Value::Array(read)) => {
+            for (index, (raw, read)) in raw.iter().zip(read).enumerate() {
+                refuse_unread_fields(raw, read, &format!("{path}[{index}]"))?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn refuse_unread_field(path: &str, key: &str, value: &serde_json::Value) -> DagMlError {
+    let detail = match UNWRITTEN_SPLIT_DEFAULTS
+        .iter()
+        .find(|(name, _, _)| *name == key)
+    {
+        Some((_, object, _)) => {
+            format!("nothing reads the value {value} here; the key belongs in `{object}`")
+        }
+        None => "unknown field".to_string(),
+    };
+    refuse(path, key, detail)
+}
+
+/// A default value that the canonical types do not write in the object at `path`.
+fn is_unwritten_default(path: &str, key: &str, value: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match value {
+        Value::Null | Value::Bool(false) => true,
+        Value::Array(items) => items.is_empty(),
+        Value::Object(fields) => fields.is_empty(),
+        // A step of a concat branch is a transform.
+        Value::String(kind) if key == "kind" => kind == "transform",
+        Value::String(value) => UNWRITTEN_SPLIT_DEFAULTS
+            .iter()
+            .any(|(name, object, default)| {
+                *name == key && path.rsplit('.').next() == Some(*object) && value == default
+            }),
+        _ => false,
+    }
+}
+
+/// [`refuse_unread_fields`] for the canonical steps, the split invocation and the
+/// fold sets inside a compatible recipe.
+fn refuse_unread_step_fields(raw: &serde_json::Value, path: &str) -> Result<()> {
+    match raw {
+        serde_json::Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                refuse_unread_step_fields(item, &format!("{path}[{index}]"))?;
+            }
+        }
+        serde_json::Value::Object(fields) => {
+            if fields.contains_key("kind") {
+                if let Ok(step) = serde_json::from_value::<PipelineDslStep>(raw.clone()) {
+                    return refuse_unread_fields(raw, &serde_json::to_value(step)?, path);
+                }
+            }
+            for (key, value) in fields {
+                let path = format!("{path}.{key}");
+                let read = match key.as_str() {
+                    // The owners of the operators read these values.
+                    "params" | "metadata" => continue,
+                    "split_invocation" => serde_json::from_value::<SplitInvocation>(value.clone())
+                        .ok()
+                        .map(serde_json::to_value),
+                    "fold_set" => serde_json::from_value::<FoldSet>(value.clone())
+                        .ok()
+                        .map(serde_json::to_value),
+                    _ => None,
+                };
+                match read.transpose()? {
+                    Some(read) => refuse_unread_fields(value, &read, &path)?,
+                    None => refuse_unread_step_fields(value, &path)?,
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn invalid(detail: impl Into<String>) -> DagMlError {
     DagMlError::CampaignValidation(detail.into())
 }
@@ -164,6 +331,17 @@ pub fn compile_training_request(
     recipe: &DslTrainingRecipe,
     manifests: &[ControllerManifest],
     data: &TrainingDataFacts,
+) -> Result<TrainingRequest> {
+    compile_training_request_with(recipe, manifests, data, &mut |_| Ok(()))
+}
+
+/// [`compile_training_request`] with the operators of every survivor, and its
+/// split controller, submitted to `admit` in pipeline order.
+pub fn compile_training_request_with(
+    recipe: &DslTrainingRecipe,
+    manifests: &[ControllerManifest],
+    data: &TrainingDataFacts,
+    admit: &mut AdmitOperator<'_>,
 ) -> Result<TrainingRequest> {
     if recipe.schema != DSL_TRAINING_RECIPE_SCHEMA {
         return Err(refuse(
@@ -188,7 +366,13 @@ pub fn compile_training_request(
         } else {
             format!("survivor[{}]", variant.index)
         };
-        survivors.push(lower_survivor(&variant.value, &registry, data, &path)?);
+        survivors.push(lower_survivor(
+            &variant.value,
+            &registry,
+            data,
+            &path,
+            admit,
+        )?);
     }
     let sweep = survivors.len() > 1;
     let spec = join_survivors(survivors, &registry, data)?;
@@ -221,8 +405,9 @@ pub fn compile_training_request(
         terminal_model(&compiled.graph, "dsl")?
     };
 
+    // The admitted pipelines, not their spelling, identify the recipe.
     let recipe_hash = stable_json_fingerprint(&serde_json::json!({
-        "template": page.fingerprint, "selection": recipe.selection, "refit": recipe.refit,
+        "pipelines": spec, "selection": recipe.selection, "refit": recipe.refit,
     }))?;
     let suffix = format!(
         "{}.{}",
@@ -250,7 +435,6 @@ pub fn compile_training_request(
         &campaign.leakage_policy,
         dependent,
         &sample_ids,
-        &registry,
         data,
     )?);
     let mut identities = Vec::new();
@@ -287,11 +471,19 @@ pub fn compile_training_request(
         );
     }
     campaign.metadata.insert(
+        DSL_TRAINING_RECIPE_METADATA_KEY.into(),
+        recipe.signed_value()?,
+    );
+    campaign.metadata.insert(
         DSL_SURVIVORS_METADATA_KEY.into(),
         serde_json::json!({
             "profile": page.profile, "seed": page.seed, "entropy": page.entropy,
-            "template_fingerprint": page.fingerprint, "total_count": page.total_count,
-            "choices": page.variants.iter().map(|variant| &variant.choices).collect::<Vec<_>>(),
+            "total_count": page.total_count,
+            "choices": page
+                .variants
+                .iter()
+                .map(|variant| Ok(whole_numbers(serde_json::to_value(&variant.choices)?)))
+                .collect::<Result<Vec<_>>>()?,
         }),
     );
 
@@ -428,6 +620,28 @@ fn admit_data(data: &TrainingDataFacts) -> Result<Vec<SampleId>> {
     Ok(training)
 }
 
+/// Hosts write a whole number as `4` or `4.0`. The recorded recipe and choices
+/// are not executed, so both spellings must give one request.
+fn whole_numbers(value: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::Array(items) => Value::Array(items.into_iter().map(whole_numbers).collect()),
+        Value::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .map(|(key, value)| (key, whole_numbers(value)))
+                .collect(),
+        ),
+        Value::Number(number) => match number.as_f64() {
+            Some(x) if number.is_f64() && x.fract() == 0.0 && x.abs() <= 2f64.powi(53) => {
+                Value::from(x as i64)
+            }
+            _ => Value::Number(number),
+        },
+        other => other,
+    }
+}
+
 fn expand(recipe: &DslTrainingRecipe) -> Result<TemplatePage> {
     let options = &recipe.generation;
     let compile = |entropy| {
@@ -477,11 +691,36 @@ fn lower_survivor(
     registry: &ControllerRegistry,
     data: &TrainingDataFacts,
     path: &str,
+    admit: &mut AdmitOperator<'_>,
 ) -> Result<PipelineDslSpec> {
     let raw = serde_json::to_value(value)?;
-    let mut spec = parse_pipeline_dsl_json(&serde_json::to_vec(&raw)?)?;
+    let bytes = serde_json::to_vec(&raw)?;
+    let (parsed, warnings) =
+        collect_compat_dsl_warnings(|| parse_pipeline_dsl_json_in_written_order(&bytes));
+    let mut spec = parsed?;
+    if let Some([at, key, effect]) = warnings.first() {
+        return Err(refuse(&format!("{path}.{at}"), key, effect.as_str()));
+    }
     let canonical = serde_json::from_value::<PipelineDslSpec>(raw.clone())
         .is_ok_and(|parsed| validate_pipeline_dsl(&parsed).is_ok());
+    if canonical {
+        refuse_unread_fields(&raw, &serde_json::to_value(&spec)?, path)?;
+    } else {
+        refuse_unread_step_fields(&raw, path)?;
+    }
+    // Given folds leave no split controller to read these keys as its parameters.
+    if let Some(split) = &spec.split_invocation {
+        if split.fold_set.is_some() {
+            let path = format!("{path}.split");
+            for (key, _, _) in UNWRITTEN_SPLIT_DEFAULTS {
+                if let Some(value) = split.params.get(key) {
+                    if !is_unwritten_default(&path, key, value) {
+                        return Err(refuse_unread_field(&path, key, value));
+                    }
+                }
+            }
+        }
+    }
     for (key, present) in [
         ("generation_strategy", spec.generation_strategy.is_some()),
         ("max_variants", spec.max_variants.is_some()),
@@ -518,8 +757,10 @@ fn lower_survivor(
             ));
         }
     }
-    bind_operators(&mut spec.steps, registry, path)?;
-    let spec = resolve_pipeline_dsl_minimal_aliases(&spec, registry)?;
+    for_each_operator(&mut spec.steps, path, &mut |path, _, step| {
+        bind_operator(step.operator, step.params, step.inferred, registry, path)
+    })?;
+    let mut spec = resolve_pipeline_dsl_minimal_aliases(&spec, registry)?;
     refuse_unsupported_steps(&spec.steps, path)?;
     if spec
         .split_invocation
@@ -534,6 +775,29 @@ fn lower_survivor(
             "a split controller reads the raw input; declare the split before every other step",
         ));
     }
+    if let Some(split) = &mut spec.split_invocation {
+        if split.fold_set.is_none() {
+            let operator = bind_split_controller(split, registry)?;
+            admit(DslOperatorBinding {
+                path: &format!("{path}.split"),
+                kind: NodeKind::Split,
+                operator: &operator,
+                params: &mut split.params,
+                augmentation_policy: None,
+            })?;
+        }
+    }
+    for_each_operator(&mut spec.steps, path, &mut |path, kind, step| {
+        admit(DslOperatorBinding {
+            path,
+            kind,
+            operator: step.operator,
+            params: step.params,
+            augmentation_policy: step
+                .shape
+                .and_then(|shape| shape.augmentation_policy.as_ref()),
+        })
+    })?;
     Ok(spec)
 }
 
@@ -555,16 +819,31 @@ fn split_reads_raw_input(raw: &serde_json::Value) -> bool {
         .is_none_or(|prefix| prefix.steps.is_empty())
 }
 
-/// Bind every operator to its controller reference. A registered namespaced
-/// reference `<namespace>:<id>` becomes a plain string, the only form that the
-/// registry resolves exactly, with its parameters and `<id>` on the node.
-fn bind_operators(
+/// The parts of an operator step that a controller owner reads or changes.
+struct OperatorParts<'a> {
+    operator: &'a mut serde_json::Value,
+    params: &'a mut BTreeMap<String, serde_json::Value>,
+    shape: Option<&'a PipelineDslShapePlan>,
+    inferred: bool,
+}
+
+/// Visit every operator in pipeline order, with its path and node kind.
+fn for_each_operator(
     steps: &mut [PipelineDslStep],
-    registry: &ControllerRegistry,
     path: &str,
+    visit: &mut dyn FnMut(&str, NodeKind, OperatorParts<'_>) -> Result<()>,
 ) -> Result<()> {
+    fn parts(step: &mut PipelineDslOperatorStep) -> OperatorParts<'_> {
+        OperatorParts {
+            inferred: is_minimal_operator_alias(step),
+            operator: &mut step.operator,
+            params: &mut step.params,
+            shape: step.shape.as_ref(),
+        }
+    }
     for (index, step) in steps.iter_mut().enumerate() {
         let path = format!("{path}.steps[{index}]");
+        let kind = operator_step_node_kind(step).map(|(kind, _)| kind);
         match step {
             PipelineDslStep::Transform(step)
             | PipelineDslStep::YTransform(step)
@@ -579,40 +858,34 @@ fn bind_operators(
             | PipelineDslStep::Model(step)
             | PipelineDslStep::Tuner(step)
             | PipelineDslStep::Chart(step) => {
-                let inferred = is_minimal_operator_alias(step);
-                bind_operator(
-                    &mut step.operator,
-                    &mut step.params,
-                    inferred,
-                    registry,
-                    &path,
-                )?;
+                let kind = kind.ok_or_else(|| invalid("an operator step has no node kind"))?;
+                visit(&path, kind, parts(step))?;
             }
-            PipelineDslStep::MergeModel(step) => {
-                bind_operator(&mut step.operator, &mut step.params, false, registry, &path)?;
-            }
+            PipelineDslStep::MergeModel(step) => visit(
+                &path,
+                NodeKind::Model,
+                OperatorParts {
+                    operator: &mut step.operator,
+                    params: &mut step.params,
+                    shape: step.shape.as_ref(),
+                    inferred: false,
+                },
+            )?,
             PipelineDslStep::ConcatTransform(step) => {
                 for step in step
                     .branches
                     .iter_mut()
                     .flat_map(|branch| &mut branch.steps)
                 {
-                    let inferred = is_minimal_operator_alias(step);
-                    bind_operator(
-                        &mut step.operator,
-                        &mut step.params,
-                        inferred,
-                        registry,
-                        &path,
-                    )?;
+                    visit(&path, NodeKind::Transform, parts(step))?;
                 }
             }
             PipelineDslStep::Branch(step) => {
                 for branch in &mut step.branches {
-                    bind_operators(&mut branch.steps, registry, &path)?;
+                    for_each_operator(&mut branch.steps, &path, visit)?;
                 }
             }
-            PipelineDslStep::Sequential(step) => bind_operators(&mut step.steps, registry, &path)?,
+            PipelineDslStep::Sequential(step) => for_each_operator(&mut step.steps, &path, visit)?,
             PipelineDslStep::Merge(_) | PipelineDslStep::Generator(_) => {}
         }
     }
@@ -634,6 +907,9 @@ fn registered_reference<'a>(registry: &ControllerRegistry, reference: &'a str) -
         .then_some(id)
 }
 
+/// Bind an operator to its controller reference. A registered namespaced
+/// reference `<namespace>:<id>` becomes a plain string, the only form that the
+/// registry resolves exactly, with its parameters and `<id>` on the node.
 fn bind_operator(
     operator: &mut serde_json::Value,
     params: &mut BTreeMap<String, serde_json::Value>,
@@ -846,6 +1122,10 @@ fn join_survivors(
         "by_source_source_order".into(),
         serde_json::json!([data.feature_set_id]),
     );
+    spec.metadata.insert(
+        TRAINING_TIE_BREAK_KEY.into(),
+        serde_json::json!(TRAINING_TIE_BREAK_ORDINAL),
+    );
     spec.steps = vec![PipelineDslStep::Generator(PipelineDslGeneratorStep {
         id: NodeId::new(SURVIVOR_GENERATOR_ID)?,
         mode: PipelineDslGeneratorMode::Or,
@@ -901,13 +1181,12 @@ fn keep_blocks_together(policy: &mut LeakageUnitPolicy, relations: &SampleRelati
 }
 
 /// The campaign split: the DSL split, the declared folds or two folds that
-/// alternate over the caller's sample order.
+/// alternate over the relations, the order that a split controller receives.
 fn split_invocation(
     declared: Option<&SplitInvocation>,
     policy: &LeakageUnitPolicy,
     dependent: bool,
     sample_ids: &[SampleId],
-    registry: &ControllerRegistry,
     data: &TrainingDataFacts,
 ) -> Result<SplitInvocation> {
     if let Some(split) = declared {
@@ -924,21 +1203,6 @@ fn split_invocation(
         } else if dependent {
             keep_blocks_together(&mut split.leakage_policy, &data.relations);
         }
-        if split.fold_set.is_none() {
-            // The split controller receives the rows in relation order.
-            let relation_order = data.relations.records.iter();
-            if !relation_order
-                .map(|record| &record.sample_id)
-                .eq(sample_ids)
-            {
-                return Err(refuse(
-                    "dsl",
-                    "split",
-                    "the relations are not in the caller's sample order, so the splitter would draw other folds",
-                ));
-            }
-            bind_split_controller(&mut split, registry)?;
-        }
         return Ok(split);
     }
     let (id, fold_set) = if !data.declared_folds.is_empty() {
@@ -953,12 +1217,16 @@ fn split_invocation(
             "grouped or derived samples need declared folds or a split that keeps them together",
         ));
     } else {
+        let records = data.relations.records.iter();
+        let relation_order = records
+            .map(|record| record.sample_id.clone())
+            .collect::<Vec<_>>();
         let folds = KFoldSpec {
             n_splits: 2,
             shuffle: false,
             seed: None,
         }
-        .split_in_input_order("split:alternating-two-fold", sample_ids)?;
+        .split_in_input_order("split:alternating-two-fold", &relation_order)?;
         ("split:alternating-two-fold", folds)
     };
     Ok(SplitInvocation {
@@ -1022,11 +1290,15 @@ fn declared_fold_set(
     })
 }
 
-/// Resolve a split step to its registered controller. DAG-ML computes the fold
-/// set later, from the row indices that this controller returns.
-fn bind_split_controller(split: &mut SplitInvocation, registry: &ControllerRegistry) -> Result<()> {
-    if split.controller_id.is_some() {
-        return Ok(());
+/// Resolve a split step to its registered controller and return its reference.
+/// DAG-ML computes the fold set later, from the row indices that this
+/// controller returns.
+fn bind_split_controller(
+    split: &mut SplitInvocation,
+    registry: &ControllerRegistry,
+) -> Result<serde_json::Value> {
+    if let Some(controller) = &split.controller_id {
+        return Ok(serde_json::json!(controller));
     }
     let reference = ["class", "ref", "type", "kind"]
         .into_iter()
@@ -1064,7 +1336,7 @@ fn bind_split_controller(split: &mut SplitInvocation, registry: &ControllerRegis
     {
         split.id = CONTROLLER_SPLIT_ID.to_string();
     }
-    Ok(())
+    Ok(serde_json::json!(reference))
 }
 
 /// Data inputs that no edge feeds: they read the bound feature set.

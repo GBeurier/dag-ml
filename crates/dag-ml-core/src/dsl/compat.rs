@@ -41,6 +41,8 @@ pub(crate) struct CompatDslLowerer {
     generator_counter: usize,
     split_invocation: Option<SplitInvocation>,
     metadata: BTreeMap<String, serde_json::Value>,
+    /// Named branches keep their written order instead of the order of their names.
+    written_branch_order: bool,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CompatPlainOperatorKind {
@@ -51,6 +53,13 @@ pub(crate) enum CompatPlainOperatorKind {
     Chart,
 }
 impl CompatDslLowerer {
+    pub(crate) fn in_written_branch_order() -> Self {
+        Self {
+            written_branch_order: true,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn lower_root(mut self, value: &serde_json::Value) -> Result<PipelineDslSpec> {
         let root = value.as_object();
         let pipeline = match value {
@@ -146,7 +155,7 @@ impl CompatDslLowerer {
         nest_consecutive_branches(&mut canonical_values);
         name_merged_branch_positions(&mut canonical_values);
         for value in &mut canonical_values {
-            value.sort_all_objects();
+            sort_objects(value, self.written_branch_order);
         }
         let values = canonical_values.as_slice();
         let mut lowered = Vec::new();
@@ -881,7 +890,7 @@ impl CompatDslLowerer {
             (matches!(
                 merge.mode.as_str(),
                 "predictions" | "predictions_plus_original"
-            ) || (merge.mode == "all" && branch.is_none()))
+            ) || merge.reads_undivided_data)
                 && is_compat_model_value(&values[*next])
         });
         if let Some(next) = next_model {

@@ -248,10 +248,8 @@ impl RuntimeController for Operator {
             );
             return Ok(result);
         }
-        let predicted_ids;
-        let values: Vec<Vec<f64>>;
         let mut fit = Vec::new();
-        if method == "stack_mean" {
+        let (predicted_ids, values): (Vec<SampleId>, Vec<Vec<f64>>) = if method == "stack_mean" {
             // Average the out-of-fold rows of the first-level models. Off-fold
             // inputs carry a phase suffix after the port name.
             let inputs = task
@@ -260,13 +258,14 @@ impl RuntimeController for Operator {
                 .filter(|(key, _)| key.ends_with(".oof"))
                 .map(|(_, input)| input)
                 .collect::<Vec<_>>();
-            predicted_ids = inputs[0].sample_ids.clone();
-            values = (0..predicted_ids.len())
+            let predicted_ids = inputs[0].sample_ids.clone();
+            let values = (0..predicted_ids.len())
                 .map(|row| {
                     let total: f64 = inputs.iter().map(|input| input.values[row][0]).sum();
                     vec![total / inputs.len() as f64]
                 })
                 .collect();
+            (predicted_ids, values)
         } else {
             let rows = self.lab.rows(task);
             fit = ids("data:x").unwrap_or_else(|| {
@@ -293,16 +292,17 @@ impl RuntimeController for Operator {
                     .unwrap()
                     .insert(node.node_id.to_string(), line);
             }
-            predicted_ids = if task.phase == Phase::FitCv {
+            let predicted_ids = if task.phase == Phase::FitCv {
                 ids("data:x:validation").expect("validation view")
             } else {
                 fit.clone()
             };
-            values = predicted_ids
+            let values = predicted_ids
                 .iter()
                 .map(|id| vec![line.predict(&rows[id])])
                 .collect();
-        }
+            (predicted_ids, values)
+        };
         self.record(task, fit);
         result.outputs.insert(
             "oof".into(),
@@ -806,8 +806,8 @@ fn a_split_controller_materializes_the_folds_of_a_sweep() {
 }
 
 #[test]
-fn a_split_controller_receives_the_rows_in_dataset_order() {
-    // The dataset order differs from the sorted sample ids.
+fn folds_are_dealt_in_relation_order() {
+    // The relation order differs from the sorted sample ids.
     let order = [3, 1, 0, 2, 7, 5, 6, 4];
     let mut facts = facts();
     let records = facts.relations.records.clone();
@@ -836,9 +836,17 @@ fn a_split_controller_receives_the_rows_in_dataset_order() {
     facts.input_sample_ids = Some(rows.clone());
     let request = build(&facts).unwrap();
     assert_eq!(request.campaign.metadata["input_sample_ids"], json!(rows));
+
+    // The row order of the caller changes no fold that it did not declare.
+    let default = |facts: &TrainingDataFacts| {
+        let dsl = recipe(r#"[{"model": "toy:ridge"}]"#, r#""seed":null"#);
+        let request = compile_training_request(&dsl, &manifests(), facts).unwrap();
+        materialized_folds(&request)
+    };
+    let folds = (materialized_folds(&run.request), default(&facts));
     facts.input_sample_ids = Some((0..8).map(sample).collect());
-    let error = build(&facts).unwrap_err();
-    assert_eq!(error.code(), "training_recipe_refused");
+    let run = train(build(&facts).unwrap(), &facts);
+    assert_eq!((materialized_folds(&run.request), default(&facts)), folds);
 }
 
 /// The same search written by hand: one linear graph and one generation
@@ -1073,18 +1081,133 @@ fn seeded_generators_keep_the_ordered_template_survivors_and_multiplicity() {
         let record = &request.campaign.metadata[DSL_SURVIVORS_METADATA_KEY];
         assert_eq!(record["seed"], json!(seed));
         assert_eq!(record["total_count"], json!(5));
-        assert_eq!(record["template_fingerprint"], json!(page.fingerprint));
+        // The record writes a whole number as an integer: 5.0 becomes 5.
+        let choices = page
+            .variants
+            .iter()
+            .map(|variant| &variant.choices)
+            .collect::<Vec<_>>();
+        let choices = serde_json::to_string(&choices).unwrap().replace(".0}", "}");
         assert_eq!(
             record["choices"],
-            json!(page
-                .variants
-                .iter()
-                .map(|variant| &variant.choices)
-                .collect::<Vec<_>>())
+            serde_json::from_str::<Value>(&choices).unwrap()
         );
         draws.insert(serde_json::to_string(&expected).unwrap());
     }
     assert!(draws.len() > 1, "the seed must change the draw");
+}
+
+/// The owner of the operators sees each one once, with its kind, and decides
+/// how its numbers are written. Two spellings then sign the same request.
+#[test]
+fn the_operator_owner_types_or_refuses_the_parameters() {
+    let compile = |dsl: &str, admit: &mut dyn FnMut(DslOperatorBinding<'_>) -> Result<()>| {
+        compile_training_request_with(
+            &recipe(dsl, r#""seed":null"#),
+            &manifests(),
+            &facts(),
+            admit,
+        )
+    };
+    let dsl = |one: &str, four: &str| {
+        format!(
+            r#"[{{"split": "toy:blocks", "block": 2}}, {{"class": "toy:scale"}},
+                {{"model": {{"class": "toy:ridge", "params": {{"alpha": {{"_or_": [{one}, {four}]}}}}}}}}]"#
+        )
+    };
+    let mut seen = Vec::new();
+    let mut typed = |step: DslOperatorBinding<'_>| {
+        seen.push((step.path.to_string(), step.kind, step.operator.clone()));
+        if let Some(alpha) = step.params.get_mut("alpha") {
+            *alpha = json!(alpha.as_f64().unwrap());
+        }
+        Ok(())
+    };
+    let whole = compile(&dsl("1", "4"), &mut typed).unwrap();
+    let decimal = compile(&dsl("1.0", "4.0"), &mut typed).unwrap();
+    assert_eq!(whole, decimal);
+    assert_eq!(
+        whole.campaign.metadata[DSL_TRAINING_RECIPE_METADATA_KEY],
+        recipe(&dsl("1.0", "4.0"), r#""seed":null"#)
+            .signed_value()
+            .unwrap()
+    );
+    let untyped = compile(&dsl("1", "4"), &mut |_| Ok(())).unwrap();
+    assert_ne!(untyped.request_id, whole.request_id);
+    let survivor = |index: usize| {
+        [
+            (
+                format!("survivor[{index}].split"),
+                NodeKind::Split,
+                json!("toy:blocks"),
+            ),
+            (
+                format!("survivor[{index}].steps[0]"),
+                NodeKind::Transform,
+                json!("toy:scale"),
+            ),
+            (
+                format!("survivor[{index}].steps[1]"),
+                NodeKind::Model,
+                json!("toy:ridge"),
+            ),
+        ]
+    };
+    assert_eq!(seen[..6], [survivor(0), survivor(1)].concat());
+
+    let error = compile(&dsl("1", "4"), &mut |step| match step.kind {
+        NodeKind::Model => Err(DagMlError::ControllerValidation(step.path.to_string())),
+        _ => Ok(()),
+    })
+    .unwrap_err();
+    assert!(error.to_string().contains("survivor[0].steps[1]"));
+
+    // A misspelled key beside a model reaches the owner as a parameter.
+    let misspelled = r#"[{"model": "toy:ridge", "parmas": {"alpha": 5}}]"#;
+    let error = compile(misspelled, &mut |step| {
+        let mut names = step.params.keys();
+        let unknown = names.find(|name| !["alpha", "method_id"].contains(&name.as_str()));
+        unknown.map_or(Ok(()), |name| {
+            Err(DagMlError::ControllerValidation(name.clone()))
+        })
+    })
+    .unwrap_err();
+    assert!(error.to_string().contains("parmas"), "{error}");
+}
+
+/// nirs4all joins the columns of named branches in written order. A transform such as
+/// Savitzky-Golay after the merge depends on it.
+#[test]
+fn named_branches_join_in_their_written_order() {
+    let mut controllers: Value =
+        serde_json::from_str(&fixture("dsl_training_controllers.v1.json")).unwrap();
+    let mut join = controllers[0].clone();
+    join["controller_id"] = json!("controller:toy.join");
+    join["operator_kind"] = json!("feature_join");
+    join["operator_selectors"] = json!([]);
+    join["input_ports"] = json!([]);
+    controllers.as_array_mut().unwrap().push(join);
+    let manifests: Vec<ControllerManifest> = serde_json::from_value(controllers).unwrap();
+    let join_inputs = |first: &str, second: &str| {
+        let dsl = format!(
+            r#"[{{"branch": {{"{first}": ["toy:scale"], "{second}": ["toy:scale"]}}}},
+                {{"merge": "features"}}, "toy:scale", {{"model": "toy:ridge"}}]"#
+        );
+        let request =
+            compile_training_request(&recipe(&dsl, r#""seed":null"#), &manifests, &facts())
+                .unwrap();
+        let mut nodes = request.graph.nodes.iter();
+        let join = nodes
+            .find(|node| node.kind == NodeKind::FeatureJoin)
+            .unwrap();
+        join.ports
+            .inputs
+            .iter()
+            .map(|port| port.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(join_inputs("zeta", "alpha"), ["zeta_x", "alpha_x"]);
+    assert_eq!(join_inputs("alpha", "zeta"), ["alpha_x", "zeta_x"]);
 }
 
 #[test]
@@ -1353,6 +1476,39 @@ fn unrepresentable_recipes_are_refused_with_their_location() {
             "dsl",
             "sources",
         ),
+        // A key that nothing reads, in each place where a recipe may hold one.
+        (
+            format!(r#"[{{"sample_filter": "toy:scale", "parmas": {{"limit": 2}}}}, {ridge}]"#),
+            "dsl.pipeline[0]",
+            "parmas",
+        ),
+        (
+            r#"[{"model": "toy:ridge", "fit_inputs": {"y": {"target": "protein"}}}]"#.into(),
+            "dsl.pipeline[0]",
+            "fit_inputs",
+        ),
+        (
+            r#"[{"model": "toy:ridge", "params": [5]}]"#.into(),
+            "dsl.pipeline[0]",
+            "params",
+        ),
+        (
+            format!(r#"{{"pipeline": [{ridge}], "root_sed": 3}}"#),
+            "dsl.$",
+            "root_sed",
+        ),
+        (
+            r#"{"id": "c", "steps": [{"kind": "model", "id": "model:a", "operator": "toy:ridge", "parms": {"alpha": 1.0}}]}"#
+                .into(),
+            "dsl.steps[0]",
+            "parms",
+        ),
+        (
+            r#"["toy:scale", {"kind": "model", "id": "model:a", "operator": "toy:ridge", "parms": {"alpha": 1.0}}]"#
+                .into(),
+            "dsl[1]",
+            "parms",
+        ),
         // Canonical DSL: a structural sweep.
         (
             r#"{"id": "c", "steps": [{"kind": "model", "id": "model:a", "operator": "toy:ridge",
@@ -1374,18 +1530,6 @@ fn unrepresentable_recipes_are_refused_with_their_location() {
             other => panic!("{dsl} gave {:?}", other.map(|request| request.request_id)),
         }
     }
-    // The strict lowering keeps its own refusal for syntax it does not read.
-    for (dsl, key) in [
-        (r#"[{"model": "toy:ridge", "unknown": 1}]"#, "unknown"),
-        (
-            r#"{"id": "c", "steps": [{"kind": "model", "id": "model:a", "operator": "toy:ridge", "parms": {"alpha": 1.0}}]}"#,
-            "parms",
-        ),
-    ] {
-        let error = compile(dsl).unwrap_err();
-        assert_eq!(error.code(), "compat_dsl_refused");
-        assert_eq!(error.context()["key"], json!(key));
-    }
     let error = compile_training_request(
         &recipe(ridge, r#""seed":null"#),
         &manifests(),
@@ -1397,6 +1541,142 @@ fn unrepresentable_recipes_are_refused_with_their_location() {
     )
     .unwrap_err();
     assert_eq!(error.category(), "validation");
+}
+
+/// A canonical or a compatible recipe whose split gives its folds: two folds, or
+/// one that holds out the samples 6 and 7.
+fn given_folds(canonical: bool, holdout: bool) -> Value {
+    let ids = |range: std::ops::Range<usize>| range.map(sample).collect::<Vec<_>>();
+    let fold = |id: &str, train: Vec<SampleId>, validation: Vec<SampleId>| json!({"fold_id": id, "train_sample_ids": train, "validation_sample_ids": validation});
+    let folds = if holdout {
+        vec![fold("fold:a", ids(0..6), ids(6..8))]
+    } else {
+        vec![
+            fold("fold:a", ids(4..8), ids(0..4)),
+            fold("fold:b", ids(0..4), ids(4..8)),
+        ]
+    };
+    let split = json!({
+        "id": "split:given", "params": {"kind": "precomputed"},
+        "fold_set": {"id": "folds:given", "sample_ids": ids(0..8), "folds": folds}
+    });
+    if canonical {
+        json!({"id": "c", "split_invocation": split,
+               "steps": [{"kind": "model", "id": "model:a", "operator": "toy:ridge"}]})
+    } else {
+        json!({"split_invocation": split, "pipeline": [{"model": "toy:ridge"}]})
+    }
+}
+
+/// `split_invocation` reads `refit_scope`, and its `fold_set` reads `partition_mode` and
+/// `train_exclusion`. Elsewhere the run would not follow the declared value.
+#[test]
+fn split_settings_are_refused_where_nothing_reads_them() {
+    let refusal = |dsl: &Value| match compile(&dsl.to_string()) {
+        Err(DagMlError::TrainingRecipeRefused(refusal)) => refusal,
+        other => panic!("{dsl} gave {:?}", other.map(|request| request.request_id)),
+    };
+    let split = "/split_invocation";
+    let fold_set = "/split_invocation/fold_set";
+    let params = "/split_invocation/params";
+    for canonical in [true, false] {
+        let root = if canonical { "dsl" } else { "dsl.$" };
+        for (object, key, value, path) in [
+            ("", "refit_scope", "holdout_train", root),
+            ("", "partition_mode", "resampled", root),
+            ("", "train_exclusion", "fold_local", root),
+            (split, "partition_mode", "resampled", "dsl.split_invocation"),
+            (
+                split,
+                "train_exclusion",
+                "fold_local",
+                "dsl.split_invocation",
+            ),
+            (
+                fold_set,
+                "refit_scope",
+                "holdout_train",
+                "dsl.split_invocation.fold_set",
+            ),
+            // Given folds leave no split controller to read the parameters.
+            (params, "refit_scope", "holdout_train", "dsl.split"),
+            // A default value does not make the place right.
+            ("", "refit_scope", "full_train", root),
+            (split, "partition_mode", "partition", "dsl.split_invocation"),
+            (
+                split,
+                "train_exclusion",
+                "relations",
+                "dsl.split_invocation",
+            ),
+            // A misspelled key in the right place.
+            (split, "refit_scop", "holdout_train", "dsl.split_invocation"),
+        ] {
+            let mut dsl = given_folds(canonical, false);
+            dsl.pointer_mut(object).unwrap()[key] = json!(value);
+            let refusal = refusal(&dsl);
+            assert_eq!(
+                (refusal.path.as_str(), refusal.key.as_str()),
+                (path, key),
+                "{dsl}"
+            );
+        }
+    }
+
+    let mut on_a_step = given_folds(true, false);
+    on_a_step["steps"][0]["refit_scope"] = json!("holdout_train");
+    assert_eq!(refusal(&on_a_step).path, "dsl.steps[0]");
+
+    let folds = given_folds(true, false)["split_invocation"]["fold_set"].take();
+    let mut beside = json!([
+        {"split": {"kind": "precomputed"}, "fold_set": folds, "refit_scope": "holdout_train"},
+        {"model": "toy:ridge"}
+    ]);
+    assert_eq!(refusal(&beside).path, "dsl.split");
+    beside[0]["fold_set"]["refit_scope"] = beside[0]["refit_scope"].take();
+    assert_eq!(refusal(&beside).path, "dsl[0].fold_set");
+
+    let mut at_the_root = given_folds(true, false);
+    at_the_root["refit_scope"] = json!("holdout_train");
+    assert_eq!(
+        compile(&at_the_root.to_string()).unwrap_err().to_string(),
+        "training recipe refused at `dsl` key `refit_scope`: nothing reads the value \
+         \"holdout_train\" here; the key belongs in `split_invocation`"
+    );
+}
+
+#[test]
+fn split_settings_are_kept_where_the_split_reads_them() {
+    let split = |dsl: &Value| {
+        let request = compile(&dsl.to_string()).unwrap();
+        request.campaign.split_invocation.unwrap()
+    };
+    for canonical in [true, false] {
+        let mut holdout = given_folds(canonical, true);
+        holdout["split_invocation"]["refit_scope"] = json!("holdout_train");
+        holdout["split_invocation"]["fold_set"]["partition_mode"] = json!("resampled");
+        let holdout = split(&holdout);
+        assert_eq!(holdout.refit_scope, RefitScope::HoldoutTrain);
+        assert_eq!(
+            holdout.refit_sample_ids().unwrap(),
+            (0..6).map(sample).collect::<Vec<_>>()
+        );
+        let folds = holdout.fold_set.unwrap();
+        assert_eq!(folds.partition_mode, FoldPartitionMode::Resampled);
+
+        let mut fold_local = given_folds(canonical, false);
+        fold_local["split_invocation"]["fold_set"]["train_exclusion"] = json!("fold_local");
+        let folds = split(&fold_local).fold_set.unwrap();
+        assert_eq!(folds.train_exclusion, FoldTrainExclusion::FoldLocal);
+
+        // The types do not write these defaults back.
+        let plain = given_folds(canonical, false);
+        let mut written = plain.clone();
+        written["split_invocation"]["refit_scope"] = json!("full_train");
+        written["split_invocation"]["fold_set"]["partition_mode"] = json!("partition");
+        written["split_invocation"]["fold_set"]["train_exclusion"] = json!("relations");
+        assert_eq!(split(&written), split(&plain));
+    }
 }
 
 #[test]

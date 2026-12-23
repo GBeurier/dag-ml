@@ -843,7 +843,8 @@ pub(crate) fn compat_augmentation_shape(
     })
 }
 /// A `merge` step, read with the structure rules of nirs4all 1.10.0: `all` joins the features and
-/// the predictions of the branches, and the original data only on request.
+/// the predictions of the branches, and the original data only on request. Branches that change
+/// no column make no features: `all` then reads the predictions and the original data.
 pub(crate) struct CompatMerge {
     pub(crate) mode: String,
     pub(crate) output_as: PipelineDslMergeOutput,
@@ -852,6 +853,8 @@ pub(crate) struct CompatMerge {
     pub(crate) selectors: Vec<PipelineDslMergeSelector>,
     /// Branches whose features are read; empty means every branch.
     pub(crate) feature_branches: Vec<String>,
+    /// An `all` merge without branch features.
+    pub(crate) reads_undivided_data: bool,
 }
 /// Read the merge declared by `object`. `branch` is the branch step that it closes and `followed`
 /// tells whether another step reads its output.
@@ -977,7 +980,14 @@ pub(crate) fn compat_merge(
         .transpose()?
         .flatten()
         .unwrap_or_default();
-    if feature_branches.is_empty() && reads_features && inner.contains_key("predictions") {
+    let reads_undivided_data = mode == "all"
+        && feature_branches.is_empty()
+        && branch.is_none_or(|step| !branches_make_features(step));
+    if feature_branches.is_empty()
+        && reads_features
+        && !reads_undivided_data
+        && inner.contains_key("predictions")
+    {
         if let (false, Some(branch)) = (selectors.is_empty(), branch) {
             // Name every branch, so that the selectors restrict the predictions only.
             feature_branches = branch.branches.iter().map(|body| body.id.clone()).collect();
@@ -998,14 +1008,13 @@ pub(crate) fn compat_merge(
             &["include_original_data", "include_original"],
             path,
         )?
-        // Without a branch step there are no branch features: `all` then reads the predictions
-        // and the original data.
-        .unwrap_or(mode == "predictions_plus_original" || (mode == "all" && branch.is_none())),
+        .unwrap_or(mode == "predictions_plus_original" || reads_undivided_data),
         on_missing: compat_merge_field(object, inner, &["on_missing"], path)?,
         mode,
         output_as,
         selectors,
         feature_branches,
+        reads_undivided_data,
     })
 }
 /// `true` and `auto` take the merge that fits the branch step.
@@ -1212,8 +1221,35 @@ fn contains_generator(value: &serde_json::Value) -> bool {
         _ => false,
     }
 }
+/// Sort the keys of every object. With `written_branch_order`, the names in a `branch` mapping keep
+/// their order, which is the order of the joined columns.
+pub(crate) fn sort_objects(value: &mut serde_json::Value, written_branch_order: bool) {
+    match value {
+        serde_json::Value::Array(values) => {
+            for value in values {
+                sort_objects(value, written_branch_order);
+            }
+        }
+        serde_json::Value::Object(object) => {
+            object.sort_keys();
+            for (key, value) in object.iter_mut() {
+                match value {
+                    serde_json::Value::Object(branches)
+                        if written_branch_order && key == "branch" =>
+                    {
+                        for body in branches.values_mut() {
+                            sort_objects(body, written_branch_order);
+                        }
+                    }
+                    value => sort_objects(value, written_branch_order),
+                }
+            }
+        }
+        _ => {}
+    }
+}
 /// Replace the positions in a merge of named branches by the branch names. A position follows the
-/// written order, which the lowering does not keep: it sorts the keys of every object.
+/// written order, which the lowering may not keep: see [`sort_objects`].
 pub(crate) fn name_merged_branch_positions(values: &mut [serde_json::Value]) {
     let mut names: Option<Vec<String>> = None;
     for value in values {
@@ -1346,12 +1382,21 @@ fn compat_prediction_selector(
     let reference = object
         .get("branch")
         .ok_or_else(|| DagMlError::GraphValidation(format!("{path} lacks `branch`")))?;
-    let select = object
+    let mut select = object
         .get("select")
         .cloned()
         .unwrap_or_else(|| "all".into());
     if select.is_array() {
         return refuse("select", "the structural lowering cannot resolve model names; use `selectors` with `{\"models\": [node ids]}`");
+    }
+    let branch_id = compat_merge_branch(reference, branch, path)?;
+    let top_k = select.get("top_k").and_then(serde_json::Value::as_u64);
+    let models = branch
+        .and_then(|step| step.branches.iter().find(|body| body.id == branch_id))
+        .map_or(0, |body| prediction_count(&body.steps));
+    if models > 0 && top_k.is_some_and(|top_k| top_k > models as u64) {
+        emit_compat_dsl_warning(path, "select", "the branch has fewer models: all are read");
+        select = "all".into();
     }
     let mut metric: Option<String> = optional_object_field(object, "metric")?;
     if let Some(weight_metric) = optional_object_field::<String>(object, "weight_metric")? {
@@ -1376,7 +1421,7 @@ fn compat_prediction_selector(
     };
     Ok(PipelineDslMergeSelector {
         input_name: None,
-        branch: Some(compat_merge_branch(reference, branch, path)?),
+        branch: Some(branch_id),
         model: None,
         select: Some(select),
         metric,
@@ -1543,6 +1588,65 @@ pub(crate) fn step_has_prediction(step: &PipelineDslStep) -> bool {
         PipelineDslStep::Sequential(step) => step.steps.iter().any(step_has_prediction),
         _ => false,
     }
+}
+/// True when these steps change the columns that their branch hands to a merge.
+fn make_features(steps: &[PipelineDslStep]) -> bool {
+    steps.iter().enumerate().any(|(index, step)| match step {
+        // These read the data, or change its targets, tags or rows. A generator ends in models: it
+        // hands on their predictions and the data that it received.
+        PipelineDslStep::Model(_)
+        | PipelineDslStep::Tuner(_)
+        | PipelineDslStep::MergeModel(_)
+        | PipelineDslStep::Generator(_)
+        | PipelineDslStep::Chart(_)
+        | PipelineDslStep::YTransform(_)
+        | PipelineDslStep::Tag(_)
+        | PipelineDslStep::Exclude(_)
+        | PipelineDslStep::Filter(_)
+        | PipelineDslStep::SampleFilter(_)
+        | PipelineDslStep::SampleAugmentation(_) => false,
+        PipelineDslStep::Transform(_)
+        | PipelineDslStep::Augmentation(_)
+        | PipelineDslStep::FeatureAugmentation(_)
+        | PipelineDslStep::DataGeneration(_)
+        | PipelineDslStep::ConcatTransform(_) => true,
+        // The merge that closes inner branches decides what they hand on.
+        PipelineDslStep::Branch(step) => {
+            !matches!(
+                steps.get(index + 1),
+                Some(PipelineDslStep::Merge(_) | PipelineDslStep::MergeModel(_))
+            ) && branches_make_features(step)
+        }
+        PipelineDslStep::Merge(step) => step.output_as != PipelineDslMergeOutput::Predictions,
+        PipelineDslStep::Sequential(step) => make_features(&step.steps),
+    })
+}
+fn branches_make_features(step: &PipelineDslBranchStep) -> bool {
+    step.branches
+        .iter()
+        .any(|branch| make_features(&branch.steps))
+}
+/// Number of predictions that these steps hand to a following merge.
+fn prediction_count(steps: &[PipelineDslStep]) -> usize {
+    steps.iter().fold(0, |count, step| match step {
+        PipelineDslStep::Model(_) | PipelineDslStep::Tuner(_) => count + 1,
+        PipelineDslStep::MergeModel(_) => 1,
+        PipelineDslStep::Merge(step) => {
+            usize::from(step.output_as == PipelineDslMergeOutput::Predictions)
+        }
+        PipelineDslStep::Branch(step) => step
+            .branches
+            .iter()
+            .fold(count, |sum, branch| sum + prediction_count(&branch.steps)),
+        PipelineDslStep::Generator(step) => {
+            // The compiler reports a generator that cannot expand.
+            let choices = expand_generator_sequences(step).unwrap_or_default();
+            let made = choices.iter().map(|choice| prediction_count(&choice.steps));
+            count + made.sum::<usize>()
+        }
+        PipelineDslStep::Sequential(step) => count + prediction_count(&step.steps),
+        _ => count,
+    })
 }
 pub(crate) fn generator_step_has_prediction(generator: &PipelineDslGeneratorStep) -> bool {
     generator
