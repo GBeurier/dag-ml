@@ -23,7 +23,7 @@ fn validate_identifier(value: &str) -> Result<()> {
     {
         return Err(DagMlError::InvalidIdentifier {
             value: value.to_string(),
-            reason: "identifier contains unsupported characters",
+            reason: "identifier contains unsupported characters: use ASCII letters, digits, `_`, `-`, `.` or `:`",
         });
     }
     Ok(())
