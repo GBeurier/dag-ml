@@ -1,4 +1,4 @@
-//! Single-trial controller for exercising native fold studies without a backend.
+//! Controller for exercising native studies without a backend.
 use dag_ml_core::*;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -28,59 +28,77 @@ impl RuntimeController for DepthTuner {
         _: &RuntimeHpoCampaignTask,
         context: &RuntimeHpoExecutionContext,
     ) -> Result<Box<dyn RuntimeTunerSession>> {
-        let namespace = context.proposal_namespace.as_ref().unwrap();
-        let mut variant = context.base_variant.clone();
-        variant.choices.insert(
-            "native_hpo".into(),
-            GenerationChoice {
-                label: "trial:1".into(),
-                value: json!({"trial_id": 1}),
-                param_overrides: vec![GenerationParamOverride {
-                    node_id: context.target_node_id.clone(),
-                    params: BTreeMap::from([(context.parameter_paths["depth"].clone(), json!(6))]),
-                }],
-                active_subsequence: None,
-            },
-        );
-        variant.variant_id = VariantId::new(format!("hpo:scope:{namespace}:trial:1"))?;
-        variant.fingerprint = stable_json_fingerprint(&(
-            &context.base_variant.fingerprint,
-            namespace,
-            &variant.choices,
-            1,
-        ))?;
+        // Trial 2 repeats the depth of trial 1 and trial 3 has another one.
+        let proposals = (1..=i64::from(context.trial_budget_total))
+            .zip([6, 6, 4])
+            .map(|(trial_id, depth)| {
+                let mut variant = context.base_variant.clone();
+                variant.choices.insert(
+                    "native_hpo".into(),
+                    GenerationChoice {
+                        label: format!("trial:{trial_id}"),
+                        value: json!({"trial_id": trial_id}),
+                        param_overrides: vec![GenerationParamOverride {
+                            node_id: context.target_node_id.clone(),
+                            params: BTreeMap::from([(
+                                context.parameter_paths["depth"].clone(),
+                                json!(depth),
+                            )]),
+                        }],
+                        active_subsequence: None,
+                    },
+                );
+                let base = &context.base_variant.fingerprint;
+                let choices = &variant.choices;
+                let (id, fingerprint) = match &context.proposal_namespace {
+                    Some(namespace) => (
+                        format!("hpo:scope:{namespace}:trial:{trial_id}"),
+                        stable_json_fingerprint(&(base, namespace, choices, trial_id))?,
+                    ),
+                    None => (
+                        format!("hpo:trial:{trial_id}"),
+                        stable_json_fingerprint(&(base, choices, trial_id))?,
+                    ),
+                };
+                variant.variant_id = VariantId::new(id)?;
+                variant.fingerprint = fingerprint;
+                Ok((depth, RuntimeHpoProposal { trial_id, variant }))
+            })
+            .collect::<Result<Vec<_>>>()?;
         Ok(Box::new(DepthSession {
-            proposal: Some(RuntimeHpoProposal {
-                trial_id: 1,
-                variant,
-            }),
+            proposals,
             study: context.study.clone(),
-            score: None,
-            intermediates: vec![],
+            asked: 0,
+            scores: vec![],
+            intermediates: BTreeMap::new(),
         }))
     }
 }
 
 struct DepthSession {
-    proposal: Option<RuntimeHpoProposal>,
+    proposals: Vec<(i64, RuntimeHpoProposal)>,
     study: HpoStudyConfig,
-    score: Option<f64>,
-    intermediates: Vec<HpoIntermediate>,
+    asked: usize,
+    scores: Vec<f64>,
+    intermediates: BTreeMap<i64, Vec<HpoIntermediate>>,
 }
 
 impl RuntimeTunerSession for DepthSession {
     fn trial_history_len(&self) -> Result<u32> {
-        Ok(u32::from(self.proposal.is_none()))
+        Ok(self.asked as u32)
     }
     fn ask(&mut self) -> Result<Option<RuntimeHpoProposal>> {
-        Ok(self.proposal.take())
+        let proposal = self.proposals.get(self.asked).map(|(_, p)| p.clone());
+        self.asked += usize::from(proposal.is_some());
+        Ok(proposal)
     }
     fn report_intermediate(
         &mut self,
         report: RuntimeHpoIntermediate,
     ) -> Result<RuntimeHpoIntermediateOutcome> {
-        self.intermediates.push(HpoIntermediate {
-            sequence: self.intermediates.len() as i64 + 1,
+        let reports = self.intermediates.entry(report.trial_id).or_default();
+        reports.push(HpoIntermediate {
+            sequence: reports.len() as i64 + 1,
             step: report.step,
             score: report.score,
             should_prune: false,
@@ -88,21 +106,26 @@ impl RuntimeTunerSession for DepthSession {
         Ok(RuntimeHpoIntermediateOutcome::Continue)
     }
     fn tell(&mut self, id: i64, terminal: RuntimeHpoTerminal) -> Result<()> {
-        assert_eq!(id, 1);
+        assert_eq!(id, self.scores.len() as i64 + 1);
         let RuntimeHpoTerminal::Completed { score } = terminal else {
             panic!("{terminal:?}")
         };
-        self.score = Some(score);
+        self.scores.push(score);
         Ok(())
     }
+    /// The earliest best trial, like the optimizer of Methods.
     fn incumbent(
         &self,
         variants: &BTreeMap<i64, VariantId>,
     ) -> Result<Option<RuntimeHpoIncumbent>> {
+        let best = (0..self.scores.len())
+            .min_by(|a, b| self.scores[*a].total_cmp(&self.scores[*b]))
+            .unwrap();
+        let trial_id = best as i64 + 1;
         Ok(Some(RuntimeHpoIncumbent {
-            trial_id: 1,
-            variant_id: variants[&1].clone(),
-            score: self.score.unwrap(),
+            trial_id,
+            variant_id: variants[&trial_id].clone(),
+            score: self.scores[best],
             metric: "rmse".into(),
             direction: HpoDirection::Minimize,
         }))
@@ -111,32 +134,41 @@ impl RuntimeTunerSession for DepthSession {
         &self,
         variants: &BTreeMap<i64, VariantId>,
     ) -> Result<Vec<RuntimeHpoTerminalSnapshot>> {
-        let depth = HpoTrialParameter {
-            name: "depth".into(),
-            value: 6.0,
-            native_kind: Some(HpoNativeParameterKind::Int),
-            active: true,
-            integer: true,
-            category_type: None,
-            category_index: None,
-            category_label: None,
+        let snapshot = |((value, proposal), score): (&(i64, RuntimeHpoProposal), &f64)| {
+            let id = proposal.trial_id;
+            let depth = HpoTrialParameter {
+                name: "depth".into(),
+                value: *value as f64,
+                native_kind: Some(HpoNativeParameterKind::Int),
+                active: true,
+                integer: true,
+                category_type: None,
+                category_index: None,
+                category_label: None,
+            };
+            RuntimeHpoTerminalSnapshot {
+                variant_id: Some(variants[&id].clone()),
+                trial: HpoTrial {
+                    id,
+                    ask_sequence: id,
+                    terminal_sequence: Some(id),
+                    parameter_order: vec![depth.name.clone()],
+                    parameters: BTreeMap::from([(depth.name.clone(), depth)]),
+                    status: HpoTrialStatus::Completed,
+                    score: Some(*score),
+                    rung: 0,
+                    duration: 0.0,
+                    intermediates: self.intermediates.get(&id).cloned().unwrap_or_default(),
+                    failure: None,
+                },
+            }
         };
-        Ok(vec![RuntimeHpoTerminalSnapshot {
-            variant_id: Some(variants[&1].clone()),
-            trial: HpoTrial {
-                id: 1,
-                ask_sequence: 1,
-                terminal_sequence: Some(1),
-                parameter_order: vec![depth.name.clone()],
-                parameters: BTreeMap::from([(depth.name.clone(), depth)]),
-                status: HpoTrialStatus::Completed,
-                score: self.score,
-                rung: 0,
-                duration: 0.0,
-                intermediates: self.intermediates.clone(),
-                failure: None,
-            },
-        }])
+        Ok(self
+            .proposals
+            .iter()
+            .zip(&self.scores)
+            .map(snapshot)
+            .collect())
     }
     fn checkpoint(&self) -> Result<HpoCheckpointArtifact> {
         Ok(HpoCheckpointArtifact {

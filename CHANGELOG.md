@@ -174,6 +174,13 @@ A canonical step refuses a generator keyword such as `_or_`: it used to drop the
 search and fit one model. Branch options such as `by_tag`, `by_source` or `parallel`, and names that start
 with `_`, cannot be branch names.
 
+### Tied trials of a native search
+
+A native search whose best score is reached by several trials now finishes and
+selects the earliest of these trials. It used to stop with "native HPO incumbent
+score is tied", for example when TPE proposed the same parameters twice. A score
+that differs from the evidence of its trial is still refused.
+
 ### R2 of validation folds with one row or a constant truth
 
 The R2 of one row is undefined. It used to be 1.0 for an exact prediction and

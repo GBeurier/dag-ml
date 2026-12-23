@@ -252,6 +252,8 @@ impl HpoExecutionContext<'_> {
                     .to_string(),
             ));
         }
+        // Finite spaces repeat trials, so scores can tie. The optimizer and
+        // `select_candidate` both keep the earliest of the best trials.
         let incumbent_report = resume_state
             .completed_reports
             .iter()
@@ -263,26 +265,15 @@ impl HpoExecutionContext<'_> {
             })?;
         if incumbent_report.variant_id != incumbent.variant_id
             || incumbent_report.score.to_bits() != incumbent.score.to_bits()
-            || (descriptor.schema_version != 2
-                && candidate_scores
-                    .iter()
-                    .filter(|candidate| {
-                        candidate
-                            .metrics
-                            .get(&self.selection.metric.name)
-                            .is_some_and(|score| score.to_bits() == incumbent.score.to_bits())
-                    })
-                    .count()
-                    != 1)
         {
             return Err(DagMlError::RuntimeValidation(
-                "native HPO incumbent score is tied, drifted, or not uniquely attested by scheduler evidence"
+                "native HPO incumbent score differs from the scheduler report of its trial"
                     .to_string(),
             ));
         }
-        // HPOv2 has finite categorical spaces, so repeated winning trials are
-        // expected. Preserve the native best trial/checkpoint unchanged and
-        // attest the DAG's deterministic tie winner independently.
+        // HPOv2 also accepts an optimizer that keeps another tied trial.
+        // Preserve the native best trial/checkpoint unchanged and attest the
+        // DAG's deterministic tie winner independently.
         if descriptor.schema_version == 2 {
             let selected_report = resume_state
                 .completed_reports

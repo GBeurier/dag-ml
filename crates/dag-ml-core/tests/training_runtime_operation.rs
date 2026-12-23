@@ -1137,7 +1137,8 @@ fn controllers(
         .iter()
         .any(|manifest| manifest.controller_id.as_str() == "controller:tuner.stub")
     {
-        if fixture.request.campaign.metadata["native_hpo_operation"]["scope"] == "fold" {
+        let operation = &fixture.request.campaign.metadata["native_hpo_operation"];
+        if operation["scope"] == "fold" || operation["trials"] == 3 {
             controllers
                 .register(Box::new(depth_tuner::DepthTuner(
                     ControllerId::new("controller:tuner.stub").unwrap(),
@@ -2309,7 +2310,7 @@ fn fit_patch_consumed_by_controller_is_admitted() {
 #[path = "support/depth_tuner.rs"]
 mod depth_tuner;
 
-fn depth_fold_fixture() -> Fixture {
+fn depth_fixture() -> Fixture {
     let mut fixture = fixture(true, false);
     fixture
         .request
@@ -2319,6 +2320,11 @@ fn depth_fold_fixture() -> Fixture {
     fixture.request.graph.edges.clear();
     fixture.request.campaign.shape_plans.clear();
     add_stub_hpo(&mut fixture);
+    fixture
+}
+
+fn depth_fold_fixture() -> Fixture {
+    let mut fixture = depth_fixture();
     let outer = fixture.request.project().unwrap().plan.fold_set.unwrap();
     let spec = NestedCvSpec::KFold(KFoldSpec {
         n_splits: 2,
@@ -2353,6 +2359,38 @@ fn depth_fold_fixture() -> Fixture {
     operation["refit_inner_fold_set"] = serde_json::to_value(refit).unwrap();
     rebuild(&mut fixture);
     fixture
+}
+
+/// Trials 1 and 2 have the same parameters, trial 3 has others, and all three
+/// have the same score.
+#[test]
+fn a_native_search_with_tied_trials_selects_the_earliest() {
+    let mut fixture = depth_fixture();
+    native_hpo_descriptor_mut(&mut fixture)["trials"] = serde_json::json!(3);
+    rebuild(&mut fixture);
+    let mut provider = provider(&fixture);
+    provider.numeric_enabled = true;
+    let outcome = run(
+        &fixture,
+        Arc::new(CallState::default()),
+        &provider,
+        &mut InMemoryArtifactStore::new(),
+    )
+    .unwrap();
+    let state = outcome.native_hpo_resume_state.unwrap();
+    let score = state.incumbent.score;
+    assert_eq!(state.completed_reports.len(), 3);
+    assert!(state.completed_reports.iter().all(|r| r.score == score));
+    assert_eq!(state.incumbent.trial_id, 1);
+    assert_eq!(outcome.selected_variant_id.as_str(), "hpo:trial:1");
+    // A score that differs from the evidence of its trial is still refused.
+    let mut drifted = state;
+    drifted.incumbent.score = f64::from_bits(score.to_bits() + 1);
+    let error = drifted.validate().unwrap_err().to_string();
+    assert!(
+        error.contains("does not exactly match its completed report"),
+        "{error}"
+    );
 }
 
 #[test]
