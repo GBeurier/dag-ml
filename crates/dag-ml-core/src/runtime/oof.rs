@@ -1924,9 +1924,8 @@ fn select_stacking_inputs<'a>(
 
 /// Weights from the inverse validation error, or from the score of a maximized metric. Fold and
 /// variant scoping match producer selection; each model uses the mean of its eligible fold scores.
-/// `None` means that the models count equally: none of them reports the metric, as for class
-/// probabilities, or every score gives a zero weight. When only some models report the metric, the
-/// others would silently leave the mean, so this is refused.
+/// `None` means that every score gives a zero weight: the models then count equally. A model that
+/// does not report the metric has no weight, so this is refused.
 pub(crate) fn stacking_model_weights(
     blocks: &[PredictionBlock],
     scores: &[RegressionMetricReport],
@@ -1967,9 +1966,6 @@ pub(crate) fn stacking_model_weights(
             mean_validation_score(*producer, reports.clone(), metric, folds, variant).is_none()
         })
         .collect::<Vec<_>>();
-    if unscored.len() == blocks.len() {
-        return Ok(None);
-    }
     if let Some(producer) = unscored.first() {
         return Err(DagMlError::OofValidation(format!(
             "stacking weighted_mean has no validation `{metric}` for model `{}`; declare a metric that every selected model reports",

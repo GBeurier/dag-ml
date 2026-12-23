@@ -183,7 +183,7 @@ fn stacking_best_selector_uses_validation_score_before_meta_fit() {
 /// Class probabilities have no validation score: the models then count equally, as in version 0.12.1.
 /// Beside scored models, a model without a score would silently leave the mean, so it is refused.
 #[test]
-fn stacking_weights_need_the_score_of_every_model_or_of_none() {
+fn stacking_weights_need_the_score_of_every_model() {
     let models = ["model:a", "model:b"].map(|id| NodeId::new(id).unwrap());
     let fold = FoldId::new("fold:0").unwrap();
     let blocks = models
@@ -220,7 +220,11 @@ fn stacking_weights_need_the_score_of_every_model_or_of_none() {
     let weights = |reports: &[crate::metrics::RegressionMetricReport]| {
         stacking_model_weights(&blocks, reports, "rmse", None, None)
     };
-    assert_eq!(weights(&[]).unwrap(), None);
+    let error = weights(&[]).unwrap_err().to_string();
+    assert!(
+        error.contains("no validation `rmse` for model `model:a`"),
+        "{error}"
+    );
     let scored = weights(&[report(&models[0], 1.0), report(&models[1], 4.0)])
         .unwrap()
         .unwrap();

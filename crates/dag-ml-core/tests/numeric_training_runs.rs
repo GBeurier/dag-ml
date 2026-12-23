@@ -925,7 +925,7 @@ fn equal_scores_rank_the_variants_by_their_id() {
 
 /// No regression model reports a log loss. The models then count equally, as in version 0.12.1.
 #[test]
-fn a_weighted_mean_without_any_score_is_the_plain_mean() {
+fn a_weighted_mean_without_any_score_is_refused() {
     let recipe = |aggregate: &str, metric: &str| {
         recipe(
             json!([
@@ -942,6 +942,14 @@ fn a_weighted_mean_without_any_score_is_the_plain_mean() {
         )
     };
     let world = World::new();
+    let error = execute(&recipe("weighted_mean", "log_loss"), &world, 1)
+        .map(|_| ())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("weighted_mean has no validation `log_loss` for model"),
+        "{error}"
+    );
     let final_models = |aggregate: &str, metric: &str| {
         let (lab, _) = execute(&recipe(aggregate, metric), &world, 1).unwrap();
         let fits = lab.fits.lock().unwrap();
@@ -953,9 +961,10 @@ fn a_weighted_mean_without_any_score_is_the_plain_mean() {
         assert!(!states.is_empty());
         states
     };
-    let plain = final_models("mean", "rmse");
-    assert_eq!(final_models("weighted_mean", "log_loss"), plain);
-    assert_ne!(final_models("weighted_mean", "rmse"), plain);
+    assert_ne!(
+        final_models("weighted_mean", "rmse"),
+        final_models("mean", "rmse")
+    );
 }
 
 /// The best of two models `c1` and `c2`, chosen by `metric` for a final model.
