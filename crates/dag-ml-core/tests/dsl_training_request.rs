@@ -1718,13 +1718,16 @@ fn unread_keys_in_the_policies_and_splits_of_a_compatible_recipe_are_refused() {
         refused(&nested, "dsl.split.params", "refit_scope");
     }
 
-    // The known keys, comments and unknown keys without a value stay accepted.
+    // The known keys and comments stay accepted. An unknown key is refused with an empty value too.
     let mut accepted = given_folds(false, false);
     for (object, value) in &policies[..4] {
         accepted[*object] = value.clone();
         accepted[*object]["_comment"] = json!("free text");
-        accepted[*object]["refit_scope"] = Value::Null;
-        accepted[*object]["other"] = json!(false);
+        for (key, empty) in [("refit_scope", Value::Null), ("other", json!(false))] {
+            let mut dsl = accepted.clone();
+            dsl[*object][key] = empty;
+            refused(&dsl, &format!("dsl.{object}"), key);
+        }
     }
     accepted["metadata"] = json!({"refit_scope": "free text"});
     accepted["campaign_metadata"] =

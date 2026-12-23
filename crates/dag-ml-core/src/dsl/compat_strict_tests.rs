@@ -748,31 +748,48 @@ fn merge_all_after_models_reads_the_original_data_once() {
     assert!(error.contains("duplicate input port `oof`"), "{error}");
 }
 
-/// As in version 0.12.1, a canonical step ignores a parameter written beside `params`. The training
-/// route accepts it with an empty value only, and names it.
+/// A canonical step ignores a parameter written beside `params`. The training route refuses it with
+/// any value, and accepts the empty fields that the canonical types know.
 #[test]
-fn an_ignored_key_of_a_canonical_step_is_named() {
+fn an_unknown_key_of_a_canonical_step_is_refused_with_an_empty_value() {
     let fixture = |name: &str| {
         std::fs::read_to_string(format!("../../examples/fixtures/training/{name}")).unwrap()
     };
     let manifests: Vec<crate::controller::ControllerManifest> =
         serde_json::from_str(&fixture("dsl_training_controllers.v1.json")).unwrap();
     let facts = TrainingDataFacts::from_json(&fixture("dsl_training_data.v1.json")).unwrap();
-    let step = json!({"kind": "model", "id": "model:a", "operator": "toy:ridge", "tuning": null,
-        "fit_intercept": false});
-    for (dsl, path) in [
-        (json!({"id": "c", "steps": [step]}), "dsl.steps[0]"),
-        (json!(["toy:scale", step]), "dsl[1]"),
-    ] {
+    let compile = |dsl: serde_json::Value| {
         let recipe = json!({"schema": DSL_TRAINING_RECIPE_SCHEMA, "dsl": dsl});
         let recipe = DslTrainingRecipe::from_json(&recipe.to_string()).unwrap();
-        let (request, warnings) = crate::observability::collect_compat_dsl_warnings(|| {
-            compile_training_request(&recipe, &manifests, &facts).unwrap()
-        });
-        assert_eq!(warnings, [[path, "fit_intercept", "the key has no effect"]]);
-        let mut nodes = request.graph.nodes.iter();
-        let model = nodes.find(|node| node.id.as_str() == "model:a").unwrap();
-        assert!(!model.params.contains_key("fit_intercept"));
+        compile_training_request(&recipe, &manifests, &facts)
+    };
+    let step = json!({"kind": "model", "id": "model:a", "operator": "toy:ridge", "tuning": null,
+        "variants": [], "train_params": {}});
+    let canonical = json!({"id": "c", "generation_constraints": null, "data_bindings": [],
+        "steps": [step]});
+    compile(canonical.clone()).unwrap();
+    compile(json!(["toy:scale", step])).unwrap();
+    for value in [json!(true), json!(false), json!(null), json!([]), json!({})] {
+        let mut step = step.clone();
+        step["fit_intercept"] = value.clone();
+        let mut root = canonical.clone();
+        root["fit_intercept"] = value.clone();
+        for (dsl, path) in [
+            (json!({"id": "c", "steps": [step]}), "dsl.steps[0]"),
+            (json!(["toy:scale", step]), "dsl[1]"),
+            (root, "dsl"),
+        ] {
+            match compile(dsl) {
+                Err(DagMlError::TrainingRecipeRefused(refusal)) => assert_eq!(
+                    (refusal.path.as_str(), refusal.key.as_str()),
+                    (path, "fit_intercept")
+                ),
+                other => panic!(
+                    "{path} {value} gave {:?}",
+                    other.map(|request| request.request_id)
+                ),
+            }
+        }
     }
 }
 

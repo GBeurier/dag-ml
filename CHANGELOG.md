@@ -221,9 +221,9 @@ code `(0, 8)`. See [the training contracts](docs/TRAINING_CONTRACTS.md#from-a-ds
 request is signed. The owner can type, complete or refuse the parameters, so `4`
 and `4.0` give one request. The request records the recipe in
 `campaign.metadata.dsl_training_recipe`. A key that nothing reads is refused, for
-example `refit_scope` outside `split_invocation`. In a canonical recipe or step, it
-is ignored when its value is null, false or empty, with a warning in the log on an
-operator step: `fit_intercept: false` belongs in `params`. A recipe with `pipeline`
+example `refit_scope` outside `split_invocation`. In a canonical recipe or step, this
+includes a key with a null, false or empty value: `fit_intercept: false` beside
+`params` used to leave the default intercept. A recipe with `pipeline`
 follows the same rule in `leakage_policy`, `aggregation_policy`, `input`, `output`,
 `inner_cv` and the parameters of splits that give their folds.
 

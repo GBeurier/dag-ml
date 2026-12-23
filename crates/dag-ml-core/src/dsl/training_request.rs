@@ -18,7 +18,7 @@ use crate::generation::template::{
 };
 use crate::ids::{FoldId, SampleId};
 use crate::metrics::RegressionMetricKind;
-use crate::observability::{collect_compat_dsl_warnings, emit_compat_dsl_warning};
+use crate::observability::collect_compat_dsl_warnings;
 use crate::phase::Phase;
 use crate::policy::{AugmentationPolicy, SplitUnit};
 use crate::relation::SampleRelationSet;
@@ -173,17 +173,17 @@ fn refuse(path: &str, key: &str, detail: impl Into<String>) -> DagMlError {
     }))
 }
 
-/// Fields of an operator step that the canonical types do not write when they
-/// hold their default, and `kind`, which a step of a concat branch does not have.
+/// Fields of an object with an operator that the canonical types do not write when
+/// they hold their default.
 const UNWRITTEN_OPERATOR_FIELDS: [&str; 16] = [
     "data_output_ports",
     "finetune_params",
     "generators",
     "inner_cv",
-    "kind",
     "model_input",
     "param_generators",
     "prediction_output_ports",
+    "role_inputs",
     "selectors",
     "shape",
     "source_ports",
@@ -192,6 +192,24 @@ const UNWRITTEN_OPERATOR_FIELDS: [&str; 16] = [
     "train_params",
     "tuning",
     "variants",
+];
+
+/// The other `skip_serializing_if` fields of the canonical types.
+#[rustfmt::skip]
+const UNWRITTEN_FIELDS: &[&str] = &[
+    "_exclude_", "_mutex_", "_requires_", "active_subsequence", "aggregate",
+    "aggregation_policy", "alignment_key", "approach", "arrange",
+    "augmented_cv_train_prediction_ids_by_fold", "branch", "branches", "budget", "campaign_id",
+    "campaign_metadata", "cap", "component_source_ids", "component_unit_ids", "constraints",
+    "count", "custom_controller", "data_bindings", "eval_mode", "exclude",
+    "fit_influence_policy", "generation_constraints", "generation_dimensions", "grouping_key",
+    "id", "include_augmented_cv_train_predictions", "include_augmented_refit_predictions",
+    "include_refit_test_view", "input_name", "leakage_policy", "match_key", "metadata",
+    "method", "method_id", "metric", "missing_source_policy", "model", "model_params", "mutex",
+    "n_trials", "name", "on_missing", "pick", "reducer_id", "reference_source_id",
+    "representation", "representation_plan", "requires", "sampler", "seed", "select",
+    "selector", "split_invocation", "split_record", "stages", "tail", "target_level",
+    "target_missing_sample_ids", "then_arrange", "then_pick", "unit_level", "unsafe_flags",
 ];
 
 /// Keys that the canonical types read in one object only, and do not write there
@@ -223,16 +241,10 @@ fn refuse_unread_fields(
                 };
                 if let Some(read) = read.get(key).or_else(|| read.get(name)) {
                     refuse_unread_fields(value, read, &format!("{path}.{key}"))?;
-                } else if !matches!(key.as_str(), "_comment" | "comment" | "description") {
-                    if !is_unwritten_default(path, key, value) {
-                        return Err(refuse_unread_field(path, key, value));
-                    }
-                    // An operator parameter such as `fit_intercept: false` belongs in `params`.
-                    if raw.contains_key("operator")
-                        && !UNWRITTEN_OPERATOR_FIELDS.contains(&key.as_str())
-                    {
-                        emit_compat_dsl_warning(path, key, "the key has no effect");
-                    }
+                } else if !matches!(key.as_str(), "_comment" | "comment" | "description")
+                    && !is_unwritten_default(path, raw, key, value)
+                {
+                    return Err(refuse_unread_field(path, key, value));
                 }
             }
         }
@@ -259,13 +271,21 @@ fn refuse_unread_field(path: &str, key: &str, value: &serde_json::Value) -> DagM
     refuse(path, key, detail)
 }
 
-/// A default value that the canonical types do not write in the object at `path`.
-fn is_unwritten_default(path: &str, key: &str, value: &serde_json::Value) -> bool {
+/// A default value that the canonical types do not write in the `object` at `path`.
+/// An operator parameter such as `fit_intercept: false` belongs in `params`.
+fn is_unwritten_default(
+    path: &str,
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    value: &serde_json::Value,
+) -> bool {
     use serde_json::Value;
+    let known = UNWRITTEN_OPERATOR_FIELDS.contains(&key)
+        || !object.contains_key("operator") && UNWRITTEN_FIELDS.contains(&key);
     match value {
-        Value::Null | Value::Bool(false) => true,
-        Value::Array(items) => items.is_empty(),
-        Value::Object(fields) => fields.is_empty(),
+        Value::Null | Value::Bool(false) => known,
+        Value::Array(items) => known && items.is_empty(),
+        Value::Object(fields) => known && fields.is_empty(),
         // A step of a concat branch is a transform.
         Value::String(kind) if key == "kind" => kind == "transform",
         Value::String(value) => UNWRITTEN_SPLIT_DEFAULTS
@@ -292,7 +312,7 @@ fn refuse_split_settings(params: &serde_json::Value, path: &str) -> Result<()> {
                 let setting = UNWRITTEN_SPLIT_DEFAULTS
                     .iter()
                     .any(|(name, _, _)| *name == key);
-                if setting && !is_unwritten_default(path, key, value) {
+                if setting && !is_unwritten_default(path, fields, key, value) {
                     return Err(refuse_unread_field(path, key, value));
                 }
                 if !matches!(key.as_str(), "fold_set" | "metadata") {
