@@ -42,12 +42,24 @@ def test_probability_mean_pads_missing_classes_without_renormalizing() -> None:
         [0.375, 0.25, 0.125],
     ]
     names = [["a", "b", "c"], ["a", "b"]]
-    assert dag_ml.reduce_stacking_predictions(models, "proba_mean") == expected
+    # Without class names, nothing tells which class the second model misses.
+    with pytest.raises(dag_ml.DagMlValidationError, match="class names"):
+        dag_ml.reduce_stacking_predictions(models, "proba_mean")
     reduced = dag_ml.reduce_stacking_predictions(
         models, "proba_mean", target_names=names
     )
     assert reduced == expected
     assert sum(reduced[1]) == 0.75
+
+
+def test_probability_mean_places_columns_by_class_name() -> None:
+    # The second model never saw class "b": (0.1 + 0.1, 0.1 + 0, 0.8 + 0.9) / 2.
+    reduced = dag_ml.reduce_stacking_predictions(
+        [[[0.1, 0.1, 0.8]], [[0.1, 0.9]]],
+        "proba_mean",
+        target_names=[["a", "b", "c"], ["a", "c"]],
+    )
+    assert reduced == [pytest.approx([0.1, 0.05, 0.85])]
 
 
 def test_buffers_strided_views_and_sequences_agree() -> None:
@@ -101,7 +113,7 @@ def test_buffers_strided_views_and_sequences_agree() -> None:
         (
             [[[0.5, 0.5]], [[1.0]]],
             "proba_mean",
-            {"target_names": [["a", "b"], ["b"]]},
+            {"target_names": [["a", "b"], ["c"]]},
             "incompatible class names",
         ),
     ],
