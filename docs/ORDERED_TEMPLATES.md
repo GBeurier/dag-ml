@@ -61,7 +61,8 @@ exclusion removes an exact member set. Constraint equality treats `1`,
 The profile recognizes `_tags_` and `_metadata_` as modifiers on generator
 nodes. It also recognizes class parameters supplied by sibling sweeps in
 `class`, `model`, or `y_processing` forms, including scalar sweeps named by
-`param`. In `auto_transfer_preproc`, `preprocessing_spec` remains deferred
+`param`. A `_grid_` or `_zip_` beside an operator with fixed `params` is
+returned unchanged, except in a training recipe, where it sweeps over them. In `auto_transfer_preproc`, `preprocessing_spec` remains deferred
 to the transfer search. For ordinary JSON, omit the optional envelope field
 `constraint_key`. It allows a host projection to name a comparison field for
 constraint membership while retaining the original output value.

@@ -700,7 +700,7 @@ fn whole_numbers(value: serde_json::Value) -> serde_json::Value {
 fn expand(recipe: &DslTrainingRecipe) -> Result<TemplatePage> {
     let options = &recipe.generation;
     let compile = |entropy| {
-        OrderedTemplate::compile(TemplateSpec {
+        OrderedTemplate::compile_recipe(TemplateSpec {
             profile: options.profile.clone(),
             template: recipe.dsl.clone(),
             constraint_key: None,

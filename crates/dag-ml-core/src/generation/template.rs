@@ -144,11 +144,22 @@ impl OrderedTemplate {
             used_entropy: false,
             estimate: true,
             constraint_key: None,
+            sweep_over_params: false,
         };
         Ok(compiler.compile(&template)?.len)
     }
 
     pub fn compile(spec: TemplateSpec) -> Result<Self> {
+        Self::compile_with(spec, false)
+    }
+
+    /// Expand a training recipe. A sibling `_grid_` or `_zip_` also sweeps an operator with
+    /// fixed `params`; the public expansion of `ordered-python-v1` returns that node unchanged.
+    pub(crate) fn compile_recipe(spec: TemplateSpec) -> Result<Self> {
+        Self::compile_with(spec, true)
+    }
+
+    fn compile_with(spec: TemplateSpec, sweep_over_params: bool) -> Result<Self> {
         if spec.profile != ORDERED_PYTHON_V1 {
             return Err(format!("Unsupported generator profile: {}", spec.profile));
         }
@@ -158,6 +169,7 @@ impl OrderedTemplate {
             used_entropy: false,
             estimate: false,
             constraint_key: spec.constraint_key.clone(),
+            sweep_over_params,
         };
         let root = compiler.compile(&spec.template)?;
         // Ignore irrelevant host entropy in a fully seeded or deterministic search.
@@ -454,6 +466,7 @@ struct Compiler {
     used_entropy: bool,
     estimate: bool,
     constraint_key: Option<String>,
+    sweep_over_params: bool,
 }
 
 // These names and the sibling/transfer vocabulary below are fixed by
@@ -461,6 +474,8 @@ struct Compiler {
 const OPERATOR_KEYS: [&str; 2] = ["model", "y_processing"];
 const TRANSFER_SEARCH: &str = "auto_transfer_preproc";
 pub(crate) const DEFERRED_PREPROCESSING: &str = "preprocessing_spec";
+/// Holds a sweep beside the fixed parameters it extends. The NUL keeps it apart from names.
+const SWEEP_OVER_PARAMS: &str = "\0sweep";
 const KEYWORDS: [&str; 8] = [
     "_or_",
     "_range_",
@@ -484,8 +499,8 @@ fn modifier(keyword: &str, name: &str) -> bool {
 }
 
 /// A sibling sweep belongs inside a class operator's parameter mapping.
-/// A grid never overwrites a populated parameter mapping.
-fn normalize(node: &Object, keyword: &str) -> Result<Option<Object>> {
+/// Beside fixed parameters, a grid applies only with `sweep_over_params`.
+fn normalize(node: &Object, keyword: &str, sweep_over_params: bool) -> Result<Option<Object>> {
     let parameter = node.get("param").and_then(Value::as_str);
     if parameter.is_none()
         && !(matches!(keyword, "_grid_" | "_zip_") && node[keyword].as_object().is_some())
@@ -531,11 +546,40 @@ fn normalize(node: &Object, keyword: &str) -> Result<Option<Object>> {
         fields.insert(name.to_owned(), Value::Object(spec));
     } else if fields.is_empty() {
         fields = spec;
+    } else if sweep_over_params {
+        // The swept value replaces a fixed one, as for a sweep named by `param`.
+        for name in node[keyword].as_object().into_iter().flat_map(Object::keys) {
+            if let Some(fixed) = fields.get_mut(name) {
+                *fixed = Value::Null;
+            }
+        }
+        fields.insert(SWEEP_OVER_PARAMS.to_owned(), Value::Object(spec));
     } else {
         return Ok(None);
     }
     *params = Value::Object(fields);
     Ok(Some(base))
+}
+
+/// Merge the mappings of `choices` over those of `base`, choices varying fastest.
+fn overlay(base: Plan, choices: Plan) -> Result<Plan> {
+    let len = base
+        .len
+        .checked_mul(choices.len)
+        .ok_or("Template count overflow")?;
+    Ok(Plan::new(len, move |index| {
+        let (Value::Object(mut fields), mut trace) = base.at(index / choices.len)? else {
+            return Err("Mixed _or_ base must expand to a dict".into());
+        };
+        let (value, extra) = choices.at(index % choices.len)?;
+        let Value::Object(choice) = value else {
+            return Err("Mixed choices must expand to dicts".into());
+        };
+        fields.extend(choice);
+        trace.extend(extra);
+        Ok((Value::Object(fields), trace))
+    })
+    .mappings(true))
 }
 
 impl Compiler {
@@ -563,10 +607,15 @@ impl Compiler {
     }
 
     fn object(&mut self, node: &Object) -> Result<Plan> {
+        if self.sweep_over_params && node.contains_key(SWEEP_OVER_PARAMS) {
+            let mut fixed = node.clone();
+            let sweep = fixed.shift_remove(SWEEP_OVER_PARAMS).unwrap();
+            return overlay(self.object(&fixed)?, self.compile(&sweep)?);
+        }
         let mut keywords = KEYWORDS.into_iter().filter(|&key| node.contains_key(key));
         if let Some(keyword) = keywords.next() {
             if keywords.next().is_none() {
-                if let Some(normalized) = normalize(node, keyword)? {
+                if let Some(normalized) = normalize(node, keyword, self.sweep_over_params)? {
                     return self.object(&normalized);
                 }
                 if node.keys().all(|key| modifier(keyword, key)) {
@@ -594,24 +643,7 @@ impl Compiler {
                         }
                     }
                 }
-                let len = base
-                    .len
-                    .checked_mul(choices.len)
-                    .ok_or("Template count overflow")?;
-                return Ok(Plan::new(len, move |index| {
-                    let (Value::Object(mut fields), mut trace) = base.at(index / choices.len)?
-                    else {
-                        return Err("Mixed _or_ base must expand to a dict".into());
-                    };
-                    let (value, extra) = choices.at(index % choices.len)?;
-                    let Value::Object(choice) = value else {
-                        unreachable!("mixed choices were checked at compilation")
-                    };
-                    fields.extend(choice);
-                    trace.extend(extra);
-                    Ok((Value::Object(fields), trace))
-                })
-                .mappings(true));
+                return overlay(base, choices);
             }
         }
         let mut children = Vec::with_capacity(node.len());

@@ -226,7 +226,8 @@ known metric ranks in its own direction.
 `compile_training_request` and the `compile-training-request` command turn a
 `dag-ml.pipeline-dsl.v1` recipe and attested data facts into a signed
 `TrainingRequest`. Each generated pipeline is one variant, in generator order,
-with repetitions kept. A tied score goes to the first one. Recipes that the
+with repetitions kept. A tied score goes to the first one. A `_grid_` or `_zip_`
+beside an operator with `params` keeps the fixed values it does not sweep. Recipes that the
 request cannot represent are refused with `validation/training_recipe_refused`,
 code `(0, 8)`. See [the training contracts](docs/TRAINING_CONTRACTS.md#from-a-dsl-recipe-to-a-training-request).
 

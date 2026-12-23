@@ -42,6 +42,8 @@ declared folds. They hold no feature or target value.
 
 1. The [ordered template](ORDERED_TEMPLATES.md) expands the recipe into
    concrete pipelines, the survivors. Order and repetitions are kept.
+   A `_grid_` or `_zip_` beside an operator with fixed `params` sweeps over
+   them, and a swept value replaces the fixed one, as with `_range_`.
 2. The strict DSL lowering reads each survivor. Controller references are
    resolved by the manifests. The part after the namespace of a registered
    reference, for example `scale` in `toy:scale`, becomes the `method_id`

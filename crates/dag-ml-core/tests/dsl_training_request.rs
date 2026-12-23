@@ -1039,6 +1039,164 @@ fn survivor_params(request: &TrainingRequest) -> Vec<(u64, Value)> {
 }
 
 #[test]
+fn a_sibling_sweep_keeps_the_fixed_parameters() {
+    let model = |params: &str, sweep: &str| {
+        let dsl = format!(r#"[{{"model":{{"class":"toy:ridge"{params}}},{sweep}}}]"#);
+        let request = compile(&dsl).unwrap_or_else(|error| panic!("{dsl}: {error}"));
+        let choices = request.campaign.metadata[DSL_SURVIVORS_METADATA_KEY]["choices"].clone();
+        let params = survivor_params(&request);
+        let ordinals = params.iter().map(|(ordinal, _)| *ordinal);
+        assert!(ordinals.eq(0..params.len() as u64));
+        (
+            params.into_iter().map(|(_, params)| params).collect(),
+            choices,
+        )
+    };
+    let fixed = r#","params":{"fit":true}"#;
+    // The first written key varies slowest, whatever its name.
+    let grid = r#""_grid_":{"tol":[1,2],"alpha":[0.1,0.5]}"#;
+    let (rows, choices): (Vec<Value>, _) = model(fixed, grid);
+    assert_eq!(
+        rows,
+        [
+            json!({"fit": true, "tol": 1, "alpha": 0.1}),
+            json!({"fit": true, "tol": 1, "alpha": 0.5}),
+            json!({"fit": true, "tol": 2, "alpha": 0.1}),
+            json!({"fit": true, "tol": 2, "alpha": 0.5}),
+        ]
+    );
+    // The same sweep without fixed parameters has the same order and choices.
+    let (bare, bare_choices): (Vec<Value>, _) = model("", grid);
+    assert_eq!(
+        bare,
+        [
+            json!({"tol": 1, "alpha": 0.1}),
+            json!({"tol": 1, "alpha": 0.5}),
+            json!({"tol": 2, "alpha": 0.1}),
+            json!({"tol": 2, "alpha": 0.5}),
+        ]
+    );
+    assert_eq!(choices, bare_choices);
+    assert_eq!(choices[1], json!([{"_grid_": {"tol": 1, "alpha": 0.5}}]));
+
+    let zip = r#""_zip_":{"tol":[1,2],"alpha":[0.1,0.5]}"#;
+    let (rows, choices): (Vec<Value>, _) = model(fixed, zip);
+    assert_eq!(
+        rows,
+        [
+            json!({"fit": true, "tol": 1, "alpha": 0.1}),
+            json!({"fit": true, "tol": 2, "alpha": 0.5}),
+        ]
+    );
+    assert_eq!(choices, model("", zip).1);
+
+    // A swept value replaces the fixed one, for a grid as for a range.
+    let fixed = r#","params":{"alpha":{"_or_":[7,8]},"fit":true}"#;
+    let expected = [
+        json!({"fit": true, "alpha": 1}),
+        json!({"fit": true, "alpha": 2}),
+    ];
+    for sweep in [
+        r#""_range_":[1,2],"param":"alpha""#,
+        r#""_grid_":{"alpha":[1,2]}"#,
+        r#""_zip_":{"alpha":[1,2]}"#,
+    ] {
+        assert_eq!(model(fixed, sweep).0, expected, "{sweep}");
+    }
+
+    // `count` limits the sweep, and stays a possible parameter name.
+    let (rows, _): (Vec<Value>, _) = model(
+        r#","params":{"count":3}"#,
+        r#""_grid_":{"alpha":[1,2,3]},"count":2,"_seed_":4"#,
+    );
+    let (bare, _): (Vec<Value>, _) =
+        model("", r#""_grid_":{"alpha":[1,2,3]},"count":2,"_seed_":4"#);
+    assert_eq!(bare.len(), 2);
+    for (row, bare) in rows.iter().zip(&bare) {
+        assert_eq!(row, &json!({"count": 3, "alpha": bare["alpha"]}));
+    }
+    assert_eq!(rows.len(), 2);
+}
+
+#[test]
+fn a_sibling_sweep_of_a_preprocessing_step_keeps_the_fixed_parameters() {
+    for (sweep, expected) in [
+        (
+            r#""_grid_":{"width":[5,7],"order":[1,2]}"#,
+            vec![(5, 1), (5, 2), (7, 1), (7, 2)],
+        ),
+        (
+            r#""_zip_":{"width":[5,7],"order":[1,2]}"#,
+            vec![(5, 1), (7, 2)],
+        ),
+    ] {
+        let request = compile(&format!(
+            r#"[{{"class":"toy:scale","params":{{"mode":"edge"}},{sweep}}},{{"model":"toy:ridge"}}]"#
+        ))
+        .unwrap();
+        let mut rows = request
+            .graph
+            .nodes
+            .iter()
+            .filter(|node| node.kind == NodeKind::Transform)
+            .map(|node| {
+                let ordinal = node.metadata["dsl_generator_choice_metadata"]["survivor"].as_u64();
+                assert_eq!(node.params["mode"], json!("edge"));
+                (
+                    ordinal,
+                    node.params["width"].clone(),
+                    node.params["order"].clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        rows.sort_by_key(|row| row.0);
+        let expected = expected
+            .into_iter()
+            .enumerate()
+            .map(|(index, (width, order))| (Some(index as u64), json!(width), json!(order)))
+            .collect::<Vec<_>>();
+        assert_eq!(rows, expected);
+    }
+}
+
+/// The search templates of the hosts keep their published expansion.
+#[test]
+fn the_public_template_still_returns_a_sweep_beside_fixed_parameters() {
+    let dsl = r#"{"model":{"class":"toy:ridge","params":{"fit":true}},"_grid_":{"alpha":[1,2]}}"#;
+    let page = OrderedTemplate::compile(TemplateSpec {
+        profile: "ordered-python-v1".into(),
+        template: serde_json::from_str(dsl).unwrap(),
+        constraint_key: None,
+        seed: None,
+        entropy: 0,
+    })
+    .unwrap()
+    .page(0, None)
+    .unwrap();
+    assert_eq!(page.total_count, 1);
+    assert_eq!(serde_json::to_string(&page.variants[0].value).unwrap(), dsl);
+}
+
+/// The forest step of the nirs4all example `06_generator_syntax`, with its written key order.
+#[test]
+fn the_forest_sweep_of_the_generator_syntax_example_compiles() {
+    let request = compile(
+        r#"[{"model":{"class":"toy:ridge","params":{"random_state":42}},
+             "_grid_":{"n_estimators":[50,100],"max_depth":[5,10]}}]"#,
+    )
+    .unwrap();
+    let expected = [(50, 5), (50, 10), (100, 5), (100, 10)]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (trees, depth))| {
+            let params = json!({"random_state": 42, "n_estimators": trees, "max_depth": depth});
+            (index as u64, params)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(survivor_params(&request), expected);
+}
+
+#[test]
 fn seeded_generators_keep_the_ordered_template_survivors_and_multiplicity() {
     let alphas = "0.5, 1.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0";
     let dsl = format!(
