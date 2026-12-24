@@ -12,9 +12,9 @@
       "row_count": 4,
       "target_width": 2,
       "target_names": ["a", "b"],
-      "metric_profile": "classification_report.pooled_binary.v1",
+      "metric_profile": "classification_report.binary_targets.v1",
       "metrics": {
-        "balanced_accuracy": 0.75,
+        "balanced_accuracy": 0.5,
         "balanced_accuracy:a": 0.5,
         "balanced_accuracy:b": 0.5
       }

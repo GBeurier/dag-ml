@@ -56,14 +56,14 @@ fn unit_score_metrics(spec: &GlobalOofAggregationSpec) -> &'static [RegressionMe
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TrainingScoreKinds {
     pub(crate) outputs: BTreeMap<(NodeId, Option<String>), crate::training::PredictionKind>,
-    pub(crate) pooled_binary: Option<NodeId>,
+    pub(crate) binary_targets: Option<NodeId>,
     /// Metrics by which a stack ranks a producer. Its reports keep them for a later replay.
     pub(crate) ranking: BTreeSet<(NodeId, String)>,
 }
 
 impl TrainingScoreKinds {
-    /// Multi-target pooling is an explicit statement about the meaning of
-    /// the cells. A matrix width alone cannot distinguish it from regression.
+    /// Binary targets are an explicit statement about the meaning of the
+    /// cells. A matrix width alone cannot distinguish it from regression.
     pub(crate) fn bind_classification_report(
         &mut self,
         graph: &crate::graph::GraphSpec,
@@ -85,7 +85,7 @@ impl TrainingScoreKinds {
             .ok_or_else(|| {
                 DagMlError::RuntimeValidation("unknown classification report producer".into())
             })?;
-        if declaration.profile != crate::metrics::POOLED_BINARY_PROFILE
+        if declaration.profile != crate::metrics::BINARY_TARGETS_PROFILE
             || node.kind != NodeKind::Model
             || node
                 .ports
@@ -100,11 +100,11 @@ impl TrainingScoreKinds {
             })
         {
             return Err(DagMlError::RuntimeValidation(
-                "pooled binary classification requires one hard decision output with fixed labels"
+                "binary target classification requires one hard decision output with fixed labels"
                     .into(),
             ));
         }
-        self.pooled_binary = Some(node.id.clone());
+        self.binary_targets = Some(node.id.clone());
         Ok(())
     }
 }
@@ -137,8 +137,8 @@ pub(crate) enum ScoreMetrics<'a> {
 }
 
 impl<'a> ScoreMetrics<'a> {
-    pub(crate) fn pooled_binary(self, node: &NodeId) -> bool {
-        matches!(self, Self::Typed(kinds) if kinds.pooled_binary.as_ref() == Some(node))
+    pub(crate) fn binary_targets(self, node: &NodeId) -> bool {
+        matches!(self, Self::Typed(kinds) if kinds.binary_targets.as_ref() == Some(node))
     }
 
     pub(crate) fn for_output(
@@ -153,7 +153,7 @@ impl<'a> ScoreMetrics<'a> {
         match self {
             Self::Requested(metrics) => (metrics, None),
             Self::Typed(kinds) => {
-                let kind = if self.pooled_binary(node) {
+                let kind = if self.binary_targets(node) {
                     Some(PredictionKind::ClassLabel)
                 } else {
                     kinds.outputs.get(&(node.clone(), port.clone())).copied()
@@ -717,7 +717,7 @@ pub(crate) fn apply_result_scoring(
                 )));
             }
             let (metrics, _) = scoring.for_output(&block.producer_node, &block.producer_port);
-            let mut report = if scoring.pooled_binary(&block.producer_node) {
+            let mut report = if scoring.binary_targets(&block.producer_node) {
                 if !probability_blocks.is_empty() || result.lineage.target_domain.is_some() {
                     return Err(DagMlError::RuntimeValidation("binary indicators require hard decisions without a probability or learned label axis".into()));
                 }
@@ -779,7 +779,7 @@ pub(crate) fn apply_result_scoring(
                 }
             }
             let (metrics, _) = scoring.for_output(&block.producer_node, &block.producer_port);
-            if scoring.pooled_binary(&block.producer_node) {
+            if scoring.binary_targets(&block.producer_node) {
                 return Err(DagMlError::RuntimeValidation(
                     "binary indicator scoring requires sample-level observations".into(),
                 ));

@@ -1038,20 +1038,23 @@ contract and its bounded, still-unmeasured integration requirements.
 
 For a model with a single hard-decision output, set the graph metadata
 `classification_report` to
-`{"profile":"classification_report.pooled_binary.v1","node_id":"model:indicators"}`.
+`{"profile":"classification_report.binary_targets.v1","node_id":"model:indicators"}`.
 The declaration binds one producer. Each target is a separate binary decision
 with the same numeric alphabet `[0, 1]`. Predictions and truth must have the
 same ordered names for at least two distinct columns. Samples are aligned by
 identity before scoring. A missing cell, a third class, probabilities, a
 fold-local vocabulary or an independent-unit reduction causes a refusal.
 
-The aggregate `balanced_accuracy`, `accuracy` and support-weighted `f1`
-use all aligned sample and target pairs. The scores with a `:target` suffix
-still describe individual columns. For example, two constant predictions
-`[0, 1]` repeated over four samples give balanced accuracy 0.75 against
-three occurrences of `[0, 1]` and one of `[1, 0]`. Each column separately
-scores 0.5. See [the score fixture](../../examples/fixtures/score_set_pooled_binary.v1.json).
-Graphs without this declaration retain the existing target-wise average.
+The aggregate `balanced_accuracy`, `accuracy` and support-weighted `f1` are
+the unweighted means of the target scores, which keep a `:target` suffix.
+Scoring all cells together would reward the difference of prevalence between
+targets. For example, the constant prediction `[0, 1]` over four samples
+scores 0.5 in balanced accuracy against three occurrences of `[0, 1]` and one
+of `[1, 0]`. All cells together would give 0.75. A target with one class in the
+scored rows has the recall of that class as its balanced accuracy, as in
+scikit-learn, so the mean is always defined. See [the score fixture](../../examples/fixtures/score_set_binary_targets.v1.json).
+Graphs without this declaration use the same mean. The profile adds the
+checks above and the votes below.
 
 For each sample and target, `avg` counts individual hard votes. The
 `w_avg` reduction uses the validation score of each fold as its weight
@@ -1059,7 +1062,7 @@ under the standard validation weighting rule. A tied vote selects zero.
 An OOF sample only receives predictions from folds that validated it.
 Native linked results carry classification axis schema 3, the same
 ordered `target_names`, a fixed int64 alphabet and `hard_vote`.
-Every linked report must declare the pooled binary profile.
+Every linked report must declare the binary target profile.
 
 The holdout request schema `single_holdout_bank_request.v1.schema.json` also
 accepts `regression_report.population_rmse_ratios.per_target.v1` for one fixed

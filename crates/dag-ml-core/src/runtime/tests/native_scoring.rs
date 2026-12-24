@@ -566,13 +566,13 @@ impl RuntimeController for IndicatorRefitController {
 }
 
 #[test]
-fn a_separate_refit_pools_the_declared_binary_targets() {
+fn a_separate_refit_reads_the_declared_binary_targets() {
     let mut graph = oof_edge_graph();
     graph.nodes.truncate(1);
     graph.edges.clear();
     graph.metadata.insert(
         "classification_report".to_string(),
-        json!({"profile": crate::metrics::POOLED_BINARY_PROFILE, "node_id": "model:base"}),
+        json!({"profile": crate::metrics::BINARY_TARGETS_PROFILE, "node_id": "model:base"}),
     );
     let plan = build_execution_plan(
         "plan:indicators.refit",
@@ -630,12 +630,11 @@ fn a_separate_refit_pools_the_declared_binary_targets() {
         let [report] = ctx.score_collector.as_slice() else {
             panic!("one final report is expected");
         };
-        // The mean of the two targets is 0.75. Over the four decisions the
-        // recalls are 1 and 2/3, as in scikit-learn.
-        assert!((report.metrics["balanced_accuracy"] - 5.0 / 6.0).abs() < 1e-12);
+        // Target `a` scores 0.5. Target `b` has one class and scores its recall, 1.
+        assert!((report.metrics["balanced_accuracy"] - 0.75).abs() < 1e-12);
         assert_eq!(
             report.metric_profile.as_deref(),
-            Some(crate::metrics::POOLED_BINARY_PROFILE)
+            Some(crate::metrics::BINARY_TARGETS_PROFILE)
         );
     }
 }

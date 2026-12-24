@@ -11,7 +11,7 @@ from .common import (
 )
 from .paths import (
     CHAIN_EFFECT_ANALYSIS_SCHEMA_ID,
-    POOLED_BINARY_PROFILE,
+    BINARY_TARGETS_PROFILE,
     POPULATION_RMSE_RATIOS_PROFILE,
     SCORE_SET_SCHEMA_ID,
 )
@@ -44,7 +44,7 @@ def validate_score_set_schema(
     report_properties = schema["$defs"]["regression_metric_report"]["properties"]
     require(
         report_properties.get("metric_profile", {}).get("enum")
-        == [None, POPULATION_RMSE_RATIOS_PROFILE, POOLED_BINARY_PROFILE],
+        == [None, POPULATION_RMSE_RATIOS_PROFILE, BINARY_TARGETS_PROFILE],
         f"{label} score-set metric_profile definitions drifted",
     )
     undefined = report_properties.get("undefined_metrics", {})
@@ -94,16 +94,16 @@ def validate_score_set_fixture(value: Any, label: str) -> None:
         profile = report.get("metric_profile")
         undefined = report.get("undefined_metrics", {})
         require(isinstance(undefined, dict), f"{label} undefined_metrics must be an object")
-        if profile == POOLED_BINARY_PROFILE:
+        if profile == BINARY_TARGETS_PROFILE:
             targets = report.get("target_names")
             require(
                 report["level"] == "sample" and not undefined and report.get("target_domain") is None
                 and isinstance(targets, list) and len(targets) >= 2
                 and all(isinstance(name, str) and name.strip() for name in targets)
                 and len(set(targets)) == len(targets) == report["target_width"],
-                f"{label} pooled binary report requires unique named sample targets",
+                f"{label} binary target report requires unique named sample targets",
             )
-            require("balanced_accuracy" in metrics, f"{label} missing pooled balanced accuracy")
+            require("balanced_accuracy" in metrics, f"{label} missing balanced accuracy")
             for key in metrics:
                 metric, separator, target = key.partition(":")
                 require(

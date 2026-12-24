@@ -331,11 +331,11 @@ pub(super) fn validate(
                 .ok_or_else(|| validation("unresolved score link"))?;
             // Pooled binary scores belong exactly to the scope's indicator rows.
             if (report.metric_profile.as_deref()
-                == Some(super::classification::POOLED_BINARY_PROFILE))
+                == Some(super::classification::BINARY_TARGETS_PROFILE))
                 != indicator
             {
                 return Err(validation(
-                    "binary indicator rows and pooled binary classification reports must link only each other",
+                    "binary indicator rows and binary target classification reports must link only each other",
                 ));
             }
             if manifest.get("classification_axes").is_some()

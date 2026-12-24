@@ -64,8 +64,8 @@ impl TrainingOutcome {
                 );
             }
             let scoring = crate::runtime::ScoreMetrics::Typed(kinds);
-            let pooled = scoring.pooled_binary(&predictions.producer_node);
-            let metrics = if pooled {
+            let binary = scoring.binary_targets(&predictions.producer_node);
+            let metrics = if binary {
                 scoring
                     .for_output(&predictions.producer_node, &predictions.producer_port)
                     .0
@@ -73,7 +73,7 @@ impl TrainingOutcome {
                 SCORE_METRICS
             };
             let rescored =
-                crate::metrics::score_aggregate_block(predictions, targets, metrics, pooled)?;
+                crate::metrics::score_aggregate_block(predictions, targets, metrics, binary)?;
             if !training_metric_maps_match(&rescored, report, kinds) {
                 return contract_error(
                     "training outcome CV ensemble values disagree with score report",
@@ -245,8 +245,8 @@ impl TrainingOutcome {
                 );
             }
             let scoring = crate::runtime::ScoreMetrics::Typed(kinds);
-            let pooled = scoring.pooled_binary(&predictions.producer_node);
-            let metrics = if pooled {
+            let binary = scoring.binary_targets(&predictions.producer_node);
+            let metrics = if binary {
                 scoring
                     .for_output(&predictions.producer_node, &predictions.producer_port)
                     .0
@@ -254,7 +254,7 @@ impl TrainingOutcome {
                 SCORE_METRICS
             };
             let rescored =
-                crate::metrics::score_aggregate_block(predictions, targets, metrics, pooled)?;
+                crate::metrics::score_aggregate_block(predictions, targets, metrics, binary)?;
             if !training_metric_maps_match(&rescored, report, kinds) {
                 return contract_error(
                     "training outcome OOF average values disagree with selected score report",

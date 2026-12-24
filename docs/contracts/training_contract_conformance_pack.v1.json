@@ -176,12 +176,12 @@
     },
     {
       "path": "docs/contracts/score_set.schema.json",
-      "sha256": "0eb903a0d13617bd1276aeb96874d1df6334cad514d1dc6d8c77b4bf3c8bde38",
+      "sha256": "f42facb107d325f6ddde6da2ef9a13a0a47c6229384b6beed36cdcbdcbda7b62",
       "kind": "schema_dependency"
     },
     {
       "path": "docs/contracts/score_set.v2.schema.json",
-      "sha256": "f74cf427852998c5e41738326620e8e277bd39654102815a4795ea2b71be4797",
+      "sha256": "b30659d35f0ecf4f03a17385940fcb95a64ffcd3fa58b0521113e246286059b0",
       "kind": "schema_dependency"
     },
     {
@@ -394,5 +394,5 @@
     "d2_no_refit_without_refit_support",
     "d2_no_refit_missing_portable_oof_payload"
   ],
-  "pack_checksum": "44cd73b0347a15a6010c4b17cf0ed19e9dd41fbfb454e2985ce8db1ac89ae8dd"
+  "pack_checksum": "9af5f820df61a319be4decb0c94ef63d4664eaa707a1a5e793d78cf85dc5d26f"
 }

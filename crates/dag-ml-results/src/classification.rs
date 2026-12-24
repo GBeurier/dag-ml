@@ -13,7 +13,7 @@ use super::{validation, NativePredictionRow, NativeResultsView, Result};
 
 /// Report profile required of every score linked from a schema 3 row, and
 /// refused on any other row. Values are computed by DAG-ML core only.
-pub(super) use dag_ml_core::POOLED_BINARY_PROFILE;
+pub(super) use dag_ml_core::BINARY_TARGETS_PROFILE;
 
 #[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -325,15 +325,15 @@ mod tests {
 
     use serde_json::{json, Value};
 
-    use super::POOLED_BINARY_PROFILE;
+    use super::BINARY_TARGETS_PROFILE;
     use crate::{
         read_native_results, score_set_hash, write_native_results, NativePredictionRow,
         NativeResultsError, NativeResultsView, Result, SCORE_LINKS_SCHEMA,
     };
 
-    /// Balanced recall of the six flattened fixture cells: (2/3 + 3/3) / 2.
+    /// Mean of the balanced accuracies of the two targets: (1 + 3/4) / 2.
     /// Only stored here; DAG-ML core owns the computation.
-    const BALANCED: f64 = 5.0 / 6.0;
+    const BALANCED: f64 = 7.0 / 8.0;
 
     /// One measured row and its linked report for producer `m` or `r`.
     fn measured(
@@ -384,7 +384,7 @@ mod tests {
                     "y_pred":[0.0,1.0, 1.0,0.0, 0.0,0.0], "y_pred_shape":[3,2]
                 }),
             );
-            report["metric_profile"] = json!(POOLED_BINARY_PROFILE);
+            report["metric_profile"] = json!(BINARY_TARGETS_PROFILE);
             reports.push(report);
             rows.push(row);
         }
@@ -523,8 +523,8 @@ mod tests {
     }
 
     #[test]
-    fn pooled_binary_profile_links_exactly_the_indicator_scope() {
-        let pooled = "pooled binary classification reports";
+    fn binary_targets_profile_links_exactly_the_indicator_scope() {
+        let expected = "binary target classification reports";
         let (manifest, scores, rows) = fixture();
         // An unbound mono regression output in the same run keeps its
         // ordinary profile-free report: the rule is per concrete scope.
@@ -554,20 +554,20 @@ mod tests {
             .unwrap()
             .remove("metric_profile");
         let message = refusal(publish(&manifest, &missing, &rows));
-        assert!(message.contains(pooled), "{message}");
+        assert!(message.contains(expected), "{message}");
 
-        // Inverse: pooled reports without a declared indicator axis.
+        // Inverse: profiled reports without a declared indicator axis.
         let mut unbound = manifest.clone();
         unbound
             .as_object_mut()
             .unwrap()
             .remove("classification_axes");
         let message = refusal(publish(&unbound, &scores, &rows));
-        assert!(message.contains(pooled), "{message}");
+        assert!(message.contains(expected), "{message}");
 
         // Inverse on another scope of an otherwise valid indicator run.
         let mut borrowed = mixed_scores;
-        borrowed["reports"][2]["metric_profile"] = json!(POOLED_BINARY_PROFILE);
+        borrowed["reports"][2]["metric_profile"] = json!(BINARY_TARGETS_PROFILE);
         refusal(publish(&manifest, &borrowed, &mixed_rows));
     }
 }

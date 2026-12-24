@@ -615,7 +615,7 @@ def main(argv: list[str] | None = None) -> int:
         profile_fixture = load_json(ROOT / SCORE_PROFILE_FIXTURE_REL)
         validate_score_set_fixture(profile_fixture, "dag-ml population RMSE ratios")
         binary_fixture = load_json(ROOT / BINARY_SCORE_FIXTURE_REL)
-        validate_score_set_fixture(binary_fixture, "dag-ml pooled binary classification")
+        validate_score_set_fixture(binary_fixture, "dag-ml binary target classification")
         validate_score_set_schema(
             load_json(ROOT / SCORE_SET_V2_SCHEMA_REL), "dag-ml V2",
             "https://github.com/GBeurier/dag-ml/schemas/score_set.v2.schema.json",

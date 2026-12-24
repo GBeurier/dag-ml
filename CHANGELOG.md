@@ -52,11 +52,12 @@ models keep their bytes and fingerprints.
 
 ### Prediction and score references
 
-Multi-target binary classification can opt into pooled balanced accuracy,
-accuracy and weighted F1 through the graph's `classification_report`.
+Multi-target binary classification can declare its hard decisions through the
+graph's `classification_report`. Balanced accuracy, accuracy and weighted F1
+are the means of the target scores.
 Each linked result retains its sample and target axes, component scores
 and hard decisions. See [binary indicator classification](docs/contracts/README.md#binary-indicator-classification).
-A refit that runs apart from cross-validation, and the selection between candidates, use the same pooled score.
+A refit that runs apart from cross-validation, and the selection between candidates, use the same score.
 
 Native results V2 support an optional `dag-ml.score-links.v1` profile.
 Each displayed score links to an exact report, including untagged summaries.

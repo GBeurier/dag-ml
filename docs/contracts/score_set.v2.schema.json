@@ -34,7 +34,7 @@
         "target_width": { "type": "integer", "minimum": 0 },
         "target_names": { "type": "array", "items": { "type": "string" } },
         "metrics": { "type": "object", "additionalProperties": { "type": "number" } },
-        "metric_profile": {"enum": [null, "regression_report.population_rmse_ratios.v1", "classification_report.pooled_binary.v1"]},
+        "metric_profile": {"enum": [null, "regression_report.population_rmse_ratios.v1", "classification_report.binary_targets.v1"]},
         "undefined_metrics": {"type": "object", "additionalProperties": false, "properties": {"r2": {"const": "constant_target"}, "rpd": {"const": "zero_rmse"}, "rpiq": {"const": "zero_rmse"}}},
         "grouping_key": {
           "$ref": "#/$defs/aggregation_grouping_key"
@@ -61,7 +61,7 @@
         {"if": {"required": ["undefined_metrics"], "properties": {"undefined_metrics": {"minProperties": 1}}}, "then": {"required": ["metric_profile"], "properties": {"metric_profile": {"const": "regression_report.population_rmse_ratios.v1"}}}},
         {"if": {"required": ["metric_profile"], "properties": {"metric_profile": {"const": "regression_report.population_rmse_ratios.v1"}}}, "then": {"properties": {"metrics": {"required": ["rmse"]}}}},
         {
-          "if": {"required": ["metric_profile"], "properties": {"metric_profile": {"const": "classification_report.pooled_binary.v1"}}},
+          "if": {"required": ["metric_profile"], "properties": {"metric_profile": {"const": "classification_report.binary_targets.v1"}}},
           "then": {
             "required": ["target_names"],
             "properties": {
