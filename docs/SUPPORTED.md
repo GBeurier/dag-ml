@@ -1,6 +1,6 @@
 # Supported operations
 
-In 0.10, the coordinator validates fold membership and search evidence
+The coordinator validates fold membership and search evidence
 for registered controllers. A nested stack trains its next stage on
 identity-aligned out-of-fold predictions. A retained test row cannot
 supply selection evidence. For terminal procedures, distinguish paired
