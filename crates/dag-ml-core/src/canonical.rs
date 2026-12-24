@@ -719,43 +719,39 @@ impl<'a> Parser<'a> {
 /// typed serde representation, without requiring byte-canonical field presence
 /// or ordering. This closes serde's internal positional-sequence representation
 /// for structs while preserving defaults, skipped fields and BTree ordering.
+///
+/// The error starts with the path below this value. Only a refusal builds it:
+/// a numeric matrix has millions of accepted elements.
 fn validate_external_container_shapes(
     raw: &serde_json::Value,
     typed: &serde_json::Value,
-    path: &str,
 ) -> std::result::Result<(), String> {
     match (raw, typed) {
         (serde_json::Value::Object(raw), serde_json::Value::Object(typed)) => {
             for (key, raw_value) in raw {
                 if let Some(typed_value) = typed.get(key) {
-                    validate_external_container_shapes(
-                        raw_value,
-                        typed_value,
-                        &format!("{path}.{key}"),
-                    )?;
+                    validate_external_container_shapes(raw_value, typed_value)
+                        .map_err(|error| format!(".{key}{error}"))?;
                 }
             }
             Ok(())
         }
         (serde_json::Value::Array(raw), serde_json::Value::Array(typed)) => {
             for (index, (raw_value, typed_value)) in raw.iter().zip(typed).enumerate() {
-                validate_external_container_shapes(
-                    raw_value,
-                    typed_value,
-                    &format!("{path}[{index}]"),
-                )?;
+                validate_external_container_shapes(raw_value, typed_value)
+                    .map_err(|error| format!("[{index}]{error}"))?;
             }
             Ok(())
         }
-        (_, serde_json::Value::Object(_)) => Err(format!(
-            "{path} must use a JSON object at the external contract boundary"
-        )),
-        (_, serde_json::Value::Array(_)) => Err(format!(
-            "{path} must use a JSON array at the external contract boundary"
-        )),
-        (serde_json::Value::Object(_) | serde_json::Value::Array(_), _) => Err(format!(
-            "{path} has the wrong JSON container kind at the external contract boundary"
-        )),
+        (_, serde_json::Value::Object(_)) => {
+            Err(" must use a JSON object at the external contract boundary".into())
+        }
+        (_, serde_json::Value::Array(_)) => {
+            Err(" must use a JSON array at the external contract boundary".into())
+        }
+        (serde_json::Value::Object(_) | serde_json::Value::Array(_), _) => {
+            Err(" has the wrong JSON container kind at the external contract boundary".into())
+        }
         _ => Ok(()),
     }
 }
@@ -778,7 +774,8 @@ where
         ))
     })?;
     let raw: serde_json::Value = serde_json::from_str(json)?;
-    deserialize_external_value(raw, label, shape_error)
+    // The strict parse above already applied the rules of structured values.
+    decode_external_value(&raw, label, shape_error)
 }
 
 /// Deserialize a public contract that has already crossed a structured host
@@ -798,9 +795,22 @@ where
             "{label} is not a strict TCV1 structured value: {error}"
         ))
     })?;
-    let value: T = serde_json::from_value(raw.clone())?;
+    decode_external_value(&raw, label, shape_error)
+}
+
+fn decode_external_value<T, F>(
+    raw: &serde_json::Value,
+    label: &str,
+    shape_error: F,
+) -> DagMlResult<T>
+where
+    T: DeserializeOwned + Serialize,
+    F: Fn(String) -> DagMlError,
+{
+    let value = T::deserialize(raw)?;
     let typed = serde_json::to_value(&value)?;
-    validate_external_container_shapes(&raw, &typed, label).map_err(shape_error)?;
+    validate_external_container_shapes(raw, &typed)
+        .map_err(|error| shape_error(format!("{label}{error}")))?;
     Ok(value)
 }
 
@@ -810,6 +820,37 @@ mod tests {
     use std::fmt::Write as _;
 
     use super::*;
+
+    #[test]
+    fn external_contract_refusal_names_the_path_of_the_wrong_container() {
+        type Inputs = std::collections::BTreeMap<String, Vec<(f64, Pair)>>;
+        #[derive(Debug, serde::Deserialize, serde::Serialize)]
+        struct Pair {
+            left: f64,
+            right: f64,
+        }
+        let decode = |json| {
+            deserialize_external_contract::<Inputs, _>(
+                json,
+                "inputs",
+                DagMlError::RuntimeValidation,
+            )
+        };
+        let accepted = decode(r#"{"a":[[1.5,{"left":2.5,"right":3.5}]]}"#).unwrap();
+        assert_eq!(
+            (accepted["a"][0].1.left, accepted["a"][0].1.right),
+            (2.5, 3.5)
+        );
+        let error = decode(r#"{"a":[[1.5,{"left":2.5,"right":3.5}],[1.5,[2.5,3.5]]]}"#)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(
+                "inputs.a[1][1] must use a JSON object at the external contract boundary"
+            ),
+            "{error}"
+        );
+    }
 
     #[test]
     fn bounded_payload_parser_checks_node_count_during_parsing() {
