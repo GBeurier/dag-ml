@@ -1034,7 +1034,7 @@ pin the bytes of their referenced score schemas. See
 [the single holdout bank](../SINGLE_HOLDOUT_BANK.md) for the native reporting
 contract and its bounded, still-unmeasured integration requirements.
 
-#### Binary indicator classification
+### Binary indicator classification
 
 For a model with a single hard-decision output, set the graph metadata
 `classification_report` to
