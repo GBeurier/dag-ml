@@ -103,6 +103,14 @@ estimator. Selecting the members again from final reports can change the
 input to the next estimator. Python exposes the same aligned reductions
 and metric weights used by the scheduler.
 
+Other Rust types have new fields: `point_is_class_label` in
+`ClassificationProbabilityBlock`; `descriptive_regression` and
+`diagnostic_operand` in `ScoreMetricDescriptor`; `classification_probabilities`
+in `OofAverageBlock`, `VariantValidationPredictions`, `TrainingReplayOutcome`
+and `PortableRefitReplayOutcomeV3`; `independent_units` in
+`NativePredictionRow`. `DagMlError` and `ConformalError` have new variants.
+Complete your struct literals and `match` expressions.
+
 The CLI and R binding can now plan interleaved folds in input order or
 balanced group folds with caller-supplied tie order. Keep the materialized
 fold set for replay. The existing sorted split API is unchanged. The R and
