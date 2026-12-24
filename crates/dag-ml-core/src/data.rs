@@ -1532,6 +1532,12 @@ impl DataBinding {
     pub fn validate_envelope(&self, envelope: &ExternalDataPlanEnvelope) -> Result<()> {
         self.validate()?;
         envelope.validate()?;
+        self.validate_against(envelope)
+    }
+
+    /// [`Self::validate_envelope`] for an envelope that its owner validated once and never changes.
+    fn validate_against(&self, envelope: &ExternalDataPlanEnvelope) -> Result<()> {
+        self.validate()?;
         if self.schema_fingerprint != envelope.schema_fingerprint {
             return Err(DagMlError::CampaignValidation(format!(
                 "data binding `{}` on `{}` schema fingerprint mismatch",
@@ -2488,10 +2494,10 @@ impl RuntimeDataProvider for ExplicitPhaseDataProvider {
     fn refit_sample_ids(&self, binding: &DataBinding) -> Result<Option<Vec<SampleId>>> {
         let key = data_binding_requirement_key(&binding.node_id, &binding.input_name);
         if let Some(reference) = self.references.get(&key) {
-            binding.validate_envelope(&reference.envelope)?;
+            binding.validate_against(&reference.envelope)?;
             return Ok(Some(reference.sample_ids.clone()));
         }
-        binding.validate_envelope(&self.envelope)?;
+        binding.validate_against(&self.envelope)?;
         Ok(self.training_sample_ids.clone())
     }
 
@@ -2529,7 +2535,7 @@ impl RuntimeDataProvider for InMemoryDataProvider {
                     request.binding.input_name, request.binding.node_id
                 ))
             })?;
-        request.binding.validate_envelope(envelope)?;
+        request.binding.validate_against(envelope)?;
 
         let handle = HandleRef {
             handle: self.next_handle(),
@@ -2645,7 +2651,7 @@ impl RuntimeDataProvider for InMemoryDataProvider {
                     binding.input_name, binding.node_id
                 ))
             })?;
-        binding.validate_envelope(envelope)?;
+        binding.validate_against(envelope)?;
         if envelope.relation_fingerprint.is_none()
             || envelope.data_content_fingerprint.is_none()
             || envelope.target_content_fingerprint.is_none()
@@ -2667,7 +2673,7 @@ impl RuntimeDataProvider for InMemoryDataProvider {
                     binding.input_name, binding.node_id
                 ))
             })?;
-        binding.validate_envelope(envelope)?;
+        binding.validate_against(envelope)?;
         Ok(envelope.coordinator_relations.clone())
     }
 
@@ -2686,7 +2692,7 @@ impl RuntimeDataProvider for InMemoryDataProvider {
                     binding.input_name, binding.node_id
                 ))
             })?;
-        binding.validate_envelope(envelope)?;
+        binding.validate_against(envelope)?;
         Ok(envelope.predict_cohort.clone())
     }
 
@@ -2700,7 +2706,7 @@ impl RuntimeDataProvider for InMemoryDataProvider {
                     binding.input_name, binding.node_id
                 ))
             })?;
-        binding.validate_envelope(envelope)?;
+        binding.validate_against(envelope)?;
         match &envelope.predict_cohort {
             Some(cohort) if cohort.role == PredictCohortRole::ExternalTest => {
                 Ok(Some(cohort.clone()))
