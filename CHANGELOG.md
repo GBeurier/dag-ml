@@ -159,6 +159,9 @@ Merges use exactly the branches and the data that the recipe declares:
   or sample augmentations, or a generator that ends in models. With a transform
   between this merge and the model, the merged features still hold the data of
   each branch and the original data, as before.
+- `merge: true` after a branch step joins the features of the branches, as
+  `merge: "features"` does. In 0.12.1, a model that follows branches of models read
+  their out-of-fold predictions: write `merge: "predictions"` for this stack.
 - `top_k` above the number of models of a branch reads all its models, with a
   warning. `compile_training_request` refuses it, as it refuses every key that
   the lowering reports. A selection on a branch that holds an `_or_` of models applies to
