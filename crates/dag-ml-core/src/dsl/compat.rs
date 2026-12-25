@@ -442,10 +442,15 @@ impl CompatDslLowerer {
         match value {
             serde_json::Value::Null => Ok(Vec::new()),
             serde_json::Value::Array(children) => {
+                let steps = self.lower_steps(children, path)?;
+                // Null choices of `_cartesian_` can leave no step.
+                if steps.is_empty() && !children.is_empty() {
+                    return Ok(steps);
+                }
                 Ok(vec![PipelineDslStep::Sequential(PipelineDslSequenceStep {
                     id: None,
                     metadata: BTreeMap::new(),
-                    steps: self.lower_steps(children, path)?,
+                    steps,
                 })])
             }
             serde_json::Value::String(_) => {

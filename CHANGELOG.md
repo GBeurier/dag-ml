@@ -272,6 +272,11 @@ node with the whole list as its operator. A canonical step
 `{"kind": "feature_augmentation", "operator": ...}` keeps this meaning.
 `concat_transform` accepts `{"operations": [...]}` and a single operator.
 
+### Choices of `_cartesian_` that are all null
+
+`{"_cartesian_": [{"_or_": [null, A]}, {"_or_": [null, B]}]}` runs: the combination without a
+step is the reference of the others. It was refused with "sequential step has no child steps".
+
 ### Several filters in `exclude`
 
 `{"exclude": [A, B], "mode": "any"}` is one node: its operator is the first filter, and its

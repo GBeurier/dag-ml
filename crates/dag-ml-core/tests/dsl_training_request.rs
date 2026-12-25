@@ -2386,6 +2386,20 @@ fn the_contract_fixtures_compile_or_refuse_as_declared() {
     }
 }
 
+/// The combination without any step is the reference of a preprocessing search.
+#[test]
+fn a_cartesian_choice_may_take_no_step() {
+    let request = compile(
+        r#"[{"_cartesian_": [{"_or_": [null, "toy:scale"]}, {"_or_": [null, "toy:scale"]}]},
+            {"model": {"class": "toy:ridge"}}]"#,
+    )
+    .unwrap();
+    let source = &request.graph.metadata["training_operator_source_dsl"];
+    let chains = source["steps"][0]["branches"].as_array().unwrap();
+    let scales = |chain: &Value| chain.to_string().matches("toy:scale").count();
+    assert_eq!(chains.iter().map(scales).collect::<Vec<_>>(), [0, 1, 1, 2]);
+}
+
 /// Several filters of `exclude` are one node. Each filter goes to the owner of
 /// the operators with its own parameters.
 #[test]
