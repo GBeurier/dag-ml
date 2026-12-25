@@ -49,6 +49,12 @@ bundle have the records without the time. The IDs, seeds, scores and fingerprint
 training outcome are the same as before. The message about a failed variant does not
 name the joins of columns any more, and writes a label between quotes.
 
+A training recipe can have `tuning` beside `dsl`: one search over the generated
+pipelines and the numeric parameters of their models, with the names of the Python
+SDK. `compile_training_request_with` checks it. `compile_training_request` and
+`dag-ml-cli compile-training-request` refuse such a recipe: they have no optimiser. A
+recipe without `tuning` keeps its request and its fingerprints.
+
 The CLI and Python executor retain the original fold results used to rank
 variants. Each selected variant continues to refit in its own run context,
 so stochastic models publish the same predictions that determined selection.

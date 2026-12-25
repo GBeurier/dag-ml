@@ -81,6 +81,32 @@
           "objective": "minimize"
         }
       }
+    },
+    {
+      "name": "search_of_another_step",
+      "recipe": {
+        "schema": "dag-ml.pipeline-dsl.v1",
+        "dsl": [
+          {
+            "model": {
+              "class": "toy:ridge",
+              "params": {
+                "feature": 1,
+                "alpha": 0.1
+              }
+            }
+          }
+        ],
+        "tuning": {
+          "engine": "n4m",
+          "space": {
+            "scale.ddof": [
+              0,
+              1
+            ]
+          }
+        }
+      }
     }
   ],
   "compile_refusals": [
@@ -419,6 +445,40 @@
       "code": "training_recipe_refused",
       "path": "dsl.split_invocation",
       "key": "train_exclusion"
+    },
+    {
+      "name": "search_without_an_optimiser",
+      "recipe": {
+        "schema": "dag-ml.pipeline-dsl.v1",
+        "dsl": [
+          {
+            "model": {
+              "class": "toy:ridge",
+              "params": {
+                "feature": 1,
+                "alpha": 0.1
+              }
+            }
+          }
+        ],
+        "tuning": {
+          "engine": "n4m",
+          "sampler": "random",
+          "seed": 17,
+          "n_trials": 4,
+          "space": {
+            "model.alpha": {
+              "type": "float",
+              "low": 0.01,
+              "high": 10,
+              "log": true
+            }
+          }
+        }
+      },
+      "code": "training_recipe_refused",
+      "path": "$",
+      "key": "tuning"
     }
   ]
 }

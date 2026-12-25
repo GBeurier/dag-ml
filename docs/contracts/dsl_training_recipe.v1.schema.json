@@ -81,6 +81,49 @@
         }
       }
     },
+    "tuning": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["engine", "space"],
+      "description": "One search over the generated pipelines and the numeric parameters of their models, ranked on the mean of the fold scores. It needs a host with an optimiser; compile-training-request refuses it.",
+      "properties": {
+        "engine": { "const": "n4m" },
+        "sampler": {
+          "enum": ["auto", "tpe", "random", "sobol", "lhs", "ternary", "ga", "pso", "cmaes", "gp_ei", null],
+          "default": "tpe"
+        },
+        "pruner": { "enum": ["none", "median", "asha", "successive_halving", "hyperband", "racing", null] },
+        "seed": { "type": ["integer", "null"], "minimum": 0, "maximum": 18446744073709551615, "default": 0 },
+        "metric": {
+          "description": "Absent: the metric of selection, or the default metric of the task.",
+          "type": ["string", "null"]
+        },
+        "direction": { "enum": ["minimize", "maximize", null] },
+        "n_trials": { "type": "integer", "minimum": 1, "maximum": 4294967295, "default": 50 },
+        "space": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": { "pattern": "^model\\..+$" },
+          "additionalProperties": {
+            "oneOf": [
+              { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "number" } },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["type", "low", "high"],
+                "properties": {
+                  "type": { "enum": ["int", "float"] },
+                  "low": { "type": "number" },
+                  "high": { "type": "number" },
+                  "step": { "type": ["number", "null"] },
+                  "log": { "type": "boolean", "default": false }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
     "refit": {
       "type": "boolean",
       "default": true,

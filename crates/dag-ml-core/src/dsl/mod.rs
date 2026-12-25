@@ -44,6 +44,7 @@ mod compiler;
 mod fanout;
 mod generation;
 mod training_request;
+mod tuning;
 mod types;
 
 // `types`, `compiler`, and `fanout` carry the public DSL surface (the
@@ -55,6 +56,7 @@ pub use compat_exclude::*;
 pub use compiler::*;
 pub use fanout::*;
 pub use training_request::*;
+pub use tuning::*;
 pub use types::*;
 
 // The operator-variant content-fingerprint contract (Phase 5) is part of the PUBLIC surface so the

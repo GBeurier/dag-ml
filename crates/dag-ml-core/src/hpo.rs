@@ -265,7 +265,10 @@ impl HpoParameter {
                         .any(|(i, v)| values[..i].contains(v)) =>
             {
                 Err(HpoError::InvalidSearchSpace {
-                    reason: format!("categorical parameter `{}` has no values", self.name()),
+                    reason: format!(
+                        "categorical parameter `{}` has no values, or one twice",
+                        self.name()
+                    ),
                 })
             }
             Self::Ordinal { values, .. }

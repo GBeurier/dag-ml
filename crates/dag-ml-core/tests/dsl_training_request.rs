@@ -3220,3 +3220,150 @@ fn the_graph_of_a_residual_model_is_the_one_of_the_python_sdk() {
         )
     );
 }
+
+/// A recipe with `tuning`, whose fields are JSON text.
+fn searching(dsl: &str, tuning: &str) -> DslTrainingRecipe {
+    let recipe = DslTrainingRecipe::from_json(&format!(
+        r#"{{"schema":"dag-ml.pipeline-dsl.v1","dsl":{dsl},"tuning":{{"engine":"n4m",{tuning}}}}}"#
+    ));
+    recipe.unwrap()
+}
+
+fn compile_search(
+    recipe: &DslTrainingRecipe,
+    facts: &TrainingDataFacts,
+) -> Result<TrainingRequest> {
+    compile_training_request_with(recipe, &manifests(), facts, &mut |_| Ok(()))
+}
+
+const MODELS: &str = r#"[
+    {"_or_": [null, "toy:scale"]},
+    {"model": {"_or_": [
+        {"class": "toy:ridge", "params": {"feature": 0, "alpha": 1.0}},
+        {"class": "toy:ridge", "params": {"feature": 1, "alpha": 1.0}}
+    ]}}
+]"#;
+
+#[test]
+fn a_tuning_that_cannot_run_is_refused_at_the_recipe() {
+    let space = r#""space":{"model.alpha":[0.1,2.0]}"#;
+    for (tuning, words) in [
+        (
+            r#""space":{"scale.ddof":[0,1]}"#,
+            "key `scale.ddof`: a search changes parameters of the model",
+        ),
+        (
+            r#""space":{"model.gamma":[1.0]}"#,
+            "key `model.gamma`: no model of the recipe has this parameter",
+        ),
+        (
+            r#""space":{"model.method_id":[1.0]}"#,
+            "key `model.method_id`: no model",
+        ),
+        (
+            r#""space":{"model.solver":["svd"]}"#,
+            "key `model.solver`: a search takes numbers",
+        ),
+        (
+            r#""space":{"model.alpha":[]}"#,
+            "`model.alpha` has no values",
+        ),
+        (r#""space":{"model.alpha":[1,1.0]}"#, "or one twice"),
+        (r#""space":{}"#, "search space has no parameters"),
+        (
+            r#""space":{"model.alpha":{"type":"float","low":2.0,"high":1.0}}"#,
+            "`model.alpha` has invalid bounds",
+        ),
+        (
+            r#""space":{"model.alpha":{"type":"float","low":0.0,"high":1.0,"log":true}}"#,
+            "`model.alpha` has invalid bounds",
+        ),
+        (
+            r#""space":{"model.alpha":{"type":"int","low":1,"high":2.5}}"#,
+            "takes whole numbers",
+        ),
+        (
+            &format!(r#""sampler":"grid",{space}"#),
+            "unknown variant `grid`, expected one of `random`",
+        ),
+        (
+            &format!(r#""pruner":"best",{space}"#),
+            "unknown variant `best`",
+        ),
+        (
+            &format!(r#""direction":"minimize","metric":"r2",{space}"#),
+            "`r2` has the opposite objective",
+        ),
+        (
+            &format!(r#""metric":"speed",{space}"#),
+            "unknown selection metric",
+        ),
+    ] {
+        let error = compile_search(&searching(MODELS, tuning), &facts()).unwrap_err();
+        assert!(error.to_string().contains(words), "{tuning}: {error}");
+        assert_eq!(error.category(), "validation");
+    }
+    let mut other = searching(MODELS, space);
+    other.tuning.as_mut().unwrap().engine = "optuna".into();
+    let error = compile_search(&other, &facts()).unwrap_err().to_string();
+    assert!(
+        error.contains("`optuna` is not available here; use `n4m`"),
+        "{error}"
+    );
+    let mut two = searching(MODELS, &format!(r#""metric":"mae",{space}"#));
+    two.selection = Some(serde_json::from_value(json!({"metric": "rmse"})).unwrap());
+    let error = compile_search(&two, &facts()).unwrap_err().to_string();
+    assert!(error.contains("two ranking metrics"), "{error}");
+    let stack = r#"[{"branch": [["toy:ridge"], [{"model": {"class": "toy:ridge", "params": {"alpha": 1.0}}}]]},
+        {"merge": "predictions"}, {"model": "toy:stack_mean"}]"#;
+    let error = compile_search(&searching(stack, space), &facts())
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("this one has 3"), "{error}");
+
+    // A field of the Python SDK only, a range written as text and no trial.
+    for text in [
+        r#""resume":true,"space":{"model.alpha":[1.0]}"#,
+        r#""space":{"model.alpha":"0:1"}"#,
+        r#""n_trials":0,"space":{"model.alpha":[1.0]}"#,
+    ] {
+        let text = format!(
+            r#"{{"schema":"dag-ml.pipeline-dsl.v1","dsl":{MODELS},"tuning":{{"engine":"n4m",{text}}}}}"#
+        );
+        let error = DslTrainingRecipe::from_json(&text).unwrap_err().to_string();
+        assert!(
+            error.contains("unknown field `resume`")
+                || error.contains("a list of numbers or a range")
+                || error.contains("a nonzero u32"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn a_host_without_an_optimiser_refuses_a_search() {
+    let recipe = searching(MODELS, r#""space":{"model.alpha":[0.1,2.0]}"#);
+    let error = compile_training_request(&recipe, &manifests(), &facts()).unwrap_err();
+    assert!(
+        error.to_string().contains("needs a host with an optimiser"),
+        "{error}"
+    );
+}
+
+#[test]
+fn the_request_signs_its_search_and_no_spelling_of_its_numbers() {
+    let text = r#""seed":3,"space":{"model.alpha":{"type":"float","low":1,"high":2}}"#;
+    let request = |tuning: &str| compile_search(&searching(MODELS, tuning), &facts()).unwrap();
+    let signed = request(text);
+    let same = request(&text.replace(r#""low":1,"high":2"#, r#""low":1.0,"high":2.0"#));
+    assert_eq!(signed.request_fingerprint, same.request_fingerprint);
+    let other = request(&text.replace(r#""seed":3"#, r#""seed":4"#));
+    assert_ne!(signed.request_id, other.request_id);
+    let plain = compile(MODELS).unwrap();
+    assert_ne!(signed.request_id, plain.request_id);
+    assert!(plain.campaign.metadata["dsl_training_recipe"]
+        .get("tuning")
+        .is_none());
+    let metric = request(r#""metric":"r2","space":{"model.alpha":[0.1]}"#);
+    assert_eq!(metric.options.selection.metric.name, "r2");
+}

@@ -55,6 +55,9 @@ pub struct DslTrainingRecipe {
     /// Absent: the default metric of the task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<DslSelectionOptions>,
+    /// Absent: every generated pipeline is one variant with fixed parameters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tuning: Option<DslTuningOptions>,
     #[serde(default = "default_true")]
     pub refit: bool,
 }
@@ -168,7 +171,7 @@ impl TrainingDataFacts {
     }
 }
 
-fn refuse(path: &str, key: &str, detail: impl Into<String>) -> DagMlError {
+pub(super) fn refuse(path: &str, key: &str, detail: impl Into<String>) -> DagMlError {
     DagMlError::TrainingRecipeRefused(Box::new(TrainingRecipeRefusal {
         path: path.to_string(),
         key: key.to_string(),
@@ -390,11 +393,21 @@ pub fn compile_training_request(
     manifests: &[ControllerManifest],
     data: &TrainingDataFacts,
 ) -> Result<TrainingRequest> {
+    if recipe.tuning.is_some() {
+        return Err(refuse(
+            "$",
+            "tuning",
+            "the recipe has a `tuning` search, which needs a host with an optimiser",
+        ));
+    }
     compile_training_request_with(recipe, manifests, data, &mut |_| Ok(()))
 }
 
 /// [`compile_training_request`] with the operators of every survivor, and its
 /// split controller, submitted to `admit` in pipeline order.
+///
+/// The request of a recipe with `tuning` holds every structure with its written
+/// parameters. The host gives it to `StructureSearch` before the training.
 pub fn compile_training_request_with(
     recipe: &DslTrainingRecipe,
     manifests: &[ControllerManifest],
@@ -407,6 +420,9 @@ pub fn compile_training_request_with(
             "schema",
             format!("expected `{DSL_TRAINING_RECIPE_SCHEMA}`"),
         ));
+    }
+    if let Some(tuning) = &recipe.tuning {
+        tuning.admit()?;
     }
     let sample_ids = admit_data(data)?;
     let mut manifests = manifests.to_vec();
@@ -432,8 +448,12 @@ pub fn compile_training_request_with(
             admit,
         )?);
     }
-    let sweep = survivors.len() > 1;
-    let spec = join_survivors(survivors, &registry, data)?;
+    if let Some(tuning) = &recipe.tuning {
+        tuning.admit_structures(&mut survivors)?;
+    }
+    // A search reads its structures from the source of a sweep, even one alone.
+    let sweep = survivors.len() > 1 || recipe.tuning.is_some();
+    let spec = join_survivors(survivors, sweep, &registry, data)?;
 
     let mut compiled =
         compile_pipeline_dsl_with_generation_and_controller_registry(&spec, &registry)?;
@@ -466,9 +486,13 @@ pub fn compile_training_request_with(
     let output = (output.id.clone(), output_port.clone());
 
     // The admitted pipelines, not their spelling, identify the recipe.
-    let recipe_hash = stable_json_fingerprint(&serde_json::json!({
+    let mut identity = serde_json::json!({
         "pipelines": spec, "selection": recipe.selection, "refit": recipe.refit,
-    }))?;
+    });
+    if let Some(tuning) = &recipe.tuning {
+        identity["tuning"] = whole_numbers(serde_json::to_value(tuning)?);
+    }
+    let recipe_hash = stable_json_fingerprint(&identity)?;
     let suffix = format!(
         "{}.{}",
         &recipe_hash[..32],
@@ -919,15 +943,15 @@ fn split_reads_raw_input(raw: &serde_json::Value) -> bool {
 }
 
 /// The parts of an operator step that a controller owner reads or changes.
-struct OperatorParts<'a> {
+pub(super) struct OperatorParts<'a> {
     operator: &'a mut serde_json::Value,
-    params: &'a mut BTreeMap<String, serde_json::Value>,
+    pub(super) params: &'a mut BTreeMap<String, serde_json::Value>,
     shape: Option<&'a PipelineDslShapePlan>,
     inferred: bool,
 }
 
 /// Visit every operator in pipeline order, with its path and node kind.
-fn for_each_operator(
+pub(super) fn for_each_operator(
     steps: &mut [PipelineDslStep],
     path: &str,
     visit: &mut dyn FnMut(&str, NodeKind, OperatorParts<'_>) -> Result<()>,
@@ -1110,7 +1134,7 @@ fn bind_method_id(
 /// the training runtime does not execute.
 fn refuse_unsupported_steps(steps: &[PipelineDslStep], path: &str) -> Result<()> {
     let sweep = "declare the sweep with ordered generator keywords";
-    let tuning = "the training request carries no tuning search";
+    let tuning = "a search inside each training fold is not available here; write `tuning` beside `dsl` for one search over the pipelines and the parameters of their models";
     for (index, step) in steps.iter().enumerate() {
         let path = format!("{path}.steps[{index}]");
         let refused = match step {
@@ -1298,10 +1322,10 @@ fn terminal_model<'a>(graph: &'a GraphSpec, path: &str) -> Result<&'a NodeSpec> 
 /// terminal models are alternatives of the single logical output source.
 fn join_survivors(
     survivors: Vec<PipelineDslSpec>,
+    sweep: bool,
     registry: &ControllerRegistry,
     data: &TrainingDataFacts,
 ) -> Result<PipelineDslSpec> {
-    let sweep = survivors.len() > 1;
     let mut joined: Option<PipelineDslSpec> = None;
     let mut branches = Vec::with_capacity(survivors.len());
     for (index, mut survivor) in survivors.into_iter().enumerate() {
@@ -1645,6 +1669,41 @@ fn default_shape_plan(
     }))?)
 }
 
+/// The metric that `selection` and `tuning` name, or the default one.
+fn ranking_metric(
+    recipe: &DslTrainingRecipe,
+    default: RegressionMetricKind,
+) -> Result<RegressionMetricKind> {
+    let read = |path, key, name: Option<&String>, objective: Option<MetricObjective>, default| {
+        let metric = match name {
+            None => default,
+            Some(name) => RegressionMetricKind::from_name(name)
+                .ok_or_else(|| refuse(path, "metric", "unknown selection metric"))?,
+        };
+        if objective.is_some_and(|objective| objective != metric.objective()) {
+            let detail = format!("`{}` has the opposite objective", metric.name());
+            return Err(refuse(path, key, detail));
+        }
+        Ok(metric)
+    };
+    let selection = recipe.selection.as_ref().map(|selection| {
+        let name = Some(&selection.metric);
+        read("selection", "objective", name, selection.objective, default)
+    });
+    let selection = selection.transpose()?;
+    let default = selection.unwrap_or(default);
+    let Some(tuning) = &recipe.tuning else {
+        return Ok(default);
+    };
+    let name = tuning.metric.as_ref();
+    let metric = read("tuning", "direction", name, tuning.direction, default)?;
+    if selection.is_some_and(|other| other != metric) {
+        let detail = "`selection` and `tuning` name two ranking metrics";
+        return Err(refuse("tuning", "metric", detail));
+    }
+    Ok(metric)
+}
+
 fn training_options(
     recipe: &DslTrainingRecipe,
     data: &TrainingDataFacts,
@@ -1657,24 +1716,7 @@ fn training_options(
         TrainingTask::Regression => ("regression_point", RegressionMetricKind::Rmse),
         TrainingTask::Classification => ("class_label", RegressionMetricKind::BalancedAccuracy),
     };
-    let metric = match &recipe.selection {
-        None => default_metric,
-        Some(selection) => {
-            let metric = RegressionMetricKind::from_name(&selection.metric)
-                .ok_or_else(|| refuse("selection", "metric", "unknown selection metric"))?;
-            if selection
-                .objective
-                .is_some_and(|objective| objective != metric.objective())
-            {
-                return Err(refuse(
-                    "selection",
-                    "objective",
-                    format!("`{}` has the opposite objective", metric.name()),
-                ));
-            }
-            metric
-        }
-    };
+    let metric = ranking_metric(recipe, default_metric)?;
     let targets = &data.targets;
     Ok(serde_json::from_value(serde_json::json!({
         "refit": recipe.refit,
