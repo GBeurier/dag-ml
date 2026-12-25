@@ -8,7 +8,7 @@
 use super::*;
 
 use crate::campaign::stable_json_fingerprint;
-use crate::controller::ControllerManifest;
+use crate::controller::{ControllerCapability, ControllerManifest};
 use crate::data::ExternalDataPlanEnvelope;
 use crate::error::TrainingRecipeRefusal;
 use crate::estimator_role::ESTIMATOR_METHOD_PARAM;
@@ -437,6 +437,7 @@ pub fn compile_training_request_with(
 
     let mut compiled =
         compile_pipeline_dsl_with_generation_and_controller_registry(&spec, &registry)?;
+    refuse_unroutable_filters(&compiled.graph, &registry)?;
     let output_node = if sweep {
         let source = PipelineDslSpec {
             campaign_id: None,
@@ -1075,9 +1076,11 @@ fn refuse_unsupported_steps(steps: &[PipelineDslStep], path: &str) -> Result<()>
                 for branch in &step.branches {
                     refuse_unsupported_steps(&branch.steps, &path)?;
                 }
-                (step.mode != PipelineDslBranchMode::Duplication).then_some((
+                let admitted = step.mode == PipelineDslBranchMode::Duplication
+                    || routes_marked_rows(steps, index);
+                (!admitted).then_some((
                     "mode",
-                    "only duplication branches read the single bound feature set",
+                    "only duplication branches read the single bound feature set, or a by_tag branch between its tag step and a concat merge, with one chain of transforms for the tag `kept` then one for `flagged`",
                 ))
             }
             PipelineDslStep::Sequential(step) => {
@@ -1119,6 +1122,42 @@ fn refuse_unsupported_steps(steps: &[PipelineDslStep], path: &str) -> Result<()>
         if let Some((key, detail)) = refused {
             return Err(refuse(&path, key, detail));
         }
+    }
+    Ok(())
+}
+
+/// A filter that chooses the branch of a row must do it again for new rows: from
+/// X alone, with a stored state.
+fn refuse_unroutable_filters(graph: &GraphSpec, registry: &ControllerRegistry) -> Result<()> {
+    let by_tag = serde_json::json!(PipelineDslBranchMode::ByTag);
+    let is_branch = |id: &NodeId| {
+        let mut nodes = graph.nodes.iter();
+        nodes.any(|node| &node.id == id && node.metadata.get("dsl_branch_mode") == Some(&by_tag))
+    };
+    let routes = |tag: &NodeId| {
+        let mut edges = graph.edges.iter();
+        edges.any(|edge| &edge.source.node_id == tag && is_branch(&edge.target.node_id))
+    };
+    for tag in &graph.nodes {
+        if tag.kind != NodeKind::Tag || !routes(&tag.id) {
+            continue;
+        }
+        let needs_y = |port: &PortSpec| {
+            port.kind == PortKind::Target && port.cardinality != PortCardinality::Optional
+        };
+        let stores = ControllerCapability::EmitsArtifacts;
+        let detail = match registry.resolve_for_node(tag) {
+            Err(error) => error.to_string(),
+            Ok(owner) if owner.input_ports.iter().any(needs_y) => "it needs y".into(),
+            Ok(owner) if owner.capabilities.contains(&stores) => continue,
+            Ok(_) => "its fitted state cannot be stored".into(),
+        };
+        let filter = tag.operator.clone().unwrap_or_default();
+        return Err(refuse(
+            tag.id.as_str(),
+            filter.as_str().unwrap_or(&filter.to_string()),
+            format!("the filter cannot choose the branch of new rows: {detail}"),
+        ));
     }
     Ok(())
 }

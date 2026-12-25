@@ -232,8 +232,22 @@ Merges use exactly the branches and the data that the recipe declares:
   read the original data, or data of another choice.
 
 A canonical step refuses a generator keyword such as `_or_`: it used to drop the
-search and fit one model. Branch options such as `by_tag`, `by_source` or `parallel`, and names that start
-with `_`, cannot be branch names.
+search and fit one model. Branch options such as `by_metadata`, `by_source` or `parallel`, and names that start
+with `_`, cannot be branch names. `by_filter` and `by_tag` need `steps`: see the next section.
+
+### Branches by filter and by tag
+
+`{"branch": {"by_filter": F, "names": [a, b], "steps": {a: [...], b: [...]}}}`
+followed by `merge: "features"` or `"concat"` sends the rows that the filter `F`
+keeps to one chain of transforms and the rows that it flags to the other, then
+joins the rows. `{"tag": {name: F}}` followed by `by_tag: name` and `values` gives
+the same graph: a `tag` node with the operator `F`, a branch view with the tag
+`kept` or `flagged` on every node of a chain, and a feature join. One list of
+`steps` gives the tag and one chain for all rows.
+
+`compile_training_request` accepts these branches. It refuses, with its name, a
+filter whose controller needs `y` or emits no artifact, because it could not
+choose the branch of new rows. The choices of a generator may repeat a branch view.
 
 ### Tied trials of a native search
 

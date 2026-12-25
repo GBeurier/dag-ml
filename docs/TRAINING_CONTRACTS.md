@@ -85,8 +85,10 @@ The function refuses with `validation/training_recipe_refused`, which gives the
 path and the key, when the request cannot represent the recipe:
 
 - zero or several terminal models, or a terminal node that is not a model;
-- a parameter tuner, a named model input, a branch that selects sources, tags
-  or metadata, and a sweep written with canonical `variants`,
+- a parameter tuner, a named model input, a branch that selects sources or
+  metadata, a branch by filter or by tag that is not one `tag` step, one chain of
+  transforms for the tag `kept` then one for `flagged`, and a `concat` merge, or
+  whose filter needs `y` or stores no state, and a sweep written with canonical `variants`,
   `param_generators` or generation dimensions;
 - a split that changes between survivors, comes after another step, or is
   declared together with data folds;

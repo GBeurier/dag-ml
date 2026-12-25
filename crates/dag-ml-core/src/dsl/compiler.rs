@@ -1924,11 +1924,15 @@ impl PipelineCompiler {
     fn collect_branch_view_plan(&mut self, plan: BranchViewPlan) -> Result<()> {
         plan.validate()
             .map_err(|error| DagMlError::GraphValidation(error.to_string()))?;
-        if self
+        if let Some(existing) = self
             .branch_view_plans
             .iter()
-            .any(|existing| existing.view_id == plan.view_id)
+            .find(|existing| existing.view_id == plan.view_id)
         {
+            // The choices of a generator repeat the views of their common branches.
+            if *existing == plan {
+                return Ok(());
+            }
             return Err(DagMlError::GraphValidation(format!(
                 "pipeline DSL graph `{}` produced duplicate branch view `{}`",
                 self.graph_id, plan.view_id

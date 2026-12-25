@@ -209,6 +209,9 @@ impl CompatDslLowerer {
         path: &str,
         previous: Option<&PipelineDslStep>,
     ) -> Result<(Vec<PipelineDslStep>, usize)> {
+        if let Some(lowered) = self.lower_row_branch_at(values, index, path)? {
+            return Ok(lowered);
+        }
         let value = &values[index];
         let current_path = format!("{path}[{index}]");
         if let Some(attachment) = self.parse_attached_generation(value, &current_path)? {
@@ -1209,7 +1212,7 @@ impl CompatDslLowerer {
             .collect()
     }
 
-    fn lower_merge_step(
+    pub(crate) fn lower_merge_step(
         &mut self,
         object: &serde_json::Map<String, serde_json::Value>,
         merge: CompatMerge,
@@ -1638,7 +1641,7 @@ impl CompatDslLowerer {
         )))
     }
 
-    fn lower_pipeline_fragment(
+    pub(crate) fn lower_pipeline_fragment(
         &mut self,
         value: &serde_json::Value,
         path: &str,
@@ -1714,7 +1717,7 @@ impl CompatDslLowerer {
         Ok(None)
     }
 
-    fn compat_operator_step(
+    pub(crate) fn compat_operator_step(
         &mut self,
         object: Option<&serde_json::Map<String, serde_json::Value>>,
         keyword: &str,
@@ -2081,7 +2084,7 @@ impl CompatDslLowerer {
 }
 
 /// Index of the next value after `index` that is a step.
-fn next_step_index(values: &[serde_json::Value], index: usize) -> Option<usize> {
+pub(crate) fn next_step_index(values: &[serde_json::Value], index: usize) -> Option<usize> {
     (index + 1..values.len()).find(|next| match &values[*next] {
         serde_json::Value::Null => false,
         serde_json::Value::Object(object) => !is_comment_only_object(object),

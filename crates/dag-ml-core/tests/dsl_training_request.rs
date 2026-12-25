@@ -101,6 +101,10 @@ struct Lab {
     tables: Mutex<Vec<Rows>>,
     fits: Mutex<Vec<FitCall>>,
     lines: Mutex<BTreeMap<String, Line>>,
+    /// Flagged rows of the table that a tag node published, by handle.
+    flagged: Mutex<BTreeMap<u64, BTreeSet<SampleId>>>,
+    /// The mark that each node of a row branch takes, read from the graph.
+    marks: BTreeMap<NodeId, String>,
 }
 
 impl Lab {
@@ -114,13 +118,16 @@ impl Lab {
         }
     }
 
-    fn rows(&self, task: &NodeTask) -> Rows {
-        // A graph head receives a provider view; other nodes a transform output.
-        let handle = task
-            .input_handles
+    /// A graph head receives a provider view; other nodes a transform output.
+    fn input(task: &NodeTask) -> &HandleRef {
+        task.input_handles
             .get("x")
             .or_else(|| task.input_handles.get("data:x"))
-            .unwrap_or_else(|| panic!("no x input in {:?}", task.input_handles.keys()));
+            .unwrap_or_else(|| panic!("no x input in {:?}", task.input_handles.keys()))
+    }
+
+    fn rows(&self, task: &NodeTask) -> Rows {
+        let handle = Self::input(task);
         match handle.kind {
             HandleKind::Data => self.tables.lock().unwrap()[handle.handle as usize - 1].clone(),
             _ => features(),
@@ -187,7 +194,11 @@ impl RuntimeController for Operator {
         if let Some(variant) = &task.variant {
             params = variant.effective_params_for_node(&node.node_id, &params)?;
         }
-        let method = params["method_id"].as_str().unwrap().to_string();
+        // A join of rows has no operator.
+        let method = params
+            .get("method_id")
+            .map_or("join", |method| method.as_str().unwrap())
+            .to_string();
         let mut result = NodeResult {
             schema_version: None,
             node_id: node.node_id.clone(),
@@ -238,9 +249,50 @@ impl RuntimeController for Operator {
                 target_domain: None,
             },
         };
-        if method == "scale" {
+        if method == "join" {
+            let handles = task.input_handles.values().map(|handle| handle.handle);
+            let mut joined = Rows::new();
+            for handle in handles.collect::<BTreeSet<_>>() {
+                for (id, row) in self.lab.tables.lock().unwrap()[handle as usize - 1].clone() {
+                    assert!(joined.insert(id, row).is_none(), "a row joins once");
+                }
+            }
+            result.outputs.insert(
+                "x_out".into(),
+                self.lab.publish(joined, &self.id, HandleKind::Data),
+            );
+            return Ok(result);
+        }
+        if method == "tall" {
+            // Flag the rows above the mean of the fitted rows in the first feature.
             let fit = ids("data:x").expect("fit view");
-            let rows = scale(&self.lab.rows(task), &fit);
+            let rows = self.lab.rows(task);
+            let mean = fit.iter().map(|id| rows[id][0]).sum::<f64>() / fit.len() as f64;
+            let tall = rows.iter().filter(|(_, row)| row[0] > mean);
+            let flagged = tall.map(|(id, _)| id.clone()).collect();
+            let handle = self.lab.publish(rows, &self.id, HandleKind::Data);
+            let mut marks = self.lab.flagged.lock().unwrap();
+            marks.insert(handle.handle, flagged);
+            result.outputs.insert("x_out".into(), handle);
+            if task.phase == Phase::Refit {
+                self.store(node, &mut result)?;
+            }
+            return Ok(result);
+        }
+        if method == "scale" {
+            let mut fit = ids("data:x").expect("fit view");
+            let mut rows = self.lab.rows(task);
+            // The first node of a chain reads the tag node and takes its rows.
+            let flagged = self.lab.flagged.lock().unwrap();
+            if let Some(flagged) = flagged.get(&Lab::input(task).handle) {
+                let mark = &self.lab.marks[&node.node_id];
+                let takes = |id: &SampleId| flagged.contains(id) == (mark == ROW_MARK_FLAGGED);
+                rows.retain(|id, _| takes(id));
+                fit.retain(takes);
+            } else {
+                fit.retain(|id| rows.contains_key(id));
+            }
+            let rows = scale(&rows, &fit);
             self.record(task, fit);
             result.outputs.insert(
                 "x_out".into(),
@@ -345,31 +397,7 @@ impl RuntimeController for Operator {
                 target_names: vec!["protein".into()],
             });
         } else {
-            let artifact = ArtifactRef {
-                id: ArtifactId::new(format!("artifact:{}", node.node_id))?,
-                kind: "line".into(),
-                controller_id: self.id.clone(),
-                backend: None,
-                uri: None,
-                content_fingerprint: None,
-                size_bytes: Some(8),
-                plugin: None,
-                plugin_version: None,
-                abi_major: None,
-                abi_min_minor: None,
-                native_predictor_descriptor: None,
-                native_estimator_descriptor: None,
-            };
-            result.artifact_handles.insert(
-                artifact.id.clone(),
-                HandleRef {
-                    handle: 1,
-                    kind: HandleKind::Artifact,
-                    owner_controller: self.id.clone(),
-                },
-            );
-            result.lineage.artifact_refs.push(artifact.clone());
-            result.artifacts.push(artifact);
+            self.store(node, &mut result)?;
         }
         Ok(result)
     }
@@ -399,6 +427,36 @@ impl RuntimeController for Operator {
 }
 
 impl Operator {
+    /// Report the state that the node fitted in REFIT.
+    fn store(&self, node: &NodePlan, result: &mut NodeResult) -> Result<()> {
+        let artifact = ArtifactRef {
+            id: ArtifactId::new(format!("artifact:{}", node.node_id))?,
+            kind: "line".into(),
+            controller_id: self.id.clone(),
+            backend: None,
+            uri: None,
+            content_fingerprint: None,
+            size_bytes: Some(8),
+            plugin: None,
+            plugin_version: None,
+            abi_major: None,
+            abi_min_minor: None,
+            native_predictor_descriptor: None,
+            native_estimator_descriptor: None,
+        };
+        result.artifact_handles.insert(
+            artifact.id.clone(),
+            HandleRef {
+                handle: 1,
+                kind: HandleKind::Artifact,
+                owner_controller: self.id.clone(),
+            },
+        );
+        result.lineage.artifact_refs.push(artifact.clone());
+        result.artifacts.push(artifact);
+        Ok(())
+    }
+
     fn record(&self, task: &NodeTask, fit: Vec<SampleId>) {
         self.lab.fits.lock().unwrap().push((
             task.phase,
@@ -458,7 +516,15 @@ fn try_train(request: TrainingRequest, facts: &TrainingDataFacts) -> Result<Run>
     // The toy controllers keep their fitted state in memory.
     request.options.artifacts.fitted_artifacts = FittedArtifactMode::AllowHostSidecar;
     request.request_fingerprint = request.compute_fingerprint().unwrap();
-    let lab = Arc::new(Lab::default());
+    let marks = request.graph.nodes.iter().filter_map(|node| {
+        let view = node.metadata.get("dsl_branch_view_plan")?;
+        let view: BranchViewPlan = serde_json::from_value(view.clone()).unwrap();
+        Some((node.id.clone(), view.selector.tags.concat()))
+    });
+    let lab = Arc::new(Lab {
+        marks: marks.collect(),
+        ..Lab::default()
+    });
     let mut controllers = RuntimeControllerRegistry::new();
     for manifest in &request.controller_manifests {
         controllers
@@ -2258,5 +2324,317 @@ fn the_contract_fixtures_compile_or_refuse_as_declared() {
             "{}",
             case["name"]
         );
+    }
+}
+
+/// The toy controllers with two filters that mark rows from X and store their
+/// state, one that needs y, one without a stored state, and the join of rows.
+fn row_manifests() -> Vec<ControllerManifest> {
+    let tag = |name: &str| {
+        let mut spec =
+            HostControllerSpec::new(format!("controller:toy.{name}"), "1", NodeKind::Tag);
+        spec.operator_selectors = vec![OperatorSelector {
+            refs: BTreeSet::from([format!("toy:{name}")]),
+            ..OperatorSelector::default()
+        }];
+        spec
+    };
+    let stateful = [
+        ControllerCapability::Stateful,
+        ControllerCapability::EmitsArtifacts,
+    ];
+    let mut tall = tag("tall");
+    tall.added_capabilities.extend(stateful);
+    let mut extreme = tag("extreme_y");
+    extreme.added_capabilities.extend(stateful);
+    let port = |name: &str, kind: &str| json!({"name": name, "kind": kind, "cardinality": "one"});
+    let ports = json!([port("x", "data"), port("y", "target")]);
+    extreme.input_ports = Some(serde_json::from_value(ports).unwrap());
+    let join = HostControllerSpec::new("controller:toy.join", "1", NodeKind::FeatureJoin);
+    let mut all = manifests();
+    for spec in [tall, extreme, tag("volatile"), join] {
+        all.push(spec.derive().unwrap());
+    }
+    all
+}
+
+fn compile_rows(dsl: &str) -> Result<TrainingRequest> {
+    compile_training_request(&recipe(dsl, r#""seed":null"#), &row_manifests(), &facts())
+}
+
+/// A recipe with `head` before the merge, and a sweep of `alphas` in the model.
+fn row_recipe(head: &str, merge: &str) -> String {
+    format!(
+        r#"[{head}, {{"merge": {merge}}},
+            {{"model": {{"class": "toy:ridge", "params": {{"alpha": 0.5}}}}}}]"#
+    )
+}
+
+const CHAINS: &str = r#"{"low": ["toy:scale"], "high": ["toy:scale", "toy:scale"]}"#;
+
+fn by_filter(filter: &str) -> String {
+    format!(
+        r#"{{"branch": {{"by_filter": "{filter}", "names": ["low", "high"], "steps": {CHAINS}}}}}"#
+    )
+}
+
+/// The graph of a row branch. The branch views carry the mark that each chain takes.
+#[test]
+fn a_branch_by_filter_is_a_tag_two_marked_chains_and_a_join() {
+    let request = compile_rows(&row_recipe(&by_filter("toy:tall"), r#""features""#)).unwrap();
+    let node = |id: &str| {
+        let mut nodes = request.graph.nodes.iter();
+        nodes.find(|node| node.id.as_str() == id).unwrap()
+    };
+    let shape = request
+        .graph
+        .nodes
+        .iter()
+        .map(|node| {
+            let view = &node.metadata.get("dsl_branch_view_plan");
+            (
+                node.id.as_str(),
+                node.kind.clone(),
+                view.map(|view| (view["branch_id"].clone(), view["selector"].clone())),
+            )
+        })
+        .collect::<Vec<_>>();
+    let view = |branch: &str, mark: &str| Some((json!(branch), json!({ "tags": [mark] })));
+    assert_eq!(
+        shape,
+        [
+            ("tag:compat.0", NodeKind::Tag, None),
+            (
+                "transform:compat.1",
+                NodeKind::Transform,
+                view("low", "kept")
+            ),
+            (
+                "transform:compat.2",
+                NodeKind::Transform,
+                view("high", "flagged")
+            ),
+            (
+                "transform:compat.3",
+                NodeKind::Transform,
+                view("high", "flagged")
+            ),
+            ("merge:compat.4", NodeKind::FeatureJoin, None),
+            ("model:compat.5", NodeKind::Model, None),
+        ]
+    );
+    assert_eq!(node("tag:compat.0").operator, Some(json!("toy:tall")));
+    assert_eq!(node("merge:compat.4").metadata["merge_mode"], "concat");
+    let edges = request
+        .graph
+        .edges
+        .iter()
+        .map(|edge| {
+            let end = |port: &PortRef| format!("{}.{}", port.node_id, port.port_name);
+            (end(&edge.source), end(&edge.target))
+        })
+        .collect::<BTreeSet<_>>();
+    let expected = [
+        ("tag:compat.0.x_out", "transform:compat.1.x"),
+        ("tag:compat.0.x_out", "transform:compat.2.x"),
+        ("transform:compat.2.x_out", "transform:compat.3.x"),
+        ("transform:compat.1.x_out", "merge:compat.4.low_x"),
+        ("transform:compat.3.x_out", "merge:compat.4.high_x"),
+        ("merge:compat.4.x_out", "model:compat.5.x"),
+    ];
+    let expected = expected.map(|(from, to)| (from.to_string(), to.to_string()));
+    assert_eq!(edges, BTreeSet::from(expected));
+    // Only the tag node reads the data of the recipe.
+    let bound = request.campaign.data_bindings.keys().collect::<Vec<_>>();
+    assert_eq!(bound, [&node("tag:compat.0").id]);
+}
+
+/// Every spelling of the same routing gives the same graph and request.
+#[test]
+fn a_tag_with_a_branch_by_tag_is_the_same_request() {
+    let id = |dsl: &str| compile_rows(dsl).unwrap().request_id;
+    let expected = id(&row_recipe(&by_filter("toy:tall"), r#""features""#));
+    assert_eq!(
+        id(&row_recipe(&by_filter("toy:tall"), r#""concat""#)),
+        expected
+    );
+    for tag in [
+        r#"{"tag": {"height": "toy:tall"}}"#,
+        r#"{"tag": "toy:tall", "tag_name": "height"}"#,
+    ] {
+        let branch = format!(
+            r#"{tag}, {{"_comment": "routes"}}, {{"branch": {{"by_tag": "height",
+                "values": {{"high": true, "low": false}}, "steps": {CHAINS}}}}}"#
+        );
+        assert_eq!(id(&row_recipe(&branch, r#""concat""#)), expected, "{tag}");
+    }
+    // Without names, the branches are `passing` and `failing`, or the two values of the tag.
+    for (head, names) in [
+        (
+            r#"{"branch": {"by_filter": "toy:tall",
+                "steps": {"failing": ["toy:scale"], "passing": ["toy:scale"]}}}"#,
+            ["passing", "failing"],
+        ),
+        (
+            r#"{"tag": {"height": "toy:tall"}}, {"branch": {"by_tag": "height",
+                "steps": {"true": ["toy:scale"], "false": ["toy:scale"]}}}"#,
+            ["False", "True"],
+        ),
+    ] {
+        let request = compile_rows(&row_recipe(head, "true")).unwrap();
+        let views = &request.campaign.branch_view_plans;
+        let views = views
+            .iter()
+            .map(|view| (view.branch_id.as_str(), view.selector.tags.concat()));
+        assert_eq!(
+            views.collect::<Vec<_>>(),
+            [
+                (names[0], ROW_MARK_KEPT.to_string()),
+                (names[1], ROW_MARK_FLAGGED.to_string())
+            ]
+        );
+    }
+}
+
+/// One list of steps is one chain for every row. The filter routes nothing, so it may read y.
+#[test]
+fn one_list_of_steps_keeps_the_tag_without_routing() {
+    for head in [
+        r#"{"branch": {"by_filter": "toy:extreme_y", "steps": ["toy:scale"]}}"#,
+        r#"{"tag": {"y": "toy:extreme_y"}}, {"branch": {"by_tag": "y", "steps": ["toy:scale"]}}"#,
+    ] {
+        let request = compile_rows(&row_recipe(head, r#""concat""#)).unwrap();
+        let nodes = request.graph.nodes.iter().map(|node| node.id.as_str());
+        assert_eq!(
+            nodes.collect::<Vec<_>>(),
+            ["tag:compat.0", "transform:compat.1", "model:compat.2"]
+        );
+        assert!(request.campaign.branch_view_plans.is_empty());
+    }
+}
+
+#[test]
+fn a_row_branch_that_cannot_route_new_rows_is_refused() {
+    let steps = r#""steps": {"passing": ["toy:scale"], "failing": ["toy:scale"]}"#;
+    let branch = |options: &str| format!(r#"{{"branch": {{{options}}}}}"#);
+    let filter = |options: &str| branch(&format!(r#""by_filter": "toy:tall", {options}"#));
+    let tagged = |options: &str| {
+        let branch = branch(&format!(r#""by_tag": "height", {options}"#));
+        format!(r#"{{"tag": {{"height": "toy:tall"}}}}, {branch}"#)
+    };
+    let two = "two different names";
+    let chain = "one or more X transforms";
+    let merge = r#""features""#;
+    for (head, merge, reason) in [
+        (by_filter("toy:extreme_y"), merge, "`toy:extreme_y`: the filter cannot choose the branch of new rows: it needs y"),
+        (by_filter("toy:volatile"), merge, "`toy:volatile`: the filter cannot choose the branch of new rows: its fitted state cannot be stored"),
+        (by_filter("toy:unknown"), merge, "no controller for exact native reference `toy:unknown`"),
+        (filter(&format!(r#""names": ["a", "a"], {steps}"#)), merge, two),
+        (filter(&format!(r#""names": ["a"], {steps}"#)), merge, two),
+        (filter(&format!(r#""names": "ab", {steps}"#)), merge, two),
+        (filter(&format!(r#""names": ["a", "b"], {steps}"#)), merge, "the branches `a` and `b`"),
+        (filter(&format!(r#""values": {{"a": true, "b": false}}, {steps}"#)), merge, "`values`"),
+        (filter(r#""steps": {"passing": ["toy:scale"]}"#), merge, "the branches `passing` and `failing`"),
+        (filter(r#""steps": {"passing": ["toy:scale"], "failing": []}"#), merge, chain),
+        (filter(r#""steps": [{"model": "toy:ridge"}]"#), merge, chain),
+        (filter(steps), r#""predictions""#, "needs {\"merge\""),
+        (filter(steps), r#"{"features": [0]}"#, "needs {\"merge\""),
+        (branch(&format!(r#""by_tag": "height", {steps}"#)), merge, "needs the step of its tag"),
+        (tagged(&format!(r#""values": {{"passing": true, "failing": true}}, {steps}"#)), merge, "values must give"),
+        (tagged(steps), merge, "the branches `False` and `True`"),
+        (branch(&format!(r#""by_metadata": "site", {steps}"#)), merge, "`by_metadata` is an nirs4all branch option"),
+        (branch(r#""by_source": true, "steps": ["toy:scale"]"#), merge, "`by_source` is an nirs4all branch option"),
+    ] {
+        let error = compile_rows(&row_recipe(&head, merge)).unwrap_err();
+        assert!(error.to_string().contains(reason), "{head}: {error}");
+    }
+    let open = format!(r#"[{}, {{"model": "toy:ridge"}}]"#, filter(steps));
+    let error = compile_rows(&open).unwrap_err().to_string();
+    assert!(error.contains("needs {\"merge\""), "{error}");
+}
+
+/// The canonical steps are admitted in the one shape that a row branch gives.
+#[test]
+fn a_canonical_branch_by_tag_needs_its_tag_and_its_join() {
+    let step = |kind: &str, id: &str, operator: &str| json!({"kind": kind, "id": id, "operator": operator});
+    let branch = |id: &str, mark: &str, node: &str| json!({"id": id, "selector": {"tag": mark}, "steps": [step("transform", node, "toy:scale")]});
+    let steps = json!([
+        step("tag", "t", "toy:tall"),
+        {"kind": "branch", "mode": "by_tag",
+         "branches": [branch("a", "kept", "x"), branch("b", "flagged", "y")]},
+        {"kind": "merge", "id": "j", "merge_mode": "concat", "output_as": "features",
+         "include_original_data": false},
+        step("model", "m", "toy:ridge"),
+    ]);
+    let compile = |steps: Value| compile_rows(&json!({"id": "rows", "steps": steps}).to_string());
+    compile(steps.clone()).unwrap();
+    let edits: [fn(&mut Value); 5] = [
+        |steps| steps[0]["kind"] = json!("transform"),
+        |steps| steps[1]["branches"][1]["selector"]["tag"] = json!("other"),
+        |steps| steps[1]["mode"] = json!("separation"),
+        |steps| steps[2]["merge_mode"] = json!("features"),
+        |steps| steps[2]["include_original_data"] = json!(true),
+    ];
+    for edit in edits {
+        let mut steps = steps.clone();
+        edit(&mut steps);
+        match compile(steps.clone()) {
+            Err(DagMlError::TrainingRecipeRefused(refusal)) => assert_eq!(refusal.key, "mode"),
+            other => panic!("{steps} gave {:?}", other.map(|request| request.request_id)),
+        }
+    }
+}
+
+/// Every fold learns the filter and both chains from its own training rows, and
+/// each variant of a sweep has its own branches.
+#[test]
+fn a_row_branch_trains_each_chain_on_the_rows_of_its_mark() {
+    let dsl = row_recipe(&by_filter("toy:tall"), r#""features""#)
+        .replace(r#""alpha": 0.5"#, r#""alpha": {"_or_": [0.5, 2.0]}"#);
+    let run = train(compile_rows(&dsl).unwrap(), &facts());
+    let folds = materialized_folds(&run.request);
+    for (ordinal, alpha) in [0.5, 2.0].into_iter().enumerate() {
+        let mut expected = BTreeMap::new();
+        for (train, validation) in &folds {
+            let rows = features();
+            let mean = train.iter().map(|id| rows[id][0]).sum::<f64>() / train.len() as f64;
+            let mut joined = Rows::new();
+            for flagged in [false, true] {
+                let takes = |id: &SampleId| (rows[id][0] > mean) == flagged;
+                let fit = train.iter().filter(|id| takes(id)).cloned();
+                let fit = fit.collect::<Vec<_>>();
+                assert_eq!(fit.len(), 2);
+                let own = scale(&rows, &fit).into_iter().filter(|(id, _)| takes(id));
+                joined.extend(own);
+            }
+            let line = Line::fit(&joined, train, 1, alpha);
+            for id in validation {
+                expected.insert(id.clone(), line.predict(&joined[id]));
+            }
+        }
+        assert_same_oof(&run.oof(ordinal), &expected);
+    }
+}
+
+/// These two fingerprints were written before the branches by filter and by tag.
+#[test]
+fn a_recipe_without_a_row_branch_keeps_its_request() {
+    let sweep = DslTrainingRecipe::from_json(&fixture("dsl_training_recipe.v1.json")).unwrap();
+    let branches = r#"["toy:scale",
+        {"branch": {"b": ["toy:scale", {"model": "toy:ridge"}], "a": [{"model": "toy:ridge"}]}},
+        {"merge": "predictions"}, {"model": "toy:stack_mean"}]"#;
+    let branches = recipe(branches, r#""seed":null"#);
+    for (recipe, expected) in [
+        (
+            sweep,
+            "f054325c49bf6b042b60640b2d5b963d58cc8e96b4623aa685af6f164f2f5093",
+        ),
+        (
+            branches,
+            "62d2d0183270f1a40916c811a436ec16eb0ab5b657e45dc501033d092f29c671",
+        ),
+    ] {
+        let request = compile_training_request(&recipe, &manifests(), &facts()).unwrap();
+        assert_eq!(request.request_fingerprint, expected);
     }
 }

@@ -36,6 +36,7 @@ pub(crate) use crate::relation::EntityUnitLevel;
 
 mod alias;
 mod compat;
+mod compat_branch;
 mod compat_helpers;
 mod compiler;
 mod fanout;
@@ -47,6 +48,7 @@ mod types;
 // `PipelineDsl*` types, the `compile_*`/`parse_*`/`lower_*`/`resolve_*` entry
 // points, `fan_out_data_aware_branches`, and the schema/metadata constants) and
 // are re-exported publicly so `pub use dsl::*` in `lib.rs` resolves identically.
+pub use compat_branch::{ROW_MARK_FLAGGED, ROW_MARK_KEPT};
 pub use compiler::*;
 pub use fanout::*;
 pub use training_request::*;
@@ -65,6 +67,7 @@ pub use generation::{
 // `use super::*` without widening the public surface.
 pub(crate) use alias::*;
 pub(crate) use compat::*;
+pub(crate) use compat_branch::*;
 pub(crate) use compat_helpers::*;
 pub(crate) use generation::*;
 

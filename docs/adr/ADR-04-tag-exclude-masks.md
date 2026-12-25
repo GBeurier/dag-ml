@@ -34,6 +34,10 @@ Every materialized mask is recorded in the lineage envelope with:
 - The lineage taxonomy (ADR-11) carries `mask_*` fields that survive RO-Crate / PROV / OpenLineage export.
 - "Tagged but not excluded" remains expressible — downstream `branch.by_tag` consumes the tag column without partitioning fixed rows.
 
+## Amendment (2026-12-25): a tag that chooses a branch
+
+The marks of a filter that routes rows (`by_filter`, or `tag` with `by_tag`) are not computed once in the adapter: a filter learned on every training row would leak the validation rows of a fold. The filter is a `tag` node of the graph. Its controller learns from the fit rows of the scope, marks every row from X, and stores its state for PREDICT. The view of each branch selects the tag `kept` or `flagged`.
+
 ## Open follow-ups
 
 - The parity oracle's `exclude_multi_any_y_and_x` case skips today because `sample_data/regression` is too small for a 2-filter UNION exclusion to leave a viable train set. Pick `regression_2` once available — fixture-size, not contract.
