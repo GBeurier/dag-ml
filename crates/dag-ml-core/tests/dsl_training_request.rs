@@ -755,7 +755,8 @@ impl Run {
         let joins = |id: &NodeId| {
             let mut nodes = self.request.graph.nodes.iter();
             let node = nodes.find(|node| &node.id == id).unwrap();
-            node.metadata.contains_key(GROUP_MODELS_METADATA_KEY)
+            let mean = node.metadata.get("merge_mode") == Some(&json!("fusion"));
+            mean || node.metadata.contains_key(GROUP_MODELS_METADATA_KEY)
         };
         let mut joined = averages.iter();
         let joined = joined.find(|average| joins(&average.predictions.producer_node));
@@ -2111,6 +2112,143 @@ fn stacks_that_cannot_run_are_refused() {
         error.contains("a stack of classifiers does not run yet"),
         "{error}"
     );
+}
+
+/// Two ridges on the features 0 and 1, and the mean of their predictions.
+fn mean_of_two(merge: serde_json::Value) -> serde_json::Value {
+    let ridge = |feature: usize| {
+        json!({"model": {"class": "toy:ridge",
+        "params": {"feature": feature, "alpha": 0.0}}})
+    };
+    json!([{"branch": {"b": [ridge(0)], "a": [ridge(1)]}}, {"merge": merge}])
+}
+
+#[test]
+fn an_average_gives_the_mean_of_the_models_of_its_branches() {
+    let folds = alternating();
+    let first = expected_oof(&config(false, 0, 0.0), &folds);
+    let second = expected_oof(&config(false, 1, 0.0), &folds);
+    let mean = |id: &SampleId| (first[id] + second[id]) / 2.0;
+    let mean = first.keys().map(|id| (id.clone(), mean(id)));
+    let mean = mean.collect::<BTreeMap<_, _>>();
+    assert!((rmse(&mean) - rmse(&first)).abs() > 1e-3);
+    for merge in [
+        json!("mean"),
+        json!("average"),
+        json!({"mode": "mean"}),
+        json!({"predictions": "all", "aggregate": "mean"}),
+    ] {
+        let dsl = mean_of_two(merge).to_string();
+        let run = train(compile_sites(&dsl, &facts()).unwrap(), &facts());
+        assert_same_oof(&run.oof(0), &mean);
+        assert_close(run.scores()[run.variants()[0].as_str()], rmse(&mean));
+        // Two fits in each fold and two in the refit: the average fits nothing.
+        let graph = &run.outcome.effective_plan.graph_plan.graph;
+        let models = graph.nodes.iter();
+        let models = models.filter(|node| node.kind == NodeKind::Model);
+        assert_eq!(models.count(), 2);
+        let states = &run.outcome.execution_bundle.refit_artifacts;
+        assert_eq!(states.len(), 2);
+        let output = &run.outcome.outputs[0];
+        assert!(output.binding.node_id.as_str().starts_with("merge:"));
+        // Without a test row, the outputs are the predictions of the two final models.
+        let everyone = features().into_keys().collect::<Vec<_>>();
+        let whole: Folds = vec![(everyone.clone(), everyone)];
+        let last = |feature| expected_oof(&config(false, feature, 0.0), &whole);
+        let (first, second) = (last(0), last(1));
+        let block = &output.predictions[0];
+        for (id, value) in block.sample_ids.iter().zip(&block.values) {
+            assert_close(value[0], (first[id] + second[id]) / 2.0);
+        }
+        assert_eq!(block.sample_ids.len(), 8);
+    }
+}
+
+#[test]
+fn an_average_competes_with_a_single_model() {
+    let mean = mean_of_two(json!("mean"));
+    let single = json!({"model": {"class": "toy:ridge", "params": {"feature": 0, "alpha": 1.0}}});
+    let choice = json!([{"_or_": [single, mean]}]).to_string();
+    let run = train(compile_sites(&choice, &facts()).unwrap(), &facts());
+    let alone = train(
+        compile_sites(&mean.to_string(), &facts()).unwrap(),
+        &facts(),
+    );
+    assert_same_oof(&run.oof(1), &alone.oof(0));
+    assert_same_oof(
+        &run.oof(0),
+        &expected_oof(&config(false, 0, 1.0), &alternating()),
+    );
+    let scores = run.scores();
+    let score = |ordinal: usize| scores[run.variants()[ordinal].as_str()];
+    let best = usize::from(score(1) < score(0));
+    assert_eq!(run.selected_ordinal(), best);
+}
+
+#[test]
+fn averages_that_cannot_run_are_refused() {
+    let ridge = || json!({"model": "toy:ridge"});
+    let mean = || json!({"merge": "mean"});
+    let two = || json!({"branch": [[ridge()], ["toy:scale", ridge()]]});
+    let ends = "the mean of the branches ends a recipe";
+    let reads = "a mean reads one model in each branch";
+    let write = "write `mean`, or a model after `merge: predictions`";
+    let last = json!({"model": "toy:stack_mean"});
+    let by_site: serde_json::Value = serde_json::from_str(&by_site(r#"["toy:ridge"]"#)).unwrap();
+    for (dsl, reason) in [
+        (json!([two(), mean(), last]), ends),
+        (json!([two(), mean(), "toy:scale", last]), ends),
+        (
+            json!([{"branch": [[two(), mean()], [ridge()]]}, {"merge": "predictions"}, last]),
+            ends,
+        ),
+        (
+            json!([{"branch": [["toy:scale"], [ridge()]]}, mean()]),
+            reads,
+        ),
+        (
+            json!([{"branch": [[ridge(), ridge()], [ridge()]]}, mean()]),
+            reads,
+        ),
+        (json!([ridge(), two(), mean()]), reads),
+        (json!([ridge(), mean()]), reads),
+        (
+            json!([by_site, mean()]),
+            r#"a branch by metadata needs {"merge": "features"} or {"merge": "concat"}"#,
+        ),
+        (
+            json!([two(), {"merge": "mean", "include_original": true}]),
+            reads,
+        ),
+        (json!([two(), {"merge": "weighted_mean"}]), write),
+        (json!([two(), {"merge": "proba_mean"}]), write),
+        (
+            json!([two(), {"merge": {"predictions": "all", "aggregate": "weighted_mean"}}]),
+            write,
+        ),
+        (
+            json!([two(), {"merge": {"predictions": [0], "aggregate": "mean"}}]),
+            "merge mode `mean` does not read this `predictions` value",
+        ),
+        (
+            json!([two(), {"merge": {"predictions": "all", "aggregate": "concat"}}]),
+            "merge mode `predictions` does not read this `aggregate` value",
+        ),
+        (
+            json!([two(), {"merge": {"features": "all", "aggregate": "mean"}}]),
+            "merge mode `features` does not read this `aggregate` value",
+        ),
+    ] {
+        let error = compile_sites(&dsl.to_string(), &sites(SITES));
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains(reason), "{dsl}: {error}");
+    }
+    let mut facts = facts();
+    facts.task = TrainingTask::Classification;
+    let dsl = mean_of_two(json!("mean")).to_string();
+    let error = declared(&dsl, &facts).unwrap_err().to_string();
+    let reason = "the mean of class numbers can name a class that no branch chose";
+    assert!(error.contains(reason), "{error}");
 }
 
 #[test]

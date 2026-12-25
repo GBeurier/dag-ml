@@ -314,13 +314,15 @@ pub(crate) fn reassemble_branch_merge_off_fold(
         None | Some(Some("test")) => (false, false),
         Some(Some("final")) => (true, false),
         Some(Some("final_and_test"))
-            if matches!(reduction, MergeReduction::Concat | MergeReduction::ResidualFusion)
-                && node_plan.output_nodes.is_empty() =>
+            if matches!(
+                reduction,
+                MergeReduction::Concat | MergeReduction::Fusion | MergeReduction::ResidualFusion
+            ) && node_plan.output_nodes.is_empty() =>
         {
             (true, true)
         }
         _ => return Err(DagMlError::RuntimeValidation(
-            "native merge refit_prediction_partition must be test, final, or final_and_test for terminal concat or residual fusion".to_string(),
+            "native merge refit_prediction_partition must be test, final, or final_and_test for terminal concat, fusion or residual fusion".to_string(),
         )),
     };
     let explicit_refit = scope.phase == Phase::Refit && fitted;
@@ -356,7 +358,7 @@ pub(crate) fn reassemble_branch_merge_off_fold(
                 .any(|id| fitted.contains(id))
             {
                 return Err(DagMlError::RuntimeValidation(
-                    "concat REFIT training and test samples overlap".to_string(),
+                    "merge REFIT training and test samples overlap".to_string(),
                 ));
             }
             predictions.extend(test.predictions);

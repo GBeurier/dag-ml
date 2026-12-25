@@ -900,6 +900,7 @@ pub(crate) fn compat_merge(
             "include_original_data",
             "include_original",
             "output_as",
+            "aggregate",
         ],
         &inner_path,
         "merge",
@@ -935,14 +936,34 @@ pub(crate) fn compat_merge(
         }
         .to_string(),
     };
+    // `separate` keeps one column for each model.
+    let aggregate = compat_merge_field::<String>(&empty, inner, &["aggregate"], &inner_path)?;
+    let aggregate = aggregate.filter(|aggregate| aggregate != "separate");
+    let mode = match aggregate.as_deref() {
+        Some(mean @ ("mean" | "average" | "weighted_mean" | "proba_mean"))
+            if mode == "predictions" =>
+        {
+            mean.to_string()
+        }
+        _ => mode,
+    };
     validate_compat_merge_mode(&mode)?;
+    let is_mean = matches!(mode.as_str(), "mean" | "average");
     let reads_predictions = matches!(
         mode.as_str(),
         "predictions" | "predictions_plus_original" | "all" | "mixed"
     );
+    let unread_predictions = |value: &serde_json::Value| match is_mean {
+        true => value != "all" && value != true,
+        false => !reads_predictions,
+    };
     let reads_features = matches!(mode.as_str(), "features" | "all" | "mixed");
     for (key, unread) in [
-        ("predictions", predictions.is_some() && !reads_predictions),
+        (
+            "predictions",
+            predictions.as_ref().is_some_and(unread_predictions),
+        ),
+        ("aggregate", aggregate.is_some_and(|value| value != mode)),
         ("features", features.is_some() && !reads_features),
         ("sources", sources.is_some() && mode != "sources"),
         (
@@ -1011,7 +1032,7 @@ pub(crate) fn compat_merge(
         )?
         .unwrap_or(mode == "predictions_plus_original" || reads_undivided_data),
         on_missing: compat_merge_field(object, inner, &["on_missing"], path)?,
-        mode,
+        mode: if is_mean { "fusion".into() } else { mode },
         output_as,
         selectors,
         feature_branches,
@@ -1432,7 +1453,7 @@ fn compat_prediction_selector(
 }
 pub(crate) fn compat_merge_output_for_mode(mode: &str) -> PipelineDslMergeOutput {
     match mode {
-        "predictions" | "prediction" => PipelineDslMergeOutput::Predictions,
+        "predictions" | "prediction" | "mean" | "average" => PipelineDslMergeOutput::Predictions,
         "sources" | "source" => PipelineDslMergeOutput::Sources,
         _ => PipelineDslMergeOutput::Features,
     }
@@ -1458,7 +1479,14 @@ pub(crate) fn validate_compat_merge_mode(mode: &str) -> Result<()> {
         | "concat"
         | "all"
         | "mixed"
+        | "mean"
+        | "average"
         | "predictions_plus_original" => {}
+        "weighted_mean" | "proba_mean" => {
+            return Err(DagMlError::GraphValidation(format!(
+                "nirs4all merge `{mode}` over all branches is not supported: write `mean`, or a model after `merge: predictions`"
+            )));
+        }
         other => {
             return Err(DagMlError::GraphValidation(format!(
                 "unsupported nirs4all merge mode `{other}`"

@@ -1,5 +1,6 @@
 //! The stack of a training recipe: branches with models, `merge: predictions` and one
 //! final model, which learns from predictions of rows that no branch model was fitted on.
+//! Also the average, which ends in `merge: mean` and fits nothing after the branches.
 
 use super::training_request::{refuse, two_inner_folds};
 use super::*;
@@ -17,6 +18,9 @@ const EXCLUDE: &str =
 const ALL: &str = "`merge: all` does not run yet; write `merge: predictions` for a model on the predictions, or `merge: features` for a model on the features";
 const SELECTORS: &str = "a choice among the models of a branch does not run yet; the final model reads every model of the branches";
 const CLASSES: &str = "a stack of classifiers does not run yet; its final model needs the class probabilities of the branch models";
+const MEAN_OF_CLASSES: &str = "the mean of class numbers can name a class that no branch chose; write `merge: predictions` and a classifier after it";
+const MEAN_ENDS: &str = "the mean of the branches ends a recipe; for a model on the predictions, write `merge: predictions` before it";
+const MEAN_READS: &str = "a mean reads one model in each branch of a plain `branch`, without another model before it, and no other data";
 
 /// Completes each final model with its inner folds, its refit rule and its models.
 pub(super) struct StackLowering<'a> {
@@ -37,13 +41,19 @@ impl StackLowering<'_> {
         in_branch: bool,
     ) -> Result<()> {
         let last = steps.len().saturating_sub(1);
+        // Whether the step before is a branch with the only models, one in each list.
+        let mut one_model_each = false;
         for (index, step) in steps.iter_mut().enumerate() {
             let path = format!("{path}.steps[{index}]");
+            let averages = std::mem::take(&mut one_model_each);
             let unstackable = match step {
                 PipelineDslStep::Branch(step) => {
-                    for branch in &mut step.branches {
+                    one_model_each = step.mode == PipelineDslBranchMode::Duplication;
+                    for (count, branch) in step.branches.iter_mut().enumerate() {
+                        one_model_each &= self.models.len() == count;
                         self.lower(&mut branch.steps, &path, true)?;
                     }
+                    one_model_each &= self.models.len() == step.branches.len();
                     (step.mode != PipelineDslBranchMode::Duplication)
                         .then_some(("branch", ROW_BRANCH))
                 }
@@ -58,6 +68,21 @@ impl StackLowering<'_> {
                 PipelineDslStep::Model(step) => {
                     self.models.push(step.id.clone());
                     None
+                }
+                PipelineDslStep::Merge(step) if step.merge_mode == "fusion" => {
+                    let refused = if self.data.task == TrainingTask::Classification {
+                        MEAN_OF_CLASSES
+                    } else if in_branch || index != last {
+                        MEAN_ENDS
+                    } else if !averages || step.include_original_data {
+                        MEAN_READS
+                    } else {
+                        let partition = serde_json::json!("final_and_test");
+                        let metadata = &mut step.metadata;
+                        metadata.insert("refit_prediction_partition".into(), partition);
+                        return Ok(());
+                    };
+                    return Err(refuse(&path, "merge", refused));
                 }
                 PipelineDslStep::Merge(step) if !step.metadata.contains_key(EXECUTION) => {
                     let detail = match (step.merge_mode.as_str(), index == last) {

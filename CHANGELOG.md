@@ -79,6 +79,13 @@ changes, and before the final model learned from the rows that it was scored on.
 Stacks of classifiers, `merge: all`, a stack in a branch or after a branch by filter,
 tag or metadata, and an augmentation before a stack are refused.
 
+`merge: mean`, or `average`, ends a training recipe: the output is the mean of the
+models of the branches, one regressor each, and nothing is fitted after them.
+`{"predictions": "all", "aggregate": "mean"}` is the same merge. An `aggregate` that a
+merge does not read is now refused; it was ignored with a warning. A mean of classes,
+`weighted_mean` and `proba_mean` over all branches, and a step after the mean are
+refused.
+
 With one fold, a training whose structure was chosen by a search on that fold no longer
 has `holdout.independent_test: true`. The searches of the Python SDK change too.
 

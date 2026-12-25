@@ -880,13 +880,14 @@ fn a_mixed_merge_reads_the_branches_that_it_names() {
         json!({"predictions": [0], "features": ["d"]}),
         json!({"predictions": [true]}),
         json!({"mode": "predictions", "features": "all"}),
+        json!({"predictions": [0], "aggregate": "mean"}),
         json!({}),
     ] {
         assert!(parse(recipe(merge.clone())).is_err(), "{merge}");
     }
-    // `aggregate` belongs to an entry of `predictions`. Beside it the key has no effect.
+    // One column for each model is what a merge without `aggregate` gives.
     assert_eq!(
-        compile(recipe(json!({"predictions": [0], "aggregate": "mean"}))),
+        compile(recipe(json!({"predictions": [0], "aggregate": "separate"}))),
         compile(recipe(json!({"predictions": [0]})))
     );
 }

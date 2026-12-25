@@ -1173,17 +1173,24 @@ pub(crate) fn residual_fusion_learner(node: &NodeSpec) -> Option<&str> {
 /// group: the merge joins their predictions and fits nothing.
 pub const GROUP_MODELS_METADATA_KEY: &str = "group_models";
 
-/// A model, or the node that ends a residual model or the models of the groups.
+/// A merge that ends a recipe: the models of the groups, or the average of the
+/// models of the branches.
+fn joins_models(node: &NodeSpec) -> bool {
+    let is = |key: &str, value: &str| node.metadata.get(key).is_some_and(|found| found == value);
+    node.metadata.contains_key(GROUP_MODELS_METADATA_KEY)
+        || (is("merge_mode", "fusion") && is("refit_prediction_partition", "final_and_test"))
+}
+
+/// A model, or the node that ends a residual model, an average or the models of
+/// the groups.
 pub(crate) fn is_terminal_kind(node: &NodeSpec) -> bool {
-    node.kind == NodeKind::Model
-        || residual_fusion_learner(node).is_some()
-        || node.metadata.contains_key(GROUP_MODELS_METADATA_KEY)
+    node.kind == NodeKind::Model || residual_fusion_learner(node).is_some() || joins_models(node)
 }
 
 /// The fitted nodes whose predictions `node` gives: itself, the learner of a
-/// residual model, or the models of the groups.
+/// residual model, or the models that a merge joins.
 pub(crate) fn terminal_learners<'a>(graph: &'a GraphSpec, node: &'a NodeSpec) -> Vec<&'a str> {
-    if node.metadata.contains_key(GROUP_MODELS_METADATA_KEY) {
+    if joins_models(node) {
         let edges = graph.edges.iter();
         let edges = edges.filter(|edge| edge.target.node_id == node.id);
         return edges.map(|edge| edge.source.node_id.as_str()).collect();
