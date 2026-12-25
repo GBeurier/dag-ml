@@ -197,6 +197,12 @@ variant, so they are bank evidence rather than one `ScoreSet` (a ScoreSet holds
 one report per producer, fold, variant and level). The `ScoreSet` schemas and the
 DMD mirror are unchanged. The scalar v1 result bytes omit `target_reports`.
 
+## Failed candidates
+
+This bank keeps its own rule: every runtime error of a candidate, not only
+`operator_failure`, is recorded with the candidate, and the working values of the
+grid stay. It does not fill `ScoreSet.failed_variants`.
+
 ## Selected-winner refit and replay
 
 Use only `selected.selected_graph`. DAG has frozen every selected variant

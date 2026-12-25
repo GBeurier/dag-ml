@@ -203,6 +203,15 @@ pub enum DagMlError {
     #[error("runtime validation failed: {0}")]
     RuntimeValidation(String),
 
+    /// The code that called an operator says that the operator failed. Raised in
+    /// cross-validation only: elsewhere it is a `RuntimeValidation`.
+    #[error("runtime validation failed: {message}")]
+    OperatorFailure {
+        message: String,
+        /// Type and first line of the error of the operator, with the fold.
+        summary: String,
+    },
+
     #[error("OOF validation failed: {0}")]
     OofValidation(String),
 
@@ -229,6 +238,23 @@ pub enum DagMlError {
 }
 
 impl DagMlError {
+    /// `error` is the type and the text of the error of the operator.
+    pub fn operator_failure(message: impl Into<String>, error: &str) -> Self {
+        let error = error.trim();
+        Self::OperatorFailure {
+            message: message.into(),
+            summary: error.lines().next().unwrap_or(error).to_string(),
+        }
+    }
+
+    /// Outside cross-validation there is no comparison to go on with.
+    pub(crate) fn outside_cross_validation(self) -> Self {
+        match self {
+            Self::OperatorFailure { message, .. } => Self::RuntimeValidation(message),
+            other => other,
+        }
+    }
+
     /// Return the stable ADR-11 category for this error.
     pub fn category(&self) -> &'static str {
         self.taxonomy_parts().0
@@ -269,6 +295,10 @@ impl DagMlError {
             }
             Self::RuntimeValidation(_) => {
                 "Inspect the runtime inputs and produced artifacts, then rerun the failed step with compatible values."
+                    .to_string()
+            }
+            Self::OperatorFailure { .. } => {
+                "Change the parameters of the operator, or the data of the fold, that its error names."
                     .to_string()
             }
             Self::OofValidation(_) => {
@@ -319,6 +349,10 @@ impl DagMlError {
             | Self::OofValidation(detail)
             | Self::HostHpoPredecessorRefused(detail) => {
                 context.insert("detail".to_string(), json!(detail));
+            }
+            Self::OperatorFailure { message, summary } => {
+                context.insert("detail".to_string(), json!(message));
+                context.insert("error".to_string(), json!(summary));
             }
             Self::OofLeakage(report) => {
                 context.insert("node_id".to_string(), json!(report.node_id));
@@ -407,6 +441,7 @@ impl DagMlError {
             Self::CampaignValidation(_) => ("validation", "campaign_validation", "error"),
             Self::Planning(_) => ("runtime", "planning_failed", "error"),
             Self::RuntimeValidation(_) => ("runtime", "runtime_validation", "error"),
+            Self::OperatorFailure { .. } => ("runtime", "operator_failure", "error"),
             Self::OofValidation(_) => ("validation", "oof_validation", "error"),
             Self::OofLeakage(_) => ("validation", "oof_leakage", "error"),
             Self::TargetMissing(_) => ("validation", "target_missing_exclusion", "error"),
@@ -442,6 +477,7 @@ impl DagMlError {
             Self::RuntimeValidation(_) => (1, 2),
             Self::HostHpoCaptureAbort(_) => (1, 3),
             Self::HostHpoPredecessorRefused(_) => (1, 4),
+            Self::OperatorFailure { .. } => (1, 5),
             Self::Serialization(_) => (8, 1),
         }
     }

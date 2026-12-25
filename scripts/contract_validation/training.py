@@ -1894,8 +1894,9 @@ def validate_training_outcome(value: Any, label: str) -> dict[str, Any]:
             )
             average_reports[variant_id] = report
     expected_variants = {variant["variant_id"] for variant in plan["variants"]}
+    failed = {variant["variant_id"] for variant in outcome["score_set"].get("failed_variants", [])}
     require(
-        set(average_reports) == expected_variants,
+        set(average_reports) | failed == expected_variants,
         f"{label} selection reports do not exactly cover plan variants",
     )
     candidates = [

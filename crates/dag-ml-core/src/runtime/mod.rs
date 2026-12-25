@@ -51,7 +51,7 @@ pub(crate) use crate::metrics::cross_fold_validation_reports;
 pub(crate) use crate::metrics::{
     cross_fold_ensemble_reports, reassemble_merge_targets,
     score_prediction_with_class_probabilities, score_regression_aggregated_block,
-    score_regression_prediction_block, OofAverageBlock, RegressionMetricKind,
+    score_regression_prediction_block, FailedVariant, OofAverageBlock, RegressionMetricKind,
     RegressionMetricReport, RegressionTargetBlock, RegressionTargetRecord, ScoreSet,
     SCORE_SET_SCHEMA_VERSION,
 };
@@ -881,6 +881,7 @@ impl RunContext {
             plan_id: plan_id.into(),
             selection_metric,
             reports,
+            failed_variants: Vec::new(),
         })
     }
 }
@@ -917,6 +918,17 @@ pub struct VariantSelection {
     /// values the scalar reports were computed from, exposed per sample — analogous to the additive
     /// OOF-average block surfacing; no leakage validator is relaxed.
     pub variant_validation_predictions: Vec<VariantValidationPredictions>,
+    /// The variants that are not ranked because an operator failed.
+    pub failed: FailedVariants,
+}
+
+/// The variants that a comparison left out.
+#[derive(Clone, Debug, Default)]
+pub struct FailedVariants {
+    /// For [`ScoreSet::failed_variants`].
+    pub variants: Vec<FailedVariant>,
+    /// The sentence for the user, when a variant failed.
+    pub warning: Option<String>,
 }
 
 /// Extended result of native variant selection.
@@ -1277,15 +1289,32 @@ where
 /// Name the variant and its choices after the cause of an execution error. A
 /// host can recognize its own errors by their first words, so these stay first.
 fn error_in_variant(
-    error: DagMlError,
+    mut error: DagMlError,
     variant: &VariantPlan,
     plan: &ExecutionPlan,
     models: &[OperatorVariantModel],
 ) -> DagMlError {
-    let message = match error {
-        DagMlError::RuntimeValidation(message) if !variant.choices.is_empty() => message,
-        other => return other,
-    };
+    if let DagMlError::RuntimeValidation(message) | DagMlError::OperatorFailure { message, .. } =
+        &mut error
+    {
+        if !variant.choices.is_empty() {
+            *message = format!(
+                "{}\nThis error occurred in variant `{}` ({})",
+                message.trim_end(),
+                variant.variant_id,
+                describe_choices(variant, plan, models)
+            );
+        }
+    }
+    error
+}
+
+/// The parameters or the steps that make a variant differ from the others.
+fn describe_choices(
+    variant: &VariantPlan,
+    plan: &ExecutionPlan,
+    models: &[OperatorVariantModel],
+) -> String {
     let mut choices = Vec::new();
     for (dimension, choice) in &variant.choices {
         if choice.param_overrides.is_empty() && models.is_empty() {
@@ -1304,12 +1333,59 @@ fn error_in_variant(
             choices.push(format!("{class} {}", serde_json::json!(node.params)));
         }
     }
-    DagMlError::RuntimeValidation(format!(
-        "{}\nThis error occurred in variant `{}` ({})",
-        message.trim_end(),
-        variant.variant_id,
-        choices.join(", ")
-    ))
+    choices.join(", ")
+}
+
+/// Collects the variants that a comparison leaves out while it ranks the others.
+#[derive(Default)]
+pub(crate) struct LeftOut {
+    variants: Vec<FailedVariant>,
+    descriptions: Vec<String>,
+    first_error: Option<DagMlError>,
+}
+
+impl LeftOut {
+    /// Record a failed operator. Every other error stops the run.
+    pub(crate) fn record(
+        &mut self,
+        error: DagMlError,
+        variant: &VariantPlan,
+        plan: &ExecutionPlan,
+        models: &[OperatorVariantModel],
+    ) -> Result<()> {
+        let DagMlError::OperatorFailure { summary, .. } = &error else {
+            return Err(error);
+        };
+        let choices = describe_choices(variant, plan, models);
+        self.descriptions.push(format!("{choices} ({summary})"));
+        self.variants.push(FailedVariant {
+            variant_id: variant.variant_id.clone(),
+            choices: variant.choices.clone(),
+            error: summary.clone(),
+        });
+        self.first_error.get_or_insert(error);
+        Ok(())
+    }
+
+    /// End the ranking. Without a scored variant the first error is the result:
+    /// the caller would refit a variant that nobody chose.
+    pub(crate) fn close(self, scored: usize) -> Result<FailedVariants> {
+        let failed = self.variants.len();
+        let warning = match self.first_error {
+            None => None,
+            Some(error) if scored == 0 => return Err(error),
+            Some(_) => Some(format!(
+                "{failed} of {} variants failed and {} not in the comparison: {}. The best variant is chosen among the {scored} that worked.",
+                failed + scored,
+                if failed == 1 { "is" } else { "are" },
+                self.descriptions.join("; ")
+            )),
+        };
+        Ok(FailedVariants {
+            variants: self.variants,
+            warning,
+        })
+    }
 }
 
 /// Score each variant on its own plan. Selection-only callers discard the live
@@ -1362,6 +1438,7 @@ where
     // Tracks whether ANY variant emitted scores at all (host targets present), so an empty candidate
     // set can be told apart from "scoring genuinely off" (no targets) — see the post-loop branch.
     let mut any_scores_seen = false;
+    let mut left_out = LeftOut::default();
     for variant in variants {
         let variant_plan = if models.is_empty() {
             ExecutionPlan {
@@ -1379,8 +1456,15 @@ where
         };
         let mut ctx = RunContext::new(run_id.clone(), root_seed);
         ctx.variant_id = Some(variant.variant_id.clone());
-        let results = run_single_variant_fit_cv(&variant_plan, &mut ctx)
-            .map_err(|error| error_in_variant(error, variant, &variant_plan, models))?;
+        let results = match run_single_variant_fit_cv(&variant_plan, &mut ctx)
+            .map_err(|error| error_in_variant(error, variant, &variant_plan, models))
+        {
+            Err(error) if variants.len() > 1 => {
+                left_out.record(error, variant, &variant_plan, models)?;
+                continue;
+            }
+            results => results?,
+        };
         ctx.collect_cross_fold_validation_scores_for_target(
             partition_mode,
             selection_metric,
@@ -1478,6 +1562,7 @@ where
         candidates.extend(candidate);
     }
 
+    let failed = left_out.close(candidates.len())?;
     if candidates.is_empty() {
         if any_scores_seen {
             // Targets WERE emitted, but no producer yielded a cross-fold average (e.g. a single fold,
@@ -1489,7 +1574,7 @@ where
         // Native scoring is genuinely off (no host targets) — let the caller keep its default variant.
         return Ok(None);
     }
-    if candidates.len() != variants.len() {
+    if candidates.len() + failed.variants.len() != variants.len() {
         return Err(DagMlError::RuntimeValidation(format!(
             "native variant SELECT scored only {} of {} variants; cannot rank variants fairly",
             candidates.len(),
@@ -1521,6 +1606,7 @@ where
             selected_variant_id,
             validation_reports: variant_validation_reports,
             variant_validation_predictions,
+            failed,
         },
         decision,
     }))

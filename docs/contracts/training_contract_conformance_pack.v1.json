@@ -181,7 +181,7 @@
     },
     {
       "path": "docs/contracts/score_set.v2.schema.json",
-      "sha256": "b30659d35f0ecf4f03a17385940fcb95a64ffcd3fa58b0521113e246286059b0",
+      "sha256": "cac9aeb64ec3ba4a21772ee96f8ccec57b8b48f5e708ba01ff032d5aac8013b3",
       "kind": "schema_dependency"
     },
     {
@@ -316,7 +316,7 @@
     },
     {
       "path": "parity/training/oracle.py",
-      "sha256": "81a0eff5eacd516e8702dd4e7c5070aa39dce0447d945b4291a1edd73ba26cba",
+      "sha256": "45b9658fa5c045ce8fb00ca8e910b636eb3bb443d312332f7ef821fad1c4cfae",
       "kind": "test_oracle"
     },
     {
@@ -394,5 +394,5 @@
     "d2_no_refit_without_refit_support",
     "d2_no_refit_missing_portable_oof_payload"
   ],
-  "pack_checksum": "eaac4664f9567fbef2b054244e4e84d568ef327ae10cb91ae1e86dc7085b5c2d"
+  "pack_checksum": "1c0cf02d62b0468eaa4c7131d66f40e765e02ffb24b8b05f1feb7e08e16cfc19"
 }

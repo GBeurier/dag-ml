@@ -229,9 +229,14 @@ fn prepare_refit(input: &CapturedRefitBundleInput<'_>, top_k: usize) -> Result<P
                 Phase::FitCv,
             )
             .map_err(|error| {
-                DagMlError::RuntimeValidation(format!(
-                    "per-variant FIT_CV for native variant selection failed: {error:#}"
-                ))
+                let message =
+                    format!("per-variant FIT_CV for native variant selection failed: {error:#}");
+                match error.downcast() {
+                    Ok(DagMlError::OperatorFailure { summary, .. }) => {
+                        DagMlError::OperatorFailure { message, summary }
+                    }
+                    _ => DagMlError::RuntimeValidation(message),
+                }
             })
         },
     )
@@ -373,7 +378,13 @@ pub(super) fn build_bundle_from_cv_with_refit_count(
         &plan.id,
         winner_variant_label.as_deref(),
         loser_validation_reports,
+        resolved.failed.variants,
     );
+    if let Some(warning) = resolved.failed.warning {
+        bundle
+            .metadata
+            .insert("warnings".to_string(), serde_json::json!([warning]));
+    }
     bundle.scores = scores;
     if !ctx.mixed_columns().is_empty() {
         bundle.metadata.insert(

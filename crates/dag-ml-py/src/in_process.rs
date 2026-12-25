@@ -466,6 +466,14 @@ pub(crate) fn take_python_interrupt(error: &CoreDagMlError) -> Option<PyErr> {
 
 fn core_error_from_py(err: PyErr) -> CoreDagMlError {
     Python::attach(|py| {
+        let failure = err
+            .is_instance_of::<crate::OperatorFailure>(py)
+            .then(|| err.value(py).to_string());
+        // The user sees the error of the operator, not the class around it.
+        let err = match failure {
+            Some(_) => err.cause(py).unwrap_or(err),
+            None => err,
+        };
         let name = err
             .get_type(py)
             .name()
@@ -495,7 +503,13 @@ fn core_error_from_py(err: PyErr) -> CoreDagMlError {
                 "{PY_INTERRUPT_PREFIX}{token} {detail}"
             ));
         }
-        CoreDagMlError::RuntimeValidation(format!("python callback raised {name}: {detail}"))
+        let message = format!("python callback raised {name}: {detail}");
+        let Some(text) = failure else {
+            return CoreDagMlError::RuntimeValidation(message);
+        };
+        let kind = format!("{name}: ");
+        let text = text.strip_prefix(&kind).unwrap_or(&text);
+        CoreDagMlError::operator_failure(message, &format!("{kind}{text}"))
     })
 }
 
@@ -2134,7 +2148,7 @@ pub fn run_cv_refit_predict_in_process(
         RunId::new(format!("run:{}:in-process-terminal", dsl_spec.id)).map_err(py_core_error)?;
     let root_seed = plan.campaign.root_seed.unwrap_or(0);
 
-    let PreparedRefit { resolved, context: mut ctx, .. } = prepare_refit_with_scheduler(
+    let PreparedRefit { mut resolved, context: mut ctx, .. } = prepare_refit_with_scheduler(
         &plan, &operator_variant_models, &run_id, root_seed, metric, None, 1,
         |candidate, ctx| SequentialScheduler.execute_campaign_phase_with_data_provider(
             candidate, &runtime_controllers, &data_provider, ctx, Phase::FitCv),
@@ -2167,6 +2181,7 @@ pub fn run_cv_refit_predict_in_process(
         &refit_plan.id,
         winner_variant_label.as_deref(),
         loser_validation_reports,
+        std::mem::take(&mut resolved.failed.variants),
     );
     let mut bundle = build_execution_bundle(
         BundleId::new(format!("bundle:{}:in-process-terminal", dsl_spec.id))
@@ -2205,12 +2220,15 @@ pub fn run_cv_refit_predict_in_process(
     )
     .map_err(py_core_error)?;
 
-    serde_json::to_string(&serde_json::json!({
+    let mut payload = serde_json::json!({
         "execution_bundle": bundle,
         "terminal_prediction": terminal.prediction(),
         "terminal_receipt": terminal.receipt(),
-    }))
-    .map_err(py_serde_error)
+    });
+    if let Some(warning) = resolved.failed.warning {
+        payload["warnings"] = serde_json::json!([warning]);
+    }
+    serde_json::to_string(&payload).map_err(py_serde_error)
 }
 
 /// Parse and validate explicit-phase and CV budgets with the shared native contract.
@@ -3134,6 +3152,7 @@ mod tests {
             &mut scores,
             &refit_plan.id,
             resolved.winner_variant_label.as_deref(),
+            Vec::new(),
             Vec::new(),
         );
 
@@ -4603,23 +4622,96 @@ mod tests {
         });
     }
 
+    /// Three variants whose predictions are 4, 1 and 2 away from the targets.
+    fn offset_search_dsl() -> String {
+        let mut dsl: serde_json::Value =
+            crate::strict_json_input(&terminal_predict_dsl_json()).unwrap();
+        dsl["generation_strategy"] = serde_json::json!("cartesian");
+        let choice = |label: &str, value: f64| {
+            serde_json::json!({
+                "label": label, "value": value,
+                "param_overrides": [{"node_id": "model:terminal", "params": {"offset": value}}]
+            })
+        };
+        dsl["generation_dimensions"] = serde_json::json!([{
+            "name": "offset",
+            "choices": [choice("first", 4.0), choice("winner", 1.0), choice("last", 2.0)]
+        }]);
+        dsl.to_string()
+    }
+
+    /// The operator of the best variant fails in the second fold. The callback
+    /// marks the failure or not.
+    fn search_with_a_failing_callback(marked: bool) -> PyResult<serde_json::Value> {
+        Python::initialize();
+        Python::attach(|py| {
+            let code = c"def make(inner, marked, OperatorFailure):
+    def callback(task):
+        choice = task['variant']['choices']['offset']['label']
+        if choice == 'winner' and task['fold_id'] == 'fold:1':
+            try:
+                raise ValueError('35 components\\nfor 20 bands')
+            except ValueError as error:
+                if marked:
+                    raise OperatorFailure(str(error)) from error
+                raise
+        return inner(task)
+    return callback
+";
+            let module = PyModule::from_code(py, code, c"failing.py", c"failing")?;
+            let inner = TerminalPredictCallback {
+                changing_cv: true,
+                ..Default::default()
+            };
+            let failure = py.get_type::<crate::OperatorFailure>();
+            let inner = Py::new(py, inner)?;
+            let callback = module.getattr("make")?.call1((inner, marked, failure))?;
+            let payload = run_cv_refit_in_process(
+                py,
+                &offset_search_dsl(),
+                &terminal_predict_envelope_json(),
+                &terminal_predict_manifest_json(),
+                callback.unbind(),
+                "rmse",
+                None,
+                true,
+                1,
+                None,
+                7,
+            )?;
+            Ok(crate::strict_json_input(&payload).unwrap())
+        })
+    }
+
+    #[test]
+    fn a_python_operator_failure_leaves_the_variant_out() {
+        let payload = search_with_a_failing_callback(true).unwrap();
+        let failed = payload["scores"]["failed_variants"].as_array().unwrap();
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0]["choices"]["offset"]["label"], "winner");
+        assert_eq!(failed[0]["error"], "ValueError: 35 components, fold 1");
+        assert_eq!(
+            payload["warnings"],
+            serde_json::json!(["1 of 3 variants failed and is not in the comparison: offset=1.0 (ValueError: 35 components, fold 1). The best variant is chosen among the 2 that worked."])
+        );
+        // The errors of the two others are 4 and 2.
+        let selected = &payload["selected_refit_variant_ids"][0];
+        let catalog = payload["variant_catalog"].as_array().unwrap();
+        let selected = catalog.iter().find(|variant| variant["variant_id"] == *selected);
+        assert_eq!(selected.unwrap()["choices"]["offset"]["label"], "last");
+    }
+
+    #[test]
+    fn another_python_error_still_stops_the_search() {
+        let error = search_with_a_failing_callback(false).unwrap_err().to_string();
+        assert!(error.contains("python callback raised ValueError"), "{error}");
+        assert!(error.contains("35 components"), "{error}");
+    }
+
     #[test]
     fn py_in_process_retains_the_exact_cv_evidence_used_for_refit_selection() {
         Python::initialize();
         Python::attach(|py| {
-            let mut dsl: serde_json::Value =
-                crate::strict_json_input(&terminal_predict_dsl_json()).unwrap();
-            dsl["generation_strategy"] = serde_json::json!("cartesian");
-            let choice = |label: &str, value: f64| {
-                serde_json::json!({
-                    "label": label, "value": value,
-                    "param_overrides": [{"node_id": "model:terminal", "params": {"offset": value}}]
-                })
-            };
-            dsl["generation_dimensions"] = serde_json::json!([{
-                "name": "offset",
-                "choices": [choice("first", 4.0), choice("winner", 1.0), choice("last", 2.0)]
-            }]);
             let callback = Py::new(
                 py,
                 TerminalPredictCallback {
@@ -4630,7 +4722,7 @@ mod tests {
             .unwrap();
             let payload = run_cv_refit_in_process(
                 py,
-                &dsl.to_string(),
+                &offset_search_dsl(),
                 &terminal_predict_envelope_json(),
                 &terminal_predict_manifest_json(),
                 callback.clone_ref(py).into_any(),

@@ -1130,9 +1130,13 @@ impl TrainingOutcome {
             .effective_plan
             .variants
             .iter()
-            .map(|variant| variant.variant_id.clone())
+            .map(|variant| &variant.variant_id)
             .collect::<BTreeSet<_>>();
-        if reports_by_variant.keys().cloned().collect::<BTreeSet<_>>() != expected_variants {
+        let failed = self.score_set.failed_variants.iter();
+        let covered = reports_by_variant
+            .keys()
+            .chain(failed.map(|variant| &variant.variant_id));
+        if covered.collect::<BTreeSet<_>>() != expected_variants {
             return contract_error(
                 "training outcome selection reports do not exactly cover plan variants",
             );

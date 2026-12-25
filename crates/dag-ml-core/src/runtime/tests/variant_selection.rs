@@ -1120,3 +1120,93 @@ fn an_error_names_its_variant_and_the_choices_after_the_cause() {
     let error = run(|| DagMlError::OofValidation("no prediction".to_string()));
     assert!(matches!(error, DagMlError::OofValidation(message) if message == "no prediction"));
 }
+
+struct FailingOperator(ControllerId);
+
+impl RuntimeController for FailingOperator {
+    fn controller_id(&self) -> &ControllerId {
+        &self.0
+    }
+
+    fn invoke(&self, _task: &NodeTask) -> Result<NodeResult> {
+        Err(DagMlError::operator_failure(
+            "no fit",
+            "ValueError: no fit.",
+        ))
+    }
+}
+
+/// Only a fold of a cross-validation can be left out of a comparison.
+#[test]
+fn an_operator_failure_keeps_its_kind_in_the_folds_only() {
+    let mut manifests = crate::controller::ControllerRegistry::new();
+    let mut controllers = RuntimeControllerRegistry::new();
+    for (id, kind) in [
+        ("controller:transform", NodeKind::Transform),
+        ("controller:model", NodeKind::Model),
+    ] {
+        let mut manifest = controller_manifest(id, kind);
+        manifest.supported_phases = BTreeSet::from([Phase::FitCv, Phase::Refit, Phase::Predict]);
+        manifests.register(manifest).unwrap();
+        let id = ControllerId::new(id).unwrap();
+        controllers.register(Box::new(FailingOperator(id))).unwrap();
+    }
+    let run = |folds: bool, phase: Phase, parallel: bool| {
+        let mut campaign = variant_scoring_campaign(vec![("only", 0.0)]);
+        if !folds {
+            campaign.split_invocation = None;
+        }
+        let plan = build_execution_plan("plan:kind", simple_graph(), campaign, &manifests);
+        let mut ctx = RunContext::new(RunId::new("run:kind").unwrap(), Some(7));
+        let plan = plan.unwrap();
+        if parallel {
+            ParallelScheduler::new(2).unwrap().execute_campaign_phase(
+                &plan,
+                &controllers,
+                &mut ctx,
+                phase,
+            )
+        } else {
+            SequentialScheduler.execute_campaign_phase(&plan, &controllers, &mut ctx, phase)
+        }
+        .unwrap_err()
+    };
+    for parallel in [false, true] {
+        let error = run(true, Phase::FitCv, parallel);
+        assert_eq!(error.context()["error"], "ValueError: no fit, fold 0");
+        // A refit, a refit without a splitter, a prediction and a full train.
+        for (folds, phase) in [
+            (true, Phase::Refit),
+            (false, Phase::Refit),
+            (false, Phase::Predict),
+            (false, Phase::FitCv),
+        ] {
+            let error = run(folds, phase, parallel);
+            assert_eq!(error.code(), "runtime_validation", "{phase:?}");
+            assert_eq!(error.to_string(), "runtime validation failed: no fit");
+        }
+    }
+}
+
+/// Without targets the caller refits its default variant, so a failure of
+/// another one cannot be left out.
+#[test]
+fn a_failed_variant_stops_a_search_without_targets() {
+    let campaign = variant_scoring_campaign(vec![("good", 0.0), ("bad", 1.0)]);
+    let plan =
+        build_execution_plan("plan:no.targets", simple_graph(), campaign, &manifests()).unwrap();
+    for failing in &plan.variants {
+        let error = select_best_variant_by_cv(
+            &plan,
+            &RunId::new("run:no.targets").unwrap(),
+            Some(7),
+            crate::metrics::RegressionMetricKind::Rmse,
+            |_, ctx| match ctx.variant_id.as_ref() == Some(&failing.variant_id) {
+                true => Err(DagMlError::operator_failure("no fit", "ValueError: no fit")),
+                false => Ok(()),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "operator_failure");
+    }
+}

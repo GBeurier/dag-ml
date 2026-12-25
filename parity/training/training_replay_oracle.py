@@ -243,7 +243,7 @@ def validate_score_set_v2(
     score_set = _exact_optional_keys(
         value,
         {"schema_version", "plan_id", "reports"},
-        {"selection_metric"},
+        {"selection_metric", "failed_variants"},
         label,
     )
     require(score_set["schema_version"] == 2, f"{label}.schema_version must be 2")

@@ -71,6 +71,8 @@ pub(super) enum PersistentReadEvent {
 struct PersistentWorkerFailure {
     restartable: bool,
     message: String,
+    /// Text of the operator, for an error frame with the code `operator_failure`.
+    operator_error: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -140,6 +142,7 @@ impl PersistentWorkerFailure {
         Self {
             restartable: true,
             message: message.into(),
+            operator_error: None,
         }
     }
 
@@ -147,6 +150,7 @@ impl PersistentWorkerFailure {
         Self {
             restartable: false,
             message: message.into(),
+            operator_error: None,
         }
     }
 }
@@ -305,6 +309,7 @@ impl PersistentProcessSession {
                         "adapter init returned error `{}`: {}",
                         error.code, error.message
                     ),
+                    operator_error: None,
                 })
             }
             frame => Err(PersistentWorkerFailure::terminal(format!(
@@ -343,6 +348,7 @@ impl PersistentProcessSession {
                         "adapter task returned error `{}`: {}",
                         error.code, error.message
                     ),
+                    operator_error: (error.code == "operator_failure").then_some(error.message),
                 })
             }
             frame => Err(PersistentWorkerFailure::terminal(format!(
@@ -838,11 +844,11 @@ impl RuntimeController for PersistentProcessRuntimeController {
                             continue;
                         }
                     }
-                    let attempts = attempt + 1;
-                    return Err(DagMlError::RuntimeValidation(format!(
-                        "{} after {} attempt(s)",
-                        failure.message, attempts
-                    )));
+                    let message = format!("{} after {} attempt(s)", failure.message, attempt + 1);
+                    return Err(match failure.operator_error {
+                        Some(error) => DagMlError::operator_failure(message, &error),
+                        None => DagMlError::RuntimeValidation(message),
+                    });
                 }
             }
         }

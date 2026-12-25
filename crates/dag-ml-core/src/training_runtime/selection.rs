@@ -357,10 +357,11 @@ where
     let mut candidates = Vec::new();
     let mut reports = Vec::new();
     let mut predictions = Vec::new();
+    let mut left_out = crate::runtime::LeftOut::default();
     for variant in &union.variants {
         let candidate = crate::runtime::pruned_plan_for_operator_models(&union, &models, variant)?;
         let target = source_output_node(&candidate, source_index)?;
-        let Some(result) = crate::runtime::rank_cv_plans(
+        let result = match crate::runtime::rank_cv_plans(
             &candidate,
             &[],
             run_id,
@@ -369,11 +370,16 @@ where
             Some((&target, Some(port), level)),
             Some(retained),
             &mut fit,
-        )?
-        else {
-            return Err(DagMlError::RuntimeValidation(
-                "operator source candidate has no complete native OOF score".into(),
-            ));
+        ) {
+            Err(error) if union.variants.len() > 1 => {
+                left_out.record(error, variant, &candidate, &models)?;
+                continue;
+            }
+            result => result?.ok_or_else(|| {
+                DagMlError::RuntimeValidation(
+                    "operator source candidate has no complete native OOF score".into(),
+                )
+            })?,
         };
         candidates.push(crate::selection::CandidateScore {
             candidate_id: variant.variant_id.to_string(),
@@ -383,6 +389,7 @@ where
         reports.extend(result.selection.validation_reports);
         predictions.extend(result.selection.variant_validation_predictions);
     }
+    let failed = left_out.close(candidates.len())?;
     let decision = crate::selection::rank_candidates(
         &SelectionPolicy {
             id: "selection:operator_source".into(),
@@ -406,6 +413,7 @@ where
             selected_variant_id: VariantId::new(decision.selected_candidate_id.clone())?,
             validation_reports: reports,
             variant_validation_predictions: predictions,
+            failed,
         },
         decision,
     }))

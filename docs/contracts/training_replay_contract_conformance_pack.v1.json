@@ -3,8 +3,8 @@
   "pack_id": "dag-ml.training-replay-contracts.v1",
   "mode": "current",
   "base_pack_id": "dag-ml.training-contracts.v1",
-  "base_pack_sha256": "f4f9be464f161b6751594156c4ab751dd68d9fec1c56fd31225d579428558d07",
-  "base_pack_checksum": "eaac4664f9567fbef2b054244e4e84d568ef327ae10cb91ae1e86dc7085b5c2d",
+  "base_pack_sha256": "c93fcd95f3b1830742113f4b90120c2a17f23ef04bcf76e74585b6fc359265ef",
+  "base_pack_checksum": "1c0cf02d62b0468eaa4c7131d66f40e765e02ffb24b8b05f1feb7e08e16cfc19",
   "base_pack_mode": "current",
   "hash_algorithm": "sha256-file-bytes",
   "canonical_profile": "DAG-ML TCV1",
@@ -256,7 +256,7 @@
     },
     {
       "path": "docs/contracts/score_set.v2.schema.json",
-      "sha256": "b30659d35f0ecf4f03a17385940fcb95a64ffcd3fa58b0521113e246286059b0",
+      "sha256": "cac9aeb64ec3ba4a21772ee96f8ccec57b8b48f5e708ba01ff032d5aac8013b3",
       "kind": "base_schema_dependency"
     },
     {
@@ -281,7 +281,7 @@
     },
     {
       "path": "docs/contracts/training_contract_conformance_pack.v1.json",
-      "sha256": "f4f9be464f161b6751594156c4ab751dd68d9fec1c56fd31225d579428558d07",
+      "sha256": "c93fcd95f3b1830742113f4b90120c2a17f23ef04bcf76e74585b6fc359265ef",
       "kind": "base_conformance_pack"
     },
     {
@@ -506,12 +506,12 @@
     },
     {
       "path": "parity/training/generate_training_replay_fixtures.py",
-      "sha256": "90fddda12f7b7cfe1884f6f8dd0e17cb03efe2f1ab420e79004bf26e6214ed69",
+      "sha256": "5d989998b5b96507cefd544d01ff312e03261ae6b056a965534a7fdd1c861e94",
       "kind": "generator"
     },
     {
       "path": "parity/training/oracle.py",
-      "sha256": "81a0eff5eacd516e8702dd4e7c5070aa39dce0447d945b4291a1edd73ba26cba",
+      "sha256": "45b9658fa5c045ce8fb00ca8e910b636eb3bb443d312332f7ef821fad1c4cfae",
       "kind": "base_test_oracle"
     },
     {
@@ -521,12 +521,12 @@
     },
     {
       "path": "parity/training/tests/test_training_replay_contracts.py",
-      "sha256": "9f46d9f1bfad8441b1e9e7209e0c555dd056984002103b765c6895696763e7a6",
+      "sha256": "c528e977aa7b335b6a845a2dc062468d85d8b095c29fd97a99e1577cdaa73ff9",
       "kind": "test"
     },
     {
       "path": "parity/training/training_replay_oracle.py",
-      "sha256": "f779dbed381c4e96a8549e66da4285d4bb52be8aa0b6cebe8d5831f5578124ce",
+      "sha256": "a7e0c6f03c8ee7573fb976a465bb2f15757801730c65ee5fe0a5cf9e58a8c6b8",
       "kind": "test_oracle"
     }
   ],
@@ -606,5 +606,5 @@
     "d4_replay_legacy_wrapper_rejects_explicit_port",
     "d4_score_set_v2_duplicate_port_aware_key"
   ],
-  "pack_checksum": "974278bf15e3edb6baa16faa012d45a2688ed9e86e8fd15701fcb760e768fa9c"
+  "pack_checksum": "b41a34e731ce84fb88f5e51421efda321bb36d024b4ee33179453ed6af9c902d"
 }

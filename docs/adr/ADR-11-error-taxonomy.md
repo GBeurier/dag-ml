@@ -42,6 +42,19 @@ Every error variant carries a `remediation_hint` — a single sentence telling t
 | `compat_dsl_refused` | `(0, 7)` | The nirs4all-compatible structural lowering met a search, a selection, an operator or an option that it would lose. The context carries `path`, `key`, `reason` (`unconsumed_key` or `stochastic_generator`) and `detail`. |
 | `training_recipe_refused` | `(0, 8)` | `compile_training_request` met a recipe element that the training request cannot represent. The context carries `path`, `key` and `detail`. |
 
+### Failure of an operator
+
+| Code | Packed | Meaning |
+| --- | --- | --- |
+| `operator_failure` | `(1, 5)` | The code that called an operator says that the operator failed on the rows of a fold. The text is the one of `runtime_validation`. The context carries `detail` and `error`, the type and the first line of the error with the fold. |
+
+A comparison of several variants leaves the variant out and goes on. A run with one
+variant, or without any scored variant, stops with this code. Outside
+cross-validation (refit, prediction, full train) the error is a
+`runtime_validation`. Python callbacks raise `dag_ml.OperatorFailure` `from` the
+cause. Process adapters answer a task with an error frame whose `code` is
+`operator_failure` and whose `message` is the type and the text of the error.
+
 ### Captured host HPO refusals
 
 Both codes are in the existing `runtime` category. The packed values follow the `(category << 16) | code` rule above.

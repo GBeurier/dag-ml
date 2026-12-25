@@ -919,13 +919,15 @@ pub fn execute_portable_full_refit(
         // Ridge's full refit trains only from target-cohort OOF base features.
         // Recreate those scheduler-owned nested scopes for the already selected
         // variant; this is not a CV/SELECT replay of the parent package.
-        SequentialScheduler.execute_campaign_phase_with_data_provider(
-            &derived_target_plan,
-            input.controllers,
-            input.data_provider,
-            &mut ctx,
-            Phase::FitCv,
-        )?;
+        SequentialScheduler
+            .execute_campaign_phase_with_data_provider(
+                &derived_target_plan,
+                input.controllers,
+                input.data_provider,
+                &mut ctx,
+                Phase::FitCv,
+            )
+            .map_err(DagMlError::outside_cross_validation)?;
         // The following REFIT consumes only report-grade outer OOF rows. Check
         // their presence at the phase boundary so a nested target cannot fall
         // through to a less actionable generic OOF failure while rebuilding a

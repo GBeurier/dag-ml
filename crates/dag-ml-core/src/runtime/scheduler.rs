@@ -34,6 +34,25 @@ pub(crate) struct PhaseScope {
     pub(crate) seed_root: Option<u64>,
 }
 
+impl PhaseScope {
+    /// Name the fold in the failure of an operator, or stop outside cross-validation.
+    fn operator_error(&self, error: DagMlError) -> DagMlError {
+        match (error, &self.fold_id) {
+            (DagMlError::OperatorFailure { message, summary }, Some(fold))
+                if self.phase == Phase::FitCv =>
+            {
+                let (error, fold) = (summary.trim_end_matches('.'), fold.as_str());
+                let fold = fold.trim_start_matches("fold").trim_start_matches(':');
+                DagMlError::OperatorFailure {
+                    message,
+                    summary: format!("{error}, fold {fold}"),
+                }
+            }
+            (error, _) => error.outside_cross_validation(),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct ReplayPredictionCacheContract {
     pub(crate) requirement: BundlePredictionRequirement,
@@ -639,7 +658,10 @@ impl SequentialScheduler {
                 Err(error) => {
                     // Runtime refusals can represent an invalid numerical
                     // candidate. OOF, graph, plan and contract errors are fatal.
-                    if !matches!(error, DagMlError::RuntimeValidation(_)) {
+                    if !matches!(
+                        error,
+                        DagMlError::RuntimeValidation(_) | DagMlError::OperatorFailure { .. }
+                    ) {
                         return Err(error);
                     }
                     first_candidate_error.get_or_insert_with(|| error.to_string());
@@ -1446,12 +1468,10 @@ impl SequentialScheduler {
         }
         let mut results = Vec::new();
         if phase == Phase::Refit {
-            results.extend(self.execute_stacking_refit_oof(
-                plan,
-                controllers,
-                data_provider,
-                ctx,
-            )?);
+            results.extend(
+                self.execute_stacking_refit_oof(plan, controllers, data_provider, ctx)
+                    .map_err(DagMlError::outside_cross_validation)?,
+            );
         }
         let fold_ids = if phase == Phase::FitCv {
             plan.fold_set
@@ -1552,12 +1572,10 @@ impl SequentialScheduler {
         }
         let mut results = Vec::new();
         if phase == Phase::Refit {
-            results.extend(self.execute_stacking_refit_oof(
-                plan,
-                controllers,
-                data_provider,
-                ctx,
-            )?);
+            results.extend(
+                self.execute_stacking_refit_oof(plan, controllers, data_provider, ctx)
+                    .map_err(DagMlError::outside_cross_validation)?,
+            );
         }
         let fold_ids = if phase == Phase::FitCv {
             plan.fold_set
@@ -3028,10 +3046,11 @@ impl SequentialScheduler {
                                 &task,
                                 data_provider,
                                 &prediction_ports,
-                            )?
+                            )
                         }
-                        None => controller.invoke(&task)?,
+                        None => controller.invoke(&task),
                     }
+                    .map_err(|error| scope.operator_error(error))?
                 };
                 if let Some(elapsed) = started.elapsed() {
                     ctx.node_timings.push(NodeTiming::new(
@@ -3727,6 +3746,7 @@ impl ParallelScheduler {
             }
 
             for chunk in prepared.chunks(self.max_workers) {
+                let task_scope = &scope;
                 let chunk_results = std::thread::scope(
                     |thread_scope| -> Result<Vec<(NodeResult, Option<std::time::Duration>)>> {
                         let mut handles = Vec::with_capacity(chunk.len());
@@ -3765,7 +3785,9 @@ impl ParallelScheduler {
                                         // numeric is deliberately refused by its
                                         // HPO preflight; ordinary controllers keep
                                         // their opaque-handle invocation here.
-                                        controller.invoke(&prepared_task.task)?
+                                        controller
+                                            .invoke(&prepared_task.task)
+                                            .map_err(|error| task_scope.operator_error(error))?
                                     };
                                 let elapsed = started.elapsed();
                                 record_fit_influence_diagnostic(&prepared_task.task, &mut result);

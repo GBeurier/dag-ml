@@ -10,6 +10,7 @@ pub fn finalize_variant_scores(
     plan_id: &str,
     winner_label: Option<&str>,
     non_selected_validation_reports: Vec<RegressionMetricReport>,
+    failed_variants: Vec<crate::metrics::FailedVariant>,
 ) {
     if let Some(score_set) = scores {
         if let Some(label) = winner_label {
@@ -18,12 +19,14 @@ pub fn finalize_variant_scores(
             }
         }
         score_set.reports.extend(non_selected_validation_reports);
+        score_set.failed_variants = failed_variants;
     } else if !non_selected_validation_reports.is_empty() {
         *scores = Some(ScoreSet {
             schema_version: SCORE_SET_SCHEMA_VERSION,
             plan_id: plan_id.to_owned(),
             selection_metric: None,
             reports: non_selected_validation_reports,
+            failed_variants,
         });
     }
 }
@@ -2180,13 +2183,20 @@ mod tests {
         loser.variant_label = Some("loser-fingerprint".into());
 
         let mut scores = None;
-        finalize_variant_scores(&mut scores, "plan:test", Some("winner"), Vec::new());
+        finalize_variant_scores(
+            &mut scores,
+            "plan:test",
+            Some("winner"),
+            Vec::new(),
+            Vec::new(),
+        );
         assert!(scores.is_none());
         finalize_variant_scores(
             &mut scores,
             "plan:test",
             Some("winner"),
             vec![loser.clone()],
+            Vec::new(),
         );
         let scores = scores.unwrap();
         assert_eq!(scores.plan_id, "plan:test");
@@ -2200,6 +2210,7 @@ mod tests {
             "plan:test",
             Some("winner"),
             vec![loser.clone()],
+            Vec::new(),
         );
         let scores = scores.unwrap();
         assert_eq!(scores.plan_id, fixture.plan_id);

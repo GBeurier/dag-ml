@@ -288,6 +288,13 @@ impl Operator {
         result: &mut NodeResult,
     ) -> Result<()> {
         let node = &task.node_plan;
+        let place = task.fold_id.as_ref().map_or("full", FoldId::as_str);
+        if params.get("fails_in") == Some(&json!(place)) {
+            return Err(DagMlError::operator_failure(
+                "no fit\n  at line 3",
+                "ValueError: no fit\n  at line 3",
+            ));
+        }
         // A stacking model reads one column per source, under a suffix that
         // names the rows: none for the fit rows.
         let stacked = |suffix: &str| {
@@ -371,7 +378,10 @@ impl Operator {
                 .collect::<Vec<_>>();
             let values = ids
                 .iter()
-                .map(|id| vec![predict(&design(&rows[id]))])
+                .map(|id| match params.contains_key("perfect") {
+                    true => vec![self.target(id)],
+                    false => vec![predict(&design(&rows[id]))],
+                })
                 .collect::<Vec<_>>();
             let name = format!("{partition:?}");
             self.lab.predictions.lock().unwrap().insert(
@@ -1107,4 +1117,86 @@ fn a_stack_selects_its_classifiers_by_auc_or_log_loss() {
             "{error}"
         );
     }
+}
+
+/// One model with these parameters per variant.
+fn grid(variants: &[Value]) -> String {
+    let variants = variants
+        .iter()
+        .enumerate()
+        .map(|(index, params)| json!({"label": format!("v{index}"), "params": params}))
+        .collect::<Vec<_>>();
+    recipe(
+        json!([{"kind": "model", "id": "model:final", "operator": {"type": "Ridge"},
+                "params": {"alpha": 0.1}, "variants": variants}]),
+        &["model:final"],
+    )
+}
+
+/// The last variant is perfect in two folds, then fails. The result is the one
+/// of the search without it.
+#[test]
+fn a_variant_that_fails_in_a_fold_is_left_out_as_a_whole() {
+    let mut variants = vec![json!({"columns": [1]}), json!({"columns": [2]})];
+    let (_, expected) = execute(&grid(&variants), &World::new(), 1).unwrap();
+    assert!(expected.get("warnings").is_none());
+    assert!(expected["scores"].get("failed_variants").is_none());
+
+    variants.push(json!({"columns": [0], "perfect": true, "fails_in": "fold2"}));
+    let (_, mut payload) = execute(&grid(&variants), &World::new(), 1).unwrap();
+    let trap = payload["variant_catalog"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|variant| variant["choices"].to_string().contains("perfect"))
+        .unwrap()
+        .clone();
+    assert_eq!(
+        payload["scores"]["failed_variants"],
+        json!([{"variant_id": trap["variant_id"], "choices": trap["choices"],
+                "error": "ValueError: no fit, fold 2"}])
+    );
+    assert_eq!(
+        payload["warnings"],
+        json!(["1 of 3 variants failed and is not in the comparison: columns=[0], fails_in=\"fold2\", perfect=true (ValueError: no fit, fold 2). The best variant is chosen among the 2 that worked."])
+    );
+    // The same run gives the same record.
+    let (_, again) = execute(&grid(&variants), &World::new(), 1).unwrap();
+    assert_eq!(again["scores"].to_string(), payload["scores"].to_string());
+
+    assert_eq!(payload["scores"]["reports"], expected["scores"]["reports"]);
+    for key in ["variant_catalog", "warnings", "node_timings", "scores"] {
+        payload.as_object_mut().unwrap().remove(key);
+    }
+    let id = trap["variant_id"].as_str().unwrap();
+    assert!(!payload.to_string().contains(id));
+    assert_eq!(
+        payload["selected_refit_variant_ids"],
+        expected["selected_refit_variant_ids"]
+    );
+}
+
+#[test]
+fn a_run_stops_when_nothing_is_left_to_compare_or_a_refit_fails() {
+    let stop = |variants: &[Value]| {
+        let error = execute(&grid(variants), &World::new(), 1).err().unwrap();
+        (error.code(), error.to_string())
+    };
+    let fails = |column: usize, place: &str| json!({"columns": [column], "fails_in": place});
+    // The first error is the result.
+    let (code, text) = stop(&[fails(1, "fold1"), fails(2, "fold0")]);
+    assert_eq!(code, "operator_failure");
+    assert!(
+        text.starts_with(
+            "runtime validation failed: no fit\n  at line 3\nThis error occurred in variant `"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("columns=[1]"), "{text}");
+    // A single variant has nothing to be compared with.
+    let (_, text) = stop(&[fails(1, "fold1")]);
+    assert!(text.contains("no fit"), "{text}");
+    let (code, text) = stop(&[fails(1, "full"), fails(2, "full")]);
+    assert_eq!(code, "runtime_validation");
+    assert_eq!(text, "runtime validation failed: no fit\n  at line 3");
 }

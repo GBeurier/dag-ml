@@ -1012,6 +1012,15 @@ The [v3 request schema](data_view_request.v3.schema.json) and
 transport shape. Hosts must still attest the generated buffers before enabling
 dynamic training views.
 
+## Failed variants of a comparison
+
+`score_set.v2.schema.json` has an optional `failed_variants`: the variants without a
+score because an operator failed in cross-validation. Each has its `variant_id`, its
+`choices` as in the variant catalogue, and `error`, the type and the first line of the
+error with the fold. The field is absent when no variant failed. The score reports and
+the failed variants together cover the variants of the plan. A bundle cannot select a
+failed variant.
+
 ## Opt-in population RMSE ratio reports
 
 `score_set.schema.json` (V1) and `score_set.v2.schema.json` retain their existing

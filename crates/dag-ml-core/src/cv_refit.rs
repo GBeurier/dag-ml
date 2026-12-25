@@ -32,6 +32,8 @@ pub struct ResolvedRefitVariant {
     /// for an operator-SELECT winner, `None` otherwise. Stamped onto the winner's original FIT_CV and final REFIT
     /// reports so the WINNER report carries `variant_label`, not just the losers.
     pub winner_variant_label: Option<String>,
+    /// The variants that are not ranked because an operator failed.
+    pub failed: crate::FailedVariants,
 }
 
 /// Split one native selection outcome into the refit target and the losers' evidence. Shared by the
@@ -74,6 +76,7 @@ fn resolved_from_selection(
         loser_validation_predictions,
         pruned_plan: None,
         winner_variant_label,
+        failed: selection.failed,
     })
 }
 
@@ -297,6 +300,7 @@ fn unranked_variant(variant_id: VariantId) -> ResolvedRefitVariant {
         loser_validation_predictions: Vec::new(),
         pruned_plan: None,
         winner_variant_label: None,
+        failed: Default::default(),
     }
 }
 
@@ -630,6 +634,7 @@ pub fn execute_cv_refit(
         &refit_plan.id,
         winner_variant_label.as_deref(),
         loser_validation_reports,
+        resolved.failed.variants,
     );
 
     let mut node_results = fit_cv_results;
@@ -725,6 +730,9 @@ pub fn execute_cv_refit(
             "variant_catalog": plan.variants,
             "node_timings": ctx.node_timings(),
     });
+    if let Some(warning) = resolved.failed.warning {
+        payload["warnings"] = serde_json::json!([warning]);
+    }
     if !ctx.mixed_columns().is_empty() {
         payload["mixed_columns"] = serde_json::to_value(ctx.mixed_columns())?;
     }

@@ -192,6 +192,8 @@ struct CallState {
     scoped_calls: Mutex<Vec<(Phase, NodeId, Option<FoldId>)>>,
     ranked_calls: Mutex<BTreeMap<RankedCall, usize>>,
     ranked_values: BTreeMap<VariantId, f64>,
+    /// These nodes fail in the second fold.
+    failing: BTreeSet<(VariantId, NodeId)>,
     operator_model_nodes: BTreeSet<NodeId>,
     observed_resources: Mutex<Vec<Option<TrainingResourceLimits>>>,
     fit_counts: Mutex<BTreeMap<VariantId, usize>>,
@@ -466,6 +468,12 @@ impl RuntimeController for TrainingController {
                     task.fold_id.clone(),
                 ))
                 .or_default() += 1;
+            let place = (variant.clone(), task.node_plan.node_id.clone());
+            if self.state.failing.contains(&place)
+                && task.fold_id.as_ref().map(FoldId::as_str) == Some("fold:1")
+            {
+                return Err(DagMlError::operator_failure("no fit", "ValueError: no fit"));
+            }
         }
         let is_model = task.node_plan.node_id.as_str() == "model:base"
             || self
@@ -1812,96 +1820,104 @@ fn singleton_training_retains_one_cv_execution_per_fold_and_exports_complete_sta
     }
 }
 
+/// Three variants of one model: parameters or operators.
+fn ranked_fixture(
+    operator_choices: bool,
+    requested_rank: Option<usize>,
+    refit: bool,
+) -> (Fixture, Vec<OperatorVariantModel>) {
+    let mut fixture = fixture(refit, false);
+    fixture.request.options.selection.requested_rank = requested_rank;
+    let models = if operator_choices {
+        let source: PipelineDslSpec = serde_json::from_value(serde_json::json!({
+            "id": "ranked-operator-training",
+            "metadata": {"by_source_source_order": ["nir"]},
+            "steps": [
+                {"kind": "transform", "id": "transform:snv",
+                 "operator": {"class": "StandardNormalVariate"}},
+                {"kind": "generator", "id": "generator:models", "mode": "or", "pick": 1,
+                 "branches": [
+                    {"id": "ridge", "steps": [{"kind": "model", "id": "model:ridge",
+                        "operator": {"class": "Ridge"}, "metadata": {"source_index": 0}}]},
+                    {"id": "pls", "steps": [{"kind": "model", "id": "model:pls",
+                        "operator": {"class": "PLSRegression"}, "metadata": {"source_index": 0}}]},
+                    {"id": "forest", "steps": [{"kind": "model", "id": "model:forest",
+                        "operator": {"class": "RandomForestRegressor"}, "metadata": {"source_index": 0}}]}
+                 ]}
+            ]
+        }))
+        .unwrap();
+        let request = &mut fixture.request;
+        let mut registry = ControllerRegistry::new();
+        for manifest in &request.controller_manifests {
+            registry.register(manifest.clone()).unwrap();
+        }
+        let compiled =
+            compile_pipeline_dsl_with_generation_and_controller_registry(&source, &registry)
+                .unwrap();
+        request.graph = compiled.graph;
+        request.graph.metadata.insert(
+            "training_operator_source_dsl".into(),
+            serde_json::to_value(&source).unwrap(),
+        );
+        request.campaign.shape_plans = compiled.shape_plans;
+        request.campaign.generation = compiled.generation;
+        let transform = request
+            .graph
+            .nodes
+            .iter()
+            .find(|node| node.kind == NodeKind::Transform)
+            .unwrap();
+        let mut bindings = request
+            .campaign
+            .data_bindings
+            .remove(&node("model:base"))
+            .unwrap();
+        bindings[0].node_id = transform.id.clone();
+        bindings[0].input_name = transform.ports.inputs[0].name.clone();
+        let identity = &mut request.data_identities[0];
+        identity.requirement_key =
+            data_binding_requirement_key(&bindings[0].node_id, &bindings[0].input_name);
+        identity.identity_fingerprint = identity.compute_fingerprint().unwrap();
+        request
+            .campaign
+            .data_bindings
+            .insert(transform.id.clone(), bindings);
+        request.options.selection_output_id = "output:source_0".into();
+        request.options.outputs[0].output_id = "output:source_0".into();
+        request.options.outputs[0].node_id = request
+            .graph
+            .nodes
+            .iter()
+            .find(|node| node.kind == NodeKind::Model)
+            .unwrap()
+            .id
+            .clone();
+        compile_operator_variant_models(&source).unwrap()
+    } else {
+        let choices = &mut fixture.request.campaign.generation.dimensions[0].choices;
+        let mut third = choices[0].clone();
+        third.label = "rf_deeper".into();
+        third.value = serde_json::json!({"operator": "RandomForestRegressor", "depth": 3});
+        choices.push(third);
+        for (index, choice) in choices.iter_mut().enumerate() {
+            choice.param_overrides[0].params = BTreeMap::from([
+                ("n_estimators".into(), serde_json::json!(12 + index)),
+                ("max_depth".into(), serde_json::json!(2 + index)),
+            ]);
+        }
+        Vec::new()
+    };
+    rebuild(&mut fixture);
+    (fixture, models)
+}
+
 #[test]
 fn ranked_training_retains_parameter_and_operator_cv_without_reexecuting_candidates() {
     for operator_choices in [false, true] {
         for requested_rank in [None, Some(2)] {
             for refit in [false, true] {
-                let mut fixture = fixture(refit, false);
-                fixture.request.options.selection.requested_rank = requested_rank;
-                let models = if operator_choices {
-                    let source: PipelineDslSpec = serde_json::from_value(serde_json::json!({
-                        "id": "ranked-operator-training",
-                        "metadata": {"by_source_source_order": ["nir"]},
-                        "steps": [
-                            {"kind": "transform", "id": "transform:snv",
-                             "operator": {"class": "StandardNormalVariate"}},
-                            {"kind": "generator", "id": "generator:models", "mode": "or", "pick": 1,
-                             "branches": [
-                                {"id": "ridge", "steps": [{"kind": "model", "id": "model:ridge",
-                                    "operator": {"class": "Ridge"}, "metadata": {"source_index": 0}}]},
-                                {"id": "pls", "steps": [{"kind": "model", "id": "model:pls",
-                                    "operator": {"class": "PLSRegression"}, "metadata": {"source_index": 0}}]},
-                                {"id": "forest", "steps": [{"kind": "model", "id": "model:forest",
-                                    "operator": {"class": "RandomForestRegressor"}, "metadata": {"source_index": 0}}]}
-                             ]}
-                        ]
-                    }))
-                    .unwrap();
-                    let request = &mut fixture.request;
-                    let mut registry = ControllerRegistry::new();
-                    for manifest in &request.controller_manifests {
-                        registry.register(manifest.clone()).unwrap();
-                    }
-                    let compiled = compile_pipeline_dsl_with_generation_and_controller_registry(
-                        &source, &registry,
-                    )
-                    .unwrap();
-                    request.graph = compiled.graph;
-                    request.graph.metadata.insert(
-                        "training_operator_source_dsl".into(),
-                        serde_json::to_value(&source).unwrap(),
-                    );
-                    request.campaign.shape_plans = compiled.shape_plans;
-                    request.campaign.generation = compiled.generation;
-                    let transform = request
-                        .graph
-                        .nodes
-                        .iter()
-                        .find(|node| node.kind == NodeKind::Transform)
-                        .unwrap();
-                    let mut bindings = request
-                        .campaign
-                        .data_bindings
-                        .remove(&node("model:base"))
-                        .unwrap();
-                    bindings[0].node_id = transform.id.clone();
-                    bindings[0].input_name = transform.ports.inputs[0].name.clone();
-                    let identity = &mut request.data_identities[0];
-                    identity.requirement_key =
-                        data_binding_requirement_key(&bindings[0].node_id, &bindings[0].input_name);
-                    identity.identity_fingerprint = identity.compute_fingerprint().unwrap();
-                    request
-                        .campaign
-                        .data_bindings
-                        .insert(transform.id.clone(), bindings);
-                    request.options.selection_output_id = "output:source_0".into();
-                    request.options.outputs[0].output_id = "output:source_0".into();
-                    request.options.outputs[0].node_id = request
-                        .graph
-                        .nodes
-                        .iter()
-                        .find(|node| node.kind == NodeKind::Model)
-                        .unwrap()
-                        .id
-                        .clone();
-                    compile_operator_variant_models(&source).unwrap()
-                } else {
-                    let choices = &mut fixture.request.campaign.generation.dimensions[0].choices;
-                    let mut third = choices[0].clone();
-                    third.label = "rf_deeper".into();
-                    third.value =
-                        serde_json::json!({"operator": "RandomForestRegressor", "depth": 3});
-                    choices.push(third);
-                    for (index, choice) in choices.iter_mut().enumerate() {
-                        choice.param_overrides[0].params = BTreeMap::from([
-                            ("n_estimators".into(), serde_json::json!(12 + index)),
-                            ("max_depth".into(), serde_json::json!(2 + index)),
-                        ]);
-                    }
-                    Vec::new()
-                };
-                rebuild(&mut fixture);
+                let (fixture, models) = ranked_fixture(operator_choices, requested_rank, refit);
                 let plan = fixture.request.project().unwrap().plan;
                 assert_eq!(plan.variants.len(), 3);
                 let selected = &plan.variants[requested_rank.unwrap_or(1) - 1].variant_id;
@@ -2028,6 +2044,108 @@ fn ranked_training_retains_parameter_and_operator_cv_without_reexecuting_candida
             }
         }
     }
+}
+
+/// The errors of the variants are 0, 1 and 2. The first one fails in the second
+/// fold, so the second one is the best.
+#[test]
+fn native_training_records_a_failed_variant_and_ranks_the_others() {
+    for operator_choices in [false, true] {
+        let (fixture, _) = ranked_fixture(operator_choices, None, true);
+        let plan = fixture.request.project().unwrap().plan;
+        let models = fixture.request.graph.nodes.iter();
+        let models = models
+            .filter(|node| node.kind == NodeKind::Model)
+            .map(|node| node.id.clone())
+            .collect::<BTreeSet<_>>();
+        let state = |failing: usize| {
+            let ids = plan.variants.iter().map(|variant| &variant.variant_id);
+            let places = |id: &VariantId| {
+                let id = id.clone();
+                models.iter().map(move |node| (id.clone(), node.clone()))
+            };
+            Arc::new(CallState {
+                operator_model_nodes: models.clone(),
+                ranked_values: ids.clone().cloned().zip([0.0, 1.0, 2.0]).collect(),
+                failing: ids.take(failing).flat_map(places).collect(),
+                ..CallState::default()
+            })
+        };
+        let mut store = InMemoryArtifactStore::new();
+        let outcome = run(&fixture, state(1), &provider(&fixture), &mut store).unwrap();
+        let failed = &outcome.score_set.failed_variants;
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].variant_id, plan.variants[0].variant_id);
+        assert_eq!(failed[0].choices, plan.variants[0].choices);
+        assert_eq!(failed[0].error, "ValueError: no fit, fold 1");
+        assert_eq!(outcome.warnings.len(), 1);
+        let warning = &outcome.warnings[0];
+        assert!(
+            warning.starts_with("1 of 3 variants failed and is not in the comparison: ")
+                && warning.ends_with(
+                    " (ValueError: no fit, fold 1). The best variant is chosen among the 2 that worked."
+                ),
+            "{warning}"
+        );
+        assert_eq!(outcome.selected_variant_id, plan.variants[1].variant_id);
+        let decision = &outcome.execution_bundle.selections["selection:rmse"];
+        let scores = decision.ranked_candidates.iter().map(|ranked| ranked.score);
+        assert_eq!(scores.collect::<Vec<_>>(), [1.0, 2.0]);
+        assert_eq!(outcome.variant_oof_averages.len(), 1);
+        assert_eq!(
+            outcome.variant_oof_averages[0].variant_id,
+            plan.variants[2].variant_id
+        );
+        let json = serde_json::to_string(&outcome).unwrap();
+        let read: TrainingOutcome = serde_json::from_str(&json).unwrap();
+        read.validate().unwrap();
+        assert_eq!(serde_json::to_string(&read).unwrap(), json);
+
+        // A failed variant cannot be the selected one.
+        let mut bundle = outcome.execution_bundle.clone();
+        bundle.scores = Some(outcome.score_set.clone());
+        bundle.validate().unwrap();
+        bundle.selected_variant_id = Some(plan.variants[0].variant_id.clone());
+        let error = bundle.validate().unwrap_err().to_string();
+        assert!(error.contains("selects a failed variant"), "{error}");
+
+        let mut store = InMemoryArtifactStore::new();
+        let error = run(&fixture, state(3), &provider(&fixture), &mut store).unwrap_err();
+        assert_eq!(error.code(), "operator_failure");
+        let first = plan.variants[0].variant_id.as_str();
+        assert!(error.to_string().contains(first), "{error}");
+    }
+}
+
+/// Without one of its members the final model would have other columns.
+#[test]
+fn a_stack_is_left_out_when_one_of_its_members_fails() {
+    let fixture = fixture(true, true);
+    let state = Arc::new(CallState {
+        failing: BTreeSet::from([(fixture.preferred.clone(), node("transform:snv"))]),
+        ..CallState::default()
+    });
+    let mut store = InMemoryArtifactStore::new();
+    let outcome = run(&fixture, state.clone(), &provider(&fixture), &mut store).unwrap();
+    outcome.validate().unwrap();
+    assert_eq!(outcome.score_set.failed_variants.len(), 1);
+    assert_eq!(
+        outcome.score_set.failed_variants[0].variant_id,
+        fixture.preferred
+    );
+    assert_ne!(outcome.selected_variant_id, fixture.preferred);
+    for block in &outcome.variant_oof_averages {
+        assert_ne!(block.variant_id, fixture.preferred);
+    }
+    // The final model of the failed stack never saw the second fold.
+    let calls = state.ranked_calls.lock().unwrap();
+    let second = FoldId::new("fold:1").unwrap();
+    assert!(!calls.contains_key(&(
+        Phase::FitCv,
+        fixture.preferred.clone(),
+        node("model:base"),
+        Some(second)
+    )));
 }
 
 /// Whether a report keeps its R2 for a constant truth. A single validation fold does not.

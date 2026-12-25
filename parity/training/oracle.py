@@ -1672,6 +1672,20 @@ def _norm_regression_metric_report(source: Any) -> dict:
     )
 
 
+def _norm_failed_variant(source: Any) -> dict:
+    return _S(
+        source,
+        [
+            {"name": "variant_id"},
+            {
+                "name": "choices",
+                "transform": lambda choices: _BM(choices, _norm_generation_choice),
+            },
+            {"name": "error"},
+        ],
+    )
+
+
 def _norm_score_set(source: Any) -> dict:
     return _S(
         source,
@@ -1682,6 +1696,12 @@ def _norm_score_set(source: Any) -> dict:
             {
                 "name": "reports",
                 "transform": lambda values: _L(values, _norm_regression_metric_report),
+            },
+            {
+                "name": "failed_variants",
+                "default": lambda: [],
+                "transform": lambda values: _L(values, _norm_failed_variant),
+                "skip": _skip_empty,
             },
         ],
     )
@@ -4582,8 +4602,12 @@ def validate_training_outcome(
     variants = {
         variant["variant_id"] for variant in outcome["effective_plan"]["variants"]
     }
+    failed = {
+        variant["variant_id"]
+        for variant in outcome["score_set"].get("failed_variants", [])
+    }
     require(
-        set(reports) == variants,
+        set(reports) | failed == variants,
         f"{label}.selection reports do not exactly cover plan variants",
     )
     candidates = [

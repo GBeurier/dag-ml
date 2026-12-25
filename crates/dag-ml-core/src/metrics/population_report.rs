@@ -332,6 +332,7 @@ mod tests {
                 plan_id: "plan:profile.literal".into(),
                 selection_metric: Some("rmse".into()),
                 reports: vec![report],
+                failed_variants: Vec::new(),
             };
             set.validate().unwrap();
             let json = serde_json::to_string(&set).unwrap();
@@ -465,6 +466,7 @@ mod tests {
                 plan_id: "plan:profile".into(),
                 selection_metric: Some(metric.into()),
                 reports: vec![report.clone()],
+                failed_variants: Vec::new(),
             };
             assert!(set.validate().is_err());
         }

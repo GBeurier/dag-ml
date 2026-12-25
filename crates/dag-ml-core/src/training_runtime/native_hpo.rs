@@ -310,6 +310,7 @@ impl HpoExecutionContext<'_> {
                     selected_variant_id,
                     validation_reports,
                     variant_validation_predictions: validation_predictions,
+                    failed: Default::default(),
                 },
                 decision,
             },

@@ -1983,6 +1983,14 @@ impl ExecutionBundle {
         }
         if let Some(scores) = &self.scores {
             scores.validate()?;
+            let mut failed = scores.failed_variants.iter();
+            if failed.any(|variant| Some(&variant.variant_id) == self.selected_variant_id.as_ref())
+            {
+                return Err(DagMlError::RuntimeValidation(format!(
+                    "bundle `{}` selects a failed variant",
+                    self.bundle_id
+                )));
+            }
             if scores.schema_version != self.schema_version {
                 return Err(DagMlError::RuntimeValidation(format!(
                     "bundle `{}` uses schema_version {} but embedded scores use schema_version {}",
@@ -4868,6 +4876,7 @@ mod tests {
             schema_version: crate::metrics::SCORE_SET_SCHEMA_VERSION,
             plan_id: plan.id.clone(),
             selection_metric: Some("rmse".to_string()),
+            failed_variants: Vec::new(),
             reports: vec![crate::metrics::RegressionMetricReport {
                 metric_profile: None,
                 undefined_metrics: BTreeMap::new(),
@@ -5537,6 +5546,7 @@ mod tests {
             schema_version: crate::metrics::SCORE_SET_SCHEMA_VERSION,
             plan_id: bundle.plan_id.clone(),
             selection_metric: Some("rmse".to_string()),
+            failed_variants: Vec::new(),
             reports: vec![crate::metrics::RegressionMetricReport {
                 metric_profile: None,
                 undefined_metrics: BTreeMap::new(),

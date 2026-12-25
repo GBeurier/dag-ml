@@ -137,6 +137,10 @@ class DagMlSecurityError(DagMlError): ...
 class DagMlCompatibilityError(DagMlError): ...
 class DagMlInternalError(DagMlError): ...
 
+class OperatorFailure(Exception):
+    """Raised by a callback, `from` the error of the operator that it called."""
+
+
 __version__: str
 
 class JsonContract:

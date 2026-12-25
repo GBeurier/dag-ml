@@ -52,10 +52,10 @@ def test_base_pack_remains_byte_current() -> None:
     # Current W1 bytes and its 64 artifacts are pinned independently of D4.
     pack = load_json(BASE_PACK)
     assert _sha256(BASE_PACK) == (
-        "f4f9be464f161b6751594156c4ab751dd68d9fec1c56fd31225d579428558d07"
+        "c93fcd95f3b1830742113f4b90120c2a17f23ef04bcf76e74585b6fc359265ef"
     )
     assert pack["pack_checksum"] == (
-        "eaac4664f9567fbef2b054244e4e84d568ef327ae10cb91ae1e86dc7085b5c2d"
+        "1c0cf02d62b0468eaa4c7131d66f40e765e02ffb24b8b05f1feb7e08e16cfc19"
     )
     assert len(pack["artifacts"]) == 64
     assert all(
@@ -904,6 +904,7 @@ def _normalize_v2_schema_delta(value: Any) -> Any:
         "conformal_calibration_replay",
         "node_timings",
         "holdout",
+        "failed_variants",
     }
     for key, member in value.items():
         if key in {"$schema", "$id", "$defs", "title", "description"}:

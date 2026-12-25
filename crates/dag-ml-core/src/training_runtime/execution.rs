@@ -449,8 +449,12 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
         plan_id: effective_plan.id.clone(),
         selection_metric: Some(selection_metric.name().to_string()),
         reports,
+        failed_variants: selection.selection.failed.variants,
     };
     score_set.validate()?;
+    let mut warnings = input.warnings;
+    warnings.extend(selection.selection.failed.warning);
+    warnings.sort();
 
     let mut execution_bundle = crate::bundle::stage_execution_bundle(
         input.bundle_id.clone(),
@@ -677,7 +681,7 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
         native_hpo_resume_state,
         native_fold_hpo_state,
         replayable_phases,
-        warnings: input.warnings,
+        warnings,
         diagnostics: input.diagnostics,
         node_timings: NodeTimings(selected_ctx.node_timings.clone()),
         holdout,

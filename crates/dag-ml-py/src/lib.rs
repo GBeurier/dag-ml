@@ -46,6 +46,14 @@ create_exception!(_dag_ml, DagMlReplayError, DagMlError);
 create_exception!(_dag_ml, DagMlSecurityError, DagMlError);
 create_exception!(_dag_ml, DagMlCompatibilityError, DagMlError);
 create_exception!(_dag_ml, DagMlInternalError, DagMlError);
+create_exception!(
+    _dag_ml,
+    OperatorFailure,
+    PyException,
+    "Raised by a callback, `from` the error of the operator that it called. In a comparison of \
+     several variants DAG-ML then leaves this variant out and goes on. Its text is the text of the \
+     error for the user."
+);
 
 /// Resolve the ADR-11 category string to its Python exception subclass. Unknown
 /// categories fall back to the base `DagMlError`.
@@ -957,6 +965,7 @@ fn _dag_ml(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
         module
     )?)?;
     module.add("DagMlError", py.get_type::<DagMlError>())?;
+    module.add("OperatorFailure", py.get_type::<OperatorFailure>())?;
     module.add(
         "DagMlValidationError",
         py.get_type::<DagMlValidationError>(),

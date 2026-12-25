@@ -769,6 +769,20 @@ pub struct ScoreSet {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection_metric: Option<String>,
     pub reports: Vec<RegressionMetricReport>,
+    /// The variants that are not in the comparison because an operator failed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_variants: Vec<FailedVariant>,
+}
+
+/// A variant whose operator failed in cross-validation. It has no score.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FailedVariant {
+    pub variant_id: VariantId,
+    /// As in the variant catalogue.
+    pub choices: BTreeMap<String, crate::generation::GenerationChoice>,
+    /// Type and first line of the error, with the fold.
+    pub error: String,
 }
 
 impl ScoreSet {
@@ -786,6 +800,15 @@ impl ScoreSet {
             return Err(DagMlError::OofValidation(
                 "score set has an empty plan_id".to_string(),
             ));
+        }
+        let mut failed = BTreeSet::new();
+        for variant in &self.failed_variants {
+            if !failed.insert(&variant.variant_id) {
+                return Err(DagMlError::OofValidation(format!(
+                    "score set has the failed variant `{}` twice",
+                    variant.variant_id
+                )));
+            }
         }
         let mut seen: BTreeSet<ScoreReportKey> = BTreeSet::new();
         for report in &self.reports {
@@ -3888,13 +3911,26 @@ mod tests {
                 score_report(PredictionPartition::Validation, Some("avg"), 18.75),
                 score_report(PredictionPartition::Test, Some("final"), 13.28),
             ],
+            failed_variants: Vec::new(),
         };
         set.validate().unwrap();
 
         // JSON round-trip is lossless.
         let json = serde_json::to_string(&set).unwrap();
+        assert!(!json.contains("failed_variants"));
         let back: ScoreSet = serde_json::from_str(&json).unwrap();
         assert_eq!(back, set);
+
+        // A failed variant is listed once, in the shape of the variant catalogue.
+        let mut json = serde_json::to_value(&set).unwrap();
+        let failed = serde_json::json!({"variant_id": "variant:1", "error": "ValueError: no",
+            "choices": {"n": {"label": "n=35", "value": 35}}});
+        json["failed_variants"] = serde_json::json!([failed]);
+        let mut back: ScoreSet = serde_json::from_value(json.clone()).unwrap();
+        back.validate().unwrap();
+        assert_eq!(serde_json::to_value(&back).unwrap(), json);
+        back.failed_variants.push(back.failed_variants[0].clone());
+        assert!(back.validate().is_err());
 
         // schema_version defaults when omitted (forward-compatible read).
         let parsed: ScoreSet =
