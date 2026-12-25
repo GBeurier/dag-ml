@@ -102,7 +102,7 @@ pub(crate) const COMPAT_GENERATOR_KEYWORDS: [&str; 8] = [
     "_cartesian_",
 ];
 /// Generator keys that choose which pipelines run.
-const COMPAT_SELECTION_KEYS: [&str; 7] = [
+pub(crate) const COMPAT_SELECTION_KEYS: [&str; 7] = [
     "pick",
     "arrange",
     "then_pick",
@@ -114,7 +114,7 @@ const COMPAT_SELECTION_KEYS: [&str; 7] = [
 /// Keys whose ordered-template meaning is seeded sampling. The structural lowering would turn
 /// them into a deterministic grid or a truncation.
 const COMPAT_STOCHASTIC_KEYS: [&str; 4] = ["_sample_", "count", "_seed_", "_weights_"];
-const COMPAT_COMMENT_KEYS: [&str; 3] = ["_comment", "comment", "description"];
+pub(crate) const COMPAT_COMMENT_KEYS: [&str; 3] = ["_comment", "comment", "description"];
 /// Wrapper keys read by every operator step besides its keyword and parameter aliases.
 pub(crate) const COMPAT_OPERATOR_STEP_KEYS: [&str; 15] = [
     "id",

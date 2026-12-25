@@ -5,7 +5,7 @@ use super::*;
 
 type Object = serde_json::Map<String, serde_json::Value>;
 
-const RESIDUAL_KEYS: [&str; 7] = [
+pub(crate) const RESIDUAL_KEYS: [&str; 7] = [
     "base",
     "learner",
     "lam",

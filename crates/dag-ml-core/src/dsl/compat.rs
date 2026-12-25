@@ -14,7 +14,7 @@ pub(crate) struct CompatGenerationAttachment {
 }
 /// Root keys read by [`CompatDslLowerer::lower_root`] besides the step list.
 /// `name` is a label.
-const COMPAT_ROOT_KEYS: [&str; 19] = [
+pub(crate) const COMPAT_ROOT_KEYS: [&str; 19] = [
     "pipeline",
     "steps",
     "name",

@@ -11,6 +11,19 @@ variant. The stored and signed outcome is unchanged and does not hold them.
 With an external test cohort, a stack of the training DSL also predicts the test rows
 in each fold, each time with the branch models of that fold.
 
+### Recipe generators
+
+`resolve_presets` replaces the `_preset_` names of a template, and
+`unmatched_constraint_members` names the members of `_mutex_`, `_requires_` and
+`_exclude_` that match no choice. A training request records these in
+`dsl_survivors.warnings`. `recipe_keywords` publishes the words of the recipe
+language with their place, status and a short text.
+`OrderedTemplate::compile_recipe` and `estimate_recipe` are public.
+
+A `_chain_` with `count` in a training recipe keeps its first choices under the
+seed of the run. That seed made it a random draw. A `_seed_` beside `_chain_` still
+does.
+
 ### Names of samples
 
 **Breaking:** the name of a sample, observation, group, repetition or target is any

@@ -1848,6 +1848,8 @@ fn an_unseeded_draw_needs_its_entropy_and_replays_from_it() {
     ], "count": 2}]"#;
     let error = compile(dsl).unwrap_err().to_string();
     assert!(error.contains("explicit entropy"), "{error}");
+    let unseeded = |options: &str| recipe(dsl, options).draws_unseeded().unwrap();
+    assert!(unseeded(r#""seed":null"#) && !unseeded(r#""seed":4"#));
     let build = |entropy: u64| {
         compile_training_request(
             &recipe(dsl, &format!(r#""seed":null,"entropy":{entropy}"#)),
@@ -1861,6 +1863,51 @@ fn an_unseeded_draw_needs_its_entropy_and_replays_from_it() {
         build(11).campaign.metadata[DSL_SURVIVORS_METADATA_KEY]["entropy"],
         json!(11)
     );
+}
+
+/// The seed of a run draws the other generators. A chain keeps its first choices, unless
+/// it has a seed of its own.
+#[test]
+fn a_chain_keeps_its_first_choices_under_the_seed_of_the_run() {
+    let alphas = |options: &str| {
+        let steps = (1..=6)
+            .map(|alpha| {
+                format!(r#"{{"model":{{"class":"toy:ridge","params":{{"alpha":{alpha}}}}}}}"#)
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let dsl = format!(r#"[{{"_chain_":[{steps}],"count":3{options}}}]"#);
+        let request =
+            compile_training_request(&recipe(&dsl, r#""seed":5"#), &manifests(), &facts()).unwrap();
+        survivor_params(&request)
+            .into_iter()
+            .map(|(_, params)| params["alpha"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(alphas(""), [1, 2, 3]);
+    assert_eq!(alphas(r#","_seed_":null"#), [1, 2, 3]);
+    // `random.Random(3).sample(range(6), 3)` of Python is [1, 4, 5].
+    assert_eq!(alphas(r#","_seed_":3"#), [2, 5, 6]);
+}
+
+/// A constraint that names no choice removes nothing. The run says so and goes on.
+#[test]
+fn an_unmatched_constraint_member_is_recorded_with_the_survivors() {
+    let warnings = |member: &str| {
+        let request = compile(&format!(
+            r#"[{{"_or_":["toy:scale","toy:scale"],"pick":1,"_requires_":[["{member}","toy:scale"]]}},
+                {{"model":"toy:ridge"}}]"#
+        ));
+        let request = request.unwrap();
+        request.campaign.metadata[DSL_SURVIVORS_METADATA_KEY]["warnings"].clone()
+    };
+    let text = warnings("toy:scall");
+    let text = text[0].as_str().unwrap();
+    assert!(
+        text.contains("_requires_[0][0]: 'toy:scall' not in choices"),
+        "{text}"
+    );
+    assert_eq!(warnings("toy:scale"), Value::Null);
 }
 
 #[test]

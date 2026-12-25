@@ -51,7 +51,8 @@ declared folds. They hold no feature or target value, with one exception:
    parameter.
 3. Several survivors become the branches of one generator, and variant `i` is
    survivor `i`. `campaign.metadata.dsl_survivors` records the profile, the
-   seed, the entropy and the choices of every survivor, and
+   seed, the entropy, the choices of every survivor and the `warnings` about
+   constraints without effect, if there are any, and
    `campaign.metadata.dsl_training_recipe` the recipe. In both records a whole
    number is written as an integer.
 4. A tied score goes to the first survivor.

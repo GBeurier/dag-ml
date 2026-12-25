@@ -8,9 +8,13 @@ DAG-ML 0.13 expands `ordered-python-v1` JSON templates into concrete values in
 encounter order. An expansion assigns an ordinal to each occurrence, including
 duplicate values. Feed expanded recipes into the separate
 [pipeline DSL compiler](contracts/pipeline_dsl.schema.json) when you need an
-execution graph. Resolve host presets such as SDK `_preset_` references before
-expansion. This profile works with JSON data and has no access to host
+execution graph. This profile works with JSON data and has no access to host
 registries, Python objects, or callbacks.
+
+`resolve_presets(template, presets)` replaces each `{"_preset_": name}` by the
+definition of that name before the expansion. The keys beside `_preset_` win over
+those of the definition, and a definition may use other presets. An unknown name
+and a preset that contains itself are refused.
 
 ## Request and grammar
 
@@ -62,10 +66,30 @@ The profile recognizes `_tags_` and `_metadata_` as modifiers on generator
 nodes. It also recognizes class parameters supplied by sibling sweeps in
 `class`, `model`, or `y_processing` forms, including scalar sweeps named by
 `param`. A `_grid_` or `_zip_` beside an operator with fixed `params` is
-returned unchanged, except in a training recipe, where it sweeps over them. In `auto_transfer_preproc`, `preprocessing_spec` remains deferred
+returned unchanged, except in a recipe (see below). In `auto_transfer_preproc`, `preprocessing_spec` remains deferred
 to the transfer search. For ordinary JSON, omit the optional envelope field
 `constraint_key`. It allows a host projection to name a comparison field for
 constraint membership while retaining the original output value.
+
+`unmatched_constraint_members` gives one text for each generator with a constraint
+member that matches none of its choices, with the possible members. A training
+request records them in `dsl_survivors.warnings`.
+
+## Recipes
+
+`OrderedTemplate::compile_recipe` expands the recipe of a run, and a training
+request uses it. It differs from the plain expansion in two cases:
+
+- A `_grid_` or `_zip_` beside an operator with fixed `params` sweeps over them. A
+  swept value replaces a fixed value of the same name.
+- A `_chain_` with `count` keeps its first choices under the seed of the run. Only
+  its own `_seed_` makes it a random draw.
+
+`draws_unseeded` tells whether a random generator has no seed. A training recipe
+then needs `generation.entropy`.
+
+`recipe_keywords` gives the words of the recipe language, each with its place, its
+status and a short text.
 
 ## Sampling and replay
 

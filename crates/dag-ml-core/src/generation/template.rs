@@ -6,13 +6,17 @@
 //! Object order is local to this format and never changes other JSON contracts.
 
 mod numeric;
+mod presets;
 mod selection;
+mod warnings;
 
 use super::python_random::PythonRandom;
 use indexmap::IndexMap;
+pub use presets::resolve_presets;
 use selection::Selection;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+pub use warnings::unmatched_constraint_members;
 
 pub const ORDERED_PYTHON_V1: &str = "ordered-python-v1";
 type Object = IndexMap<String, TemplateValue>;
@@ -118,6 +122,7 @@ pub struct OrderedTemplate {
     fingerprint: String,
     seed: Option<u64>,
     entropy: u64,
+    draws_unseeded: bool,
     reservoir_seed: u64,
 }
 
@@ -133,6 +138,15 @@ impl OrderedTemplate {
     /// Historical planning estimate. Counts potential combinations before
     /// constraint pruning. Execution and paging always use the exact count.
     pub fn estimate(template_json: &str, profile: &str) -> Result<usize> {
+        Self::estimate_with(template_json, profile, false)
+    }
+
+    /// [`Self::estimate`] for the expansion of [`Self::compile_recipe`].
+    pub fn estimate_recipe(template_json: &str, profile: &str) -> Result<usize> {
+        Self::estimate_with(template_json, profile, true)
+    }
+
+    fn estimate_with(template_json: &str, profile: &str, recipe: bool) -> Result<usize> {
         if profile != ORDERED_PYTHON_V1 {
             return Err(format!("Unsupported generator profile: {profile}"));
         }
@@ -144,7 +158,7 @@ impl OrderedTemplate {
             used_entropy: false,
             estimate: true,
             constraint_key: None,
-            sweep_over_params: false,
+            recipe,
         };
         Ok(compiler.compile(&template)?.len)
     }
@@ -153,13 +167,15 @@ impl OrderedTemplate {
         Self::compile_with(spec, false)
     }
 
-    /// Expand a training recipe. A sibling `_grid_` or `_zip_` also sweeps an operator with
-    /// fixed `params`; the public expansion of `ordered-python-v1` returns that node unchanged.
-    pub(crate) fn compile_recipe(spec: TemplateSpec) -> Result<Self> {
+    /// Expand the recipe of a run. It differs from [`Self::compile`] twice. A sibling `_grid_`
+    /// or `_zip_` also sweeps an operator with fixed `params`, where the plain expansion returns
+    /// the node unchanged. A `_chain_` with `count` keeps its first choices unless it has its
+    /// own `_seed_`: `spec.seed` is the seed of the run, not a request for a random chain.
+    pub fn compile_recipe(spec: TemplateSpec) -> Result<Self> {
         Self::compile_with(spec, true)
     }
 
-    fn compile_with(spec: TemplateSpec, sweep_over_params: bool) -> Result<Self> {
+    fn compile_with(spec: TemplateSpec, recipe: bool) -> Result<Self> {
         if spec.profile != ORDERED_PYTHON_V1 {
             return Err(format!("Unsupported generator profile: {}", spec.profile));
         }
@@ -169,7 +185,7 @@ impl OrderedTemplate {
             used_entropy: false,
             estimate: false,
             constraint_key: spec.constraint_key.clone(),
-            sweep_over_params,
+            recipe,
         };
         let root = compiler.compile(&spec.template)?;
         // Ignore irrelevant host entropy in a fully seeded or deterministic search.
@@ -190,6 +206,7 @@ impl OrderedTemplate {
             fingerprint,
             seed: compiler.seed,
             entropy,
+            draws_unseeded: compiler.used_entropy,
             reservoir_seed,
         })
     }
@@ -226,6 +243,11 @@ impl OrderedTemplate {
             total_count: self.len(),
             variants,
         })
+    }
+
+    /// Whether a random generator has no seed, so its draw depends on `entropy`.
+    pub fn draws_unseeded(&self) -> bool {
+        self.draws_unseeded
     }
 
     /// Seed of the optional reservoir draw. It is independent of page
@@ -466,7 +488,8 @@ struct Compiler {
     used_entropy: bool,
     estimate: bool,
     constraint_key: Option<String>,
-    sweep_over_params: bool,
+    /// The rules of [`OrderedTemplate::compile_recipe`].
+    recipe: bool,
 }
 
 // These names and the sibling/transfer vocabulary below are fixed by
@@ -487,7 +510,7 @@ const KEYWORDS: [&str; 8] = [
     "_cartesian_",
 ];
 
-fn modifier(keyword: &str, name: &str) -> bool {
+pub(crate) fn modifier(keyword: &str, name: &str) -> bool {
     name == keyword
         || matches!(name, "count" | "_seed_" | "_tags_" | "_metadata_")
         || (matches!(keyword, "_or_" | "_cartesian_")
@@ -607,7 +630,7 @@ impl Compiler {
     }
 
     fn object(&mut self, node: &Object) -> Result<Plan> {
-        if self.sweep_over_params && node.contains_key(SWEEP_OVER_PARAMS) {
+        if self.recipe && node.contains_key(SWEEP_OVER_PARAMS) {
             let mut fixed = node.clone();
             let sweep = fixed.shift_remove(SWEEP_OVER_PARAMS).unwrap();
             return overlay(self.object(&fixed)?, self.compile(&sweep)?);
@@ -615,7 +638,7 @@ impl Compiler {
         let mut keywords = KEYWORDS.into_iter().filter(|&key| node.contains_key(key));
         if let Some(keyword) = keywords.next() {
             if keywords.next().is_none() {
-                if let Some(normalized) = normalize(node, keyword, self.sweep_over_params)? {
+                if let Some(normalized) = normalize(node, keyword, self.recipe)? {
                     return self.object(&normalized);
                 }
                 if node.keys().all(|key| modifier(keyword, key)) {
@@ -769,7 +792,8 @@ impl Compiler {
             plan = filter_constraints(plan, node, self.constraint_key.as_deref())?;
         }
         if let Some(k) = count.filter(|&k| k < plan.len) {
-            let indices = if name == "_chain_" && explicit.is_none() {
+            let ordered = explicit.is_none() || (self.recipe && !node.contains_key("_seed_"));
+            let indices = if name == "_chain_" && ordered {
                 (0..k).collect()
             } else {
                 let mut rng = PythonRandom::new(self.draw_seed(explicit));

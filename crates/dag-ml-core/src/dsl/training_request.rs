@@ -16,7 +16,8 @@ use crate::error::TrainingRecipeRefusal;
 use crate::estimator_role::ESTIMATOR_METHOD_PARAM;
 use crate::fold::{FoldAssignment, FoldPartitionMode, FoldSet};
 use crate::generation::template::{
-    OrderedTemplate, TemplatePage, TemplateSpec, TemplateValue, ORDERED_PYTHON_V1,
+    unmatched_constraint_members, OrderedTemplate, TemplatePage, TemplateSpec, TemplateValue,
+    ORDERED_PYTHON_V1,
 };
 use crate::ids::{FoldId, SampleId};
 use crate::metrics::RegressionMetricKind;
@@ -162,6 +163,24 @@ impl DslTrainingRecipe {
         crate::canonical::parse_typed_json(json)
             .map_err(|error| DagMlError::GraphValidation(error.to_string()))?;
         Ok(serde_json::from_str(json)?)
+    }
+
+    /// Whether a random generator of the recipe has no seed. The request then needs
+    /// `generation.entropy`; a host sets it, or a seed, and tells the user.
+    pub fn draws_unseeded(&self) -> Result<bool> {
+        Ok(self.template()?.draws_unseeded())
+    }
+
+    fn template(&self) -> Result<OrderedTemplate> {
+        let options = &self.generation;
+        OrderedTemplate::compile_recipe(TemplateSpec {
+            profile: options.profile.clone(),
+            template: self.dsl.clone(),
+            constraint_key: None,
+            seed: options.seed,
+            entropy: options.entropy.unwrap_or(1),
+        })
+        .map_err(|error| refuse("dsl", "generation", error))
     }
 
     /// The recipe as the request signs it: a stored recipe belongs to a request
@@ -580,18 +599,22 @@ pub fn compile_training_request_with(
         DSL_TRAINING_RECIPE_METADATA_KEY.into(),
         recipe.signed_value()?,
     );
-    campaign.metadata.insert(
-        DSL_SURVIVORS_METADATA_KEY.into(),
-        serde_json::json!({
-            "profile": page.profile, "seed": page.seed, "entropy": page.entropy,
-            "total_count": page.total_count,
-            "choices": page
-                .variants
-                .iter()
-                .map(|variant| Ok(whole_numbers(serde_json::to_value(&variant.choices)?)))
-                .collect::<Result<Vec<_>>>()?,
-        }),
-    );
+    let mut survivors = serde_json::json!({
+        "profile": page.profile, "seed": page.seed, "entropy": page.entropy,
+        "total_count": page.total_count,
+        "choices": page
+            .variants
+            .iter()
+            .map(|variant| Ok(whole_numbers(serde_json::to_value(&variant.choices)?)))
+            .collect::<Result<Vec<_>>>()?,
+    });
+    let warnings = unmatched_constraint_members(&recipe.dsl);
+    if !warnings.is_empty() {
+        survivors["warnings"] = serde_json::json!(warnings);
+    }
+    campaign
+        .metadata
+        .insert(DSL_SURVIVORS_METADATA_KEY.into(), survivors);
 
     let output_id = if sweep {
         "output:source_0"
@@ -794,18 +817,7 @@ fn refuse_choice_in_metadata_branch(value: &serde_json::Value, path: &str) -> Re
 }
 
 fn expand(recipe: &DslTrainingRecipe) -> Result<TemplatePage> {
-    let options = &recipe.generation;
-    let compile = |entropy| {
-        OrderedTemplate::compile_recipe(TemplateSpec {
-            profile: options.profile.clone(),
-            template: recipe.dsl.clone(),
-            constraint_key: None,
-            seed: options.seed,
-            entropy,
-        })
-        .map_err(|error| refuse("dsl", "generation", error))
-    };
-    let template = compile(options.entropy.unwrap_or(1))?;
+    let template = recipe.template()?;
     if template.is_empty() {
         return Err(refuse(
             "dsl",
@@ -826,7 +838,7 @@ fn expand(recipe: &DslTrainingRecipe) -> Result<TemplatePage> {
     let page = template
         .page(0, None)
         .map_err(|error| refuse("dsl", "generation", error))?;
-    if options.entropy.is_none() && page.entropy != 0 {
+    if recipe.generation.entropy.is_none() && template.draws_unseeded() {
         return Err(refuse(
             "dsl",
             "generation",
