@@ -370,7 +370,7 @@ fn unit_truth_missing_class_and_weight_capability_are_preflight_contracts() {
         .to_string()
         .contains("conflicting observed targets"));
     let mut desc = descriptor(&base);
-    desc["independent_unit_ids"][0] = json!("unité avec espace");
+    desc["independent_unit_ids"][0] = json!("unit\u{7}");
     plan.graph_plan
         .graph
         .metadata
