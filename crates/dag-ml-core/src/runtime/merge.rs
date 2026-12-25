@@ -643,8 +643,13 @@ fn merge_off_fold_partition(
     // Deterministic order: emit samples sorted by id (no fold order to follow
     // off-fold). Targets are emitted only when EVERY merged sample has a y_true
     // row, so `apply_result_scoring` pairs the block 1:1 with its targets.
-    let mut sample_ids: Vec<SampleId> = reassembled.sample_ids.clone();
-    sample_ids.sort();
+    // The two models of a residual model predict the same rows: like one model,
+    // it keeps their order.
+    let mut sample_ids: Vec<SampleId> = branch_blocks[0].sample_ids.clone();
+    if reduction != MergeReduction::ResidualFusion {
+        sample_ids.clone_from(&reassembled.sample_ids);
+        sample_ids.sort();
+    }
     let by_sample: BTreeMap<&SampleId, &Vec<f64>> = reassembled
         .sample_ids
         .iter()
