@@ -522,8 +522,11 @@ impl ControllerRegistry {
         Ok(first.manifest.clone())
     }
 
+    /// The kind of an operator that a recipe writes without the keyword of its step.
+    /// A step on the target always has its keyword, so a transform that can also be
+    /// one stays a transform here.
     pub fn infer_operator_kind(&self, operator: &serde_json::Value) -> Result<Option<NodeKind>> {
-        let matches = self
+        let mut matches = self
             .manifests
             .values()
             .filter(|manifest| {
@@ -534,6 +537,11 @@ impl ControllerRegistry {
                         .any(|selector| selector_matches_operator(selector, operator))
             })
             .collect::<Vec<_>>();
+        let on_target =
+            |manifest: &&ControllerManifest| manifest.operator_kind == NodeKind::YTransform;
+        if !matches.iter().all(on_target) {
+            matches.retain(|manifest| !on_target(manifest));
+        }
         let Some(first) = matches.first() else {
             return Ok(None);
         };
@@ -988,6 +996,22 @@ mod tests {
             .unwrap();
 
         assert_eq!(kind, NodeKind::Model);
+    }
+
+    #[test]
+    fn a_transform_that_can_be_a_target_step_is_inferred_as_a_transform() {
+        let mut registry = ControllerRegistry::new();
+        let mut target = manifest("controller:a.target", NodeKind::YTransform, 0);
+        target.operator_selectors.push(alias_selector("Scale"));
+        registry.register(target).unwrap();
+        let kind =
+            |registry: &ControllerRegistry| registry.infer_operator_kind(&json!("Scale")).unwrap();
+        assert_eq!(kind(&registry), Some(NodeKind::YTransform));
+
+        let mut transform = manifest("controller:b.transform", NodeKind::Transform, 0);
+        transform.operator_selectors.push(alias_selector("Scale"));
+        registry.register(transform).unwrap();
+        assert_eq!(kind(&registry), Some(NodeKind::Transform));
     }
 
     #[test]

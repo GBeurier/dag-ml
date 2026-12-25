@@ -2499,6 +2499,79 @@ fn several_filters_of_an_exclude_are_one_node() {
 }
 
 #[test]
+fn steps_on_the_target_are_a_chain_before_the_model() {
+    // The scaler of the features can also stand on the target.
+    let mut spec = HostControllerSpec::new("controller:a.target", "1", NodeKind::YTransform);
+    spec.operator_selectors = vec![OperatorSelector {
+        refs: BTreeSet::from(["toy:scale".into()]),
+        ..OperatorSelector::default()
+    }];
+    let target = spec.derive().unwrap();
+    let mut manifests = manifests();
+    for model in &mut manifests {
+        if model.operator_kind == NodeKind::Model {
+            model.input_ports.extend(target.input_ports.clone());
+        }
+    }
+    manifests.push(target);
+    let compile =
+        |dsl: &str| compile_training_request(&recipe(dsl, r#""seed":null"#), &manifests, &facts());
+    let scale = r#"{"class": "toy:scale"}"#;
+    let model = r#"{"model": {"class": "toy:ridge"}}"#;
+    let request = compile(&format!(
+        r#"[{{"y_processing": ["toy:scale", {scale}]}}, {scale}, {model}]"#
+    ))
+    .unwrap();
+    let kinds = request.graph.nodes.iter().map(|node| node.kind.clone());
+    assert_eq!(
+        kinds.collect::<Vec<_>>(),
+        [
+            NodeKind::YTransform,
+            NodeKind::YTransform,
+            NodeKind::Transform,
+            NodeKind::Model
+        ]
+    );
+    let edges = request.graph.edges.iter().map(|edge| {
+        let (source, target) = (&edge.source, &edge.target);
+        [
+            source.node_id.as_str(),
+            &source.port_name,
+            target.node_id.as_str(),
+            &target.port_name,
+        ]
+        .join(" ")
+    });
+    let names = request.graph.nodes.iter().map(|node| node.id.as_str());
+    let [first, second, features, model_id] = names.collect::<Vec<_>>()[..] else {
+        panic!("four nodes");
+    };
+    let expected = BTreeSet::from([
+        format!("{first} y_out {second} y"),
+        format!("{second} y_out {model_id} y"),
+        format!("{features} x_out {model_id} x"),
+    ]);
+    assert_eq!(edges.collect::<BTreeSet<_>>(), expected);
+    for (dsl, message) in [
+        (
+            format!(r#"[{{"y_processing": []}}, {model}]"#),
+            "at least one operation",
+        ),
+        (
+            format!(r#"[{{"y_processing": [{scale}], "params": {{}}}}, {model}]"#),
+            "beside its class",
+        ),
+        (
+            format!(r#"[{model}, {{"y_processing": {scale}}}]"#),
+            "before the model",
+        ),
+    ] {
+        let error = compile(&dsl).unwrap_err().to_string();
+        assert!(error.contains(message), "{error}");
+    }
+}
+
+#[test]
 fn several_filters_remove_the_rows_that_one_or_every_filter_flags() {
     let masks = [
         [true, true, false, false],

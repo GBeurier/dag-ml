@@ -1385,6 +1385,16 @@ fn terminal_model<'a>(graph: &'a GraphSpec, path: &str) -> Result<&'a NodeSpec> 
         .iter()
         .filter(|node| !sources.contains(&node.id))
         .collect::<Vec<_>>();
+    if let Some(node) = sinks.iter().find(|node| node.kind == NodeKind::YTransform) {
+        return Err(refuse(
+            path,
+            "y_processing",
+            format!(
+                "no model follows `{}`; write a step on the target before the model that learns it",
+                node.id
+            ),
+        ));
+    }
     // A residual model feeds no other model.
     let inner_residual = graph.nodes.iter().any(|node| {
         crate::training::residual_fusion_learner(node).is_some() && sources.contains(&node.id)

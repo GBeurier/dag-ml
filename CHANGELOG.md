@@ -276,6 +276,12 @@ node with the whole list as its operator. A canonical step
 
 `{"_cartesian_": [{"_or_": [null, A]}, {"_or_": [null, B]}]}` runs: the combination without a
 step is the reference of the others. It was refused with "sequential step has no child steps".
+### Steps on the target
+
+A list under `y_processing` holds several operations, one node each, in sequence. A
+controller of the kind `y_transform` may name the same operators as a transform: the short
+form `{"class": ...}`, without the keyword of a step, stays a transform and is no longer
+ambiguous. `compile_training_request` refuses a `y_processing` that no model follows.
 
 ### Several filters in `exclude`
 

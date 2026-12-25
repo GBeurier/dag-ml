@@ -506,16 +506,7 @@ impl CompatDslLowerer {
                 }
                 if let Some(operator) = first_object_value(object, &["y_processing", "y_transform"])
                 {
-                    return Ok(vec![PipelineDslStep::YTransform(
-                        self.compat_operator_step(
-                            Some(object),
-                            "y_processing",
-                            operator,
-                            None,
-                            None,
-                            path,
-                        )?,
-                    )]);
+                    return self.lower_target_steps(object, operator, path);
                 }
                 if let Some(operator) = object.get("tag") {
                     return Ok(vec![PipelineDslStep::Tag(self.compat_operator_step(
@@ -1775,6 +1766,33 @@ impl CompatDslLowerer {
             }
         }
         Ok(None)
+    }
+
+    /// A list holds several operations on the target, one node each, in sequence.
+    fn lower_target_steps(
+        &mut self,
+        object: &serde_json::Map<String, serde_json::Value>,
+        operator: &serde_json::Value,
+        path: &str,
+    ) -> Result<Vec<PipelineDslStep>> {
+        const KEYWORD: &str = "y_processing";
+        let mut lower = |object: &_, operator: &_, path: &str| {
+            self.compat_operator_step(Some(object), KEYWORD, operator, None, None, path)
+                .map(PipelineDslStep::YTransform)
+        };
+        let Some(operators) = operator.as_array() else {
+            return Ok(vec![lower(object, operator, path)?]);
+        };
+        if operators.is_empty() || object.len() > 1 {
+            return Err(DagMlError::GraphValidation(format!(
+                "{path}: a list under `{KEYWORD}` needs at least one operation, with the options of each one beside its class"
+            )));
+        }
+        let steps = operators.iter().enumerate().map(|(index, operator)| {
+            let object = serde_json::Map::from_iter([(KEYWORD.to_string(), operator.clone())]);
+            lower(&object, operator, &format!("{path}.{KEYWORD}[{index}]"))
+        });
+        steps.collect()
     }
 
     pub(crate) fn compat_operator_step(
