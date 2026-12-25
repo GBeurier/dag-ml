@@ -1174,8 +1174,8 @@ pub(crate) fn residual_fusion_learner(node: &NodeSpec) -> Option<&str> {
 pub const GROUP_MODELS_METADATA_KEY: &str = "group_models";
 
 /// A merge that ends a recipe: the models of the groups, or the average of the
-/// models of the branches.
-fn joins_models(node: &NodeSpec) -> bool {
+/// models of the branches. It fits nothing.
+pub fn joins_models(node: &NodeSpec) -> bool {
     let is = |key: &str, value: &str| node.metadata.get(key).is_some_and(|found| found == value);
     node.metadata.contains_key(GROUP_MODELS_METADATA_KEY)
         || (is("merge_mode", "fusion") && is("refit_prediction_partition", "final_and_test"))
