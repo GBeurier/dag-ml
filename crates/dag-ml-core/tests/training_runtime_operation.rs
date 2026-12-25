@@ -7040,7 +7040,7 @@ fn appending_augmenter_trains_end_to_end_and_keeps_generated_rows_out_of_scores(
         expected.extend(
             origins
                 .iter()
-                .map(|origin| generated_sample_id(&augmenter, origin, None).unwrap()),
+                .map(|origin| generated_sample_id(&augmenter, origin, None, 0).unwrap()),
         );
         assert_eq!(fitted, &expected);
         refits += usize::from(*phase == Phase::Refit);

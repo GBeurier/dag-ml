@@ -149,7 +149,7 @@ impl Operator {
         *self.world.y.get(row).unwrap_or_else(|| {
             let origin = self.world.y.keys().find(|origin| {
                 let node = NodeId::new("aug:p").unwrap();
-                &generated_sample_id(&node, origin, None).unwrap() == row
+                &generated_sample_id(&node, origin, None, 0).unwrap() == row
             });
             &self.world.y[origin.expect("generated row without origin")]
         })
@@ -237,7 +237,7 @@ impl RuntimeController for Operator {
                 for origin in &origins {
                     let row = rows[origin].iter().zip(&center);
                     let row = row.map(|(v, c)| 0.8 * v + 0.2 * c).collect();
-                    rows.insert(generated_sample_id(&node.node_id, origin, None)?, row);
+                    rows.insert(generated_sample_id(&node.node_id, origin, None, 0)?, row);
                 }
                 result.outputs.insert("x_out".into(), self.publish(rows));
                 result.lineage.fit_observation = Some(FitObservation::SampleAugmentation {

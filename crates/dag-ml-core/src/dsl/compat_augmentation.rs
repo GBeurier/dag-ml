@@ -4,7 +4,6 @@
 use super::training_request::whole_numbers;
 use super::*;
 use crate::ids::SampleId;
-use crate::policy::AugmentationPolicy;
 use crate::rng::SeedContext;
 
 type Object = serde_json::Map<String, serde_json::Value>;
@@ -34,8 +33,11 @@ pub struct SampleAugmentation {
     /// `random_state` of the step, or the seed of the recipe.
     pub seed: u64,
     pub selection: AugmentationSelection,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<usize>,
+    /// `y` or a metadata column: the rows of each of its values get copies up to one size.
+    pub balance: Option<String>,
+    /// One of `target_size`, `max_factor` and `ref_percentage`, with its value.
+    pub size: Option<(String, f64)>,
     pub augmenters: Vec<OtherOperator>,
 }
 
@@ -51,6 +53,7 @@ pub struct AugmenterRun {
 }
 
 const OPTIONS: [&str; 4] = ["transformers", "count", "selection", "random_state"];
+const BALANCE: [&str; 4] = ["balance", "target_size", "max_factor", "ref_percentage"];
 
 impl SampleAugmentation {
     /// The step of a node, if it is one.
@@ -77,6 +80,7 @@ impl SampleAugmentation {
     /// The runs of the augmenters that make the copies of a fit. `params` are those of the
     /// node, `originals` the training rows without the copies of earlier steps. `together`
     /// says which augmenters read other rows: one run then makes the copies of one number.
+    /// `labels` are the values of the `balance` column.
     ///
     /// The seed of a copy depends on its original and on its number, not on the order of
     /// the rows or on the fold. With `together` it depends on the number only.
@@ -84,6 +88,7 @@ impl SampleAugmentation {
         &self,
         params: &BTreeMap<String, serde_json::Value>,
         originals: &[SampleId],
+        labels: &[String],
         together: &[bool],
     ) -> Result<Vec<AugmenterRun>> {
         let context = |seed, place: &str| {
@@ -95,8 +100,13 @@ impl SampleAugmentation {
         let place = |(place, seed): (usize, &u64)| context(*seed, &place.to_string());
         let places = seeds.iter().enumerate().map(place).collect::<Vec<_>>();
         let mut runs = BTreeMap::<_, Vec<usize>>::new();
-        for copy in 0..self.count.unwrap_or(1) {
-            for (row, original) in originals.iter().enumerate() {
+        let copies = match self.balance {
+            None => vec![self.count.unwrap_or(1); originals.len()],
+            Some(_) => self.balanced(originals, labels, &context(self.seed, "extra")),
+        };
+        for copy in 0..copies.iter().copied().max().unwrap_or(0) {
+            let rows = originals.iter().enumerate();
+            for (row, original) in rows.filter(|(row, _)| copies[*row] > copy) {
                 let augmenter = match self.selection {
                     AugmentationSelection::Random => {
                         let number = select.derive_u64(format!("{original}\0{copy}"));
@@ -104,17 +114,13 @@ impl SampleAugmentation {
                     }
                     AugmentationSelection::All => copy % places.len(),
                 };
-                let place = if together[augmenter] {
-                    originals.len()
-                } else {
-                    row
-                };
-                let run = runs.entry((copy, place, augmenter)).or_default();
-                run.push(row);
+                let place = (!together[augmenter]).then_some(row);
+                let run = (copy, place, augmenter);
+                runs.entry(run).or_default().push(row);
             }
         }
         let runs = runs.into_iter().map(|((copy, row, augmenter), origins)| {
-            let original = originals.get(row).map_or("", SampleId::as_str);
+            let original = row.map_or("", |row| originals[row].as_str());
             let seed = places[augmenter].derive_u64(format!("{original}\0{copy}"));
             AugmenterRun {
                 augmenter,
@@ -126,20 +132,45 @@ impl SampleAugmentation {
         Ok(runs.collect())
     }
 
+    /// The number of copies of each row, so that each label reaches its size in this fit.
+    fn balanced(&self, ids: &[SampleId], labels: &[String], extra: &SeedContext) -> Vec<usize> {
+        let mut groups = BTreeMap::<&str, Vec<usize>>::new();
+        for (row, label) in labels.iter().enumerate() {
+            groups.entry(label).or_default().push(row);
+        }
+        let largest = groups.values().map(Vec::len).max().unwrap_or(0) as f64;
+        let mut copies = vec![0; ids.len()];
+        for mut rows in groups.into_values() {
+            let size = match self.size.as_ref().map(|(key, value)| (key.as_str(), value)) {
+                Some(("target_size", size)) => *size,
+                Some(("max_factor", factor)) => (rows.len() as f64 * factor).min(largest),
+                Some((_, part)) => largest * part,
+                None => largest,
+            };
+            // 0.29 of 100 is 29, not 28.
+            let need = ((size + 1e-9).floor() as usize).saturating_sub(rows.len());
+            rows.sort_by_key(|row| (extra.derive_u64(ids[*row].as_str()), &ids[*row]));
+            for (place, row) in rows.iter().enumerate() {
+                copies[*row] = need / rows.len() + usize::from(place < need % rows.len());
+            }
+        }
+        copies
+    }
+
     /// What the step does not do although it is written, or `None`.
     pub fn warning(&self) -> Option<String> {
-        let augmenters = self.augmenters.len() + 1;
-        let effect = match (self.selection, self.count.unwrap_or(1)) {
-            (_, 0) => "`count: 0` adds no row".to_string(),
-            (AugmentationSelection::All, count) if count < augmenters => format!(
+        let (count, augmenters) = (self.count.unwrap_or(1), self.augmenters.len() + 1);
+        let effect = match (&self.balance, &self.size, self.count) {
+            (Some(_), _, Some(count)) => format!("`count: {count}` has no effect with `balance`"),
+            (None, Some((key, _)), _) => format!("`{key}` has no effect without `balance`"),
+            (None, None, Some(0)) => "`count: 0` adds no row".to_string(),
+            (None, ..) if self.selection == AugmentationSelection::All && count < augmenters => format!(
                 "`selection: all` with `count: {count}` uses {count} of {augmenters} augmenters; use `count: {augmenters}` to use each one"
             ),
             _ => return None,
         };
-        Some(format!(
-            "sample_augmentation, step {}: {effect}",
-            self.step + 1
-        ))
+        let step = self.step + 1;
+        Some(format!("sample_augmentation, step {step}: {effect}"))
     }
 }
 
@@ -158,13 +189,16 @@ impl CompatDslLowerer {
         object: &Object,
         path: &str,
     ) -> Result<PipelineDslOperatorStep> {
-        let invalid = |detail: String| DagMlError::GraphValidation(format!("{path}: {detail}"));
+        let invalid = |detail: &str| {
+            DagMlError::GraphValidation(format!("{path}: sample_augmentation{detail}"))
+        };
         let value = &object["sample_augmentation"];
         let alone = Object::from_iter([("transformers".into(), serde_json::json!([value]))]);
         let options = value.as_object();
         let options = options.filter(|_| compat_plain_operator_ref(value).is_none());
         let options = options.unwrap_or(&alone);
-        refuse_unread_keys(options, &OPTIONS, path, "sample_augmentation")?;
+        let read = [OPTIONS, BALANCE].concat();
+        refuse_unread_keys(options, &read, path, "sample_augmentation")?;
         let given = |key: &str| options.get(key).filter(|value| !value.is_null());
         let number = |key: &str| {
             let value = given(key);
@@ -173,44 +207,47 @@ impl CompatDslLowerer {
         let augmenters = given("transformers").filter(|_| !value.is_array());
         let augmenters = augmenters.and_then(|list| list.as_array());
         let Some((first, others)) = augmenters.and_then(|list| list.split_first()) else {
-            return Err(invalid(
-                "sample_augmentation needs at least one augmenter in `transformers`".into(),
-            ));
+            return Err(invalid(" needs at least one augmenter in `transformers`"));
         };
-        if !others.is_empty() && object.contains_key("params") {
-            return Err(invalid(
-                "write the `params` of each augmenter of `transformers` beside its class".into(),
-            ));
-        }
+        // Several augmenters have their own `params`.
+        let read = ["sample_augmentation", "id", "name", "metadata", "params"];
+        let read = &read[..4 + usize::from(others.is_empty())];
+        refuse_unread_keys(object, read, path, "sample_augmentation")?;
         let selection = given("selection").map(AugmentationSelection::deserialize);
         let selection = selection.transpose().map_err(|_| {
-            invalid(format!(
-                "sample_augmentation: `selection` must be `random` or `all`, got {}",
-                options["selection"]
+            let value = &options["selection"];
+            invalid(&format!(
+                ": `selection` must be `random` or `all`, got {value}"
             ))
         })?;
+        let mut sizes = Vec::new();
+        for key in &BALANCE[1..] {
+            let Some(value) = given(key) else { continue };
+            let size = value.as_f64().filter(|size| *size > 0.0);
+            let above = || invalid(&format!(": `{key}` must be above 0, got {value}"));
+            sizes.push((key.to_string(), size.ok_or_else(above)?));
+        }
+        if sizes.len() > 1 {
+            let detail = ": give only one of `target_size`, `max_factor`, `ref_percentage`";
+            return Err(invalid(detail));
+        }
+        let balance = given("balance").map(String::deserialize).transpose();
         let options = SampleAugmentation {
             step: self.augmentation_counter,
             seed: number("random_state")?.unwrap_or(self.root_seed),
             selection: selection.unwrap_or_default(),
             count: number("count")?.map(|count| count as usize),
+            balance: balance.map_err(|error| invalid(&format!(": `balance`: {error}")))?,
+            size: sizes.pop(),
             augmenters: OtherOperator::list(others),
         };
         self.augmentation_counter += 1;
-        let shape = compat_augmentation_shape("sample", object)?;
-        let policy = shape.augmentation_policy.as_ref();
-        if !policy.is_some_and(AugmentationPolicy::appends_samples) {
-            return Err(invalid(
-                "sample_augmentation adds copies of the training rows; it has no other policy"
-                    .into(),
-            ));
-        }
         let mut step = self.compat_operator_step(
             Some(object),
             "sample_augmentation",
             first,
             None,
-            Some(shape),
+            Some(compat_augmentation_shape("sample", object)?),
             path,
         )?;
         step.params
@@ -241,7 +278,7 @@ mod tests {
         let ids = names.iter().map(|id| SampleId::new(*id).unwrap());
         let ids = ids.collect::<Vec<_>>();
         let mut copies = BTreeMap::new();
-        for run in step.runs(&BTreeMap::new(), &ids, &together).unwrap() {
+        for run in step.runs(&BTreeMap::new(), &ids, &[], &together).unwrap() {
             for row in run.origins {
                 let name = names[row].to_string();
                 let copy = (0..).find(|copy| !copies.contains_key(&(name.clone(), *copy)));
@@ -295,7 +332,7 @@ mod tests {
         own.step = 2;
         own.augmenters[0].params = params(7);
         let ids = ["a", "b"].map(|id| SampleId::new(id).unwrap());
-        let own = own.runs(&params(7), &ids, &[false; 2]).unwrap();
+        let own = own.runs(&params(7), &ids, &[], &[false; 2]).unwrap();
         let seeds = first.values().map(|(_, seed)| *seed);
         let later = copies(&later, &["a", "b"], [false; 2]);
         let later = later.values().map(|(_, seed)| *seed);
@@ -308,20 +345,95 @@ mod tests {
     fn an_augmenter_that_reads_other_rows_receives_them_together() {
         let ids = ["a", "b", "c"].map(|id| SampleId::new(id).unwrap());
         let two = step(serde_json::json!({}), 2);
-        let alone = two.runs(&BTreeMap::new(), &ids, &[false; 2]).unwrap();
-        let runs = two.runs(&BTreeMap::new(), &ids, &[false, true]).unwrap();
+        let alone = two.runs(&BTreeMap::new(), &ids, &[], &[false; 2]).unwrap();
+        let runs = two
+            .runs(&BTreeMap::new(), &ids, &[], &[false, true])
+            .unwrap();
         let shape = runs.iter().map(|run| (run.augmenter, run.origins.clone()));
         assert_eq!(
             shape.collect::<Vec<_>>(),
             [
-                (0, vec![0]),
                 (1, vec![1, 2]),
                 (0, vec![0]),
-                (0, vec![2]),
-                (1, vec![1])
+                (1, vec![1]),
+                (0, vec![0]),
+                (0, vec![2])
             ]
         );
-        assert_eq!(runs[0], alone[0]);
-        assert_ne!(runs[1].seed, runs[4].seed);
+        assert_eq!(runs[1], alone[0]);
+        assert_ne!(runs[0].seed, runs[2].seed);
+    }
+
+    /// Names of the copied rows. The rows have the labels 4 `x`, 2 `y` and 1 `z`.
+    fn balanced(options: serde_json::Value) -> Vec<String> {
+        let labels = BTreeMap::from([
+            ("a", "x"),
+            ("b", "x"),
+            ("c", "x"),
+            ("d", "x"),
+            ("e", "y"),
+            ("f", "y"),
+            ("g", "z"),
+        ]);
+        let mut step = step(options, 9);
+        step.balance = Some("site".into());
+        let copied = |names: &[&str]| {
+            let ids = names.iter().map(|id| SampleId::new(*id).unwrap());
+            let ids = ids.collect::<Vec<_>>();
+            let labels = names
+                .iter()
+                .map(|name| labels[name].to_string())
+                .collect::<Vec<_>>();
+            let runs = step.runs(&BTreeMap::new(), &ids, &labels, &[false; 2]);
+            let runs = runs.unwrap().into_iter().map(|run| run.origins[0]);
+            let mut copied = runs.map(|row| names[row].to_string()).collect::<Vec<_>>();
+            copied.sort();
+            copied
+        };
+        let rows = copied(&["a", "b", "c", "d", "e", "f", "g"]);
+        // The order of the rows chooses no other row.
+        assert_eq!(copied(&["g", "d", "f", "a", "b", "e", "c"]), rows);
+        rows
+    }
+
+    /// The expected rows were computed with hashlib, without this code.
+    #[test]
+    fn a_balance_copies_the_rows_of_the_small_groups() {
+        assert_eq!(balanced(serde_json::json!({})), ["e", "f", "g", "g", "g"]);
+        // Rows of `x`, `y` and `z` after the copies.
+        for (key, value, sizes) in [
+            ("ref_percentage", 1.0, [4, 4, 4]),
+            ("ref_percentage", 0.75, [4, 3, 3]),
+            ("ref_percentage", 1.5, [6, 6, 6]),
+            ("max_factor", 1.5, [4, 3, 1]),
+            ("max_factor", 9.0, [4, 4, 4]),
+            ("target_size", 3.0, [4, 3, 3]),
+            ("target_size", 9.0, [9, 9, 9]),
+        ] {
+            let copied = balanced(serde_json::json!({"size": [key, value]}));
+            let count = |names: &[&str]| {
+                let own = copied.iter().filter(|name| names.contains(&name.as_str()));
+                names.len() + own.count()
+            };
+            let found = [
+                count(&["a", "b", "c", "d"]),
+                count(&["e", "f"]),
+                count(&["g"]),
+            ];
+            assert_eq!(found, sizes, "{key} {value}");
+        }
+    }
+
+    /// 100 times 0.29 is a little less than 29 for a computer.
+    #[test]
+    fn a_size_is_not_one_row_short() {
+        let mut step = step(serde_json::json!({"size": ["ref_percentage", 0.29]}), 1);
+        step.balance = Some("y".into());
+        let ids = (0..101).map(|i| SampleId::new(format!("s{i}")).unwrap());
+        let ids = ids.collect::<Vec<_>>();
+        let mut labels = vec!["large".to_string(); 101];
+        labels[100] = "small".into();
+        let runs = step.runs(&BTreeMap::new(), &ids, &labels, &[false; 2]);
+        assert_eq!(runs.unwrap().len(), 28);
     }
 }

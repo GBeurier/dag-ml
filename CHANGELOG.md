@@ -111,7 +111,8 @@ that were not selected.
 
 **Breaking:** the step `{"sample_augmentation": ...}` of a recipe reads its options and
 refuses the others. The mapping has `transformers` (one augmenter or several), `count`,
-`selection` (`random` or `all`) and `random_state`. One augmenter alone is a list of one.
+`selection` (`random` or `all`), `random_state`, and `balance` with one of `target_size`,
+`max_factor` or `ref_percentage`. One augmenter alone is a list of one.
 The step is one node with the parameter `sample_augmentation_v1`; a host admits each
 augmenter by its path. An option beside a single augmenter was a parameter of the
 augmenter; it is refused. The step `{"kind": "sample_augmentation"}` is unchanged.
@@ -122,6 +123,10 @@ the augmenter and of the step; the order of the rows and the fold do not change 
 fit observation of an augmenter names the original of each copy in `origins`; without it,
 there is one copy of each original, as before. A recipe can have several steps, and each
 one copies the originals only.
+
+`balance: y` or `balance: <metadata column>` counts the training rows of each fit and adds
+copies of the small groups. Each original of a group gets the same number of copies, or one
+more. Without a size, a group gets as many rows as the largest one has.
 
 ### Optional ONNX graph admission
 

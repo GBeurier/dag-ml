@@ -1124,18 +1124,10 @@ pub struct AugmentationMix {
 /// Identity of the row an appending augmenter node generated from `origin`
 /// (and its mixing `partner`): `aug:` and the first 32 hex digits of
 /// SHA-256(`dagml.generated_sample.v1\0` node `\0` origin [`\0` partner]).
-/// It depends only on sample identities, never on a row position or fold.
-pub fn generated_sample_id(
-    node_id: &NodeId,
-    origin: &SampleId,
-    partner: Option<&SampleId>,
-) -> crate::Result<SampleId> {
-    generated_copy_id(node_id, origin, partner, 0)
-}
-
 /// Another copy of the same row has the domain `dagml.generated_sample.v2\0` and its
-/// number before the node.
-fn generated_copy_id(
+/// number before the node. It depends only on sample identities, never on a row
+/// position or fold.
+pub fn generated_sample_id(
     node_id: &NodeId,
     origin: &SampleId,
     partner: Option<&SampleId>,
@@ -1179,7 +1171,7 @@ pub fn generated_sample_ids(
         let next = copies.entry(origin).or_insert(0);
         let copy = std::mem::replace(next, *next + 1);
         let partner = mixing.map(|mixing| &mixing[row].partner);
-        generated_copy_id(node_id, origin, partner, copy)
+        generated_sample_id(node_id, origin, partner, copy)
     })
     .collect()
 }

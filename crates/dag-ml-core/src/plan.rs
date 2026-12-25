@@ -420,7 +420,7 @@ impl ExecutionPlan {
                 } else if data_edges.iter().any(|edge| {
                     &edge.target.node_id == node_id && !downstream.contains(&edge.source.node_id)
                 }) {
-                    Some("a data merge with rows that were not augmented")
+                    Some("a data merge with rows that were not augmented (write the augmentation after the merge)")
                 } else {
                     None
                 };

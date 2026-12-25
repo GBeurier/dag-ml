@@ -897,7 +897,7 @@ fn fit_observations_are_bound_to_the_ordered_training_view() {
             origins,
         };
     let [a, _, c] = ids.clone();
-    let earlier = generated_sample_id(&task.node_plan.node_id, &a, None).unwrap();
+    let earlier = generated_sample_id(&task.node_plan.node_id, &a, None, 0).unwrap();
     let mut second = task.clone();
     let view = second.data_views.get_mut("data:x").unwrap();
     view.sample_ids.as_mut().unwrap().push(earlier.clone());

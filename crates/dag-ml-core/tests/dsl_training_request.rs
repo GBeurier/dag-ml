@@ -3105,7 +3105,7 @@ fn a_sample_augmentation_is_one_node_with_its_options_and_seeds() {
     assert_eq!(
         json!(node.params),
         json!({"method_id": "noise", "typed": true, "sample_augmentation_v1": {
-        "step": 0, "seed": 42, "selection": "all", "count": 3, "augmenters": [
+        "step": 0, "seed": 42, "selection": "all", "count": 3, "balance": null, "size": null, "augmenters": [
             {"operator": "toy:gain", "params": {"method_id": "gain", "seed": 7, "width": 2, "typed": true}}
         ]}})
     );
@@ -3169,16 +3169,30 @@ fn a_sample_augmentation_refuses_what_it_does_not_do() {
         (step(r#", "count": -1"#), "`count` must be a whole number of at least 0, got -1"),
         (step(r#", "count": 1.5"#), "`count` must be a whole number of at least 0, got 1.5"),
         (step(r#", "count": true"#), "`count` must be a whole number of at least 0, got true"),
+        (
+            step(r#", "balance": "y", "max_factor": 0"#),
+            "`max_factor` must be above 0, got 0",
+        ),
+        (
+            step(r#", "balance": "y", "target_size": "4""#),
+            "`target_size` must be above 0, got \"4\"",
+        ),
+        (
+            step(r#", "balance": "y", "max_factor": 2, "ref_percentage": 1"#),
+            "give only one of `target_size`, `max_factor`, `ref_percentage`",
+        ),
+        (step(r#", "balance": 3"#), "`balance`: invalid type"),
+        (step(r#", "balance": "y", "bins": 5"#), "does not read `bins`"),
         (step(r#", "random_state": -4"#), "`random_state` must be a whole number"),
         (step(r#", "counts": 2"#), "sample_augmentation does not read `counts`"),
         (r#"{"sample_augmentation": {"transformers": []}}"#.into(), "sample_augmentation needs at least one augmenter in `transformers`"),
         (r#"{"sample_augmentation": {"count": 2}}"#.into(), "needs at least one augmenter"),
         (r#"{"sample_augmentation": ["toy:noise"]}"#.into(), "needs at least one augmenter in `transformers`"),
-        (r#"{"sample_augmentation": "toy:noise", "count": 2}"#.into(), "key `count`: the key has no effect"),
+        (r#"{"sample_augmentation": "toy:noise", "count": 2}"#.into(), "sample_augmentation does not read `count`"),
         (r#"{"sample_augmentation": {"class": "toy:noise", "params": {"seed": -1}}}"#.into(), "`seed` must be a whole number of at least 0, got -1"),
         (r#"{"sample_augmentation": {"transformers": ["toy:noise", {"class": "toy:gain", "params": {"seed": "a"}}]}}"#.into(), "`seed` must be a whole number"),
-        (r#"{"sample_augmentation": {"transformers": ["toy:noise", "toy:gain"]}, "params": {"width": 1}}"#.into(), "beside its class"),
-        (r#"{"sample_augmentation": "toy:noise", "policy": {"apply_to": "none"}}"#.into(), "it has no other policy"),
+        (r#"{"sample_augmentation": {"transformers": ["toy:noise", "toy:gain"]}, "params": {"width": 1}}"#.into(), "sample_augmentation does not read `params`"),
+        (r#"{"sample_augmentation": "toy:noise", "policy": {"apply_to": "none"}}"#.into(), "sample_augmentation does not read `policy`"),
     ] {
         let dsl = format!(r#"[{steps}, {{"model": {{"class": "toy:ridge"}}}}]"#);
         let error = compile_copies(&dsl).unwrap_err().to_string();
@@ -3196,6 +3210,15 @@ fn a_sample_augmentation_refuses_what_it_does_not_do() {
     assert_eq!(
         warning(r#", "selection": "all""#).unwrap(),
         "sample_augmentation, step 1: `selection: all` with `count: 1` uses 1 of 2 augmenters; use `count: 2` to use each one"
+    );
+    assert_eq!(
+        warning(r#", "balance": "y", "count": 3, "max_factor": 2"#).unwrap(),
+        "sample_augmentation, step 1: `count: 3` has no effect with `balance`"
+    );
+    assert_eq!(warning(r#", "balance": "site", "target_size": 4"#), None);
+    assert_eq!(
+        warning(r#", "ref_percentage": 0.5"#).unwrap(),
+        "sample_augmentation, step 1: `ref_percentage` has no effect without `balance`"
     );
     assert_eq!(
         warning(r#", "count": 0"#).unwrap(),
