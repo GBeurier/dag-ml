@@ -1,5 +1,6 @@
 //! nirs4all branches that send every row to one of two chains by the mark of a
-//! filter (`by_filter`, `by_tag`), and join the rows of both chains again.
+//! filter (`by_filter`, `by_tag`), or to the chain of its group in a metadata
+//! column (`by_metadata`), and join the rows of the chains again.
 
 use super::*;
 
@@ -22,6 +23,11 @@ impl CompatDslLowerer {
         index: usize,
         path: &str,
     ) -> Result<Option<(Vec<PipelineDslStep>, usize)>> {
+        if let Some((branch, column)) = metadata_branch(&values[index]) {
+            return self
+                .lower_metadata_branch(values, index, path, branch, column)
+                .map(Some);
+        }
         let tag = values[index]
             .as_object()
             .filter(|step| step.contains_key("tag") && !step.contains_key("kind"));
@@ -93,13 +99,83 @@ impl CompatDslLowerer {
             metadata: BTreeMap::new(),
             branches,
         };
-        let path = format!("{path}[{merge}]");
-        let concat = Object::from_iter([("merge".to_string(), "concat".into())]);
-        let join = compat_merge(&concat, Some(&branch), true, &path)?;
-        steps.push(PipelineDslStep::Branch(branch));
-        let join = self.lower_merge_step(&concat, join, &path)?;
-        steps.push(PipelineDslStep::Merge(join));
+        steps.extend(self.join_chains(branch, &format!("{path}[{merge}]"))?);
         Ok(Some((steps, consumed)))
+    }
+
+    /// One list of steps is a template: the training request makes one branch of it
+    /// for each group of the training rows. An object names the groups.
+    fn lower_metadata_branch(
+        &mut self,
+        values: &[serde_json::Value],
+        index: usize,
+        path: &str,
+        branch: &Object,
+        column: &str,
+    ) -> Result<(Vec<PipelineDslStep>, usize)> {
+        let at = format!("{path}[{index}]");
+        if let Some(step) = values[index].as_object() {
+            refuse_unread_keys(step, &["branch"], &at, "branch")?;
+        }
+        let at = format!("{at}.branch");
+        refuse_unread_keys(branch, &["by_metadata", "steps"], &at, "by_metadata")?;
+        let merge = next_step_index(values, index)
+            .filter(|next| joins_rows(&values[*next]))
+            .ok_or_else(|| {
+                DagMlError::GraphValidation(format!("{at}: a branch by metadata needs {{\"merge\": \"features\"}} or {{\"merge\": \"concat\"}} just after it, then one model; one model for each group is not supported"))
+            })?;
+        let id = sanitize_branch_id(column, 0);
+        let chain = |id, selector, steps| PipelineDslBranch {
+            id,
+            selector,
+            metadata: BTreeMap::new(),
+            steps,
+        };
+        let mut step = PipelineDslBranchStep {
+            mode: PipelineDslBranchMode::ByMetadata,
+            selector: None,
+            metadata: BTreeMap::new(),
+            branches: Vec::new(),
+        };
+        if let Some(chains) = branch["steps"].as_object() {
+            let mut names = chains
+                .keys()
+                .cloned()
+                .map(serde_json::Value::from)
+                .collect();
+            sort_dedup_json_values(&mut names);
+            for (name, suffix) in names.iter().zip(fanout_value_suffixes(&names)?) {
+                let key = name.as_str().unwrap_or_default();
+                let steps = self.lower_row_chain(&chains[key], &format!("{at}.steps.{key}"))?;
+                let selector =
+                    branch_selector_for_value(BranchViewMode::ByMetadata, Some(column), name);
+                let id = format!("{id}__{suffix}");
+                step.branches.push(chain(id, Some(selector), steps));
+            }
+        } else {
+            let steps = self.lower_row_chain(&branch["steps"], &format!("{at}.steps"))?;
+            step.selector = Some(serde_json::json!({ "metadata_key": column }));
+            let template = DSL_AUTO_SEPARATE_METADATA_KEY.to_string();
+            step.metadata.insert(template, true.into());
+            step.branches.push(chain(id, None, steps));
+        }
+        let steps = self.join_chains(step, &format!("{path}[{merge}]"))?;
+        Ok((steps.into(), merge - index + 1))
+    }
+
+    /// The branch, then the join that puts the rows of its chains together.
+    fn join_chains(
+        &mut self,
+        branch: PipelineDslBranchStep,
+        path: &str,
+    ) -> Result<[PipelineDslStep; 2]> {
+        let concat = Object::from_iter([("merge".to_string(), "concat".into())]);
+        let join = compat_merge(&concat, Some(&branch), true, path)?;
+        let join = self.lower_merge_step(&concat, join, path)?;
+        Ok([
+            PipelineDslStep::Branch(branch),
+            PipelineDslStep::Merge(join),
+        ])
     }
 
     fn lower_row_chain(
@@ -119,16 +195,10 @@ impl CompatDslLowerer {
 
 /// Whether the branch at `index` has the shape that a row branch lowers to.
 pub(crate) fn routes_marked_rows(steps: &[PipelineDslStep], index: usize) -> bool {
-    let (
-        Some(PipelineDslStep::Tag(_)),
-        PipelineDslStep::Branch(step),
-        Some(PipelineDslStep::Merge(merge)),
-    ) = (
+    let (Some(PipelineDslStep::Tag(_)), PipelineDslStep::Branch(step)) = (
         index.checked_sub(1).map(|before| &steps[before]),
         &steps[index],
-        steps.get(index + 1),
-    )
-    else {
+    ) else {
         return false;
     };
     let marks = step
@@ -140,11 +210,48 @@ pub(crate) fn routes_marked_rows(steps: &[PipelineDslStep], index: usize) -> boo
         && step.selector.is_none()
         && step.branches.len() == 2
         && marks.flatten().eq([ROW_MARK_KEPT, ROW_MARK_FLAGGED])
-        && merge.merge_mode == "concat"
-        && merge.output_as == PipelineDslMergeOutput::Features
-        && !merge.include_original_data
-        && merge.selectors.is_empty()
-        && !merge.metadata.contains_key("feature_branches")
+        && joins_all_chains(steps.get(index + 1))
+}
+
+/// Whether the branch at `index` has one chain for each group of one metadata
+/// column, and the join of all of them.
+pub(crate) fn routes_metadata_rows(steps: &[PipelineDslStep], index: usize) -> bool {
+    let PipelineDslStep::Branch(step) = &steps[index] else {
+        return false;
+    };
+    let chains = step.branches.iter();
+    let chains = chains
+        .map(|branch| metadata_group(step, branch).filter(|_| is_transform_chain(&branch.steps)));
+    let Some(groups) = chains.collect::<Option<Vec<_>>>() else {
+        return false;
+    };
+    step.mode == PipelineDslBranchMode::ByMetadata
+        && !groups.is_empty()
+        && groups.iter().all(|(column, _)| *column == groups[0].0)
+        && groups.iter().collect::<BTreeSet<_>>().len() == groups.len()
+        && joins_all_chains(steps.get(index + 1))
+}
+
+/// The metadata column and the text that one explicit branch selects.
+pub(crate) fn metadata_group(
+    step: &PipelineDslBranchStep,
+    branch: &PipelineDslBranch,
+) -> Option<(String, String)> {
+    let selector = branch_view_selector_by_metadata(step.selector.as_ref(), branch).ok()?;
+    let mut metadata = selector.metadata.into_iter();
+    match (metadata.next()?, metadata.next()) {
+        ((column, serde_json::Value::String(value)), None) => Some((column, value)),
+        _ => None,
+    }
+}
+
+fn joins_all_chains(step: Option<&PipelineDslStep>) -> bool {
+    matches!(step, Some(PipelineDslStep::Merge(merge))
+        if merge.merge_mode == "concat"
+            && merge.output_as == PipelineDslMergeOutput::Features
+            && !merge.include_original_data
+            && merge.selectors.is_empty()
+            && !merge.metadata.contains_key("feature_branches"))
 }
 
 fn is_transform_chain(steps: &[PipelineDslStep]) -> bool {
@@ -162,7 +269,17 @@ fn row_branch(value: &serde_json::Value, tagged: bool) -> Option<&Object> {
         .then_some(branch)
 }
 
-/// `features` and `concat` both put the rows of the two chains back together.
+/// The options of a branch by metadata, and its column. Without `steps`, the
+/// keyword is refused as the other options are.
+fn metadata_branch(value: &serde_json::Value) -> Option<(&Object, &str)> {
+    let branch = value.get("branch")?.as_object()?;
+    let steps = branch.get("steps")?;
+    let column = branch.get("by_metadata")?.as_str()?;
+    (value.get("kind").is_none() && (steps.is_array() || steps.is_object()))
+        .then_some((branch, column))
+}
+
+/// `features` and `concat` both put the rows of the chains back together.
 fn joins_rows(step: &serde_json::Value) -> bool {
     step.as_object()
         .is_some_and(|step| refuse_unread_keys(step, &["merge"], "", "merge").is_ok())

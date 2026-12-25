@@ -247,7 +247,7 @@ Merges use exactly the branches and the data that the recipe declares:
 
 A canonical step refuses a generator keyword such as `_or_`: it used to drop the
 search and fit one model. Branch options such as `by_metadata`, `by_source` or `parallel`, and names that start
-with `_`, cannot be branch names. `by_filter` and `by_tag` need `steps`: see the next section.
+with `_`, cannot be branch names. `by_filter`, `by_tag` and `by_metadata` need `steps`: see the next sections.
 
 ### Branches by filter and by tag
 
@@ -284,6 +284,24 @@ parameter `combined_filters_v1` (`CombinedFilters`) holds the mode and the other
 goes to the owner of the operators with its own parameters. The controller fits every filter
 on the rows that enter the node and joins their marks with `FilterMode::join`. `mode` beside
 one filter is accepted and changes nothing; it was given to the filter as a parameter.
+
+### Branches by metadata
+
+`{"branch": {"by_metadata": "site", "steps": [...]}}` followed by
+`merge: "features"` or `"concat"` gives one chain of transforms to each text of the
+column `site`, then joins the rows for the next step. The groups are those of the
+training rows. `steps` can also be an object with one list for each group; its names
+must be exactly these groups. Each node of a chain has a branch view with the
+selector `{"metadata": {"site": "<text>"}}`; the host reads it to route the rows.
+
+`compile_training_request` accepts these branches, also before a residual model. It
+refuses a column that the training rows do not have, a row without a value, a held-out
+row of another group, a choice inside the branch, and a branch without its merge: one
+model for each group is not supported here.
+
+Two values that give the same identifier, such as `Site A` and `Site-A`, are now two
+branches with a short hash in their names. They used to stop the fan-out. The other
+names are unchanged, as are the requests without `by_metadata`.
 
 ### Tied trials of a native search
 

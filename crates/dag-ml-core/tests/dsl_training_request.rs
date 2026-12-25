@@ -115,6 +115,8 @@ struct Lab {
     flagged: Mutex<BTreeMap<u64, BTreeSet<SampleId>>>,
     /// The mark that each node of a row branch takes, read from the graph.
     marks: BTreeMap<NodeId, String>,
+    /// The rows of the group that each node of a branch by metadata takes.
+    groups: BTreeMap<NodeId, BTreeSet<SampleId>>,
     /// The targets that a residual learner received.
     residuals: Mutex<Vec<ResidualFit>>,
 }
@@ -308,6 +310,22 @@ impl RuntimeController for Operator {
                 let takes = |id: &SampleId| flagged.contains(id) == (mark == ROW_MARK_FLAGGED);
                 rows.retain(|id, _| takes(id));
                 fit.retain(takes);
+            } else if let Some(group) = self.lab.groups.get(&node.node_id) {
+                // A fold without a row of the group learns from all training rows.
+                if fit.iter().any(|id| group.contains(id)) {
+                    fit.retain(|id| group.contains(id));
+                }
+                let scaled = scale(&rows, &fit);
+                rows = scaled
+                    .into_iter()
+                    .filter(|(id, _)| group.contains(id))
+                    .collect();
+                self.record(task, fit);
+                result.outputs.insert(
+                    "x_out".into(),
+                    self.lab.publish(rows, &self.id, HandleKind::Data),
+                );
+                return Ok(result);
             } else {
                 fit.retain(|id| rows.contains_key(id));
             }
@@ -552,13 +570,24 @@ fn bench(
     request: &TrainingRequest,
     facts: &TrainingDataFacts,
 ) -> (Arc<Lab>, RuntimeControllerRegistry, Provider) {
-    let marks = request.graph.nodes.iter().filter_map(|node| {
-        let view = node.metadata.get("dsl_branch_view_plan")?;
+    let (mut marks, mut groups) = (BTreeMap::new(), BTreeMap::new());
+    for node in &request.graph.nodes {
+        let Some(view) = node.metadata.get("dsl_branch_view_plan") else {
+            continue;
+        };
         let view: BranchViewPlan = serde_json::from_value(view.clone()).unwrap();
-        Some((node.id.clone(), view.selector.tags.concat()))
-    });
+        if let Some((column, value)) = view.selector.metadata.iter().next() {
+            let rows = facts.relations.records.iter();
+            let rows = rows.filter(|row| row.metadata.get(column) == Some(value));
+            let rows = rows.map(|row| row.sample_id.clone()).collect();
+            groups.insert(node.id.clone(), rows);
+        } else {
+            marks.insert(node.id.clone(), view.selector.tags.concat());
+        }
+    }
     let lab = Arc::new(Lab {
-        marks: marks.collect(),
+        marks,
+        groups,
         ..Lab::default()
     });
     let mut controllers = RuntimeControllerRegistry::new();
@@ -2703,7 +2732,6 @@ fn a_row_branch_that_cannot_route_new_rows_is_refused() {
         (branch(&format!(r#""by_tag": "height", {steps}"#)), merge, "needs the step of its tag"),
         (tagged(&format!(r#""values": {{"passing": true, "failing": true}}, {steps}"#)), merge, "values must give"),
         (tagged(steps), merge, "the branches `False` and `True`"),
-        (branch(&format!(r#""by_metadata": "site", {steps}"#)), merge, "`by_metadata` is an nirs4all branch option"),
         (branch(r#""by_source": true, "steps": ["toy:scale"]"#), merge, "`by_source` is an nirs4all branch option"),
     ] {
         let error = compile_rows(&row_recipe(&head, merge)).unwrap_err();
@@ -2777,7 +2805,307 @@ fn a_row_branch_trains_each_chain_on_the_rows_of_its_mark() {
     }
 }
 
-/// These two fingerprints were written before the branches by filter and by tag.
+/// The eight samples with a text column `site`, one value for each of them.
+fn sites(values: [&str; 8]) -> TrainingDataFacts {
+    let mut facts = facts();
+    set_relations(&mut facts, |index, record| {
+        record.metadata = BTreeMap::from([("site".into(), json!(values[index]))]);
+    });
+    facts
+}
+
+/// Three groups; the rows do not show them in the order of the names.
+const SITES: [&str; 8] = ["Lot é", "B", "A 1", "B", "Lot é", "A 1", "B", "A 1"];
+
+fn compile_sites(dsl: &str, facts: &TrainingDataFacts) -> Result<TrainingRequest> {
+    compile_training_request(&recipe(dsl, r#""seed":null"#), &residual_manifests(), facts)
+}
+
+fn by_site(steps: &str) -> String {
+    format!(r#"{{"branch": {{"by_metadata": "site", "steps": {steps}}}}}"#)
+}
+
+/// The branch and the group of each node of a branch by metadata.
+fn site_nodes(request: &TrainingRequest) -> Vec<(String, String, Value)> {
+    let nodes = request.graph.nodes.iter().filter_map(|node| {
+        let view = node.metadata.get("dsl_branch_view_plan")?;
+        let (id, group) = (&view["branch_id"], &view["selector"]["metadata"]["site"]);
+        assert_eq!(view["selector"], json!({"metadata": {"site": group}}));
+        Some((
+            node.id.to_string(),
+            id.as_str().unwrap().into(),
+            group.clone(),
+        ))
+    });
+    nodes.collect()
+}
+
+/// One list of steps gives one chain to each group of the training rows, in the
+/// order of the names. An object that names the groups gives the same branches.
+#[test]
+fn a_branch_by_metadata_is_one_chain_for_each_training_group_and_a_join() {
+    let list = row_recipe(&by_site(r#"["toy:scale", "toy:scale"]"#), r#""features""#);
+    let request = compile_sites(&list, &sites(SITES)).unwrap();
+    let node = |id: &str, branch: &str, group: &str| (id.to_string(), branch.into(), json!(group));
+    assert_eq!(
+        site_nodes(&request),
+        [
+            node("transform:compat.0__A_1", "site__A_1", "A 1"),
+            node("transform:compat.1__A_1", "site__A_1", "A 1"),
+            node("transform:compat.0__B", "site__B", "B"),
+            node("transform:compat.1__B", "site__B", "B"),
+            node("transform:compat.0__Lot", "site__Lot", "Lot é"),
+            node("transform:compat.1__Lot", "site__Lot", "Lot é"),
+        ]
+    );
+    // The first step of each chain reads the data of the recipe.
+    let bound = request.campaign.data_bindings.keys().map(NodeId::as_str);
+    let first = ["A_1", "B", "Lot"].map(|group| format!("transform:compat.0__{group}"));
+    assert_eq!(bound.collect::<Vec<_>>(), first);
+    let join = request.graph.nodes.iter();
+    let join = join.filter(|node| node.kind == NodeKind::FeatureJoin);
+    let join = join.collect::<Vec<_>>();
+    assert_eq!(join.len(), 1);
+    assert_eq!(join[0].metadata["merge_mode"], "concat");
+    assert_eq!(join[0].ports.inputs.len(), 3);
+
+    // `concat` joins the same rows, and other rows with the same groups the same graph.
+    let concat = compile_sites(&list.replace("features", "concat"), &sites(SITES)).unwrap();
+    assert_eq!(concat.request_id, request.request_id);
+    let mut reversed = SITES;
+    reversed.reverse();
+    let reversed = compile_sites(&list, &sites(reversed)).unwrap();
+    assert_eq!(reversed.graph, request.graph);
+
+    // The order of the names in the object has no effect.
+    let named = [
+        r#"{"Lot é": ["toy:scale"], "A 1": ["toy:scale", "toy:scale"], "B": ["toy:scale"]}"#,
+        r#"{"B": ["toy:scale"], "Lot é": ["toy:scale"], "A 1": ["toy:scale", "toy:scale"]}"#,
+    ]
+    .map(|steps| {
+        compile_sites(&row_recipe(&by_site(steps), r#""concat""#), &sites(SITES)).unwrap()
+    });
+    let branches = site_nodes(&named[0]);
+    let branches = branches
+        .iter()
+        .map(|(_, branch, group)| (branch.as_str(), group));
+    let expected = [
+        ("site__A_1", "A 1"),
+        ("site__A_1", "A 1"),
+        ("site__B", "B"),
+        ("site__Lot", "Lot é"),
+    ];
+    let expected = expected.map(|(branch, group)| (branch, json!(group)));
+    assert!(branches.eq(expected.iter().map(|(branch, group)| (*branch, group))));
+    assert_eq!(named[0].graph, named[1].graph);
+}
+
+/// Names that give the same letters get a short hash; the others keep their form.
+#[test]
+fn groups_with_close_names_keep_separate_branches() {
+    let close = ["Site A", "Site-A", "Site_A", "北", "南", "B", "B", "B"];
+    let dsl = row_recipe(&by_site(r#"["toy:scale"]"#), r#""features""#);
+    let request = compile_sites(&dsl, &sites(close)).unwrap();
+    let nodes = site_nodes(&request);
+    let branch = |group: &str| {
+        let mut nodes = nodes.iter().filter(|(_, _, value)| value == group);
+        nodes.next().unwrap().1.clone()
+    };
+    assert_eq!(nodes.len(), 6);
+    assert_eq!(branch("B"), "site__B");
+    for (group, plain) in [
+        ("Site A", "Site_A"),
+        ("Site-A", "Site_A"),
+        ("Site_A", "Site_A"),
+        ("北", "empty"),
+        ("南", "empty"),
+    ] {
+        let (name, prefix) = (branch(group), format!("site__{plain}_"));
+        assert!(
+            name.starts_with(&prefix) && name.len() == prefix.len() + 8,
+            "{name}"
+        );
+    }
+}
+
+/// Every fold learns each chain from the training rows of its group, and a group
+/// that has none from all training rows. A linear recipe is compared on the same rows.
+#[test]
+fn a_branch_by_metadata_trains_each_chain_on_the_rows_of_its_group() {
+    let facts = sites(SITES);
+    let ridge = r#"{"model": {"class": "toy:ridge", "params": {"alpha": 0.5}}}"#;
+    let steps = [
+        r#"["toy:scale"]"#,
+        r#"{"B": ["toy:scale"], "A 1": ["toy:scale"], "Lot é": ["toy:scale"]}"#,
+    ];
+    for steps in steps {
+        let branch = by_site(steps);
+        let dsl = format!(
+            r#"[{{"_or_": [[{branch}, {{"merge": "features"}}], ["toy:scale"]]}}, {ridge}]"#
+        );
+        let run = train(compile_sites(&dsl, &facts).unwrap(), &facts);
+        let folds = alternating();
+        assert_eq!(materialized_folds(&run.request), folds);
+        let mut expected = BTreeMap::new();
+        let mut borrowed = 0;
+        for (train, validation) in &folds {
+            let mut joined = Rows::new();
+            for site in ["A 1", "B", "Lot é"] {
+                let takes = |id: &SampleId| (0..8).any(|i| &sample(i) == id && SITES[i] == site);
+                let own = train
+                    .iter()
+                    .filter(|id| takes(id))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                borrowed += usize::from(own.is_empty());
+                let fit = if own.is_empty() { train } else { &own };
+                let rows = scale(&features(), fit).into_iter();
+                joined.extend(rows.filter(|(id, _)| takes(id)));
+            }
+            let line = Line::fit(&joined, train, 1, 0.5);
+            for id in validation {
+                expected.insert(id.clone(), line.predict(&joined[id]));
+            }
+        }
+        // `Lot é` has rows 0 and 4 only: the fold that validates them has none to learn from.
+        assert_eq!(borrowed, 1);
+        assert_same_oof(&run.oof(0), &expected);
+        assert_same_oof(&run.oof(1), &expected_oof(&config(true, 1, 0.5), &folds));
+    }
+}
+
+/// One group is the whole population: its chain is the plain pipeline.
+#[test]
+fn a_branch_with_one_group_is_the_plain_pipeline() {
+    let facts = sites(["A"; 8]);
+    let dsl = row_recipe(&by_site(r#"["toy:scale"]"#), r#""concat""#);
+    let run = train(compile_sites(&dsl, &facts).unwrap(), &facts);
+    assert_same_oof(
+        &run.oof(0),
+        &expected_oof(&config(true, 1, 0.5), &alternating()),
+    );
+}
+
+/// The joined features feed a residual model as those of any other branch.
+#[test]
+fn a_residual_model_follows_a_branch_by_metadata() {
+    let branch = by_site(r#"["toy:scale"]"#);
+    let dsl = format!(
+        r#"[{branch}, {{"merge": "features"}}, {}]"#,
+        residual_step("")
+    );
+    let facts = sites(SITES);
+    let run = train(compile_sites(&dsl, &facts).unwrap(), &facts);
+    assert_eq!(run.oof(0).len(), 8);
+}
+
+#[test]
+fn a_branch_by_metadata_that_cannot_place_every_row_is_refused() {
+    let merge = r#""features""#;
+    let list = by_site(r#"["toy:scale"]"#);
+    let with = |options: &str| list.replace(r#""steps""#, &format!(r#"{options}, "steps""#));
+    let ridge = r#"{"model": "toy:ridge"}"#;
+    let hold = "holds no choice";
+    for (head, merge, reason) in [
+        (
+            by_site(r#"{"A 1": ["toy:scale"], "B": ["toy:scale"]}"#),
+            merge,
+            r#"without steps: ["Lot é"]; without training rows: []"#,
+        ),
+        (
+            by_site(
+                r#"{"A 1": ["toy:scale"], "B": ["toy:scale"], "Lot é": ["toy:scale"], "C": ["toy:scale"]}"#,
+            ),
+            merge,
+            r#"without steps: []; without training rows: ["C"]"#,
+        ),
+        (
+            list.replace("site", "batch"),
+            merge,
+            "the training rows have no metadata column `batch`",
+        ),
+        (
+            by_site(r#"{"A": ["toy:scale"]}"#).replace("site", "batch"),
+            merge,
+            "the training rows have no metadata column `batch`",
+        ),
+        (with(r#""values": ["B"]"#), merge, "`values`"),
+        (with(r#""names": ["B"]"#), merge, "`names`"),
+        (with(r#""min_samples": 3"#), merge, "`min_samples`"),
+        (by_site("[]"), merge, "one or more X transforms"),
+        (by_site("{}"), merge, "only duplication branches"),
+        (
+            by_site(&format!("[{ridge}]")),
+            merge,
+            "one or more X transforms",
+        ),
+        (
+            list.clone(),
+            r#""predictions""#,
+            "one model for each group is not supported",
+        ),
+        (
+            by_site(r#"[{"_or_": ["toy:scale", "toy:scale"]}]"#),
+            merge,
+            hold,
+        ),
+        (
+            by_site(r#"[{"class": "toy:scale", "params": {"x": {"_range_": [1, 3]}}}]"#),
+            merge,
+            hold,
+        ),
+        (
+            list.replace(r#""site""#, r#"{"_or_": ["site", "batch"]}"#),
+            merge,
+            hold,
+        ),
+        (
+            by_site(r#"[{"class": "toy:scale", "finetune_params": {"n_trials": 2}}]"#),
+            merge,
+            "tuning",
+        ),
+    ] {
+        let error = compile_sites(&row_recipe(&head, merge), &sites(SITES)).unwrap_err();
+        assert!(error.to_string().contains(reason), "{head}: {error}");
+    }
+    let error = compile_sites(&format!("[{list}, {ridge}]"), &sites(SITES)).unwrap_err();
+    assert!(error.to_string().contains("just after it"), "{error}");
+
+    // Two rows without a value, as null or as nothing.
+    let mut facts = sites(SITES);
+    set_relations(&mut facts, |index, record| match index {
+        2 => drop(record.metadata.insert("site".into(), Value::Null)),
+        5 => drop(record.metadata.remove("site")),
+        _ => {}
+    });
+    let error = compile_sites(&row_recipe(&list, merge), &facts).unwrap_err();
+    let expected = "`site`: 2 row(s) have no value, first `s2`, `s5`";
+    assert!(error.to_string().contains(expected), "{error}");
+
+    // The held-out rows make no branch.
+    let mut facts = sites(SITES);
+    let held_out = json!({"records": [
+        {"observation_id": "t0", "sample_id": "t0", "tags": ["partition:test"], "metadata": {"site": "C"}}
+    ]});
+    let cohort = PredictCohort::from_relations(
+        PredictCohortRole::ExternalTest,
+        serde_json::from_value(held_out).unwrap(),
+        vec!["protein".into()],
+        "3".repeat(64),
+        Some("4".repeat(64)),
+    );
+    facts.envelope.schema_version = 2;
+    facts.envelope.predict_cohort = Some(cohort.unwrap());
+    let named = r#"{"A 1": ["toy:scale"], "B": ["toy:scale"], "Lot é": ["toy:scale"]}"#;
+    for head in [list, by_site(named)] {
+        let error = compile_sites(&row_recipe(&head, merge), &facts).unwrap_err();
+        let expected = "no training partition for prediction sample `t0`";
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+}
+
+/// The first two fingerprints were written before the branches by filter and by
+/// tag, the last one before the branches by metadata.
 #[test]
 fn a_recipe_without_a_row_branch_keeps_its_request() {
     let sweep = DslTrainingRecipe::from_json(&fixture("dsl_training_recipe.v1.json")).unwrap();
@@ -2798,6 +3126,12 @@ fn a_recipe_without_a_row_branch_keeps_its_request() {
         let request = compile_training_request(&recipe, &manifests(), &facts()).unwrap();
         assert_eq!(request.request_fingerprint, expected);
     }
+    let by_filter = row_recipe(&by_filter("toy:tall"), r#""features""#);
+    let request = compile_rows(&by_filter).unwrap();
+    assert_eq!(
+        request.request_fingerprint,
+        "6c0b4dac52984811791689498be5de2e1b92ae807c63e2d2aaf9a86fabb6a688"
+    );
 }
 
 /// The toy controllers and the fusion that ends a residual model.

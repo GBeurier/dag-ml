@@ -252,38 +252,13 @@ pub(crate) fn expand_auto_separation_branch(
         )));
     }
     if let Some(key) = &metadata_key {
-        // Discover partitions exclusively from training rows. A new value in
-        // the prediction cohort must never create a branch or drop a sample.
-        if let Some(cohort) = &envelope.predict_cohort {
-            let fitted: std::collections::HashSet<_> = values.iter().collect();
-            for record in &cohort.relations.records {
-                if !record
-                    .metadata
-                    .get(key)
-                    .is_some_and(|value| fitted.contains(value))
-                {
-                    return Err(DagMlError::GraphValidation(format!(
-                        "no training partition for prediction sample `{}` on metadata key `{key}`",
-                        record.sample_id
-                    )));
-                }
-            }
-        }
+        refuse_unplaced_rows(key, &values, envelope)?;
     }
 
     let mut branches = Vec::with_capacity(values.len());
-    let mut seen_ids = BTreeSet::new();
-    for value in &values {
+    for (value, suffix) in values.iter().zip(fanout_value_suffixes(&values)?) {
         let mut branch = template.clone();
-        let suffix = fanout_value_suffix(value);
         branch.id = format!("{}__{suffix}", template.id);
-        if !seen_ids.insert(branch.id.clone()) {
-            return Err(DagMlError::GraphValidation(format!(
-                "data-aware fan-out of branch `{}` produced duplicate branch id `{}` \
-                 (distinct partition values render to the same id)",
-                template.id, branch.id
-            )));
-        }
         branch.selector = Some(branch_selector_for_value(
             mode,
             metadata_key.as_deref(),
@@ -352,20 +327,7 @@ pub(crate) fn discover_partition_values(
                     template.id
                 ))
             })?;
-            let mut values: Vec<serde_json::Value> = relations
-                .records
-                .iter()
-                .filter_map(|record| record.metadata.get(&key).cloned())
-                .collect();
-            if !values.is_empty()
-                && (values.len() != relations.records.len()
-                    || values.iter().any(serde_json::Value::is_null))
-            {
-                return Err(DagMlError::GraphValidation(format!(
-                    "missing training partition on metadata key `{key}`"
-                )));
-            }
-            sort_dedup_json_values(&mut values);
+            let values = metadata_groups(&key, relations)?;
             Ok((resolved_mode, Some(key), values))
         }
         BranchViewMode::ByTag => {
@@ -385,6 +347,59 @@ pub(crate) fn discover_partition_values(
         ))),
     }
 }
+/// Partitions come from the training rows alone. A new value in the prediction
+/// cohort must never create a branch or drop a sample.
+pub(crate) fn refuse_unplaced_rows(
+    key: &str,
+    groups: &[serde_json::Value],
+    envelope: &crate::data::ExternalDataPlanEnvelope,
+) -> Result<()> {
+    let records = envelope.predict_cohort.iter();
+    for record in records.flat_map(|cohort| &cohort.relations.records) {
+        let value = record.metadata.get(key);
+        if !value.is_some_and(|value| groups.contains(value)) {
+            return Err(DagMlError::GraphValidation(format!(
+                "no training partition for prediction sample `{}` on metadata key `{key}`",
+                record.sample_id
+            )));
+        }
+    }
+    Ok(())
+}
+/// The sorted distinct values of a metadata column. Every training row has one.
+pub(crate) fn metadata_groups(
+    key: &str,
+    relations: &crate::relation::SampleRelationSet,
+) -> Result<Vec<serde_json::Value>> {
+    let mut values = Vec::with_capacity(relations.records.len());
+    let mut missing = Vec::new();
+    for record in &relations.records {
+        match record.metadata.get(key) {
+            Some(value) if !value.is_null() => values.push(value.clone()),
+            _ => missing.push(record.sample_id.as_str()),
+        }
+    }
+    let has_key = |record: &crate::relation::SampleRelation| record.metadata.contains_key(key);
+    if !relations.records.iter().any(has_key) {
+        return Err(DagMlError::GraphValidation(format!(
+            "discovered no partition values: the training rows have no metadata column `{key}`"
+        )));
+    }
+    if !missing.is_empty() {
+        let shown = missing
+            .iter()
+            .take(10)
+            .copied()
+            .collect::<Vec<_>>()
+            .join("`, `");
+        return Err(DagMlError::GraphValidation(format!(
+            "missing training partition on metadata key `{key}`: {} row(s) have no value, first `{shown}`",
+            missing.len()
+        )));
+    }
+    sort_dedup_json_values(&mut values);
+    Ok(values)
+}
 /// Per-branch selector targeting exactly one discovered value, in the shape the
 /// explicit-branch selector lowering already understands
 /// (`branch_view_selector_by_metadata` / `_by_tag`).
@@ -401,6 +416,24 @@ pub(crate) fn branch_selector_for_value(
         // by_tag values are always strings (discovered from `tags`).
         _ => serde_json::json!({ "tags": [value.clone()] }),
     }
+}
+/// One suffix for each distinct value. Values that give the same suffix, such as
+/// `Site A` and `Site-A`, get a short hash of the value after it.
+pub(crate) fn fanout_value_suffixes(values: &[serde_json::Value]) -> Result<Vec<String>> {
+    let plain = values.iter().map(fanout_value_suffix).collect::<Vec<_>>();
+    let mut suffixes = plain.clone();
+    for (suffix, value) in suffixes.iter_mut().zip(values) {
+        if plain.iter().filter(|other| *other == suffix).count() > 1 {
+            let hash = crate::campaign::stable_json_fingerprint(value)?;
+            *suffix = format!("{suffix}_{}", &hash[..8]);
+        }
+    }
+    if suffixes.iter().collect::<BTreeSet<_>>().len() < suffixes.len() {
+        return Err(DagMlError::GraphValidation(format!(
+            "distinct partition values render to the same id: {suffixes:?}"
+        )));
+    }
+    Ok(suffixes)
 }
 /// Deterministic, identifier-safe suffix for a discovered partition value, used
 /// for both the branch id and the per-branch node-id rewrites.

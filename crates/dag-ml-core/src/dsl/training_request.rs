@@ -432,6 +432,7 @@ pub fn compile_training_request_with(
         registry.register(manifest.clone())?;
     }
 
+    refuse_choice_in_metadata_branch(&serde_json::to_value(&recipe.dsl)?, "dsl")?;
     let page = expand(recipe)?;
     let mut survivors = Vec::with_capacity(page.variants.len());
     for variant in &page.variants {
@@ -733,6 +734,39 @@ fn whole_numbers(value: serde_json::Value) -> serde_json::Value {
     }
 }
 
+/// The expansion comes before the groups are known: it would give one choice to
+/// all of them, and not one choice to each.
+fn refuse_choice_in_metadata_branch(value: &serde_json::Value, path: &str) -> Result<()> {
+    fn generator(value: &serde_json::Value) -> Option<&str> {
+        match value {
+            serde_json::Value::Array(items) => items.iter().find_map(generator),
+            serde_json::Value::Object(fields) => fields.iter().find_map(|(key, value)| {
+                let is_choice = COMPAT_GENERATOR_KEYWORDS.contains(&key.as_str());
+                is_choice
+                    .then_some(key.as_str())
+                    .or_else(|| generator(value))
+            }),
+            _ => None,
+        }
+    }
+    match value {
+        serde_json::Value::Array(items) => items.iter().enumerate().try_for_each(|(i, item)| {
+            refuse_choice_in_metadata_branch(item, &format!("{path}[{i}]"))
+        }),
+        serde_json::Value::Object(fields) => {
+            if fields.contains_key("by_metadata") || value["mode"] == "by_metadata" {
+                if let Some(key) = generator(value) {
+                    return Err(refuse(path, key, "a branch by metadata holds no choice; put it after the merge, or choose between complete branches"));
+                }
+            }
+            fields.iter().try_for_each(|(key, item)| {
+                refuse_choice_in_metadata_branch(item, &format!("{path}.{key}"))
+            })
+        }
+        _ => Ok(()),
+    }
+}
+
 fn expand(recipe: &DslTrainingRecipe) -> Result<TemplatePage> {
     let options = &recipe.generation;
     let compile = |entropy| {
@@ -861,6 +895,9 @@ fn lower_survivor(
         bind_operator(step.operator, step.params, step.inferred, registry, path)
     })?;
     let mut spec = resolve_pipeline_dsl_minimal_aliases(&spec, registry)?;
+    // The groups of a branch by metadata are those of the training rows.
+    let (envelope, mut nodes) = (&data.envelope, BTreeMap::new());
+    spec.steps = fan_out_steps(&spec.steps, envelope, &mut Vec::new(), &mut nodes)?;
     if let Some((learner, prefix_is_plain)) = residual_learner_mut(&mut spec.steps) {
         let refused = match data.task {
             TrainingTask::Classification => {
@@ -885,6 +922,7 @@ fn lower_survivor(
         }
     }
     refuse_unsupported_steps(&spec.steps, path)?;
+    refuse_other_groups(&spec.steps, data, path)?;
     if spec
         .split_invocation
         .as_ref()
@@ -1145,10 +1183,11 @@ fn refuse_unsupported_steps(steps: &[PipelineDslStep], path: &str) -> Result<()>
                     refuse_unsupported_steps(&branch.steps, &path)?;
                 }
                 let admitted = step.mode == PipelineDslBranchMode::Duplication
-                    || routes_marked_rows(steps, index);
+                    || routes_marked_rows(steps, index)
+                    || routes_metadata_rows(steps, index);
                 (!admitted).then_some((
                     "mode",
-                    "only duplication branches read the single bound feature set, or a by_tag branch between its tag step and a concat merge, with one chain of transforms for the tag `kept` then one for `flagged`",
+                    "only duplication branches read the single bound feature set, or a by_tag branch between its tag step and a concat merge, with one chain of transforms for the tag `kept` then one for `flagged`, or a by_metadata branch before a concat merge, with one chain of transforms for each group of one column",
                 ))
             }
             PipelineDslStep::Sequential(step) => {
@@ -1189,6 +1228,53 @@ fn refuse_unsupported_steps(steps: &[PipelineDslStep], path: &str) -> Result<()>
         };
         if let Some((key, detail)) = refused {
             return Err(refuse(&path, key, detail));
+        }
+    }
+    Ok(())
+}
+
+/// The groups that a branch by metadata names are exactly those of the training rows.
+fn refuse_other_groups(
+    steps: &[PipelineDslStep],
+    data: &TrainingDataFacts,
+    path: &str,
+) -> Result<()> {
+    for (index, step) in steps.iter().enumerate() {
+        let path = format!("{path}.steps[{index}]");
+        let step = match step {
+            PipelineDslStep::Sequential(step) => {
+                refuse_other_groups(&step.steps, data, &path)?;
+                continue;
+            }
+            PipelineDslStep::Branch(step) => step,
+            _ => continue,
+        };
+        for branch in &step.branches {
+            refuse_other_groups(&branch.steps, data, &path)?;
+        }
+        if step.mode != PipelineDslBranchMode::ByMetadata {
+            continue;
+        }
+        let groups = step
+            .branches
+            .iter()
+            .filter_map(|branch| metadata_group(step, branch));
+        let (columns, named): (Vec<_>, BTreeSet<_>) = groups.unzip();
+        let present = metadata_groups(&columns[0], &data.relations)?;
+        refuse_unplaced_rows(&columns[0], &present, &data.envelope)?;
+        let text = |value: &serde_json::Value| value.as_str().map(str::to_string);
+        let present = present.iter().filter_map(text).collect::<BTreeSet<_>>();
+        if named != present {
+            let list = |a: &BTreeSet<String>, b| a.difference(b).cloned().collect::<Vec<_>>();
+            return Err(refuse(
+                &path,
+                &columns[0],
+                format!(
+                    "the names of the branch must be the groups of the training rows; without steps: {:?}; without training rows: {:?}",
+                    list(&present, &named),
+                    list(&named, &present),
+                ),
+            ));
         }
     }
     Ok(())
@@ -1260,11 +1346,13 @@ fn prepares_only(steps: &[PipelineDslStep]) -> bool {
         | PipelineDslStep::FeatureAugmentation(_) => true,
         PipelineDslStep::Merge(step) => step.output_as == PipelineDslMergeOutput::Features,
         PipelineDslStep::Branch(step) => {
-            step.mode == PipelineDslBranchMode::Duplication
-                && step
-                    .branches
-                    .iter()
-                    .all(|branch| prepares_only(&branch.steps))
+            matches!(
+                step.mode,
+                PipelineDslBranchMode::Duplication | PipelineDslBranchMode::ByMetadata
+            ) && step
+                .branches
+                .iter()
+                .all(|branch| prepares_only(&branch.steps))
         }
         PipelineDslStep::Sequential(step) => prepares_only(&step.steps),
         _ => false,

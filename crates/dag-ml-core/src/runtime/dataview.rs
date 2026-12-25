@@ -1707,7 +1707,12 @@ pub(crate) fn joined_feature_partition_view(
     if branch_inputs.is_empty() {
         return Ok(None);
     }
-    if branch_inputs.len() < 2 {
+    // The rows of one metadata group can be the whole population.
+    let groups = |view: &&DataProviderViewSpec| {
+        let branch = view.branch_view.as_ref();
+        branch.is_some_and(|branch| !branch.selector.metadata.is_empty())
+    };
+    if branch_inputs.len() < 2 && !branch_inputs.iter().all(groups) {
         return Err(DagMlError::RuntimeValidation(format!(
             "feature join `{}` needs at least two branch views for partition concat",
             task.node_plan.node_id
