@@ -38,7 +38,7 @@ pub const DSL_SURVIVORS_METADATA_KEY: &str = "dsl_survivors";
 pub const DSL_TRAINING_RECIPE_METADATA_KEY: &str = "dsl_training_recipe";
 
 /// Seed of a recipe whose DSL declares no `root_seed`.
-const DEFAULT_ROOT_SEED: u64 = 91;
+pub(super) const DEFAULT_ROOT_SEED: u64 = 91;
 /// The variant enumeration refuses larger search spaces.
 const MAX_SURVIVORS: usize = 10_000;
 /// Short: controllers build other identifiers from the generated node ids.
@@ -1065,7 +1065,6 @@ pub(super) fn for_each_operator(
             | PipelineDslStep::SampleFilter(step)
             | PipelineDslStep::Augmentation(step)
             | PipelineDslStep::FeatureAugmentation(step)
-            | PipelineDslStep::SampleAugmentation(step)
             | PipelineDslStep::DataGeneration(step)
             | PipelineDslStep::Model(step)
             | PipelineDslStep::Tuner(step)
@@ -1092,6 +1091,26 @@ pub(super) fn for_each_operator(
                     }
                     step.params
                         .insert(COMBINED_FILTERS_PARAM.into(), serde_json::json!(combined));
+                }
+            }
+            PipelineDslStep::SampleAugmentation(step) => {
+                let options = SampleAugmentation::of(&step.params)?;
+                step.params.remove(SAMPLE_AUGMENTATION_PARAM);
+                visit(&path, NodeKind::Augmentation, parts(step))?;
+                if let Some(mut options) = options {
+                    for (index, augmenter) in options.augmenters.iter_mut().enumerate() {
+                        let parts = OperatorParts {
+                            operator: &mut augmenter.operator,
+                            params: &mut augmenter.params,
+                            shape: step.shape.as_ref(),
+                            inferred: false,
+                        };
+                        let path = format!("{path}.transformers[{}]", index + 1);
+                        visit(&path, NodeKind::Augmentation, parts)?;
+                    }
+                    options.seeds(&step.params, &path)?;
+                    step.params
+                        .insert(SAMPLE_AUGMENTATION_PARAM.into(), serde_json::json!(options));
                 }
             }
             PipelineDslStep::MergeModel(step) => visit(

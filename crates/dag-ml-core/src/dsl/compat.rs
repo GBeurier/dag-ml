@@ -39,6 +39,9 @@ const COMPAT_ROOT_KEYS: [&str; 19] = [
 pub(crate) struct CompatDslLowerer {
     node_counter: usize,
     generator_counter: usize,
+    /// Steps of `sample_augmentation` read so far.
+    pub(super) augmentation_counter: usize,
+    pub(super) root_seed: u64,
     split_invocation: Option<SplitInvocation>,
     metadata: BTreeMap<String, serde_json::Value>,
     /// Named branches keep their written order instead of the order of their names.
@@ -92,6 +95,8 @@ impl CompatDslLowerer {
                 "nirs4all-compatible pipeline field must be an array".to_string(),
             )
         })?;
+        let root_seed = optional_root_field(root, "root_seed")?;
+        self.root_seed = root_seed.unwrap_or(training_request::DEFAULT_ROOT_SEED);
         let steps = self.lower_steps(pipeline, "pipeline")?;
         let id = root
             .and_then(|object| object.get("id"))
@@ -126,7 +131,7 @@ impl CompatDslLowerer {
                 .unwrap_or_default(),
             generation_constraints: optional_root_field(root, "generation_constraints")?,
             campaign_id: optional_root_field(root, "campaign_id")?,
-            root_seed: optional_root_field(root, "root_seed")?,
+            root_seed,
             leakage_policy: optional_root_field(root, "leakage_policy")?,
             aggregation_policy: optional_root_field(root, "aggregation_policy")?,
             split_invocation,
@@ -545,16 +550,9 @@ impl CompatDslLowerer {
                         )?,
                     )]);
                 }
-                if let Some(operator) = object.get("sample_augmentation") {
+                if object.contains_key("sample_augmentation") {
                     return Ok(vec![PipelineDslStep::SampleAugmentation(
-                        self.compat_operator_step(
-                            Some(object),
-                            "sample_augmentation",
-                            operator,
-                            None,
-                            Some(compat_augmentation_shape("sample", object)?),
-                            path,
-                        )?,
+                        self.lower_sample_augmentation_step(object, path)?,
                     )]);
                 }
                 if object.contains_key("feature_augmentation") {

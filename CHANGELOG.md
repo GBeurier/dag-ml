@@ -107,6 +107,15 @@ discarded variants can release their buffers while the winners remain live.
 The file of `--node-results-output` now also lists the results of the variants
 that were not selected.
 
+### Copies of training rows
+
+**Breaking:** the step `{"sample_augmentation": ...}` of a recipe reads its options and
+refuses the others. The mapping has `transformers` (one augmenter or several), `count`,
+`selection` (`random` or `all`) and `random_state`. One augmenter alone is a list of one.
+The step is one node with the parameter `sample_augmentation_v1`; a host admits each
+augmenter by its path. An option beside a single augmenter was a parameter of the
+augmenter; it is refused. The step `{"kind": "sample_augmentation"}` is unchanged.
+
 ### Optional ONNX graph admission
 
 Enable the `onnx-linear` feature on `dag-ml-core` to inspect one closed

@@ -327,17 +327,14 @@ impl NodePlan {
     /// controller declares [`ControllerCapability::AppendsSamples`] under the
     /// appending policy pair (sample scope `train_only`, feature scope `none`).
     pub fn appends_samples(&self) -> bool {
-        use crate::policy::AugmentationScope::{None as NoScope, TrainOnly};
         self.kind == NodeKind::Augmentation
             && self
                 .controller_capabilities
                 .contains(&ControllerCapability::AppendsSamples)
-            && self.shape_plan.as_ref().is_some_and(|shape| {
-                (
-                    shape.augmentation_policy.sample_scope,
-                    shape.augmentation_policy.feature_scope,
-                ) == (TrainOnly, NoScope)
-            })
+            && self
+                .shape_plan
+                .as_ref()
+                .is_some_and(|shape| shape.augmentation_policy.appends_samples())
     }
 
     pub fn training_losses_for_phase(

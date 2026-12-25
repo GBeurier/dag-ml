@@ -709,14 +709,6 @@ pub(crate) fn compat_param_aliases(keyword: &str) -> &'static [&'static str] {
 pub(crate) fn compat_wrapper_param_keys(keyword: &str) -> &'static [&'static str] {
     match keyword {
         "tag" | "exclude" | "filter" | "sample_filter" => &["mode", "report", "tag_name"],
-        "sample_augmentation" => &[
-            "count",
-            "selection",
-            "random_state",
-            "mode",
-            "action",
-            "report",
-        ],
         "feature_augmentation" | "augmentation" => &[
             "size",
             "count",

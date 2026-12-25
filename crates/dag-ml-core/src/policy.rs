@@ -565,6 +565,14 @@ pub struct AugmentationPolicy {
     pub unsafe_flags: BTreeSet<String>,
 }
 
+impl AugmentationPolicy {
+    /// The pair that adds generated rows to the training rows.
+    pub fn appends_samples(&self) -> bool {
+        (self.sample_scope, self.feature_scope)
+            == (AugmentationScope::TrainOnly, AugmentationScope::None)
+    }
+}
+
 impl Default for AugmentationPolicy {
     fn default() -> Self {
         Self {

@@ -3058,6 +3058,121 @@ fn several_filters_of_an_exclude_are_one_node() {
     }
 }
 
+/// Compile a recipe with the augmenters `toy:noise` and `toy:gain`, which append rows.
+/// Also the operators that their owner saw, by path.
+fn compile_copies(dsl: &str) -> Result<(TrainingRequest, Vec<(String, Value)>)> {
+    let mut spec = HostControllerSpec::new("controller:toy.augmenter", "1", NodeKind::Augmentation);
+    spec.added_capabilities = BTreeSet::from([ControllerCapability::AppendsSamples]);
+    spec.operator_selectors = vec![OperatorSelector {
+        refs: BTreeSet::from(["toy:noise".into(), "toy:gain".into()]),
+        ..OperatorSelector::default()
+    }];
+    let mut manifests = manifests();
+    manifests.push(spec.derive().unwrap());
+    let mut seen = Vec::new();
+    let mut admit = |binding: DslOperatorBinding<'_>| {
+        if binding.kind == NodeKind::Augmentation {
+            assert!(binding.augmentation_policy.is_some());
+            seen.push((binding.path.to_string(), binding.operator.clone()));
+            binding.params.insert("typed".into(), json!(true));
+        }
+        Ok(())
+    };
+    let recipe = recipe(dsl, r#""seed":null"#);
+    let request = compile_training_request_with(&recipe, &manifests, &facts(), &mut admit)?;
+    Ok((request, seen))
+}
+
+fn steps_of_copies(request: &TrainingRequest) -> Vec<SampleAugmentation> {
+    let nodes = request.graph.nodes.iter();
+    nodes
+        .filter_map(|node| SampleAugmentation::of(&node.params).unwrap())
+        .collect()
+}
+
+/// The augmenters of a step are one node. Each one goes to the owner of the operators
+/// with its own parameters.
+#[test]
+fn a_sample_augmentation_is_one_node_with_its_options_and_seeds() {
+    let ridge = r#"{"model": {"class": "toy:ridge"}}"#;
+    let (request, seen) = compile_copies(&format!(
+        r#"[{{"sample_augmentation": {{"transformers": ["toy:noise", {{"class": "toy:gain", "params": {{"seed": 7, "width": 2}}}}],
+            "count": 3.0, "selection": "all", "random_state": 42}}}}, {ridge}]"#
+    ))
+    .unwrap();
+    let node = &request.graph.nodes[0];
+    assert_eq!(node.operator, Some(json!("toy:noise")));
+    assert_eq!(
+        json!(node.params),
+        json!({"method_id": "noise", "typed": true, "sample_augmentation_v1": {
+        "step": 0, "seed": 42, "selection": "all", "count": 3, "augmenters": [
+            {"operator": "toy:gain", "params": {"method_id": "gain", "seed": 7, "width": 2, "typed": true}}
+        ]}})
+    );
+    assert!(seen[0].0.ends_with("steps[0]"), "{}", seen[0].0);
+    assert!(
+        seen[1].0.ends_with("steps[0].transformers[1]"),
+        "{}",
+        seen[1].0
+    );
+
+    // Without a seed, a step takes the one of the recipe.
+    let noise = r#"{"sample_augmentation": "toy:noise"}"#;
+    // One operator alone is a list of one operator.
+    let list = r#"{"sample_augmentation": {"transformers": ["toy:noise"], "selection": "random"}}"#;
+    let node = |step: &str| {
+        let (request, _) = compile_copies(&format!("[{step}, {ridge}]")).unwrap();
+        request.graph.nodes[0].clone()
+    };
+    assert_eq!(node(noise), node(list));
+}
+
+#[test]
+fn a_sample_augmentation_refuses_what_it_does_not_do() {
+    let step = |options: &str| {
+        format!(
+            r#"{{"sample_augmentation": {{"transformers": ["toy:noise", "toy:gain"]{options}}}}}"#
+        )
+    };
+    for (steps, message) in [
+        (step(r#", "selection": "rnd""#), "`selection` must be `random` or `all`, got \"rnd\""),
+        (step(r#", "count": -1"#), "`count` must be a whole number of at least 0, got -1"),
+        (step(r#", "count": 1.5"#), "`count` must be a whole number of at least 0, got 1.5"),
+        (step(r#", "count": true"#), "`count` must be a whole number of at least 0, got true"),
+        (step(r#", "random_state": -4"#), "`random_state` must be a whole number"),
+        (step(r#", "counts": 2"#), "sample_augmentation does not read `counts`"),
+        (r#"{"sample_augmentation": {"transformers": []}}"#.into(), "sample_augmentation needs at least one augmenter in `transformers`"),
+        (r#"{"sample_augmentation": {"count": 2}}"#.into(), "needs at least one augmenter"),
+        (r#"{"sample_augmentation": ["toy:noise"]}"#.into(), "needs at least one augmenter in `transformers`"),
+        (r#"{"sample_augmentation": "toy:noise", "count": 2}"#.into(), "key `count`: the key has no effect"),
+        (r#"{"sample_augmentation": {"class": "toy:noise", "params": {"seed": -1}}}"#.into(), "`seed` must be a whole number of at least 0, got -1"),
+        (r#"{"sample_augmentation": {"transformers": ["toy:noise", {"class": "toy:gain", "params": {"seed": "a"}}]}}"#.into(), "`seed` must be a whole number"),
+        (r#"{"sample_augmentation": {"transformers": ["toy:noise", "toy:gain"]}, "params": {"width": 1}}"#.into(), "beside its class"),
+        (r#"{"sample_augmentation": "toy:noise", "policy": {"apply_to": "none"}}"#.into(), "it has no other policy"),
+    ] {
+        let dsl = format!(r#"[{steps}, {{"model": {{"class": "toy:ridge"}}}}]"#);
+        let error = compile_copies(&dsl).unwrap_err().to_string();
+        assert!(error.contains(message), "{message} in {error}");
+    }
+    let warning = |options: &str| {
+        let dsl = format!(
+            r#"[{}, {{"model": {{"class": "toy:ridge"}}}}]"#,
+            step(options)
+        );
+        steps_of_copies(&compile_copies(&dsl).unwrap().0)[0].warning()
+    };
+    assert_eq!(warning(""), None);
+    assert_eq!(warning(r#", "selection": "all", "count": 2"#), None);
+    assert_eq!(
+        warning(r#", "selection": "all""#).unwrap(),
+        "sample_augmentation, step 1: `selection: all` with `count: 1` uses 1 of 2 augmenters; use `count: 2` to use each one"
+    );
+    assert_eq!(
+        warning(r#", "count": 0"#).unwrap(),
+        "sample_augmentation, step 1: `count: 0` adds no row"
+    );
+}
+
 #[test]
 fn steps_on_the_target_are_a_chain_before_the_model() {
     // The scaler of the features can also stand on the target.
