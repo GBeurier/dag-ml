@@ -499,10 +499,10 @@ fn cli_compiles_pipeline_dsl_to_graph() {
 }
 
 /// The shape-plan example with its augmentation step duplicated: in-place
-/// host augmenters compose, while a controller declaring `appends_samples`
-/// refuses a second appending augmenter downstream (one copy per origin).
+/// host augmenters compose, and so do those of a controller declaring
+/// `appends_samples`: the second one copies the originals only.
 #[test]
-fn cli_dsl_plan_appended_row_rule_applies_only_to_declared_appending_augmenters() {
+fn cli_dsl_plan_takes_two_augmenters_in_place_or_appending() {
     let root = repo_root();
     let mut dsl: serde_json::Value = serde_json::from_slice(
         &std::fs::read(root.join("examples/pipeline_dsl_shape_plan.json")).unwrap(),
@@ -551,13 +551,7 @@ fn cli_dsl_plan_appended_row_rule_applies_only_to_declared_appending_augmenters(
         .unwrap()
         .push(json!("appends_samples"));
     let (appending, stderr) = build(&manifests, "appending");
-    assert!(!appending);
-    assert!(
-        stderr.contains(
-            "node `augment:synthetic.second` is a second appending augmenter downstream of appending augmenter `augment:synthetic`"
-        ),
-        "{stderr}"
-    );
+    assert!(appending, "a second appending augmenter must run: {stderr}");
 }
 
 #[test]

@@ -1789,11 +1789,12 @@ pub(crate) fn output_data_view_for_port(
             Some(stable_json_fingerprint(observation)?)
         }
         // Appended rows join the downstream fitting view after their origins,
-        // under identities minted from those origins (one row per origin).
+        // under identities minted from those origins.
         Some(
             observation @ FitObservation::SampleAugmentation {
                 generated_count,
                 mixing,
+                origins,
             },
         ) if matches!(
             view.partition,
@@ -1806,13 +1807,16 @@ pub(crate) fn output_data_view_for_port(
                     task.node_plan.node_id
                 ))
             })?;
-            if *generated_count != ids.len() {
+            let originals = ids.iter().filter(|id| !is_generated_sample_id(id)).cloned();
+            let origins = origins.clone().unwrap_or_else(|| originals.collect());
+            if *generated_count != origins.len() {
                 return Err(DagMlError::RuntimeValidation(format!(
                     "augmenter `{}` must generate one row per fit-view origin",
                     task.node_plan.node_id
                 )));
             }
-            let generated = generated_sample_ids(&task.node_plan.node_id, ids, mixing.as_deref())?;
+            let generated =
+                generated_sample_ids(&task.node_plan.node_id, &origins, mixing.as_deref())?;
             ids.extend(generated);
             Some(stable_json_fingerprint(observation)?)
         }

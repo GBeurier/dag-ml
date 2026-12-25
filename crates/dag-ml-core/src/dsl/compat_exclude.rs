@@ -17,10 +17,10 @@ pub enum FilterMode {
     All,
 }
 
-/// A filter beside the operator of the node.
+/// An operator beside the one of the node, in a step with several of them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CombinedFilter {
+pub struct OtherOperator {
     pub operator: serde_json::Value,
     pub params: BTreeMap<String, serde_json::Value>,
 }
@@ -31,21 +31,36 @@ pub struct CombinedFilter {
 #[serde(deny_unknown_fields)]
 pub struct CombinedFilters {
     pub mode: FilterMode,
-    pub filters: Vec<CombinedFilter>,
+    pub filters: Vec<OtherOperator>,
 }
 
 impl CombinedFilters {
     /// The filters beside the operator of a node, if it has any.
     pub fn of(params: &BTreeMap<String, serde_json::Value>) -> Result<Option<Self>> {
-        params
-            .get(COMBINED_FILTERS_PARAM)
-            .map(|value| {
-                Self::deserialize(value).map_err(|error| {
-                    DagMlError::GraphValidation(format!("`{COMBINED_FILTERS_PARAM}`: {error}"))
-                })
-            })
-            .transpose()
+        read_node_param(params, COMBINED_FILTERS_PARAM)
     }
+}
+
+impl OtherOperator {
+    /// The operators as they are written. Their owner fills their parameters.
+    pub(super) fn list(operators: &[serde_json::Value]) -> Vec<Self> {
+        let other = |operator: &serde_json::Value| Self {
+            operator: operator.clone(),
+            params: BTreeMap::new(),
+        };
+        operators.iter().map(other).collect()
+    }
+}
+
+/// The value that the lowering of a step wrote in a node parameter.
+pub(super) fn read_node_param<T: serde::de::DeserializeOwned>(
+    params: &BTreeMap<String, serde_json::Value>,
+    name: &str,
+) -> Result<Option<T>> {
+    let value = params.get(name).map(T::deserialize);
+    value
+        .transpose()
+        .map_err(|error| DagMlError::GraphValidation(format!("`{name}`: {error}")))
 }
 
 impl FilterMode {
@@ -91,13 +106,7 @@ impl CompatDslLowerer {
         if !others.is_empty() {
             let combined = CombinedFilters {
                 mode,
-                filters: others
-                    .iter()
-                    .map(|filter| CombinedFilter {
-                        operator: filter.clone(),
-                        params: BTreeMap::new(),
-                    })
-                    .collect(),
+                filters: OtherOperator::list(others),
             };
             step.params
                 .insert(COMBINED_FILTERS_PARAM.into(), serde_json::json!(combined));

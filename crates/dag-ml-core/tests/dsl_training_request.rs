@@ -3127,6 +3127,36 @@ fn a_sample_augmentation_is_one_node_with_its_options_and_seeds() {
     assert_eq!(node(noise), node(list));
 }
 
+/// The number of a step counts the steps of augmentation only. Without a seed, a step
+/// takes the one of the recipe.
+#[test]
+fn each_sample_augmentation_has_its_number() {
+    let ridge = r#"{"model": {"class": "toy:ridge"}}"#;
+    let noise = r#"{"sample_augmentation": "toy:noise"}"#;
+    let steps = format!(r#"{noise}, "toy:scale", {noise}, {ridge}"#);
+    for (dsl, seed) in [
+        (format!("[{steps}]"), 91),
+        (format!(r#"{{"root_seed": 5, "pipeline": [{steps}]}}"#), 5),
+    ] {
+        let (request, _) = compile_copies(&dsl).unwrap();
+        let steps = steps_of_copies(&request);
+        let steps = steps.iter().map(|step| (step.step, step.seed, step.count));
+        assert_eq!(
+            steps.collect::<Vec<_>>(),
+            [(0, seed, None), (1, seed, None)]
+        );
+    }
+
+    // In a choice, each pipeline counts its own steps, as when it is alone.
+    let (request, _) = compile_copies(&format!(
+        r#"[{{"_or_": [{noise}, null]}}, {noise}, {ridge}]"#
+    ))
+    .unwrap();
+    let steps = steps_of_copies(&request);
+    let steps = steps.iter().map(|step| step.step).collect::<Vec<_>>();
+    assert_eq!(steps, [0, 1, 0]);
+}
+
 #[test]
 fn a_sample_augmentation_refuses_what_it_does_not_do() {
     let step = |options: &str| {

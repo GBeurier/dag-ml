@@ -869,6 +869,11 @@
               "properties": {
                 "kind": { "const": "sample_augmentation" },
                 "generated_count": { "type": "integer", "minimum": 1 },
+                "origins": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "$ref": "#/$defs/data_name" }
+                },
                 "mixing": {
                   "type": "array",
                   "items": {

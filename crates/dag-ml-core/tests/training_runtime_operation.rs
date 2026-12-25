@@ -6929,6 +6929,7 @@ impl RuntimeController for ObservedController {
             result.lineage.fit_observation = Some(FitObservation::SampleAugmentation {
                 generated_count: fit_view.map_or(0, |ids| ids.len()),
                 mixing: None,
+                origins: None,
             });
         }
         Ok(result)

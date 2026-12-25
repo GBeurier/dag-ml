@@ -862,6 +862,7 @@ fn fit_observations_are_bound_to_the_ordered_training_view() {
             };
             3
         ]),
+        origins: None,
     };
     assert!(check(&mix(ids[0].clone(), 0.5), &task).is_err());
     task.node_plan.shape_plan = Some(
@@ -880,11 +881,40 @@ fn fit_observations_are_bound_to_the_ordered_training_view() {
         assert!(check(
             &FitObservation::SampleAugmentation {
                 generated_count,
-                mixing: None
+                mixing: None,
+                origins: None,
             },
             &task
         )
         .is_err());
+    }
+    // Several copies name their originals. A second step does not copy a copy, and
+    // without names it makes one copy of each original.
+    let copies =
+        |generated_count, origins: Option<Vec<SampleId>>| FitObservation::SampleAugmentation {
+            generated_count,
+            mixing: None,
+            origins,
+        };
+    let [a, _, c] = ids.clone();
+    let earlier = generated_sample_id(&task.node_plan.node_id, &a, None).unwrap();
+    let mut second = task.clone();
+    let view = second.data_views.get_mut("data:x").unwrap();
+    view.sample_ids.as_mut().unwrap().push(earlier.clone());
+    for task in [&task, &second] {
+        check(&copies(3, None), task).unwrap();
+        check(&copies(1, Some(vec![c.clone()])), task).unwrap();
+        let four = vec![a.clone(), c.clone(), a.clone(), a.clone()];
+        check(&copies(4, Some(four.clone())), task).unwrap();
+        for refused in [
+            copies(3, Some(four)),
+            copies(0, Some(Vec::new())),
+            copies(1, Some(vec![SampleId::new("sample:validation").unwrap()])),
+            copies(1, Some(vec![earlier.clone()])),
+            copies(4, None),
+        ] {
+            assert!(check(&refused, task).is_err());
+        }
     }
     task.phase = Phase::Predict;
     assert!(check(&mix(ids[0].clone(), 0.5), &task).is_err());

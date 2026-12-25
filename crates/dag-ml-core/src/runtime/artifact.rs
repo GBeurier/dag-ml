@@ -1107,6 +1107,10 @@ pub enum FitObservation {
         generated_count: usize,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mixing: Option<Vec<AugmentationMix>>,
+        /// The original of each generated row, once for each of its copies. Without
+        /// it, each original of the fit view has one copy.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origins: Option<Vec<SampleId>>,
     },
 }
 
@@ -1126,9 +1130,23 @@ pub fn generated_sample_id(
     origin: &SampleId,
     partner: Option<&SampleId>,
 ) -> crate::Result<SampleId> {
+    generated_copy_id(node_id, origin, partner, 0)
+}
+
+/// Another copy of the same row has the domain `dagml.generated_sample.v2\0` and its
+/// number before the node.
+fn generated_copy_id(
+    node_id: &NodeId,
+    origin: &SampleId,
+    partner: Option<&SampleId>,
+    copy: usize,
+) -> crate::Result<SampleId> {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
-    hasher.update(b"dagml.generated_sample.v1\0");
+    match copy {
+        0 => hasher.update(b"dagml.generated_sample.v1\0"),
+        copy => hasher.update(format!("dagml.generated_sample.v2\0{copy}\0")),
+    }
     hasher.update(node_id.as_str().as_bytes());
     hasher.update(b"\0");
     hasher.update(origin.as_str().as_bytes());
@@ -1140,20 +1158,30 @@ pub fn generated_sample_id(
     SampleId::new(format!("aug:{}", &digest[..32]))
 }
 
-/// Generated identities of an appending augmentation observation over its
-/// ordered fit view: one row per origin, in origin order.
+/// Whether a row of a fit view is a copy. An augmenter reads the originals only.
+pub fn is_generated_sample_id(id: &SampleId) -> bool {
+    let digest = id.as_str().strip_prefix("aug:");
+    digest.is_some_and(|hex| {
+        hex.len() == 32 && hex.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+/// Generated identities of an appending augmentation observation: one row per
+/// origin, in this order. An origin that comes again is its next copy.
 pub fn generated_sample_ids(
     node_id: &NodeId,
     origins: &[SampleId],
     mixing: Option<&[AugmentationMix]>,
 ) -> crate::Result<Vec<SampleId>> {
-    origins
-        .iter()
-        .enumerate()
-        .map(|(row, origin)| {
-            generated_sample_id(node_id, origin, mixing.map(|mixing| &mixing[row].partner))
-        })
-        .collect()
+    let mut copies = BTreeMap::new();
+    let rows = origins.iter().enumerate();
+    rows.map(|(row, origin)| {
+        let next = copies.entry(origin).or_insert(0);
+        let copy = std::mem::replace(next, *next + 1);
+        let partner = mixing.map(|mixing| &mixing[row].partner);
+        generated_copy_id(node_id, origin, partner, copy)
+    })
+    .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

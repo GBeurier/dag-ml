@@ -116,6 +116,13 @@ The step is one node with the parameter `sample_augmentation_v1`; a host admits 
 augmenter by its path. An option beside a single augmenter was a parameter of the
 augmenter; it is refused. The step `{"kind": "sample_augmentation"}` is unchanged.
 
+`SampleAugmentation::runs` says which original gives each copy, with which augmenter and
+which seed. The seed depends on the sample, on the number of the copy and on the place of
+the augmenter and of the step; the order of the rows and the fold do not change it. The
+fit observation of an augmenter names the original of each copy in `origins`; without it,
+there is one copy of each original, as before. A recipe can have several steps, and each
+one copies the originals only.
+
 ### Optional ONNX graph admission
 
 Enable the `onnx-linear` feature on `dag-ml-core` to inspect one closed

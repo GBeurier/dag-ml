@@ -1992,6 +1992,7 @@ pub(super) fn validate_fit_observation(
             FitObservation::SampleAugmentation {
                 generated_count,
                 mixing,
+                origins,
             },
         ) => {
             if !task.node_plan.appends_samples() {
@@ -1999,13 +2000,16 @@ pub(super) fn validate_fit_observation(
                     "only an augmenter declaring `appends_samples` under the appending policy may generate rows",
                 ));
             }
-            if *generated_count != samples.len() {
+            let originals = samples.iter().filter(|id| !is_generated_sample_id(id));
+            let fit_ids: BTreeSet<_> = originals.collect();
+            let count = origins.as_ref().map_or(fit_ids.len(), Vec::len);
+            let mut named = origins.iter().flatten();
+            if *generated_count != count || count == 0 || !named.all(|id| fit_ids.contains(id)) {
                 return Err(invalid(
-                    "an appending augmenter generates exactly one row per fit-view origin",
+                    "an appending augmenter names one original of the fit view per generated row, or generates exactly one row per original",
                 ));
             }
             if let Some(mixing) = mixing {
-                let fit_ids: BTreeSet<_> = samples.iter().collect();
                 if mixing.len() != *generated_count
                     || mixing.iter().any(|row| {
                         !fit_ids.contains(&row.partner)

@@ -120,7 +120,7 @@
     },
     {
       "path": "docs/contracts/node_result.schema.json",
-      "sha256": "ac6918df6739a8d84a7fe4856a52003d26070b01e2a393cdea37464b8e277554",
+      "sha256": "ed847b332e732ed30810f0ba03221b56e22ba51dd0537695b983b5493a9af9c0",
       "kind": "schema_dependency"
     },
     {
@@ -473,5 +473,5 @@
       ]
     }
   ],
-  "pack_checksum": "20a7860f302db5aaef8b8073c9330d173dfb1453adb60f7cb6fcbb5726793a1c"
+  "pack_checksum": "9223e547aa1dbef4a57ea149037bf9456c6b206e3a16588d2f43c11428093b2a"
 }

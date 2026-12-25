@@ -389,9 +389,9 @@ pub struct PhaseExecutionSchedule {
 
 impl ExecutionPlan {
     /// Rows appended by an augmenter (see [`NodePlan::appends_samples`])
-    /// reach only consumers that keep them: no sample filter and no second
-    /// appending augmenter downstream (one copy per origin), and no data merge
-    /// with a branch that lacks them. In-place augmenters compose freely.
+    /// reach only consumers that keep them: no sample filter and no data merge
+    /// with a branch that lacks them. A second appending augmenter copies the
+    /// originals only. In-place augmenters compose freely.
     fn validate_appended_row_order(&self) -> Result<()> {
         let appends = |node_id: &NodeId| {
             self.node_plans
@@ -417,8 +417,6 @@ impl ExecutionPlan {
             for node_id in downstream.iter().filter(|id| *id != augmenter) {
                 let refusal = if self.node_plans[node_id].kind == NodeKind::Exclude {
                     Some("a sample filter")
-                } else if appends(node_id) {
-                    Some("a second appending augmenter")
                 } else if data_edges.iter().any(|edge| {
                     &edge.target.node_id == node_id && !downstream.contains(&edge.source.node_id)
                 }) {

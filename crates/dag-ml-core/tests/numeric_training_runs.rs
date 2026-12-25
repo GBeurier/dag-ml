@@ -243,6 +243,7 @@ impl RuntimeController for Operator {
                 result.lineage.fit_observation = Some(FitObservation::SampleAugmentation {
                     generated_count: origins.len(),
                     mixing: None,
+                    origins: None,
                 });
             }
             NodeKind::MixedJoin => {
