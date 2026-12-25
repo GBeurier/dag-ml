@@ -32,6 +32,7 @@
     }
   },
   "$defs": {
+    "data_name": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f-\\u009f]+$(?![\\s\\S])"},
     "non_empty_string": {
       "type": "string",
       "minLength": 1
@@ -181,7 +182,7 @@
         "requested_sample_order": {
           "type": "array",
           "minItems": 1,
-          "items": { "$ref": "#/$defs/identifier" }
+          "items": { "$ref": "#/$defs/data_name" }
         }
       }
     },
@@ -226,7 +227,7 @@
         "observation_ids": {
           "type": "array",
           "minItems": 1,
-          "items": { "$ref": "#/$defs/identifier" }
+          "items": { "$ref": "#/$defs/data_name" }
         },
         "values": {
           "$ref": "#/$defs/f64_matrix"
@@ -261,7 +262,7 @@
         "sample_ids": {
           "type": "array",
           "minItems": 1,
-          "items": { "$ref": "#/$defs/identifier" }
+          "items": { "$ref": "#/$defs/data_name" }
         },
         "values": {
           "$ref": "#/$defs/f64_matrix"
@@ -289,10 +290,10 @@
       "required": ["observation_id", "sample_id", "target_id", "group_id", "origin_sample_id", "source_id", "is_augmented"],
       "properties": {
         "observation_id": {
-          "$ref": "#/$defs/identifier"
+          "$ref": "#/$defs/data_name"
         },
         "sample_id": {
-          "$ref": "#/$defs/identifier"
+          "$ref": "#/$defs/data_name"
         },
         "target_id": {
           "type": ["string", "null"]
@@ -320,7 +321,7 @@
           "enum": ["sample", "target", "group"]
         },
         "id": {
-          "$ref": "#/$defs/identifier"
+          "$ref": "#/$defs/data_name"
         }
       }
     },

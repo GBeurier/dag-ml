@@ -16,22 +16,22 @@
     },
     {
       "path": "docs/contracts/aggregation_controller_result.schema.json",
-      "sha256": "e782d57c2bff01031ab4cf453b362afab5bf25e1e83eac5cf65ef463347045ff",
+      "sha256": "5986f6ef7383b08200acb37f92694819a94b93b93e4d374906f80a95c6e747e2",
       "kind": "legacy_schema_authority"
     },
     {
       "path": "docs/contracts/aggregation_controller_result.v2.schema.json",
-      "sha256": "64bde5142610a729e6c3546ea21b8afffadff51438022266670acdf087d5cdd8",
+      "sha256": "4dc5a518b62030e5ec4b5252440ebade2e5df8b67a6a68f6936932f2be22bf3a",
       "kind": "schema"
     },
     {
       "path": "docs/contracts/aggregation_controller_task.schema.json",
-      "sha256": "2b12131727f5e3a355b0c6b5e402f6075c37cf5ed3e7a186c9e0890da5583ccd",
+      "sha256": "42242b59bf380c4d006571bd2e8e6b1783bfcbfa57565edb4d890f711a37ea63",
       "kind": "legacy_schema_authority"
     },
     {
       "path": "docs/contracts/aggregation_controller_task.v2.schema.json",
-      "sha256": "3e8741f96cf697597940497961fa221939d3b80fb01372da7687dd4b3ff854f8",
+      "sha256": "4dab65d7a99d0c51757f3e1d5a9155891b71b5158547f0169ee6127a471ed13a",
       "kind": "schema"
     },
     {
@@ -506,7 +506,7 @@
     },
     {
       "path": "parity/training/generate_training_replay_fixtures.py",
-      "sha256": "859bc74e0e7c39e98d9f31a8cc34ea7bf0899c45aa3c2ebebf2aaffeef30fe7e",
+      "sha256": "90fddda12f7b7cfe1884f6f8dd0e17cb03efe2f1ab420e79004bf26e6214ed69",
       "kind": "generator"
     },
     {
@@ -521,7 +521,7 @@
     },
     {
       "path": "parity/training/tests/test_training_replay_contracts.py",
-      "sha256": "551e619b4f526878939a47fdf9beecc74c55ef2a39201e5e05a934b41d4f0634",
+      "sha256": "9f46d9f1bfad8441b1e9e7209e0c555dd056984002103b765c6895696763e7a6",
       "kind": "test"
     },
     {
@@ -606,5 +606,5 @@
     "d4_replay_legacy_wrapper_rejects_explicit_port",
     "d4_score_set_v2_duplicate_port_aware_key"
   ],
-  "pack_checksum": "99c86008847c55c5f339e297c9b5d0e2d781f1ea66cd59c84e34cf65cb045c52"
+  "pack_checksum": "974278bf15e3edb6baa16faa012d45a2688ed9e86e8fd15701fcb760e768fa9c"
 }

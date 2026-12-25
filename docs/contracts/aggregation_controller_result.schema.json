@@ -26,6 +26,7 @@
     }
   },
   "$defs": {
+    "data_name": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f-\\u009f]+$(?![\\s\\S])"},
     "non_empty_string": {
       "type": "string",
       "minLength": 1
@@ -161,7 +162,7 @@
         "sample_ids": {
           "type": "array",
           "minItems": 1,
-          "items": { "$ref": "#/$defs/identifier" }
+          "items": { "$ref": "#/$defs/data_name" }
         },
         "values": {
           "$ref": "#/$defs/f64_matrix"
@@ -215,7 +216,7 @@
           "enum": ["sample", "target", "group"]
         },
         "id": {
-          "$ref": "#/$defs/identifier"
+          "$ref": "#/$defs/data_name"
         }
       }
     },

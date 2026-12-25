@@ -38,8 +38,8 @@ LEGACY_AUTHORITY_SHA256 = {
     "examples/fixtures/estimator/replay_outcome_predict.v1.json": "037fad7f3cb907f3474cce4f51526538f2c4d6fcad3af93a320c6d282ce470c5",
     "examples/fixtures/estimator/replay_outcome_class_probability.v1.json": "2bcb925b79f1766515c924697f7b5ff62ede396e10095e183a14baefdd622329",
     "examples/fixtures/estimator/replay_outcome_explain.v1.json": "fe593f9bdd89ecfcffdb224435b0ce842f5a492a7b8045657ba22bfc63185db7",
-    "docs/contracts/aggregation_controller_task.schema.json": "2b12131727f5e3a355b0c6b5e402f6075c37cf5ed3e7a186c9e0890da5583ccd",
-    "docs/contracts/aggregation_controller_result.schema.json": "e782d57c2bff01031ab4cf453b362afab5bf25e1e83eac5cf65ef463347045ff",
+    "docs/contracts/aggregation_controller_task.schema.json": "42242b59bf380c4d006571bd2e8e6b1783bfcbfa57565edb4d890f711a37ea63",
+    "docs/contracts/aggregation_controller_result.schema.json": "5986f6ef7383b08200acb37f92694819a94b93b93e4d374906f80a95c6e747e2",
     "docs/contracts/process_adapter_frame.schema.json": "210616154f82135d9fcae7e4685b23c2ff72773b895177656b0fbcd5248bea3e",
 }
 
