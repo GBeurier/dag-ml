@@ -2962,11 +2962,12 @@ pub(crate) fn apply_prediction_unit_contract(
     port.target_level = contract.target_level;
 }
 
-/// Validate a DSL branch identifier before constructing a branch.
 /// The node that the compiler adds after a residual learner.
 pub(crate) fn residual_fusion_id(learner: &NodeId) -> Result<NodeId> {
     NodeId::new(format!("{learner}.residual_fusion"))
 }
+
+/// Validate a DSL branch identifier before constructing a branch.
 pub fn validate_branch_id(branch_id: &str) -> Result<()> {
     if branch_id.trim().is_empty() {
         return Err(DagMlError::GraphValidation(
