@@ -1325,6 +1325,36 @@ fn c_abi_runtime_controller_reports_an_operator_failure() {
 }
 
 #[test]
+fn c_abi_runtime_controller_reads_null_predictions_as_a_failed_operator() {
+    let (controller_id, task, result) = controller_task_result_fixture();
+    let mut result = serde_json::to_value(&result).unwrap();
+    result["predictions"] = serde_json::json!([{"values": [[1.0], [null], [2.0]]}]);
+    let mut state = ControllerStub {
+        result_json: serde_json::to_vec(&result).unwrap(),
+        ..Default::default()
+    };
+    let table = DagMlControllerVTable {
+        abi_version: 2,
+        user_data: (&mut state as *mut ControllerStub).cast::<c_void>(),
+        clone_with: None,
+        describe: None,
+        fit: None,
+        predict: None,
+        invoke: Some(controller_invoke_stub),
+        release_bytes: Some(controller_release_bytes_stub),
+        release: None,
+        destroy: None,
+    };
+    let controller = CAbiRuntimeController::new(controller_id, table).unwrap();
+    let error = controller.invoke(&task).unwrap_err();
+    assert_eq!(error.code(), "operator_failure");
+    assert_eq!(
+        error.context()["error"],
+        "non-finite predictions in 1 of 3 rows"
+    );
+}
+
+#[test]
 fn c_abi_runtime_controller_rejects_unknown_status_codes() {
     let (controller_id, task, _) = controller_task_result_fixture();
     let mut state = ControllerStub::default();

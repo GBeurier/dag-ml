@@ -51,6 +51,20 @@ impl PhaseScope {
             (error, _) => error.outside_cross_validation(),
         }
     }
+
+    /// In a fold, a model with a prediction that is not finite failed as a whole.
+    fn refuse_non_finite_predictions(&self, result: &NodeResult) -> Result<()> {
+        if self.phase != Phase::FitCv || self.fold_id.is_none() {
+            return Ok(());
+        }
+        result.non_finite_predictions().map_or(Ok(()), |summary| {
+            let message = format!(
+                "producer `{}` emitted non-finite prediction values",
+                result.node_id
+            );
+            Err(self.operator_error(DagMlError::operator_failure(message, &summary)))
+        })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -3062,6 +3076,7 @@ impl SequentialScheduler {
                 record_fit_influence_diagnostic(&task, &mut result);
                 normalize_result_prediction_ports(plan, &task, &mut result)?;
                 result.validate_for_task(&task)?;
+                scope.refuse_non_finite_predictions(&result)?;
                 crate::target_domain::validate_domain_result(&result, &task, plan)?;
                 if resources.direct_sample_prediction_only {
                     validate_direct_sample_prediction_result(&task, &result)?;
@@ -3797,6 +3812,7 @@ impl ParallelScheduler {
                                     &mut result,
                                 )?;
                                 result.validate_for_task(&prepared_task.task)?;
+                                task_scope.refuse_non_finite_predictions(&result)?;
                                 Ok((result, elapsed))
                             }));
                         }

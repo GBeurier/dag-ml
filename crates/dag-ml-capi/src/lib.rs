@@ -1720,9 +1720,12 @@ impl CAbiRuntimeController {
         })?;
         dag_ml_core::deserialize_external_contract(raw, result_label, DagMlError::RuntimeValidation)
             .map_err(|error| {
-                DagMlError::RuntimeValidation(format!(
-                "controller invoke returned invalid {result_label} JSON for {task_label}: {error}"
-            ))
+                let message = format!(
+                    "controller invoke returned invalid {result_label} JSON for {task_label}: {error}"
+                );
+                let raw = serde_json::from_str(raw).unwrap_or_default();
+                DagMlError::RuntimeValidation(message)
+                    .caused_by_operator(dag_ml_core::null_predictions(&raw))
             })
     }
 }

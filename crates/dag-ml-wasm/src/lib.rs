@@ -1107,7 +1107,11 @@ impl RuntimeController for JsRuntimeController {
             &result_json,
             "JS controller NodeResult",
             CoreDagMlError::RuntimeValidation,
-        )?;
+        )
+        .map_err(|error| {
+            let raw = serde_json::from_str(&result_json).unwrap_or_default();
+            error.caused_by_operator(dag_ml_core::null_predictions(&raw))
+        })?;
         if let Some(returned_seed) = result.lineage.seed {
             if Some(returned_seed) != task.seed {
                 return Err(CoreDagMlError::RuntimeValidation(format!(

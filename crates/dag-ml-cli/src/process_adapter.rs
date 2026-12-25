@@ -423,10 +423,14 @@ impl PersistentProcessSession {
     ) -> Result<ProcessAdapterResponseFrame, PersistentWorkerFailure> {
         let line = self.read_response_line(controller_id, adapter, timeout)?;
         decode_process_adapter_json(&line, "process adapter response frame").map_err(|reason| {
-            PersistentWorkerFailure::terminal(format!(
-                "controller `{controller_id}` persistent adapter `{}` returned invalid response frame JSON: {reason}",
-                adapter.display()
-            ))
+            let frame: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
+            PersistentWorkerFailure {
+                operator_error: dag_ml_core::null_predictions(&frame["result"]),
+                ..PersistentWorkerFailure::terminal(format!(
+                    "controller `{controller_id}` persistent adapter `{}` returned invalid response frame JSON: {reason}",
+                    adapter.display()
+                ))
+            }
         })
     }
 

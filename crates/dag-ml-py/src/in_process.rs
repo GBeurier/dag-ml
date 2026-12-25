@@ -1791,7 +1791,19 @@ impl RuntimeController for PyOperatorController {
     }
 
     fn invoke(&self, task: &NodeTask) -> Result<NodeResult, CoreDagMlError> {
-        call_py_bridge::<NodeTask, NodeResult>(&self.op_callback, task, "operator")
+        call_python("operator", |py| {
+            let task = to_py_object(py, task)?;
+            let returned = self
+                .op_callback
+                .bind(py)
+                .call1((task,))
+                .map_err(core_error_from_py)?;
+            from_py_object(&returned).map_err(|error| {
+                // A float that is not finite becomes `null`.
+                let raw = depythonize(&returned).unwrap_or_default();
+                error.caused_by_operator(dag_ml_core::null_predictions(&raw))
+            })
+        })
     }
 
     fn invoke_aggregation(
@@ -4640,19 +4652,23 @@ mod tests {
         dsl.to_string()
     }
 
-    /// The operator of the best variant fails in the second fold. The callback
-    /// marks the failure or not.
-    fn search_with_a_failing_callback(marked: bool) -> PyResult<serde_json::Value> {
+    /// The operator of the best variant fails in the second fold. `failure` says
+    /// how.
+    fn search_with_a_failing_callback(failure: &str) -> PyResult<serde_json::Value> {
         Python::initialize();
         Python::attach(|py| {
-            let code = c"def make(inner, marked, OperatorFailure):
+            let code = c"def make(inner, failure, OperatorFailure):
     def callback(task):
         choice = task['variant']['choices']['offset']['label']
         if choice == 'winner' and task['fold_id'] == 'fold:1':
+            if failure == 'not finite':
+                result = inner(task)
+                result['predictions'][0]['values'] = [[float('inf')]]
+                return result
             try:
                 raise ValueError('35 components\\nfor 20 bands')
             except ValueError as error:
-                if marked:
+                if failure == 'marked':
                     raise OperatorFailure(str(error)) from error
                 raise
         return inner(task)
@@ -4663,9 +4679,9 @@ mod tests {
                 changing_cv: true,
                 ..Default::default()
             };
-            let failure = py.get_type::<crate::OperatorFailure>();
+            let class = py.get_type::<crate::OperatorFailure>();
             let inner = Py::new(py, inner)?;
-            let callback = module.getattr("make")?.call1((inner, marked, failure))?;
+            let callback = module.getattr("make")?.call1((inner, failure, class))?;
             let payload = run_cv_refit_in_process(
                 py,
                 &offset_search_dsl(),
@@ -4685,7 +4701,7 @@ mod tests {
 
     #[test]
     fn a_python_operator_failure_leaves_the_variant_out() {
-        let payload = search_with_a_failing_callback(true).unwrap();
+        let payload = search_with_a_failing_callback("marked").unwrap();
         let failed = payload["scores"]["failed_variants"].as_array().unwrap();
         assert_eq!(failed.len(), 1);
         assert_eq!(failed[0]["choices"]["offset"]["label"], "winner");
@@ -4699,11 +4715,17 @@ mod tests {
         let catalog = payload["variant_catalog"].as_array().unwrap();
         let selected = catalog.iter().find(|variant| variant["variant_id"] == *selected);
         assert_eq!(selected.unwrap()["choices"]["offset"]["label"], "last");
+
+        let payload = search_with_a_failing_callback("not finite").unwrap();
+        assert_eq!(
+            payload["scores"]["failed_variants"][0]["error"],
+            "non-finite predictions in 1 of 1 rows, fold 1"
+        );
     }
 
     #[test]
     fn another_python_error_still_stops_the_search() {
-        let error = search_with_a_failing_callback(false).unwrap_err().to_string();
+        let error = search_with_a_failing_callback("not marked").unwrap_err().to_string();
         assert!(error.contains("python callback raised ValueError"), "{error}");
         assert!(error.contains("35 components"), "{error}");
     }

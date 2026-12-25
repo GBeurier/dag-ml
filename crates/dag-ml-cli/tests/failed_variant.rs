@@ -3,10 +3,12 @@
 use std::path::Path;
 use std::process::Command;
 
-#[test]
-fn a_bundle_records_the_variant_that_failed_in_the_adapter() {
-    let output = std::env::temp_dir().join(format!("dagml-failed-variant-{}", std::process::id()));
+/// `expected` is the error of the variant that failed.
+fn check(environment: &str, expected: &str) {
+    let output = format!("dagml-failed-variant-{environment}-{}", std::process::id());
+    let output = std::env::temp_dir().join(output);
     let run = Command::new(env!("CARGO_BIN_EXE_dag-ml-cli"))
+        .env(environment, "1")
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .args([
@@ -43,7 +45,7 @@ fn a_bundle_records_the_variant_that_failed_in_the_adapter() {
     let bundle: serde_json::Value = serde_json::from_str(&bundle).unwrap();
     let failed = bundle["scores"]["failed_variants"].as_array().unwrap();
     assert_eq!(failed.len(), 1);
-    assert_eq!(failed[0]["error"], "ValueError: no trees, fold 1");
+    assert_eq!(failed[0]["error"], expected);
     assert_eq!(failed[0]["choices"]["model_family"]["label"], "rf");
     assert_ne!(bundle["selected_variant_id"], failed[0]["variant_id"]);
     let warnings = bundle["metadata"]["warnings"].as_array().unwrap();
@@ -51,9 +53,22 @@ fn a_bundle_records_the_variant_that_failed_in_the_adapter() {
     let warning = warnings[0].as_str().unwrap();
     assert!(
         warning.starts_with("1 of 2 variants failed and is not in the comparison: ")
-            && warning.ends_with(
-                " (ValueError: no trees, fold 1). The best variant is chosen among the 1 that worked."
-            ),
+            && warning.ends_with(&format!(
+                " ({expected}). The best variant is chosen among the 1 that worked."
+            )),
         "{warning}"
+    );
+}
+
+#[test]
+fn a_bundle_records_the_variant_that_failed_in_the_adapter() {
+    check("RAISES", "ValueError: no trees, fold 1");
+}
+
+#[test]
+fn a_bundle_records_the_variant_with_a_null_prediction() {
+    check(
+        "NOT_FINITE",
+        "non-finite predictions in 1 of 2 rows, fold 1",
     );
 }

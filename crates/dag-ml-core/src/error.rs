@@ -247,6 +247,16 @@ impl DagMlError {
         }
     }
 
+    /// The same error as a failure of the operator, when `error` gives its cause.
+    pub fn caused_by_operator(self, error: Option<String>) -> Self {
+        match (self, error) {
+            (Self::RuntimeValidation(message), Some(error)) => {
+                Self::operator_failure(message, &error)
+            }
+            (other, _) => other,
+        }
+    }
+
     /// Outside cross-validation there is no comparison to go on with.
     pub(crate) fn outside_cross_validation(self) -> Self {
         match self {

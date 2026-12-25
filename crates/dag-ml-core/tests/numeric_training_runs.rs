@@ -376,13 +376,16 @@ impl Operator {
                 .into_iter()
                 .filter(|id| self.world.y.contains_key(id))
                 .collect::<Vec<_>>();
-            let values = ids
+            let mut values = ids
                 .iter()
                 .map(|id| match params.contains_key("perfect") {
                     true => vec![self.target(id)],
                     false => vec![predict(&design(&rows[id]))],
                 })
                 .collect::<Vec<_>>();
+            if params.get("not_finite_in") == Some(&json!(place)) {
+                values[0][0] = f64::NAN;
+            }
             let name = format!("{partition:?}");
             self.lab.predictions.lock().unwrap().insert(
                 (scope.clone(), name.clone()),
@@ -1174,6 +1177,33 @@ fn a_variant_that_fails_in_a_fold_is_left_out_as_a_whole() {
         payload["selected_refit_variant_ids"],
         expected["selected_refit_variant_ids"]
     );
+}
+
+/// One prediction of four is not finite. The three others give no score.
+#[test]
+fn a_variant_with_a_prediction_that_is_not_finite_is_left_out() {
+    let bad = |place: &str| json!({"columns": [0], "perfect": true, "not_finite_in": place});
+    let good = json!({"columns": [1]});
+    let (_, payload) = execute(&grid(&[bad("fold1"), good.clone()]), &World::new(), 1).unwrap();
+    let failed = payload["scores"]["failed_variants"].as_array().unwrap();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(
+        failed[0]["error"],
+        "non-finite predictions in 1 of 4 rows, fold 1"
+    );
+    for report in payload["scores"]["reports"].as_array().unwrap() {
+        assert_ne!(report["variant_id"], failed[0]["variant_id"]);
+    }
+    // One variant, or a refit, stops as before.
+    for variants in [vec![bad("fold1")], vec![bad("full"), good]] {
+        let error = execute(&grid(&variants), &World::new(), 1).err().unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("emitted non-finite prediction values"),
+            "{error}"
+        );
+    }
 }
 
 #[test]

@@ -1273,7 +1273,48 @@ pub struct NodeResult {
     pub lineage: LineageRecord,
 }
 
+fn non_finite_rows(mut blocks: impl Iterator<Item = (usize, usize)>) -> Option<String> {
+    let (bad, rows) = blocks.find(|(bad, _)| *bad > 0)?;
+    Some(format!("non-finite predictions in {bad} of {rows} rows"))
+}
+
+/// The error of a model whose `NodeResult` in JSON has a `null` prediction: hosts
+/// write a value that is not finite this way.
+pub fn null_predictions(result: &serde_json::Value) -> Option<String> {
+    let lists = [
+        "predictions",
+        "classification_probabilities",
+        "observation_predictions",
+        "aggregated_predictions",
+    ];
+    let blocks = lists.iter().filter_map(|list| result[list].as_array());
+    let blocks = blocks
+        .flatten()
+        .filter_map(|block| block["values"].as_array());
+    non_finite_rows(blocks.map(|rows| {
+        let cells = rows.iter().filter_map(serde_json::Value::as_array);
+        let bad = cells.filter(|row| row.iter().any(serde_json::Value::is_null));
+        (bad.count(), rows.len())
+    }))
+}
+
 impl NodeResult {
+    /// The error of a model with a prediction that is not finite.
+    pub(crate) fn non_finite_predictions(&self) -> Option<String> {
+        let points = self.predictions.iter().map(|block| &block.values);
+        let probabilities = self.classification_probabilities.iter();
+        let observations = self.observation_predictions.iter();
+        let aggregated = self.aggregated_predictions.iter();
+        let blocks = points
+            .chain(probabilities.map(|block| &block.values))
+            .chain(observations.map(|block| &block.values))
+            .chain(aggregated.map(|block| &block.values));
+        non_finite_rows(blocks.map(|rows| {
+            let bad = rows.iter().filter(|row| !row.iter().all(|v| v.is_finite()));
+            (bad.count(), rows.len())
+        }))
+    }
+
     /// Whether `partition` trains on or scores its rows (train, train-pool, validation).
     fn scores_partition(partition: &PredictionPartition) -> bool {
         matches!(
