@@ -321,7 +321,7 @@
     },
     {
       "path": "parity/training/tests/test_training_contracts.py",
-      "sha256": "1eb647be2e1175feeb98ffde7a7a591cc1c8d9c6708bdb0207fd953add986e1f",
+      "sha256": "a3b5643136ae4d5fc0e81487b4a4e6c62435c83f4078bbaeb141de40dcd1228f",
       "kind": "test"
     }
   ],
@@ -394,5 +394,5 @@
     "d2_no_refit_without_refit_support",
     "d2_no_refit_missing_portable_oof_payload"
   ],
-  "pack_checksum": "bec4fb15aa811ec04aba1e1c7c5aa7bdcf47e1bf33ef7351d71a385b12614b41"
+  "pack_checksum": "91cbd2f3e71c66b11a59a873e72e5a3a1e0b5c7080ce3a0e2f2869313b935801"
 }

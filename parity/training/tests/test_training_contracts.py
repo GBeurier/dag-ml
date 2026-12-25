@@ -1755,11 +1755,16 @@ def test_portable_package_rejects_integer_tokens_deserialized_as_f64_scores() ->
 
 
 # The host HPO capture and the independent procedure-only fixtures have
-# dedicated consumers in host_hpo_capture.rs and procedure_only_refit.rs.
+# dedicated consumers in host_hpo_capture.rs and procedure_only_refit.rs. The
+# recipes of a training request are written by hand for dsl_training_request.rs.
 EXTERNALLY_OWNED_FIXTURES = {
     "host_hpo_capture.v1.json",
     "explicit_phase_chart_recipe.v1.json",
     "initial_full_refit_procedure_record.v1.json",  # generate_initial_refit_procedure_fixture.py
+    "dsl_training_controllers.v1.json",
+    "dsl_training_data.v1.json",
+    "dsl_training_recipe.v1.json",
+    "dsl_training_recipe_refusals.v1.json",
 }
 
 
