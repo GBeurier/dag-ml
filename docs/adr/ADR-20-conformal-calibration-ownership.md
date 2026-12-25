@@ -158,6 +158,14 @@ Python array APIs share these rules.
   infinite and sort after finite widths for the median. Existing W0
   summaries retain their separate all-finite reporting requirement.
 
+- Class sets use the total probability of the classes that are strictly more
+  probable than a class as its score (Romano, Sesia and Candes 2020, without
+  their random draw). A set holds the classes whose score is at most the
+  radius. Tied classes enter together, and the most probable class is always
+  in the set, so a set can cover more than asked but is never empty.
+- Observed coverage of repeated rows counts units: a unit is covered when all
+  its rows are. This is the event that calibration by unit promises.
+
 Qualification includes independent exact ranks on either side of rounding
 boundaries, noncontiguous unequal strata, simultaneous misses, unseen keys,
 small strata and rejection of permuted retained scores. The existing W0

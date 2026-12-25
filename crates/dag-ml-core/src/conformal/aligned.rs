@@ -11,6 +11,8 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 use super::{
     calibrated_radius, checked_finite, conformal_order_statistic, conformal_sample_count,
     normalized_zero, validate_conformal_coverages, validate_finite_matrix, ConformalError,
@@ -19,7 +21,7 @@ use super::{
 };
 
 /// Nonconformity scores in calibration row order, with one radius per coverage.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CalibrationScores {
     pub scores: Vec<f64>,
     pub radii: Vec<ConformalRadius>,
@@ -103,19 +105,30 @@ fn calibrate_rows(
             actual: target_count,
         });
     }
-    validate_conformal_coverages(coverages)?;
-    if let Some(keys) = group_keys {
-        validate_group_keys(keys, truth.len())?;
-    }
-    if let Some(keys) = unit_keys {
-        validate_unit_keys(keys, truth.len())?;
-    }
-
     let scores = truth
         .iter()
         .zip(points)
         .map(|(truth, points)| row_score(truth, points))
         .collect::<Result<Vec<_>, _>>()?;
+    calibrate_scores(&scores, coverages, group_keys, unit_keys)
+}
+
+/// Calibrate like [`calibrate_units`] from one non-negative score per row, such
+/// as the [`class_scores`] of the observed classes.
+pub fn calibrate_scores(
+    scores: &[f64],
+    coverages: &[f64],
+    group_keys: Option<&[String]>,
+    unit_keys: Option<&[String]>,
+) -> Result<AlignedCalibration, ConformalError> {
+    validate_scores(scores)?;
+    validate_conformal_coverages(coverages)?;
+    if let Some(keys) = group_keys {
+        validate_group_keys(keys, scores.len())?;
+    }
+    if let Some(keys) = unit_keys {
+        validate_unit_keys(keys, scores.len())?;
+    }
 
     let mut group_rows = BTreeMap::<&str, Vec<usize>>::new();
     for (row, key) in group_keys.unwrap_or_default().iter().enumerate() {
@@ -136,6 +149,48 @@ fn calibrate_rows(
         all: calibrated(&mut (0..scores.len()))?,
         groups,
     })
+}
+
+/// Total probability of the classes that are strictly more probable than each class.
+///
+/// This is the score of the adaptive prediction sets of Romano, Sesia and Candes
+/// (2020), without their random draw at the last class. It depends only on the row
+/// and the class, so split calibration keeps its coverage. Classes of equal
+/// probability share one score, and the most probable class has score 0: a set is
+/// never empty and does not depend on the order of the classes.
+pub fn class_scores(probabilities: &[Vec<f64>]) -> Result<Vec<Vec<f64>>, ConformalError> {
+    validate_finite_matrix(probabilities, "class probabilities", false)?;
+    let mut scores = Vec::with_capacity(probabilities.len());
+    for (row, values) in probabilities.iter().enumerate() {
+        if let Some(class) = values.iter().position(|p| !(0.0..=1.0).contains(p)) {
+            return Err(ConformalError::InvalidProbability { row, class });
+        }
+        // A tie leaves both classes out of each other's sum.
+        let mass = |class: &f64| {
+            let above = values.iter().filter(|p| *p > class);
+            above.fold(0.0, |total, p| total + p)
+        };
+        scores.push(values.iter().map(mass).collect());
+    }
+    Ok(scores)
+}
+
+/// Classes of each row whose [`class_scores`] are at most its radius.
+///
+/// `radius` and `groups` have the rules of [`apply`]. An unbounded radius gives
+/// every class.
+pub fn class_sets(
+    probabilities: &[Vec<f64>],
+    radius: ConformalRadius,
+    groups: Option<(&[String], &BTreeMap<String, ConformalRadius>)>,
+) -> Result<Vec<Vec<bool>>, ConformalError> {
+    let radii = row_radii(probabilities.len(), radius, groups)?;
+    let set = |(scores, radius): (&Vec<f64>, _)| match radius {
+        ConformalRadius::Finite(radius) => scores.iter().map(|s| *s <= radius).collect(),
+        ConformalRadius::Unbounded => vec![true; scores.len()],
+    };
+    let scores = class_scores(probabilities)?;
+    Ok(scores.iter().zip(radii).map(set).collect())
 }
 
 /// Largest score of each unit, in the order of its first row.
@@ -163,6 +218,12 @@ pub fn score_quantiles(
     scores: &[f64],
     coverages: &[f64],
 ) -> Result<Vec<Option<f64>>, ConformalError> {
+    validate_scores(scores)?;
+    validate_conformal_coverages(coverages)?;
+    validated_score_quantiles(scores, coverages)
+}
+
+fn validate_scores(scores: &[f64]) -> Result<(), ConformalError> {
     const SCORES: &str = "scores";
     if scores.is_empty() {
         return Err(ConformalError::EmptyMatrix { matrix: SCORES });
@@ -176,8 +237,7 @@ pub fn score_quantiles(
             });
         }
     }
-    validate_conformal_coverages(coverages)?;
-    validated_score_quantiles(scores, coverages)
+    Ok(())
 }
 
 /// Apply binary64 `point - radius` and `point + radius` at one coverage.
@@ -198,48 +258,55 @@ pub fn apply(
         validate_finite_matrix(points, "point predictions", false)?;
     }
     validate_conformal_coverages(&[coverage])?;
+    let cells = points
+        .iter()
+        .zip(row_radii(points.len(), radius, groups)?)
+        .map(|(points, radius)| {
+            points
+                .iter()
+                .map(|point| interval_cell(*point, radius))
+                .collect()
+        })
+        .collect();
+    Ok(RegressionConformalInterval { coverage, cells })
+}
+
+/// Radius of each row: the shared one, or the one of its group.
+fn row_radii(
+    row_count: usize,
+    radius: ConformalRadius,
+    groups: Option<(&[String], &BTreeMap<String, ConformalRadius>)>,
+) -> Result<Vec<ConformalRadius>, ConformalError> {
     if !is_valid_radius(radius) {
         return Err(ConformalError::InvalidRadius {
             coverage_index: 0,
             radius_index: 0,
         });
     }
-    if let Some((keys, radii)) = groups {
-        validate_group_keys(keys, points.len())?;
-        if let Some((group, _)) = radii.iter().find(|(_, radius)| !is_valid_radius(**radius)) {
-            return Err(ConformalError::InvalidGroupRadius {
-                group: group.clone(),
-            });
-        }
+    let Some((keys, radii)) = groups else {
+        return Ok(vec![radius; row_count]);
+    };
+    validate_group_keys(keys, row_count)?;
+    if let Some((group, _)) = radii.iter().find(|(_, radius)| !is_valid_radius(**radius)) {
+        return Err(ConformalError::InvalidGroupRadius {
+            group: group.clone(),
+        });
     }
-
-    let cells = points
-        .iter()
+    keys.iter()
         .enumerate()
-        .map(|(row, points)| {
-            let radius = match groups {
-                None => radius,
-                Some((keys, radii)) => {
-                    *radii
-                        .get(&keys[row])
-                        .ok_or_else(|| ConformalError::UnknownGroup {
-                            row,
-                            group: keys[row].clone(),
-                        })?
-                }
+        .map(|(row, group)| {
+            let unknown = || ConformalError::UnknownGroup {
+                row,
+                group: group.clone(),
             };
-            Ok(points
-                .iter()
-                .map(|point| interval_cell(*point, radius))
-                .collect::<Vec<_>>())
+            radii.get(group).copied().ok_or_else(unknown)
         })
-        .collect::<Result<Vec<_>, ConformalError>>()?;
-    Ok(RegressionConformalInterval { coverage, cells })
+        .collect()
 }
 
 /// Row coverage and cell diagnostics of one physical-sample interval.
 /// A missing width or score denotes an unbounded statistic.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct AlignedMetrics {
     pub observed_coverage: f64,
     pub coverage_gap: f64,
@@ -291,6 +358,32 @@ pub fn evaluate(
         n_missed_below: evidence.below,
         n_missed_above: evidence.above,
     })
+}
+
+/// Whether every target of each row is inside its cell, for shapes that [`evaluate`] accepts.
+pub fn covered_rows(truth: &[Vec<f64>], interval: &RegressionConformalInterval) -> Vec<bool> {
+    let inside = |(value, cell): (&f64, &RegressionIntervalCell)| match cell {
+        RegressionIntervalCell::Finite { lower, upper } => (lower..=upper).contains(&value),
+        RegressionIntervalCell::Unbounded => true,
+    };
+    let row = |(values, cells): (&Vec<f64>, &Vec<_>)| values.iter().zip(cells).all(inside);
+    truth.iter().zip(&interval.cells).map(row).collect()
+}
+
+/// Number of units whose rows are all covered, and number of units.
+///
+/// This is what [`calibrate_units`] promises: repeated scans of one specimen
+/// count once.
+pub fn covered_units(
+    covered: &[bool],
+    unit_keys: &[String],
+) -> Result<(usize, usize), ConformalError> {
+    validate_unit_keys(unit_keys, covered.len())?;
+    let mut units = BTreeMap::<&str, bool>::new();
+    for (key, covered) in unit_keys.iter().zip(covered) {
+        *units.entry(key).or_insert(true) &= covered;
+    }
+    Ok((units.values().filter(|kept| **kept).count(), units.len()))
 }
 
 /// Largest absolute residual of one row, or its only residual for one target.
@@ -522,6 +615,94 @@ mod tests {
             refused(&keys(&["a", "a", "", "b", "c", "c"])),
             ConformalError::EmptyUnitKey { row: 2 }
         );
+    }
+
+    #[test]
+    fn class_sets_keep_the_classes_before_the_calibrated_mass() {
+        // Sorted masses before each class: 0, 0.5, 0.75 in row 0. Rows 1 and 2 hold ties.
+        let probabilities = [
+            vec![0.25, 0.5, 0.25],
+            vec![0.125, 0.4375, 0.4375],
+            vec![0.0, 1.0, 0.0],
+        ];
+        let scores = class_scores(&probabilities).unwrap();
+        assert_eq!(
+            scores,
+            [
+                vec![0.5, 0.0, 0.5],
+                vec![0.875, 0.0, 0.0],
+                vec![1.0, 0.0, 1.0]
+            ]
+        );
+        // Scores of the observed classes: 0.5, 0.875 and 0. Rank 2 of 3 at 0.5, 3 at 0.75, 4 at 0.9.
+        let observed = [scores[0][2], scores[1][0], scores[2][1]];
+        let result = calibrate_scores(&observed, &[0.5, 0.75, 0.9], None, None).unwrap();
+        assert_eq!(result.all.radii, [Finite(0.5), Finite(0.875), Unbounded]);
+
+        let set = |radius| class_sets(&probabilities, radius, None).unwrap();
+        assert_eq!(
+            set(Finite(0.5)),
+            [
+                [true, true, true],
+                [false, true, true],
+                [false, true, false]
+            ]
+        );
+        assert_eq!(
+            set(Finite(0.0)),
+            [
+                [false, true, false],
+                [false, true, true],
+                [false, true, false]
+            ]
+        );
+        assert_eq!(set(Unbounded), [[true; 3]; 3]);
+        assert_eq!(
+            class_scores(&[vec![0.5, 1.5]]),
+            Err(ConformalError::InvalidProbability { row: 0, class: 1 })
+        );
+        let radii = BTreeMap::from([("a".to_owned(), Finite(0.0))]);
+        assert!(matches!(
+            class_sets(
+                &probabilities,
+                Unbounded,
+                Some((&keys(&["a", "a", "b"]), &radii))
+            ),
+            Err(ConformalError::UnknownGroup { row: 2, .. })
+        ));
+    }
+
+    #[test]
+    fn a_unit_is_covered_when_all_its_rows_are() {
+        let truth = [vec![0.0, 1.0], vec![0.0, 1.5], vec![-1.0, 0.0]];
+        let interval = apply(&vec![vec![0.0; 2]; 3], 0.5, Finite(1.0), None).unwrap();
+        let covered = covered_rows(&truth, &interval);
+        assert_eq!(covered, [true, false, true]);
+        let units = |names: &[&str]| covered_units(&covered, &keys(names));
+        assert_eq!(units(&["a", "a", "b"]), Ok((1, 2)));
+        assert_eq!(units(&["a", "b", "a"]), Ok((1, 2)));
+        assert_eq!(units(&["a", "b", "c"]), Ok((2, 3)));
+        assert!(units(&["a"]).is_err());
+    }
+
+    #[test]
+    fn the_smallest_calibration_size_has_a_finite_radius() {
+        use super::super::minimum_conformal_sample_count as minimum;
+        // A binary64 quotient 0.9 / (1 - 0.9) would give 10.
+        for (coverage, count) in [
+            (0.1, 1),
+            (0.5, 1),
+            (0.8, 4),
+            (0.9, 9),
+            (0.95, 19),
+            (0.999, 999),
+        ] {
+            assert_eq!(minimum(coverage), Ok(count), "{coverage}");
+            let radii = |n| score_quantiles(&vec![1.0; n], &[coverage]).unwrap();
+            assert_eq!(radii(count as usize), [Some(1.0)]);
+            assert!(count == 1 || radii(count as usize - 1) == [None]);
+        }
+        assert!(minimum(1.0).is_err());
     }
 
     #[test]

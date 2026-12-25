@@ -249,6 +249,9 @@ pub enum ConformalError {
 
     #[error("radius of group {group:?} must be finite and non-negative")]
     InvalidGroupRadius { group: String },
+
+    #[error("class probability at row {row}, class {class} must be between 0 and 1")]
+    InvalidProbability { row: usize, class: usize },
 }
 
 /// Validate a non-empty, strictly increasing list of finite binary64 coverages.
@@ -309,6 +312,23 @@ pub fn finite_sample_conformal_rank(
     u64::try_from(rank).map_err(|_| ConformalError::ArithmeticOverflow {
         operation: "finite-sample rank result",
     })
+}
+
+/// Smallest number of calibration units whose rank gives a finite radius.
+///
+/// The rank `ceil((n + 1) * coverage)` is at most `n` from this count on: 9 for
+/// 0.9 and 19 for 0.95.
+pub fn minimum_conformal_sample_count(coverage: f64) -> Result<u64, ConformalError> {
+    let (mut low, mut high) = (1, MAX_CONFORMAL_SAMPLE_COUNT);
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if finite_sample_conformal_rank(middle, coverage)? <= middle {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    Ok(low)
 }
 
 /// Calibrate split absolute-residual radii for every requested coverage.

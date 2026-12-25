@@ -490,7 +490,12 @@ is infinite, and so are the widths and scores that need it. `unit_keys` names
 the specimen of each row. Its rows, such as repeated scans, then give one score,
 the largest, and the rank counts specimens. The
 general score quantile accepts signed scores. Absolute residual radii
-remain non-negative. See [ADR-20](docs/adr/ADR-20-conformal-calibration-ownership.md).
+remain non-negative. `calibrate_scores` calibrates any non-negative row score.
+With `class_scores` and `class_sets` it gives prediction sets of classes, whose
+score is the total probability of the more probable classes. `covered_rows` and
+`covered_units` measure the coverage of whole specimens, and
+`minimum_conformal_sample_count` gives the smallest calibration with a finite
+radius. See [ADR-20](docs/adr/ADR-20-conformal-calibration-ownership.md).
 
 ### Class decisions of the folds
 
