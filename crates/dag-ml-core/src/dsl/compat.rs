@@ -522,15 +522,10 @@ impl CompatDslLowerer {
                         path,
                     )?)]);
                 }
-                if let Some(operator) = object.get("exclude") {
-                    return Ok(vec![PipelineDslStep::Exclude(self.compat_operator_step(
-                        Some(object),
-                        "exclude",
-                        operator,
-                        None,
-                        None,
-                        path,
-                    )?)]);
+                if object.contains_key("exclude") {
+                    return Ok(vec![PipelineDslStep::Exclude(
+                        self.lower_exclude_step(object, path)?,
+                    )]);
                 }
                 if let Some(operator) = object.get("filter") {
                     return Ok(vec![PipelineDslStep::Filter(self.compat_operator_step(

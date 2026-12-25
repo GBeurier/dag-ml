@@ -37,6 +37,7 @@ pub(crate) use crate::relation::EntityUnitLevel;
 mod alias;
 mod compat;
 mod compat_branch;
+mod compat_exclude;
 mod compat_helpers;
 mod compat_residual;
 mod compiler;
@@ -50,6 +51,7 @@ mod types;
 // points, `fan_out_data_aware_branches`, and the schema/metadata constants) and
 // are re-exported publicly so `pub use dsl::*` in `lib.rs` resolves identically.
 pub use compat_branch::{ROW_MARK_FLAGGED, ROW_MARK_KEPT};
+pub use compat_exclude::*;
 pub use compiler::*;
 pub use fanout::*;
 pub use training_request::*;

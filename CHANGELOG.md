@@ -258,6 +258,14 @@ node with the whole list as its operator. A canonical step
 `{"kind": "feature_augmentation", "operator": ...}` keeps this meaning.
 `concat_transform` accepts `{"operations": [...]}` and a single operator.
 
+### Several filters in `exclude`
+
+`{"exclude": [A, B], "mode": "any"}` is one node: its operator is the first filter, and its
+parameter `combined_filters_v1` (`CombinedFilters`) holds the mode and the others. Each one
+goes to the owner of the operators with its own parameters. The controller fits every filter
+on the rows that enter the node and joins their marks with `FilterMode::join`. `mode` beside
+one filter is accepted and changes nothing; it was given to the filter as a parameter.
+
 ### Tied trials of a native search
 
 A native search whose best score is reached by several trials now finishes and

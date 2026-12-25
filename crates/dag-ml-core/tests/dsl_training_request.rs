@@ -2372,6 +2372,94 @@ fn the_contract_fixtures_compile_or_refuse_as_declared() {
     }
 }
 
+/// Several filters of `exclude` are one node. Each filter goes to the owner of
+/// the operators with its own parameters.
+#[test]
+fn several_filters_of_an_exclude_are_one_node() {
+    let mut spec = HostControllerSpec::new("controller:toy.rows", "1", NodeKind::Exclude);
+    spec.operator_selectors = vec![OperatorSelector {
+        refs: BTreeSet::from(["toy:tall".into(), "toy:short".into()]),
+        ..OperatorSelector::default()
+    }];
+    let mut manifests = manifests();
+    manifests.push(spec.derive().unwrap());
+    let nodes = |exclude: &str| {
+        let dsl = format!(r#"[{{{exclude}}}, {{"model": {{"class": "toy:ridge"}}}}]"#);
+        let mut seen = Vec::new();
+        compile_training_request_with(
+            &recipe(&dsl, r#""seed":null"#),
+            &manifests,
+            &facts(),
+            &mut |binding| {
+                if binding.kind == NodeKind::Exclude {
+                    seen.push((binding.path.to_string(), binding.operator.clone()));
+                    binding.params.insert("typed".into(), json!(true));
+                }
+                Ok(())
+            },
+        )
+        .map(|request| (request.graph.nodes[0].clone(), seen))
+    };
+    let two = r#""exclude": ["toy:tall", {"class": "toy:short", "params": {"limit": 2}}]"#;
+    for (options, mode) in [
+        ("", "any"),
+        (r#", "mode": "any""#, "any"),
+        (r#", "mode": "all""#, "all"),
+    ] {
+        let (node, seen) = nodes(&format!("{two}{options}")).unwrap();
+        assert_eq!(node.operator, Some(json!("toy:tall")));
+        assert_eq!(
+            json!(node.params),
+            json!({"method_id": "tall", "typed": true, "combined_filters_v1": {"mode": mode, "filters": [
+                {"operator": "toy:short", "params": {"method_id": "short", "limit": 2, "typed": true}}
+            ]}})
+        );
+        assert_eq!(seen.len(), 2);
+        assert!(seen[1].0.ends_with("steps[0].exclude[1]"), "{}", seen[1].0);
+    }
+    // One filter in a list, or beside a mode, is the filter alone.
+    let alone = nodes(r#""exclude": "toy:tall""#).unwrap().0;
+    for one in [
+        r#""exclude": ["toy:tall"]"#,
+        r#""exclude": "toy:tall", "mode": "all""#,
+    ] {
+        assert_eq!(nodes(one).unwrap().0, alone);
+    }
+    for (exclude, message) in [
+        (r#""exclude": []"#.to_string(), "at least one filter"),
+        (
+            format!(r#"{two}, "mode": "most""#),
+            "`mode` must be `any` or `all`",
+        ),
+        (
+            format!(r#"{two}, "params": {{"limit": 1}}"#),
+            "beside its class",
+        ),
+    ] {
+        let error = nodes(&exclude).unwrap_err().to_string();
+        assert!(error.contains(message), "{error}");
+    }
+}
+
+#[test]
+fn several_filters_remove_the_rows_that_one_or_every_filter_flags() {
+    let masks = [
+        [true, true, false, false],
+        [true, false, true, false],
+        [true, true, true, false],
+    ];
+    for (mode, expected) in [
+        (FilterMode::Any, [true, false, false, false]),
+        (FilterMode::All, [true, true, true, false]),
+    ] {
+        let mut keep = masks[0];
+        for other in &masks[1..] {
+            mode.join(&mut keep, other);
+        }
+        assert_eq!(keep, expected);
+    }
+}
+
 /// The toy controllers with two filters that mark rows from X and store their
 /// state, one that needs y, one without a stored state, and the join of rows.
 fn row_manifests() -> Vec<ControllerManifest> {

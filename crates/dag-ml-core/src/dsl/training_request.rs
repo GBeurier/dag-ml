@@ -947,7 +947,6 @@ fn for_each_operator(
             PipelineDslStep::Transform(step)
             | PipelineDslStep::YTransform(step)
             | PipelineDslStep::Tag(step)
-            | PipelineDslStep::Exclude(step)
             | PipelineDslStep::Filter(step)
             | PipelineDslStep::SampleFilter(step)
             | PipelineDslStep::Augmentation(step)
@@ -959,6 +958,27 @@ fn for_each_operator(
             | PipelineDslStep::Chart(step) => {
                 let kind = kind.ok_or_else(|| invalid("an operator step has no node kind"))?;
                 visit(&path, kind, parts(step))?;
+            }
+            PipelineDslStep::Exclude(step) => {
+                let combined = CombinedFilters::of(&step.params)?;
+                step.params.remove(COMBINED_FILTERS_PARAM);
+                visit(&path, NodeKind::Exclude, parts(step))?;
+                if let Some(mut combined) = combined {
+                    for (index, filter) in combined.filters.iter_mut().enumerate() {
+                        visit(
+                            &format!("{path}.exclude[{}]", index + 1),
+                            NodeKind::Exclude,
+                            OperatorParts {
+                                operator: &mut filter.operator,
+                                params: &mut filter.params,
+                                shape: None,
+                                inferred: false,
+                            },
+                        )?;
+                    }
+                    step.params
+                        .insert(COMBINED_FILTERS_PARAM.into(), serde_json::json!(combined));
+                }
             }
             PipelineDslStep::MergeModel(step) => visit(
                 &path,
