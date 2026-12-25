@@ -2,6 +2,16 @@
 
 ## [0.13.0] - Unreleased
 
+### Names of samples
+
+**Breaking:** the name of a sample, observation, group, repetition or target is any
+text of 1 to 128 characters, not blank, without control characters: `Blé dur 12`,
+`Lot 1 é/1`. It is compared byte for byte and never changed, so `Lot 1` and `Lot 1 `
+are two names. The IDs of nodes, folds, controllers, variants, runs and artifacts
+keep the letters of ASCII, digits, `_`, `-`, `.` and `:`. The JSON schemas say the
+same, with the aggregation schemas of versions 1 and 2. Version 0.12 refuses an
+archive with a new name; names that were valid keep their bytes and fingerprints.
+
 ### Cross-validation and refit
 
 Data edges now carry the separately attested external test cohort through
