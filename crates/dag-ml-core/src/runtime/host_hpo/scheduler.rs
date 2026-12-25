@@ -196,6 +196,7 @@ impl SequentialScheduler {
                 status = HostHpoSearchStatus::Cancelled;
             }
         }
+        let mut operator_failure = None;
         for trial_index in history_len..request.trial_budget {
             if status == HostHpoSearchStatus::Cancelled {
                 break;
@@ -352,6 +353,14 @@ impl SequentialScheduler {
                         realization::FailureStage::Evaluation,
                         error,
                     );
+                    let continues = matches!(error, DagMlError::OperatorFailure { .. });
+                    status = if !continues {
+                        HostHpoSearchStatus::Failed
+                    } else if trial_index + 1 == request.trial_budget {
+                        HostHpoSearchStatus::Completed
+                    } else {
+                        HostHpoSearchStatus::Running
+                    };
                     if let (Some(checkpoint), Some((_, progress))) = (&mut checkpoint, &mut durable)
                     {
                         let mut prepared = checkpoint.clone();
@@ -364,12 +373,22 @@ impl SequentialScheduler {
                                 .generated_view_manifest_on_failure()?,
                         });
                         prepared.seal()?;
-                        progress.prepare_terminal(&prepared, HostHpoSearchStatus::Failed)?;
+                        progress.prepare_terminal(&prepared, status)?;
                         proposals.fail(trial_index, &error.to_string())?;
                         *checkpoint = prepared;
-                        progress.checkpoint(checkpoint, HostHpoSearchStatus::Failed)?;
+                        if !progress.checkpoint(checkpoint, status)?
+                            && status == HostHpoSearchStatus::Running
+                        {
+                            status = HostHpoSearchStatus::Cancelled;
+                        }
+                    } else if continues {
+                        proposals.fail(trial_index, &error.to_string())?;
                     }
-                    return Err(error);
+                    if !continues {
+                        return Err(error);
+                    }
+                    operator_failure.get_or_insert(error);
+                    continue;
                 }
             };
             if let HostHpoEvaluation::Pruned(evidence) = evaluated {
@@ -443,6 +462,10 @@ impl SequentialScheduler {
             }
         }
         if candidates.is_empty() {
+            if let Some(error) = operator_failure.filter(|_| status != HostHpoSearchStatus::Cancelled)
+            {
+                return Err(error);
+            }
             return Ok(HostHpoSearchOutcome {
                 result: None,
                 status,
@@ -690,6 +713,7 @@ impl SequentialScheduler {
                 status = HostHpoSearchStatus::Cancelled;
             }
         }
+        let mut operator_failure = None;
         while next < request.trial_budget && status == HostHpoSearchStatus::Running {
             let phase = request.phase_index(next);
             let mut pending = Vec::new();
@@ -915,7 +939,11 @@ impl SequentialScheduler {
                         error,
                     )
                 });
-                let trial_status = if evaluated.is_err() || first_error.is_some() {
+                let continues = matches!(
+                    evaluated,
+                    Ok(_) | Err(DagMlError::OperatorFailure { .. })
+                );
+                let trial_status = if !continues || first_error.is_some() {
                     HostHpoSearchStatus::Failed
                 } else if trial_index + 1 == request.trial_budget {
                     HostHpoSearchStatus::Completed
@@ -967,9 +995,12 @@ impl SequentialScheduler {
                     }
                     Err(error) => {
                         proposals.fail(trial_index, &error.to_string())?;
-                        if first_error.is_none() {
-                            first_error = Some(error);
-                        }
+                        let first = if continues {
+                            &mut operator_failure
+                        } else {
+                            &mut first_error
+                        };
+                        first.get_or_insert(error);
                     }
                 }
                 checkpoint = prospective;
@@ -1001,6 +1032,10 @@ impl SequentialScheduler {
             }
         }
         if candidates.is_empty() {
+            if let Some(error) = operator_failure.filter(|_| status != HostHpoSearchStatus::Cancelled)
+            {
+                return Err(error);
+            }
             return Ok(HostHpoSearchOutcome {
                 result: None,
                 status,

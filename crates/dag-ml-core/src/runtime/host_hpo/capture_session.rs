@@ -599,6 +599,8 @@ impl HostHpoProposalSource for HostHpoCaptureBridge<'_, '_> {
         stage: realization::FailureStage,
         error: DagMlError,
     ) -> DagMlError {
+        // A captured search stops at its first failed trial.
+        let error = error.outside_cross_validation();
         self.session
             .stage_failure(trial_index, stage, &error, stage_consumption(stage), None);
         error

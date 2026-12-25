@@ -502,6 +502,7 @@ impl HostHpoProgress for DurableHostProgress {
     }
 }
 
+/// `fail_second` stops the search in its second trial.
 pub(super) fn durable_host_fixture(
     fail_second: bool,
 ) -> (
@@ -510,9 +511,24 @@ pub(super) fn durable_host_fixture(
     InMemoryDataProvider,
     HostHpoSearchRequest,
 ) {
+    failing_host_fixture(if fail_second { &[1] } else { &[] }, |message| {
+        DagMlError::RuntimeValidation(message)
+    })
+}
+
+fn failing_host_fixture(
+    failing: &'static [u32],
+    error: fn(String) -> DagMlError,
+) -> (
+    ExecutionPlan,
+    RuntimeControllerRegistry,
+    InMemoryDataProvider,
+    HostHpoSearchRequest,
+) {
     struct Model {
         inner: VariantScoringController,
-        fail_second: bool,
+        failing: &'static [u32],
+        error: fn(String) -> DagMlError,
     }
     impl RuntimeController for Model {
         fn controller_id(&self) -> &ControllerId {
@@ -520,15 +536,12 @@ pub(super) fn durable_host_fixture(
         }
         fn invoke(&self, task: &NodeTask) -> Result<NodeResult> {
             assert_eq!(task.phase, Phase::FitCv, "search cannot refit");
-            if self.fail_second
-                && task
-                    .variant_id
-                    .as_ref()
-                    .is_some_and(|id| id.as_str() == "host_hpo:trial:0000000001")
-            {
-                return Err(DagMlError::RuntimeValidation(
-                    "deliberate second trial failure".into(),
-                ));
+            let variant = task.variant_id.as_ref().unwrap().as_str();
+            for index in self.failing {
+                if variant == format!("host_hpo:trial:{index:010}") {
+                    let place = ["first", "second", "third"][*index as usize];
+                    return Err((self.error)(format!("deliberate {place} trial failure")));
+                }
             }
             self.inner.invoke(task)
         }
@@ -557,7 +570,8 @@ pub(super) fn durable_host_fixture(
                 handle: 2,
                 emit_targets: true,
             },
-            fail_second,
+            failing,
+            error,
         }))
         .unwrap();
     let provider = InMemoryDataProvider::new(ControllerId::new("controller:data").unwrap());
@@ -1901,6 +1915,133 @@ fn host_hpo_durable_records_failed_trial_and_never_replays_it() {
     assert_eq!(resumed.asked, [2]);
     assert_eq!(finished.checkpoint.unwrap().trials.len(), 3);
     assert_eq!(finished.result.unwrap().trials.len(), 2);
+}
+
+struct SharedModel(Arc<RuntimeControllerRegistry>);
+
+impl HostHpoCandidateProviderFactory for SharedModel {
+    fn create(&self, _: u32) -> Result<Box<dyn RuntimeDataProvider + Send>> {
+        let id = ControllerId::new("controller:data")?;
+        Ok(Box::new(InMemoryDataProvider::new(id)))
+    }
+}
+
+impl HostHpoCandidateControllerFactory for SharedModel {
+    fn create(&self, _: u32) -> Result<RuntimeControllerRegistry> {
+        struct Shared(ControllerId, Arc<RuntimeControllerRegistry>);
+        impl RuntimeController for Shared {
+            fn controller_id(&self) -> &ControllerId {
+                &self.0
+            }
+            fn invoke(&self, task: &NodeTask) -> Result<NodeResult> {
+                self.1.get(&self.0).unwrap().invoke(task)
+            }
+        }
+        let mut registry = RuntimeControllerRegistry::new();
+        for name in ["controller:transform", "controller:model"] {
+            let id = ControllerId::new(name)?;
+            registry.register(Box::new(Shared(id, self.0.clone())))?;
+        }
+        Ok(registry)
+    }
+}
+
+/// The search of three trials, with one worker or two, kept in a checkpoint or not.
+fn search_with_failing_operators(
+    failing: &'static [u32],
+    workers: usize,
+    durable: bool,
+) -> (
+    Result<Option<HostHpoSearchResult>>,
+    DurableHostProposals,
+    DurableHostProgress,
+) {
+    let (plan, controllers, provider, request) = failing_host_fixture(failing, |message| {
+        DagMlError::operator_failure(message.clone(), &message)
+    });
+    let shared = SharedModel(Arc::new(controllers));
+    let options = HostHpoResumeOptions {
+        data_fingerprint: "data".into(),
+        checkpoint: None,
+    };
+    let mut proposals = durable_proposals();
+    let mut progress = DurableHostProgress {
+        stop_after: usize::MAX,
+        checkpoints: Vec::new(),
+    };
+    let scheduler = SequentialScheduler;
+    let result = match (workers, durable) {
+        (1, true) => scheduler
+            .execute_resumable_host_hpo_search(
+                &plan,
+                &shared.0,
+                &provider,
+                &request,
+                &mut proposals,
+                &options,
+                &mut progress,
+            )
+            .map(|outcome| outcome.result),
+        (1, false) => scheduler
+            .execute_host_hpo_search(&plan, &shared.0, &provider, &request, &mut proposals)
+            .map(Some),
+        (_, true) => scheduler
+            .execute_resumable_parallel_host_hpo_search_with_candidate_factories(
+                &plan,
+                &shared,
+                &shared,
+                &request,
+                &mut proposals,
+                workers,
+                &options,
+                &mut progress,
+            )
+            .map(|outcome| outcome.result),
+        (_, false) => scheduler
+            .execute_parallel_host_hpo_search_with_candidate_factories(
+                &plan,
+                &shared,
+                &shared,
+                &request,
+                &mut proposals,
+                workers,
+            )
+            .map(Some),
+    };
+    (result, proposals, progress)
+}
+
+/// The trials try 1, 3 and 2 components, and their RMSE is the number of components.
+#[test]
+fn host_hpo_goes_on_after_a_trial_whose_operator_failed() {
+    for (workers, durable) in [(1, false), (1, true), (2, false), (2, true)] {
+        let (result, proposals, progress) = search_with_failing_operators(&[0], workers, durable);
+        let result = result.unwrap().unwrap();
+        assert_eq!(result.selected_trial_index, 2);
+        assert_eq!(result.selected_params["n_components"], json!(2.0));
+        assert_eq!(result.trials.len(), 2);
+        assert_eq!(proposals.asked, [0, 1, 2]);
+        assert_eq!(proposals.failed, [0]);
+        assert_eq!(proposals.told, [1, 2]);
+        if durable {
+            let (checkpoint, status) = progress.checkpoints.last().unwrap();
+            assert_eq!(*status, HostHpoSearchStatus::Completed);
+            assert!(matches!(
+                &checkpoint.trials[0],
+                HostHpoTerminalTrial::Failed { error, .. }
+                    if error.contains("deliberate first trial failure")
+            ));
+        }
+
+        let (result, proposals, _) = search_with_failing_operators(&[0, 1, 2], workers, durable);
+        let error = result.unwrap_err();
+        assert_eq!(error.code(), "operator_failure");
+        assert!(
+            error.to_string().contains("deliberate first trial failure"),
+            "{error}"
+        );
+        assert_eq!(proposals.failed, [0, 1, 2]);
+    }
 }
 
 #[test]

@@ -34,13 +34,14 @@ as a whole: no score, average or prediction. The host says that the operator fai
 `operator_failure` in the error frame of a process adapter, the status
 `DAG_ML_STATUS_OPERATOR_FAILURE` (3) of `invoke` in the C ABI, an `Error` with
 `code: "operator_failure"` in JavaScript. A model with a prediction that is not finite,
-even for one row, failed too; JSON hosts write it as `null`. Every other error stops
-the run, and so do a failed refit, a search with one variant and one without a
-scored variant (first error). `ScoreSet.failed_variants` lists the variants with
-their choices and errors, and a sentence is in the `warnings` of `TrainingOutcome`
-and of the Python results. The metadata of a CLI bundle have it too. Without a
-failure the documents keep their bytes. The seeds and the IDs that depend on the
-position of a variant are those of the search as it was written.
+even for one row, failed too; JSON hosts write it as `null`. A host tuning search goes
+on after such a trial. Every other error stops the run, and so do a failed refit, a
+search with one variant and one without a scored variant (first error).
+`ScoreSet.failed_variants` lists the variants with their choices and errors, and a
+sentence is in the `warnings` of `TrainingOutcome` and of the Python results. The
+metadata of a CLI bundle have it too. Without a failure the documents keep their
+bytes. The seeds and the IDs that depend on the position of a variant are those of the
+search as it was written.
 
 The CLI and Python executor retain the original fold results used to rank
 variants. Each selected variant continues to refit in its own run context,

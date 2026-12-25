@@ -1099,6 +1099,12 @@ resumed calls and must cover the existing terminal history. Increasing it
 evaluates only the remaining trials. Successful historical candidates remain
 eligible for native SELECT; completed failures consume budget and never replay.
 
+A trial that ends with `operator_failure` in a fold is a failed trial: the
+optimizer receives `fail`, the checkpoint records it, and the search goes on.
+When no trial has a score at the end, the first of these errors is the result.
+Any other error stops the search. A captured search and a browser worker window
+stop at the first failed trial whatever its error.
+
 Progress receives `{"operation":"checkpoint", "checkpoint": {...}, "status": ...}`
 before the first proposal, after every terminal trial and on cancellation or
 proposal exhaustion. Status is `running`, `completed`, `cancelled`, `exhausted`
