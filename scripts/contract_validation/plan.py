@@ -7,6 +7,7 @@ from typing import Any
 from .common import (
     ContractError,
     require,
+    require_data_name,
     require_identifier,
     require_no_unknown_keys,
     require_non_empty_string,
@@ -874,7 +875,7 @@ def validate_fold_set(value: Any, label: str) -> None:
         f"{label}.sample_ids contain duplicates",
     )
     for index, sample_id in enumerate(sample_ids):
-        require_identifier(sample_id, f"{label}.sample_ids[{index}]")
+        require_data_name(sample_id, f"{label}.sample_ids[{index}]")
     sample_set = set(sample_ids)
     partition_mode = validate_fold_set_extensions(value, sample_set, label)
     folds = value.get("folds")
@@ -933,7 +934,7 @@ def validate_fold_set(value: Any, label: str) -> None:
             sample_id in sample_set,
             f"{label}.sample_groups references unknown sample `{sample_id}`",
         )
-        require_identifier(group_id, f"{label}.sample_groups[{sample_id}]")
+        require_data_name(group_id, f"{label}.sample_groups[{sample_id}]")
 
 
 def validate_generation_spec(value: Any, label: str) -> None:

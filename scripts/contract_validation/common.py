@@ -27,6 +27,7 @@ from .paths import (
     CONFORMAL_INT_MIN,
     CONFORMAL_TCV1_PREFIX,
     ENTITY_UNIT_LEVELS,
+    DATA_NAME_RE,
     IDENTIFIER_RE,
     SHA256_RE,
 )
@@ -172,6 +173,13 @@ def require_identifier(value: Any, label: str) -> None:
     require(
         isinstance(value, str) and IDENTIFIER_RE.fullmatch(value) is not None,
         f"{label} must be a DAG-ML identifier",
+    )
+
+
+def require_data_name(value: Any, label: str) -> None:
+    require(
+        isinstance(value, str) and DATA_NAME_RE.fullmatch(value) is not None,
+        f"{label} must be a name of 1 to 128 characters without control characters",
     )
 
 

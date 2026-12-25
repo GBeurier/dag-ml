@@ -167,6 +167,7 @@
     }
   ],
   "$defs": {
+    "data_name": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f-\\u009f]+$(?![\\s\\S])"},
     "identifier": {
       "type": "string",
       "minLength": 1,
@@ -189,7 +190,7 @@
       "properties": {
         "schema_version": { "type": "integer", "const": 1 },
         "binding_id": { "$ref": "#/$defs/identifier" },
-        "sample_ids": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/identifier" } },
+        "sample_ids": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/data_name" } },
         "intervals": { "type": "array", "minItems": 1, "items": { "type": "object" } },
         "calibration_fingerprint": { "$ref": "#/$defs/sha256" }
       }

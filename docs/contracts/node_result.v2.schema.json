@@ -83,6 +83,7 @@
     }
   },
   "$defs": {
+    "data_name": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f-\\u009f]+$(?![\\s\\S])"},
     "identifier": {
       "type": "string",
       "minLength": 1,
@@ -123,7 +124,7 @@
         },
         "sample_ids": {
           "type": "array",
-          "items": { "$ref": "#/$defs/identifier" }
+          "items": { "$ref": "#/$defs/data_name" }
         },
         "values": {
           "type": "array",
@@ -159,7 +160,7 @@
         },
         "observation_ids": {
           "type": "array",
-          "items": { "$ref": "#/$defs/identifier" }
+          "items": { "$ref": "#/$defs/data_name" }
         },
         "values": {
           "type": "array",

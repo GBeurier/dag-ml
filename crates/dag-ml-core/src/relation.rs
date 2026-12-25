@@ -139,7 +139,9 @@ impl SampleRelation {
             &self.derived_unit_id,
         )?;
         non_empty_optional("quality_flag", &self.observation_id, &self.quality_flag)?;
-        validate_optional_identifier("rep_id", &self.observation_id, &self.rep_id)?;
+        if let Some(rep_id) = &self.rep_id {
+            crate::ids::validate_data_name(rep_id)?;
+        }
 
         if let Some(weight) = self.sample_influence_weight {
             if !weight.is_finite() || weight <= 0.0 {
@@ -671,26 +673,6 @@ fn non_empty_optional<'a>(
     } else {
         Ok(None)
     }
-}
-
-fn validate_optional_identifier(
-    field: &str,
-    observation_id: &ObservationId,
-    value: &Option<String>,
-) -> Result<()> {
-    let Some(value) = non_empty_optional(field, observation_id, value)? else {
-        return Ok(());
-    };
-    if value.len() > 128
-        || !value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
-    {
-        return Err(DagMlError::CampaignValidation(format!(
-            "relation `{observation_id}` has invalid {field}"
-        )));
-    }
-    Ok(())
 }
 
 fn validate_combo_record(
@@ -1367,7 +1349,7 @@ mod tests {
 
     #[test]
     fn relation_validation_rejects_invalid_new_fields() {
-        let mut invalid_rep = source_relation("obs:s1.A.0", "s1", "A", "rep/0");
+        let mut invalid_rep = source_relation("obs:s1.A.0", "s1", "A", "rep\n0");
         assert!(invalid_rep.validate().is_err());
 
         invalid_rep.rep_id = Some("rep:0".to_string());

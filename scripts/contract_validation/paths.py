@@ -363,6 +363,7 @@ SIBLING_FEATURE_FUSION_SCHEMA_ID = (
 )
 SHA256_RE = re.compile(r"^[0-9A-Fa-f]{64}$")
 IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+DATA_NAME_RE = re.compile(r"(?=.*\S)[^\x00-\x1f\x7f-\x9f]{1,128}")
 ENTITY_UNIT_LEVELS = {"physical_sample", "source_sample", "observation", "combo"}
 EVALUATION_SCOPES = {"oof", "holdout", "final", "train", "refit"}
 PREDICTION_LEVELS = {"observation", "sample", "target", "group"}

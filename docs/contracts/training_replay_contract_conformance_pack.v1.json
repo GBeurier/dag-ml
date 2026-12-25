@@ -3,8 +3,8 @@
   "pack_id": "dag-ml.training-replay-contracts.v1",
   "mode": "current",
   "base_pack_id": "dag-ml.training-contracts.v1",
-  "base_pack_sha256": "09f45cd25d058510791f1e588748314e6d96ec2aab78913f264160119ece809e",
-  "base_pack_checksum": "9af5f820df61a319be4decb0c94ef63d4664eaa707a1a5e793d78cf85dc5d26f",
+  "base_pack_sha256": "f4f9be464f161b6751594156c4ab751dd68d9fec1c56fd31225d579428558d07",
+  "base_pack_checksum": "eaac4664f9567fbef2b054244e4e84d568ef327ae10cb91ae1e86dc7085b5c2d",
   "base_pack_mode": "current",
   "hash_algorithm": "sha256-file-bytes",
   "canonical_profile": "DAG-ML TCV1",
@@ -46,17 +46,17 @@
     },
     {
       "path": "docs/contracts/campaign_spec.schema.json",
-      "sha256": "7cc62062e9406875d813bb692054b5a729722aa8a74b313504976c2845c1255d",
+      "sha256": "04789d935275e3b13b2b83a5a6c7aa390358811e812564fa4810e293ba98413c",
       "kind": "base_schema_dependency"
     },
     {
       "path": "docs/contracts/conformal_presentation.v1.schema.json",
-      "sha256": "80af16bf3f2886856579f59b530e70a9d232f21a44807c14acc270cb5d27eb2a",
+      "sha256": "33b023380d4d73116a70f7326502ab6620042e43c42b67e74da0f6ff55718103",
       "kind": "base_schema"
     },
     {
       "path": "docs/contracts/conformal_runtime_calibration.v2.schema.json",
-      "sha256": "a0d1e76b945c6c479bb6ba570ce42f21930ceba76d3f991676e47d9500654950",
+      "sha256": "7cc5f450a1225d07af5c3fe205231acd5a4f89a0ee45d1fa5d43d9c606e1ffb9",
       "kind": "schema_dependency"
     },
     {
@@ -81,17 +81,17 @@
     },
     {
       "path": "docs/contracts/execution_bundle.schema.json",
-      "sha256": "6716747d52bd328da1ba6096857990251e5d58ea8f64d7b74f610fdc216ebad5",
+      "sha256": "d369da18a4795bb6d01676ca059b1c0ae4def62f94f7d6fe34c0f2ee69d48070",
       "kind": "base_schema_dependency"
     },
     {
       "path": "docs/contracts/execution_bundle.v2.schema.json",
-      "sha256": "3edf3ac7384f33e00d4e9cee5e119d31ffd2d5682d8dd454905dd3ed1f484d80",
+      "sha256": "d5fa66f4d6ef6c2ab90e2fad6301546154a3b0c4576a8a3693c6ff201c90c3ac",
       "kind": "schema"
     },
     {
       "path": "docs/contracts/execution_plan.schema.json",
-      "sha256": "0bcb1c1b99ef72f2f53cf71f657a0ade9d030c714eddf128fd90d4df981ee42a",
+      "sha256": "b6d85ff73718b74d297f7709f1637f686f115976bb65d17e7fd408db61ec55f8",
       "kind": "base_schema_dependency"
     },
     {
@@ -176,17 +176,17 @@
     },
     {
       "path": "docs/contracts/node_result.schema.json",
-      "sha256": "fac9b5095a88b887a08828d4191138e7b6e8693aaf601137799c8fb33befcba3",
+      "sha256": "ac6918df6739a8d84a7fe4856a52003d26070b01e2a393cdea37464b8e277554",
       "kind": "base_schema_dependency"
     },
     {
       "path": "docs/contracts/node_result.v2.schema.json",
-      "sha256": "b523635af66ea3e6ab0ee7a876043141caf43eefe599fbbf287d6b7afa9782d3",
+      "sha256": "adfd73c7620402a5a44274169e7887f4c672af61eae60f6bb5e57f9e05e3a0c7",
       "kind": "schema"
     },
     {
       "path": "docs/contracts/node_task.schema.json",
-      "sha256": "31507806e35ded270ff06d35edea0be67b1e6b0fe56234a3f6c11b8f4c3b1ea7",
+      "sha256": "5770d2dbb91327b938f113b0f4df86d550b99c87770c8f6cc1ee2d5c2e40ab87",
       "kind": "base_schema_dependency"
     },
     {
@@ -211,7 +211,7 @@
     },
     {
       "path": "docs/contracts/portable_predictor_package.schema.json",
-      "sha256": "9ff26daf3f94089104831c6be53ca82f8a2d613d103d4f00a782c112995e2262",
+      "sha256": "b8c8bc1f56f35397793f740fd233e441b573847cbc3739daa3801ec94ee6c724",
       "kind": "base_schema"
     },
     {
@@ -281,12 +281,12 @@
     },
     {
       "path": "docs/contracts/training_contract_conformance_pack.v1.json",
-      "sha256": "09f45cd25d058510791f1e588748314e6d96ec2aab78913f264160119ece809e",
+      "sha256": "f4f9be464f161b6751594156c4ab751dd68d9fec1c56fd31225d579428558d07",
       "kind": "base_conformance_pack"
     },
     {
       "path": "docs/contracts/training_influence_manifest.schema.json",
-      "sha256": "79cb45a4c1cc79a1ecd74b9bcd23f6a69dd8f9d6dd03675f6339a3c9574bdfbf",
+      "sha256": "e87c3ca278ae2fa76cb3ad9961b6d56ffc7a90d366c4c375f6f0f9c27a5e2ccf",
       "kind": "base_schema_dependency"
     },
     {
@@ -306,12 +306,12 @@
     },
     {
       "path": "docs/contracts/training_replay_outcome.schema.json",
-      "sha256": "0ddc0bf9a6ccfb5c8586545dc9ead2dfe793709542ff72e76d156596e6f340ff",
+      "sha256": "bf7cd2db4e2c28bd13dcd65555813ed2ea06a416e4baee01ffb0e449008d7ca7",
       "kind": "schema"
     },
     {
       "path": "docs/contracts/training_replay_outcome.v3.schema.json",
-      "sha256": "bbe2e90ed038eed9f5c425e8369d8983f44d3fd8fb1fa8037763e84a15d7bce7",
+      "sha256": "4b0f9a6150dc371efca53ea7d60b343175e7df8e6e377975cf3da1cc9cd4aa53",
       "kind": "schema"
     },
     {
@@ -321,7 +321,7 @@
     },
     {
       "path": "docs/contracts/training_request.schema.json",
-      "sha256": "69d88080156c0b865f379d10c4313477d769a869b4ee652af8e867bcc44b3c10",
+      "sha256": "dcf29125cd69affbfa01fbc7313a149579a713bddaed0030d7fe1f19b7cd4221",
       "kind": "base_schema"
     },
     {
@@ -506,7 +506,7 @@
     },
     {
       "path": "parity/training/generate_training_replay_fixtures.py",
-      "sha256": "7853908a0cf4695dc376c2dc6a207a638950157e2e738829cf4cbece6d877ea0",
+      "sha256": "859bc74e0e7c39e98d9f31a8cc34ea7bf0899c45aa3c2ebebf2aaffeef30fe7e",
       "kind": "generator"
     },
     {
@@ -521,7 +521,7 @@
     },
     {
       "path": "parity/training/tests/test_training_replay_contracts.py",
-      "sha256": "c2376719cdb37bfdad23de4ca549f49743997f766613c6a383fe373785f3e949",
+      "sha256": "551e619b4f526878939a47fdf9beecc74c55ef2a39201e5e05a934b41d4f0634",
       "kind": "test"
     },
     {
@@ -606,5 +606,5 @@
     "d4_replay_legacy_wrapper_rejects_explicit_port",
     "d4_score_set_v2_duplicate_port_aware_key"
   ],
-  "pack_checksum": "541fadc1e5299cfe6d683f48d3b37da22b9230f548d1ecaf79ab147577070882"
+  "pack_checksum": "99c86008847c55c5f339e297c9b5d0e2d781f1ea66cd59c84e34cf65cb045c52"
 }

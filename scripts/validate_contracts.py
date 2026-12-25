@@ -50,6 +50,7 @@ from scripts.contract_validation.common import (  # noqa: E402
     normalize_schema,
     require,
     require_exact_keys as require_exact_keys,
+    require_data_name as require_data_name,
     require_identifier as require_identifier,
     require_non_empty_string as require_non_empty_string,
     require_non_negative_int as require_non_negative_int,

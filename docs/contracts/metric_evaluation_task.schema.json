@@ -74,6 +74,7 @@
     "task_fingerprint": { "$ref": "#/$defs/sha256" }
   },
   "$defs": {
+    "data_name": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f-\\u009f]+$(?![\\s\\S])"},
     "metric_reference": {
       "type": "object",
       "additionalProperties": false,
@@ -107,7 +108,7 @@
       "required": ["level", "id"],
       "properties": {
         "level": { "enum": ["observation", "sample", "target", "group"] },
-        "id": { "$ref": "#/$defs/identifier" }
+        "id": { "$ref": "#/$defs/data_name" }
       }
     },
     "matrix": {

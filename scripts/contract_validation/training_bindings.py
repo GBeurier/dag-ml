@@ -9,6 +9,7 @@ from .common import (
     dagml_tcv1_sha256,
     require,
     require_exact_keys,
+    require_data_name,
     require_identifier,
     require_no_unknown_keys,
     require_non_empty_string,
@@ -283,7 +284,7 @@ def validate_bound_prediction_block(
             require(
                 unit["level"] == level, f"{unit_label}.level must match block level"
             )
-            require_identifier(unit["id"], f"{unit_label}.id")
+            require_data_name(unit["id"], f"{unit_label}.id")
             identifiers.append(unit["id"])
 
     require(

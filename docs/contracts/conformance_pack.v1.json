@@ -10,7 +10,7 @@
     "feature_fusion_selector.v1": {
       "kind": "json_schema",
       "schema_version": 1,
-      "normalized_sha256": "8e0b16ce37ce41e8b009b288ff21e00c621f593b9e934133cf17c0042ade76a4"
+      "normalized_sha256": "b3ee8a06e0918681f9868fdf6b2b403713d15680bc4a1897389ba199835c91c3"
     },
     "coordinator_branch_view.v1": {
       "kind": "json_schema",

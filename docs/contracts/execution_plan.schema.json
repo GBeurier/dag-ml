@@ -63,6 +63,7 @@
     }
   },
   "$defs": {
+    "data_name": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f-\\u009f]+$(?![\\s\\S])"},
     "identifier": {
       "type": "string",
       "minLength": 1,
@@ -411,7 +412,7 @@
           "type": "array",
           "uniqueItems": true,
           "items": {
-            "$ref": "#/$defs/identifier"
+            "$ref": "#/$defs/data_name"
           }
         },
         "validation_sample_ids": {
@@ -419,7 +420,7 @@
           "minItems": 1,
           "uniqueItems": true,
           "items": {
-            "$ref": "#/$defs/identifier"
+            "$ref": "#/$defs/data_name"
           }
         },
         "metadata": {
@@ -440,7 +441,7 @@
           "minItems": 1,
           "uniqueItems": true,
           "items": {
-            "$ref": "#/$defs/identifier"
+            "$ref": "#/$defs/data_name"
           }
         },
         "folds": {
@@ -453,7 +454,7 @@
         "sample_groups": {
           "type": "object",
           "additionalProperties": {
-            "$ref": "#/$defs/identifier"
+            "$ref": "#/$defs/data_name"
           }
         },
         "partition_mode": {
@@ -466,7 +467,7 @@
           "type": "array",
           "uniqueItems": true,
           "items": {
-            "$ref": "#/$defs/identifier"
+            "$ref": "#/$defs/data_name"
           }
         }
       }

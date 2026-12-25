@@ -9,6 +9,7 @@ from typing import Any
 from .common import (
     canonical_json_sha256,
     require,
+    require_data_name,
     require_identifier,
     require_non_empty_string,
     require_non_negative_int,
@@ -565,7 +566,7 @@ def validate_envelope(envelope: Any, label: str) -> None:
                 require_non_empty_string(value, f"{record_label}.{field}")
         rep_id = record.get("rep_id")
         if rep_id is not None:
-            require_identifier(rep_id, f"{record_label}.rep_id")
+            require_data_name(rep_id, f"{record_label}.rep_id")
         if unit_level == "source_sample":
             require(
                 record.get("source_id") is not None,
@@ -911,7 +912,7 @@ def validate_fold_set_fixture(fold_set: Any, label: str) -> None:
         f"{label}.sample_ids must be non-empty",
     )
     for index, sample_id in enumerate(sample_ids):
-        require_identifier(sample_id, f"{label}.sample_ids[{index}]")
+        require_data_name(sample_id, f"{label}.sample_ids[{index}]")
     require(
         len(set(sample_ids)) == len(sample_ids),
         f"{label}.sample_ids contain duplicates",
@@ -924,7 +925,7 @@ def validate_fold_set_fixture(fold_set: Any, label: str) -> None:
         require(
             sample_id in sample_set, f"{label}.sample_groups references unknown sample"
         )
-        require_identifier(group_id, f"{label}.sample_groups[{sample_id}]")
+        require_data_name(group_id, f"{label}.sample_groups[{sample_id}]")
     if sample_groups:
         require(
             set(sample_groups) == sample_set,
@@ -951,7 +952,7 @@ def validate_fold_set_fixture(fold_set: Any, label: str) -> None:
             f"{fold_label}.validation_sample_ids must be non-empty",
         )
         for sample_id in train + validation:
-            require_identifier(sample_id, f"{fold_label} sample id")
+            require_data_name(sample_id, f"{fold_label} sample id")
             require(
                 sample_id in sample_set,
                 f"{fold_label} references unknown sample `{sample_id}`",
@@ -996,7 +997,7 @@ def validate_fold_set_extensions(fold_set: dict, sample_set: set, label: str) ->
         f"{label}.target_missing_sample_ids must be an array",
     )
     for index, sample_id in enumerate(target_missing):
-        require_identifier(sample_id, f"{label}.target_missing_sample_ids[{index}]")
+        require_data_name(sample_id, f"{label}.target_missing_sample_ids[{index}]")
     require(
         len(set(target_missing)) == len(target_missing),
         f"{label}.target_missing_sample_ids contain duplicates",

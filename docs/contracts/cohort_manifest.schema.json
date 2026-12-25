@@ -28,7 +28,7 @@
       "type": "array",
       "minItems": 1,
       "uniqueItems": true,
-      "items": { "$ref": "#/$defs/identifier" },
+      "items": { "$ref": "#/$defs/data_name" },
       "description": "Sorted unique physical SampleId values, never effective/augmented row ids."
     },
     "origin_sample_ids": { "$ref": "#/$defs/optional_sorted_identifiers" },
@@ -58,6 +58,7 @@
     }
   },
   "$defs": {
+    "data_name": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f-\\u009f]+$(?![\\s\\S])"},
     "identifier": {
       "type": "string",
       "minLength": 1,
@@ -72,7 +73,7 @@
     "optional_sorted_identifiers": {
       "type": "array",
       "uniqueItems": true,
-      "items": { "$ref": "#/$defs/identifier" },
+      "items": { "$ref": "#/$defs/data_name" },
       "description": "Lexicographically sorted unique identifiers."
     },
     "unit_relation": {
@@ -80,9 +81,9 @@
       "additionalProperties": false,
       "required": ["physical_sample_id", "origin_sample_id", "group_ids", "source_ids"],
       "properties": {
-        "physical_sample_id": { "$ref": "#/$defs/identifier" },
+        "physical_sample_id": { "$ref": "#/$defs/data_name" },
         "origin_sample_id": {
-          "anyOf": [{ "$ref": "#/$defs/identifier" }, { "type": "null" }]
+          "anyOf": [{ "$ref": "#/$defs/data_name" }, { "type": "null" }]
         },
         "group_ids": { "$ref": "#/$defs/optional_sorted_identifiers" },
         "source_ids": { "$ref": "#/$defs/optional_sorted_identifiers" }

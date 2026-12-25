@@ -127,6 +127,7 @@
     }
   },
   "$defs": {
+    "data_name": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f-\\u009f]+$(?![\\s\\S])"},
     "identifier": {
       "type": "string",
       "minLength": 1,
@@ -234,7 +235,7 @@
           "enum": ["sample", "target", "group"]
         },
         "id": {
-          "$ref": "#/$defs/identifier"
+          "$ref": "#/$defs/data_name"
         }
       }
     },
@@ -383,7 +384,7 @@
           "type": "array",
           "uniqueItems": true,
           "items": {
-            "$ref": "#/$defs/identifier"
+            "$ref": "#/$defs/data_name"
           }
         },
         "prediction_width": {
@@ -434,7 +435,7 @@
         "sample_ids": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/identifier"
+            "$ref": "#/$defs/data_name"
           }
         },
         "content_fingerprint": {
@@ -501,7 +502,7 @@
         "sample_ids": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/identifier"
+            "$ref": "#/$defs/data_name"
           }
         },
         "prediction_width": {

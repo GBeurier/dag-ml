@@ -19,6 +19,7 @@ from .common import (
     reject_nonstandard_json_constant,
     require,
     require_exact_keys,
+    require_data_name,
     require_identifier,
     require_non_empty_string,
     require_non_negative_int,
@@ -346,7 +347,7 @@ def validate_target_domain(value: Any, label: str) -> dict[str, Any]:
     require(isinstance(ids, list) and bool(ids) and ids == sorted(set(ids)),
             f"{label} training identities must be sorted and unique")
     for sample_id in ids:
-        require_identifier(sample_id, f"{label}.fit_sample_ids")
+        require_data_name(sample_id, f"{label}.fit_sample_ids")
     classes = domain["class_labels"]
     require(isinstance(classes, list) and len(classes) >= 2
             and all(not isinstance(member, bool) and member == index for index, member in enumerate(classes)),
@@ -650,7 +651,7 @@ def validate_prediction_unit_ids(
         unit_label = f"{label}[{index}]"
         unit = require_exact_keys(unit, {"level", "id"}, set(), unit_label)
         require(unit["level"] == expected_level, f"{unit_label}.level is inconsistent")
-        require_identifier(unit["id"], f"{unit_label}.id")
+        require_data_name(unit["id"], f"{unit_label}.id")
         keys.append((unit["level"], unit["id"]))
         normalized.append({"level": unit["level"], "id": unit["id"]})
     require(len(set(keys)) == len(keys), f"{label} contains duplicate units")

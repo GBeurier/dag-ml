@@ -20,17 +20,17 @@
   "artifacts": [
     {
       "path": "docs/contracts/campaign_spec.schema.json",
-      "sha256": "7cc62062e9406875d813bb692054b5a729722aa8a74b313504976c2845c1255d",
+      "sha256": "04789d935275e3b13b2b83a5a6c7aa390358811e812564fa4810e293ba98413c",
       "kind": "schema_dependency"
     },
     {
       "path": "docs/contracts/cohort_manifest.schema.json",
-      "sha256": "067d4202c7399a85cd4f6eee14797c2a554eaa8aec90e34dc5c5cfe1b332bebc",
+      "sha256": "d42bd7a835534fc3aade5f8ed931e4724d5d9381ec0a58b24bd8cca6e381fb28",
       "kind": "schema"
     },
     {
       "path": "docs/contracts/conformal_calibration.schema.json",
-      "sha256": "01d63ab1c29dcedda25e24be70374936c368b5ba9395beb57803fa60143b4f7f",
+      "sha256": "1a1b4e294536767547b32aaad71b17d16cc00dec88dfb9bddf2de5bbd9b1465a",
       "kind": "schema"
     },
     {
@@ -45,7 +45,7 @@
     },
     {
       "path": "docs/contracts/conformal_presentation.v1.schema.json",
-      "sha256": "80af16bf3f2886856579f59b530e70a9d232f21a44807c14acc270cb5d27eb2a",
+      "sha256": "33b023380d4d73116a70f7326502ab6620042e43c42b67e74da0f6ff55718103",
       "kind": "schema"
     },
     {
@@ -70,12 +70,12 @@
     },
     {
       "path": "docs/contracts/execution_bundle.schema.json",
-      "sha256": "6716747d52bd328da1ba6096857990251e5d58ea8f64d7b74f610fdc216ebad5",
+      "sha256": "d369da18a4795bb6d01676ca059b1c0ae4def62f94f7d6fe34c0f2ee69d48070",
       "kind": "schema_dependency"
     },
     {
       "path": "docs/contracts/execution_plan.schema.json",
-      "sha256": "0bcb1c1b99ef72f2f53cf71f657a0ade9d030c714eddf128fd90d4df981ee42a",
+      "sha256": "b6d85ff73718b74d297f7709f1637f686f115976bb65d17e7fd408db61ec55f8",
       "kind": "schema_dependency"
     },
     {
@@ -120,12 +120,12 @@
     },
     {
       "path": "docs/contracts/node_result.schema.json",
-      "sha256": "fac9b5095a88b887a08828d4191138e7b6e8693aaf601137799c8fb33befcba3",
+      "sha256": "ac6918df6739a8d84a7fe4856a52003d26070b01e2a393cdea37464b8e277554",
       "kind": "schema_dependency"
     },
     {
       "path": "docs/contracts/node_task.schema.json",
-      "sha256": "31507806e35ded270ff06d35edea0be67b1e6b0fe56234a3f6c11b8f4c3b1ea7",
+      "sha256": "5770d2dbb91327b938f113b0f4df86d550b99c87770c8f6cc1ee2d5c2e40ab87",
       "kind": "schema_dependency"
     },
     {
@@ -180,7 +180,7 @@
     },
     {
       "path": "docs/contracts/training_influence_manifest.schema.json",
-      "sha256": "79cb45a4c1cc79a1ecd74b9bcd23f6a69dd8f9d6dd03675f6339a3c9574bdfbf",
+      "sha256": "e87c3ca278ae2fa76cb3ad9961b6d56ffc7a90d366c4c375f6f0f9c27a5e2ccf",
       "kind": "schema"
     },
     {
@@ -195,7 +195,7 @@
     },
     {
       "path": "docs/contracts/training_request.schema.json",
-      "sha256": "69d88080156c0b865f379d10c4313477d769a869b4ee652af8e867bcc44b3c10",
+      "sha256": "dcf29125cd69affbfa01fbc7313a149579a713bddaed0030d7fe1f19b7cd4221",
       "kind": "schema_dependency"
     },
     {
@@ -473,5 +473,5 @@
       ]
     }
   ],
-  "pack_checksum": "2abb3a1f87073db3fcec3225f877ee30a814b2a503a8ddaf90a5bd231fda4e77"
+  "pack_checksum": "20a7860f302db5aaef8b8073c9330d173dfb1453adb60f7cb6fcbb5726793a1c"
 }

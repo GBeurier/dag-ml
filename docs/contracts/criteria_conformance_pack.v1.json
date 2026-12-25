@@ -16,7 +16,7 @@
     },
     {
       "path": "docs/contracts/campaign_spec.schema.json",
-      "sha256": "7cc62062e9406875d813bb692054b5a729722aa8a74b313504976c2845c1255d",
+      "sha256": "04789d935275e3b13b2b83a5a6c7aa390358811e812564fa4810e293ba98413c",
       "kind": "schema_dependency"
     },
     {
@@ -56,7 +56,7 @@
     },
     {
       "path": "docs/contracts/metric_evaluation_task.schema.json",
-      "sha256": "72e7405eebb3a78e5489b31a61187d15ef81c2dcc3fbcba5ac4b70a0d52bd13a",
+      "sha256": "03a2f65af3b280c95bc4f23bdb5f653df3598861eb2e46f53bac6bb40b4b4a1b",
       "kind": "schema"
     },
     {
@@ -81,12 +81,12 @@
     },
     {
       "path": "docs/contracts/node_result.schema.json",
-      "sha256": "fac9b5095a88b887a08828d4191138e7b6e8693aaf601137799c8fb33befcba3",
+      "sha256": "ac6918df6739a8d84a7fe4856a52003d26070b01e2a393cdea37464b8e277554",
       "kind": "schema"
     },
     {
       "path": "docs/contracts/node_task.schema.json",
-      "sha256": "31507806e35ded270ff06d35edea0be67b1e6b0fe56234a3f6c11b8f4c3b1ea7",
+      "sha256": "5770d2dbb91327b938f113b0f4df86d550b99c87770c8f6cc1ee2d5c2e40ab87",
       "kind": "schema_dependency"
     },
     {
@@ -116,7 +116,7 @@
     },
     {
       "path": "docs/contracts/training_request.schema.json",
-      "sha256": "69d88080156c0b865f379d10c4313477d769a869b4ee652af8e867bcc44b3c10",
+      "sha256": "dcf29125cd69affbfa01fbc7313a149579a713bddaed0030d7fe1f19b7cd4221",
       "kind": "schema_dependency"
     },
     {
@@ -185,5 +185,5 @@
   "runtime_only_negative_cases": [
     "provider_result_non_finite"
   ],
-  "pack_checksum": "f77c166d4e64ed3c0445fa66c841660f32586ab05654024d6fdeb3ec20e88847"
+  "pack_checksum": "1540798e60a12ef63ace4cf0889d22050110fed2aa03fe9172301280924a8d70"
 }
