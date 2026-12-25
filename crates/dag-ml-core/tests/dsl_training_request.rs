@@ -2210,6 +2210,10 @@ fn averages_that_cannot_run_are_refused() {
             json!([{"branch": [[ridge(), ridge()], [ridge()]]}, mean()]),
             reads,
         ),
+        (
+            json!([{"branch": [[{"exclude": "toy:tall"}, ridge()], [ridge()]]}, mean()]),
+            "put `exclude` before the branch",
+        ),
         (json!([ridge(), two(), mean()]), reads),
         (json!([ridge(), mean()]), reads),
         (

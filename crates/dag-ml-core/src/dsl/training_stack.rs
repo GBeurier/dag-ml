@@ -20,7 +20,7 @@ const SELECTORS: &str = "a choice among the models of a branch does not run yet;
 const CLASSES: &str = "a stack of classifiers does not run yet; its final model needs the class probabilities of the branch models";
 const MEAN_OF_CLASSES: &str = "the mean of class numbers can name a class that no branch chose; write `merge: predictions` and a classifier after it";
 const MEAN_ENDS: &str = "the mean of the branches ends a recipe; for a model on the predictions, write `merge: predictions` before it";
-const MEAN_READS: &str = "a mean reads one model in each branch of a plain `branch`, without another model before it, and no other data";
+const MEAN_READS: &str = "a mean reads one model in each branch of a plain `branch`, without another model before it, and no other data; put `exclude` before the branch";
 
 /// Completes each final model with its inner folds, its refit rule and its models.
 pub(super) struct StackLowering<'a> {
@@ -50,7 +50,9 @@ impl StackLowering<'_> {
                 PipelineDslStep::Branch(step) => {
                     one_model_each = step.mode == PipelineDslBranchMode::Duplication;
                     for (count, branch) in step.branches.iter_mut().enumerate() {
-                        one_model_each &= self.models.len() == count;
+                        let mut steps = branch.steps.iter();
+                        one_model_each &= self.models.len() == count
+                            && !steps.any(|step| matches!(step, PipelineDslStep::Exclude(_)));
                         self.lower(&mut branch.steps, &path, true)?;
                     }
                     one_model_each &= self.models.len() == step.branches.len();
