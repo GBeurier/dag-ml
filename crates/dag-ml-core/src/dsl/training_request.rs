@@ -438,7 +438,7 @@ pub fn compile_training_request_with(
     let mut compiled =
         compile_pipeline_dsl_with_generation_and_controller_registry(&spec, &registry)?;
     refuse_unroutable_filters(&compiled.graph, &registry)?;
-    let output_node = if sweep {
+    let output = if sweep {
         let source = PipelineDslSpec {
             campaign_id: None,
             root_seed: None,
@@ -458,11 +458,12 @@ pub fn compile_training_request_with(
             .nodes
             .iter()
             .find(|node| node.metadata.get("source_index") == Some(&serde_json::json!(0)))
-            .map(|node| node.id.clone())
             .ok_or_else(|| invalid("the survivor graph lost its terminal models"))?
     } else {
         terminal_model(&compiled.graph, "dsl")?
     };
+    let output_port = &output.ports.outputs[0].name;
+    let output = (output.id.clone(), output_port.clone());
 
     // The admitted pipelines, not their spelling, identify the recipe.
     let recipe_hash = stable_json_fingerprint(&serde_json::json!({
@@ -554,7 +555,7 @@ pub fn compile_training_request_with(
     let options = training_options(
         recipe,
         data,
-        &output_node,
+        &output,
         output_id,
         seed,
         &campaign.aggregation_policy,
@@ -836,6 +837,29 @@ fn lower_survivor(
         bind_operator(step.operator, step.params, step.inferred, registry, path)
     })?;
     let mut spec = resolve_pipeline_dsl_minimal_aliases(&spec, registry)?;
+    if let Some((learner, prefix_is_plain)) = residual_learner_mut(&mut spec.steps) {
+        let refused = match data.task {
+            TrainingTask::Classification => {
+                "requires a regression target; if the class labels are measurements, declare a regression"
+            }
+            _ if !prefix_is_plain => "reads X or target preprocessing steps only",
+            _ => "",
+        };
+        if !refused.is_empty() {
+            return Err(refuse(
+                path,
+                "residual",
+                format!("a residual model {refused}"),
+            ));
+        }
+        let partition = serde_json::json!("final_and_test");
+        learner
+            .metadata
+            .insert("refit_prediction_partition".into(), partition);
+        if spec.inner_cv.is_none() && learner.inner_cv.is_none() {
+            learner.inner_cv = Some(residual_inner_cv(data)?);
+        }
+    }
     refuse_unsupported_steps(&spec.steps, path)?;
     if spec
         .split_invocation
@@ -1162,9 +1186,63 @@ fn refuse_unroutable_filters(graph: &GraphSpec, registry: &ControllerRegistry) -
     Ok(())
 }
 
-/// The one model that ends the graph. Every node feeds a sink, so a single
-/// sink also proves that no step is left out of the predictor.
-fn terminal_model(graph: &GraphSpec, path: &str) -> Result<NodeId> {
+/// The learner of the residual model that ends the steps, and whether the steps
+/// before the model only prepare X or the target.
+fn residual_learner_mut(
+    steps: &mut [PipelineDslStep],
+) -> Option<(&mut PipelineDslMergeModelStep, bool)> {
+    let (last, prefix) = steps.split_last_mut()?;
+    match last {
+        PipelineDslStep::MergeModel(step)
+            if step.metadata.contains_key("residual_target_execution") =>
+        {
+            // The step before the learner holds its base.
+            let prefix = prefix.split_last().map_or(&[][..], |(_, prefix)| prefix);
+            Some((step, prepares_only(prefix)))
+        }
+        PipelineDslStep::Sequential(step) => {
+            let (learner, plain) = residual_learner_mut(&mut step.steps)?;
+            Some((learner, plain && prepares_only(prefix)))
+        }
+        _ => None,
+    }
+}
+
+fn prepares_only(steps: &[PipelineDslStep]) -> bool {
+    steps.iter().all(|step| match step {
+        PipelineDslStep::Transform(_)
+        | PipelineDslStep::YTransform(_)
+        | PipelineDslStep::ConcatTransform(_)
+        | PipelineDslStep::FeatureAugmentation(_) => true,
+        PipelineDslStep::Merge(step) => step.output_as == PipelineDslMergeOutput::Features,
+        PipelineDslStep::Branch(step) => {
+            step.mode == PipelineDslBranchMode::Duplication
+                && step
+                    .branches
+                    .iter()
+                    .all(|branch| prepares_only(&branch.steps))
+        }
+        PipelineDslStep::Sequential(step) => prepares_only(&step.steps),
+        _ => false,
+    })
+}
+
+/// Two inner folds give the out-of-fold predictions of the base; rows that must
+/// stay together share one.
+fn residual_inner_cv(data: &TrainingDataFacts) -> Result<NestedCvSpec> {
+    let blocks = data.relations.split_blocks()?;
+    let dependent = blocks.values().collect::<BTreeSet<_>>().len() < blocks.len();
+    Ok(serde_json::from_value(if dependent {
+        serde_json::json!({"kind": "group_kfold", "n_splits": 2})
+    } else {
+        serde_json::json!({"kind": "kfold", "n_splits": 2, "shuffle": false, "seed": null})
+    })?)
+}
+
+/// The one model, or fusion of a residual model, that ends the graph. Every node
+/// feeds a sink, so a single sink also proves that no step is left out of the
+/// predictor.
+fn terminal_model<'a>(graph: &'a GraphSpec, path: &str) -> Result<&'a NodeSpec> {
     let sources = graph
         .edges
         .iter()
@@ -1175,8 +1253,12 @@ fn terminal_model(graph: &GraphSpec, path: &str) -> Result<NodeId> {
         .iter()
         .filter(|node| !sources.contains(&node.id))
         .collect::<Vec<_>>();
+    // A residual model feeds no other model.
+    let inner_residual = graph.nodes.iter().any(|node| {
+        crate::training::residual_fusion_learner(node).is_some() && sources.contains(&node.id)
+    });
     match sinks.as_slice() {
-        [node] if node.kind == NodeKind::Model => Ok(node.id.clone()),
+        [node] if crate::training::is_terminal_kind(node) && !inner_residual => Ok(node),
         _ => Err(refuse(
             path,
             "steps",
@@ -1209,7 +1291,10 @@ fn join_survivors(
         let path = format!("survivor[{index}]");
         let graph = compile_pipeline_dsl_with_controller_registry(&survivor, registry)?;
         let terminal = terminal_model(&graph, &path)?;
-        step_metadata_mut(&mut survivor.steps, &terminal)
+        // The fusion of a residual model comes from the step of its learner.
+        let step = crate::training::residual_fusion_learner(terminal);
+        let step = NodeId::new(step.unwrap_or(terminal.id.as_str()))?;
+        step_metadata_mut(&mut survivor.steps, &step)
             .ok_or_else(|| refuse(&path, "steps", "the terminal model is not a declared step"))?
             .insert("source_index".into(), serde_json::json!(0));
         branches.push(PipelineDslBranch {
@@ -1543,7 +1628,7 @@ fn default_shape_plan(
 fn training_options(
     recipe: &DslTrainingRecipe,
     data: &TrainingDataFacts,
-    output_node: &NodeId,
+    (output_node, output_port): &(NodeId, String),
     output_id: &str,
     seed: u64,
     aggregation: &AggregationPolicy,
@@ -1586,7 +1671,7 @@ fn training_options(
         "outputs": [{
             "output_id": output_id,
             "node_id": output_node,
-            "port_name": "oof",
+            "port_name": output_port,
             "prediction_level": "sample",
             "unit_level": "physical_sample",
             "prediction_kind": prediction_kind,

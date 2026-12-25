@@ -1812,7 +1812,7 @@ impl PipelineCompiler {
                 )));
             }
             let base = &predictions[0];
-            let fusion_id = NodeId::new(format!("{}.residual_fusion", step.id))?;
+            let fusion_id = residual_fusion_id(&step.id)?;
             let mut fusion_metadata = BTreeMap::from([
                 (
                     "merge_mode".to_string(),
@@ -1834,6 +1834,13 @@ impl PipelineCompiler {
             for key in ["residual_lambda", "residual_gate", "residual_rli_threshold"] {
                 if let Some(value) = step.metadata.get(key) {
                     fusion_metadata.insert(key.to_string(), value.clone());
+                }
+            }
+            // The fusion, not its learner, is the output of the residual model.
+            let learner = self.nodes.last_mut().expect("the learner was just added");
+            for key in ["source_index", "refit_prediction_partition"] {
+                if let Some(value) = learner.metadata.remove(key) {
+                    fusion_metadata.insert(key.to_string(), value);
                 }
             }
             self.push_node(NodeSpec {
@@ -2956,6 +2963,10 @@ pub(crate) fn apply_prediction_unit_contract(
 }
 
 /// Validate a DSL branch identifier before constructing a branch.
+/// The node that the compiler adds after a residual learner.
+pub(crate) fn residual_fusion_id(learner: &NodeId) -> Result<NodeId> {
+    NodeId::new(format!("{learner}.residual_fusion"))
+}
 pub fn validate_branch_id(branch_id: &str) -> Result<()> {
     if branch_id.trim().is_empty() {
         return Err(DagMlError::GraphValidation(

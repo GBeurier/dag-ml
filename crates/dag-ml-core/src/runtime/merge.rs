@@ -313,9 +313,14 @@ pub(crate) fn reassemble_branch_merge_off_fold(
     let (fitted, both) = match declared_partition.map(serde_json::Value::as_str) {
         None | Some(Some("test")) => (false, false),
         Some(Some("final")) => (true, false),
-        Some(Some("final_and_test")) if reduction == MergeReduction::Concat && node_plan.output_nodes.is_empty() => (true, true),
+        Some(Some("final_and_test"))
+            if matches!(reduction, MergeReduction::Concat | MergeReduction::ResidualFusion)
+                && node_plan.output_nodes.is_empty() =>
+        {
+            (true, true)
+        }
         _ => return Err(DagMlError::RuntimeValidation(
-            "native merge refit_prediction_partition must be test, final, or final_and_test for terminal concat".to_string(),
+            "native merge refit_prediction_partition must be test, final, or final_and_test for terminal concat or residual fusion".to_string(),
         )),
     };
     let explicit_refit = scope.phase == Phase::Refit && fitted;

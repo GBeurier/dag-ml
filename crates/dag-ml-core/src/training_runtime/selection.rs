@@ -284,24 +284,23 @@ fn bind_selection_decision(
     decision.validate()
 }
 
-fn source_output_node(plan: &ExecutionPlan, source_index: u64) -> Result<NodeId> {
+fn source_output_node(plan: &ExecutionPlan, source_index: u64) -> Result<&crate::graph::NodeSpec> {
     let nodes = plan
         .graph_plan
         .graph
         .nodes
         .iter()
         .filter(|node| {
-            node.kind == NodeKind::Model
+            crate::training::is_terminal_kind(node)
                 && node
                     .metadata
                     .get("source_index")
                     .and_then(serde_json::Value::as_u64)
                     == Some(source_index)
         })
-        .map(|node| node.id.clone())
         .collect::<Vec<_>>();
     match nodes.as_slice() {
-        [node] => Ok(node.clone()),
+        [node] => Ok(node),
         _ => Err(DagMlError::RuntimeValidation(format!(
             "selected source {source_index} must have exactly one terminal model"
         ))),
@@ -368,7 +367,11 @@ where
             run_id,
             Some(seed),
             metric,
-            Some((&target, Some(port), level)),
+            Some((
+                &target.id,
+                Some(crate::training::terminal_port(target, port)),
+                level,
+            )),
             Some(retained),
             &mut fit,
         );

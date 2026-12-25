@@ -634,6 +634,9 @@ impl CompatDslLowerer {
                         path,
                     )?)]);
                 }
+                if object.contains_key("residual") {
+                    return self.lower_residual_step(object, path);
+                }
                 if object.contains_key("branch") {
                     warn_unread_keys(
                         object,

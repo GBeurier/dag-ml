@@ -38,6 +38,7 @@ mod alias;
 mod compat;
 mod compat_branch;
 mod compat_helpers;
+mod compat_residual;
 mod compiler;
 mod fanout;
 mod generation;

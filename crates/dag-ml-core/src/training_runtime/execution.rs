@@ -310,7 +310,9 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
                 .ok_or_else(|| {
                     DagMlError::RuntimeValidation("operator output source index is absent".into())
                 })?;
-            output.node_id = source_output_node(&pruned, index)?;
+            let node = source_output_node(&pruned, index)?;
+            output.port_name = crate::training::terminal_port(node, &output.port_name).to_string();
+            output.node_id = node.id.clone();
         }
         pruned.validate()?;
         pruned
@@ -477,6 +479,13 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
         }
     }
     execution_bundle.native_fold_hpo_state = native_fold_hpo_state.clone();
+    let residual_gates = selected_ctx.residual_gate_records();
+    if !residual_gates.is_empty() {
+        execution_bundle.metadata.insert(
+            "residual_gates".into(),
+            serde_json::to_value(residual_gates)?,
+        );
+    }
     if !execution_bundle.prediction_caches.is_empty() {
         execution_bundle.metadata.insert(
             "oof_cache_namespace_seed".into(),

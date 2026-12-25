@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 
 type Rows = BTreeMap<SampleId, Vec<f64>>;
 type FitCall = (Phase, VariantId, Option<FoldId>, Vec<SampleId>);
+type ResidualFit = (Phase, Option<FoldId>, BTreeMap<SampleId, f64>);
 
 fn sample(index: usize) -> SampleId {
     SampleId::new(format!("s{index}")).unwrap()
@@ -54,7 +55,16 @@ struct Line {
 
 impl Line {
     fn fit(rows: &Rows, ids: &[SampleId], feature: usize, alpha: f64) -> Self {
-        let y = targets();
+        Self::fit_target(rows, ids, &targets(), feature, alpha)
+    }
+
+    fn fit_target(
+        rows: &Rows,
+        ids: &[SampleId],
+        y: &BTreeMap<SampleId, f64>,
+        feature: usize,
+        alpha: f64,
+    ) -> Self {
         let count = ids.len() as f64;
         let x_mean = ids.iter().map(|id| rows[id][feature]).sum::<f64>() / count;
         let y_mean = ids.iter().map(|id| y[id]).sum::<f64>() / count;
@@ -105,6 +115,8 @@ struct Lab {
     flagged: Mutex<BTreeMap<u64, BTreeSet<SampleId>>>,
     /// The mark that each node of a row branch takes, read from the graph.
     marks: BTreeMap<NodeId, String>,
+    /// The targets that a residual learner received.
+    residuals: Mutex<Vec<ResidualFit>>,
 }
 
 impl Lab {
@@ -123,6 +135,9 @@ impl Lab {
         task.input_handles
             .get("x")
             .or_else(|| task.input_handles.get("data:x"))
+            // The learner of a residual model.
+            .or_else(|| task.input_handles.get("x_original"))
+            .or_else(|| task.input_handles.get("data:x_original"))
             .unwrap_or_else(|| panic!("no x input in {:?}", task.input_handles.keys()))
     }
 
@@ -188,6 +203,10 @@ impl RuntimeController for Operator {
         let ids = |key: &str| {
             task.data_views
                 .get(key)
+                .or_else(|| {
+                    task.data_views
+                        .get(&key.replace("data:x", "data:x_original"))
+                })
                 .and_then(|view| view.sample_ids.clone())
         };
         let mut params = node.params.clone();
@@ -327,9 +346,21 @@ impl RuntimeController for Operator {
                     task.data_views.keys()
                 )
             });
-            let line = Line::fit(
+            let y = match &task.residual_targets {
+                None => targets(),
+                Some(residual) => {
+                    let values = residual.values.iter().map(|row| row[0]);
+                    let y = residual.sample_ids.iter().cloned().zip(values);
+                    let y = y.collect::<BTreeMap<_, _>>();
+                    let mut residuals = self.lab.residuals.lock().unwrap();
+                    residuals.push((task.phase, task.fold_id.clone(), y.clone()));
+                    y
+                }
+            };
+            let line = Line::fit_target(
                 &rows,
                 &fit,
+                &y,
                 params
                     .get("feature")
                     .map_or(1, |value| value.as_u64().unwrap() as usize),
@@ -2651,4 +2682,453 @@ fn a_recipe_without_a_row_branch_keeps_its_request() {
         let request = compile_training_request(&recipe, &manifests(), &facts()).unwrap();
         assert_eq!(request.request_fingerprint, expected);
     }
+}
+
+/// The toy controllers and the fusion that ends a residual model.
+fn residual_manifests() -> Vec<ControllerManifest> {
+    let mut manifests = row_manifests();
+    let fusion = HostControllerSpec::new("controller:toy.fusion", "1", NodeKind::PredictionJoin);
+    let mut fusion = fusion.derive().unwrap();
+    fusion.fit_scope = ControllerFitScope::Stateless;
+    manifests.push(fusion);
+    manifests
+}
+
+fn residual_step(options: &str) -> String {
+    format!(
+        r#"{{"residual": {{
+            "base": {{"class": "toy:ridge", "params": {{"feature": 0, "alpha": 0.5}}}},
+            "learner": {{"class": "toy:ridge", "params": {{"feature": 1, "alpha": 0.1}}}}{options}
+        }}}}"#
+    )
+}
+
+fn compile_residual(dsl: &str) -> Result<TrainingRequest> {
+    compile_training_request(
+        &recipe(dsl, r#""seed":null"#),
+        &residual_manifests(),
+        &facts(),
+    )
+}
+
+/// A residual model by hand. Two alternating halves of the fitted rows give the
+/// out-of-fold base predictions, and the gate of `auto`.
+struct ByHand {
+    gate: Option<f64>,
+    lambda: f64,
+}
+
+type Halves = [(Vec<SampleId>, Vec<SampleId>); 2];
+
+impl ByHand {
+    fn halves(rows: &[SampleId]) -> Halves {
+        let mut rows = rows.to_vec();
+        rows.sort();
+        [0, 1].map(|half| {
+            let held = |index: &usize| index % 2 == half;
+            let pick = |keep: bool| {
+                let rows = rows.iter().enumerate();
+                rows.filter(|(index, _)| held(index) == keep)
+                    .map(|(_, id)| id.clone())
+                    .collect()
+            };
+            (pick(false), pick(true))
+        })
+    }
+
+    fn residuals(rows: &[SampleId]) -> BTreeMap<SampleId, f64> {
+        let (x, y) = (features(), targets());
+        let mut residuals = BTreeMap::new();
+        for (train, held) in Self::halves(rows) {
+            let base = Line::fit(&x, &train, 0, 0.5);
+            residuals.extend(held.into_iter().map(|id| {
+                let value = y[&id] - base.predict(&x[&id]);
+                (id, value)
+            }));
+        }
+        residuals
+    }
+
+    fn learner(rows: &[SampleId]) -> Line {
+        Line::fit_target(&features(), rows, &Self::residuals(rows), 1, 0.1)
+    }
+
+    fn gate(&self, rows: &[SampleId]) -> f64 {
+        if let Some(gate) = self.gate {
+            return gate;
+        }
+        let (x, target) = (features(), Self::residuals(rows));
+        let mut learned = BTreeMap::new();
+        for (train, held) in Self::halves(rows) {
+            let learner = Self::learner(&train);
+            learned.extend(held.into_iter().map(|id| {
+                let value = learner.predict(&x[&id]);
+                (id, value)
+            }));
+        }
+        let count = target.len() as f64;
+        let mean = target.values().sum::<f64>() / count;
+        let spread = target.values().map(|value| (value - mean).powi(2));
+        let error = target
+            .iter()
+            .map(|(id, value)| (value - learned[id]).powi(2));
+        if error.sum::<f64>() >= spread.sum::<f64>() {
+            return 0.0;
+        }
+        let product = target
+            .iter()
+            .map(|(id, value)| value * learned[id])
+            .sum::<f64>();
+        (product / learned.values().map(|value| value * value).sum::<f64>()).clamp(0.0, 1.0)
+    }
+
+    fn predict(&self, rows: &[SampleId], new: &[SampleId]) -> BTreeMap<SampleId, f64> {
+        let x = features();
+        let base = Line::fit(&x, rows, 0, 0.5);
+        let learner = Self::learner(rows);
+        let weight = self.lambda * self.gate(rows);
+        new.iter()
+            .map(|id| {
+                let value = base.predict(&x[id]) + weight * learner.predict(&x[id]);
+                (id.clone(), value)
+            })
+            .collect()
+    }
+
+    fn oof(&self) -> BTreeMap<SampleId, f64> {
+        let folds = alternating();
+        let folds = folds.iter();
+        folds
+            .flat_map(|(train, held)| self.predict(train, held))
+            .collect()
+    }
+}
+
+#[test]
+fn a_residual_model_learns_what_its_base_misses_out_of_fold() {
+    for (options, gate, lambda) in [
+        ("", None, 1.0),
+        (r#", "gate": true, "lam": 0.5"#, None, 0.5),
+        (r#", "gate": false"#, Some(1.0), 1.0),
+        (r#", "gate": 0.25, "rli_threshold": 0.1"#, Some(0.25), 1.0),
+    ] {
+        let request = compile_residual(&format!("[{}]", residual_step(options))).unwrap();
+        assert_eq!(materialized_folds(&request), alternating());
+        let run = train(request, &facts());
+        let by_hand = ByHand { gate, lambda };
+        assert_same_oof(&run.oof(0), &by_hand.oof());
+
+        // The learner sees residuals only, and each row has a base that left it out.
+        let rows = features().into_keys().collect::<Vec<_>>();
+        for (phase, fold, target) in run.lab.residuals.lock().unwrap().iter() {
+            let fitted = target.keys().cloned().collect::<Vec<_>>();
+            assert_same_oof(target, &ByHand::residuals(&fitted));
+            assert_eq!(fitted == rows, *phase == Phase::Refit, "{phase:?} {fold:?}");
+        }
+        let lines = run.lab.lines.lock().unwrap();
+        assert_eq!(lines.len(), 2);
+        let expected = [
+            Line::fit(&features(), &rows, 0, 0.5),
+            ByHand::learner(&rows),
+        ];
+        for line in lines.values() {
+            for row in features().values() {
+                assert_close(line.predict(row), expected[line.feature].predict(row));
+            }
+        }
+        assert_eq!(run.outcome.execution_bundle.refit_artifacts.len(), 2);
+        // A prediction from the stored model reads the calibrated gate of the refit.
+        let gates = run.outcome.execution_bundle.metadata.get("residual_gates");
+        assert_eq!(gates.is_some(), gate.is_none());
+        if let Some(gates) = gates {
+            let mut gates = gates.as_array().unwrap().iter();
+            let refit = gates.find(|gate| gate["fold_id"].is_null()).unwrap();
+            assert_close(refit["gate"].as_f64().unwrap(), by_hand.gate(&rows));
+        }
+    }
+}
+
+#[test]
+fn a_residual_model_competes_with_a_single_model() {
+    let plain = r#"{"model": {"class": "toy:ridge", "params": {"feature": 1, "alpha": 60.0}}}"#;
+    let best = r#"{"model": {"class": "toy:ridge", "params": {"feature": 1, "alpha": 0.1}}}"#;
+    let by_hand = ByHand {
+        gate: Some(1.0),
+        lambda: 1.0,
+    };
+    let residual = residual_step(r#", "gate": false"#);
+    let plain_config = config(false, 1, 60.0);
+    for (choices, winner) in [([plain, &residual], 1), ([&residual, plain], 0)] {
+        let dsl = format!(r#"[{{"_or_": [{}, {}]}}]"#, choices[0], choices[1]);
+        let run = train(compile_residual(&dsl).unwrap(), &facts());
+        let scores = run.scores();
+        let score = |ordinal: usize| scores[run.variants()[ordinal].as_str()];
+        assert_close(score(winner), rmse(&by_hand.oof()));
+        let folds = alternating();
+        assert_close(
+            score(1 - winner),
+            rmse(&expected_oof(&plain_config, &folds)),
+        );
+        assert_eq!(run.selected_ordinal(), winner);
+        assert_same_oof(&run.oof(winner), &by_hand.oof());
+        assert_eq!(run.outcome.execution_bundle.refit_artifacts.len(), 2);
+    }
+    // The other candidate wins too.
+    let dsl = format!(r#"[{{"_or_": [{residual}, {best}]}}]"#);
+    let run = train(compile_residual(&dsl).unwrap(), &facts());
+    assert_eq!(run.selected_ordinal(), 1);
+    assert_eq!(run.outcome.execution_bundle.refit_artifacts.len(), 1);
+    // Two residual models compete.
+    let gated = residual_step("");
+    let dsl = format!(r#"[{{"_or_": [{gated}, {residual}]}}]"#);
+    let run = train(compile_residual(&dsl).unwrap(), &facts());
+    let scores = run.scores();
+    let automatic = ByHand {
+        gate: None,
+        lambda: 1.0,
+    };
+    for (ordinal, model) in [automatic, by_hand].iter().enumerate() {
+        let score = scores[run.variants()[ordinal].as_str()];
+        assert_close(score, rmse(&model.oof()));
+    }
+}
+
+#[test]
+fn a_residual_model_reads_the_features_of_the_steps_before_it() {
+    let step = residual_step(r#", "gate": false"#);
+    let run = train(
+        compile_residual(&format!(r#"["toy:scale", {step}]"#)).unwrap(),
+        &facts(),
+    );
+    let mut expected = BTreeMap::new();
+    for (train, held) in alternating() {
+        let (y, mut target) = (targets(), BTreeMap::new());
+        for (inner, inner_held) in ByHand::halves(&train) {
+            let x = scale(&features(), &inner);
+            let base = Line::fit(&x, &inner, 0, 0.5);
+            for id in inner_held {
+                target.insert(id.clone(), y[&id] - base.predict(&x[&id]));
+            }
+        }
+        let x = scale(&features(), &train);
+        let base = Line::fit(&x, &train, 0, 0.5);
+        let learner = Line::fit_target(&x, &train, &target, 1, 0.1);
+        for id in held {
+            let value = base.predict(&x[&id]) + learner.predict(&x[&id]);
+            expected.insert(id, value);
+        }
+    }
+    assert_same_oof(&run.oof(0), &expected);
+    // One fold fits the shared step once per fold of the base.
+    assert_eq!(run.outcome.execution_bundle.refit_artifacts.len(), 2);
+}
+
+#[test]
+fn a_residual_model_keeps_the_groups_together_in_its_inner_folds() {
+    let mut facts = declaring(&[
+        (&[4, 5, 6, 7], &[0, 1, 2, 3]),
+        (&[0, 1, 2, 3], &[4, 5, 6, 7]),
+    ]);
+    // Consecutive samples share a group, so alternating halves would split them.
+    set_relations(&mut facts, |index, record| {
+        record.group_id = Some(GroupId::new(format!("g{}", index / 2)).unwrap());
+    });
+    let request = compile_training_request(
+        &recipe(
+            &format!("[{}]", residual_step(r#", "gate": false"#)),
+            r#""seed":null"#,
+        ),
+        &residual_manifests(),
+        &facts,
+    )
+    .unwrap();
+    let run = train(request, &facts);
+    let fits = run.lab.fits.lock().unwrap();
+    for (.., rows) in fits.iter() {
+        assert_eq!(rows.len() % 2, 0);
+        for id in rows {
+            let index: usize = id.as_str()[1..].parse().unwrap();
+            assert!(rows.contains(&sample(index ^ 1)), "{rows:?}");
+        }
+    }
+}
+
+#[test]
+fn a_residual_step_that_cannot_run_is_refused() {
+    let ridge = r#"{"class": "toy:ridge"}"#;
+    let step = residual_step("");
+    let predictions = format!(r#"{{"branch": [[{{"model": {ridge}}}], [{{"model": {ridge}}}]]}}"#);
+    let refused = [
+        (
+            format!(r#"{{"residual": {{"base": {ridge}}}}}"#),
+            "both `base` and `learner`",
+        ),
+        (
+            format!(r#"{{"residual": {{"base": {step}, "learner": {ridge}}}}}"#),
+            "is a residual model",
+        ),
+        (residual_step(r#", "gate": "always""#), "`gate` must be"),
+        (residual_step(r#", "lam": "1""#), "`lam` must be a number"),
+        (
+            residual_step(r#", "finetune_space": {"alpha": [1, 2]}"#),
+            "finetune_space",
+        ),
+        (residual_step(r#", "lambda": 2"#), "lambda"),
+        // Only the preparation of X or of the target comes before.
+        (format!("{step}, {step}"), "preprocessing steps only"),
+        (
+            format!(r#"{{"model": {ridge}}}, {step}"#),
+            "preprocessing steps only",
+        ),
+        (
+            format!(r#"{predictions}, {{"merge": "predictions"}}, {step}"#),
+            "preprocessing steps only",
+        ),
+        (
+            format!(
+                r#"{}, {{"merge": "concat"}}, {step}"#,
+                by_filter("toy:tall")
+            ),
+            "preprocessing steps only",
+        ),
+        // Nothing comes after.
+        (format!(r#"{step}, {{"model": {ridge}}}"#), "steps"),
+        (
+            format!(
+                r#"{{"branch": [[{step}], [{{"model": {ridge}}}]]}},
+                    {{"merge": "predictions"}}, {{"model": "toy:stack_mean"}}"#
+            ),
+            "steps",
+        ),
+    ];
+    for (steps, message) in refused {
+        let error = compile_residual(&format!("[{steps}]"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(message), "{steps}: {error}");
+    }
+    let mut facts = facts();
+    facts.task = TrainingTask::Classification;
+    let recipe = recipe(&format!("[{step}]"), r#""seed":null"#);
+    let error = compile_training_request(&recipe, &residual_manifests(), &facts).unwrap_err();
+    assert!(
+        error.to_string().contains("requires a regression target"),
+        "{error}"
+    );
+}
+
+/// The features of two branches, a target step and a sweep inside the base.
+#[test]
+fn a_residual_model_follows_a_feature_branch_and_sweeps_its_base() {
+    let dsl = r#"[
+        {"branch": [["toy:scale"], ["toy:scale", "toy:scale"]]},
+        {"merge": "features"},
+        {"residual": {
+            "base": {"class": "toy:ridge", "params": {"alpha": {"_or_": [0.1, 2.0, 9.0]}}},
+            "learner": {"class": "toy:ridge"},
+            "train_params": {"rounds": 5}, "name": "Corrected"
+        }}
+    ]"#;
+    let request = compile_residual(dsl).unwrap();
+    let nodes = &request.graph.nodes;
+    let of_kind = |kind| {
+        nodes
+            .iter()
+            .filter(move |node| node.kind == kind)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(of_kind(NodeKind::PredictionJoin).len(), 3);
+    let learners = of_kind(NodeKind::Model)
+        .into_iter()
+        .filter(|node| node.metadata.contains_key("residual_target_execution"))
+        .collect::<Vec<_>>();
+    assert_eq!(learners.len(), 3);
+    assert!(learners
+        .iter()
+        .all(|node| node.metadata["dsl_train_params"]["rounds"] == 5));
+    let alphas = of_kind(NodeKind::Model).into_iter().filter_map(|node| {
+        let alpha = node.params.get("alpha")?;
+        alpha.as_f64()
+    });
+    assert_eq!(alphas.collect::<Vec<_>>(), [0.1, 2.0, 9.0]);
+}
+
+/// The steps that the Python SDK writes for the same recipe, with toy operators.
+#[test]
+fn the_graph_of_a_residual_model_is_the_one_of_the_python_sdk() {
+    let python = json!({
+        "id": "nirs4all-residual-model",
+        "inner_cv": {"kind": "kfold", "n_splits": 2, "shuffle": false, "seed": null},
+        "steps": [
+            {"kind": "transform", "id": "residual.prefix:0", "operator": "toy:scale"},
+            {"kind": "branch", "mode": "duplication", "branches": [
+                {"id": "branch_0", "steps": [
+                    {"kind": "model", "id": "branch:0.node:0", "operator": "toy:ridge",
+                     "params": {"feature": 0, "alpha": 0.5}}
+                ]}
+            ]},
+            {"kind": "merge_model", "id": "model:residual.learner", "operator": "toy:ridge",
+             "params": {"feature": 1, "alpha": 0.1}, "include_original_data": true,
+             "metadata": {
+                "controller_id": "controller:nirs4all.residual_learner",
+                "residual_target_execution": "nested_oof_v1",
+                "stacking_refit_oof": "partitioned_inner_v1",
+                "residual_lambda": 0.5,
+                "residual_gate": "auto",
+                "residual_rli_threshold": 0.0
+             }}
+        ]
+    });
+    let mut registry = ControllerRegistry::new();
+    for manifest in residual_manifests() {
+        registry.register(manifest).unwrap();
+    }
+    let spec = parse_pipeline_dsl_json(python.to_string().as_bytes()).unwrap();
+    let python = compile_pipeline_dsl_with_controller_registry(&spec, &registry).unwrap();
+    let step = residual_step(r#", "lam": 0.5"#);
+    let native = compile_residual(&format!(r#"["toy:scale", {step}]"#)).unwrap();
+
+    // Python declares the inner folds for the campaign, this route on the learner.
+    let mut nodes = native.graph.nodes.iter();
+    let inner = nodes.find_map(|node| node.metadata.get("dsl_inner_cv"));
+    assert_eq!(inner, Some(&serde_json::to_value(&spec.inner_cv).unwrap()));
+
+    // The names of the nodes, and what each side adds for its own controllers.
+    let normal = |graph: &GraphSpec, names: [&str; 3]| {
+        let mut text = serde_json::to_string(&(&graph.nodes, &graph.edges)).unwrap();
+        for (index, name) in names.iter().enumerate() {
+            text = text.replace(name, &format!("n{index}"));
+        }
+        let mut value: Value = serde_json::from_str(&text).unwrap();
+        for node in value[0].as_array_mut().unwrap() {
+            node.as_object_mut().unwrap().remove("operator");
+            // The reference of an operator, as a parameter of the toy controllers.
+            node["params"].as_object_mut().unwrap().remove("method_id");
+            let metadata = node["metadata"].as_object_mut().unwrap();
+            for own in [
+                "controller_id",
+                "refit_prediction_partition",
+                "dsl_compat_keyword",
+                "dsl_minimal_operator_alias",
+                "dsl_inner_cv",
+            ] {
+                metadata.remove(own);
+            }
+        }
+        value
+    };
+    assert_eq!(
+        normal(
+            &native.graph,
+            ["transform:compat.0", "model:compat.1", "model:compat.2"]
+        ),
+        normal(
+            &python,
+            [
+                "residual.prefix:0",
+                "branch:0.node:0",
+                "model:residual.learner"
+            ]
+        )
+    );
 }

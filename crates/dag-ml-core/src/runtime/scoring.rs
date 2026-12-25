@@ -208,20 +208,21 @@ pub(crate) fn training_score_kinds(
         };
         for node in graph.nodes.iter().filter(|node| {
             node.id == output.node_id
-                || (node.kind == NodeKind::Model
+                || (crate::training::is_terminal_kind(node)
                     && source_index
                         .is_some_and(|index| node.metadata.get("source_index") == Some(index)))
         }) {
+            let port_name = crate::training::terminal_port(node, &output.port_name);
             if !node
                 .ports
                 .outputs
                 .iter()
-                .any(|port| port.kind == PortKind::Prediction && port.name == output.port_name)
+                .any(|port| port.kind == PortKind::Prediction && port.name == port_name)
             {
                 continue;
             }
             kinds.insert(
-                (node.id.clone(), Some(output.port_name.clone())),
+                (node.id.clone(), Some(port_name.to_string())),
                 output.prediction_kind,
             );
             let mut ports = node
@@ -229,11 +230,7 @@ pub(crate) fn training_score_kinds(
                 .outputs
                 .iter()
                 .filter(|port| port.kind == PortKind::Prediction);
-            if ports
-                .next()
-                .is_some_and(|port| port.name == output.port_name)
-                && ports.next().is_none()
-            {
+            if ports.next().is_some_and(|port| port.name == port_name) && ports.next().is_none() {
                 kinds.insert((node.id.clone(), None), output.prediction_kind);
             }
         }

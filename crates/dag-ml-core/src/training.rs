@@ -1164,12 +1164,33 @@ pub(crate) fn training_operator_union_plan(
     Ok(Some((union, models)))
 }
 
+/// The learner whose predictions `node` adds to those of its base.
+pub(crate) fn residual_fusion_learner(node: &NodeSpec) -> Option<&str> {
+    node.metadata.get("residual_fusion_for")?.as_str()
+}
+
+/// A model, or the fusion that ends a residual model.
+pub(crate) fn is_terminal_kind(node: &NodeSpec) -> bool {
+    node.kind == NodeKind::Model || residual_fusion_learner(node).is_some()
+}
+
+/// The prediction port of a terminal node, `requested` when it has several. A
+/// model and the fusion of a residual model name theirs differently.
+pub(crate) fn terminal_port<'a>(node: &'a NodeSpec, requested: &'a str) -> &'a str {
+    let outputs = node.ports.outputs.iter();
+    let mut ports = outputs.filter(|port| port.kind == PortKind::Prediction);
+    match (ports.next(), ports.next()) {
+        (Some(port), None) => &port.name,
+        _ => requested,
+    }
+}
+
 /// Models that end an operator alternative. A model without a source index that
 /// feeds another node is an inner model of a stack: its consumer brings it into
 /// the predictor closure.
 fn alternative_terminal_models(graph: &GraphSpec) -> impl Iterator<Item = &NodeSpec> {
     graph.nodes.iter().filter(|node| {
-        node.kind == NodeKind::Model
+        is_terminal_kind(node)
             && (node.metadata.contains_key("source_index")
                 || !graph
                     .edges
@@ -3616,7 +3637,7 @@ fn package_operator_influence_plan(
                     "operator predictor output has no source index".into(),
                 )
             })?;
-        if node.kind != NodeKind::Model
+        if !is_terminal_kind(node)
             || index as usize >= order.len()
             || binding.binding_id != format!("output:source_{index}")
             || !source_indices.insert(index)

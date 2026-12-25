@@ -631,11 +631,15 @@ impl TrainingOutcome {
             })
             .filter_map(|entry| entry.node_id.clone())
             .collect::<BTreeSet<_>>();
-        if self
-            .outputs
-            .iter()
-            .any(|output| !base_fit_nodes.contains(&output.binding.node_id))
-        {
+        let nodes = &self.effective_plan.graph_plan.graph.nodes;
+        if self.outputs.iter().any(|output| {
+            // The fusion of a residual model fits nothing: its learner does.
+            let output = &output.binding.node_id;
+            let node = nodes.iter().find(|node| node.id == *output);
+            let learner = node.and_then(crate::training::residual_fusion_learner);
+            let fitted = learner.unwrap_or(output.as_str());
+            !base_fit_nodes.iter().any(|node| node.as_str() == fitted)
+        }) {
             return contract_error("training outcome output node has no fitting influence");
         }
 
@@ -1023,7 +1027,7 @@ impl TrainingOutcome {
                 if output.binding.binding_id != format!("output:source_{index}")
                     || index as usize >= order.len()
                     || !output_indices.insert(index)
-                    || source_output_node(&self.effective_plan, index)? != output.binding.node_id
+                    || source_output_node(&self.effective_plan, index)?.id != output.binding.node_id
                 {
                     return contract_error(
                         "operator output binding differs from its signed source producer",
@@ -1052,9 +1056,12 @@ impl TrainingOutcome {
             for variant in &union.variants {
                 let candidate =
                     crate::runtime::pruned_plan_for_operator_models(union, models, variant)?;
+                let node = source_output_node(&candidate, source_index)?;
+                let port =
+                    crate::training::terminal_port(node, &selected_output.binding.port_name);
                 source_producers.insert(
                     variant.variant_id.clone(),
-                    source_output_node(&candidate, source_index)?,
+                    (node.id.clone(), port.to_string()),
                 );
             }
             let selected = union
@@ -1076,20 +1083,23 @@ impl TrainingOutcome {
             .map_or(&self.effective_plan, |(union, _)| union);
         let mut reports_by_variant = BTreeMap::<VariantId, _>::new();
         for report in self.score_set.reports.iter().filter(|report| {
-            (if source_producers.is_empty() {
-                report.producer_node == selected_output.binding.node_id
+            let output = if source_producers.is_empty() {
+                let binding = &selected_output.binding;
+                Some((&binding.node_id, &binding.port_name))
             } else {
-                report
-                    .variant_id
-                    .as_ref()
-                    .and_then(|id| source_producers.get(id))
-                    == Some(&report.producer_node)
-            }) && producer_port_matches_graph_output(
-                scoring_plan,
-                &report.producer_node,
-                &selected_output.binding.port_name,
-                &report.producer_port,
-            ) && report.partition == PredictionPartition::Validation
+                let variant = report.variant_id.as_ref();
+                let producer = variant.and_then(|id| source_producers.get(id));
+                producer.map(|(node, port)| (node, port))
+            };
+            output.is_some_and(|(node, port)| {
+                *node == report.producer_node
+                    && producer_port_matches_graph_output(
+                        scoring_plan,
+                        node,
+                        port,
+                        &report.producer_port,
+                    )
+            }) && report.partition == PredictionPartition::Validation
                 && report.level
                     == decision
                         .metric_level

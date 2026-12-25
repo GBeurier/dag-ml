@@ -1796,6 +1796,9 @@ pub(crate) fn namespace_step_ids(
                 node_map,
                 Some(emitted),
             )?;
+            if step.metadata.contains_key("residual_target_execution") {
+                emitted.insert(residual_fusion_id(&step.id)?);
+            }
         }
     }
     Ok(())

@@ -335,6 +335,16 @@ A stack, or a residual model, that follows a shared step such as SNV or a scalin
 trains with a signed request. The prediction cache found no data for its models and
 stopped the run after the cross-validation.
 
+`{"residual": {"base", "learner", "lam", "gate", "rli_threshold"}}` as the last step
+gives the graph that the Python SDK builds: the learner fits `y` minus the out-of-fold
+predictions of the base, and the output is `base + lam * gate * learner`. The training
+request adds two inner folds when the recipe declares none, group folds when rows
+depend on each other. The bundle keeps the calibrated gate for predictions from the
+stored model. Only the preparation of X or of the target may come before. A
+classification, a search inside the step (`finetune_space`), a residual model inside
+another one or a step after it is refused. It needs a stateless `prediction_join`
+controller, and `consumes_oof_predictions` on the controller of the learner.
+
 ### Standalone regression predictions
 
 The typed standalone prediction record preserves sample labels, target order

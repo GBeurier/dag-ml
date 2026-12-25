@@ -350,26 +350,47 @@ fn validate_lineage_coordinates(
         })
         .collect::<BTreeSet<_>>();
     let mut expected_fit = expected_fit;
-    if let Some(nested) = nested_stacking_campaign_plan(&outcome.effective_plan)? {
+    let nested = nested_stacking_campaign_plan(&outcome.effective_plan)?;
+    let mut gate_scopes = Vec::new();
+    if let Some(nested) = &nested {
         // A nested stacking campaign has two explicit FIT_CV scopes. Every
         // closure node still runs once on each report-grade outer fold, while
         // base dependencies additionally run on each parent-bound inner fold
         // to build the meta-model's training features. Those inner records are
         // required evidence, not duplicate outer-fold lineage.
-        let inner_folds = nested
-            .outer_scopes
-            .iter()
-            .flat_map(|outer| &outer.inner.inner_fold_set.folds)
-            .chain(
-                nested
-                    .refit_fold_set
-                    .as_ref()
-                    .filter(|_| outcome.refit.requested)
-                    .into_iter()
-                    .flat_map(|refit| &refit.folds),
-            );
         // REFIT prepares full-training OOF features using its separately
         // signed inner fold set. These are genuine FIT_CV base runs too.
+        let outer_sets = nested
+            .outer_scopes
+            .iter()
+            .map(|outer| &outer.inner.inner_fold_set);
+        let refit_set = nested.refit_fold_set.as_ref();
+        let inner_sets = outer_sets.chain(refit_set.filter(|_| outcome.refit.requested));
+        let inner_sets = inner_sets.collect::<Vec<_>>();
+        let nodes = &outcome.effective_plan.graph_plan.graph.nodes;
+        let meta = nodes.iter().find(|node| node.id == nested.meta_node_id);
+        if meta.is_some_and(|node| {
+            node.metadata.get("residual_gate") == Some(&serde_json::json!("auto"))
+        }) {
+            // The gate of a residual model scores its learner on every inner
+            // fold, with base predictions from one more level of folds.
+            for set in &inner_sets {
+                for fold in &set.folds {
+                    let base = set.nested_fold_set(&nested.inner_cv, fold)?;
+                    gate_scopes.push((fold.fold_id.clone(), base.inner_fold_set));
+                }
+            }
+        }
+        for (fold, _) in &gate_scopes {
+            let data = nested.meta_data_node_ids.difference(&nested.base_node_ids);
+            for node_id in data.chain([&nested.meta_node_id]) {
+                expected_fit.insert((Phase::FitCv, Some(fold.clone()), node_id.clone()));
+            }
+        }
+        let inner_folds = inner_sets
+            .into_iter()
+            .chain(gate_scopes.iter().map(|(_, set)| set))
+            .flat_map(|set| &set.folds);
         for inner_fold in inner_folds {
             for node_id in nested.base_node_ids.intersection(closure) {
                 if outcome.effective_plan.node_plans[node_id]
@@ -423,17 +444,20 @@ fn validate_lineage_coordinates(
         }
         let plan = &outcome.effective_plan.node_plans[node_id];
         if *phase == Phase::FitCv {
-            if let Some(nested) = nested_stacking_campaign_plan(&outcome.effective_plan)? {
+            if let Some(nested) = &nested {
                 if *node_id == nested.meta_node_id {
                     let outer_fold = fold.as_ref().ok_or_else(|| {
                         DagMlError::CampaignValidation(
                             "nested stacking meta FIT_CV lineage has no outer fold".to_string(),
                         )
                     })?;
-                    let outer = nested
+                    let inner_set = nested
                         .outer_scopes
                         .iter()
-                        .find(|outer| outer.outer_fold_id == *outer_fold)
+                        .map(|outer| (&outer.outer_fold_id, &outer.inner.inner_fold_set))
+                        .chain(gate_scopes.iter().map(|(fold, set)| (fold, set)))
+                        .find(|(fold, _)| *fold == outer_fold)
+                        .map(|(_, set)| set)
                         .ok_or_else(|| {
                             DagMlError::CampaignValidation(format!(
                                 "nested stacking meta FIT_CV lineage uses unknown outer fold `{outer_fold}`"
@@ -449,7 +473,7 @@ fn validate_lineage_coordinates(
                             edge.target.node_id == *node_id && edge.contract.requires_oof
                         })
                         .flat_map(|edge| {
-                            outer.inner.inner_fold_set.folds.iter().map(move |inner| {
+                            inner_set.folds.iter().map(move |inner| {
                                 coordinates
                                     .get(&(
                                         Phase::FitCv,

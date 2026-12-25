@@ -134,7 +134,7 @@ pub(crate) const COMPAT_OPERATOR_STEP_KEYS: [&str; 15] = [
     "name",
 ];
 /// Keywords that each declare a step of their own.
-pub(crate) const COMPAT_STEP_KEYWORDS: [&str; 27] = [
+pub(crate) const COMPAT_STEP_KEYWORDS: [&str; 28] = [
     "kind",
     "preprocessing",
     "processing",
@@ -151,6 +151,7 @@ pub(crate) const COMPAT_STEP_KEYWORDS: [&str; 27] = [
     "data_generation",
     "generation",
     "model",
+    "residual",
     "tuner",
     "finetune",
     "chart",
