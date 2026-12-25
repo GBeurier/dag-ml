@@ -259,7 +259,7 @@ pub fn execute_phase_in_process(
         )
         .map_err(py_core_error)?;
     let scores = context.build_score_set(plan.id.clone(), None);
-    serde_json::to_string(&serde_json::json!({"node_results": results, "scores": scores, "phase": phase, "effective_plan": plan})).map_err(py_serde_error)
+    serde_json::to_string(&serde_json::json!({"node_results": results, "scores": scores, "phase": phase, "effective_plan": plan, "node_timings": context.node_timings()})).map_err(py_serde_error)
 }
 
 /// Replay a separately attested PREDICT cohort from a no-CV REFIT package.

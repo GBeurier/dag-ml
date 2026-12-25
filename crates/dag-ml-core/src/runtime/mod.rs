@@ -1274,6 +1274,44 @@ where
     )
 }
 
+/// Name the variant and its choices after the cause of an execution error. A
+/// host can recognize its own errors by their first words, so these stay first.
+fn error_in_variant(
+    error: DagMlError,
+    variant: &VariantPlan,
+    plan: &ExecutionPlan,
+    models: &[OperatorVariantModel],
+) -> DagMlError {
+    let message = match error {
+        DagMlError::RuntimeValidation(message) if !variant.choices.is_empty() => message,
+        other => return other,
+    };
+    let mut choices = Vec::new();
+    for (dimension, choice) in &variant.choices {
+        if choice.param_overrides.is_empty() && models.is_empty() {
+            choices.push(format!("{dimension}={}", choice.label));
+        }
+        for (name, value) in choice.param_overrides.iter().flat_map(|item| &item.params) {
+            choices.push(format!("{name}={value}"));
+        }
+    }
+    // The plan of an operator choice has only the steps of this choice.
+    let generated = models.iter().flat_map(|model| model.active_nodes.values());
+    for node in &plan.graph_plan.graph.nodes {
+        if generated.clone().any(|nodes| nodes.contains(&node.id)) {
+            let operator = node.operator.clone().unwrap_or_default();
+            let class = operator.get("class").unwrap_or(&operator);
+            choices.push(format!("{class} {}", serde_json::json!(node.params)));
+        }
+    }
+    DagMlError::RuntimeValidation(format!(
+        "{}\nThis error occurred in variant `{}` ({})",
+        message.trim_end(),
+        variant.variant_id,
+        choices.join(", ")
+    ))
+}
+
 /// Score each variant on its own plan. Selection-only callers discard the live
 /// contexts. Execution retains at most the requested refit quota while scoring.
 #[allow(clippy::too_many_arguments)]
@@ -1341,7 +1379,8 @@ where
         };
         let mut ctx = RunContext::new(run_id.clone(), root_seed);
         ctx.variant_id = Some(variant.variant_id.clone());
-        let results = run_single_variant_fit_cv(&variant_plan, &mut ctx)?;
+        let results = run_single_variant_fit_cv(&variant_plan, &mut ctx)
+            .map_err(|error| error_in_variant(error, variant, &variant_plan, models))?;
         ctx.collect_cross_fold_validation_scores_for_target(
             partition_mode,
             selection_metric,

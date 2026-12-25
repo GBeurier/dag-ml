@@ -1354,3 +1354,50 @@ fn multi_operator_select_scores_each_pruned_combination_and_refits_winner() {
         .node_plans
         .contains_key(&NodeId::new("model:right1").unwrap()));
 }
+
+#[test]
+fn an_error_in_an_operator_variant_names_the_steps_of_its_choice() {
+    use crate::metrics::RegressionMetricKind;
+
+    let (plan, model) = operator_select_union();
+    let mut graph = plan.graph_plan.graph;
+    for node in &mut graph.nodes {
+        node.operator = match node.id.as_str() {
+            "transform:choice1__msc" => Some(json!({"class": "MSC"})),
+            "model:choice1__ridge" => Some(json!("Ridge")),
+            _ => Some(json!("Other")),
+        };
+        if node.id.as_str() == "model:choice1__ridge" {
+            node.params.insert("alpha".to_string(), json!(0.5));
+        }
+    }
+    let manifests = operator_select_manifests();
+    let plan = build_execution_plan(plan.id, graph, plan.campaign, &manifests).unwrap();
+    let controllers = operator_select_controllers();
+    let error = select_best_operator_variant_outcome_by_cv(
+        &plan,
+        &model,
+        &RunId::new("run:operator.error").unwrap(),
+        Some(7),
+        RegressionMetricKind::Rmse,
+        |pruned_plan, ctx| {
+            let ridge = NodeId::new("model:choice1__ridge").unwrap();
+            if pruned_plan.node_plans.contains_key(&ridge) {
+                return Err(DagMlError::RuntimeValidation("no fit".to_string()));
+            }
+            SequentialScheduler
+                .execute_campaign_phase(pruned_plan, &controllers, ctx, Phase::FitCv)
+                .map(|_| ())
+        },
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("no fit\nThis error occurred in variant `"),
+        "{error}"
+    );
+    assert!(
+        error.ends_with(r#"("MSC" {}, "Ridge" {"alpha":0.5})"#),
+        "{error}"
+    );
+}

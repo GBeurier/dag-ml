@@ -146,6 +146,8 @@ pub(crate) struct RetainedCv {
     declaration_order: bool,
     fits: Vec<((String, f64), Box<FitCv>)>,
     unscored_default: Option<Box<FitCv>>,
+    /// Controller calls of every candidate, in execution order.
+    node_timings: Vec<crate::NodeTiming>,
 }
 
 impl RetainedCv {
@@ -187,6 +189,7 @@ impl RetainedCv {
         context: RunContext,
         mut results: Vec<NodeResult>,
     ) -> crate::Result<()> {
+        self.node_timings.extend_from_slice(context.node_timings());
         let Some(candidate) = candidate else {
             if self.unscored_default.is_none() && self.fits.is_empty() {
                 self.unscored_default = Some(Box::new(FitCv { context, results }));
@@ -301,6 +304,8 @@ fn unranked_variant(variant_id: VariantId) -> ResolvedRefitVariant {
 /// required by additional REFITs. No fitted state crosses variant boundaries.
 pub struct PreparedRefit {
     pub resolved: ResolvedRefitVariant,
+    /// Its [`RunContext::node_timings`] also list the FIT_CV calls of the
+    /// other variants, each under its own variant ID.
     pub context: RunContext,
     pub results: Vec<NodeResult>,
     pub additional: Vec<(VariantId, RunContext)>,
@@ -349,9 +354,11 @@ where
     if let Some(first) = retained.unscored_default {
         // Parameter selection without any host targets keeps the plan's
         // documented default variant. Its original fold run is still valid.
+        let mut context = first.context;
+        context.node_timings = retained.node_timings;
         return Ok(PreparedRefit {
             resolved,
-            context: first.context,
+            context,
             results: first.results,
             additional: Vec::new(),
         });
@@ -396,9 +403,11 @@ where
         .cloned()
         .zip(fits.map(|(_, fit)| fit.context))
         .collect();
+    let mut context = winner.context;
+    context.node_timings = retained.node_timings;
     Ok(PreparedRefit {
         resolved,
-        context: winner.context,
+        context,
         results: winner.results,
         additional,
     })
@@ -654,6 +663,10 @@ pub fn execute_cv_refit(
         }
         refit_artifacts.extend(extra_store.refit_artifacts());
         node_results.extend(extra_results);
+        // Its FIT_CV calls are already in the list.
+        let refits = |call: &&crate::NodeTiming| call.phase == Phase::Refit;
+        let refit_calls = extra_ctx.node_timings.iter().filter(refits);
+        ctx.node_timings.extend(refit_calls.cloned());
         if let Some(mut extra_scores) = extra_ctx.build_score_set(refit_plan.id.clone(), None) {
             for report in &mut extra_scores.reports {
                 report.variant_label = additional_variant_labels.get(&variant_id).cloned();
@@ -710,6 +723,7 @@ pub fn execute_cv_refit(
             "refit_enabled": refit,
             "selected_refit_variant_ids": std::iter::once(&selected_variant_id).chain(resolved.ranked_variant_ids.iter().skip(1).take(refit_top_k.saturating_sub(1))).collect::<Vec<_>>(),
             "variant_catalog": plan.variants,
+            "node_timings": ctx.node_timings(),
     });
     if !ctx.mixed_columns().is_empty() {
         payload["mixed_columns"] = serde_json::to_value(ctx.mixed_columns())?;

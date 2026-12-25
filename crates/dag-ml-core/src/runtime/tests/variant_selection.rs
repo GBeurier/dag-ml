@@ -1059,3 +1059,64 @@ fn select_best_variant_by_cv_rejects_multiple_prediction_producers() {
         "unexpected multi-producer error: {error}"
     );
 }
+
+#[test]
+fn an_error_names_its_variant_and_the_choices_after_the_cause() {
+    use crate::metrics::RegressionMetricKind;
+
+    let mut campaign = variant_scoring_campaign(vec![("good", 0.0), ("bad", 1.0)]);
+    // The second dimension has labels only.
+    campaign.generation.dimensions.push(GenerationDimension {
+        name: "tag".to_string(),
+        choices: vec![GenerationChoice {
+            label: "one".to_string(),
+            value: serde_json::json!(1),
+            param_overrides: Vec::new(),
+            active_subsequence: None,
+        }],
+    });
+    let plan =
+        build_execution_plan("plan:variant.error", simple_graph(), campaign, &manifests()).unwrap();
+    let bad = plan
+        .variants
+        .iter()
+        .find(|variant| variant.choices["model_offset"].label == "bad")
+        .unwrap();
+    let controllers = variant_scoring_controllers();
+    let run = |error: fn() -> DagMlError| {
+        select_best_variant_by_cv(
+            &plan,
+            &RunId::new("run:variant.error").unwrap(),
+            Some(7),
+            RegressionMetricKind::Rmse,
+            |variant_plan, ctx| {
+                if ctx.variant_id.as_ref() == Some(&bad.variant_id) {
+                    return Err(error());
+                }
+                SequentialScheduler
+                    .execute_campaign_phase(variant_plan, &controllers, ctx, Phase::FitCv)
+                    .map(|_| ())
+            },
+        )
+        .unwrap_err()
+    };
+
+    let error = run(|| DagMlError::RuntimeValidation("too many components\n".to_string()));
+    let message = match error {
+        DagMlError::RuntimeValidation(message) => message,
+        other => panic!("the kind of the error changed: {other}"),
+    };
+    let (cause, variant) = message.split_once('\n').unwrap();
+    assert_eq!(cause, "too many components");
+    assert_eq!(
+        variant,
+        format!(
+            "This error occurred in variant `{}` (n_components=1.0, tag=one)",
+            bad.variant_id
+        )
+    );
+
+    // Other kinds keep their own report.
+    let error = run(|| DagMlError::OofValidation("no prediction".to_string()));
+    assert!(matches!(error, DagMlError::OofValidation(message) if message == "no prediction"));
+}

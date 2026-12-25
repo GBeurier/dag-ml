@@ -923,6 +923,35 @@ fn equal_scores_rank_the_variants_by_their_id() {
     assert_eq!(payload["selected_refit_variant_ids"], json!(ids));
 }
 
+/// The run times every controller call, under the variant that it belongs to.
+#[test]
+fn a_sweep_times_the_folds_of_each_variant_and_the_refits() {
+    let (lab, payload) = execute(&sweep_recipe(), &World::new(), 2).unwrap();
+    let calls = payload["node_timings"].as_array().unwrap();
+    let count = |phase: &str, variant: &Value| {
+        calls
+            .iter()
+            .filter(|call| call["phase"] == phase && call["variant_id"] == *variant)
+            .count()
+    };
+    let refits = payload["selected_refit_variant_ids"].as_array().unwrap();
+    assert_eq!(refits.len(), 2);
+    let variants = payload["variant_catalog"].as_array().unwrap();
+    assert_eq!(variants.len(), 3);
+    let folds = count("FIT_CV", &variants[0]["variant_id"]);
+    assert!(folds > 0);
+    for variant in variants {
+        let variant = &variant["variant_id"];
+        // An augmentation and a model.
+        assert_eq!(count("FIT_CV", variant), folds);
+        let nodes = if refits.contains(variant) { 2 } else { 0 };
+        assert_eq!(count("REFIT", variant), nodes);
+    }
+    assert_eq!(calls.len(), 3 * folds + 4);
+    // Each call is listed once.
+    assert_eq!(calls.len(), lab.fits.lock().unwrap().len());
+}
+
 /// No regression model reports a log loss. The models then count equally, as in version 0.12.1.
 #[test]
 fn a_weighted_mean_without_any_score_is_refused() {

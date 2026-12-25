@@ -19,6 +19,14 @@ transforms and feature joins alongside fold training and validation.
 Controllers can predict the held-out rows with each fitted fold model
 without a refit. Only validation contributes to model selection.
 
+The payload of `execute_cv_refit` (CV then refit in Python) and of
+`execute_phase_in_process` has `node_timings`: the time of every controller call,
+with its node, phase, variant and fold, for all the variants. The bundle of the CLI
+does not have it.
+
+When a variant of a search fails, the message ends with the ID of the variant and its
+parameters. The kind of the error is the same.
+
 The CLI and Python executor retain the original fold results used to rank
 variants. Each selected variant continues to refit in its own run context,
 so stochastic models publish the same predictions that determined selection.
