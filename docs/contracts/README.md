@@ -305,7 +305,7 @@ is not an option of the step is a parameter of the model, so
 `{"model": "PLSRegression", "n_components": 5}` fits five components and the
 controller refuses a misspelled name. A canonical step ignores unknown keys. The
 options of `finetune_params` other than those of the schema, such as `seed`, are
-dropped. `pick` comes before `arrange`, and `then_pick` or `then_arrange` alone
+dropped; a training recipe reads them all or refuses them. `pick` comes before `arrange`, and `then_pick` or `then_arrange` alone
 selects among the options. The typed `validation/compat_dsl_refused`
 error names the JSON path, the key and the reason of a construct whose loss
 would change the scores: a generator keyword beside an operator that has no
@@ -1050,6 +1050,11 @@ trial that the optimiser stopped. The error of a failed trial is in `warnings`.
 without scores and for a native HPO study. The results of `run_cv_refit_in_process` and
 `run_cv_refit_predict_in_process` have the same field. A CLI bundle has it in
 `metadata`, without the time, because the fingerprint of a bundle covers its metadata.
+
+`fold_searches` has the searches of `finetune_params` for the selected variant: one for
+each outer fold, then one without `fold_id` for the final model. Each has the chosen
+`params`, their `score` and the `trials` in the form above. The `outcome_fingerprint`
+does not cover them; the lineage signs the parameters of each fold.
 
 ## Opt-in population RMSE ratio reports
 

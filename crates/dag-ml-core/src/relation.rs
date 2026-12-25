@@ -209,6 +209,15 @@ struct CanonicalRelationRecord {
 }
 
 impl SampleRelationSet {
+    /// The records of `samples`, in the order of this set.
+    pub(crate) fn of_samples<'a>(&self, samples: impl IntoIterator<Item = &'a SampleId>) -> Self {
+        let samples = samples.into_iter().collect::<BTreeSet<_>>();
+        let mut kept = self.clone();
+        kept.records
+            .retain(|record| samples.contains(&record.sample_id));
+        kept
+    }
+
     pub fn validate(&self) -> Result<()> {
         let mut observations = BTreeSet::new();
         let mut observation_samples = BTreeMap::<ObservationId, SampleId>::new();

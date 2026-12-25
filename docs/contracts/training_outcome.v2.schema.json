@@ -190,34 +190,28 @@
     "variant_records": {
       "description": "The variants that SELECT compared, in the order of the plan, for display. For a tuning search, its trials in their order. Absent with one variant and for a native HPO study. Excluded from outcome_fingerprint. The error of a failed variant is in score_set.failed_variants, that of a failed trial in warnings.",
       "type": "array",
+      "items": { "$ref": "#/$defs/variant_record" }
+    },
+    "fold_searches": {
+      "description": "The searches of `finetune_params` for the selected variant, for display: one for each outer fold, on its training rows only, then one for the final model. Absent without such a search. Excluded from outcome_fingerprint; the lineage signs the parameters of each fold.",
+      "type": "array",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["variant_id", "choices", "status"],
+        "required": ["node_id", "params", "score"],
         "properties": {
-          "variant_id": { "$ref": "#/$defs/identifier" },
-          "choices": {
-            "description": "The values of a parameter sweep, or each step of a chosen pipeline with its operator.",
+          "fold_id": {
+            "description": "The outer fold. Absent for the final model.",
+            "type": "string",
+            "minLength": 1
+          },
+          "node_id": { "type": "string", "minLength": 1 },
+          "params": { "description": "The chosen value of each searched parameter.", "type": "object" },
+          "score": { "description": "Mean, or best with eval_mode best, of the scores of the inner folds.", "type": "number" },
+          "trials": {
+            "description": "The trials in their order. Absent for a final model that takes the parameters of its one holdout fold.",
             "type": "array",
-            "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["params"],
-              "properties": {
-                "operator": { "type": ["string", "object"] },
-                "params": { "type": "object" }
-              }
-            }
-          },
-          "status": { "enum": ["scored", "failed", "pruned"] },
-          "score": {
-            "description": "Mean of the fold scores of a trial. Absent for the variants of a sweep, whose scores are in score_set.",
-            "type": "number"
-          },
-          "elapsed_ns": {
-            "description": "Time of the cross-validation of the variant. Absent on a target without a monotonic clock.",
-            "type": "integer",
-            "minimum": 0
+            "items": { "$ref": "#/$defs/variant_record" }
           }
         }
       }
@@ -236,6 +230,37 @@
     "outcome_fingerprint": { "$ref": "#/$defs/sha256" }
   },
   "$defs": {
+    "variant_record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["variant_id", "choices", "status"],
+      "properties": {
+        "variant_id": { "$ref": "#/$defs/identifier" },
+        "choices": {
+          "description": "The values of a parameter sweep, or each step of a chosen pipeline with its operator.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["params"],
+            "properties": {
+              "operator": { "type": ["string", "object"] },
+              "params": { "type": "object" }
+            }
+          }
+        },
+        "status": { "enum": ["scored", "failed", "pruned"] },
+        "score": {
+          "description": "Mean of the fold scores of a trial. Absent for the variants of a sweep, whose scores are in score_set.",
+          "type": "number"
+        },
+        "elapsed_ns": {
+          "description": "Time of the cross-validation of the variant. Absent on a target without a monotonic clock.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
     "oof_average_block": {
       "type": "object",
       "additionalProperties": false,

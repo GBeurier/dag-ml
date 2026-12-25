@@ -174,7 +174,7 @@
       "key": "generation"
     },
     {
-      "name": "tuning_in_the_recipe",
+      "name": "finetune_params_without_engine",
       "recipe": {
         "schema": "dag-ml.pipeline-dsl.v1",
         "dsl": [
@@ -187,8 +187,8 @@
         ]
       },
       "code": "training_recipe_refused",
-      "path": "dsl.steps[0]",
-      "key": "tuning"
+      "path": "dsl.pipeline[0]",
+      "key": "finetune_params"
     },
     {
       "name": "splitter_after_a_transform",

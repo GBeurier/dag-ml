@@ -13,16 +13,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    data_binding_requirement_key, fold_set_fingerprint, tcv1_fingerprint_without, ControllerId,
-    DagMlError, DataBinding, FoldAssignment, FoldId, FoldPartitionMode, FoldSet, LeakageUnitPolicy,
-    Result, RuntimeControllerRegistry, RuntimeDataProvider, SampleId, SampleRelationSet,
-    SplitInvocation, TrainingDataIdentity, TrainingRequest,
+    data_binding_requirement_key, fold_set_fingerprint, tcv1_fingerprint_without,
+    validate_inner_fold_set_within_outer, ControllerId, DagMlError, DataBinding, FoldAssignment,
+    FoldId, FoldPartitionMode, FoldSet, KFoldSpec, LeakageUnitPolicy, Result,
+    RuntimeControllerRegistry, RuntimeDataProvider, SampleId, SampleRelationSet, SplitInvocation,
+    TrainingDataIdentity, TrainingRequest,
 };
 
 /// Schema tag of a split controller task.
 pub const SPLIT_CONTROLLER_TASK_SCHEMA: &str = "dagml.split_task.v1";
 /// Schema tag of a split controller result.
 pub const SPLIT_CONTROLLER_RESULT_SCHEMA: &str = "dagml.split_result.v1";
+
+/// The split of a recipe and of data without folds.
+pub(crate) const ALTERNATING_SPLIT_ID: &str = "split:alternating-two-fold";
 
 /// One split request. `sample_ids` is the split universe in attested relation
 /// order; every returned index refers to it. `group_codes`, present exactly
@@ -202,12 +206,44 @@ pub fn materialize_training_split(
     let Some(invocation) = request.campaign.split_invocation.as_ref() else {
         return Ok(request.clone());
     };
-    let Some(controller_id) = invocation.controller_id.as_ref() else {
-        return Ok(request.clone());
-    };
-    if invocation.fold_set.is_some() {
+    if invocation.controller_id.is_none() || invocation.fold_set.is_some() {
         return Ok(request.clone());
     }
+    let (task, fold_set) = controller_folds(request, relations, None, data_provider, controllers)?;
+    let mut materialized = request.clone();
+    let split = materialized
+        .campaign
+        .split_invocation
+        .as_mut()
+        .expect("checked above");
+    split.split_record = Some(SplitRecord {
+        method_id: invocation
+            .params
+            .get("method_id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+        task_fingerprint: task.task_fingerprint,
+        fold_set_fingerprint: fold_set_fingerprint(&fold_set)?,
+    });
+    split.fold_set = Some(fold_set);
+    materialized.request_fingerprint = materialized.compute_fingerprint()?;
+    materialized.validate()?;
+    Ok(materialized)
+}
+
+/// The folds that the split controller makes: of `rows` in their order, or of every
+/// attested sample in relation order.
+fn controller_folds(
+    request: &TrainingRequest,
+    relations: &SampleRelationSet,
+    rows: Option<&[SampleId]>,
+    data_provider: &dyn RuntimeDataProvider,
+    controllers: &RuntimeControllerRegistry,
+) -> Result<(SplitControllerTask, FoldSet)> {
+    let split = request.campaign.split_invocation.as_ref();
+    let (invocation, controller_id) = split
+        .and_then(|split| Some((split, split.controller_id.as_ref()?)))
+        .ok_or_else(|| invalid("the campaign has no split controller"))?;
     invocation.validate()?;
     FoldId::new(format!("fold:{}:0", invocation.id))?;
     let binding = split_binding(request)?;
@@ -233,13 +269,15 @@ pub fn materialize_training_split(
             "a split controller requires raw, non-excluded training relations",
         ));
     }
+    let scoped = rows.map(|rows| relations.of_samples(rows));
+    let relations = scoped.as_ref().unwrap_or(relations);
     let mut seen = BTreeSet::new();
-    let sample_ids = relations
+    let relation_order = relations
         .records
         .iter()
         .filter(|record| seen.insert(&record.sample_id))
-        .map(|record| record.sample_id.clone())
-        .collect::<Vec<_>>();
+        .map(|record| record.sample_id.clone());
+    let sample_ids = rows.map_or_else(|| relation_order.collect::<Vec<_>>(), <[_]>::to_vec);
     if sample_ids.len() < 2 {
         return Err(invalid("a split controller needs at least two samples"));
     }
@@ -291,25 +329,84 @@ pub fn materialize_training_split(
         &request.campaign.leakage_policy,
         invocation,
     )?;
-    let mut materialized = request.clone();
-    let split = materialized
-        .campaign
-        .split_invocation
-        .as_mut()
-        .expect("checked above");
-    split.split_record = Some(SplitRecord {
-        method_id: invocation
-            .params
-            .get("method_id")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned),
-        task_fingerprint: task.task_fingerprint,
-        fold_set_fingerprint: fold_set_fingerprint(&fold_set)?,
+    Ok((task, fold_set))
+}
+
+/// Two folds that alternate over `samples`.
+pub(crate) fn alternating_folds(samples: &[SampleId]) -> Result<FoldSet> {
+    let spec = KFoldSpec {
+        n_splits: 2,
+        shuffle: false,
+        seed: None,
+    };
+    spec.split_in_input_order(ALTERNATING_SPLIT_ID, samples)
+}
+
+/// The inner folds of `outer` when no controller makes the folds: two alternating
+/// folds, or the other given folds without the rows outside its training rows.
+pub(crate) fn given_scope_folds(folds: &FoldSet, outer: &FoldAssignment) -> Result<FoldSet> {
+    let rows = &outer.train_sample_ids;
+    if folds.id == ALTERNATING_SPLIT_ID {
+        return alternating_folds(rows);
+    }
+    let scope = rows.iter().collect::<BTreeSet<_>>();
+    let mut inner = folds.clone();
+    inner.sample_ids = rows.clone();
+    inner.sample_groups.retain(|id, _| scope.contains(id));
+    inner.target_missing_sample_ids.clear();
+    for fold in &mut inner.folds {
+        fold.train_sample_ids.retain(|id| scope.contains(id));
+        fold.validation_sample_ids.retain(|id| scope.contains(id));
+    }
+    inner.folds.retain(|fold| {
+        fold.fold_id != outer.fold_id
+            && !fold.train_sample_ids.is_empty()
+            && !fold.validation_sample_ids.is_empty()
     });
-    split.fold_set = Some(fold_set);
-    materialized.request_fingerprint = materialized.compute_fingerprint()?;
-    materialized.validate()?;
-    Ok(materialized)
+    let left = match inner.folds.len() {
+        0 if folds.folds.len() != 2 => "no declared fold",
+        0 | 1 => "one declared fold",
+        _ => return Ok(inner),
+    };
+    Err(invalid(format!(
+        "fold `{}` leaves {left} to search on; declare at least three folds",
+        outer.fold_id
+    )))
+}
+
+/// The inner folds of the training rows of `outer`. No other row is in them, and
+/// groups, units and origins stay together.
+pub(crate) fn scope_folds(
+    request: &TrainingRequest,
+    relations: &SampleRelationSet,
+    outer: &FoldAssignment,
+    data_provider: &dyn RuntimeDataProvider,
+    controllers: &RuntimeControllerRegistry,
+) -> Result<FoldSet> {
+    let split = request.campaign.split_invocation.as_ref();
+    let split = split.ok_or_else(|| invalid("the campaign has no split"))?;
+    let folds = split.fold_set.as_ref();
+    let folds = folds.ok_or_else(|| invalid("the campaign split has no folds"))?;
+    let mut inner = if split.split_record.is_some() {
+        let rows = Some(outer.train_sample_ids.as_slice());
+        let made = controller_folds(request, relations, rows, data_provider, controllers);
+        made.map_err(|error| {
+            invalid(format!(
+                "the splitter cannot make its folds on the {} training rows of fold `{}`: {}",
+                outer.train_sample_ids.len(),
+                outer.fold_id,
+                crate::dsl::refusal_detail(error)
+            ))
+        })?
+        .1
+    } else {
+        given_scope_folds(folds, outer)?
+    };
+    inner.name_inner_folds(outer.fold_id.as_str())?;
+    validate_inner_fold_set_within_outer(&inner, outer)?;
+    let scoped = relations.of_samples(&inner.sample_ids);
+    crate::admit_fold_set(&inner, Some(&scoped), &request.campaign.leakage_policies())?;
+    Ok(inner)
 }
 
 #[cfg(test)]

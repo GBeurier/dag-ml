@@ -119,6 +119,8 @@ struct Lab {
     groups: BTreeMap<NodeId, BTreeSet<SampleId>>,
     /// The targets that a residual learner received.
     residuals: Mutex<Vec<ResidualFit>>,
+    /// Rows whose features and target have other values than the data.
+    changed: Mutex<BTreeSet<SampleId>>,
 }
 
 impl Lab {
@@ -147,8 +149,22 @@ impl Lab {
         let handle = Self::input(task);
         match handle.kind {
             HandleKind::Data => self.tables.lock().unwrap()[handle.handle as usize - 1].clone(),
-            _ => features(),
+            _ => {
+                let mut rows = features();
+                for (index, id) in self.changed.lock().unwrap().iter().enumerate() {
+                    rows.insert(id.clone(), vec![70.0 + index as f64, -90.0]);
+                }
+                rows
+            }
         }
+    }
+
+    fn targets(&self) -> BTreeMap<SampleId, f64> {
+        let mut y = targets();
+        for id in self.changed.lock().unwrap().iter() {
+            y.insert(id.clone(), 500.0);
+        }
+        y
     }
 }
 
@@ -365,7 +381,7 @@ impl RuntimeController for Operator {
                 )
             });
             let y = match &task.residual_targets {
-                None => targets(),
+                None => self.lab.targets(),
                 Some(residual) => {
                     let values = residual.values.iter().map(|row| row[0]);
                     let y = residual.sample_ids.iter().cloned().zip(values);
@@ -438,7 +454,7 @@ impl RuntimeController for Operator {
             target_names: vec!["protein".into()],
         });
         if task.phase == Phase::FitCv {
-            let y = targets();
+            let y = self.lab.targets();
             result.regression_targets.push(RegressionTargetBlock {
                 validity_masks: None,
                 level: PredictionLevel::Sample,
@@ -456,7 +472,8 @@ impl RuntimeController for Operator {
         Ok(result)
     }
 
-    /// Leave out blocks of `block` consecutive samples.
+    /// Leave out blocks of `block` consecutive samples, `count` times at most, or each
+    /// group in turn with `block: 0`.
     fn invoke_split(
         &self,
         task: &SplitControllerTask,
@@ -464,10 +481,25 @@ impl RuntimeController for Operator {
     ) -> Result<SplitControllerResult> {
         let block = task.params["block"].as_u64().unwrap() as usize;
         let count = task.sample_ids.len();
+        if let (0, Some(codes)) = (block, &task.group_codes) {
+            let rows =
+                |keep: &dyn Fn(i64) -> bool| (0..count).filter(|row| keep(codes[*row])).collect();
+            let groups = codes.iter().copied().collect::<BTreeSet<_>>();
+            let folds = groups.into_iter().map(|group| SplitFoldIndices {
+                train: rows(&|code| code != group),
+                validation: rows(&|code| code == group),
+            });
+            return Ok(SplitControllerResult {
+                schema: SPLIT_CONTROLLER_RESULT_SCHEMA.into(),
+                folds: folds.collect(),
+            });
+        }
+        let most = task.params.get("count").and_then(Value::as_u64);
         Ok(SplitControllerResult {
             schema: SPLIT_CONTROLLER_RESULT_SCHEMA.into(),
             folds: (0..count)
                 .step_by(block)
+                .take(most.unwrap_or(u64::MAX) as usize)
                 .map(|start| {
                     let held = |row: &usize| (start..start + block).contains(row);
                     SplitFoldIndices {
@@ -607,11 +639,20 @@ fn bench(
 }
 
 fn try_train(request: TrainingRequest, facts: &TrainingDataFacts) -> Result<Run> {
-    let mut request = request;
+    try_train_with(request, facts, &[], None)
+}
+
+fn try_train_with(
+    mut request: TrainingRequest,
+    facts: &TrainingDataFacts,
+    changed: &[usize],
+    optimizer: Option<&mut ScopeOptimizer<'_>>,
+) -> Result<Run> {
     // The toy controllers keep their fitted state in memory.
     request.options.artifacts.fitted_artifacts = FittedArtifactMode::AllowHostSidecar;
     request.request_fingerprint = request.compute_fingerprint().unwrap();
     let (lab, controllers, provider) = bench(&request, facts);
+    *lab.changed.lock().unwrap() = changed.iter().copied().map(sample).collect();
     let request =
         materialize_training_split(&request, &facts.relations, &provider, &controllers).unwrap();
     let influence = TrainingInfluenceManifest::derive_for_projection(
@@ -621,7 +662,7 @@ fn try_train(request: TrainingRequest, facts: &TrainingDataFacts) -> Result<Run>
     )
     .unwrap();
     let mut store = InMemoryArtifactStore::new();
-    let outcome = execute_training(TrainingExecutionInput {
+    let input = TrainingExecutionInput {
         request: &request,
         outcome_id: "outcome:dsl".into(),
         run_id: RunId::new("run:dsl").unwrap(),
@@ -633,7 +674,16 @@ fn try_train(request: TrainingRequest, facts: &TrainingDataFacts) -> Result<Run>
         artifact_store: &mut store,
         warnings: Vec::new(),
         diagnostics: BTreeMap::new(),
-    })?;
+    };
+    let outcome = match optimizer {
+        None => execute_training(input),
+        Some(optimizer) => execute_training_with_search(input, optimizer),
+    };
+    if matches!(outcome, Err(DagMlError::TrainingRecipeRefused(_))) {
+        let fits = lab.fits.lock().unwrap();
+        assert!(fits.is_empty(), "a refusal comes before any fit");
+    }
+    let outcome = outcome?;
     // The saved outcome validates again, including the ranking and its ties.
     TrainingOutcome::from_json(&serde_json::to_string(&outcome).unwrap()).unwrap();
     Ok(Run {
@@ -996,6 +1046,12 @@ fn a_declared_partition_keeps_its_request() {
     assert_eq!(
         request.request_fingerprint,
         "9c706a781a37e67f27986414a889102707ca6b7830f41e55525513e658a55ccc"
+    );
+    // The result too, with its folds, scores, predictions and lineage.
+    let run = train(request, &facts);
+    assert_eq!(
+        run.outcome.outcome_fingerprint,
+        "10d62395bab93a4ffe2480f671461c3028c81af52dcbd41e1fca56c7c79b5f12"
     );
 }
 
@@ -1937,6 +1993,11 @@ fn unrepresentable_recipes_are_refused_with_their_location() {
         ),
         (
             r#"[{"model": "toy:ridge", "finetune_params": {"n_trials": 5}}]"#.into(),
+            "dsl.pipeline[0]",
+            "finetune_params",
+        ),
+        (
+            r#"[{"model": "toy:ridge", "tuning": {"n_trials": 5}}]"#.into(),
             "dsl.steps[0]",
             "tuning",
         ),
@@ -3135,7 +3196,7 @@ fn a_branch_by_metadata_that_cannot_place_every_row_is_refused() {
         (
             by_site(r#"[{"class": "toy:scale", "finetune_params": {"n_trials": 2}}]"#),
             merge,
-            "tuning",
+            "a search changes parameters of the model",
         ),
     ] {
         let error = compile_sites(&row_recipe(&head, merge), &sites(SITES)).unwrap_err();
@@ -4052,4 +4113,555 @@ fn one_fold_that_chose_the_winner_is_not_an_independent_test() {
         let run = train(compile(&held(fixed)).unwrap(), &facts());
         assert!(run.outcome.holdout.unwrap().independent_test);
     }
+}
+
+/// The optimiser of one scope: a list of `alpha` values.
+struct Alphas {
+    trials: Vec<f64>,
+    prune_above: f64,
+}
+
+impl HostHpoProposalSource for Alphas {
+    fn ask(&mut self, index: u32) -> Result<Option<BTreeMap<String, Value>>> {
+        let alpha = self.trials[index as usize];
+        Ok(Some(BTreeMap::from([("model.alpha".into(), json!(alpha))])))
+    }
+    fn tell(&mut self, _: u32, _: f64) -> Result<()> {
+        Ok(())
+    }
+    fn report_intermediate(&mut self, _: u32, _: u32, score: f64) -> Result<bool> {
+        Ok(score > self.prune_above)
+    }
+}
+
+/// A `finetune_params` of `alpha`, with other options as JSON text.
+fn finetune(alphas: &[f64], options: &str) -> String {
+    let count = alphas.len();
+    let mut alphas = alphas.to_vec();
+    alphas.sort_by(f64::total_cmp);
+    alphas.dedup();
+    format!(
+        r#""finetune_params": {{"engine": "n4m", "n_trials": {count}, {options} "model_params": {{"alpha": {alphas:?}}}}}"#
+    )
+}
+
+/// The scaler and the ridge of the second feature, with a search.
+fn scaled_ridge(search: &str) -> String {
+    format!(
+        r#"["toy:scale", {{"model": {{"class": "toy:ridge", "params": {{"feature": 1, "alpha": 1.0}}}}, {search}}}]"#
+    )
+}
+
+/// Train with one new optimiser for each scope.
+fn try_finetune(
+    dsl: &str,
+    facts: &TrainingDataFacts,
+    alphas: &[f64],
+    prune_above: f64,
+    changed: &[usize],
+    edit: impl FnOnce(&mut TrainingRequest),
+) -> Result<Run> {
+    let recipe = recipe(dsl, r#""seed":null"#);
+    let mut request = compile_search(&recipe, facts)?;
+    edit(&mut request);
+    let mut optimizer = |search: &DslTuningOptions, plan: &ExecutionPlan, node: &NodeId| {
+        assert_eq!(search.space.len(), 1);
+        assert!(plan.node_plans[node].params.contains_key("alpha"));
+        let trials = alphas.to_vec();
+        Ok(Box::new(Alphas {
+            trials,
+            prune_above,
+        }) as Box<dyn HostHpoProposalSource>)
+    };
+    try_train_with(request, facts, changed, Some(&mut optimizer))
+}
+
+/// The other folds, without the rows outside the training rows of fold `outer`.
+fn other_folds(folds: &Folds, outer: usize) -> Folds {
+    let inside = |rows: &[SampleId]| {
+        let rows = rows.iter().filter(|id| folds[outer].0.contains(id));
+        rows.cloned().collect::<Vec<_>>()
+    };
+    let others = folds
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != outer);
+    others
+        .map(|(_, (train, validation))| (inside(train), inside(validation)))
+        .collect()
+}
+
+/// The scores of the `alphas` on the folds of one scope, and the first best one.
+fn expected_search(scaled: bool, alphas: &[f64], folds: &Folds) -> (Vec<f64>, f64) {
+    let scores = alphas.iter().map(|alpha| {
+        let config = config(scaled, 1, *alpha);
+        expected_trial(&config, folds)
+    });
+    let scores = scores.collect::<Vec<_>>();
+    let best = scores.iter().copied().fold(f64::INFINITY, f64::min);
+    let winner = scores.iter().position(|score| *score == best).unwrap();
+    (scores, alphas[winner])
+}
+
+/// Check the searches, the outer predictions and the final model of one variant.
+fn assert_searches(run: &Run, scaled: bool, alphas: &[f64], outer: &Folds, inner: &[Folds]) {
+    let searches = &run.outcome.fold_searches;
+    assert_eq!(searches.len(), inner.len());
+    let split = run.request.campaign.split_invocation.as_ref().unwrap();
+    let names = &split.fold_set.as_ref().unwrap().folds;
+    let mut names = names.iter().map(|fold| Some(fold.fold_id.clone()));
+    let mut oof = BTreeMap::new();
+    let mut winners = Vec::new();
+    for (index, (search, folds)) in searches.iter().zip(inner).enumerate() {
+        assert_eq!(search.fold_id, names.next().flatten());
+        let (scores, winner) = expected_search(scaled, alphas, folds);
+        assert_eq!(
+            search.params,
+            BTreeMap::from([("alpha".into(), json!(winner))])
+        );
+        assert_eq!(search.trials.len(), alphas.len());
+        for (trial, score) in search.trials.iter().zip(&scores) {
+            assert_close(trial.score.unwrap(), *score);
+        }
+        if let Some(fold) = outer.get(index) {
+            oof.extend(expected_oof(
+                &config(scaled, 1, winner),
+                &vec![fold.clone()],
+            ));
+        }
+        winners.push(winner);
+    }
+    assert_same_oof(&run.oof(run.selected_ordinal()), &oof);
+    let score = run.scores()[run.outcome.selected_variant_id.as_str()];
+    assert_close(score, rmse(&oof));
+
+    let last = searches.last().unwrap();
+    let plan = &run.outcome.effective_plan.node_plans[&last.node_id];
+    assert_eq!(plan.params["alpha"], json!(winners.last().unwrap()));
+    let everyone = features().into_keys().collect::<Vec<_>>();
+    let rows = if scaled {
+        scale(&features(), &everyone)
+    } else {
+        features()
+    };
+    let refit = Line::fit(&rows, &everyone, 1, *winners.last().unwrap());
+    let lines = run.lab.lines.lock().unwrap();
+    let line = lines.values().next().unwrap();
+    for row in rows.values() {
+        assert_close(line.predict(row), refit.predict(row));
+    }
+}
+
+const ALPHAS: [f64; 7] = [40.0, 0.02, 0.3, 0.02, 0.1, 1.0, 5.0];
+
+fn three_folds() -> TrainingDataFacts {
+    declaring(&[
+        (&[1, 2, 4, 5, 7], &[0, 3, 6]),
+        (&[0, 2, 3, 5, 6], &[1, 4, 7]),
+        (&[0, 1, 3, 4, 6, 7], &[2, 5]),
+    ])
+}
+
+#[test]
+fn each_fold_and_the_final_model_have_the_winner_of_their_own_search() {
+    let facts = three_folds();
+    let dsl = scaled_ridge(&finetune(&ALPHAS, ""));
+    let run = try_finetune(&dsl, &facts, &ALPHAS, f64::INFINITY, &[], |_| {}).unwrap();
+    let outer = materialized_folds(&run.request);
+    let mut inner = (0..3)
+        .map(|fold| other_folds(&outer, fold))
+        .collect::<Vec<_>>();
+    inner.push(outer.clone());
+    assert_searches(&run, true, &ALPHAS, &outer, &inner);
+    let winners = run.outcome.fold_searches.iter();
+    let winners = winners.map(|search| search.params["alpha"].to_string());
+    assert!(winners.collect::<BTreeSet<_>>().len() > 1);
+    assert!(run.outcome.variant_records.is_empty());
+
+    // No fit of a search, and no fit of a fold, has a row outside its scope.
+    for (phase, _, fold, rows) in run.lab.fits.lock().unwrap().iter() {
+        let Some(name) = fold.as_ref().map(FoldId::as_str) else {
+            assert_eq!(*phase, Phase::Refit);
+            continue;
+        };
+        let scope = name.split(".inner.").next().unwrap();
+        if let Some(index) = scope.strip_prefix("fold:declared:") {
+            let train = &outer[index.parse::<usize>().unwrap()].0;
+            assert!(rows.iter().all(|row| train.contains(row)), "{name}");
+        } else {
+            assert_eq!(scope, "refit");
+        }
+    }
+
+    // The searches are not signed, but the parameters of the folds are.
+    let mut other = run.outcome.clone();
+    other.fold_searches[0].trials[0].elapsed_ns = Some(1);
+    other.fold_searches[0].score = 0.0;
+    assert_eq!(
+        other.compute_fingerprint().unwrap(),
+        run.outcome.outcome_fingerprint
+    );
+    other.fold_searches[0]
+        .params
+        .insert("alpha".into(), json!(7.0));
+    assert!(other.validate().is_err());
+}
+
+#[test]
+fn values_outside_a_scope_never_change_its_search() {
+    let facts = three_folds();
+    let dsl = scaled_ridge(&finetune(&ALPHAS, ""));
+    let run = |changed: &[usize]| {
+        try_finetune(&dsl, &facts, &ALPHAS, f64::INFINITY, changed, |_| {}).unwrap()
+    };
+    let searches = |run: &Run| {
+        let searches = run.outcome.fold_searches.iter();
+        let searches = searches.map(|search| {
+            let scores = search.trials.iter().map(|trial| trial.score);
+            (search.params.clone(), scores.collect::<Vec<_>>())
+        });
+        searches.collect::<Vec<_>>()
+    };
+    let before = searches(&run(&[]));
+    for (fold, rows) in [vec![0, 3, 6], vec![1, 4, 7], vec![2, 5]]
+        .iter()
+        .enumerate()
+    {
+        let after = searches(&run(rows));
+        for scope in 0..4 {
+            assert_eq!(
+                after[scope] == before[scope],
+                scope == fold,
+                "{fold} {scope}"
+            );
+        }
+    }
+}
+
+#[test]
+fn each_variant_of_a_sweep_has_its_own_searches() {
+    let search = finetune(&ALPHAS, "");
+    let dsl = scaled_ridge(&search).replace(r#"["toy:scale""#, r#"[{"_or_": [null, "toy:scale"]}"#);
+    let run = try_finetune(&dsl, &facts(), &ALPHAS, f64::INFINITY, &[], |_| {}).unwrap();
+    // Two alternating folds in each scope, and those of the recipe for the refit.
+    let alternate = |rows: &[SampleId]| {
+        let half = |parity| {
+            rows.iter()
+                .skip(parity)
+                .step_by(2)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        vec![(half(1), half(0)), (half(0), half(1))]
+    };
+    let outer = alternating();
+    let mut inner = outer
+        .iter()
+        .map(|(train, _)| alternate(train))
+        .collect::<Vec<_>>();
+    inner.push(outer.clone());
+    let scores = run.scores();
+    for (ordinal, scaled) in [false, true].into_iter().enumerate() {
+        let mut oof = BTreeMap::new();
+        for (fold, folds) in outer.iter().zip(&inner) {
+            let winner = expected_search(scaled, &ALPHAS, folds).1;
+            oof.extend(expected_oof(
+                &config(scaled, 1, winner),
+                &vec![fold.clone()],
+            ));
+        }
+        assert_same_oof(&run.oof(ordinal), &oof);
+        assert_close(scores[run.variants()[ordinal].as_str()], rmse(&oof));
+    }
+    assert_eq!(run.outcome.variant_records.len(), 2);
+    assert_searches(&run, run.selected_ordinal() == 1, &ALPHAS, &outer, &inner);
+}
+
+#[test]
+fn a_splitter_makes_the_inner_folds_and_keeps_the_groups() {
+    let mut facts = facts();
+    let groups = ["b", "a", "c", "a", "b", "c", "d", "d"];
+    set_relations(&mut facts, |index, record| {
+        record.group_id = Some(GroupId::new(groups[index]).unwrap());
+    });
+    let dsl = scaled_ridge(&finetune(&ALPHAS, ""));
+    let dsl = dsl.replacen(
+        '[',
+        r#"[{"split": "toy:blocks", "params": {"block": 0}}, "#,
+        1,
+    );
+    let run = try_finetune(&dsl, &facts, &ALPHAS, f64::INFINITY, &[], |_| {}).unwrap();
+    // Leave each group out, in the order of the names.
+    let by_group = |rows: &[SampleId]| {
+        let rows = rows.iter().map(|id| {
+            (
+                id.clone(),
+                groups[(0..8).position(|i| sample(i) == *id).unwrap()],
+            )
+        });
+        let rows = rows.collect::<Vec<_>>();
+        let names = rows
+            .iter()
+            .map(|(_, group)| *group)
+            .collect::<BTreeSet<_>>();
+        let part = |name: &str, held: bool| {
+            let rows = rows.iter().filter(|(_, group)| (*group == name) == held);
+            rows.map(|(id, _)| id.clone()).collect::<Vec<_>>()
+        };
+        let folds = names
+            .into_iter()
+            .map(|name| (part(name, false), part(name, true)));
+        folds.collect::<Folds>()
+    };
+    let everyone = (0..8).map(sample).collect::<Vec<_>>();
+    let outer = by_group(&everyone);
+    assert_eq!(materialized_folds(&run.request), outer);
+    let mut inner = outer
+        .iter()
+        .map(|(train, _)| by_group(train))
+        .collect::<Vec<_>>();
+    assert_eq!(inner[0].len(), 3);
+    inner.push(outer.clone());
+    assert_searches(&run, true, &ALPHAS, &outer, &inner);
+}
+
+#[test]
+fn a_holdout_gives_its_winner_to_the_final_model() {
+    let dsl = scaled_ridge(&finetune(&ALPHAS, ""));
+    let split = r#"[{"split": "toy:blocks", "params": {"block": 3, "count": 1}}, "#;
+    let run = try_finetune(
+        &dsl.replacen('[', split, 1),
+        &facts(),
+        &ALPHAS,
+        f64::INFINITY,
+        &[],
+        |request| {
+            let split = request.campaign.split_invocation.as_mut().unwrap();
+            split.refit_scope = RefitScope::HoldoutTrain;
+        },
+    )
+    .unwrap();
+    let [fold, last] = run.outcome.fold_searches.as_slice() else {
+        panic!("{:?}", run.outcome.fold_searches)
+    };
+    assert_eq!((&fold.params, fold.score), (&last.params, last.score));
+    assert!(last.fold_id.is_none() && last.trials.is_empty());
+    // The search did not read the held-out rows.
+    assert!(run.outcome.holdout.as_ref().unwrap().independent_test);
+    let inner = vec![((6..8).map(sample).collect(), (3..6).map(sample).collect())];
+    assert_eq!(
+        fold.params["alpha"],
+        json!(expected_search(true, &ALPHAS, &inner).1)
+    );
+    let fits = run.lab.fits.lock().unwrap();
+    let held = |rows: &[SampleId]| (0..3).any(|row| rows.contains(&sample(row)));
+    assert!(fits.iter().all(|(.., rows)| !held(rows)));
+}
+
+#[test]
+fn failed_and_pruned_trials_stay_out_of_every_search() {
+    let alphas = [-1.0, 40.0, 0.3, -1.0, 0.02];
+    let dsl = scaled_ridge(&finetune(
+        &[0.02, 0.3, 40.0, -1.0],
+        r#""pruner": "median","#,
+    ));
+    let dsl = dsl.replace(r#""n_trials": 4"#, r#""n_trials": 5"#);
+    let run = try_finetune(&dsl, &three_folds(), &alphas, 4.0, &[], |_| {}).unwrap();
+    for search in &run.outcome.fold_searches {
+        let status = search.trials.iter().map(|trial| trial.status);
+        let status = status.collect::<Vec<_>>();
+        assert_eq!([status[0], status[3]], [VariantStatus::Failed; 2]);
+        let scored = search.trials.iter().filter_map(|trial| trial.score);
+        assert_eq!(scored.reduce(f64::min), Some(search.score));
+        assert_ne!(search.params["alpha"], json!(-1.0));
+    }
+    let pruned = run
+        .outcome
+        .fold_searches
+        .iter()
+        .flat_map(|search| &search.trials);
+    assert!(pruned
+        .into_iter()
+        .any(|trial| trial.status == VariantStatus::Pruned));
+    let warnings = &run.outcome.warnings;
+    assert_eq!(warnings.len(), 4);
+    assert!(
+        warnings[0].starts_with("In the search of fold `fold:declared:0`, 2 of 5 trials failed"),
+        "{warnings:?}"
+    );
+    assert!(warnings[3].starts_with("In the search of the final model, 2 of 5"));
+
+    let error = try_finetune(&dsl, &three_folds(), &[-1.0; 5], 9.0, &[], |_| {});
+    let error = error.err().unwrap().to_string();
+    assert!(
+        error.contains("trial 0") && error.contains("the search of fold"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_search_in_each_fold_that_cannot_run_is_refused_before_any_fit() {
+    let place = "at `dsl.pipeline[1]` key `finetune_params`: ";
+    let refused = |dsl: &str, facts: &TrainingDataFacts, words: &str| {
+        let result = try_finetune(dsl, facts, &ALPHAS, f64::INFINITY, &[], |_| {});
+        let error = result.err().unwrap_or_else(|| panic!("{dsl} ran"));
+        assert!(
+            matches!(error, DagMlError::TrainingRecipeRefused(_)),
+            "{error}"
+        );
+        assert!(error.to_string().contains(words), "{dsl}\n{error}\n{words}");
+    };
+    let space = r#""model_params": {"alpha": [0.1, 2.0]}"#;
+    for (options, words) in [
+        (
+            space.to_string(),
+            "write `engine: n4m`; without it the Python SDK uses Optuna",
+        ),
+        (
+            format!(r#""engine": "optuna", {space}"#),
+            "`engine`: `optuna` is not available here; use `n4m`",
+        ),
+        (
+            format!(r#""engine": "n4m", "approach": "single", {space}"#),
+            "the search uses the folds of the recipe; write `grouped`",
+        ),
+        (
+            format!(r#""engine": "n4m", "approach": "individual", {space}"#),
+            "write `grouped`",
+        ),
+        (
+            format!(r#""engine": "n4m", "sampler": "grid", {space}"#),
+            "Methods has no grid sampler; write `_grid_`",
+        ),
+        (
+            format!(r#""engine": "n4m", "sampler": "best", {space}"#),
+            "`sampler`: unknown variant `best`",
+        ),
+        (
+            format!(r#""engine": "n4m", "train_params": {{"alpha": [1.0]}}, {space}"#),
+            "write them in `model_params`",
+        ),
+        (
+            format!(r#""engine": "n4m", "eval_mode": "robust_best", {space}"#),
+            "write `best` or `mean`",
+        ),
+        (
+            format!(r#""engine": "n4m", "n_jobs": 2, {space}"#),
+            "`n_jobs` is not available here",
+        ),
+        (
+            format!(r#""engine": "n4m", "direction": "maximize", {space}"#),
+            "`direction`: `rmse` has the opposite objective",
+        ),
+        (
+            format!(r#""engine": "n4m", "metric": "accuracy", {space}"#),
+            "`accuracy`",
+        ),
+        (
+            r#""engine": "n4m""#.into(),
+            "write the searched parameters in `model_params`",
+        ),
+        (
+            r#""engine": "n4m", "model_params": {"solver": ["svd"]}"#.into(),
+            "`solver`: a search takes numbers",
+        ),
+        (
+            r#""engine": "n4m", "model_params": {"solver": [true]}"#.into(),
+            "`solver`: a search takes numbers",
+        ),
+        (
+            r#""engine": "n4m", "model_params": {"gamma": [1.0]}"#.into(),
+            "`gamma`: no model of the recipe has this parameter",
+        ),
+        (
+            r#""engine": "n4m", "model_params": {"alpha": "0:1"}"#.into(),
+            "`model_params` takes a list of numbers or a range",
+        ),
+    ] {
+        let dsl = scaled_ridge(&format!(r#""finetune_params": {{{options}}}"#));
+        refused(&dsl, &three_folds(), words);
+        refused(&dsl, &three_folds(), place);
+    }
+
+    let search = finetune(&[0.1, 2.0], "");
+    let one = scaled_ridge(&search);
+    let two = declaring(&[
+        (&[4, 5, 6, 7], &[0, 1, 2, 3]),
+        (&[0, 1, 2, 3], &[4, 5, 6, 7]),
+    ]);
+    refused(&one, &two, "fold `fold:declared:0` leaves one declared fold to search on; declare at least three folds");
+    let alone = declaring(&[(&[4, 5, 6, 7], &[0, 1, 2, 3])]);
+    refused(&one, &alone, "leaves no declared fold to search on");
+    let halves = one.replacen(
+        '[',
+        r#"[{"split": "toy:blocks", "params": {"block": 4}}, "#,
+        1,
+    );
+    refused(&halves, &facts(), "the splitter cannot make its folds on the 4 training rows of fold `fold:split:campaign:0`: split result fold 0 has no training rows");
+    let step = format!(r#"[{{"class": "toy:scale", {search}}}, {{"model": "toy:ridge"}}]"#);
+    refused(
+        &step,
+        &facts(),
+        "write the settings of another step as choices of `_or_`",
+    );
+    let ridge = r#"{"class": "toy:ridge", "params": {"alpha": 1.0}}"#;
+    let position = "a search inside each fold needs one model at the end of the recipe";
+    for steps in [
+        format!(
+            r#"{{"branch": [["toy:ridge"], [{{"model": {ridge}, {search}}}]]}}, {{"merge": "predictions"}}, {{"model": "toy:stack_mean"}}"#
+        ),
+        format!(
+            r#"{{"branch": [["toy:ridge"], [{{"model": {ridge}}}]]}}, {{"merge": "predictions"}}, {{"model": "toy:stack_mean", {search}}}"#
+        ),
+        format!(r#"{{"model": {ridge}, {search}}}, {{"model": {ridge}, {search}}}"#),
+        format!(r#"{{"residual": {{"base": {ridge}, "learner": {ridge}}}, {search}}}"#),
+        format!(
+            r#"{{"residual": {{"base": {ridge}, "learner": {{"model": {ridge}, {search}}}}}}}"#
+        ),
+    ] {
+        refused(&format!("[{steps}]"), &three_folds(), position);
+    }
+    let nested = r#""inner_cv": {"kind": "kfold", "n_splits": 2, "shuffle": false, "seed": null}"#;
+    refused(
+        &format!(
+            r#"[{{"kind": "model", "id": "model:a", "operator": "toy:ridge", "params": {{"alpha": 1.0}}, {nested}, {search}}}]"#
+        ),
+        &three_folds(),
+        "remove `inner_cv`",
+    );
+
+    let mut both = searching(&one, r#""space":{"model.alpha":[0.1,2.0]}"#);
+    let error = compile_search(&both, &facts()).unwrap_err().to_string();
+    assert!(
+        error.contains("write one search: `tuning` or `finetune_params`"),
+        "{error}"
+    );
+    both.tuning = None;
+    let error = compile_training_request(&both, &manifests(), &facts()).unwrap_err();
+    assert!(
+        error.to_string().contains("needs a host with an optimiser"),
+        "{error}"
+    );
+    let request = compile_search(&both, &facts()).unwrap();
+    let error = try_train(request, &facts()).err().unwrap().to_string();
+    assert!(error.contains("needs a host with an optimiser"), "{error}");
+}
+
+#[test]
+fn the_request_signs_the_search_of_its_model() {
+    let request = |options: &str| {
+        let dsl = scaled_ridge(&finetune(&[0.1, 2.0], options));
+        compile_search(&recipe(&dsl, r#""seed":null"#), &facts()).unwrap()
+    };
+    let signed = request("");
+    assert_ne!(signed.request_id, request(r#""seed": 4,"#).request_id);
+    // The default metric of the task is written, and null is not a value.
+    let written = request(r#""metric": "rmse", "sampler": null, "approach": "grouped","#);
+    assert_eq!(signed.graph, written.graph);
+    let plain = compile(&scaled_ridge(r#""finetune_params": null"#)).unwrap();
+    assert!(plain
+        .graph
+        .nodes
+        .iter()
+        .all(|node| !node.metadata.contains_key("dsl_finetune_params")));
 }

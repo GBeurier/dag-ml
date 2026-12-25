@@ -5,6 +5,7 @@
 //! the attested data, applies the default policies of the task and signs the
 //! request. A construct that the route cannot carry into the request is refused.
 
+use super::finetune::refuse_unsearchable_folds;
 use super::*;
 
 use crate::campaign::stable_json_fingerprint;
@@ -12,7 +13,7 @@ use crate::controller::{ControllerCapability, ControllerManifest};
 use crate::data::ExternalDataPlanEnvelope;
 use crate::error::TrainingRecipeRefusal;
 use crate::estimator_role::ESTIMATOR_METHOD_PARAM;
-use crate::fold::{FoldAssignment, FoldPartitionMode, FoldSet, KFoldSpec};
+use crate::fold::{FoldAssignment, FoldPartitionMode, FoldSet};
 use crate::generation::template::{
     OrderedTemplate, TemplatePage, TemplateSpec, TemplateValue, ORDERED_PYTHON_V1,
 };
@@ -23,7 +24,7 @@ use crate::phase::Phase;
 use crate::policy::{AugmentationPolicy, SplitUnit};
 use crate::relation::SampleRelationSet;
 use crate::selection::{MetricObjective, TRAINING_TIE_BREAK_KEY, TRAINING_TIE_BREAK_ORDINAL};
-use crate::split::SplitFoldIndices;
+use crate::split::{alternating_folds, SplitFoldIndices, ALTERNATING_SPLIT_ID};
 use crate::training::{TrainingDataIdentity, TrainingRequest, TRAINING_REQUEST_SCHEMA_VERSION};
 
 /// Schema tag of a [`DslTrainingRecipe`].
@@ -143,6 +144,8 @@ pub struct DslOperatorBinding<'a> {
     pub operator: &'a serde_json::Value,
     pub params: &'a mut BTreeMap<String, serde_json::Value>,
     pub augmentation_policy: Option<&'a AugmentationPolicy>,
+    /// The search that changes parameters of this model.
+    pub search: Option<&'a DslTuningOptions>,
 }
 
 type AdmitOperator<'a> = dyn FnMut(DslOperatorBinding<'_>) -> Result<()> + 'a;
@@ -238,7 +241,6 @@ fn refuse_unread_fields(
         (Value::Object(raw), Value::Object(read)) => {
             for (key, value) in raw {
                 let name = match key.as_str() {
-                    "finetune_params" => "tuning",
                     "generators" => "param_generators",
                     "_mutex_" => "mutex",
                     "_requires_" => "requires",
@@ -400,14 +402,22 @@ pub fn compile_training_request(
             "the recipe has a `tuning` search, which needs a host with an optimiser",
         ));
     }
-    compile_training_request_with(recipe, manifests, data, &mut |_| Ok(()))
+    let request = compile_training_request_with(recipe, manifests, data, &mut |_| Ok(()))?;
+    if let Some((node, _)) = DslFinetuneOptions::of_graph(&request.graph)? {
+        return Err(refuse_finetune(
+            node.as_str(),
+            "the search needs a host with an optimiser",
+        ));
+    }
+    Ok(request)
 }
 
 /// [`compile_training_request`] with the operators of every survivor, and its
 /// split controller, submitted to `admit` in pipeline order.
 ///
 /// The request of a recipe with `tuning` holds every structure with its written
-/// parameters. The host gives it to `StructureSearch` before the training.
+/// parameters. The host gives it to `StructureSearch` before the training. A
+/// request with `finetune_params` needs `execute_training_with_search`.
 pub fn compile_training_request_with(
     recipe: &DslTrainingRecipe,
     manifests: &[ControllerManifest],
@@ -446,6 +456,7 @@ pub fn compile_training_request_with(
             &registry,
             data,
             &path,
+            recipe.tuning.as_ref(),
             admit,
         )?);
     }
@@ -522,6 +533,7 @@ pub fn compile_training_request_with(
         &sample_ids,
         data,
     )?);
+    refuse_unsearchable_folds(&compiled.graph, campaign.split_invocation.as_ref())?;
     let mut identities = Vec::new();
     for node in &compiled.graph.nodes {
         for port in raw_inputs(&compiled.graph, node) {
@@ -714,7 +726,7 @@ fn admit_data(data: &TrainingDataFacts) -> Result<Vec<SampleId>> {
 
 /// Hosts write a whole number as `4` or `4.0`. The recorded recipe and choices
 /// are not executed, so both spellings must give one request.
-fn whole_numbers(value: serde_json::Value) -> serde_json::Value {
+pub(super) fn whole_numbers(value: serde_json::Value) -> serde_json::Value {
     use serde_json::Value;
     match value {
         Value::Array(items) => Value::Array(items.into_iter().map(whole_numbers).collect()),
@@ -816,9 +828,15 @@ fn lower_survivor(
     registry: &ControllerRegistry,
     data: &TrainingDataFacts,
     path: &str,
+    tuning: Option<&DslTuningOptions>,
     admit: &mut AdmitOperator<'_>,
 ) -> Result<PipelineDslSpec> {
-    let raw = serde_json::to_value(value)?;
+    let mut raw = serde_json::to_value(value)?;
+    let finetune = DslFinetuneOptions::take(&mut raw, path, data.task)?;
+    if let Some((path, _)) = finetune.as_ref().filter(|_| tuning.is_some()) {
+        let detail = "write one search: `tuning` or `finetune_params`";
+        return Err(refuse_finetune(path, detail));
+    }
     let bytes = serde_json::to_vec(&raw)?;
     let (parsed, warnings) =
         collect_compat_dsl_warnings(|| parse_pipeline_dsl_json_in_written_order(&bytes));
@@ -923,6 +941,9 @@ fn lower_survivor(
     }
     refuse_unsupported_steps(&spec.steps, path)?;
     refuse_other_groups(&spec.steps, data, path)?;
+    if let Some((path, finetune)) = &finetune {
+        finetune.attach(&mut spec, path)?;
+    }
     if spec
         .split_invocation
         .as_ref()
@@ -945,10 +966,14 @@ fn lower_survivor(
                 operator: &operator,
                 params: &mut split.params,
                 augmentation_policy: None,
+                search: None,
             })?;
         }
     }
+    let search = finetune.as_ref().map(|(_, finetune)| &finetune.search);
+    let search = search.or(tuning);
     for_each_operator(&mut spec.steps, path, &mut |path, kind, step| {
+        let search = search.filter(|_| kind == NodeKind::Model);
         admit(DslOperatorBinding {
             path,
             kind,
@@ -957,8 +982,12 @@ fn lower_survivor(
             augmentation_policy: step
                 .shape
                 .and_then(|shape| shape.augmentation_policy.as_ref()),
+            search,
         })
     })?;
+    if let Some((path, finetune)) = &finetune {
+        finetune.admit_parameters(&mut spec, path)?;
+    }
     Ok(spec)
 }
 
@@ -1172,7 +1201,7 @@ fn bind_method_id(
 /// the training runtime does not execute.
 fn refuse_unsupported_steps(steps: &[PipelineDslStep], path: &str) -> Result<()> {
     let sweep = "declare the sweep with ordered generator keywords";
-    let tuning = "a search inside each training fold is not available here; write `tuning` beside `dsl` for one search over the pipelines and the parameters of their models";
+    let tuning = "write `finetune_params` in the model step for a search inside each training fold, or `tuning` beside `dsl` for one search over the pipelines and the parameters of their models";
     for (index, step) in steps.iter().enumerate() {
         let path = format!("{path}.steps[{index}]");
         let refused = match step {
@@ -1561,13 +1590,7 @@ fn split_invocation(
         let relation_order = records
             .map(|record| record.sample_id.clone())
             .collect::<Vec<_>>();
-        let folds = KFoldSpec {
-            n_splits: 2,
-            shuffle: false,
-            seed: None,
-        }
-        .split_in_input_order("split:alternating-two-fold", &relation_order)?;
-        ("split:alternating-two-fold", folds)
+        (ALTERNATING_SPLIT_ID, alternating_folds(&relation_order)?)
     };
     Ok(SplitInvocation {
         id: id.to_string(),
@@ -1767,26 +1790,41 @@ fn default_shape_plan(
     }))?)
 }
 
+pub(super) fn default_metric(task: TrainingTask) -> RegressionMetricKind {
+    match task {
+        TrainingTask::Regression => RegressionMetricKind::Rmse,
+        TrainingTask::Classification => RegressionMetricKind::BalancedAccuracy,
+    }
+}
+
+/// The metric `name`, or the default one, with its objective under `key`.
+pub(super) fn read_metric(
+    path: &str,
+    key: &str,
+    name: Option<&String>,
+    objective: Option<MetricObjective>,
+    default: RegressionMetricKind,
+) -> Result<RegressionMetricKind> {
+    let metric = match name {
+        None => default,
+        Some(name) => RegressionMetricKind::from_name(name)
+            .ok_or_else(|| refuse(path, "metric", "unknown selection metric"))?,
+    };
+    if objective.is_some_and(|objective| objective != metric.objective()) {
+        let detail = format!("`{}` has the opposite objective", metric.name());
+        return Err(refuse(path, key, detail));
+    }
+    Ok(metric)
+}
+
 /// The metric that `selection` and `tuning` name, or the default one.
 fn ranking_metric(
     recipe: &DslTrainingRecipe,
     default: RegressionMetricKind,
 ) -> Result<RegressionMetricKind> {
-    let read = |path, key, name: Option<&String>, objective: Option<MetricObjective>, default| {
-        let metric = match name {
-            None => default,
-            Some(name) => RegressionMetricKind::from_name(name)
-                .ok_or_else(|| refuse(path, "metric", "unknown selection metric"))?,
-        };
-        if objective.is_some_and(|objective| objective != metric.objective()) {
-            let detail = format!("`{}` has the opposite objective", metric.name());
-            return Err(refuse(path, key, detail));
-        }
-        Ok(metric)
-    };
     let selection = recipe.selection.as_ref().map(|selection| {
         let name = Some(&selection.metric);
-        read("selection", "objective", name, selection.objective, default)
+        read_metric("selection", "objective", name, selection.objective, default)
     });
     let selection = selection.transpose()?;
     let default = selection.unwrap_or(default);
@@ -1794,7 +1832,7 @@ fn ranking_metric(
         return Ok(default);
     };
     let name = tuning.metric.as_ref();
-    let metric = read("tuning", "direction", name, tuning.direction, default)?;
+    let metric = read_metric("tuning", "direction", name, tuning.direction, default)?;
     if selection.is_some_and(|other| other != metric) {
         let detail = "`selection` and `tuning` name two ranking metrics";
         return Err(refuse("tuning", "metric", detail));
@@ -1810,11 +1848,11 @@ fn training_options(
     seed: u64,
     aggregation: &AggregationPolicy,
 ) -> Result<crate::training::TrainingOptions> {
-    let (prediction_kind, default_metric) = match data.task {
-        TrainingTask::Regression => ("regression_point", RegressionMetricKind::Rmse),
-        TrainingTask::Classification => ("class_label", RegressionMetricKind::BalancedAccuracy),
+    let prediction_kind = match data.task {
+        TrainingTask::Regression => "regression_point",
+        TrainingTask::Classification => "class_label",
     };
-    let metric = ranking_metric(recipe, default_metric)?;
+    let metric = ranking_metric(recipe, default_metric(data.task))?;
     let targets = &data.targets;
     Ok(serde_json::from_value(serde_json::json!({
         "refit": recipe.refit,

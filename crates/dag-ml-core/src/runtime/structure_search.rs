@@ -70,27 +70,16 @@ impl<'a> StructureSearch<'a> {
             template.campaign.clone(),
             &registry,
         )?;
-        let (sampler, pruner) = tuning.optimizer()?;
-        let optimizer = serde_json::json!({
-            "engine": tuning.engine, "sampler": sampler, "pruner": pruner,
-            "seed": tuning.seed.unwrap_or(0),
-        });
+        let metric = crate::training_runtime::parse_selection_metric(request)?;
+        let target = catalogue.entries[0].target_node.clone();
         Ok(Self {
             request,
             template,
             plan,
             structures: catalogue.entries.clone(),
             search: HostHpoSearchRequest {
-                target_node: catalogue.entries[0].target_node.clone(),
-                trial_budget: tuning.n_trials.get(),
-                metric: crate::training_runtime::parse_selection_metric(request)?,
-                direction: request.options.selection.metric.objective,
-                optimizer_descriptor: serde_json::from_value(optimizer)?,
-                phase_trial_budgets: Vec::new(),
-                progressive_pruning: pruner != crate::hpo::HpoPruner::None,
-                fold_score_reduction: Some(HostHpoFoldReduction::Mean),
-                parameter_bindings: BTreeMap::new(),
                 structural_catalogue: Some(catalogue),
+                ..search_request(tuning, metric, target)?
             },
         })
     }
@@ -113,20 +102,11 @@ impl<'a> StructureSearch<'a> {
         controllers: &RuntimeControllerRegistry,
         provider: &dyn RuntimeDataProvider,
     ) -> Result<StructureSearchOutcome> {
-        let mut trials = Trials {
-            source,
-            clock: CallClock::start(),
-            records: Vec::new(),
-            failures: Vec::new(),
-        };
-        let result = SequentialScheduler.execute_host_hpo_search(
-            &self.plan,
-            controllers,
-            provider,
-            &self.search,
-            &mut trials,
-        )?;
-        let (records, failures) = (trials.records, trials.failures);
+        let TrialRun {
+            result,
+            records,
+            warning,
+        } = run_trials(&self.plan, controllers, provider, &self.search, source)?;
         let mut winner = resolve_host_hpo_structural_winner(&self.search, &result, &self.template)?;
         // The compiled source has no shape plan of the request.
         let mut shapes = self.request.campaign.shape_plans.clone();
@@ -143,13 +123,12 @@ impl<'a> StructureSearch<'a> {
                 .filter(|trial| trial.status == status)
                 .count()
         };
-        let scored = count(VariantStatus::Scored);
         let mut summary = serde_json::json!({
             "metric": self.search.metric.name(),
             "direction": self.search.direction,
-            "n_scored": scored,
+            "n_scored": count(VariantStatus::Scored),
             "n_pruned": count(VariantStatus::Pruned),
-            "n_failed": failures.len(),
+            "n_failed": count(VariantStatus::Failed),
             "best_trial": result.selected_trial_index,
             "best_params": best_params,
             "best_value": records[result.selected_trial_index as usize].score,
@@ -161,7 +140,7 @@ impl<'a> StructureSearch<'a> {
         }
         Ok(StructureSearchOutcome {
             request: winner,
-            warning: failure_warning("trial", &failures, records.len(), scored),
+            warning,
             trials: records,
             summary,
         })
@@ -177,6 +156,69 @@ impl StructureSearchOutcome {
         outcome.diagnostics.insert("tuning".into(), self.summary);
         crate::training_runtime::stabilize_training_outcome_for_tcv1(outcome)
     }
+}
+
+/// The search of `tuning` options over the model `target`.
+pub(super) fn search_request(
+    tuning: &DslTuningOptions,
+    metric: RegressionMetricKind,
+    target: NodeId,
+) -> Result<HostHpoSearchRequest> {
+    let (sampler, pruner) = tuning.optimizer()?;
+    let optimizer = serde_json::json!({
+        "engine": tuning.engine, "sampler": sampler, "pruner": pruner,
+        "seed": tuning.seed.unwrap_or(0),
+    });
+    Ok(HostHpoSearchRequest {
+        target_node: target,
+        trial_budget: tuning.n_trials.get(),
+        metric,
+        direction: metric.objective(),
+        optimizer_descriptor: serde_json::from_value(optimizer)?,
+        phase_trial_budgets: Vec::new(),
+        progressive_pruning: pruner != crate::hpo::HpoPruner::None,
+        fold_score_reduction: Some(HostHpoFoldReduction::Mean),
+        parameter_bindings: BTreeMap::new(),
+        structural_catalogue: None,
+    })
+}
+
+/// The trials of one search. A failed trial is in the warning.
+pub(super) struct TrialRun {
+    pub(super) result: HostHpoSearchResult,
+    pub(super) records: Vec<VariantRecord>,
+    pub(super) warning: Option<String>,
+}
+
+pub(super) fn run_trials(
+    plan: &ExecutionPlan,
+    controllers: &RuntimeControllerRegistry,
+    provider: &dyn RuntimeDataProvider,
+    search: &HostHpoSearchRequest,
+    source: &mut dyn HostHpoProposalSource,
+) -> Result<TrialRun> {
+    let mut trials = Trials {
+        source,
+        clock: CallClock::start(),
+        records: Vec::new(),
+        failures: Vec::new(),
+    };
+    let result = SequentialScheduler.execute_host_hpo_search(
+        plan,
+        controllers,
+        provider,
+        search,
+        &mut trials,
+    )?;
+    let records = trials.records;
+    let scored = records
+        .iter()
+        .filter(|trial| trial.status == VariantStatus::Scored);
+    Ok(TrialRun {
+        warning: failure_warning("trial", &trials.failures, records.len(), scored.count()),
+        result,
+        records,
+    })
 }
 
 /// Records each trial between the optimiser and the scheduler.

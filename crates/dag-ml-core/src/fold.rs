@@ -1084,6 +1084,17 @@ pub fn resolve_inner_cv<'a>(
     node_inner_cv.or(campaign_inner_cv)
 }
 
+impl FoldSet {
+    /// Name the folds of the search in `scope`: an outer fold or the refit.
+    pub(crate) fn name_inner_folds(&mut self, scope: &str) -> Result<()> {
+        self.id = format!("{}:{scope}", self.id);
+        for (index, fold) in self.folds.iter_mut().enumerate() {
+            fold.fold_id = FoldId::new(format!("{scope}.inner.{index}"))?;
+        }
+        Ok(())
+    }
+}
+
 /// Enforce the nested-CV invariant: every sample in `inner` — both the top-level
 /// universe and every fold's train/validation members — must be an outer-fold
 /// **training** sample (never an outer-validation sample). Holds by construction

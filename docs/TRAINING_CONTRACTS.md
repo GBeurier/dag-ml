@@ -87,7 +87,8 @@ The function refuses with `validation/training_recipe_refused`, which gives the
 path and the key, when the request cannot represent the recipe:
 
 - zero or several terminal models, or a terminal node that is not a model;
-- a parameter tuner, a named model input, a branch that selects sources or
+- a parameter tuner, `finetune_params` that cannot run as written, a named model
+  input, a branch that selects sources or
   metadata, a branch by filter or by tag that is not one `tag` step, one chain of
   transforms for the tag `kept` then one for `flagged`, and a `concat` merge, or
   whose filter needs `y` or stores no state, and a sweep written with canonical `variants`,
@@ -111,6 +112,38 @@ path and the key, when the request cannot represent the recipe:
   controller receives its parameters as written, so it must refuse an unknown one;
 - a random generator without a seed and without a recorded entropy;
 - more than 10,000 survivors.
+
+### A search inside each fold
+
+`finetune_params` in the model step searches its parameters once for each outer fold and
+once for the final model. `tuning` beside `dsl` searches once, on the outer folds.
+
+```json
+{"model": "n4m:models.pls.pls_regression",
+ "finetune_params": {"engine": "n4m", "sampler": "sobol", "n_trials": 14,
+                     "model_params": {"n_components": {"type": "int", "low": 1, "high": 7}}}}
+```
+
+- The search of an outer fold uses the training rows of this fold only. A trial has the
+  mean score of the inner folds. The first best trial wins, and the outer fold is then
+  fitted with its parameters. The score of the variant joins the outer folds, each with
+  its own parameters.
+- A splitter makes the inner folds again, on the training rows of the fold in their
+  order. With declared folds, the inner folds are the other declared folds without the
+  rows outside the scope, so at least three folds are needed. Without a split, two
+  inner folds alternate.
+- The search of the final model uses all the training rows and the outer folds. A final
+  model that learns from the training rows of one holdout fold takes the parameters of
+  this fold.
+- `sampler`, `pruner`, `seed`, `metric`, `direction`, `n_trials` and the values are those
+  of `tuning`. `eval_mode` is `mean` or `best`. The metric is the default one of the task
+  when it is absent.
+- Each pipeline of a sweep has its own searches.
+- The host calls `execute_training_with_search` with a function that gives one new
+  optimiser for each search. `execute_training` refuses the request.
+
+`TrainingOutcome.fold_searches` has the winner and the trials of each search. A request
+without `finetune_params` keeps its fingerprints.
 
 ## Initial full-refit relation identities
 

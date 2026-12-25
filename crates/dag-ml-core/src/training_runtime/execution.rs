@@ -29,7 +29,25 @@ fn consume_native_hpo_resume_transport(plan: &mut ExecutionPlan) -> Result<()> {
 /// fold execution, including lineage, OOF caches and bound outputs. Native
 /// HPO studies reconstruct their selected execution against trial evidence.
 /// `SELECT` is called exactly once and `REFIT` at most once.
+///
+/// A recipe with `finetune_params` needs [`execute_training_with_search`].
 pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOutcome> {
+    execute_training_inner(input, None)
+}
+
+/// [`execute_training`] of a host that has an optimiser for `finetune_params`. Each
+/// outer fold is fitted with the winner of a search on its own training rows.
+pub fn execute_training_with_search(
+    input: TrainingExecutionInput<'_>,
+    optimizer: &mut ScopeOptimizer<'_>,
+) -> Result<TrainingOutcome> {
+    execute_training_inner(input, Some(optimizer))
+}
+
+fn execute_training_inner(
+    input: TrainingExecutionInput<'_>,
+    optimizer: Option<&mut ScopeOptimizer<'_>>,
+) -> Result<TrainingOutcome> {
     if !input.artifact_store.is_empty() {
         return Err(DagMlError::RuntimeValidation(
             "native training requires an empty artifact store for an isolated outcome".to_string(),
@@ -185,11 +203,23 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
     let requested_rank = input.request.options.selection.requested_rank;
     let rank = requested_rank.unwrap_or(1);
     let mut retained = crate::cv_refit::RetainedCv::for_rank(rank);
+    let mut fold_searches = FoldSearches::new(
+        input.request,
+        input.relations,
+        input.controllers,
+        input.data_provider,
+        optimizer,
+    )?;
     let mut run_candidate_fit_cv =
         |candidate_plan: &ExecutionPlan, candidate_ctx: &mut RunContext| {
             candidate_ctx.resource_limits = Some(input.request.options.resources.clone());
             candidate_ctx.training_score_kinds =
                 crate::runtime::training_score_kinds(&input.request.graph, &projection.outputs);
+            if let Some(searches) = &mut fold_searches {
+                let results = searches.fit_cv(candidate_plan, candidate_ctx)?;
+                score_one_fold(candidate_plan, candidate_ctx);
+                return Ok(results);
+            }
             scheduler.fit_cv(
                 candidate_plan,
                 input.controllers,
@@ -280,7 +310,7 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
     decision.requested_rank = requested_rank;
     decision.validate()?;
     let selected_variant_id = VariantId::new(decision.selected_candidate_id.clone())?;
-    let effective_plan = if let Some((union, models)) =
+    let mut effective_plan = if let Some((union, models)) =
         crate::training::training_operator_union_plan(&projection.plan)?
     {
         let selected = union
@@ -331,6 +361,16 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
                 "selected variant disappeared while materializing the plan".to_string(),
             )
         })?;
+    let mut warnings = input.warnings;
+    let fold_searches = match &mut fold_searches {
+        Some(searches) => {
+            let refit = input.request.options.refit;
+            let done = searches.select(&mut effective_plan, &selected_variant, refit)?;
+            warnings.append(&mut searches.warnings);
+            done
+        }
+        None => Vec::new(),
+    };
     effective_plan.validate()?;
 
     let (mut selected_ctx, fit_cv_results) = if native_hpo_descriptor.is_none() {
@@ -454,9 +494,9 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
         failed_variants: selection.selection.failed.variants,
     };
     score_set.validate()?;
-    let mut warnings = input.warnings;
     warnings.extend(selection.selection.failed.warning);
     warnings.sort();
+    warnings.dedup();
 
     let mut execution_bundle = crate::bundle::stage_execution_bundle(
         input.bundle_id.clone(),
@@ -700,6 +740,7 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
         diagnostics: input.diagnostics,
         node_timings: NodeTimings(selected_ctx.node_timings.clone()),
         variant_records: selection.selection.variant_records,
+        fold_searches,
         holdout,
         outcome_fingerprint: zero_fingerprint(),
     };

@@ -1387,13 +1387,7 @@ impl SequentialScheduler {
         ctx.configure_global_oof_aggregation(plan, data_provider)?;
         let mut results = Vec::new();
         for scope in &state.outer_scopes {
-            let mut scoped_plan = plan.clone();
-            let node = scoped_plan
-                .node_plans
-                .get_mut(&state.target_node_id)
-                .ok_or_else(|| DagMlError::RuntimeValidation("local HPO target absent".into()))?;
-            node.params = scope.effective_params(&state.base_plan, &state.target_node_id)?;
-            node.params_fingerprint = scope.params_fingerprint.clone();
+            let params = scope.effective_params(&state.base_plan, &state.target_node_id)?;
             let mut execution = VariantExecutionSpec::from_plan(variant);
             let choice = execution.choices.get_mut("native_hpo").ok_or_else(|| {
                 DagMlError::RuntimeValidation("local HPO selected variant lacks proposal".into())
@@ -1414,25 +1408,86 @@ impl SequentialScheduler {
                 &scope.scope_id,
                 &scope.params_fingerprint,
             ))?;
-            results.extend(self.execute_phase_scope(
-                &scoped_plan,
+            results.extend(self.fit_fold_with_params(
+                plan,
+                (variant, execution),
+                scope.outer_fold_id.clone(),
+                (&state.target_node_id, params),
                 controllers,
+                data_provider,
                 ctx,
-                PhaseScope {
-                    phase: Phase::FitCv,
-                    variant_id: Some(variant.variant_id.clone()),
-                    variant: Some(execution),
-                    fold_id: scope.outer_fold_id.clone(),
-                    seed_root: variant.seed.or(ctx.root_seed),
-                },
-                PhaseScopeResources {
-                    data_provider: Some(data_provider),
-                    suppress_inner_cv: true,
-                    ..Default::default()
-                },
             )?);
         }
         Ok(results)
+    }
+
+    /// FIT_CV of one variant whose folds have the parameters of their own search.
+    pub(crate) fn execute_searched_fit_cv(
+        &self,
+        plan: &ExecutionPlan,
+        variant: &crate::generation::VariantPlan,
+        searches: &[FoldSearch],
+        controllers: &RuntimeControllerRegistry,
+        data_provider: &dyn RuntimeDataProvider,
+        ctx: &mut RunContext,
+    ) -> Result<Vec<NodeResult>> {
+        plan.validate()?;
+        admit_plan_fold_set(plan, data_provider)?;
+        ctx.configure_global_oof_aggregation(plan, data_provider)?;
+        let mut results = Vec::new();
+        for search in searches {
+            let node = plan.node_plans.get(&search.node_id).ok_or_else(|| {
+                DagMlError::RuntimeValidation("the searched model is absent from the plan".into())
+            })?;
+            results.extend(self.fit_fold_with_params(
+                plan,
+                (variant, VariantExecutionSpec::from_plan(variant)),
+                search.fold_id.clone(),
+                (&search.node_id, search.apply(&node.params)),
+                controllers,
+                data_provider,
+                ctx,
+            )?);
+        }
+        Ok(results)
+    }
+
+    /// FIT_CV of one outer fold, whose `target` has parameters of this fold only.
+    #[allow(clippy::too_many_arguments)]
+    fn fit_fold_with_params(
+        &self,
+        plan: &ExecutionPlan,
+        (variant, execution): (&crate::generation::VariantPlan, VariantExecutionSpec),
+        fold_id: Option<FoldId>,
+        (target, params): (&NodeId, BTreeMap<String, serde_json::Value>),
+        controllers: &RuntimeControllerRegistry,
+        data_provider: &dyn RuntimeDataProvider,
+        ctx: &mut RunContext,
+    ) -> Result<Vec<NodeResult>> {
+        let mut scoped_plan = plan.clone();
+        let node = scoped_plan
+            .node_plans
+            .get_mut(target)
+            .ok_or_else(|| DagMlError::RuntimeValidation("local HPO target absent".into()))?;
+        node.params_fingerprint = stable_json_fingerprint(&params)?;
+        node.params = params;
+        self.execute_phase_scope(
+            &scoped_plan,
+            controllers,
+            ctx,
+            PhaseScope {
+                phase: Phase::FitCv,
+                variant_id: Some(variant.variant_id.clone()),
+                variant: Some(execution),
+                fold_id,
+                seed_root: variant.seed.or(ctx.root_seed),
+            },
+            PhaseScopeResources {
+                data_provider: Some(data_provider),
+                suppress_inner_cv: true,
+                ..Default::default()
+            },
+        )
     }
 
     pub fn execute_campaign_phase_with_data_provider(
@@ -5433,15 +5488,8 @@ pub(crate) fn admit_scoped_fold_set(
     folds: &FoldSet,
     policies: &[&crate::LeakageUnitPolicy],
 ) -> Result<()> {
-    let universe = folds
-        .sample_ids
-        .iter()
-        .chain(&folds.target_missing_sample_ids)
-        .collect::<BTreeSet<_>>();
-    let mut scoped = relations.clone();
-    scoped
-        .records
-        .retain(|record| universe.contains(&record.sample_id));
+    let universe = folds.sample_ids.iter();
+    let scoped = relations.of_samples(universe.chain(&folds.target_missing_sample_ids));
     crate::admit_fold_set(folds, Some(&scoped), policies)
 }
 

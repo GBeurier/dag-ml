@@ -42,6 +42,7 @@ mod compat_helpers;
 mod compat_residual;
 mod compiler;
 mod fanout;
+mod finetune;
 mod generation;
 mod training_request;
 mod tuning;
@@ -55,6 +56,7 @@ pub use compat_branch::{ROW_MARK_FLAGGED, ROW_MARK_KEPT};
 pub use compat_exclude::*;
 pub use compiler::*;
 pub use fanout::*;
+pub use finetune::DslFinetuneOptions;
 pub use training_request::*;
 pub use tuning::*;
 pub use types::*;
@@ -74,6 +76,7 @@ pub(crate) use alias::*;
 pub(crate) use compat::*;
 pub(crate) use compat_branch::*;
 pub(crate) use compat_helpers::*;
+pub(crate) use finetune::{refusal_detail, refuse_finetune};
 pub(crate) use generation::*;
 
 #[cfg(test)]

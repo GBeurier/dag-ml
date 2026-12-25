@@ -100,9 +100,29 @@ class TrainingOutcomeV2AveragesSchemaTests(unittest.TestCase):
         outcome = copy.deepcopy(self.outcome)
         outcome["variant_records"] = [record]
         validator.validate(outcome)
-        for change in ({"status": "pruned"}, {"error": "x"}, {"choices": [{"operator": "x"}]}):
+        for change in ({"status": "lost"}, {"error": "x"}, {"choices": [{"operator": "x"}]}):
             with self.subTest(change=change):
                 outcome["variant_records"] = [{**record, **change}]
+                with self.assertRaises(ValidationError):
+                    validator.validate(outcome)
+
+    def test_the_searches_of_the_folds_are_closed(self) -> None:
+        validator = Draft202012Validator(self.schema, registry=self.registry)
+        trial = {"variant_id": "host_hpo:trial:0", "choices": [], "status": "pruned"}
+        search = {
+            "fold_id": "a",
+            "node_id": "model:pls",
+            "params": {"n_components": 2},
+            "score": 0.5,
+            "trials": [trial],
+        }
+        final = {key: search[key] for key in ("node_id", "params", "score")}
+        outcome = copy.deepcopy(self.outcome)
+        outcome["fold_searches"] = [search, final]
+        validator.validate(outcome)
+        for change in ({"score": None}, {"error": "x"}, {"trials": [{"status": "scored"}]}):
+            with self.subTest(change=change):
+                outcome["fold_searches"] = [{**search, **change}]
                 with self.assertRaises(ValidationError):
                     validator.validate(outcome)
 

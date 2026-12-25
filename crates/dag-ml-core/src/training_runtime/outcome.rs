@@ -1414,7 +1414,14 @@ impl TrainingOutcome {
                         )
                     })?)?
                 }
-                _ => plan.params_fingerprint.clone(),
+                _ => match self.fold_searches.iter().find(|search| {
+                    record.phase == Phase::FitCv
+                        && record.fold_id == search.fold_id
+                        && record.node_id == search.node_id
+                }) {
+                    Some(search) => stable_json_fingerprint(&search.apply(&plan.params))?,
+                    None => plan.params_fingerprint.clone(),
+                },
             };
             if record.controller_id != plan.controller_id
                 || record.controller_version != plan.controller_version

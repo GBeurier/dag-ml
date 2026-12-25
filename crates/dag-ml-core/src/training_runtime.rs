@@ -42,10 +42,10 @@ use crate::replay::native_hpo_resume_state_from_package_json;
 use crate::replay::{replay_request_from_outcome, TrainingReplayOutcome};
 use crate::runtime::{
     is_nested_stacking_meta_node, nested_stacking_campaign_plan, plan_oof_partition_mode,
-    select_best_variant_outcome_by_cv_for_target, InMemoryArtifactStore, LineageRecord, NodeResult,
-    ParallelScheduler, RunContext, RuntimeControllerRegistry, RuntimeDataProvider,
-    SequentialScheduler, VariantExecutionSpec, VariantSelection, VariantSelectionOutcome,
-    SCORE_METRICS,
+    select_best_variant_outcome_by_cv_for_target, FoldSearches, InMemoryArtifactStore,
+    LineageRecord, NodeResult, ParallelScheduler, RunContext, RuntimeControllerRegistry,
+    RuntimeDataProvider, ScopeOptimizer, SequentialScheduler, VariantExecutionSpec,
+    VariantSelection, VariantSelectionOutcome, SCORE_METRICS,
 };
 use crate::runtime::{RuntimeHpoExecutionContext, RuntimeHpoProvenance, RuntimeHpoSelectionTarget};
 use crate::selection::{
@@ -179,6 +179,10 @@ pub struct TrainingOutcome {
     /// study are in its resume state, those of a [`crate::StructureSearch`] here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variant_records: Vec<crate::runtime::VariantRecord>,
+    /// The searches of the selected variant with `finetune_params`: one for each
+    /// outer fold, then one for the final model. Excluded from `outcome_fingerprint`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fold_searches: Vec<crate::runtime::FoldSearch>,
     /// Present for a `holdout_train` REFIT scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holdout: Option<HoldoutEvaluation>,
@@ -227,13 +231,14 @@ impl std::ops::Deref for NodeTimings {
 }
 
 /// Self-fingerprint of a training outcome: its TCV1 preimage without the
-/// fingerprint itself and without `node_timings` and `variant_records`, whose
-/// times are not deterministic.
+/// fingerprint itself and without `node_timings`, `variant_records` and
+/// `fold_searches`, whose times are not deterministic.
 pub(crate) fn training_outcome_fingerprint(
     mut typed: crate::canonical::TypedCanonicalValue,
 ) -> std::result::Result<String, crate::canonical::Tcv1Error> {
     if let crate::canonical::TypedCanonicalValue::Object(entries) = &mut typed {
-        entries.retain(|(key, _)| key != "node_timings" && key != "variant_records");
+        let unsigned = ["node_timings", "variant_records", "fold_searches"];
+        entries.retain(|(key, _)| !unsigned.contains(&key.as_str()));
     }
     typed.fingerprint_without("outcome_fingerprint")
 }

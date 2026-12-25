@@ -1,3 +1,10 @@
+/// A request of one fold is ranked on the validation rows of that fold,
+/// whichever rows the refit uses.
+fn score_one_fold(plan: &ExecutionPlan, ctx: &mut RunContext) {
+    let folds = plan.fold_set.as_ref();
+    ctx.holdout_scoring |= folds.is_some_and(|set| set.folds.len() == 1);
+}
+
 #[derive(Clone, Debug)]
 enum NativeTrainingScheduler {
     Sequential(SequentialScheduler),
@@ -52,12 +59,7 @@ impl NativeTrainingScheduler {
                 Phase::FitCv,
             ),
         }?;
-        // A request of one fold is ranked on the validation rows of that fold,
-        // whichever rows the refit uses.
-        ctx.holdout_scoring |= plan
-            .fold_set
-            .as_ref()
-            .is_some_and(|set| set.folds.len() == 1);
+        score_one_fold(plan, ctx);
         Ok(results)
     }
 

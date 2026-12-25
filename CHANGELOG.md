@@ -60,6 +60,15 @@ and the new status `pruned`, and `diagnostics.tuning` a signed summary.
 recipe: they have no optimiser. A recipe without `tuning` keeps its request and its
 fingerprints.
 
+A model step of a training recipe can have `finetune_params`, with the names of the
+Python SDK: one search of its parameters for each outer fold, on inner folds of the
+training rows of that fold, and one for the final model. Each outer fold is fitted with
+its own winner, so its score did not take part in the choice. `execute_training_with_search`
+takes one optimiser for each search from the host; `execute_training` refuses such a
+request. `TrainingOutcome.fold_searches` has the winner and the trials of each search,
+outside the fingerprint. **Breaking:** `DslOperatorBinding` has a new field `search`, the
+search that changes the parameters of the operator, from `tuning` or `finetune_params`.
+
 With one fold, a training whose structure was chosen by a search on that fold no longer
 has `holdout.independent_test: true`. The searches of the Python SDK change too.
 
