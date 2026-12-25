@@ -1,15 +1,24 @@
 //! The stack of a training recipe: branches with models, `merge: predictions` and one
 //! final model, which learns from predictions of rows that no branch model was fitted on.
+//! The final model of classifiers learns from class probabilities, never from class numbers.
 //! Also the average, which ends in `merge: mean` and fits nothing after the branches.
 
 use super::training_request::{refuse, two_inner_folds};
 use super::*;
 
+use crate::fold::FoldAssignment;
+use crate::ids::SampleId;
+use crate::plan::ExecutionPlan;
 use crate::runtime::{
-    NESTED_STACKING_EXECUTION_METADATA_KEY as EXECUTION, NESTED_STACKING_EXECUTION_V1,
-    STACKING_REFIT_OOF_METADATA_KEY as REFIT_RULE, STACKING_REFIT_OUTER_OR_INNER_V1,
+    nested_campaigns, NESTED_STACKING_EXECUTION_METADATA_KEY as EXECUTION,
+    NESTED_STACKING_EXECUTION_V1, STACKING_REFIT_OOF_METADATA_KEY as REFIT_RULE,
+    STACKING_REFIT_OUTER_OR_INNER_V1,
 };
-use crate::training::TrainingRequest;
+
+/// The campaign metadata with the class of each training sample.
+pub(super) const SAMPLE_CLASSES: &str = "sample_classes";
+/// The port where a branch classifier returns one probability for each class.
+const PROBABILITIES: &str = "proba";
 
 const ROW_BRANCH: &str = "a stack after a branch by filter, tag or metadata does not run; write the branch models in one recipe each, or put a residual model after the branch";
 const AUGMENTATION: &str = "a stack with an augmentation of the training rows does not run yet";
@@ -17,7 +26,8 @@ const EXCLUDE: &str =
     "a row that is left out trains no model of a stack; put this step before the branch";
 const ALL: &str = "`merge: all` does not run yet; write `merge: predictions` for a model on the predictions, or `merge: features` for a model on the features";
 const SELECTORS: &str = "a choice among the models of a branch does not run yet; the final model reads every model of the branches";
-const CLASSES: &str = "a stack of classifiers does not run yet; its final model needs the class probabilities of the branch models";
+const CLASSES: &str =
+    "a stack of classifiers needs the class of each training row in the facts of the data";
 const MEAN_OF_CLASSES: &str = "the mean of class numbers can name a class that no branch chose; write `merge: predictions` and a classifier after it";
 const MEAN_ENDS: &str = "the mean of the branches ends a recipe; for a model on the predictions, write `merge: predictions` before it";
 const MEAN_READS: &str = "a mean reads one model in each branch of a plain `branch`, without another model before it, and no other data; put `exclude` before the branch";
@@ -27,37 +37,47 @@ pub(super) struct StackLowering<'a> {
     pub data: &'a TrainingDataFacts,
     /// The recipe declares the inner folds of every model.
     pub has_inner_cv: bool,
-    /// The models before the current step, in written order.
-    pub models: Vec<NodeId>,
-    /// The first step that no stack can follow.
+    /// The models before the current step, in written order, with their further ports.
+    pub models: Vec<(NodeId, &'a mut Vec<String>)>,
+    /// The first step that no stack can follow or be in.
     pub refused: Option<DagMlError>,
 }
 
-impl StackLowering<'_> {
+impl<'a> StackLowering<'a> {
     pub(super) fn lower(
         &mut self,
-        steps: &mut [PipelineDslStep],
+        steps: &'a mut [PipelineDslStep],
         path: &str,
         in_branch: bool,
     ) -> Result<()> {
         let last = steps.len().saturating_sub(1);
         // Whether the step before is a branch with the only models, one in each list.
         let mut one_model_each = false;
+        // The models up to the last stack that ended in these steps.
+        let mut ended = 0;
         for (index, step) in steps.iter_mut().enumerate() {
             let path = format!("{path}.steps[{index}]");
             let averages = std::mem::take(&mut one_model_each);
             let unstackable = match step {
                 PipelineDslStep::Branch(step) => {
                     one_model_each = step.mode == PipelineDslBranchMode::Duplication;
-                    for (count, branch) in step.branches.iter_mut().enumerate() {
-                        let mut steps = branch.steps.iter();
-                        one_model_each &= self.models.len() == count
-                            && !steps.any(|step| matches!(step, PipelineDslStep::Exclude(_)));
-                        self.lower(&mut branch.steps, &path, true)?;
+                    if !one_model_each {
+                        let refused = || refuse(&path, "branch", ROW_BRANCH);
+                        self.refused.get_or_insert_with(refused);
                     }
-                    one_model_each &= self.models.len() == step.branches.len();
-                    (step.mode != PipelineDslBranchMode::Duplication)
-                        .then_some(("branch", ROW_BRANCH))
+                    one_model_each &= self.models.is_empty();
+                    for branch in &mut step.branches {
+                        // A branch that is a stack runs in the folds of a stack only.
+                        one_model_each &= !(branch.steps.iter()).any(|step| {
+                            use PipelineDslStep::{Exclude, MergeModel};
+                            matches!(step, Exclude(_) | MergeModel(_))
+                        });
+                        let before = std::mem::take(&mut self.models);
+                        self.lower(&mut branch.steps, &path, true)?;
+                        one_model_each &= self.models.len() == 1;
+                        self.models.splice(0..0, before);
+                    }
+                    None
                 }
                 PipelineDslStep::Augmentation(_)
                 | PipelineDslStep::SampleAugmentation(_)
@@ -68,7 +88,8 @@ impl StackLowering<'_> {
                     None
                 }
                 PipelineDslStep::Model(step) => {
-                    self.models.push(step.id.clone());
+                    let ports = &mut step.prediction_output_ports;
+                    self.models.push((step.id.clone(), ports));
                     None
                 }
                 PipelineDslStep::Merge(step) if step.merge_mode == "fusion" => {
@@ -103,7 +124,20 @@ impl StackLowering<'_> {
                 PipelineDslStep::MergeModel(step)
                     if !step.metadata.contains_key("residual_target_execution") =>
                 {
-                    self.complete(step, &path, in_branch)?;
+                    if in_branch || (ended > 0 && ended == self.models.len()) {
+                        return Err(refuse(
+                            &path,
+                            "merge",
+                            "a stack of a stack does not run yet",
+                        ));
+                    }
+                    // After a stack: the models that follow it, or else the stack itself.
+                    let first = ended.min(self.models.len().saturating_sub(1));
+                    let sources = self.models.split_off(first);
+                    self.complete(step, &path, sources)?;
+                    let ports = &mut step.prediction_output_ports;
+                    self.models.push((step.id.clone(), ports));
+                    ended = self.models.len();
                     None
                 }
                 _ => None,
@@ -119,14 +153,14 @@ impl StackLowering<'_> {
         &mut self,
         step: &mut PipelineDslMergeModelStep,
         path: &str,
-        in_branch: bool,
+        models: Vec<(NodeId, &mut Vec<String>)>,
     ) -> Result<()> {
         let mode = step.merge_mode.as_str();
-        let (key, detail) = if in_branch {
-            ("merge", "a stack in a branch does not run yet")
-        } else if let Some(refused) = self.refused.take() {
+        let classifies = self.data.task == TrainingTask::Classification;
+        let classes = self.data.sample_classes.values().collect::<BTreeSet<_>>();
+        let (key, detail) = if let Some(refused) = self.refused.take() {
             return Err(refused);
-        } else if self.data.task == TrainingTask::Classification {
+        } else if classifies && classes.is_empty() {
             ("merge", CLASSES)
         } else if matches!(mode, "all" | "mixed") {
             ("merge", ALL)
@@ -140,15 +174,26 @@ impl StackLowering<'_> {
                 step.inner_cv = Some(two_inner_folds(self.data)?);
             }
             if step.sources.is_empty() {
-                step.sources = std::mem::take(&mut self.models);
+                step.sources = models.iter().map(|(id, _)| id.clone()).collect();
             }
+            for (id, ports) in models {
+                if classifies && step.sources.contains(&id) {
+                    ports.push(PROBABILITIES.into());
+                    step.source_ports.insert(id, PROBABILITIES.into());
+                }
+            }
+            // The probabilities of two classes sum to one: the second class is enough.
+            let projection = "binary_second_multiclass_first";
+            let second = ("stacking_column_projection", projection);
+            let second = (classifies && classes.len() == 2).then_some(second);
             // The rows and targets of the dataset, as for a residual learner.
             step.include_original_data = true;
-            for (key, value) in [
+            let rules = [
                 (EXECUTION, NESTED_STACKING_EXECUTION_V1),
                 (REFIT_RULE, STACKING_REFIT_OUTER_OR_INNER_V1),
                 ("stacking_features", "ordered_v1"),
-            ] {
+            ];
+            for (key, value) in rules.into_iter().chain(second) {
                 let _ = (step.metadata.entry(key.into())).or_insert_with(|| value.into());
             }
             return Ok(());
@@ -157,28 +202,55 @@ impl StackLowering<'_> {
     }
 }
 
-/// Before any fit: a fold whose training rows cannot make two inner folds.
-pub(crate) fn refuse_unstackable_folds(request: &TrainingRequest) -> Result<()> {
-    let split = request.campaign.split_invocation.as_ref();
-    let folds = split.and_then(|split| split.fold_set.as_ref());
-    let rule = Some(STACKING_REFIT_OUTER_OR_INNER_V1.into());
-    let mut nodes = request.graph.nodes.iter();
-    let stack = nodes.find(|node| node.metadata.get(REFIT_RULE) == rule.as_ref());
-    let (Some(folds), Some(stack)) = (folds, stack) else {
+/// Before any fit: a fold whose training rows cannot make two inner folds, with rows of
+/// each class in the training part of both, at each level.
+pub(crate) fn refuse_unstackable_folds(plan: &ExecutionPlan) -> Result<()> {
+    let Some(folds) = &plan.fold_set else {
         return Ok(());
     };
-    for fold in &folds.folds {
-        let units = fold.train_sample_ids.iter();
-        let units = units.map(|id| match folds.sample_groups.get(id) {
-            Some(group) => ("group", group.as_str()),
-            None => ("training row", id.as_str()),
-        });
-        let units = units.collect::<BTreeSet<_>>();
-        if let (1, Some((unit, _))) = (units.len(), units.first()) {
-            let fold = &fold.fold_id;
-            let detail =
-                format!("a stack makes two inner folds, and fold `{fold}` has only one {unit}");
-            return Err(refuse(stack.id.as_str(), "merge", detail));
+    let groups = &folds.sample_groups;
+    let unit = ["training row", "group"][usize::from(!groups.is_empty())];
+    let classes = plan.campaign.metadata.get(SAMPLE_CLASSES).cloned();
+    let classes = classes.map(serde_json::from_value).transpose()?;
+    let classes: BTreeMap<SampleId, String> = classes.unwrap_or_default();
+    // A regression has one class without a name.
+    let names = classes.values().map(Some);
+    let names = names.chain(classes.is_empty().then_some(None));
+    let names = names.collect::<BTreeSet<_>>();
+    let count = |rows: &[SampleId], name: Option<&String>| {
+        let rows = rows.iter().filter(|id| classes.get(*id) == name);
+        let units = rows.map(|id| groups.get(id).map_or(id.as_str(), |g| g.as_str()));
+        units.collect::<BTreeSet<_>>().len()
+    };
+    let check = |stack: &NodeId, fold: &str, rows: &[SampleId], inner: &[FoldAssignment]| {
+        let lost = |part: &FoldAssignment, name| count(&part.train_sample_ids, name) == 0;
+        let few = |name| count(rows, name) < 2 || inner.iter().any(|part| lost(part, name));
+        let Some(name) = names.iter().copied().find(|name| few(*name)) else {
+            return Ok(());
+        };
+        let count = ["no", "only one", "in one of them every"][count(rows, name).min(2)];
+        let class = name.map_or(String::new(), |name| format!(" of class `{name}`"));
+        let detail =
+            format!("a stack makes two inner folds, and fold `{fold}` has {count} {unit}{class}");
+        Err(refuse(stack.as_str(), "merge", detail))
+    };
+    let rule = |node: &NodeSpec| node.metadata.get(REFIT_RULE).cloned();
+    let stack = Some(STACKING_REFIT_OUTER_OR_INNER_V1.into());
+    let nodes = plan.graph_plan.graph.nodes.iter();
+    for stack in nodes.filter(|node| rule(node) == stack) {
+        for fold in &folds.folds {
+            let id = fold.fold_id.as_str();
+            check(&stack.id, id, &fold.train_sample_ids, &[])?;
+        }
+        let campaigns = nested_campaigns(plan, &stack.id, true).map_err(|error| {
+            let detail = format!("a stack makes two inner folds at each level: {error}");
+            refuse(stack.id.as_str(), "merge", detail)
+        })?;
+        for campaign in &campaigns {
+            for (fold, set) in campaign.inner_fold_sets() {
+                let stack = &campaign.meta_node_id;
+                check(stack, fold, &set.sample_ids, &set.folds)?;
+            }
         }
     }
     Ok(())

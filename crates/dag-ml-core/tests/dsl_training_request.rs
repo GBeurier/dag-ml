@@ -121,6 +121,12 @@ struct Lab {
     residuals: Mutex<Vec<ResidualFit>>,
     /// Rows whose features and target have other values than the data.
     changed: Mutex<BTreeSet<SampleId>>,
+    /// The class of each row; empty for a regression.
+    classes: BTreeMap<SampleId, String>,
+    /// The models that return the scores of the classes to a stack.
+    probabilities: BTreeSet<NodeId>,
+    /// The scores of the classes that each model gave, by node and fold.
+    scores: Mutex<BTreeMap<(String, String), Rows>>,
 }
 
 impl Lab {
@@ -160,7 +166,11 @@ impl Lab {
     }
 
     fn targets(&self) -> BTreeMap<SampleId, f64> {
+        let names = class_names(&self.classes);
+        let code = |class| names.iter().position(|name| name == class).unwrap() as f64;
+        let codes = (self.classes.iter()).map(|(id, class)| (id.clone(), code(class)));
         let mut y = targets();
+        y.extend(codes);
         for id in self.changed.lock().unwrap().iter() {
             y.insert(id.clone(), 500.0);
         }
@@ -206,12 +216,44 @@ impl RuntimeDataProvider for Provider {
     }
 }
 
+fn class_names(classes: &BTreeMap<SampleId, String>) -> Vec<String> {
+    let names = classes.values().cloned().collect::<BTreeSet<_>>();
+    names.into_iter().collect()
+}
+
+/// One line on `column` for each class, fitted on the rows `fitted` and read on `read`.
+fn class_scores(
+    classes: &BTreeMap<SampleId, String>,
+    fitted: (&Rows, &[SampleId]),
+    read: (&Rows, &[SampleId]),
+    column: usize,
+    alpha: f64,
+) -> Rows {
+    let lines = class_names(classes).into_iter().map(|name| {
+        let y = (classes.iter()).map(|(id, class)| (id.clone(), f64::from(*class == name)));
+        Line::fit_target(fitted.0, fitted.1, &y.collect(), column, alpha)
+    });
+    let lines = lines.collect::<Vec<_>>();
+    let scores = |id: &SampleId| lines.iter().map(|line| line.predict(&read.0[id])).collect();
+    let rows = read.1.iter();
+    rows.map(|id| (id.clone(), scores(id))).collect()
+}
+
+fn best_class(scores: &[f64]) -> f64 {
+    let scores = scores.iter().enumerate();
+    let best = scores.max_by(|left, right| left.1.total_cmp(right.1));
+    best.unwrap().0 as f64
+}
+
 /// The predictions of the first-level models by row, in the order of the task.
 fn stacking_table(task: &NodeTask, delivery: StackingDelivery) -> Rows {
     let mut table = Rows::new();
     for source in &task.stacking_features[&delivery] {
         let input = &task.prediction_inputs[&source.key];
         for (id, row) in input.sample_ids.iter().zip(&input.values) {
+            let row = source
+                .column
+                .map_or(&row[..], |column| &row[column..=column]);
             table.entry(id.clone()).or_default().extend(row);
         }
     }
@@ -366,7 +408,43 @@ impl RuntimeController for Operator {
             return Ok(result);
         }
         let mut fit = Vec::new();
-        let (predicted_ids, values): (Vec<SampleId>, Vec<Vec<f64>>) = if method == "stack_mean" {
+        let mut scores = Rows::new();
+        let classes = &self.lab.classes;
+        let (predicted_ids, values): (Vec<SampleId>, Vec<Vec<f64>>) = if !classes.is_empty() {
+            // One line for each class; the label is the class with the best score.
+            let cv = task.phase == Phase::FitCv;
+            let (table, read, predicted) = if method == "stack_mean" {
+                let read = [StackingDelivery::Oof, StackingDelivery::Outer][usize::from(cv)];
+                let (table, read) = (
+                    stacking_table(task, StackingDelivery::Oof),
+                    stacking_table(task, read),
+                );
+                fit = table.keys().cloned().collect();
+                let predicted = read.keys().cloned().collect();
+                (table, read, predicted)
+            } else {
+                let rows = self.lab.rows(task);
+                fit = ids("data:x").expect("fit view");
+                let held = ids(if cv { "data:x:validation" } else { "data:x" });
+                (rows.clone(), rows, held.expect("prediction view"))
+            };
+            let number = |key: &str| params.get(key).and_then(Value::as_f64);
+            let column = number("column").or(number("feature")).unwrap() as usize;
+            let alpha = number("alpha").unwrap_or(0.0);
+            scores = class_scores(
+                &self.lab.classes,
+                (&table, &fit),
+                (&read, &predicted),
+                column,
+                alpha,
+            );
+            let fold = task.fold_id.as_ref().map_or("refit", FoldId::as_str);
+            let key = (node.node_id.to_string(), fold.to_string());
+            (self.lab.scores.lock().unwrap()).insert(key, scores.clone());
+            let label = |id: &SampleId| vec![best_class(&scores[id])];
+            let values = predicted.iter().map(label).collect();
+            (predicted, values)
+        } else if method == "stack_mean" {
             // The mean of the first-level models, or with `column` a line that is
             // fitted on the out-of-fold predictions of one of them.
             let read = if task.phase == Phase::FitCv {
@@ -461,6 +539,24 @@ impl RuntimeController for Operator {
         if predicted_ids.is_empty() {
             return Ok(result);
         }
+        if self.lab.probabilities.contains(&node.node_id) {
+            let handle = result.outputs["oof"].clone();
+            result.outputs.insert("proba".into(), handle);
+            result.predictions.push(PredictionBlock {
+                prediction_id: None,
+                producer_node: node.node_id.clone(),
+                producer_port: Some("proba".into()),
+                partition: if task.phase == Phase::FitCv {
+                    PredictionPartition::Validation
+                } else {
+                    PredictionPartition::Final
+                },
+                fold_id: task.fold_id.clone(),
+                sample_ids: predicted_ids.clone(),
+                values: predicted_ids.iter().map(|id| scores[id].clone()).collect(),
+                target_names: class_names(&self.lab.classes),
+            });
+        }
         result.predictions.push(PredictionBlock {
             prediction_id: Some(format!(
                 "prediction:{}:{}:{}",
@@ -469,7 +565,7 @@ impl RuntimeController for Operator {
                 task.fold_id.as_ref().map(FoldId::as_str).unwrap_or("full")
             )),
             producer_node: node.node_id.clone(),
-            producer_port: None,
+            producer_port: (!scores.is_empty()).then(|| "oof".into()),
             partition: if task.phase == Phase::FitCv {
                 PredictionPartition::Validation
             } else {
@@ -644,7 +740,14 @@ fn bench(
             marks.insert(node.id.clone(), view.selector.tags.concat());
         }
     }
+    let nodes = request.graph.nodes.iter();
+    let probabilities = nodes.filter(|node| {
+        let ports = node.metadata.get("auxiliary_prediction_ports");
+        ports == Some(&json!(["proba"]))
+    });
     let lab = Arc::new(Lab {
+        classes: facts.sample_classes.clone(),
+        probabilities: probabilities.map(|node| node.id.clone()).collect(),
         marks,
         groups,
         ..Lab::default()
@@ -1865,8 +1968,9 @@ impl StackByHand<'_> {
 }
 
 fn assert_same_line(left: Line, right: Line) {
-    assert_close(left.predict(&[1.0]), right.predict(&[1.0]));
-    assert_close(left.predict(&[-3.0]), right.predict(&[-3.0]));
+    for value in [1.0, -3.0] {
+        assert_close(left.predict(&[value; 6]), right.predict(&[value; 6]));
+    }
 }
 
 #[test]
@@ -2102,7 +2206,7 @@ fn stacks_that_cannot_run_are_refused() {
                 r#"{{"branch": [[{models}, {merge}, {last}], ["toy:ridge"]]}}, {merge}, {last}"#
             ),
             "steps[0].steps[1]",
-            "a stack in a branch does not run yet",
+            "a stack of a stack does not run yet",
         ),
         (
             format!(
@@ -2127,8 +2231,324 @@ fn stacks_that_cannot_run_are_refused() {
     facts.task = TrainingTask::Classification;
     let error = declared(STACK, &facts).unwrap_err().to_string();
     assert!(
-        error.contains("a stack of classifiers does not run yet"),
+        error.contains("a stack of classifiers needs the class of each training row"),
         "{error}"
+    );
+    facts.sample_classes.insert(sample(0), "low".into());
+    let error = declared(STACK, &facts).unwrap_err().to_string();
+    assert!(
+        error.contains("the class of every training sample"),
+        "{error}"
+    );
+}
+
+/// A model on one feature, or a line on one column of the predictions of `branches`, by
+/// hand: every level predicts rows that its models did not see.
+enum Tree {
+    Ridge(usize),
+    Stack(Vec<Tree>, usize),
+}
+
+impl Tree {
+    fn steps(&self) -> Vec<Value> {
+        match self {
+            Tree::Ridge(feature) => {
+                vec![
+                    json!({"model": {"class": "toy:ridge", "params": {"feature": feature, "alpha": 0.5}}}),
+                ]
+            }
+            Tree::Stack(branches, column) => {
+                let branches = branches.iter().map(Tree::steps).collect::<Vec<_>>();
+                vec![
+                    json!({ "branch": branches }),
+                    json!({"merge": "predictions"}),
+                    json!({"model": {"class": "toy:stack_mean", "params": {"column": column}}}),
+                ]
+            }
+        }
+    }
+
+    fn dsl(&self) -> String {
+        json!(self.steps()).to_string()
+    }
+
+    /// Two halves of the rows. The rows of each class are dealt in turn, the classes in
+    /// the order of their first rows of all the data.
+    fn halves(classes: &BTreeMap<SampleId, String>, rows: &[SampleId]) -> Halves {
+        let mut order = Vec::new();
+        for class in classes.values() {
+            if !order.contains(&class) {
+                order.push(class);
+            }
+        }
+        let rank = |id: &SampleId| order.iter().position(|class| *class == &classes[id]);
+        let mut rows = rows.to_vec();
+        rows.sort_by_key(|id| ((!classes.is_empty()).then(|| rank(id)), id.clone()));
+        [0, 1].map(|half| {
+            let part = |held: bool| {
+                let rows = rows.iter().enumerate();
+                let rows = rows.filter(|(index, _)| (index % 2 == half) == held);
+                rows.map(|(_, id)| id.clone()).collect()
+            };
+            (part(false), part(true))
+        })
+    }
+
+    /// The columns that a final model reads: a prediction, the score of the second of two
+    /// classes or the scores of every class, branch after branch.
+    fn table(
+        branches: &[Tree],
+        classes: &BTreeMap<SampleId, String>,
+        folds: &[(Vec<SampleId>, Vec<SampleId>)],
+    ) -> Rows {
+        let mut table = Rows::new();
+        for (train, held) in folds {
+            for branch in branches {
+                for (id, row) in branch.predict(classes, train, held) {
+                    let skip = usize::from(row.len() == 2);
+                    table.entry(id).or_default().extend(&row[skip..]);
+                }
+            }
+        }
+        table
+    }
+
+    fn predict(
+        &self,
+        classes: &BTreeMap<SampleId, String>,
+        rows: &[SampleId],
+        new: &[SampleId],
+    ) -> Rows {
+        self.predict_from(classes, rows, new, &Self::halves(classes, rows))
+    }
+
+    /// `folds` give the predictions of `rows` that the final model learns from.
+    fn predict_from(
+        &self,
+        classes: &BTreeMap<SampleId, String>,
+        rows: &[SampleId],
+        new: &[SampleId],
+        folds: &[(Vec<SampleId>, Vec<SampleId>)],
+    ) -> Rows {
+        let (learned, read, column, alpha) = match self {
+            Tree::Ridge(feature) => (features(), features(), *feature, 0.5),
+            Tree::Stack(branches, column) => {
+                let learned = Self::table(branches, classes, folds);
+                assert!(learned
+                    .values()
+                    .all(|row| row.len() == learned[&rows[0]].len()));
+                let read = Self::table(branches, classes, &[(rows.to_vec(), new.to_vec())]);
+                (learned, read, *column, 0.0)
+            }
+        };
+        if !classes.is_empty() {
+            return class_scores(classes, (&learned, rows), (&read, new), column, alpha);
+        }
+        let line = Line::fit(&learned, rows, column, alpha);
+        let new = new.iter();
+        new.map(|id| (id.clone(), vec![line.predict(&read[id])]))
+            .collect()
+    }
+
+    /// Every held-out prediction and every fit of the run, against the ones by hand.
+    fn assert_run(&self, run: &Run, classes: &BTreeMap<SampleId, String>, partition: bool) {
+        let last = run.request.graph.nodes.last().unwrap().id.to_string();
+        let folds = materialized_folds(&run.request);
+        let split = run.request.campaign.split_invocation.as_ref().unwrap();
+        let ids = split.fold_set.as_ref().unwrap().folds.iter();
+        let scores = run.lab.scores.lock().unwrap();
+        let everyone = features().into_keys().collect::<Vec<_>>();
+        let assert_rows = |left: &Rows, right: &Rows| {
+            assert!(left.keys().eq(right.keys()));
+            for (left, right) in left.values().zip(right.values()) {
+                assert_eq!(left.len(), right.len());
+                (left.iter().zip(right)).for_each(|(left, right)| assert_close(*left, *right));
+            }
+        };
+        let oof = run.oof(0);
+        for ((train, held), fold) in folds.iter().zip(ids) {
+            let expected = self.predict(classes, train, held);
+            if classes.is_empty() {
+                held.iter()
+                    .for_each(|id| assert_close(oof[id], expected[id][0]));
+                continue;
+            }
+            let given = &scores[&(last.clone(), fold.fold_id.to_string())];
+            assert_rows(given, &expected);
+            for id in held {
+                assert_eq!(oof[id], best_class(&expected[id]));
+            }
+        }
+        let halves = Self::halves(classes, &everyone);
+        let folds = if partition { &folds[..] } else { &halves[..] };
+        // A stack in a branch learns, in the refit, from the same folds.
+        let refit = self.refit(classes, &everyone, folds);
+        if classes.is_empty() {
+            let line = run.lab.lines.lock().unwrap()[&last];
+            assert_same_line(line, refit.0);
+        } else {
+            let given = &scores[&(last, "refit".to_string())];
+            assert_rows(given, &Self::one_score_each(classes, folds, self));
+        }
+    }
+
+    fn refit(
+        &self,
+        classes: &BTreeMap<SampleId, String>,
+        rows: &[SampleId],
+        folds: &[(Vec<SampleId>, Vec<SampleId>)],
+    ) -> (Line, Rows) {
+        let Tree::Stack(branches, column) = self else {
+            panic!("a stack")
+        };
+        let table = Self::table(branches, classes, folds);
+        (Line::fit(&table, rows, *column, 0.0), table)
+    }
+
+    /// The toy final model of a refit predicts the table that it learned from.
+    fn one_score_each(
+        classes: &BTreeMap<SampleId, String>,
+        folds: &[(Vec<SampleId>, Vec<SampleId>)],
+        stack: &Tree,
+    ) -> Rows {
+        let rows = features().into_keys().collect::<Vec<_>>();
+        let Tree::Stack(_, column) = stack else {
+            panic!("a stack")
+        };
+        let table = stack.refit(classes, &rows, folds).1;
+        class_scores(classes, (&table, &rows), (&table, &rows), *column, 0.0)
+    }
+}
+
+/// The class of each row, by position.
+fn classified(folds: &[FoldRows], names: [&str; 8]) -> TrainingDataFacts {
+    let mut facts = declaring(folds);
+    facts.task = TrainingTask::Classification;
+    let names = names.iter().enumerate();
+    facts.sample_classes = names
+        .map(|(index, name)| (sample(index), name.to_string()))
+        .collect();
+    facts
+}
+
+const PAIRS: [FoldRows; 4] = [
+    (&[2, 3, 4, 5, 6, 7], &[0, 1]),
+    (&[0, 1, 4, 5, 6, 7], &[2, 3]),
+    (&[0, 1, 2, 3, 6, 7], &[4, 5]),
+    (&[0, 1, 2, 3, 4, 5], &[6, 7]),
+];
+/// The rows 3 and 7 are in no held-out part: the refit makes its own two folds.
+const THREE_PAIRS: [FoldRows; 3] = [
+    (&[2, 3, 4, 5, 6, 7], &[0, 1]),
+    (&[0, 1, 3, 5, 6, 7], &[2, 4]),
+    (&[0, 1, 2, 3, 4, 7], &[5, 6]),
+];
+const TWO_CLASSES: [&str; 8] = [
+    "ripe", "green", "green", "ripe", "green", "ripe", "ripe", "green",
+];
+const THREE_CLASSES: [&str; 8] = ["mid", "low", "low", "top", "mid", "low", "mid", "top"];
+
+#[test]
+fn a_final_classifier_learns_from_probabilities_of_rows_that_its_branches_did_not_see() {
+    for column in 0..2 {
+        let stack = Tree::Stack(vec![Tree::Ridge(1), Tree::Ridge(0)], column);
+        let facts = classified(&PAIRS, TWO_CLASSES);
+        let run = train(declared(&stack.dsl(), &facts).unwrap(), &facts);
+        stack.assert_run(&run, &facts.sample_classes, true);
+    }
+    let mut seen = Vec::new();
+    for column in 0..6 {
+        let stack = Tree::Stack(vec![Tree::Ridge(1), Tree::Ridge(0)], column);
+        let facts = classified(&THREE_PAIRS, THREE_CLASSES);
+        let run = train(declared(&stack.dsl(), &facts).unwrap(), &facts);
+        stack.assert_run(&run, &facts.sample_classes, false);
+        seen.push(format!("{:?}", run.lab.scores.lock().unwrap()));
+        // Predictions of the held-out rows by a model that saw them are other ones.
+        let (train_rows, held) = &materialized_folds(&run.request)[0];
+        let own = [(train_rows.clone(), train_rows.clone())];
+        let leaked = stack.predict_from(&facts.sample_classes, train_rows, held, &own);
+        let right = stack.predict(&facts.sample_classes, train_rows, held);
+        assert!((leaked[&held[0]][0] - right[&held[0]][0]).abs() > 1e-3);
+    }
+    assert_eq!(
+        seen.iter().collect::<BTreeSet<_>>().len(),
+        6,
+        "one column each"
+    );
+}
+
+#[test]
+fn other_names_of_the_classes_give_the_same_stack() {
+    // The names sort in the other order: the scores of the class 0 are those of 2.
+    let renamed = THREE_CLASSES.map(|name| match name {
+        "low" => "9",
+        "mid" => "5",
+        _ => "1",
+    });
+    let run = |names, column| {
+        let stack = Tree::Stack(vec![Tree::Ridge(1), Tree::Ridge(0)], column);
+        let facts = classified(&THREE_PAIRS, names);
+        train(declared(&stack.dsl(), &facts).unwrap(), &facts)
+    };
+    let (first, second) = (run(THREE_CLASSES, 1), run(renamed, 1));
+    let rows = |run: &Run| {
+        let fits = run.lab.fits.lock().unwrap();
+        let fits = fits.iter().map(|(phase, _, fold, rows)| {
+            let rows = rows.iter().collect::<BTreeSet<_>>();
+            format!("{phase:?} {fold:?} {rows:?}")
+        });
+        fits.collect::<BTreeSet<_>>()
+    };
+    assert_eq!(rows(&first), rows(&second));
+    for (id, code) in first.oof(0) {
+        assert_eq!(code, 2.0 - second.oof(0)[&id]);
+    }
+}
+
+#[test]
+fn a_stack_of_classifiers_has_each_class_in_the_training_rows_of_its_inner_folds() {
+    let stack = Tree::Stack(vec![Tree::Ridge(1), Tree::Ridge(0)], 0);
+    let refused = |facts: &TrainingDataFacts, dsl: &str, reason: &str| {
+        let request = declared(dsl, facts).unwrap();
+        let error = try_train(request, facts).err().unwrap().to_string();
+        assert!(error.contains(reason), "{error}");
+        assert!(error.contains("a stack makes two inner folds"), "{error}");
+    };
+    let one = ["a", "a", "a", "b", "a", "b", "b", "a"];
+    refused(
+        &classified(&[(&[0, 1, 2, 3, 4], &[5, 6, 7])], one),
+        &stack.dsl(),
+        "has only one training row of class `b`",
+    );
+    refused(
+        &classified(&[(&[0, 1, 2, 4], &[3, 5, 6, 7])], one),
+        &stack.dsl(),
+        "has no training row of class `b`",
+    );
+    let facts = classified(&PAIRS, ["a", "b", "a", "b", "a", "b", "a", "a"]);
+    let run = train(declared(&stack.dsl(), &facts).unwrap(), &facts);
+    stack.assert_run(&run, &facts.sample_classes, true);
+
+    let grouped = |names| {
+        let mut facts = classified(&PAIRS, names);
+        set_relations(&mut facts, |index, record| {
+            record.group_id = Some(GroupId::new(format!("g{}", index / 2)).unwrap());
+        });
+        facts
+    };
+    let stack = Tree::Stack(vec![Tree::Ridge(1), Tree::Ridge(0)], 1);
+    let facts = grouped(["a", "b", "b", "a", "a", "b", "b", "a"]);
+    let run = train(declared(&stack.dsl(), &facts).unwrap(), &facts);
+    for (.., rows) in run.lab.fits.lock().unwrap().iter() {
+        for pair in 0..4 {
+            let pair = [sample(2 * pair), sample(2 * pair + 1)];
+            assert_eq!(rows.contains(&pair[0]), rows.contains(&pair[1]), "{rows:?}");
+        }
+    }
+    refused(
+        &grouped(["a", "a", "b", "b", "a", "a", "b", "b"]),
+        &stack.dsl(),
+        "has only one group of class",
     );
 }
 

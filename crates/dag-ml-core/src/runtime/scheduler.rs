@@ -2143,15 +2143,7 @@ impl SequentialScheduler {
         nested: &NestedStackingCampaignPlan,
         fold_set: &FoldSet,
     ) -> Result<Vec<NodeResult>> {
-        let mut scoped_plan = plan.clone();
-        scoped_plan.fold_set = Some(fold_set.clone());
-        if let Some(split) = &mut scoped_plan.campaign.split_invocation {
-            split.fold_set = Some(fold_set.clone());
-            // The scoped fold set is already a sub-universe of the REFIT scope.
-            split.refit_scope = crate::plan::RefitScope::FullTrain;
-        }
-        scoped_plan.campaign_fingerprint =
-            crate::campaign::stable_json_fingerprint(&scoped_plan.campaign)?;
+        let scoped_plan = super::stacking::plan_on_folds(plan, fold_set)?;
         let mut results = Vec::new();
         for level in plan.node_parallel_levels_for_phase(Phase::FitCv)? {
             for node_id in level {

@@ -6,7 +6,7 @@
 //! request. A construct that the route cannot carry into the request is refused.
 
 use super::finetune::refuse_unsearchable_folds;
-use super::training_stack::StackLowering;
+use super::training_stack::{StackLowering, SAMPLE_CLASSES};
 use super::*;
 
 use crate::campaign::stable_json_fingerprint;
@@ -134,6 +134,10 @@ pub struct TrainingDataFacts {
     /// The name of each declared fold. Absent: `fold:declared:<index>`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declared_fold_ids: Vec<FoldId>,
+    /// The class of each training sample. A stack of classifiers needs it: each inner
+    /// fold has training rows of every class.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sample_classes: BTreeMap<SampleId, String>,
 }
 
 /// One operator of an expanded pipeline, with its reference and kind resolved.
@@ -562,6 +566,10 @@ pub fn compile_training_request_with(
         "input_sample_ids".into(),
         serde_json::json!(data.input_sample_ids.as_ref().unwrap_or(&sample_ids)),
     );
+    if !data.sample_classes.is_empty() {
+        let classes = serde_json::to_value(&data.sample_classes)?;
+        campaign.metadata.insert(SAMPLE_CLASSES.into(), classes);
+    }
     if let Some(cohort) = &data.envelope.predict_cohort {
         campaign.metadata.insert(
             "external_test_cohort_fingerprint".into(),
@@ -696,6 +704,11 @@ fn admit_data(data: &TrainingDataFacts) -> Result<Vec<SampleId>> {
                 "training needs one relation per sample; `{sample}` is repeated"
             )));
         }
+    }
+    if !data.sample_classes.is_empty() && !data.sample_classes.keys().eq(&seen) {
+        return Err(invalid(
+            "sample_classes must give the class of every training sample, and of no other",
+        ));
     }
     if seen.len() < 4 {
         return Err(invalid(format!(
@@ -1509,12 +1522,22 @@ fn prepares_only(steps: &[PipelineDslStep]) -> bool {
 }
 
 /// Two inner folds give the out-of-fold predictions of the base of a residual model or
-/// of the branch models of a stack; rows that must stay together share one.
+/// of the branch models of a stack; rows that must stay together share one. Else the rows
+/// of each class are dealt in turn, the classes in the order of their first rows: other
+/// names of the classes give the same folds.
 pub(super) fn two_inner_folds(data: &TrainingDataFacts) -> Result<NestedCvSpec> {
     let blocks = data.relations.split_blocks()?;
     let dependent = blocks.values().collect::<BTreeSet<_>>().len() < blocks.len();
     Ok(serde_json::from_value(if dependent {
         serde_json::json!({"kind": "group_kfold", "n_splits": 2})
+    } else if !data.sample_classes.is_empty() {
+        let mut ranks = BTreeMap::new();
+        let strata = data.sample_classes.iter().map(|(sample, class)| {
+            let next = ranks.len();
+            (sample, format!("{:05}", ranks.entry(class).or_insert(next)))
+        });
+        let strata = strata.collect::<BTreeMap<_, _>>();
+        serde_json::json!({"kind": "stratified_kfold", "n_splits": 2, "strata": strata})
     } else {
         serde_json::json!({"kind": "kfold", "n_splits": 2, "shuffle": false, "seed": null})
     })?)

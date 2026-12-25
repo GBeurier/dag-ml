@@ -351,6 +351,9 @@ fn validate_lineage_coordinates(
         .collect::<BTreeSet<_>>();
     let mut expected_fit = expected_fit;
     let nested = nested_stacking_campaign_plan(&outcome.effective_plan)?;
+    let (plan, refit) = (&outcome.effective_plan, outcome.refit.requested);
+    let campaigns = (closure.iter()).map(|node_id| nested_campaigns(plan, node_id, refit));
+    let campaigns = campaigns.collect::<Result<Vec<_>>>()?.concat();
     let mut gate_scopes = Vec::new();
     if let Some(nested) = &nested {
         // A nested stacking campaign has two explicit FIT_CV scopes. Every
@@ -360,13 +363,9 @@ fn validate_lineage_coordinates(
         // required evidence, not duplicate outer-fold lineage.
         // REFIT prepares full-training OOF features using its separately
         // signed inner fold set. These are genuine FIT_CV base runs too.
-        let outer_sets = nested
-            .outer_scopes
-            .iter()
-            .map(|outer| &outer.inner.inner_fold_set);
-        let refit_set = nested.refit_fold_set.as_ref();
-        let inner_sets = outer_sets.chain(refit_set.filter(|_| outcome.refit.requested));
-        let inner_sets = inner_sets.collect::<Vec<_>>();
+        let own = campaigns.iter().find(|own| own.meta_node_id == nested.meta_node_id);
+        let own = own.into_iter().flat_map(|own| own.inner_fold_sets());
+        let inner_sets = own.map(|(_, set)| set).collect::<Vec<_>>();
         let nodes = &outcome.effective_plan.graph_plan.graph.nodes;
         let meta = nodes.iter().find(|node| node.id == nested.meta_node_id);
         if meta.is_some_and(|node| {
@@ -387,12 +386,15 @@ fn validate_lineage_coordinates(
                 expected_fit.insert((Phase::FitCv, Some(fold.clone()), node_id.clone()));
             }
         }
-        let inner_folds = inner_sets
-            .into_iter()
-            .chain(gate_scopes.iter().map(|(_, set)| set))
-            .flat_map(|set| &set.folds);
-        for inner_fold in inner_folds {
-            for node_id in nested.base_node_ids.intersection(closure) {
+        let sets = campaigns.iter().flat_map(|campaign| {
+            let sets = campaign.inner_fold_sets();
+            sets.map(move |(_, set)| (set, &campaign.base_node_ids))
+        });
+        let gates = gate_scopes.iter().map(|(_, set)| (set, &nested.base_node_ids));
+        let inner_folds = sets.chain(gates);
+        let inner_folds = inner_folds.flat_map(|(set, base)| set.folds.iter().map(move |f| (f, base)));
+        for (inner_fold, base_node_ids) in inner_folds {
+            for node_id in base_node_ids.intersection(closure) {
                 if outcome.effective_plan.node_plans[node_id]
                     .supported_phases
                     .contains(&Phase::FitCv)
@@ -444,16 +446,16 @@ fn validate_lineage_coordinates(
         }
         let plan = &outcome.effective_plan.node_plans[node_id];
         if *phase == Phase::FitCv {
-            if let Some(nested) = &nested {
-                if *node_id == nested.meta_node_id {
+                let own = (campaigns.iter()).filter(|own| own.meta_node_id == *node_id);
+                let mut own = own.peekable();
+                if own.peek().is_some() {
                     let outer_fold = fold.as_ref().ok_or_else(|| {
                         DagMlError::CampaignValidation(
                             "nested stacking meta FIT_CV lineage has no outer fold".to_string(),
                         )
                     })?;
-                    let inner_set = nested
-                        .outer_scopes
-                        .iter()
+                    let inner_set = own
+                        .flat_map(|campaign| &campaign.outer_scopes)
                         .map(|outer| (&outer.outer_fold_id, &outer.inner.inner_fold_set))
                         .chain(gate_scopes.iter().map(|(fold, set)| (fold, set)))
                         .find(|(fold, _)| *fold == outer_fold)
@@ -501,7 +503,6 @@ fn validate_lineage_coordinates(
                     }
                     continue;
                 }
-            }
         }
         let expected_inputs = plan
             .input_nodes

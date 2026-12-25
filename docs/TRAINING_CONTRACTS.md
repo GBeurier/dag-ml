@@ -38,7 +38,8 @@ dag-ml-cli compile-training-request \
 The recipe follows `contracts/dsl_training_recipe.v1.schema.json`. The data
 facts (`TrainingDataFacts`) hold the data envelope, one relation per training
 sample, the feature set, its sources, the predicted targets, the task and the
-declared folds. They hold no feature or target value.
+declared folds. They hold no feature or target value, with one exception:
+`sample_classes`, the class of each training sample, for a stack of classifiers.
 
 1. The [ordered template](ORDERED_TEMPLATES.md) expands the recipe into
    concrete pipelines, the survivors. Order and repetitions are kept.

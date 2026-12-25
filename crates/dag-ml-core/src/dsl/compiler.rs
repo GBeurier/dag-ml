@@ -1795,7 +1795,10 @@ impl PipelineCompiler {
                 },
             });
         }
-        if step.include_original_data {
+        if step.metadata.contains_key("stacking_oof_execution") {
+            // Only the rows of the dataset and their targets, in a branch too.
+            self.consumes_default_input |= step.include_original_data;
+        } else if step.include_original_data {
             self.connect_data_to_port(external_data, &step.id, "x_original")?;
         }
         let learner_prediction = PredictionSource {

@@ -46,6 +46,15 @@ pub struct NestedStackingCampaignPlan {
     pub refit_fold_set: Option<FoldSet>,
 }
 
+impl NestedStackingCampaignPlan {
+    /// The inner folds of each outer fold and of the refit, with their name.
+    pub(crate) fn inner_fold_sets(&self) -> impl Iterator<Item = (&str, &FoldSet)> {
+        let outer = self.outer_scopes.iter();
+        let outer = outer.map(|s| (s.outer_fold_id.as_str(), &s.inner.inner_fold_set));
+        outer.chain(self.refit_fold_set.iter().map(|set| ("refit", set)))
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct PredictionFeatureJoinPlan {
     pub(crate) join_node_id: NodeId,
@@ -476,6 +485,43 @@ pub fn nested_stacking_campaign_plans(
                 .map(|campaign| campaign.expect("terminal is a validated meta node"))
         })
         .collect()
+}
+
+/// The campaign of the model `node` after those of the models below it, one on each of
+/// the inner folds. Most models have none.
+pub(crate) fn nested_campaigns(
+    plan: &ExecutionPlan,
+    node: &NodeId,
+    refit: bool,
+) -> Result<Vec<NestedStackingCampaignPlan>> {
+    let mut campaigns = Vec::new();
+    let Some(mut campaign) = nested_stacking_campaign_plan_for_node(plan, node.clone())? else {
+        return Ok(campaigns);
+    };
+    campaign.refit_fold_set = campaign.refit_fold_set.filter(|_| refit);
+    for base in &campaign.base_node_ids {
+        if is_nested_stacking_meta_node(plan, base)? {
+            for (_, folds) in campaign.inner_fold_sets() {
+                let plan = plan_on_folds(plan, folds)?;
+                campaigns.extend(nested_campaigns(&plan, base, false)?);
+            }
+        }
+    }
+    campaigns.push(campaign);
+    Ok(campaigns)
+}
+
+/// The plan with other folds, as one fold or the refit of an outer model runs it.
+pub(crate) fn plan_on_folds(plan: &ExecutionPlan, fold_set: &FoldSet) -> Result<ExecutionPlan> {
+    let mut scoped_plan = plan.clone();
+    scoped_plan.fold_set = Some(fold_set.clone());
+    if let Some(split) = &mut scoped_plan.campaign.split_invocation {
+        split.fold_set = Some(fold_set.clone());
+        // The scoped fold set is already a sub-universe of the REFIT scope.
+        split.refit_scope = crate::plan::RefitScope::FullTrain;
+    }
+    scoped_plan.campaign_fingerprint = stable_json_fingerprint(&scoped_plan.campaign)?;
+    Ok(scoped_plan)
 }
 
 pub(crate) fn nested_stacking_campaign_plan_for_node(

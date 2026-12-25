@@ -41,11 +41,11 @@ use crate::policy::PredictionLevel;
 use crate::replay::native_hpo_resume_state_from_package_json;
 use crate::replay::{replay_request_from_outcome, TrainingReplayOutcome};
 use crate::runtime::{
-    is_nested_stacking_meta_node, nested_stacking_campaign_plan, plan_oof_partition_mode,
-    select_best_variant_outcome_by_cv_for_target, FoldSearches, InMemoryArtifactStore,
-    LineageRecord, NodeResult, ParallelScheduler, RunContext, RuntimeControllerRegistry,
-    RuntimeDataProvider, ScopeOptimizer, SequentialScheduler, VariantExecutionSpec,
-    VariantSelection, VariantSelectionOutcome, SCORE_METRICS,
+    is_nested_stacking_meta_node, nested_campaigns, nested_stacking_campaign_plan,
+    plan_oof_partition_mode, select_best_variant_outcome_by_cv_for_target, FoldSearches,
+    InMemoryArtifactStore, LineageRecord, NodeResult, ParallelScheduler, RunContext,
+    RuntimeControllerRegistry, RuntimeDataProvider, ScopeOptimizer, SequentialScheduler,
+    VariantExecutionSpec, VariantSelection, VariantSelectionOutcome, SCORE_METRICS,
 };
 use crate::runtime::{RuntimeHpoExecutionContext, RuntimeHpoProvenance, RuntimeHpoSelectionTarget};
 use crate::selection::{
