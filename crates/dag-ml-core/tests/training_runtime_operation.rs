@@ -2754,6 +2754,50 @@ fn native_training_refuses_native_hpo_before_provider_data_work() {
     assert!(store.is_empty());
 }
 
+/// The names of the classes go from the request to the model file and to its answers.
+#[test]
+fn class_names_survive_training_export_and_replay() {
+    let names = vec![vec!["Avoine".to_string(), "bl\u{e9} dur".to_string()]];
+    let mut fixture = fixture(true, false);
+    fixture.request.options.outputs[0].prediction_kind = PredictionKind::ClassLabel;
+    fixture.request.options.outputs[0].class_labels = names.clone();
+    fixture.request.options.selection.metric = SelectionMetric {
+        name: "accuracy".into(),
+        objective: MetricObjective::Maximize,
+    };
+    rebuild(&mut fixture);
+    let state = Arc::new(CallState::default());
+    let mut store = InMemoryArtifactStore::new();
+    let source = run(&fixture, state.clone(), &provider(&fixture), &mut store).unwrap();
+    assert_eq!(source.outputs[0].binding.class_labels, names);
+
+    let package = source
+        .to_portable_predictor_package(
+            "package:names",
+            FittedArtifactMode::AllowHostSidecar,
+            ArtifactLoadMode::HostSidecar,
+        )
+        .unwrap();
+    let text = serde_json::to_string(&package).unwrap();
+    let package = PortablePredictorPackage::from_json(&text).unwrap();
+    assert_eq!(package.output_bindings[0].class_labels, names);
+
+    let replay = execute_attached_training_replay(AttachedTrainingReplayInput {
+        source: &source,
+        request: &replay_request(&source, Phase::Predict),
+        outcome_id: "replay:names.outcome".to_string(),
+        run_id: RunId::new("run:names.predict").unwrap(),
+        controllers: &controllers(&fixture, state, true),
+        data_provider: &current_replay_provider(&fixture),
+        artifact_store: &store,
+        data_envelopes: &replay_envelopes_for_fixture(&source, &fixture),
+        warnings: Vec::new(),
+        diagnostics: BTreeMap::new(),
+    })
+    .unwrap();
+    assert_eq!(replay.outputs[0].binding.class_labels, names);
+}
+
 #[test]
 fn attached_training_replay_predict_rebinds_current_cohort_without_mutating_source() {
     let mut fixture = fixture(true, false);
