@@ -1163,12 +1163,30 @@ fn a_variant_that_fails_in_a_fold_is_left_out_as_a_whole() {
         payload["warnings"],
         json!(["1 of 3 variants failed and is not in the comparison: columns=[0], fails_in=\"fold2\", perfect=true (ValueError: no fit, fold 2). The best variant is chosen among the 2 that worked."])
     );
+    let records = payload["variant_records"].as_array().unwrap();
+    let catalog = payload["variant_catalog"].as_array().unwrap();
+    assert_eq!(records.len(), 3);
+    for (record, variant) in records.iter().zip(catalog) {
+        assert_eq!(record["variant_id"], variant["variant_id"]);
+        assert!(record["elapsed_ns"].as_u64() > Some(0));
+        let failed = record["variant_id"] == trap["variant_id"];
+        assert_eq!(record["status"], if failed { "failed" } else { "scored" });
+        let choice = variant["choices"].as_object().unwrap().values().next();
+        let params = &choice.unwrap()["param_overrides"][0]["params"];
+        assert_eq!(record["choices"], json!([{"params": params}]));
+    }
     // The same run gives the same record.
     let (_, again) = execute(&grid(&variants), &World::new(), 1).unwrap();
     assert_eq!(again["scores"].to_string(), payload["scores"].to_string());
 
     assert_eq!(payload["scores"]["reports"], expected["scores"]["reports"]);
-    for key in ["variant_catalog", "warnings", "node_timings", "scores"] {
+    for key in [
+        "variant_catalog",
+        "variant_records",
+        "warnings",
+        "node_timings",
+        "scores",
+    ] {
         payload.as_object_mut().unwrap().remove(key);
     }
     let id = trap["variant_id"].as_str().unwrap();

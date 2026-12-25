@@ -357,11 +357,12 @@ where
     let mut candidates = Vec::new();
     let mut reports = Vec::new();
     let mut predictions = Vec::new();
-    let mut left_out = crate::runtime::LeftOut::default();
+    let mut comparison = crate::runtime::Comparison::new(union.variants.len());
     for variant in &union.variants {
         let candidate = crate::runtime::pruned_plan_for_operator_models(&union, &models, variant)?;
         let target = source_output_node(&candidate, source_index)?;
-        let result = match crate::runtime::rank_cv_plans(
+        let clock = crate::runtime::CallClock::start();
+        let result = crate::runtime::rank_cv_plans(
             &candidate,
             &[],
             run_id,
@@ -370,16 +371,16 @@ where
             Some((&target, Some(port), level)),
             Some(retained),
             &mut fit,
-        ) {
-            Err(error) if union.variants.len() > 1 => {
-                left_out.record(error, variant, &candidate, &models)?;
-                continue;
-            }
-            result => result?.ok_or_else(|| {
+        );
+        let result = result.and_then(|result| {
+            result.ok_or_else(|| {
                 DagMlError::RuntimeValidation(
                     "operator source candidate has no complete native OOF score".into(),
                 )
-            })?,
+            })
+        });
+        let Some(result) = comparison.record(result, clock, variant, &candidate, &models)? else {
+            continue;
         };
         candidates.push(crate::selection::CandidateScore {
             candidate_id: variant.variant_id.to_string(),
@@ -389,7 +390,7 @@ where
         reports.extend(result.selection.validation_reports);
         predictions.extend(result.selection.variant_validation_predictions);
     }
-    let failed = left_out.close(candidates.len())?;
+    let (failed, variant_records) = comparison.close(candidates.len())?;
     let decision = crate::selection::rank_candidates(
         &SelectionPolicy {
             id: "selection:operator_source".into(),
@@ -414,6 +415,7 @@ where
             validation_reports: reports,
             variant_validation_predictions: predictions,
             failed,
+            variant_records,
         },
         decision,
     }))

@@ -301,7 +301,7 @@
     },
     {
       "path": "docs/contracts/training_outcome.v2.schema.json",
-      "sha256": "fa8592c4d2cc3f0526455d7a1fbb74237ad7aa6f8e15d93e9514ebb666ca6d3b",
+      "sha256": "9d6a0718bc05e5ab7df24643607cf687f2d39705f36fdd02a022d397eae3ef5b",
       "kind": "schema"
     },
     {
@@ -521,7 +521,7 @@
     },
     {
       "path": "parity/training/tests/test_training_replay_contracts.py",
-      "sha256": "909a90fe3c357c32b8320c9767606d91e130b90e0032eea10bf2e7dd79b6c3e7",
+      "sha256": "aba92409341a4afaa07403b860a314d9f7314c33c99ee58c9505a343b555a13f",
       "kind": "test"
     },
     {
@@ -606,5 +606,5 @@
     "d4_replay_legacy_wrapper_rejects_explicit_port",
     "d4_score_set_v2_duplicate_port_aware_key"
   ],
-  "pack_checksum": "191a2495c688908f12b657e8b82f08c71ef1200a5f1a2f89a1f7ac9c0935caef"
+  "pack_checksum": "19a51738bbb2819fe0d61b4e8f27dc090a52b20e7e59aca8e6b7cc77aa59d933"
 }

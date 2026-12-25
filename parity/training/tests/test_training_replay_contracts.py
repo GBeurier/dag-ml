@@ -903,6 +903,7 @@ def _normalize_v2_schema_delta(value: Any) -> Any:
         "conformal_calibration",
         "conformal_calibration_replay",
         "node_timings",
+        "variant_records",
         "holdout",
         "failed_variants",
     }

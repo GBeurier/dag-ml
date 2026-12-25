@@ -311,6 +311,7 @@ impl HpoExecutionContext<'_> {
                     validation_reports,
                     variant_validation_predictions: validation_predictions,
                     failed: Default::default(),
+                    variant_records: Vec::new(),
                 },
                 decision,
             },

@@ -2240,6 +2240,9 @@ pub fn run_cv_refit_predict_in_process(
     if let Some(warning) = resolved.failed.warning {
         payload["warnings"] = serde_json::json!([warning]);
     }
+    if !resolved.variant_records.is_empty() {
+        payload["variant_records"] = serde_json::to_value(resolved.variant_records).map_err(py_serde_error)?;
+    }
     serde_json::to_string(&payload).map_err(py_serde_error)
 }
 
@@ -4710,6 +4713,13 @@ mod tests {
             payload["warnings"],
             serde_json::json!(["1 of 3 variants failed and is not in the comparison: offset=1.0 (ValueError: 35 components, fold 1). The best variant is chosen among the 2 that worked."])
         );
+        let records = payload["variant_records"].as_array().unwrap();
+        assert_eq!(records.len(), 3);
+        for record in records {
+            let failed = record["variant_id"] == failed[0]["variant_id"];
+            assert_eq!(record["status"], if failed { "failed" } else { "scored" });
+            assert!(record["choices"][0]["params"]["offset"].is_f64());
+        }
         // The errors of the two others are 4 and 2.
         let selected = &payload["selected_refit_variant_ids"][0];
         let catalog = payload["variant_catalog"].as_array().unwrap();

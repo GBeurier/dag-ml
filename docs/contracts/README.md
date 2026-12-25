@@ -1021,6 +1021,33 @@ error with the fold. The field is absent when no variant failed. The score repor
 the failed variants together cover the variants of the plan. A bundle cannot select a
 failed variant.
 
+## Records of the compared variants
+
+`variant_records` of `training_outcome.v2.schema.json` has one record for each variant
+that a selection compared, in the order of the plan, so that every host can show the
+choices without reading IDs such as `sweep:choice2`:
+
+```json
+{
+  "variant_id": "variant:378ac5...",
+  "choices": [
+    {"operator": "n4m:models.pls.pls_regression",
+     "params": {"method_id": "models.pls.pls_regression", "n_components": 8}}
+  ],
+  "status": "failed",
+  "elapsed_ns": 1840233
+}
+```
+
+A choice between pipelines lists the steps of the variant, each with its operator and
+its parameters. A sweep of the canonical form lists the values of the variant, without
+`operator`. `status` is `scored` or `failed`; the error is in `failed_variants`.
+`elapsed_ns` is the time of the cross-validation of the variant. The
+`outcome_fingerprint` does not cover the records. They are absent with one variant,
+without scores and for a native HPO study. The results of `run_cv_refit_in_process` and
+`run_cv_refit_predict_in_process` have the same field. A CLI bundle has it in
+`metadata`, without the time, because the fingerprint of a bundle covers its metadata.
+
 ## Opt-in population RMSE ratio reports
 
 `score_set.schema.json` (V1) and `score_set.v2.schema.json` retain their existing

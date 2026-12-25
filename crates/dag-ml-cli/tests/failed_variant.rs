@@ -48,6 +48,18 @@ fn check(environment: &str, expected: &str) {
     assert_eq!(failed[0]["error"], expected);
     assert_eq!(failed[0]["choices"]["model_family"]["label"], "rf");
     assert_ne!(bundle["selected_variant_id"], failed[0]["variant_id"]);
+    // The bundle has no time: two equal runs give the same bytes.
+    let records = bundle["metadata"]["variant_records"].as_array().unwrap();
+    assert_eq!(records.len(), 2);
+    for record in records {
+        let failed_one = record["variant_id"] == failed[0]["variant_id"];
+        assert_eq!(
+            record["status"],
+            if failed_one { "failed" } else { "scored" }
+        );
+        assert!(record["choices"][0]["params"].is_object());
+        assert!(record.get("elapsed_ns").is_none());
+    }
     let warnings = bundle["metadata"]["warnings"].as_array().unwrap();
     assert_eq!(warnings.len(), 1);
     let warning = warnings[0].as_str().unwrap();

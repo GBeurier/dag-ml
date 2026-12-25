@@ -1840,7 +1840,8 @@ fn ranked_fixture(
                     {"id": "ridge", "steps": [{"kind": "model", "id": "model:ridge",
                         "operator": {"class": "Ridge"}, "metadata": {"source_index": 0}}]},
                     {"id": "pls", "steps": [{"kind": "model", "id": "model:pls",
-                        "operator": {"class": "PLSRegression"}, "metadata": {"source_index": 0}}]},
+                        "operator": {"class": "PLSRegression"}, "params": {"n_components": 8},
+                        "metadata": {"source_index": 0}}]},
                     {"id": "forest", "steps": [{"kind": "model", "id": "model:forest",
                         "operator": {"class": "RandomForestRegressor"}, "metadata": {"source_index": 0}}]}
                  ]}
@@ -2088,6 +2089,47 @@ fn native_training_records_a_failed_variant_and_ranks_the_others() {
             "{warning}"
         );
         assert_eq!(outcome.selected_variant_id, plan.variants[1].variant_id);
+
+        // One record for each variant, in the order of the plan.
+        let records = &outcome.variant_records;
+        let ids = records.iter().map(|record| &record.variant_id);
+        assert!(ids.eq(plan.variants.iter().map(|variant| &variant.variant_id)));
+        let status = records.iter().map(|record| record.status);
+        assert_eq!(
+            status.collect::<Vec<_>>(),
+            [
+                VariantStatus::Failed,
+                VariantStatus::Scored,
+                VariantStatus::Scored
+            ]
+        );
+        assert!(records.iter().all(|record| record.elapsed_ns > Some(0)));
+        // The warning and the record say the same.
+        let choices = records[0].choices.iter().map(ToString::to_string);
+        let choices = choices.collect::<Vec<_>>().join(", ");
+        assert!(
+            warning.contains(&format!(": {choices} (ValueError")),
+            "{warning}"
+        );
+        if operator_choices {
+            assert_eq!(
+                serde_json::to_value(&records[1].choices).unwrap(),
+                serde_json::json!([{"operator": "PLSRegression", "params": {"n_components": 8}}])
+            );
+        }
+        let mut other = outcome.clone();
+        other.variant_records[1].elapsed_ns = Some(1);
+        assert_eq!(other, outcome);
+        assert_eq!(
+            other.compute_fingerprint().unwrap(),
+            outcome.outcome_fingerprint
+        );
+        other.variant_records.clear();
+        assert_eq!(
+            other.compute_fingerprint().unwrap(),
+            outcome.outcome_fingerprint
+        );
+
         let decision = &outcome.execution_bundle.selections["selection:rmse"];
         let scores = decision.ranked_candidates.iter().map(|ranked| ranked.score);
         assert_eq!(scores.collect::<Vec<_>>(), [1.0, 2.0]);
@@ -6561,6 +6603,7 @@ fn holdout_refit_scope_selects_on_the_holdout_and_refits_on_its_training_rows_on
     }
     rebuild(&mut fixture);
     let (single, _) = execute(&fixture);
+    assert!(single.variant_records.is_empty());
     assert!(single.holdout.unwrap().independent_test);
 }
 

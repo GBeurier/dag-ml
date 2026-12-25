@@ -174,6 +174,11 @@ pub struct TrainingOutcome {
     /// identical runs; compare runs by `outcome_fingerprint`.
     #[serde(default, skip_serializing_if = "NodeTimings::is_empty")]
     pub node_timings: NodeTimings,
+    /// The variants that SELECT compared, with their choices and their time, for
+    /// display. Excluded from `outcome_fingerprint`. The trials of a native HPO
+    /// study are in its resume state.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variant_records: Vec<crate::runtime::VariantRecord>,
     /// Present for a `holdout_train` REFIT scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holdout: Option<HoldoutEvaluation>,
@@ -222,12 +227,13 @@ impl std::ops::Deref for NodeTimings {
 }
 
 /// Self-fingerprint of a training outcome: its TCV1 preimage without the
-/// fingerprint itself and without the non-deterministic `node_timings`.
+/// fingerprint itself and without `node_timings` and `variant_records`, whose
+/// times are not deterministic.
 pub(crate) fn training_outcome_fingerprint(
     mut typed: crate::canonical::TypedCanonicalValue,
 ) -> std::result::Result<String, crate::canonical::Tcv1Error> {
     if let crate::canonical::TypedCanonicalValue::Object(entries) = &mut typed {
-        entries.retain(|(key, _)| key != "node_timings");
+        entries.retain(|(key, _)| key != "node_timings" && key != "variant_records");
     }
     typed.fingerprint_without("outcome_fingerprint")
 }

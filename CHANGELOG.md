@@ -39,9 +39,15 @@ on after such a trial. Every other error stops the run, and so do a failed refit
 search with one variant and one without a scored variant (first error).
 `ScoreSet.failed_variants` lists the variants with their choices and errors, and a
 sentence is in the `warnings` of `TrainingOutcome` and of the Python results. The
-metadata of a CLI bundle have it too. Without a failure the documents keep their
-bytes. The seeds and the IDs that depend on the position of a variant are those of the
-search as it was written.
+metadata of a CLI bundle have it too. The seeds and the IDs that depend on the
+position of a variant are those of the search as it was written.
+
+`TrainingOutcome.variant_records` and the Python results have one record for each
+variant of a comparison: its ID, its choices with the operators and the parameters,
+`scored` or `failed`, and the time of its cross-validation. The metadata of a CLI
+bundle have the records without the time. The IDs, seeds, scores and fingerprints of a
+training outcome are the same as before. The message about a failed variant does not
+name the joins of columns any more, and writes a label between quotes.
 
 The CLI and Python executor retain the original fold results used to rank
 variants. Each selected variant continues to refit in its own run context,

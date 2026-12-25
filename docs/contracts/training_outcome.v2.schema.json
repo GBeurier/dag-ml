@@ -187,6 +187,37 @@
         }
       }
     },
+    "variant_records": {
+      "description": "The variants that SELECT compared, in the order of the plan, for display. Absent with one variant and for a native HPO study. Excluded from outcome_fingerprint. The error of a failed variant is in score_set.failed_variants.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant_id", "choices", "status"],
+        "properties": {
+          "variant_id": { "$ref": "#/$defs/identifier" },
+          "choices": {
+            "description": "The values of a parameter sweep, or each step of a chosen pipeline with its operator.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["params"],
+              "properties": {
+                "operator": { "type": ["string", "object"] },
+                "params": { "type": "object" }
+              }
+            }
+          },
+          "status": { "enum": ["scored", "failed"] },
+          "elapsed_ns": {
+            "description": "Time of the cross-validation of the variant. Absent on a target without a monotonic clock.",
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
     "holdout": {
       "description": "Present for a holdout_train REFIT scope. independent_test is true only with one variant and no tuner or HPO campaign; otherwise the holdout score is a selection score. It does not consider other consumers of the holdout predictions, such as a calibration fitted on them.",
       "type": "object",

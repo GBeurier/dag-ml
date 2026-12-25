@@ -1111,7 +1111,7 @@ fn an_error_names_its_variant_and_the_choices_after_the_cause() {
     assert_eq!(
         variant,
         format!(
-            "This error occurred in variant `{}` (n_components=1.0, tag=one)",
+            "This error occurred in variant `{}` (n_components=1.0, tag=\"one\")",
             bad.variant_id
         )
     );

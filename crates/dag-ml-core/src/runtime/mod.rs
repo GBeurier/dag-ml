@@ -920,6 +920,59 @@ pub struct VariantSelection {
     pub variant_validation_predictions: Vec<VariantValidationPredictions>,
     /// The variants that are not ranked because an operator failed.
     pub failed: FailedVariants,
+    /// Every variant of the comparison.
+    pub variant_records: Vec<VariantRecord>,
+}
+
+/// One variant of a comparison, for display. The records are in the order of the
+/// variants, outside every fingerprint. One variant alone has no record.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VariantRecord {
+    pub variant_id: VariantId,
+    /// The parameters or the steps that the variant chose.
+    pub choices: Vec<VariantChoice>,
+    pub status: VariantStatus,
+    /// DAG-ML's monotonic clock around the cross-validation of the variant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elapsed_ns: Option<u64>,
+}
+
+/// Two records of the same variant are equal whatever their time.
+impl PartialEq for VariantRecord {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.variant_id, &self.choices, self.status)
+            == (&other.variant_id, &other.choices, other.status)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VariantStatus {
+    Scored,
+    /// The error is in [`ScoreSet::failed_variants`].
+    Failed,
+}
+
+/// Values of a parameter sweep, or one step of a chosen pipeline.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VariantChoice {
+    /// The class of the step, or its whole operator when it has no class.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator: Option<serde_json::Value>,
+    pub params: BTreeMap<String, serde_json::Value>,
+}
+
+impl std::fmt::Display for VariantChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(operator) = &self.operator {
+            return write!(f, "{operator} {}", serde_json::json!(self.params));
+        }
+        let params = self.params.iter();
+        let params = params.map(|(name, value)| format!("{name}={value}"));
+        f.write_str(&params.collect::<Vec<_>>().join(", "))
+    }
 }
 
 /// The variants that a comparison left out.
@@ -1302,7 +1355,7 @@ fn error_in_variant(
                 "{}\nThis error occurred in variant `{}` ({})",
                 message.trim_end(),
                 variant.variant_id,
-                describe_choices(variant, plan, models)
+                describe(&readable_choices(variant, plan, models))
             );
         }
     }
@@ -1310,66 +1363,117 @@ fn error_in_variant(
 }
 
 /// The parameters or the steps that make a variant differ from the others.
-fn describe_choices(
+fn readable_choices(
     variant: &VariantPlan,
     plan: &ExecutionPlan,
     models: &[OperatorVariantModel],
-) -> String {
+) -> Vec<VariantChoice> {
     let mut choices = Vec::new();
     for (dimension, choice) in &variant.choices {
         if choice.param_overrides.is_empty() && models.is_empty() {
-            choices.push(format!("{dimension}={}", choice.label));
+            choices.push(VariantChoice {
+                operator: None,
+                params: BTreeMap::from([(dimension.clone(), choice.label.clone().into())]),
+            });
         }
-        for (name, value) in choice.param_overrides.iter().flat_map(|item| &item.params) {
-            choices.push(format!("{name}={value}"));
+        for item in &choice.param_overrides {
+            choices.push(VariantChoice {
+                operator: None,
+                params: item.params.clone(),
+            });
         }
     }
-    // The plan of an operator choice has only the steps of this choice.
-    let generated = models.iter().flat_map(|model| model.active_nodes.values());
+    let generated = models.iter().filter_map(|model| {
+        let key = operator_variant_active_subsequence(model, variant).ok()?;
+        model.active_nodes.get(key)
+    });
     for node in &plan.graph_plan.graph.nodes {
+        // A join of columns has no operator.
+        let Some(operator) = &node.operator else {
+            continue;
+        };
         if generated.clone().any(|nodes| nodes.contains(&node.id)) {
-            let operator = node.operator.clone().unwrap_or_default();
-            let class = operator.get("class").unwrap_or(&operator);
-            choices.push(format!("{class} {}", serde_json::json!(node.params)));
+            choices.push(VariantChoice {
+                operator: Some(operator.get("class").unwrap_or(operator).clone()),
+                params: node.params.clone(),
+            });
         }
     }
-    choices.join(", ")
+    choices
 }
 
-/// Collects the variants that a comparison leaves out while it ranks the others.
-#[derive(Default)]
-pub(crate) struct LeftOut {
+fn describe(choices: &[VariantChoice]) -> String {
+    let choices = choices.iter().map(ToString::to_string);
+    choices.collect::<Vec<_>>().join(", ")
+}
+
+/// Records the variants of a comparison, and those that it leaves out.
+pub(crate) struct Comparison {
+    size: usize,
+    records: Vec<VariantRecord>,
     variants: Vec<FailedVariant>,
     descriptions: Vec<String>,
     first_error: Option<DagMlError>,
 }
 
-impl LeftOut {
-    /// Record a failed operator. Every other error stops the run.
-    pub(crate) fn record(
+impl Comparison {
+    pub(crate) fn new(size: usize) -> Self {
+        Self {
+            size,
+            records: Vec::new(),
+            variants: Vec::new(),
+            descriptions: Vec::new(),
+            first_error: None,
+        }
+    }
+
+    /// Record a variant and give its result, or nothing when an operator failed.
+    /// Every other error stops the run, and so does any error of a single variant.
+    pub(crate) fn record<T>(
         &mut self,
-        error: DagMlError,
+        result: Result<T>,
+        clock: CallClock,
         variant: &VariantPlan,
         plan: &ExecutionPlan,
         models: &[OperatorVariantModel],
-    ) -> Result<()> {
-        let DagMlError::OperatorFailure { summary, .. } = &error else {
-            return Err(error);
+    ) -> Result<Option<T>> {
+        let elapsed_ns = clock.elapsed().map(duration_ns);
+        if self.size == 1 {
+            return result.map(Some);
+        }
+        let choices = readable_choices(variant, plan, models);
+        let result = match result {
+            Ok(result) => Some(result),
+            Err(error) => {
+                let DagMlError::OperatorFailure { summary, .. } = &error else {
+                    return Err(error);
+                };
+                let description = format!("{} ({summary})", describe(&choices));
+                self.descriptions.push(description);
+                self.variants.push(FailedVariant {
+                    variant_id: variant.variant_id.clone(),
+                    choices: variant.choices.clone(),
+                    error: summary.clone(),
+                });
+                self.first_error.get_or_insert(error);
+                None
+            }
         };
-        let choices = describe_choices(variant, plan, models);
-        self.descriptions.push(format!("{choices} ({summary})"));
-        self.variants.push(FailedVariant {
+        self.records.push(VariantRecord {
             variant_id: variant.variant_id.clone(),
-            choices: variant.choices.clone(),
-            error: summary.clone(),
+            choices,
+            status: match result {
+                Some(_) => VariantStatus::Scored,
+                None => VariantStatus::Failed,
+            },
+            elapsed_ns,
         });
-        self.first_error.get_or_insert(error);
-        Ok(())
+        Ok(result)
     }
 
     /// End the ranking. Without a scored variant the first error is the result:
     /// the caller would refit a variant that nobody chose.
-    pub(crate) fn close(self, scored: usize) -> Result<FailedVariants> {
+    pub(crate) fn close(self, scored: usize) -> Result<(FailedVariants, Vec<VariantRecord>)> {
         let failed = self.variants.len();
         let warning = match self.first_error {
             None => None,
@@ -1381,10 +1485,11 @@ impl LeftOut {
                 self.descriptions.join("; ")
             )),
         };
-        Ok(FailedVariants {
+        let failed = FailedVariants {
             variants: self.variants,
             warning,
-        })
+        };
+        Ok((failed, self.records))
     }
 }
 
@@ -1438,7 +1543,7 @@ where
     // Tracks whether ANY variant emitted scores at all (host targets present), so an empty candidate
     // set can be told apart from "scoring genuinely off" (no targets) — see the post-loop branch.
     let mut any_scores_seen = false;
-    let mut left_out = LeftOut::default();
+    let mut comparison = Comparison::new(variants.len());
     for variant in variants {
         let variant_plan = if models.is_empty() {
             ExecutionPlan {
@@ -1456,14 +1561,12 @@ where
         };
         let mut ctx = RunContext::new(run_id.clone(), root_seed);
         ctx.variant_id = Some(variant.variant_id.clone());
-        let results = match run_single_variant_fit_cv(&variant_plan, &mut ctx)
-            .map_err(|error| error_in_variant(error, variant, &variant_plan, models))
-        {
-            Err(error) if variants.len() > 1 => {
-                left_out.record(error, variant, &variant_plan, models)?;
-                continue;
-            }
-            results => results?,
+        let clock = CallClock::start();
+        let results = run_single_variant_fit_cv(&variant_plan, &mut ctx)
+            .map_err(|error| error_in_variant(error, variant, &variant_plan, models));
+        let Some(results) = comparison.record(results, clock, variant, &variant_plan, models)?
+        else {
+            continue;
         };
         ctx.collect_cross_fold_validation_scores_for_target(
             partition_mode,
@@ -1562,7 +1665,7 @@ where
         candidates.extend(candidate);
     }
 
-    let failed = left_out.close(candidates.len())?;
+    let (failed, variant_records) = comparison.close(candidates.len())?;
     if candidates.is_empty() {
         if any_scores_seen {
             // Targets WERE emitted, but no producer yielded a cross-fold average (e.g. a single fold,
@@ -1607,6 +1710,7 @@ where
             validation_reports: variant_validation_reports,
             variant_validation_predictions,
             failed,
+            variant_records,
         },
         decision,
     }))

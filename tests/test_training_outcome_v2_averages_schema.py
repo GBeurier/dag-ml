@@ -86,6 +86,26 @@ class TrainingOutcomeV2AveragesSchemaTests(unittest.TestCase):
                     with self.assertRaises(ValidationError):
                         validator.validate(blocks)
 
+    def test_the_records_of_the_compared_variants_are_closed(self) -> None:
+        validator = Draft202012Validator(self.schema, registry=self.registry)
+        record = {
+            "variant_id": "variant:1",
+            "choices": [
+                {"operator": "toy:scale", "params": {}},
+                {"params": {"n_components": 8}},
+            ],
+            "status": "failed",
+            "elapsed_ns": 12,
+        }
+        outcome = copy.deepcopy(self.outcome)
+        outcome["variant_records"] = [record]
+        validator.validate(outcome)
+        for change in ({"status": "pruned"}, {"error": "x"}, {"choices": [{"operator": "x"}]}):
+            with self.subTest(change=change):
+                outcome["variant_records"] = [{**record, **change}]
+                with self.assertRaises(ValidationError):
+                    validator.validate(outcome)
+
     def test_training_outcome_still_refuses_unrecognized_root_fields(self) -> None:
         outcome = copy.deepcopy(self.outcome)
         outcome["unrecognized_averages"] = self.native_blocks["oof_averages"]

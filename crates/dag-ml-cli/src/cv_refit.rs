@@ -385,6 +385,17 @@ pub(super) fn build_bundle_from_cv_with_refit_count(
             .metadata
             .insert("warnings".to_string(), serde_json::json!([warning]));
     }
+    let mut variant_records = resolved.variant_records;
+    if !variant_records.is_empty() {
+        // The fingerprint of a bundle covers its metadata.
+        for record in &mut variant_records {
+            record.elapsed_ns = None;
+        }
+        bundle.metadata.insert(
+            "variant_records".to_string(),
+            serde_json::to_value(variant_records)?,
+        );
+    }
     bundle.scores = scores;
     if !ctx.mixed_columns().is_empty() {
         bundle.metadata.insert(

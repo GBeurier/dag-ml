@@ -684,6 +684,7 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
         warnings,
         diagnostics: input.diagnostics,
         node_timings: NodeTimings(selected_ctx.node_timings.clone()),
+        variant_records: selection.selection.variant_records,
         holdout,
         outcome_fingerprint: zero_fingerprint(),
     };

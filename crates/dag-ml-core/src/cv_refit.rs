@@ -34,6 +34,8 @@ pub struct ResolvedRefitVariant {
     pub winner_variant_label: Option<String>,
     /// The variants that are not ranked because an operator failed.
     pub failed: crate::FailedVariants,
+    /// Every variant of the comparison.
+    pub variant_records: Vec<crate::VariantRecord>,
 }
 
 /// Split one native selection outcome into the refit target and the losers' evidence. Shared by the
@@ -77,6 +79,7 @@ fn resolved_from_selection(
         pruned_plan: None,
         winner_variant_label,
         failed: selection.failed,
+        variant_records: selection.variant_records,
     })
 }
 
@@ -301,6 +304,7 @@ fn unranked_variant(variant_id: VariantId) -> ResolvedRefitVariant {
         pruned_plan: None,
         winner_variant_label: None,
         failed: Default::default(),
+        variant_records: Vec::new(),
     }
 }
 
@@ -732,6 +736,9 @@ pub fn execute_cv_refit(
     });
     if let Some(warning) = resolved.failed.warning {
         payload["warnings"] = serde_json::json!([warning]);
+    }
+    if !resolved.variant_records.is_empty() {
+        payload["variant_records"] = serde_json::to_value(resolved.variant_records)?;
     }
     if !ctx.mixed_columns().is_empty() {
         payload["mixed_columns"] = serde_json::to_value(ctx.mixed_columns())?;

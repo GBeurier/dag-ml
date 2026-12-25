@@ -1311,16 +1311,18 @@ fn param_sweep_node_results_carry_every_variant_without_touching_the_bundle() {
         assert_eq!(validation_observations(&rows), expected);
 
         // Pinning the same variant skips SELECT, so it has no loser evidence. Apart from the losers'
-        // scalar reports, the selected run must publish exactly what the pinned run publishes.
+        // scalar reports and the records of the comparison, the selected run must publish exactly what the pinned run publishes.
         let pinned = capture(Some(&winner), 1);
         assert_eq!(pinned.node_result_rows().len(), pinned.node_results.len());
-        let without_scores = |bundle: &ExecutionBundle| ExecutionBundle {
-            scores: None,
-            ..bundle.clone()
+        let without_comparison = |bundle: &ExecutionBundle| {
+            let mut bundle = bundle.clone();
+            bundle.scores = None;
+            bundle.metadata.remove("variant_records");
+            bundle
         };
         assert_eq!(
-            without_scores(&selected.bundle),
-            without_scores(&pinned.bundle)
+            without_comparison(&selected.bundle),
+            without_comparison(&pinned.bundle)
         );
         assert_eq!(
             selected.prediction_cache_payloads,
