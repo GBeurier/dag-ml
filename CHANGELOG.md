@@ -299,7 +299,9 @@ class of the highest probability, which can differ, for example for
 the mean probability, but its predicted values are now classes instead of means
 of class numbers. A host may also send class decisions without probabilities. The
 validation rows `avg` and `w_avg` are then votes, and the result tables accept them
-without probabilities. Every other row of a mean-probability output needs them.
+without probabilities. They also accept the rows of the final model without
+probabilities. Every other row of a mean-probability output needs them. When a host
+sends probabilities for some folds only, all folds of this output vote. This was an error.
 
 ### Prediction diagnostics
 

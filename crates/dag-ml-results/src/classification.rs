@@ -171,8 +171,9 @@ impl Axis {
         );
         // A host can send class decisions without probabilities for folds that validate a
         // sample several times. Their average is a vote and has no distribution.
-        if average
-            && primary.report.partition == PredictionPartition::Validation
+        // The final model is in no average, so it can have class decisions only.
+        if (average && primary.report.partition == PredictionPartition::Validation
+            || primary.report.fold_id.is_none())
             && row.y_proba.is_empty()
             && row.y_proba_shape.is_empty()
         {

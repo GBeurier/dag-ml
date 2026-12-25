@@ -1766,6 +1766,8 @@ pub(crate) fn cross_fold_validation_reports_min_folds(
 }
 
 /// Match one complete distribution per contributing fold, or none for a hard vote.
+/// When one fold has class decisions only, all folds vote: the mean of the other
+/// distributions would leave this fold out of the ensemble.
 fn fold_probabilities<'a>(
     blocks: &[PredictionBlock],
     probability_blocks: &'a [ClassificationProbabilityBlock],
@@ -1806,15 +1808,17 @@ fn fold_probabilities<'a>(
         }
         matched.push(candidate);
     }
-    if !matched.is_empty()
-        && (matched.len() != blocks.len()
-            || matched
-                .iter()
-                .any(|block| block.point_is_class_label != matched[0].point_is_class_label))
-    {
+    let incomplete = matched.len() != blocks.len();
+    if matched.iter().any(|block| {
+        block.point_is_class_label != matched[0].point_is_class_label
+            || incomplete && !block.point_is_class_label
+    }) {
         return Err(DagMlError::OofValidation(
             "cross-fold classification probabilities are incomplete or mix point semantics".into(),
         ));
+    }
+    if incomplete {
+        matched.clear();
     }
     Ok(matched)
 }

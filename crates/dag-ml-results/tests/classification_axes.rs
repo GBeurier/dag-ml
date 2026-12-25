@@ -310,9 +310,26 @@ fn a_vote_over_repeated_validations_has_no_probabilities() {
     let view = read_native_results(output.path()).unwrap();
     assert_eq!(view.predictions, rows);
 
-    // Rows 0 to 4 are one fold or the final model, 5 to 8 the held-out and
+    // Rows 0 to 2 are one fold, 3 and 4 the final model, 5 to 8 the held-out and
     // training averages, 9 and 10 the votes added above.
-    for index in 0..9 {
+    let mut decided = rows.clone();
+    for row in &mut decided[3..5] {
+        row.y_proba.clear();
+        row.y_proba_shape.clear();
+    }
+    let output = Scratch::new();
+    write_native_results(
+        output.path(),
+        manifest.clone(),
+        scores.clone(),
+        decided.clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        read_native_results(output.path()).unwrap().predictions,
+        decided
+    );
+    for index in [0, 1, 2, 5, 6, 7, 8] {
         let mut changed = rows.clone();
         changed[index].y_proba.clear();
         changed[index].y_proba_shape.clear();

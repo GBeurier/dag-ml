@@ -137,10 +137,15 @@ fn a_fold_scores_its_decisions_and_repeats_average_the_probabilities() {
     assert_eq!(result.reports.len(), 1);
     assert_eq!(result.reports[0].metrics["accuracy"], 0.0);
     assert_average(&result.oof_averages[0], &[("a", 0.0, 0.8), ("b", 1.0, 0.2)]);
-    assert!(report(&probabilities[..2]).is_err());
+    // Without the distributions of f2, the three folds vote: a has 0, 1, 1 and b has 1, 0, 0.
+    let voted = report(&probabilities[..2]).unwrap();
+    assert_eq!(voted.reports[0].metrics["accuracy"], 1.0);
+    assert!(voted.oof_averages[0].classification_probabilities.is_none());
     let mut mixed = probabilities.clone();
     mixed[0].point_is_class_label = false;
     assert!(report(&mixed).is_err());
+    // A scalar projection is no class decision, so it cannot vote.
+    assert!(report(&mixed[..1]).is_err());
 }
 
 /// Version 0.12.1 gives accuracy 1.0 here. One vote per repeat would give 0.25.
@@ -304,7 +309,13 @@ fn held_out_soft_ensembles_align_axes_and_use_row_confidence_for_weights() {
             ("b", 1.0, weighted_p0(0.65, 0.65, 0.1, 0.9)),
         ],
     );
-    assert!(report(&probabilities[..1]).is_err());
+    // Without the distributions of f1, both folds vote. A tie takes the first class, and
+    // the weights 0.5 and 0.75 give the class of f1.
+    let voted = report(&probabilities[..1]).unwrap();
+    for (average, class) in voted.oof_averages.iter().zip([0.0, 1.0]) {
+        assert_eq!(average.predictions.values, [[class], [class]]);
+        assert!(average.classification_probabilities.is_none());
+    }
     let mut mixed = probabilities;
     mixed[1].point_is_class_label = false;
     assert!(report(&mixed).is_err());
