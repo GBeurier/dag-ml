@@ -1,137 +1,133 @@
-# Catégories de nœuds DAG-ML et DSL pour un éditeur de pipelines
+# DAG-ML node categories and DSL for a pipeline editor
 
-État observé le 18 septembre 2026. Document de réflexion pour un éditeur inspiré
-des chaînes de plugins VST, avec la possibilité de déplier un DAG plus complexe
-à la manière de ComfyUI.
+State observed on 18 September 2026. This is a discussion document for an editor
+inspired by VST plugin chains, with the option to unfold a more complex DAG in
+the way ComfyUI does.
 
-DAG-ML expose vingt `NodeKind` génériques. Les opérateurs concrets — `SNV`,
-`Ridge`, `SMOTE`, etc. — sont des payloads opaques exécutés par des contrôleurs
-externes. Le DSL fournit une vue plus ergonomique et compile ses structures vers
-le DAG.
+DAG-ML exposes twenty generic `NodeKind`. Concrete operators (`SNV`, `Ridge`,
+`SMOTE`, etc.) are opaque payloads run by external controllers. The DSL gives a
+more ergonomic view and compiles its structures to the DAG.
 
-La catégorisation ci-dessous est une proposition de palette d'éditeur, pas une
-hiérarchie officielle du format. Les exemples illustrent les usages : leur
-exécution dépend des contrôleurs disponibles dans l'environnement. Un type
-déclaré dans le DAG ne garantit pas une implémentation native de chaque exemple.
+The categories below are a proposal for an editor palette, not an official
+hierarchy of the format. The examples illustrate uses: running them depends on
+the controllers available in the environment. A type declared in the DAG does not
+guarantee a native implementation of each example.
 
-## Nœuds métier et techniques
+## Domain and technical nodes
 
-| Catégorie UI | Sous-catégorie / type DAG-ML | Disponibilité | Exemples d'instances | Entrées → sorties usuelles |
+| UI category | Subcategory / DAG-ML type | Availability | Example instances | Usual inputs → outputs |
 |---|---|---|---|---|
-| Données | `transform` | DAG + DSL direct | `SNV`, `StandardScaler`, `PCA` | `data:x` → `data:x_out` |
-| Cibles | `y_transform` | DAG + DSL direct | `StandardScaler(y)`, encodage de classes, transformation logarithmique | `target:y` → `target:y_out` |
-| Annotation | `tag` | DAG + DSL direct | marquer un groupe, ajouter un label de qualité, tagger une source | `data:x` → `data:x_out` |
-| Filtrage | `exclude` | DAG + DSL sous `exclude`, `filter`, `sample_filter` | `YOutlierFilter`, filtre de qualité, exclusion par métadonnée | `data:x` → `data:x_out`, avec changement possible de population/relations |
-| Augmentation | `augmentation` | DAG + DSL sous `augmentation`, `sample_augmentation` | bruit gaussien, jitter spectral, création de répétitions | `data:x` → `data:x_out`, avec identité/origine et shape potentiellement modifiées |
-| Génération runtime | `generator` | DAG + DSL sous `data_generation` ou alias `generation` | `SMOTE`, génération synthétique, génération de features | `data:x` → `data:x_out` |
-| Modélisation | `model` | DAG + DSL direct | `PLSRegression`, `Ridge`, `RandomForestRegressor` | `data:x` → `prediction:oof` |
-| Optimisation | `tuner` | DAG + DSL sous `tuner` ou `finetune` | `OptunaTuner`, recherche d'hyperparamètres, fine-tuning réseau | `data:x` → `prediction:oof` |
-| Fusion de features | `feature_join` | DAG ; produit par `concat_transform` ou `merge` | concaténation PCA+dérivée, fusion multi-vues, fusion de sources | plusieurs `data:*` → `data:x_out` |
-| Fusion de prédictions | `prediction_join` | DAG ; produit par `merge` | fusion OOF, sélection de prédictions, empilement de prédictions en features | plusieurs `prediction:*` → `prediction:prediction` ou `data:x_out` |
-| Fusion mixte | `mixed_join` | DAG ; produit par `merge` | prédictions + données originales, features + OOF, stacking enrichi | plusieurs `prediction:*` + `data:*` → `data:x_out` |
-| Fusion de sources | `source_join` | DAG ; produit par `merge output_as=sources` | NIR + métadonnées, plusieurs instruments, plusieurs tables alignées | plusieurs `data:*` → `data:x_out` |
-| Méta-modèle | `model` produit par `merge_model` | DSL direct | `RidgeMetaStacker`, PLS de second niveau, classifieur de stacking | plusieurs `prediction:*` + éventuellement `data:x_original` → `prediction:oof` |
-| Agrégation | `aggregator` | DAG brut ; pas d'étape dédiée dans le DSL canonique | moyenne des répétitions, vote de modèles, agrégation par groupe | ports définis par le contrôleur ; typiquement `prediction` → `prediction` |
-| Adaptation | `adapter` | DAG brut ; pas d'étape dédiée dans le DSL canonique | dense→sparse, dataframe→tensor, adaptation de schéma | ports définis par le contrôleur ; typiquement `data` → `data` |
-| Restructuration | `restructure` | DAG brut ; pas d'étape dédiée dans le DSL canonique | reshape, pivot/unpivot, regroupement d'axes | ports définis par le contrôleur ; typiquement `data` → `data` |
-| Encapsulation | `subgraph` | DAG brut ; pas d'étape dédiée dans le DSL canonique | chaîne réutilisable, preprocessing complet, bloc encodeur | ports définis par le contrat du nœud |
-| Visualisation | `chart` | DAG + DSL direct | aperçu spectral, projection PCA, diagnostic de distribution | dans le DSL actuel : `data:x` → `data:x_out` ; rendu selon le contrôleur |
-| Routage bas niveau | `fork` | DAG brut ; pas d'étape dédiée dans le DSL canonique | duplication vers deux modèles, branche diagnostic, plusieurs chemins de preprocessing | ports définis par le contrôleur ; conceptuellement une entrée → plusieurs sorties |
-| Routage bas niveau | `map` | DAG brut ; pas d'étape dédiée dans le DSL canonique | application par source, par cible, par groupe | ports et comportement définis par le contrôleur |
+| Data | `transform` | DAG + direct DSL | `SNV`, `StandardScaler`, `PCA` | `data:x` → `data:x_out` |
+| Targets | `y_transform` | DAG + direct DSL | `StandardScaler(y)`, class encoding, logarithmic transform | `target:y` → `target:y_out` |
+| Annotation | `tag` | DAG + direct DSL | mark a group, add a quality label, tag a source | `data:x` → `data:x_out` |
+| Filtering | `exclude` | DAG + DSL under `exclude`, `filter`, `sample_filter` | `YOutlierFilter`, quality filter, exclusion by metadata | `data:x` → `data:x_out`, with a possible change of population/relations |
+| Augmentation | `augmentation` | DAG + DSL under `augmentation`, `sample_augmentation` | Gaussian noise, spectral jitter, creation of repetitions | `data:x` → `data:x_out`, with identity/origin and shape possibly modified |
+| Runtime generation | `generator` | DAG + DSL under `data_generation` or alias `generation` | `SMOTE`, synthetic generation, feature generation | `data:x` → `data:x_out` |
+| Modeling | `model` | DAG + direct DSL | `PLSRegression`, `Ridge`, `RandomForestRegressor` | `data:x` → `prediction:oof` |
+| Optimization | `tuner` | DAG + DSL under `tuner` or `finetune` | `OptunaTuner`, hyperparameter search, network fine-tuning | `data:x` → `prediction:oof` |
+| Feature fusion | `feature_join` | DAG; produced by `concat_transform` or `merge` | PCA+derivative concatenation, multi-view fusion, source fusion | several `data:*` → `data:x_out` |
+| Prediction fusion | `prediction_join` | DAG; produced by `merge` | OOF fusion, prediction selection, stacking predictions as features | several `prediction:*` → `prediction:prediction` or `data:x_out` |
+| Mixed fusion | `mixed_join` | DAG; produced by `merge` | predictions + original data, features + OOF, enriched stacking | several `prediction:*` + `data:*` → `data:x_out` |
+| Source fusion | `source_join` | DAG; produced by `merge output_as=sources` | NIR + metadata, several instruments, several aligned tables | several `data:*` → `data:x_out` |
+| Meta-model | `model` produced by `merge_model` | Direct DSL | `RidgeMetaStacker`, second-level PLS, stacking classifier | several `prediction:*` + possibly `data:x_original` → `prediction:oof` |
+| Aggregation | `aggregator` | Raw DAG; no dedicated step in the canonical DSL | mean of repetitions, model vote, aggregation by group | ports defined by the controller; typically `prediction` → `prediction` |
+| Adaptation | `adapter` | Raw DAG; no dedicated step in the canonical DSL | dense→sparse, dataframe→tensor, schema adaptation | ports defined by the controller; typically `data` → `data` |
+| Restructuring | `restructure` | Raw DAG; no dedicated step in the canonical DSL | reshape, pivot/unpivot, regrouping of axes | ports defined by the controller; typically `data` → `data` |
+| Encapsulation | `subgraph` | Raw DAG; no dedicated step in the canonical DSL | reusable chain, complete preprocessing, encoder block | ports defined by the node contract |
+| Visualization | `chart` | DAG + direct DSL | spectral preview, PCA projection, distribution diagnostic | in the current DSL: `data:x` → `data:x_out`; rendering depends on the controller |
+| Low-level routing | `fork` | Raw DAG; no dedicated step in the canonical DSL | duplication to two models, diagnostic branch, several preprocessing paths | ports defined by the controller; conceptually one input → several outputs |
+| Low-level routing | `map` | Raw DAG; no dedicated step in the canonical DSL | application per source, per target, per group | ports and behavior defined by the controller |
 
-Les conventions précises du compilateur DSL sont dans
-[compiler.rs](../crates/dag-ml-core/src/dsl/compiler.rs). Les types de nœuds et de
-ports sont définis dans [graph.rs](../crates/dag-ml-core/src/graph.rs) et dans le
-[schéma GraphSpec](contracts/graph_spec.schema.json).
+The precise conventions of the DSL compiler are in
+[compiler.rs](../crates/dag-ml-core/src/dsl/compiler.rs). Node and port types are
+defined in [graph.rs](../crates/dag-ml-core/src/graph.rs) and in the
+[GraphSpec schema](contracts/graph_spec.schema.json).
 
-## Nœuds de contrôle et structures du DSL
+## Control nodes and DSL structures
 
-Ces éléments sont importants pour une UI « chaîne VST qui peut s'ouvrir en DAG »,
-mais tous ne deviennent pas un nœud runtime.
+These elements matter for a "VST chain that can open into a DAG" UI, but not all
+of them become a runtime node.
 
-| Catégorie UI | Construction | Résultat de compilation / statut | Exemples | Flux logique |
+| UI category | Construct | Compilation result / status | Examples | Logical flow |
 |---|---|---|---|---|
-| Validation | `split_invocation` | Élément du plan de campagne | `KFold`, `GroupKFold`, `SPXY`/`KS` externe | identités + groupes + seed, données si nécessaire via contrôleur → `FoldSet` |
-| Validation legacy | `NodeKind::Split` | Type déclaré ; éventuel nœud de contrôle compatible | splitter historique importé | contrôle uniquement ; aucune sortie de features |
-| Conteneur | `sequential` | Aucun nœud propre ; ses enfants sont compilés dans la séquence | preprocessing, chaîne transform→model, bloc nommé | flux des étapes enfants |
-| Branchement | `branch` | Plusieurs sous-graphes partageant une entrée ou utilisant des vues sélectionnées | chemins PLS/RF, un modèle par instrument, un chemin par population | `data:x` → N branches de `data` et/ou `prediction` |
-| Branchement — variantes | `duplication`, `separation`, `by_source`, `by_metadata`, `by_tag`, `by_filter` | Modes de branche ; plans de vues et métadonnées selon le mode | duplication du même X, séparation par source, sélection par tag | une vue commune ou sélectionnée → N vues |
-| Concaténation | `concat_transform`, `feature_augmentation` (garde aussi les colonnes d'entrée) | N chaînes de `transform` + un `feature_join` | PCA brut + PCA dérivée, SNV + MSC, plusieurs fenêtres spectrales | `data:x` dupliqué → N `data` → `data:x_out` |
-| Fusion | `merge` | `feature_join`, `prediction_join`, `mixed_join` ou `source_join` selon la configuration | concat features, fusion OOF, prédictions + X original | N flux produits en amont → un flux `data` ou `prediction` |
-| Stacking | `merge_model` | Un `model` avec plusieurs entrées OOF | Ridge stacker, PLS stacker, modèle de blending | N `prediction:oof` + X optionnel → `prediction:oof` |
-| Génération de variantes | `generator` (`or`/`cartesian`) | Expansion de sous-séquences ; distinct du `NodeKind::Generator` runtime | choisir SNV ou MSC, produit preprocessing×modèle, pick/arrange | une définition → plusieurs séquences candidates |
-| Génération de paramètres | `variants`, `or`, `range`, `log_range`, `grid`, `pick`, `arrange` | Dimensions du `GenerationSpec` | `n_components=[5,10]`, plage d'alpha, grille de paramètres | paramètres → variantes, sans flux de données |
+| Validation | `split_invocation` | Element of the campaign plan | `KFold`, `GroupKFold`, external `SPXY`/`KS` | identities + groups + seed, data if needed through a controller → `FoldSet` |
+| Legacy validation | `NodeKind::Split` | Declared type; possible compatible control node | imported historical splitter | control only; no feature output |
+| Container | `sequential` | No node of its own; its children are compiled into the sequence | preprocessing, transform→model chain, named block | flow of the child steps |
+| Branching | `branch` | Several subgraphs that share an input or use selected views | PLS/RF paths, one model per instrument, one path per population | `data:x` → N branches of `data` and/or `prediction` |
+| Branching: variants | `duplication`, `separation`, `by_source`, `by_metadata`, `by_tag`, `by_filter` | Branch modes; view plans and metadata depending on the mode | duplication of the same X, separation by source, selection by tag | one common or selected view → N views |
+| Concatenation | `concat_transform`, `feature_augmentation` (also keeps the input columns) | N chains of `transform` + one `feature_join` | raw PCA + derivative PCA, SNV + MSC, several spectral windows | duplicated `data:x` → N `data` → `data:x_out` |
+| Fusion | `merge` | `feature_join`, `prediction_join`, `mixed_join` or `source_join` depending on the configuration | feature concat, OOF fusion, predictions + original X | N flows produced upstream → one `data` or `prediction` flow |
+| Stacking | `merge_model` | One `model` with several OOF inputs | Ridge stacker, PLS stacker, blending model | N `prediction:oof` + optional X → `prediction:oof` |
+| Variant generation | `generator` (`or`/`cartesian`) | Expansion of subsequences; distinct from the runtime `NodeKind::Generator` | choose SNV or MSC, preprocessing×model product, pick/arrange | one definition → several candidate sequences |
+| Parameter generation | `variants`, `or`, `range`, `log_range`, `grid`, `pick`, `arrange` | Dimensions of the `GenerationSpec` | `n_components=[5,10]`, alpha range, parameter grid | parameters → variants, with no data flow |
 
-Un splitter produit un `FoldSet` au niveau campagne. Le contrat précise qu'il ne
-doit pas être traité comme une transformation de données : voir
-[COORDINATOR_SPEC.md — Splitters](COORDINATOR_SPEC.md#splitters).
+A splitter produces a `FoldSet` at campaign level. The contract states that it
+must not be treated as a data transform: see
+[COORDINATOR_SPEC.md, Splitters](COORDINATOR_SPEC.md#splitters).
 
-Les constructions canoniques sont recensées dans
-[types.rs](../crates/dag-ml-core/src/dsl/types.rs) et le
-[schéma du DSL](contracts/pipeline_dsl.schema.json). Le frontend de compatibilité
-nirs4all accepte également des syntaxes compactes, notamment `_or_`,
-`_cartesian_`, `_chain_`, `_grid_`, `_range_`, `_log_range_`, `_zip_` et `_sample_`.
+The canonical constructs are listed in
+[types.rs](../crates/dag-ml-core/src/dsl/types.rs) and the
+[DSL schema](contracts/pipeline_dsl.schema.json). The nirs4all compatibility
+frontend also accepts compact syntaxes, in particular `_or_`,
+`_cartesian_`, `_chain_`, `_grid_`, `_range_`, `_log_range_`, `_zip_` and `_sample_`.
 
-Attention à la sémantique d'une séquence : un modèle produit des prédictions mais
-ne remplace pas le flux de features courant. Deux modèles consécutifs peuvent
-donc consommer le même X. Le passage des prédictions vers un modèle aval se fait
-explicitement via les constructions de fusion/stacking.
+Be careful with the semantics of a sequence: a model produces predictions but
+does not replace the current feature flow. Two consecutive models can therefore
+consume the same X. Predictions reach a downstream model explicitly, through the
+fusion/stacking constructs.
 
-## Types de ports disponibles
+## Available port types
 
-Tous les nœuds du DAG brut déclarent leurs ports. Le `NodeKind` ne fixe donc pas
-à lui seul leur signature. Les signatures nommées dans les tableaux précédents
-correspondent au compilateur DSL ; les autres sont des usages illustratifs.
+All nodes of the raw DAG declare their ports. The `NodeKind` alone therefore does
+not fix their signature. The signatures named in the tables above are those of
+the DSL compiler; the others are illustrative uses.
 
-| Type de port | Contenu logique |
+| Port type | Logical content |
 |---|---|
-| `data` | Features ou vue de données ; en pratique souvent un handle host |
-| `target` | Cibles `y` et leur espace de représentation |
-| `prediction` | Prédictions, notamment OOF : prédictions hors fold d'apprentissage |
-| `artifact` | Modèle ajusté, état ou référence d'artefact |
-| `metric` | Score ou mesure |
-| `control` | Information de contrôle selon le contrat du contrôleur |
+| `data` | Features or data view; in practice often a host handle |
+| `target` | `y` targets and their representation space |
+| `prediction` | Predictions, in particular OOF: out-of-fold predictions, outside the training fold |
+| `artifact` | Fitted model, state or artifact reference |
+| `metric` | Score or measure |
+| `control` | Control information according to the controller contract |
 
-Chaque port possède une cardinalité `one`, `many` ou `optional`, ainsi que des
-champs de représentation, de niveau d'unité et de clé d'alignement. Les arêtes
-peuvent imposer l'alignement par fold, le caractère OOF, la propagation de lineage
-et une politique de données manquantes.
+Each port has a cardinality `one`, `many` or `optional`, and fields for
+representation, unit level and alignment key. Edges can require fold alignment
+and OOF status, require lineage propagation, and set a missing-data policy.
 
-Le DSL standard génère principalement des ports `data`, `target` et `prediction`.
-Les ports `artifact`, `metric` et `control` sont disponibles dans le DAG brut et
-les contrats contrôleur.
+The standard DSL mainly generates `data`, `target` and `prediction` ports. The
+`artifact`, `metric` and `control` ports are available in the raw DAG and the
+controller contracts.
 
-Un `model` DSL reçoit `data:x` comme port graphique. Les cibles, folds et vues
-d'apprentissage lui arrivent via le contexte d'exécution et le plan de données,
-pas par une arête `target` ordinaire générée par ce compilateur. Un `y_transform`
-déclare bien `y` et `y_out`, sans être câblé dans la chaîne X.
+A DSL `model` receives `data:x` as its graph port. Targets, folds and training
+views reach it through the execution context and the data plan, not through an
+ordinary `target` edge generated by this compiler. A `y_transform` does declare
+`y` and `y_out`, without being wired into the X chain.
 
-Les arêtes de prédiction produites par `merge` et `merge_model` portent
-`requires_oof=true` et `requires_fold_alignment=true`, pour sécuriser notamment
-l'utilisation de prédictions comme features d'apprentissage.
+The prediction edges produced by `merge` and `merge_model` carry
+`requires_oof=true` and `requires_fold_alignment=true`, to secure in particular
+the use of predictions as training features.
 
-## Conséquences pour l'éditeur
+## Consequences for the editor
 
-Une vue façon VST peut présenter une chaîne compacte de transformations,
-augmentations et modèles, avec `branch`, `concat_transform`, `merge` et
-`generator` comme blocs dépliables. Les types techniques `adapter`,
-`restructure`, `fork`, `map`, `subgraph` et les ports avancés peuvent apparaître
-dans un mode expert.
+A VST-like view can show a compact chain of transforms, augmentations and models,
+with `branch`, `concat_transform`, `merge` and `generator` as blocks that can be
+unfolded. The technical types `adapter`, `restructure`, `fork`, `map`,
+`subgraph` and the advanced ports can appear in an expert mode.
 
-Les splits, la CV interne, les variantes, la sélection et le refit relèvent du
-plan de campagne. L'éditeur peut les rendre visibles à côté de la chaîne et
-indiquer leur portée sur les étapes concernées.
+Splits, inner CV, variants, selection and refit belong to the campaign plan. The
+editor can show them next to the chain and indicate their scope over the steps
+concerned.
 
-Il faut distinguer visuellement trois actions : exécuter plusieurs branches,
-explorer plusieurs variantes, et répartir les échantillons en folds. Elles
-peuvent toutes ressembler à un embranchement à l'écran, mais ont des effets
-différents sur l'exécution et la sécurité OOF.
+Three actions must be visually distinct: running several branches, exploring
+several variants, and distributing samples into folds. All of them can look like
+a fork on screen, but they have different effects on execution and OOF safety.
 
-## Exemples du dépôt
+## Repository examples
 
-- [Chaînes, augmentation, concaténation et stacking](../examples/pipeline_dsl_nirs4all_parity.json)
-- [Branches et méta-modèle](../examples/pipeline_dsl_branch_merge.json)
-- [Générateurs de séquences](../examples/pipeline_dsl_nirs4all_generator_parity.json)
-- [Générateurs de paramètres](../examples/pipeline_dsl_compact_generation.json)
-- [Génération runtime de données](../examples/pipeline_dsl_runtime_generation_executable.json)
+- [Chains, augmentation, concatenation and stacking](../examples/pipeline_dsl_nirs4all_parity.json)
+- [Branches and meta-model](../examples/pipeline_dsl_branch_merge.json)
+- [Sequence generators](../examples/pipeline_dsl_nirs4all_generator_parity.json)
+- [Parameter generators](../examples/pipeline_dsl_compact_generation.json)
+- [Runtime data generation](../examples/pipeline_dsl_runtime_generation_executable.json)
 - [Tuner](../examples/pipeline_dsl_tuner_executable.json)

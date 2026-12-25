@@ -1,8 +1,8 @@
 # Public training replay contracts
 
-> **RÉFÉRENCE À REQUALIFIER — 17 septembre 2026.** Contrats conservés. La section roadmap est une séquence historique à rapprocher de SUPPORTED et des tests actuels ; ne pas supposer ses primitives absentes.
-> Les fichiers de pilotage mainteneur `BACKLOG_ECOSYSTEME.md` et
-> `ROADMAP_CONSOLIDATION_MULTIMODALE.md` vivent hors de ce dépôt public.
+> **REFERENCE TO BE REQUALIFIED: 17 September 2026.** The contracts are kept. The roadmap section is a historical sequence to compare with SUPPORTED and the current tests; do not assume that its primitives are absent.
+> The maintainer planning files `BACKLOG_ECOSYSTEME.md` and
+> `ROADMAP_CONSOLIDATION_MULTIMODALE.md` live outside this public repository.
 
 
 This page specifies the public contract for replaying a completed DAG-ML
@@ -318,8 +318,8 @@ the ecosystem implementation roadmap.
 After B0, D5a-R remains sequential before D5 and D4.1. Only file-disjoint work such as
 D6, W0.7 documentation/keyword-registry preparation and D9 preparation may proceed in
 parallel. D4.2 cannot open before the reviewed D4.1 core. For these gates, split bounded
-work among high-reasoning implementation agents—for example
-Claude Opus or Fable at `xhigh`/`max` effort, and Ultracode for contract-heavy code—so
+work among high-reasoning implementation agents (for example
+Claude Opus or Fable at `xhigh`/`max` effort, and Ultracode for contract-heavy code) so
 the permitted file-disjoint lanes can advance in parallel. Each agent receives one
 contract-owned lane and its exact gates. An independent
 review pass (Codex or a designated maintainer) must inspect every generated patch,
