@@ -372,6 +372,50 @@ fn concat_merge_reassembles_and_scores_refit_test_predictions() {
     );
 }
 
+/// A replay whose merge joins the models of the groups declares the order of the request.
+#[test]
+fn concat_merge_follows_the_declared_order_of_the_request() {
+    let (plan, provider) = refit_merge_plan_and_provider("plan:merge.order");
+    let mut controllers = RuntimeControllerRegistry::new();
+    controllers
+        .register(Box::new(OffFoldScoringController {
+            id: ControllerId::new("controller:model").unwrap(),
+            handle: 1,
+            sample_sites: merge_sample_sites(),
+            value_offset: 0.0,
+        }))
+        .unwrap();
+    let merged = |order: &[&str]| {
+        let mut ctx = RunContext::new(RunId::new("run:merge.order").unwrap(), Some(7));
+        ctx.request_order = order.iter().map(|id| SampleId::new(*id).unwrap()).collect();
+        let phase = Phase::Refit;
+        SequentialScheduler
+            .execute_campaign_phase_with_data_provider(
+                &plan,
+                &controllers,
+                &provider,
+                &mut ctx,
+                phase,
+            )
+            .unwrap();
+        let mut blocks = ctx.prediction_store.blocks().iter();
+        let block = blocks
+            .find(|block| block.producer_node.as_str() == "merge:sites")
+            .unwrap();
+        assert_eq!(ctx.score_collector.last().unwrap().row_count, 4);
+        let ids = block.sample_ids.iter().map(ToString::to_string);
+        ids.zip(block.values.clone()).collect::<Vec<_>>()
+    };
+    let order = ["sample:4", "sample:1", "sample:3", "sample:2"];
+    let (sorted, asked) = (merged(&[]), merged(&order));
+    assert!(sorted.is_sorted());
+    assert_eq!(
+        asked.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
+        order
+    );
+    assert!(asked.iter().all(|row| sorted.contains(row)));
+}
+
 #[test]
 fn concat_merge_final_and_test_uses_current_refit_cohorts() {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]

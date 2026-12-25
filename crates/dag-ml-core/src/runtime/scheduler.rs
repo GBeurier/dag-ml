@@ -98,6 +98,18 @@ fn validate_replay_external_test_authority(replay: &BundleReplayExecution<'_>) -
     Ok(())
 }
 
+/// Like one model, the models of the groups answer in the order of the request. Each of
+/// them sees its own rows only, so their merge needs the order of all rows.
+fn replay_request_order(replay: &BundleReplayExecution<'_>) -> Vec<SampleId> {
+    let mut nodes = replay.plan.graph_plan.graph.nodes.iter();
+    let key = crate::training::GROUP_MODELS_METADATA_KEY;
+    let mut envelopes = replay.data_envelopes.values();
+    let relations = envelopes.find_map(|envelope| envelope.coordinator_relations.as_ref());
+    let relations = relations.filter(|_| nodes.any(|node| node.metadata.contains_key(key)));
+    let records = relations.into_iter().flat_map(|set| &set.records);
+    records.map(|record| record.sample_id.clone()).collect()
+}
+
 /// Terminal data observations are requested only when the run explicitly
 /// selected them, and only from the final fitted model: REFIT rows and
 /// PREDICT/replay rows, never fold-local FIT_CV state.
@@ -2725,6 +2737,7 @@ impl SequentialScheduler {
             .bundle
             .validate_replay_envelopes(replay.data_envelopes)?;
         validate_replay_external_test_authority(&replay)?;
+        ctx.request_order = replay_request_order(&replay);
         let prediction_cache_contracts = if replay.replay_request.phase == Phase::Refit {
             Some(replay_prediction_cache_contracts(replay.bundle)?)
         } else {
@@ -3544,6 +3557,7 @@ impl ParallelScheduler {
             .bundle
             .validate_replay_envelopes(replay.data_envelopes)?;
         validate_replay_external_test_authority(&replay)?;
+        ctx.request_order = replay_request_order(&replay);
         let prediction_cache_contracts = if replay.replay_request.phase == Phase::Refit {
             Some(replay_prediction_cache_contracts(replay.bundle)?)
         } else {

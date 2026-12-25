@@ -12,7 +12,7 @@ pub const ROW_MARK_FLAGGED: &str = "flagged";
 
 type Object = serde_json::Map<String, serde_json::Value>;
 
-const GROUP_CHAIN: &str = "a chain of rows is a list of one or more X transforms; for one model in each group, write one list with one model at its end and {\"merge\": \"concat\"} as the last step of the recipe";
+const GROUP_MODEL_HINT: &str = "; for one model in each group, write one list with one model at its end and {\"merge\": \"concat\"} as the last step of the recipe";
 
 impl CompatDslLowerer {
     /// Lower a row branch to the tag node of its filter, one branch for each mark
@@ -73,7 +73,8 @@ impl CompatDslLowerer {
         let consumed = merge - index + 1;
         let Some(chains) = branch["steps"].as_object() else {
             // One chain for every row: the tag only annotates them.
-            steps.extend(self.lower_row_chain(&branch["steps"], &format!("{at}.branch.steps"))?);
+            let at = format!("{at}.branch.steps");
+            steps.extend(self.lower_row_chain(&branch["steps"], &at, None)?);
             return Ok(Some((steps, consumed)));
         };
         let mut branches = Vec::with_capacity(2);
@@ -92,7 +93,7 @@ impl CompatDslLowerer {
                 id: sanitize_branch_id(name, branches.len()),
                 selector: Some(serde_json::json!({ "tag": mark })),
                 metadata: BTreeMap::new(),
-                steps: self.lower_row_chain(chain, &format!("{at}.branch.steps.{key}"))?,
+                steps: self.lower_row_chain(chain, &format!("{at}.branch.steps.{key}"), None)?,
             });
         }
         let branch = PipelineDslBranchStep {
@@ -101,7 +102,7 @@ impl CompatDslLowerer {
             metadata: BTreeMap::new(),
             branches,
         };
-        steps.extend(self.join_chains(branch, "features", &format!("{path}[{merge}]"))?);
+        steps.extend(self.join_chains(branch, &format!("{path}[{merge}]"))?);
         Ok(Some((steps, consumed)))
     }
 
@@ -129,7 +130,6 @@ impl CompatDslLowerer {
                 DagMlError::GraphValidation(format!("{at}: a branch by metadata needs {{\"merge\": \"features\"}} or {{\"merge\": \"concat\"}} just after it, then one model. With one model for each group, {{\"merge\": \"concat\"}} is the last step"))
             })?;
         let ends = values[merge]["merge"] == "concat" && next_step_index(values, merge).is_none();
-        let mut joined = "features";
         let id = sanitize_branch_id(column, 0);
         let chain = |id, selector, steps| PipelineDslBranch {
             id,
@@ -153,7 +153,7 @@ impl CompatDslLowerer {
             for (name, suffix) in names.iter().zip(fanout_value_suffixes(&names)?) {
                 let key = name.as_str().unwrap_or_default();
                 let at = format!("{at}.steps.{key}");
-                let steps = self.lower_group_chain(&chains[key], &at, false)?;
+                let steps = self.lower_row_chain(&chains[key], &at, Some(false))?;
                 let selector =
                     branch_selector_for_value(BranchViewMode::ByMetadata, Some(column), name);
                 let id = format!("{id}__{suffix}");
@@ -161,16 +161,13 @@ impl CompatDslLowerer {
             }
         } else {
             let at = format!("{at}.steps");
-            let steps = self.lower_group_chain(&branch["steps"], &at, ends)?;
-            if is_model_chain(&steps) {
-                joined = "predictions";
-            }
+            let steps = self.lower_row_chain(&branch["steps"], &at, Some(ends))?;
             step.selector = Some(serde_json::json!({ "metadata_key": column }));
             let template = DSL_AUTO_SEPARATE_METADATA_KEY.to_string();
             step.metadata.insert(template, true.into());
             step.branches.push(chain(id, None, steps));
         }
-        let steps = self.join_chains(step, joined, &format!("{path}[{merge}]"))?;
+        let steps = self.join_chains(step, &format!("{path}[{merge}]"))?;
         Ok((steps.into(), merge - index + 1))
     }
 
@@ -179,9 +176,10 @@ impl CompatDslLowerer {
     fn join_chains(
         &mut self,
         branch: PipelineDslBranchStep,
-        joined: &str,
         path: &str,
     ) -> Result<[PipelineDslStep; 2]> {
+        let models = matches!(&branch.branches[..], [chain, ..] if is_model_chain(&chain.steps));
+        let joined = if models { "predictions" } else { "features" };
         let concat = [("merge", "concat"), ("output_as", joined)];
         let concat = Object::from_iter(concat.map(|(key, value)| (key.to_string(), value.into())));
         let join = compat_merge(&concat, Some(&branch), true, path)?;
@@ -192,33 +190,22 @@ impl CompatDslLowerer {
         ])
     }
 
-    /// `ends` tells that the join of the chains ends the recipe, so they can hold a model.
-    fn lower_group_chain(
-        &mut self,
-        chain: &serde_json::Value,
-        path: &str,
-        ends: bool,
-    ) -> Result<Vec<PipelineDslStep>> {
-        let steps = self.lower_pipeline_fragment(chain, path)?;
-        if chain.is_array() && (is_transform_chain(&steps) || (ends && is_model_chain(&steps))) {
-            return Ok(steps);
-        }
-        Err(DagMlError::GraphValidation(format!(
-            "{path}: {GROUP_CHAIN}"
-        )))
-    }
-
+    /// `group` is for a branch by metadata: whether the join of its chains ends the
+    /// recipe, so that they can hold a model.
     fn lower_row_chain(
         &mut self,
         chain: &serde_json::Value,
         path: &str,
+        group: Option<bool>,
     ) -> Result<Vec<PipelineDslStep>> {
         let steps = self.lower_pipeline_fragment(chain, path)?;
-        if chain.is_array() && is_transform_chain(&steps) {
+        let models = group == Some(true) && is_model_chain(&steps);
+        if chain.is_array() && (models || is_transform_chain(&steps)) {
             return Ok(steps);
         }
+        let hint = group.map_or("", |_| GROUP_MODEL_HINT);
         Err(DagMlError::GraphValidation(format!(
-            "{path}: a chain of rows is a list of one or more X transforms"
+            "{path}: a chain of rows is a list of one or more X transforms{hint}"
         )))
     }
 }

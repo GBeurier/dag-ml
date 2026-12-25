@@ -940,25 +940,19 @@ fn lower_survivor(
         }
     }
     if let Some((column, merge, prefix_is_plain)) = group_models_mut(&mut spec.steps) {
-        let refused = if data.task == TrainingTask::Classification {
-            "one model for each group predicts a regression target; for classes, put one model after {\"merge\": \"features\"}"
-        } else if tuning.is_some() || finetune.is_some() {
-            "one model for each group has no search; write the parameters of the model"
-        } else if !prefix_is_plain {
-            "a recipe with one model for each group has no other model before its branch"
-        } else {
-            ""
-        };
-        if !refused.is_empty() {
-            return Err(refuse(path, &column, refused));
+        let refusals = [
+            (data.task == TrainingTask::Classification, "one model for each group predicts a regression target; for classes, put one model after {\"merge\": \"features\"}"),
+            (tuning.is_some() || finetune.is_some(), "one model for each group has no search; write the parameters of the model"),
+            (!prefix_is_plain, "a recipe with one model for each group has no other model before its branch"),
+        ];
+        if let Some((_, detail)) = refusals.into_iter().find(|(refused, _)| *refused) {
+            return Err(refuse(path, &column, detail));
         }
+        let key = crate::training::GROUP_MODELS_METADATA_KEY;
         let partition = serde_json::json!("final_and_test");
-        let metadata = &mut merge.metadata;
-        metadata.insert("refit_prediction_partition".into(), partition);
-        metadata.insert(
-            crate::training::GROUP_MODELS_METADATA_KEY.into(),
-            column.into(),
-        );
+        let partition = ("refit_prediction_partition".into(), partition);
+        let marks = [partition, (key.into(), column.into())];
+        merge.metadata.extend(marks);
     }
     refuse_unsupported_steps(&spec.steps, path)?;
     refuse_other_groups(&spec.steps, data, path)?;
@@ -1349,13 +1343,10 @@ pub(crate) fn refuse_unfitted_groups(
         for model in crate::training::terminal_learners(graph, merge) {
             let node = graph.nodes.iter().find(|node| node.id.as_str() == model);
             let view = node.and_then(|node| node.metadata.get("dsl_branch_view_plan"));
-            let group = view.map_or(&serde_json::Value::Null, |view| {
-                &view["selector"]["metadata"][column]
-            });
+            let group = view.map(|view| &view["selector"]["metadata"][column]);
             let records = relations.records.iter();
-            let records = records.filter(|record| record.metadata.get(column) == Some(group));
-            let rows = records.map(|record| &record.sample_id);
-            let rows = rows.collect::<BTreeSet<_>>();
+            let records = records.filter(|record| record.metadata.get(column) == group);
+            let rows: BTreeSet<_> = records.map(|record| &record.sample_id).collect();
             let count = |ids: &[SampleId]| ids.iter().filter(|id| rows.contains(id)).count();
             let absent = folds
                 .iter()
@@ -1374,7 +1365,7 @@ pub(crate) fn refuse_unfitted_groups(
             unfitted.push(format!(
                 "{} {verb} no training row for '{}' ({})",
                 absent.len(),
-                group.as_str().unwrap_or_default(),
+                group.and_then(|group| group.as_str()).unwrap_or_default(),
                 absent.join(", ")
             ));
         }

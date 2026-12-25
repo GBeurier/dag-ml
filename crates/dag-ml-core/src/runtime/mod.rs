@@ -325,6 +325,8 @@ pub struct RunContext {
     pub(crate) node_timings: Vec<NodeTiming>,
     /// Deployment order frozen from the inner validation reports at the CV boundary.
     pub(crate) mixed_columns: BTreeMap<VariantId, BTreeMap<NodeId, Vec<NodeId>>>,
+    /// The rows of a replay whose merge joins the models of the groups, as requested.
+    pub(crate) request_order: Vec<SampleId>,
     /// Calibrated residual weights, keyed by the variant and evaluation fold.
     /// `None` fold is the full-training refit weight.
     pub(crate) residual_gates:
@@ -543,6 +545,7 @@ impl RunContext {
             holdout_scoring: false,
             node_timings: Vec::new(),
             mixed_columns: BTreeMap::new(),
+            request_order: Vec::new(),
             residual_gates: BTreeMap::new(),
             data_output_cache: BTreeMap::new(),
             terminal_data_outputs: BTreeMap::new(),

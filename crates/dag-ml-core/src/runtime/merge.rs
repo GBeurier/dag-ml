@@ -650,6 +650,8 @@ fn merge_off_fold_partition(
         sample_ids.clone_from(&reassembled.sample_ids);
         sample_ids.sort();
     }
+    let rank: BTreeMap<_, _> = ctx.request_order.iter().zip(0..).collect();
+    sample_ids.sort_by_key(|sample_id| rank.get(sample_id).copied());
     let by_sample: BTreeMap<&SampleId, &Vec<f64>> = reassembled
         .sample_ids
         .iter()
