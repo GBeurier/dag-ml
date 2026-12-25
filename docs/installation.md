@@ -59,7 +59,7 @@ python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install -r scripts/requirements-contracts.txt
 python scripts/validate_contracts.py
-git clone --branch v0.3.3 https://github.com/GBeurier/dag-ml-data.git ../dag-ml-data
+git clone --branch v0.4.0 https://github.com/GBeurier/dag-ml-data.git ../dag-ml-data
 python scripts/validate_contracts.py --require-sibling --sibling-root ../dag-ml-data
 python scripts/validate_abi_snapshot.py
 python scripts/check_error_taxonomy.py
