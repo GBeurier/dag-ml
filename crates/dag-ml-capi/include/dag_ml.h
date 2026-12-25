@@ -25,6 +25,8 @@ enum {
     DAG_ML_STATUS_OK = 0,
     DAG_ML_STATUS_INVALID_ARGUMENT = 1,
     DAG_ML_STATUS_VALIDATION_ERROR = 2,
+    /* Returned by a controller's invoke only: the operator failed on the rows of the task. */
+    DAG_ML_STATUS_OPERATOR_FAILURE = 3,
     DAG_ML_STATUS_PANIC = 255
 };
 

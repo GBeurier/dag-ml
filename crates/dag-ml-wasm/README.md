@@ -43,6 +43,9 @@ A JavaScript `Error` thrown or rejected by a host callback is recorded as
 `name: message`; its `stack` is never read. Failed-trial checkpoints recorded
 from such an Error therefore get a new fingerprint. Stored checkpoints keep
 their recorded text.
+A controller callback says that the operator itself failed with an `Error` whose
+property `code` is `"operator_failure"`. In a comparison of several variants this
+variant is left out and the others go on. Every other error stops the run.
 JavaScript's existing `JSON.stringify(-0)` behavior emits `0`; use a raw
 `-0.0` token when the floating-point sign must reach the owner.
 

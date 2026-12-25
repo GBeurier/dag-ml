@@ -1283,6 +1283,47 @@ fn c_abi_runtime_controller_releases_error_buffers() {
     assert_eq!(task_json["node_plan"]["node_id"], "transform:scale");
 }
 
+unsafe extern "C" fn controller_invoke_operator_failure_stub(
+    _user_data: *mut c_void,
+    _task_json: DagMlBytesView,
+    out_result_json: *mut DagMlOwnedBytes,
+) -> DagMlStatusCode {
+    let mut data = b"ValueError: no fit\n  at line 3".to_vec();
+    *out_result_json = DagMlOwnedBytes {
+        ptr: data.as_mut_ptr(),
+        len: data.len(),
+        capacity: data.capacity(),
+    };
+    std::mem::forget(data);
+    DagMlStatusCode::OPERATOR_FAILURE
+}
+
+#[test]
+fn c_abi_runtime_controller_reports_an_operator_failure() {
+    let (controller_id, task, _) = controller_task_result_fixture();
+    let mut state = ControllerStub::default();
+    let table = DagMlControllerVTable {
+        abi_version: 2,
+        user_data: (&mut state as *mut ControllerStub).cast::<c_void>(),
+        clone_with: None,
+        describe: None,
+        fit: None,
+        predict: None,
+        invoke: Some(controller_invoke_operator_failure_stub),
+        release_bytes: Some(controller_release_bytes_stub),
+        release: None,
+        destroy: None,
+    };
+    let controller = CAbiRuntimeController::new(controller_id, table).unwrap();
+    let error = controller.invoke(&task).unwrap_err();
+    assert_eq!(error.code(), "operator_failure");
+    assert_eq!(error.context()["error"], "ValueError: no fit");
+    assert!(error
+        .to_string()
+        .ends_with("ValueError: no fit\n  at line 3"));
+    assert_eq!(state.release_count, 1);
+}
+
 #[test]
 fn c_abi_runtime_controller_rejects_unknown_status_codes() {
     let (controller_id, task, _) = controller_task_result_fixture();

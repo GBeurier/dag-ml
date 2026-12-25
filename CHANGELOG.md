@@ -31,7 +31,9 @@ A search goes on without a variant whose operator fails in a fold of the
 cross-validation, for example 35 components with 20 bands. The variant is left out
 as a whole: no score, average or prediction. The host says that the operator failed:
 `raise dag_ml.OperatorFailure(...) from error` in a Python callback, the code
-`operator_failure` in the error frame of a process adapter. Every other error stops
+`operator_failure` in the error frame of a process adapter, the status
+`DAG_ML_STATUS_OPERATOR_FAILURE` (3) of `invoke` in the C ABI, an `Error` with
+`code: "operator_failure"` in JavaScript. Every other error stops
 the run, and so do a failed refit, a search with one variant and one without a
 scored variant (first error). `ScoreSet.failed_variants` lists the variants with
 their choices and errors, and a sentence is in the `warnings` of `TrainingOutcome`

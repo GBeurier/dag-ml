@@ -120,6 +120,8 @@ impl DagMlStatusCode {
     pub const OK: Self = Self(0);
     pub const INVALID_ARGUMENT: Self = Self(1);
     pub const VALIDATION_ERROR: Self = Self(2);
+    /// Returned by `invoke` only: the operator failed on the rows of the task.
+    pub const OPERATOR_FAILURE: Self = Self(3);
     pub const PANIC: Self = Self(255);
 }
 
@@ -1689,6 +1691,12 @@ impl CAbiRuntimeController {
             let detail = unsafe { host_callback_error_detail(out_json) };
             if !out_json.ptr.is_null() {
                 unsafe { release_bytes(self.vtable.user_data, out_json) };
+            }
+            if status == DagMlStatusCode::OPERATOR_FAILURE {
+                return Err(DagMlError::operator_failure(
+                    format!("controller invoke reported an operator failure{detail}"),
+                    detail.strip_prefix(": ").unwrap_or("operator failure"),
+                ));
             }
             controller_status(status, "invoke")
                 .map_err(|error| DagMlError::RuntimeValidation(format!("{error}{detail}")))?;

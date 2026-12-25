@@ -5,7 +5,7 @@
   "headers": [
     {
       "path": "crates/dag-ml-capi/include/dag_ml.h",
-      "sha256": "56d85b9b3095b5a4d5eb29fb89e5c33222375f1558d9f1a40a24508e1fcabf47"
+      "sha256": "a0e4058e97700868ab9980f9d2b579d1587e9372913b9c6c9246549b5f9fcf35"
     }
   ]
 }

@@ -79,6 +79,15 @@ fn property(value: &JsValue, key: &str) -> Result<JsValue, JsValue> {
     Reflect::get(value, &JsValue::from_str(key))
 }
 
+/// `name: message` of an error whose `code` is `operator_failure`.
+pub(crate) fn operator_error(value: &JsValue) -> Option<String> {
+    let code = property(value, "code").ok()?.as_string()?;
+    (code == "operator_failure").then(|| {
+        let (name, message) = (error_field(value, "name"), error_field(value, "message"));
+        format!("{name}: {message}")
+    })
+}
+
 fn builtin_prototype_method(constructor: &str, method: &str) -> Option<Function> {
     let global: JsValue = js_sys::global().into();
     let ctor = property(&global, constructor).ok()?;

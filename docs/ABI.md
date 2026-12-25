@@ -196,6 +196,11 @@ ownership and naming before full execution is implemented.
 boundary type. Unknown host status codes are treated as runtime validation
 errors instead of being decoded as Rust enum discriminants.
 
+A controller's `invoke` returns `DAG_ML_STATUS_OPERATOR_FAILURE` (3) when the operator
+itself failed on the rows of the task, with the type and the text of its error in the
+output bytes. In a comparison of several variants this variant is left out and the others
+go on. Every other status stops the run.
+
 Vtable `user_data` lifetime is explicit per ABI surface. Controller vtable v2 is
 borrowed for backwards compatibility, while controller vtable v3 opts into
 Rust-owned lifecycle and calls `destroy(user_data)` after handle release on drop.

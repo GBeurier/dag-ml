@@ -1081,11 +1081,15 @@ impl RuntimeController for JsRuntimeController {
                 &exact_seed,
             )
             .map_err(|err| {
-                CoreDagMlError::RuntimeValidation(format!(
+                let message = format!(
                     "JS controller `{}` threw: {}",
                     self.id,
                     crate::js_text::js_failure_text(&err)
-                ))
+                );
+                match crate::js_text::operator_error(&err) {
+                    Some(error) => CoreDagMlError::operator_failure(message, &error),
+                    None => CoreDagMlError::RuntimeValidation(message),
+                }
             })?;
         let result_json = callback_utf16_string(&returned)
             .map_err(|()| {
