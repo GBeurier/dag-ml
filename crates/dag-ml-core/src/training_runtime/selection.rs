@@ -1,4 +1,4 @@
-fn parse_selection_metric(request: &TrainingRequest) -> Result<RegressionMetricKind> {
+pub(crate) fn parse_selection_metric(request: &TrainingRequest) -> Result<RegressionMetricKind> {
     let metric = regression_metric_by_name(&request.options.selection.metric.name)?;
     if request.options.selection.metric.objective != metric.objective() {
         return Err(DagMlError::RuntimeValidation(format!(

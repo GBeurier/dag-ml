@@ -435,12 +435,12 @@ pub trait HostHpoProposalSource {
     fn fail(&mut self, _trial_index: u32, _error: &str) -> Result<()> {
         Ok(())
     }
-    /// Receive the planned candidate of a trial. Only the capture bridge uses it.
+    /// Receive the planned candidate of a trial, before its evaluation.
     fn candidate_planned(&mut self, _trial_index: u32, _plan: &ExecutionPlan) -> Result<()> {
         Ok(())
     }
-    /// Observe the coordinator stage of a failing edge. Only the capture bridge
-    /// retains it; every other source returns the error unchanged.
+    /// Observe the coordinator stage of a failing edge. The result is the error
+    /// of the trial.
     fn stage_failure(
         &mut self,
         _trial_index: u32,

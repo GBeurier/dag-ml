@@ -357,6 +357,13 @@ impl RuntimeController for Operator {
                     y
                 }
             };
+            let alpha = params
+                .get("alpha")
+                .map_or(0.0, |value| value.as_f64().unwrap());
+            if alpha < 0.0 {
+                let error = "ValueError: alpha is negative";
+                return Err(DagMlError::operator_failure("the model failed", error));
+            }
             let line = Line::fit_target(
                 &rows,
                 &fit,
@@ -364,9 +371,7 @@ impl RuntimeController for Operator {
                 params
                     .get("feature")
                     .map_or(1, |value| value.as_u64().unwrap() as usize),
-                params
-                    .get("alpha")
-                    .map_or(0.0, |value| value.as_f64().unwrap()),
+                alpha,
             );
             if task.phase == Phase::Refit {
                 self.lab
@@ -542,11 +547,11 @@ fn train(request: TrainingRequest, facts: &TrainingDataFacts) -> Run {
     try_train(request, facts).unwrap()
 }
 
-fn try_train(request: TrainingRequest, facts: &TrainingDataFacts) -> Result<Run> {
-    let mut request = request;
-    // The toy controllers keep their fitted state in memory.
-    request.options.artifacts.fitted_artifacts = FittedArtifactMode::AllowHostSidecar;
-    request.request_fingerprint = request.compute_fingerprint().unwrap();
+/// The toy controllers and the data of a request.
+fn bench(
+    request: &TrainingRequest,
+    facts: &TrainingDataFacts,
+) -> (Arc<Lab>, RuntimeControllerRegistry, Provider) {
     let marks = request.graph.nodes.iter().filter_map(|node| {
         let view = node.metadata.get("dsl_branch_view_plan")?;
         let view: BranchViewPlan = serde_json::from_value(view.clone()).unwrap();
@@ -569,6 +574,15 @@ fn try_train(request: TrainingRequest, facts: &TrainingDataFacts) -> Result<Run>
         relations: facts.relations.clone(),
         identities: request.data_identities.clone(),
     };
+    (lab, controllers, provider)
+}
+
+fn try_train(request: TrainingRequest, facts: &TrainingDataFacts) -> Result<Run> {
+    let mut request = request;
+    // The toy controllers keep their fitted state in memory.
+    request.options.artifacts.fitted_artifacts = FittedArtifactMode::AllowHostSidecar;
+    request.request_fingerprint = request.compute_fingerprint().unwrap();
+    let (lab, controllers, provider) = bench(&request, facts);
     let request =
         materialize_training_split(&request, &facts.relations, &provider, &controllers).unwrap();
     let influence = TrainingInfluenceManifest::derive_for_projection(
@@ -3366,4 +3380,255 @@ fn the_request_signs_its_search_and_no_spelling_of_its_numbers() {
         .is_none());
     let metric = request(r#""metric":"r2","space":{"model.alpha":[0.1]}"#);
     assert_eq!(metric.options.selection.metric.name, "r2");
+}
+
+/// An optimiser that follows a list of structures and `alpha` values.
+struct Script<'a> {
+    structures: Vec<HostHpoStructuralRecipe>,
+    trials: &'a [(usize, f64)],
+    /// The score above which a trial stops after its first fold.
+    prune_above: f64,
+    told: Vec<String>,
+}
+
+impl HostHpoProposalSource for Script<'_> {
+    fn ask(&mut self, index: u32) -> Result<Option<BTreeMap<String, Value>>> {
+        let (structure, alpha) = self.trials[index as usize];
+        let structure = &self.structures[structure];
+        let mut params = BTreeMap::from([(STRUCTURE_PARAMETER.into(), json!(structure.recipe_id))]);
+        params.extend(
+            structure
+                .parameter_bindings
+                .keys()
+                .map(|path| (path.clone(), json!(alpha))),
+        );
+        Ok(Some(params))
+    }
+    fn tell(&mut self, _: u32, _: f64) -> Result<()> {
+        self.told.push("scored".into());
+        Ok(())
+    }
+    fn report_intermediate(&mut self, _: u32, _: u32, score: f64) -> Result<bool> {
+        Ok(score > self.prune_above)
+    }
+    fn pruned(&mut self, _: u32) -> Result<()> {
+        self.told.push("pruned".into());
+        Ok(())
+    }
+    fn fail(&mut self, _: u32, error: &str) -> Result<()> {
+        self.told.push(error.into());
+        Ok(())
+    }
+}
+
+/// Search with a script, then train the winner.
+fn search(
+    dsl: &str,
+    tuning: &str,
+    trials: &[(usize, f64)],
+    prune_above: f64,
+    facts: &TrainingDataFacts,
+) -> Result<(Run, Vec<String>)> {
+    let text = format!(r#""n_trials":{},{tuning}"#, trials.len());
+    let recipe = searching(dsl, &text);
+    let mut request = compile_search(&recipe, facts)?;
+    request.options.artifacts.fitted_artifacts = FittedArtifactMode::AllowHostSidecar;
+    request.request_fingerprint = request.compute_fingerprint()?;
+    let search = StructureSearch::new(&request, recipe.tuning.as_ref().unwrap())?;
+    let mut script = Script {
+        structures: search.structures().to_vec(),
+        trials,
+        prune_above,
+        told: Vec::new(),
+    };
+    let (_, controllers, provider) = bench(&request, facts);
+    let found = search.run(&mut script, &controllers, &provider)?;
+    let mut run = try_train(found.request.clone(), facts)?;
+    run.outcome = found.describe(run.outcome)?;
+    TrainingOutcome::from_json(&serde_json::to_string(&run.outcome).unwrap()).unwrap();
+    Ok((run, script.told))
+}
+
+const ALPHA: &str = r#""space":{"model.alpha":[0.05,0.1,2.0,40.0,-1.0]}"#;
+
+/// The mean over the folds of the RMSE of one candidate fitted alone.
+fn expected_trial(config: &Config, folds: &Folds) -> f64 {
+    let scores = folds
+        .iter()
+        .map(|fold| rmse(&expected_oof(config, &vec![fold.clone()])));
+    scores.sum::<f64>() / folds.len() as f64
+}
+
+/// The structures of [`MODELS`]: the scaler and the feature of the model.
+const STRUCTURES: [(bool, usize); 4] = [(false, 0), (false, 1), (true, 0), (true, 1)];
+
+#[test]
+fn a_search_scores_each_trial_on_the_same_folds_and_trains_the_winner() {
+    // Unequal folds: the mean of the folds and the pooled score differ.
+    let facts = declaring(&[
+        (&[0, 1, 2, 3, 4], &[5, 6, 7]),
+        (&[5, 6, 7], &[0, 1, 2, 3, 4]),
+    ]);
+    let ids = |range: std::ops::Range<usize>| range.map(sample).collect::<Vec<_>>();
+    let folds = vec![(ids(0..5), ids(5..8)), (ids(5..8), ids(0..5))];
+    // The best trial comes twice: the first one wins.
+    let trials = [
+        (0, 2.0),
+        (3, 2.0),
+        (1, 40.0),
+        (3, 0.05),
+        (2, 0.1),
+        (3, 0.05),
+        (1, 2.0),
+    ];
+    let (run, _) = search(MODELS, ALPHA, &trials, f64::INFINITY, &facts).unwrap();
+    let configs = trials.map(|(structure, alpha)| {
+        let (scaled, feature) = STRUCTURES[structure];
+        config(scaled, feature, alpha)
+    });
+    let scores = configs.iter().map(|config| expected_trial(config, &folds));
+    let scores = scores.collect::<Vec<_>>();
+    let records = &run.outcome.variant_records;
+    assert_eq!(records.len(), trials.len());
+    for (index, (record, score)) in records.iter().zip(&scores).enumerate() {
+        assert_close(record.score.unwrap(), *score);
+        assert_eq!(
+            record.variant_id.as_str(),
+            format!("host_hpo:trial:{index:010}")
+        );
+        assert_eq!(record.status, VariantStatus::Scored);
+        assert!(record.elapsed_ns.is_some());
+        let model = record.choices.last().unwrap();
+        assert_eq!(model.params["alpha"], json!(trials[index].1));
+        assert_eq!(record.choices.len(), 1 + usize::from(configs[index].scaled));
+    }
+    let best = (0..scores.len())
+        .min_by(|a, b| scores[*a].total_cmp(&scores[*b]))
+        .unwrap();
+    assert_eq!(best, 3);
+    let tuning = &run.outcome.diagnostics["tuning"];
+    assert_eq!(tuning["best_trial"], json!(best));
+    assert_eq!(tuning["best_params"], json!({"model.alpha": 0.05}));
+    assert_close(tuning["best_value"].as_f64().unwrap(), scores[best]);
+    assert_eq!(
+        (
+            &tuning["n_scored"],
+            &tuning["sampler"],
+            &tuning["seed"],
+            &tuning["fold_score_reduction"]
+        ),
+        (&json!(7), &json!("tpe"), &json!(0), &json!("mean"))
+    );
+    assert_run_is_sound(&run, &[config(true, 1, 0.05)], &folds);
+}
+
+#[test]
+fn a_failed_or_pruned_trial_is_told_and_never_ranked() {
+    let trials = [(1, -1.0), (0, 2.0), (1, 2.0), (3, 0.1), (3, -1.0)];
+    let tuning = format!(r#""pruner":"median",{ALPHA}"#);
+    let (run, told) = search(MODELS, &tuning, &trials, 3.0, &facts()).unwrap();
+    let status = run.outcome.variant_records.iter().map(|trial| trial.status);
+    use VariantStatus::{Failed, Pruned, Scored};
+    assert_eq!(
+        status.collect::<Vec<_>>(),
+        [Failed, Pruned, Scored, Scored, Failed]
+    );
+    assert_eq!(told[1..4], ["pruned", "scored", "scored"]);
+    assert!(
+        told[0].contains("This error occurred in trial 0 ("),
+        "{}",
+        told[0]
+    );
+    let scored = run
+        .outcome
+        .variant_records
+        .iter()
+        .map(|trial| trial.score.is_some());
+    assert_eq!(
+        scored.collect::<Vec<_>>(),
+        [false, false, true, true, false]
+    );
+    let tuning = &run.outcome.diagnostics["tuning"];
+    assert_eq!(
+        (
+            &tuning["best_trial"],
+            &tuning["n_scored"],
+            &tuning["n_pruned"],
+            &tuning["n_failed"]
+        ),
+        (&json!(3), &json!(2), &json!(1), &json!(2))
+    );
+    let [warning] = run.outcome.warnings.as_slice() else {
+        panic!("{:?}", run.outcome.warnings)
+    };
+    assert!(
+        warning.starts_with(
+            "2 of 5 trials failed and are not in the comparison: \"toy:ridge\" {\"alpha\":-1.0"
+        ),
+        "{warning}"
+    );
+    assert!(
+        warning.contains("(ValueError: alpha is negative, fold 0); "),
+        "{warning}"
+    );
+    assert!(
+        warning.ends_with("The best trial is chosen among the 2 that worked."),
+        "{warning}"
+    );
+
+    let error = search(MODELS, ALPHA, &[(0, -1.0), (3, -1.0)], 9.0, &facts());
+    let error = error.err().unwrap().to_string();
+    assert!(
+        error.contains("the model failed") && error.contains("trial 0"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_recipe_with_one_structure_searches_its_parameters() {
+    let dsl = r#"["toy:scale", {"model": {"class": "toy:ridge", "params": {"feature": 1, "alpha": 1.0}}}]"#;
+    let trials = [(0, 40.0), (0, 0.1), (0, 2.0)];
+    let (run, _) = search(dsl, ALPHA, &trials, f64::INFINITY, &facts()).unwrap();
+    for (record, (_, alpha)) in run.outcome.variant_records.iter().zip(trials) {
+        let score = expected_trial(&config(true, 1, alpha), &alternating());
+        assert_close(record.score.unwrap(), score);
+    }
+    assert_eq!(run.outcome.diagnostics["tuning"]["best_trial"], json!(1));
+    assert_run_is_sound(&run, &[config(true, 1, 0.1)], &alternating());
+}
+
+#[test]
+fn one_fold_that_chose_the_winner_is_not_an_independent_test() {
+    for (dsl, winner) in [
+        (
+            r#"{"model": {"_or_": [{"class": "toy:ridge", "params": {"feature": 0, "alpha": 1.0}}, {"class": "toy:ridge", "params": {"feature": 1, "alpha": 1.0}}]}}"#,
+            1,
+        ),
+        (
+            r#"{"model": {"class": "toy:ridge", "params": {"feature": 1, "alpha": 1.0}}}"#,
+            0,
+        ),
+    ] {
+        let held = |steps: &str| {
+            let mut recipe = given_folds(false, true);
+            recipe["split_invocation"]["refit_scope"] = json!("holdout_train");
+            recipe["split_invocation"]["fold_set"]["partition_mode"] = json!("resampled");
+            recipe["pipeline"] = serde_json::from_str(steps).unwrap();
+            recipe.to_string()
+        };
+        let (run, _) = search(
+            &held(&format!("[{dsl}]")),
+            ALPHA,
+            &[(winner, 0.1)],
+            f64::INFINITY,
+            &facts(),
+        )
+        .unwrap();
+        assert!(!run.outcome.holdout.as_ref().unwrap().independent_test);
+        // The same fixed pipeline has an independent test: nothing was chosen on it.
+        let fixed =
+            r#"[{"model": {"class": "toy:ridge", "params": {"feature": 1, "alpha": 0.1}}}]"#;
+        let run = train(compile(&held(fixed)).unwrap(), &facts());
+        assert!(run.outcome.holdout.unwrap().independent_test);
+    }
 }

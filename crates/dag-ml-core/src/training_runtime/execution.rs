@@ -625,6 +625,11 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
             })
         })
         .collect();
+    // A search before this training chose its one variant on the folds.
+    let searched = effective_plan
+        .campaign
+        .metadata
+        .contains_key(crate::runtime::HOST_HPO_SELECTION_METADATA_KEY);
     let holdout = effective_plan
         .campaign
         .split_invocation
@@ -636,6 +641,7 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
             .fold_id
             .clone(),
             independent_test: singleton
+                && !searched
                 && !effective_plan
                     .graph_plan
                     .graph
@@ -703,7 +709,9 @@ pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOut
     Ok(outcome)
 }
 
-fn stabilize_training_outcome_for_tcv1(mut outcome: TrainingOutcome) -> Result<TrainingOutcome> {
+pub(crate) fn stabilize_training_outcome_for_tcv1(
+    mut outcome: TrainingOutcome,
+) -> Result<TrainingOutcome> {
     // TCV1 signs the lexical JSON number token, whereas serde first parses a
     // metric into binary64 and may subsequently select a different shortest
     // spelling for that same value. Sign only the fixed point that a strict

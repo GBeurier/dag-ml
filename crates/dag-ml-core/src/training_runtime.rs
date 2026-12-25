@@ -176,7 +176,7 @@ pub struct TrainingOutcome {
     pub node_timings: NodeTimings,
     /// The variants that SELECT compared, with their choices and their time, for
     /// display. Excluded from `outcome_fingerprint`. The trials of a native HPO
-    /// study are in its resume state.
+    /// study are in its resume state, those of a [`crate::StructureSearch`] here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variant_records: Vec<crate::runtime::VariantRecord>,
     /// Present for a `holdout_train` REFIT scope.
@@ -187,9 +187,9 @@ pub struct TrainingOutcome {
 
 /// The single resampled holdout fold of a `holdout_train` REFIT scope. Its
 /// validation score is an independent test score only when nothing was
-/// selected on it: one variant and no tuner or HPO campaign. Otherwise it is
-/// a selection score. The flag does not consider other consumers of the
-/// holdout predictions, such as a calibration fitted on them.
+/// selected on it: one variant and no tuner, HPO campaign or search before it.
+/// Otherwise it is a selection score. The flag does not consider other consumers
+/// of the holdout predictions, such as a calibration fitted on them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HoldoutEvaluation {

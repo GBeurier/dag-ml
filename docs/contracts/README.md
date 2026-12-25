@@ -1042,6 +1042,9 @@ choices without reading IDs such as `sweep:choice2`:
 A choice between pipelines lists the steps of the variant, each with its operator and
 its parameters. A sweep of the canonical form lists the values of the variant, without
 `operator`. `status` is `scored` or `failed`; the error is in `failed_variants`.
+The trials of a tuning search have the same records, in their order, with the steps and
+the tried values, the `score` (mean of the fold scores) and the status `pruned` for a
+trial that the optimiser stopped. The error of a failed trial is in `warnings`.
 `elapsed_ns` is the time of the cross-validation of the variant. The
 `outcome_fingerprint` does not cover the records. They are absent with one variant,
 without scores and for a native HPO study. The results of `run_cv_refit_in_process` and

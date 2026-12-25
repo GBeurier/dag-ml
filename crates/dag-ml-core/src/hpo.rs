@@ -196,7 +196,7 @@ pub enum HpoParameter {
 }
 
 impl HpoParameter {
-    fn name(&self) -> &str {
+    pub fn name(&self) -> &str {
         match self {
             Self::Int { name, .. }
             | Self::Float { name, .. }

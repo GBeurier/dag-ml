@@ -12,6 +12,9 @@ use crate::{
 mod topology;
 pub use topology::{prepare_host_hpo_topology_catalogue, HostHpoTopologyContract};
 
+/// Campaign metadata key of the search that chose the structure of a request.
+pub(crate) const HOST_HPO_SELECTION_METADATA_KEY: &str = "host_hpo_structural_selection";
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostHpoStructuralRecipe {
@@ -484,7 +487,7 @@ pub fn resolve_host_hpo_structural_winner(
         }
     }
     resolved.campaign.metadata.insert(
-        "host_hpo_structural_selection".into(),
+        HOST_HPO_SELECTION_METADATA_KEY.into(),
         serde_json::json!({
             "catalogue_fingerprint": catalogue.catalogue_fingerprint,
             "request_fingerprint": result.request_fingerprint,

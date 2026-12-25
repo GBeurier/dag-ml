@@ -58,7 +58,8 @@ declared folds. They hold no feature or target value.
    parameters, to the owner of the operators before the request is signed. The
    owner can write each number in its declared type, so `4` and `4.0` give one
    request, complete the parameters or refuse the operator.
-   With `tuning`, the request holds every structure.
+   With `tuning`, the request holds every structure, and `StructureSearch` gives
+   the request of the winner.
 6. Every graph input is bound to the attested feature set.
 
 | Element | Value when the recipe does not give it |

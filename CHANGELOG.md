@@ -51,9 +51,17 @@ name the joins of columns any more, and writes a label between quotes.
 
 A training recipe can have `tuning` beside `dsl`: one search over the generated
 pipelines and the numeric parameters of their models, with the names of the Python
-SDK. `compile_training_request_with` checks it. `compile_training_request` and
-`dag-ml-cli compile-training-request` refuse such a recipe: they have no optimiser. A
-recipe without `tuning` keeps its request and its fingerprints.
+SDK. `compile_training_request_with` checks it, and `StructureSearch` runs it with an
+optimiser of the host: the same folds for each trial, the mean of the fold scores, no
+failed or pruned trial in the ranking, the first trial for a tie. The ordinary training
+then fits the winner. `variant_records` has one record for each trial, with its `score`
+and the new status `pruned`, and `diagnostics.tuning` a signed summary.
+`compile_training_request` and `dag-ml-cli compile-training-request` refuse such a
+recipe: they have no optimiser. A recipe without `tuning` keeps its request and its
+fingerprints.
+
+With one fold, a training whose structure was chosen by a search on that fold no longer
+has `holdout.independent_test: true`. The searches of the Python SDK change too.
 
 The CLI and Python executor retain the original fold results used to rank
 variants. Each selected variant continues to refit in its own run context,

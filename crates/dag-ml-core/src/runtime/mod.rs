@@ -86,6 +86,7 @@ mod scoring;
 mod single_holdout;
 mod stacking;
 mod stacking_features;
+mod structure_search;
 mod task;
 
 pub use artifact::*;
@@ -106,6 +107,7 @@ pub use stacking::{
     nested_stacking_campaign_plans, NestedStackingCampaignPlan, NestedStackingOuterScope,
 };
 pub use stacking_features::*;
+pub use structure_search::*;
 pub use task::*;
 
 pub struct BundleReplayExecution<'a> {
@@ -933,6 +935,10 @@ pub struct VariantRecord {
     /// The parameters or the steps that the variant chose.
     pub choices: Vec<VariantChoice>,
     pub status: VariantStatus,
+    /// Mean of the fold scores of a trial. The scores of the variants of a sweep
+    /// are in the score set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<f64>,
     /// DAG-ML's monotonic clock around the cross-validation of the variant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elapsed_ns: Option<u64>,
@@ -941,8 +947,8 @@ pub struct VariantRecord {
 /// Two records of the same variant are equal whatever their time.
 impl PartialEq for VariantRecord {
     fn eq(&self, other: &Self) -> bool {
-        (&self.variant_id, &self.choices, self.status)
-            == (&other.variant_id, &other.choices, other.status)
+        (&self.variant_id, &self.choices, self.status, self.score)
+            == (&other.variant_id, &other.choices, other.status, other.score)
     }
 }
 
@@ -950,8 +956,10 @@ impl PartialEq for VariantRecord {
 #[serde(rename_all = "snake_case")]
 pub enum VariantStatus {
     Scored,
-    /// The error is in [`ScoreSet::failed_variants`].
+    /// The error is in [`ScoreSet::failed_variants`], or in the warnings for a trial.
     Failed,
+    /// A trial that the optimiser stopped before its last fold.
+    Pruned,
 }
 
 /// Values of a parameter sweep, or one step of a chosen pipeline.
@@ -1342,22 +1350,27 @@ where
 /// Name the variant and its choices after the cause of an execution error. A
 /// host can recognize its own errors by their first words, so these stay first.
 fn error_in_variant(
-    mut error: DagMlError,
+    error: DagMlError,
     variant: &VariantPlan,
     plan: &ExecutionPlan,
     models: &[OperatorVariantModel],
 ) -> DagMlError {
+    if variant.choices.is_empty() {
+        return error;
+    }
+    let choices = describe(&readable_choices(variant, plan, models));
+    error_in(
+        error,
+        format_args!("variant `{}` ({choices})", variant.variant_id),
+    )
+}
+
+fn error_in(mut error: DagMlError, place: std::fmt::Arguments<'_>) -> DagMlError {
     if let DagMlError::RuntimeValidation(message) | DagMlError::OperatorFailure { message, .. } =
         &mut error
     {
-        if !variant.choices.is_empty() {
-            *message = format!(
-                "{}\nThis error occurred in variant `{}` ({})",
-                message.trim_end(),
-                variant.variant_id,
-                describe(&readable_choices(variant, plan, models))
-            );
-        }
+        let cause = message.trim_end();
+        *message = format!("{cause}\nThis error occurred in {place}");
     }
     error
 }
@@ -1388,18 +1401,23 @@ fn readable_choices(
         model.active_nodes.get(key)
     });
     for node in &plan.graph_plan.graph.nodes {
-        // A join of columns has no operator.
-        let Some(operator) = &node.operator else {
-            continue;
-        };
         if generated.clone().any(|nodes| nodes.contains(&node.id)) {
-            choices.push(VariantChoice {
-                operator: Some(operator.get("class").unwrap_or(operator).clone()),
-                params: node.params.clone(),
-            });
+            choices.extend(step_choice(node, node.params.clone()));
         }
     }
     choices
+}
+
+/// A join of columns has no operator, and is no choice.
+fn step_choice(
+    node: &crate::graph::NodeSpec,
+    params: BTreeMap<String, serde_json::Value>,
+) -> Option<VariantChoice> {
+    let operator = node.operator.as_ref()?;
+    Some(VariantChoice {
+        operator: Some(operator.get("class").unwrap_or(operator).clone()),
+        params,
+    })
 }
 
 fn describe(choices: &[VariantChoice]) -> String {
@@ -1466,6 +1484,7 @@ impl Comparison {
                 Some(_) => VariantStatus::Scored,
                 None => VariantStatus::Failed,
             },
+            score: None,
             elapsed_ns,
         });
         Ok(result)
@@ -1474,23 +1493,29 @@ impl Comparison {
     /// End the ranking. Without a scored variant the first error is the result:
     /// the caller would refit a variant that nobody chose.
     pub(crate) fn close(self, scored: usize) -> Result<(FailedVariants, Vec<VariantRecord>)> {
-        let failed = self.variants.len();
-        let warning = match self.first_error {
-            None => None,
-            Some(error) if scored == 0 => return Err(error),
-            Some(_) => Some(format!(
-                "{failed} of {} variants failed and {} not in the comparison: {}. The best variant is chosen among the {scored} that worked.",
-                failed + scored,
-                if failed == 1 { "is" } else { "are" },
-                self.descriptions.join("; ")
-            )),
-        };
+        if let Some(error) = self.first_error.filter(|_| scored == 0) {
+            return Err(error);
+        }
+        let total = self.variants.len() + scored;
+        let warning = failure_warning("variant", &self.descriptions, total, scored);
         let failed = FailedVariants {
             variants: self.variants,
             warning,
         };
         Ok((failed, self.records))
     }
+}
+
+/// The sentence for the user when a `kind` of candidate failed.
+fn failure_warning(kind: &str, failures: &[String], total: usize, scored: usize) -> Option<String> {
+    (!failures.is_empty()).then(|| {
+        format!(
+            "{} of {total} {kind}s failed and {} not in the comparison: {}. The best {kind} is chosen among the {scored} that worked.",
+            failures.len(),
+            if failures.len() == 1 { "is" } else { "are" },
+            failures.join("; ")
+        )
+    })
 }
 
 /// Score each variant on its own plan. Selection-only callers discard the live
