@@ -353,6 +353,32 @@ pub(crate) fn validate_oof_cache_namespaces(
     Ok(())
 }
 
+/// The data that the steps before `node` read, when all of them read the same.
+fn shared_ancestor_binding<'a>(
+    plan: &'a ExecutionPlan,
+    identities: &[TrainingDataIdentity],
+    node: &NodeId,
+) -> Option<&'a crate::DataBinding> {
+    let closure = crate::dependency_closure(plan, &BTreeSet::from([node.clone()]));
+    let bindings = closure
+        .iter()
+        .flat_map(|node| &plan.node_plans[node].data_bindings)
+        .collect::<Vec<_>>();
+    let contents = bindings
+        .iter()
+        .map(|binding| {
+            let key = data_binding_requirement_key(&binding.node_id, &binding.input_name);
+            let identity = identities.iter().find(|item| item.requirement_key == key)?;
+            Some((
+                &identity.data_content_fingerprint,
+                &identity.target_content_fingerprint,
+                &identity.relation_fingerprint,
+            ))
+        })
+        .collect::<Option<BTreeSet<_>>>()?;
+    bindings.first().copied().filter(|_| contents.len() == 1)
+}
+
 fn oof_cache_namespace_fingerprints(
     plan: &ExecutionPlan,
     data_identities: &[TrainingDataIdentity],
@@ -380,12 +406,15 @@ fn oof_cache_namespace_fingerprints(
                 record.cache_id, requirement.consumer_node
             ))
         })?;
+    let shared = shared_ancestor_binding(plan, data_identities, &producer_plan.node_id);
     let identity_binding = match (
         producer_plan.data_bindings.as_slice(),
         consumer_plan.data_bindings.as_slice(),
     ) {
         ([binding], _) => binding,
         ([], [binding]) => binding,
+        // Both models read the output of earlier steps.
+        ([], []) if shared.is_some() => shared.expect("checked by the guard"),
         (producer_bindings, consumer_bindings) => {
             let producer_count = producer_bindings.len();
             let consumer_count = consumer_bindings.len();

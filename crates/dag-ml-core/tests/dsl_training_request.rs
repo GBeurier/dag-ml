@@ -1631,6 +1631,20 @@ const STACK: &str = r#"[
 ]"#;
 
 #[test]
+fn a_stack_reads_the_features_of_the_steps_before_it() {
+    let dsl = STACK.replacen('[', r#"["toy:scale", "#, 1);
+    let run = train(compile(&dsl).unwrap(), &facts());
+    let folds = alternating();
+    let first = expected_oof(&config(true, 0, 0.0), &folds);
+    let second = expected_oof(&config(true, 1, 0.0), &folds);
+    let stacked = first.iter().map(|(id, value)| {
+        let value = (value + second[id]) / 2.0;
+        (id.clone(), value)
+    });
+    assert_same_oof(&run.oof(0), &stacked.collect());
+}
+
+#[test]
 fn a_stacked_survivor_competes_with_a_single_model() {
     let request = compile(
         r#"[{"_or_": [

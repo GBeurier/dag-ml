@@ -331,6 +331,10 @@ The compatibility DSL now keeps `params` written beside `split` and a
 `fold_set` written inside it. Both were dropped, so the host used its default
 number of folds. Contradictory values are refused.
 
+A stack, or a residual model, that follows a shared step such as SNV or a scaling
+trains with a signed request. The prediction cache found no data for its models and
+stopped the run after the cross-validation.
+
 ### Standalone regression predictions
 
 The typed standalone prediction record preserves sample labels, target order
