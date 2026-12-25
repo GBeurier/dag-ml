@@ -1169,13 +1169,30 @@ pub(crate) fn residual_fusion_learner(node: &NodeSpec) -> Option<&str> {
     node.metadata.get("residual_fusion_for")?.as_str()
 }
 
-/// A model, or the fusion that ends a residual model.
+/// The metadata column of the merge that ends a recipe with one model for each
+/// group: the merge joins their predictions and fits nothing.
+pub const GROUP_MODELS_METADATA_KEY: &str = "group_models";
+
+/// A model, or the node that ends a residual model or the models of the groups.
 pub(crate) fn is_terminal_kind(node: &NodeSpec) -> bool {
-    node.kind == NodeKind::Model || residual_fusion_learner(node).is_some()
+    node.kind == NodeKind::Model
+        || residual_fusion_learner(node).is_some()
+        || node.metadata.contains_key(GROUP_MODELS_METADATA_KEY)
 }
 
-/// The prediction port of a terminal node, `requested` when it has several. A
-/// model and the fusion of a residual model name theirs differently.
+/// The fitted nodes whose predictions `node` gives: itself, the learner of a
+/// residual model, or the models of the groups.
+pub(crate) fn terminal_learners<'a>(graph: &'a GraphSpec, node: &'a NodeSpec) -> Vec<&'a str> {
+    if node.metadata.contains_key(GROUP_MODELS_METADATA_KEY) {
+        let edges = graph.edges.iter();
+        let edges = edges.filter(|edge| edge.target.node_id == node.id);
+        return edges.map(|edge| edge.source.node_id.as_str()).collect();
+    }
+    vec![residual_fusion_learner(node).unwrap_or(node.id.as_str())]
+}
+
+/// The prediction port of a terminal node, `requested` when it has several. The
+/// models and the nodes that join predictions name theirs differently.
 pub(crate) fn terminal_port<'a>(node: &'a NodeSpec, requested: &'a str) -> &'a str {
     let outputs = node.ports.outputs.iter();
     let mut ports = outputs.filter(|port| port.kind == PortKind::Prediction);

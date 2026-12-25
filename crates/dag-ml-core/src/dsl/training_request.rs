@@ -939,6 +939,27 @@ fn lower_survivor(
             learner.inner_cv = Some(residual_inner_cv(data)?);
         }
     }
+    if let Some((column, merge, prefix_is_plain)) = group_models_mut(&mut spec.steps) {
+        let refused = if data.task == TrainingTask::Classification {
+            "one model for each group predicts a regression target; for classes, put one model after {\"merge\": \"features\"}"
+        } else if tuning.is_some() || finetune.is_some() {
+            "one model for each group has no search; write the parameters of the model"
+        } else if !prefix_is_plain {
+            "a recipe with one model for each group has no other model before its branch"
+        } else {
+            ""
+        };
+        if !refused.is_empty() {
+            return Err(refuse(path, &column, refused));
+        }
+        let partition = serde_json::json!("final_and_test");
+        let metadata = &mut merge.metadata;
+        metadata.insert("refit_prediction_partition".into(), partition);
+        metadata.insert(
+            crate::training::GROUP_MODELS_METADATA_KEY.into(),
+            column.into(),
+        );
+    }
     refuse_unsupported_steps(&spec.steps, path)?;
     refuse_other_groups(&spec.steps, data, path)?;
     if let Some((path, finetune)) = &finetune {
@@ -1213,10 +1234,11 @@ fn refuse_unsupported_steps(steps: &[PipelineDslStep], path: &str) -> Result<()>
                 }
                 let admitted = step.mode == PipelineDslBranchMode::Duplication
                     || routes_marked_rows(steps, index)
-                    || routes_metadata_rows(steps, index);
+                    || routes_metadata_rows(steps, index)
+                    || (index + 2 == steps.len() && group_models_column(steps, index).is_some());
                 (!admitted).then_some((
                     "mode",
-                    "only duplication branches read the single bound feature set, or a by_tag branch between its tag step and a concat merge, with one chain of transforms for the tag `kept` then one for `flagged`, or a by_metadata branch before a concat merge, with one chain of transforms for each group of one column",
+                    "only duplication branches read the single bound feature set, or a by_tag branch between its tag step and a concat merge, with one chain of transforms for the tag `kept` then one for `flagged`, or a by_metadata branch before a concat merge, with one chain of transforms for each group of one column, or with one model at the end of each chain and the merge as the last step",
                 ))
             }
             PipelineDslStep::Sequential(step) => {
@@ -1309,6 +1331,64 @@ fn refuse_other_groups(
     Ok(())
 }
 
+/// Before any fit: a group without a training row in a fold has no model there, and
+/// a model of another group would invent its predictions.
+pub(crate) fn refuse_unfitted_groups(
+    request: &TrainingRequest,
+    relations: &SampleRelationSet,
+) -> Result<()> {
+    let split = request.campaign.split_invocation.as_ref();
+    let folds = split.and_then(|split| split.fold_set.as_ref());
+    let folds = folds.map_or(&[][..], |set| &set.folds);
+    let (graph, key) = (&request.graph, crate::training::GROUP_MODELS_METADATA_KEY);
+    for merge in &graph.nodes {
+        let Some(column) = merge.metadata.get(key).and_then(|column| column.as_str()) else {
+            continue;
+        };
+        let mut unfitted = Vec::new();
+        for model in crate::training::terminal_learners(graph, merge) {
+            let node = graph.nodes.iter().find(|node| node.id.as_str() == model);
+            let view = node.and_then(|node| node.metadata.get("dsl_branch_view_plan"));
+            let group = view.map_or(&serde_json::Value::Null, |view| {
+                &view["selector"]["metadata"][column]
+            });
+            let records = relations.records.iter();
+            let records = records.filter(|record| record.metadata.get(column) == Some(group));
+            let rows = records.map(|record| &record.sample_id);
+            let rows = rows.collect::<BTreeSet<_>>();
+            let count = |ids: &[SampleId]| ids.iter().filter(|id| rows.contains(id)).count();
+            let absent = folds
+                .iter()
+                .filter(|fold| count(&fold.train_sample_ids) == 0);
+            let absent = absent.map(|fold| {
+                let rows = count(&fold.validation_sample_ids);
+                let s = if rows == 1 { "" } else { "s" };
+                format!("{}: {rows} validation row{s}", fold.fold_id)
+            });
+            let absent = absent.collect::<Vec<_>>();
+            let verb = match absent.len() {
+                0 => continue,
+                1 => "fold has",
+                _ => "folds have",
+            };
+            unfitted.push(format!(
+                "{} {verb} no training row for '{}' ({})",
+                absent.len(),
+                group.as_str().unwrap_or_default(),
+                absent.join(", ")
+            ));
+        }
+        if !unfitted.is_empty() {
+            let detail = format!(
+                "the branch by '{column}' fits one model for each group, and {}. Use folds that keep each group in training, or put one model after the merge.",
+                unfitted.join(", ")
+            );
+            return Err(refuse(merge.id.as_str(), column, detail));
+        }
+    }
+    Ok(())
+}
+
 /// A filter that chooses the branch of a row must do it again for new rows: from
 /// X alone, with a stored state.
 fn refuse_unroutable_filters(graph: &GraphSpec, registry: &ControllerRegistry) -> Result<()> {
@@ -1367,6 +1447,28 @@ fn residual_learner_mut(
     }
 }
 
+/// The column and the merge of the models of the groups that end the steps, and
+/// whether no other model precedes their branch.
+fn group_models_mut(
+    steps: &mut [PipelineDslStep],
+) -> Option<(String, &mut PipelineDslMergeStep, bool)> {
+    let column = steps.len().checked_sub(2);
+    let column = column.and_then(|index| group_models_column(steps, index));
+    let has_model = |steps: &[PipelineDslStep]| steps.iter().any(step_has_prediction);
+    let (last, prefix) = steps.split_last_mut()?;
+    match last {
+        PipelineDslStep::Merge(merge) => {
+            let (_, prefix) = prefix.split_last()?;
+            Some((column?, merge, !has_model(prefix)))
+        }
+        PipelineDslStep::Sequential(step) => {
+            let (column, merge, plain) = group_models_mut(&mut step.steps)?;
+            Some((column, merge, plain && !has_model(prefix)))
+        }
+        _ => None,
+    }
+}
+
 fn prepares_only(steps: &[PipelineDslStep]) -> bool {
     steps.iter().all(|step| match step {
         PipelineDslStep::Transform(_)
@@ -1400,9 +1502,9 @@ fn residual_inner_cv(data: &TrainingDataFacts) -> Result<NestedCvSpec> {
     })?)
 }
 
-/// The one model, or fusion of a residual model, that ends the graph. Every node
-/// feeds a sink, so a single sink also proves that no step is left out of the
-/// predictor.
+/// The one model, fusion of a residual model or join of the models of the groups
+/// that ends the graph. Every node feeds a sink, so a single sink also proves that
+/// no step is left out of the predictor.
 fn terminal_model<'a>(graph: &'a GraphSpec, path: &str) -> Result<&'a NodeSpec> {
     let sources = graph
         .edges
@@ -1519,6 +1621,7 @@ fn step_metadata_mut<'a>(
     steps.iter_mut().find_map(|step| match step {
         PipelineDslStep::Model(step) if &step.id == id => Some(&mut step.metadata),
         PipelineDslStep::MergeModel(step) if &step.id == id => Some(&mut step.metadata),
+        PipelineDslStep::Merge(step) if &step.id == id => Some(&mut step.metadata),
         PipelineDslStep::Sequential(step) => step_metadata_mut(&mut step.steps, id),
         PipelineDslStep::Branch(step) => step
             .branches

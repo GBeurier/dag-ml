@@ -380,6 +380,11 @@ impl RuntimeController for Operator {
                     task.data_views.keys()
                 )
             });
+            // The model of a group fits and predicts the rows of its group only.
+            let group = self.lab.groups.get(&node.node_id);
+            let own = |id: &SampleId| group.is_none_or(|group| group.contains(id));
+            fit.retain(own);
+            assert!(!fit.is_empty(), "`{}` has nothing to fit", node.node_id);
             let y = match &task.residual_targets {
                 None => self.lab.targets(),
                 Some(residual) => {
@@ -414,11 +419,12 @@ impl RuntimeController for Operator {
                     .unwrap()
                     .insert(node.node_id.to_string(), line);
             }
-            let predicted_ids = if task.phase == Phase::FitCv {
+            let mut predicted_ids = if task.phase == Phase::FitCv {
                 ids("data:x:validation").expect("validation view")
             } else {
                 fit.clone()
             };
+            predicted_ids.retain(own);
             let values = predicted_ids
                 .iter()
                 .map(|id| vec![line.predict(&rows[id])])
@@ -434,6 +440,9 @@ impl RuntimeController for Operator {
                 owner_controller: self.id.clone(),
             },
         );
+        if predicted_ids.is_empty() {
+            return Ok(result);
+        }
         result.predictions.push(PredictionBlock {
             prediction_id: Some(format!(
                 "prediction:{}:{}:{}",
@@ -724,7 +733,15 @@ impl Run {
                 .unwrap()
                 .oof_averages
         };
-        let terminal = averages.last().unwrap();
+        // A model whose group comes late in the folds is after the join.
+        let joins = |id: &NodeId| {
+            let mut nodes = self.request.graph.nodes.iter();
+            let node = nodes.find(|node| &node.id == id).unwrap();
+            node.metadata.contains_key(GROUP_MODELS_METADATA_KEY)
+        };
+        let mut joined = averages.iter();
+        let joined = joined.find(|average| joins(&average.predictions.producer_node));
+        let terminal = joined.or(averages.last()).unwrap();
         terminal
             .predictions
             .unit_ids
@@ -3176,7 +3193,7 @@ fn a_branch_by_metadata_that_cannot_place_every_row_is_refused() {
         (
             list.clone(),
             r#""predictions""#,
-            "one model for each group is not supported",
+            "With one model for each group",
         ),
         (
             by_site(r#"[{"_or_": ["toy:scale", "toy:scale"]}]"#),
@@ -3236,6 +3253,247 @@ fn a_branch_by_metadata_that_cannot_place_every_row_is_refused() {
         let expected = "no training partition for prediction sample `t0`";
         assert!(error.to_string().contains(expected), "{error}");
     }
+}
+
+/// One model for each group: transforms and a model in the list, and nothing after
+/// the merge.
+fn group_models(steps: &str) -> String {
+    let ridge = r#"{"model": {"class": "toy:ridge", "params": {"alpha": 0.5}}}"#;
+    format!(
+        r#"[{}, {{"merge": "concat"}}]"#,
+        by_site(&format!("[{steps}{ridge}]"))
+    )
+}
+
+/// Folds that keep each group of `SITES` in training. The last one validates no row
+/// of `Lot é`, the first one none of `A 1`.
+const KEPT: [FoldRows; 3] = [
+    (&[2, 3, 4, 5, 6, 7], &[0, 1]),
+    (&[0, 1, 3, 5, 6, 7], &[2, 4]),
+    (&[0, 1, 2, 4], &[3, 5, 6, 7]),
+];
+
+fn site_folds(folds: &[FoldRows], values: [&str; 8]) -> TrainingDataFacts {
+    let mut facts = declaring(folds);
+    let sites = sites(values);
+    facts.relations = sites.relations;
+    facts.envelope = sites.envelope;
+    facts
+}
+
+/// The predictions for `new`, each row by the model of its group.
+fn by_group(train: &[SampleId], new: &[SampleId], scaled: bool) -> BTreeMap<SampleId, f64> {
+    let site = |id: &SampleId| SITES[id.as_str()[1..].parse::<usize>().unwrap()];
+    let predict = |id: &SampleId| {
+        let own = train.iter().filter(|row| site(row) == site(id)).cloned();
+        let own = own.collect::<Vec<_>>();
+        let rows = match scaled {
+            true => scale(&features(), &own),
+            false => features(),
+        };
+        Line::fit(&rows, &own, 1, 0.5).predict(&rows[id])
+    };
+    new.iter().map(|id| (id.clone(), predict(id))).collect()
+}
+
+/// Each fold and the refit fit one model for each group. The scores are those of the
+/// joined predictions, and every row is predicted once by the model of its group.
+#[test]
+fn one_model_for_each_group_predicts_the_rows_of_its_group() {
+    let facts = site_folds(&KEPT, SITES);
+    for (steps, scaled) in [("", false), (r#""toy:scale", "#, true)] {
+        let run = train(compile_sites(&group_models(steps), &facts).unwrap(), &facts);
+        let mut expected = BTreeMap::new();
+        for (train, validation) in materialized_folds(&run.request) {
+            expected.extend(by_group(&train, &validation, scaled));
+        }
+        assert_eq!(expected.len(), 8);
+        assert_same_oof(&run.oof(0), &expected);
+
+        let [output] = run.outcome.outputs.as_slice() else {
+            panic!("one output");
+        };
+        let merge = run.request.graph.nodes.iter();
+        let merge = merge.filter(|node| node.kind == NodeKind::PredictionJoin);
+        let merge = merge.collect::<Vec<_>>();
+        assert_eq!(merge.len(), 1);
+        assert_eq!(merge[0].metadata[GROUP_MODELS_METADATA_KEY], "site");
+        assert_eq!(output.binding.node_id, merge[0].id);
+        let rows = features().into_keys().collect::<Vec<_>>();
+        let [block] = output.predictions.as_slice() else {
+            panic!("one block of final predictions");
+        };
+        let values = block.values.iter().map(|row| row[0]);
+        let last = block.sample_ids.iter().cloned().zip(values);
+        assert_eq!(block.sample_ids.len(), 8);
+        assert_same_oof(&last.collect(), &by_group(&rows, &rows, scaled));
+        assert_eq!(run.outcome.execution_bundle.refit_artifacts.len(), 3);
+
+        // The score of the comparison is the one of the join, over the eight rows.
+        let reports = &run.outcome.score_set.reports;
+        let average = reports.iter().find(|report| {
+            report.producer_node == merge[0].id
+                && report.partition == PredictionPartition::Validation
+                && report
+                    .fold_id
+                    .as_ref()
+                    .is_some_and(|id| id.as_str() == "avg")
+        });
+        assert_close(average.unwrap().metrics["rmse"], rmse(&expected));
+    }
+}
+
+/// One group is the whole population, and a recipe with group models competes with
+/// another one on the same rows.
+#[test]
+fn group_models_compete_with_a_single_model() {
+    let facts = site_folds(&KEPT, SITES);
+    let ridge = r#"{"model": {"class": "toy:ridge", "params": {"alpha": 0.5}}}"#;
+    let groups = group_models("");
+    let dsl = format!(r#"[{{"_or_": [{groups}, [{ridge}]]}}]"#);
+    let run = train(compile_sites(&dsl, &facts).unwrap(), &facts);
+    let folds = materialized_folds(&run.request);
+    let joined = folds
+        .iter()
+        .flat_map(|(train, held)| by_group(train, held, false))
+        .collect();
+    let single = expected_oof(&config(false, 1, 0.5), &folds);
+    assert_same_oof(&run.oof(0), &joined);
+    assert_same_oof(&run.oof(1), &single);
+    let scores = run.scores();
+    let score = |ordinal: usize| scores[run.variants()[ordinal].as_str()];
+    assert_close(score(0), rmse(&joined));
+    assert_close(score(1), rmse(&single));
+
+    let facts = sites(["A"; 8]);
+    let run = train(compile_sites(&groups, &facts).unwrap(), &facts);
+    let plain = expected_oof(&config(false, 1, 0.5), &alternating());
+    assert_same_oof(&run.oof(0), &plain);
+}
+
+/// A model of another group would invent the predictions, so nothing is fitted.
+#[test]
+fn a_group_without_a_training_row_in_a_fold_is_refused_before_the_fits() {
+    let refused = |dsl: &str, facts: &TrainingDataFacts, expected: &str| {
+        let request = compile_sites(dsl, facts).unwrap();
+        match try_train(request, facts).map(|run| run.outcome.outcome_id) {
+            Err(DagMlError::TrainingRecipeRefused(refusal)) => {
+                assert_eq!(refusal.key, "site");
+                assert_eq!(refusal.detail, expected);
+            }
+            other => panic!("{dsl}: {other:?}"),
+        }
+    };
+    let text = |folds: &str| {
+        format!("the branch by 'site' fits one model for each group, and {folds}. Use folds that keep each group in training, or put one model after the merge.")
+    };
+    let models = group_models("");
+    // The default folds alternate: rows 0 and 4 are all those of `Lot é`.
+    let one = "1 fold has no training row for 'Lot é' (fold0: 2 validation rows)";
+    refused(&models, &sites(SITES), &text(one));
+    // Declared folds; row 5 is in no validation, and `C` in no training row of two folds.
+    let values = ["A", "A", "B", "B", "A", "B", "C", "A"];
+    let folds: [FoldRows; 3] = [
+        (&[0, 1, 2, 5], &[3, 6]),
+        (&[3, 4, 7, 5], &[0, 1, 2]),
+        (&[0, 1, 4, 6], &[2, 3, 7]),
+    ];
+    refused(&models, &site_folds(&folds, values), &text("1 fold has no training row for 'B' (fold:declared:2: 2 validation rows), 2 folds have no training row for 'C' (fold:declared:0: 1 validation row, fold:declared:1: 0 validation rows)"));
+    // The folds of a splitter.
+    let split = models.replacen(
+        '[',
+        r#"[{"split": {"class": "toy:blocks", "params": {"block": 2}}}, "#,
+        1,
+    );
+    refused(
+        &split,
+        &sites(["A", "A", "B", "C", "B", "C", "B", "C"]),
+        &text("1 fold has no training row for 'A' (fold:split:campaign:0: 2 validation rows)"),
+    );
+}
+
+#[test]
+fn group_models_that_cannot_run_are_refused() {
+    let ridge = r#"{"model": "toy:ridge"}"#;
+    let merge = r#"{"merge": "concat"}"#;
+    let one = by_site(&format!("[{ridge}]"));
+    let guide = "write one list with one model at its end";
+    let facts = site_folds(&KEPT, SITES);
+    for (steps, reason) in [
+        (one.clone(), "just after it"),
+        (format!(r#"{one}, {{"merge": "features"}}"#), guide),
+        (
+            format!(r#"{one}, {{"merge": "predictions"}}"#),
+            "With one model for each group",
+        ),
+        (format!("{one}, {merge}, {ridge}"), guide),
+        (format!("[{one}, {merge}], {ridge}"), "steps"),
+        (
+            format!("{}, {merge}", by_site(&format!("[{ridge}, {ridge}]"))),
+            guide,
+        ),
+        (
+            format!(
+                r#"{}, {merge}"#,
+                by_site(&format!(r#"[{ridge}, "toy:scale"]"#))
+            ),
+            guide,
+        ),
+        (
+            format!(
+                "{}, {merge}",
+                by_site(&format!(
+                    r#"{{"A 1": [{ridge}], "B": [{ridge}], "Lot é": [{ridge}]}}"#
+                ))
+            ),
+            guide,
+        ),
+        (
+            format!(
+                "{}, {merge}",
+                by_site(&format!(r#"[{{"_or_": [{ridge}, {ridge}]}}]"#))
+            ),
+            "holds no choice",
+        ),
+        (
+            format!(
+                "{}, {merge}",
+                by_site(
+                    r#"[{"model": "toy:ridge", "finetune_params": {"engine": "n4m", "model_params": {"alpha": [0.1, 1.0]}}}]"#
+                )
+            ),
+            "has no search",
+        ),
+        (format!("{ridge}, {one}, {merge}"), "no other model before"),
+        (
+            format!(
+                "{}, {merge}",
+                one.replace(r#""steps""#, r#""min_samples": 3, "steps""#)
+            ),
+            "`min_samples`",
+        ),
+    ] {
+        let error = compile_sites(&format!("[{steps}]"), &facts).unwrap_err();
+        assert!(error.to_string().contains(reason), "{steps}: {error}");
+    }
+
+    let models = group_models("");
+    let tuned = format!(
+        r#"{{"schema":"dag-ml.pipeline-dsl.v1","dsl":{models},"tuning":{{"engine":"n4m","n_trials":2,"space":{{"model.alpha":[0.1,1.0]}}}}}}"#
+    );
+    let tuned = DslTrainingRecipe::from_json(&tuned).unwrap();
+    let tuned =
+        compile_training_request_with(&tuned, &residual_manifests(), &facts, &mut |_| Ok(()));
+    let tuned = tuned.unwrap_err();
+    assert!(tuned.to_string().contains("has no search"), "{tuned}");
+
+    let mut facts = facts;
+    facts.task = TrainingTask::Classification;
+    let error = compile_sites(&models, &facts).unwrap_err();
+    assert!(
+        error.to_string().contains("predicts a regression target"),
+        "{error}"
+    );
 }
 
 /// The first two fingerprints were written before the branches by filter and by

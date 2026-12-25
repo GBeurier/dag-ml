@@ -311,8 +311,13 @@ selector `{"metadata": {"site": "<text>"}}`; the host reads it to route the rows
 
 `compile_training_request` accepts these branches, also before a residual model. It
 refuses a column that the training rows do not have, a row without a value, a held-out
-row of another group, a choice inside the branch, and a branch without its merge: one
-model for each group is not supported here.
+row of another group, a choice inside the branch, and a branch without its merge.
+
+With a model at the end of the one list and `merge: "concat"` as the last step, each
+group has its own model, and the joined predictions, each row once, give the scores and
+the output. `execute_training` refuses, before any fit, folds where a group has no
+training row. Classification, a search and an object with one model for each name are
+refused.
 
 Two values that give the same identifier, such as `Site A` and `Site-A`, are now two
 branches with a short hash in their names. They used to stop the fan-out. The other

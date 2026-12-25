@@ -631,14 +631,14 @@ impl TrainingOutcome {
             })
             .filter_map(|entry| entry.node_id.clone())
             .collect::<BTreeSet<_>>();
-        let nodes = &self.effective_plan.graph_plan.graph.nodes;
+        let graph = &self.effective_plan.graph_plan.graph;
         if self.outputs.iter().any(|output| {
-            // The fusion of a residual model fits nothing: its learner does.
-            let output = &output.binding.node_id;
-            let node = nodes.iter().find(|node| node.id == *output);
-            let learner = node.and_then(crate::training::residual_fusion_learner);
-            let fitted = learner.unwrap_or(output.as_str());
-            !base_fit_nodes.iter().any(|node| node.as_str() == fitted)
+            // A node that joins predictions fits nothing: the models that it reads do.
+            let mut nodes = graph.nodes.iter();
+            let node = nodes.find(|node| node.id == output.binding.node_id);
+            let learners = node.map(|node| crate::training::terminal_learners(graph, node));
+            let fitted = |id: &&str| base_fit_nodes.iter().any(|node| node.as_str() == *id);
+            !learners.is_some_and(|ids| !ids.is_empty() && ids.iter().all(fitted))
         }) {
             return contract_error("training outcome output node has no fitting influence");
         }
