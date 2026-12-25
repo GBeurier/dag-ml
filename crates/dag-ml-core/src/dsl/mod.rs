@@ -45,6 +45,7 @@ mod compiler;
 mod fanout;
 mod finetune;
 mod generation;
+mod keywords;
 mod training_request;
 mod training_stack;
 mod tuning;
@@ -60,6 +61,7 @@ pub use compat_exclude::*;
 pub use compiler::*;
 pub use fanout::*;
 pub use finetune::DslFinetuneOptions;
+pub use keywords::{recipe_keywords, RecipeKeyword};
 pub use training_request::*;
 pub(crate) use training_stack::refuse_unstackable_folds;
 pub use tuning::*;
@@ -80,6 +82,8 @@ pub(crate) use alias::*;
 pub(crate) use compat::*;
 pub(crate) use compat_branch::*;
 pub(crate) use compat_helpers::*;
+#[cfg(test)]
+pub(crate) use compat_residual::RESIDUAL_KEYS;
 pub(crate) use finetune::{refusal_detail, refuse_finetune};
 pub(crate) use generation::*;
 

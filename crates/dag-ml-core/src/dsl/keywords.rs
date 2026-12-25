@@ -1,0 +1,204 @@
+//! The published list of the words that a recipe can hold.
+
+use super::*;
+
+/// One word of the recipe language, for a reader or an editor.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct RecipeKeyword {
+    pub name: &'static str,
+    /// Where the word is written: `recipe`, `step`, `component`, `generator`, or
+    /// `<name> option` beside or inside the word of that name.
+    pub place: &'static str,
+    /// `supported`: a training recipe runs it. `alias`: another spelling, named in the text.
+    /// `plan`: the graph compiler reads it, and a training recipe refuses it.
+    pub status: &'static str,
+    pub text: &'static str,
+}
+
+/// Every word of the recipe language, by place, in the order of the documentation.
+pub fn recipe_keywords() -> Vec<RecipeKeyword> {
+    let row = |line: &'static str| {
+        let mut cells = line.splitn(4, '|').map(str::trim);
+        let mut cell = || cells.next().unwrap_or_default();
+        RecipeKeyword {
+            name: cell(),
+            place: cell(),
+            status: cell(),
+            text: cell(),
+        }
+    };
+    KEYWORDS.trim().lines().map(row).collect()
+}
+
+const KEYWORDS: &str = "
+pipeline | recipe | supported | The list of steps, in the order they run.
+steps | recipe | alias | Same as `pipeline`.
+name | recipe | supported | A label for the reader.
+id | recipe | supported | The ID of the graph.
+metadata | recipe | supported | Free data, kept with the graph.
+root_seed | recipe | supported | The seed of the run.
+split_invocation | recipe | supported | The split of the rows, instead of a `split` step.
+inner_cv | recipe | supported | The inner folds of the models that learn from predictions.
+leakage_policy | recipe | supported | Which rows must stay in one fold.
+aggregation_policy | recipe | supported | How the predictions of repetitions become one.
+input | recipe | supported | The ports that receive the data.
+output | recipe | supported | The ports that give the predictions.
+campaign_id | recipe | supported | The ID of the campaign.
+campaign_metadata | recipe | supported | Free data, kept with the campaign.
+data_bindings | recipe | plan | The data of each input. A training recipe reads them from the data.
+generation_strategy | recipe | plan | How the dimensions of a search combine.
+generation_dimensions | recipe | plan | The dimensions of a search.
+generation_constraints | recipe | plan | The excluded combinations of the dimensions.
+max_variants | recipe | plan | The largest number of variants.
+preprocessing | step | supported | Transform the features.
+processing | step | alias | Same as `preprocessing`.
+transform | step | alias | Same as `preprocessing`.
+y_processing | step | supported | Transform the target. The predictions come back in its unit.
+y_transform | step | alias | Same as `y_processing`.
+split | step | supported | Choose the rows of each fold.
+tag | step | supported | Mark rows and keep them.
+exclude | step | supported | Remove the marked rows from the training.
+filter | step | supported | Remove rows with one filter.
+sample_filter | step | supported | Remove rows with one filter.
+sample_augmentation | step | supported | Add changed copies of the training rows.
+feature_augmentation | step | supported | Add transformed views of the features.
+augmentation | step | supported | Add copies with an operator that changes rows and features.
+concat_transform | step | supported | Join the features of several transforms.
+branch | step | supported | Run several lists of steps, on all rows or on groups of rows.
+merge | step | supported | Join the features, predictions or rows of the branches.
+model | step | supported | Learn to predict the target.
+residual | step | supported | Learn what a first model misses.
+sources | step | supported | The names of the data sources, which must be those of the data.
+chart | step | supported | Draw, with a controller of the host.
+step | step | supported | Hold a named step, with `name` beside it.
+kind | step | supported | The kind of a step in the canonical form.
+data_generation | step | plan | Create rows with a controller of the host.
+generation | step | alias | Same as `data_generation`.
+tuner | step | plan | Search with a controller of the host. A training recipe uses `finetune_params`.
+finetune | step | alias | Same as `tuner`.
+class | component | supported | The name of an operator.
+function | component | supported | The name of a function that gives an operator.
+ref | component | supported | The ID of an operator in the catalogue.
+type | component | alias | Same as `class`.
+params | component | supported | The parameters of the operator.
+name | step option | supported | A label for the step.
+id | step option | supported | The ID of the node.
+metadata | step option | supported | Free data, kept with the node.
+params | step option | supported | The parameters of the operator of the step.
+finetune_params | step option | supported | Search the parameters of the model inside each training fold.
+train_params | step option | supported | The parameters of the training.
+inner_cv | step option | supported | The inner folds of a model that learns from predictions.
+seed_label | step option | supported | The name of the random stream of the step.
+representation | step option | supported | The representation that the step gives.
+shape | step option | supported | How the step changes rows and features.
+policy | step option | supported | The rows that an augmentation changes.
+tuning | step option | plan | A search in the canonical form. A training recipe uses `finetune_params`.
+model_input | step option | plan | The named inputs of a model.
+variants | step option | plan | Alternatives in the canonical form. A training recipe uses generators.
+generators | step option | plan | Parameter lists in the canonical form. A training recipe uses generators.
+_comment | step option | supported | A remark. It changes nothing.
+comment | step option | supported | A remark. It changes nothing.
+description | step option | supported | A remark. It changes nothing.
+by_tag | branch option | supported | One list of steps for the marked rows, one for the others.
+by_filter | branch option | supported | One list of steps for the rows that a filter keeps, one for the others.
+by_metadata | branch option | supported | One list of steps for each group of a column.
+by_source | branch option | plan | One list of steps for each data source.
+base | residual option | supported | The first model.
+learner | residual option | supported | The model of what the first one misses.
+lam | residual option | supported | The weight of the learner. Default 1.
+gate | residual option | supported | Whether the learner is used: `auto`, false or a number.
+rli_threshold | residual option | supported | The limit of the gate `auto`.
+train_params | residual option | supported | The parameters of the training.
+name | residual option | supported | A label for the step.
+engine | finetune_params option | supported | The optimizer. `n4m` runs in every language.
+sampler | finetune_params option | supported | How the next trial is chosen. Default `tpe`.
+pruner | finetune_params option | supported | How a poor trial is stopped early.
+seed | finetune_params option | supported | The seed of the search. Default 0.
+metric | finetune_params option | supported | The score of a trial. Default: that of the task.
+direction | finetune_params option | supported | `minimize` or `maximize`.
+n_trials | finetune_params option | supported | The number of trials.
+approach | finetune_params option | supported | `grouped`: every trial uses all inner folds.
+eval_mode | finetune_params option | supported | Join the scores of the inner folds: `mean` or `best`.
+model_params | finetune_params option | supported | The searched parameters, each a list or a range.
+_or_ | generator | supported | One of several choices.
+_range_ | generator | supported | Numbers with a fixed step, end included: `[from, to, step]`.
+_log_range_ | generator | supported | Numbers with a fixed ratio: `[from, to, num]`.
+_sample_ | generator | supported | Random numbers or draws from a list.
+_grid_ | generator | supported | Every combination of the values of several parameters.
+_zip_ | generator | supported | The values of several parameters, taken by position.
+_chain_ | generator | supported | Choices in a fixed order. `count` keeps the first ones.
+_cartesian_ | generator | supported | One choice at each stage of a list.
+pick | generator option | supported | Sets of choices, of one size or `[min, max]`.
+arrange | generator option | supported | Ordered sets of choices, of one size or `[min, max]`.
+then_pick | generator option | supported | Sets of the results of `pick` or `arrange`.
+then_arrange | generator option | supported | Ordered sets of the results of `pick` or `arrange`.
+count | generator option | supported | The largest number of results, drawn at random.
+_seed_ | generator option | supported | The seed of this generator. It wins over the seed of the run.
+_weights_ | generator option | supported | The weight of each choice in the draw of `count`.
+_mutex_ | generator option | supported | Choices that never appear together.
+_requires_ | generator option | supported | The first choice needs the others of its group.
+_exclude_ | generator option | supported | Sets of choices to leave out.
+_tags_ | generator option | supported | Words for the reader. They change nothing.
+_metadata_ | generator option | supported | Free data for the reader. It changes nothing.
+param | generator option | supported | The parameter that a generator beside an operator gives.
+_preset_ | generator option | supported | The name of a stored part of a recipe, replaced before the expansion.
+";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(place: &str) -> BTreeSet<&'static str> {
+        let keywords = recipe_keywords().into_iter();
+        let found = keywords.filter(|keyword| keyword.place == place);
+        found.map(|keyword| keyword.name).collect()
+    }
+
+    fn set(names: &[&'static str]) -> BTreeSet<&'static str> {
+        names.iter().copied().collect()
+    }
+
+    /// The list names exactly the words that the code reads.
+    #[test]
+    fn the_list_is_the_language_that_the_lowering_reads() {
+        assert_eq!(names("recipe"), set(&COMPAT_ROOT_KEYS));
+        let reserved = set(&["merge_sources", "merge_predictions"]);
+        let mut steps = set(&COMPAT_STEP_KEYWORDS);
+        steps.retain(|name| !reserved.contains(name));
+        assert_eq!(names("step"), steps);
+        let mut component = set(&COMPAT_PLAIN_OPERATOR_KEYS);
+        component.insert("params");
+        assert_eq!(names("component"), component);
+        let options = [&COMPAT_OPERATOR_STEP_KEYS[..], &COMPAT_COMMENT_KEYS].concat();
+        assert_eq!(names("step option"), set(&options));
+        assert_eq!(names("residual option"), set(&RESIDUAL_KEYS));
+        assert_eq!(names("generator"), set(&COMPAT_GENERATOR_KEYWORDS));
+        for name in names("branch option") {
+            assert!(is_reserved_branch_name(name), "{name}");
+        }
+        for name in names("generator option") {
+            let read = matches!(name, "param" | "_preset_")
+                || crate::generation::template::modifier("_or_", name);
+            assert!(read, "{name}");
+        }
+        for name in COMPAT_SELECTION_KEYS {
+            assert!(names("generator option").contains(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn each_word_has_one_row_with_a_status_and_a_text() {
+        let keywords = recipe_keywords();
+        let mut seen = BTreeSet::new();
+        for keyword in &keywords {
+            assert!(seen.insert((keyword.place, keyword.name)), "{keyword:?}");
+            let known = ["supported", "alias", "plan"].contains(&keyword.status);
+            assert!(known && keyword.text.ends_with('.'), "{keyword:?}");
+            if keyword.status == "alias" {
+                let of = keyword.text.trim_start_matches("Same as `");
+                let of = of.trim_end_matches("`.");
+                assert!(names(keyword.place).contains(of), "{keyword:?}");
+            }
+        }
+    }
+}
