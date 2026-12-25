@@ -1907,6 +1907,24 @@ fn a_final_model_learns_from_rows_that_its_branches_did_not_see() {
     assert_ne!(before[&sample(1)], after[&sample(1)]);
 }
 
+/// A splitter names the group of every sample. Groups of one sample each are not dependent.
+#[test]
+fn a_stack_after_a_splitter_runs_when_each_sample_is_its_own_group() {
+    let stack = StackByHand {
+        features: &[1, 0],
+        column: 0,
+    };
+    let mut facts = facts();
+    set_relations(&mut facts, |index, record| {
+        record.group_id = Some(GroupId::new(format!("g{index}")).unwrap());
+    });
+    let split = r#"[{"split": "toy:blocks", "params": {"block": 2}}, "#;
+    let dsl = stack.dsl().replacen('[', split, 1);
+    let run = train(declared(&dsl, &facts).unwrap(), &facts);
+    let folds = materialized_folds(&run.request);
+    assert_same_oof(&run.oof(0), &stack.oof(&folds));
+}
+
 #[test]
 fn a_refit_without_one_prediction_for_each_row_makes_two_inner_folds() {
     let stack = StackByHand {

@@ -78,6 +78,8 @@ follow the written order of the branches. **Breaking:** the request of such a re
 changes, and before the final model learned from the rows that it was scored on.
 Stacks of classifiers, `merge: all`, a stack in a branch or after a branch by filter,
 tag or metadata, and an augmentation before a stack are refused.
+After a splitter, a stack or a residual model whose samples each have their own group
+stopped with "grouped samples require a group-aware inner CV policy"; it now runs.
 
 `merge: mean`, or `average`, ends a training recipe: the output is the mean of the
 models of the branches, one regressor each, and nothing is fitted after them.

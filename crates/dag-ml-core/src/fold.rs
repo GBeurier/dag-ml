@@ -1024,7 +1024,11 @@ impl NestedCvSpec {
         outer: &FoldAssignment,
         outer_groups: &BTreeMap<SampleId, GroupId>,
     ) -> Result<NestedFoldSet> {
-        if !outer_groups.is_empty() && !matches!(self, Self::GroupKFold(_)) {
+        // The folds of a splitter name a group for every sample. Groups of one sample
+        // each are independent samples.
+        let mut groups = BTreeSet::new();
+        let grouped = outer_groups.values().any(|group| !groups.insert(group));
+        if grouped && !matches!(self, Self::GroupKFold(_)) {
             return Err(DagMlError::OofValidation(
                 "grouped samples require a group-aware inner CV policy".to_string(),
             ));
