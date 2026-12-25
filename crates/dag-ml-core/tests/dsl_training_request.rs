@@ -2203,13 +2203,6 @@ fn stacks_that_cannot_run_are_refused() {
         ),
         (
             format!(
-                r#"{{"branch": [[{models}, {merge}, {last}], ["toy:ridge"]]}}, {merge}, {last}"#
-            ),
-            "steps[0].steps[1]",
-            "a stack of a stack does not run yet",
-        ),
-        (
-            format!(
                 r#"{{"branch": [[{{"exclude": "toy:tall"}}, "toy:ridge"], ["toy:ridge"]]}}, {merge}, {last}"#
             ),
             "steps[0].steps[0]",
@@ -2525,9 +2518,12 @@ fn a_stack_of_classifiers_has_each_class_in_the_training_rows_of_its_inner_folds
         &stack.dsl(),
         "has no training row of class `b`",
     );
+    // Three rows of a class are enough for one level and too few for two.
     let facts = classified(&PAIRS, ["a", "b", "a", "b", "a", "b", "a", "a"]);
     let run = train(declared(&stack.dsl(), &facts).unwrap(), &facts);
     stack.assert_run(&run, &facts.sample_classes, true);
+    let nested = Tree::Stack(vec![stack, Tree::Ridge(0)], 0);
+    refused(&facts, &nested.dsl(), "only one training row of class `b`");
 
     let grouped = |names| {
         let mut facts = classified(&PAIRS, names);
@@ -2550,6 +2546,56 @@ fn a_stack_of_classifiers_has_each_class_in_the_training_rows_of_its_inner_folds
         &stack.dsl(),
         "has only one group of class",
     );
+}
+
+#[test]
+fn a_stack_in_a_branch_never_shows_a_model_the_rows_that_it_predicts() {
+    let inner = || Tree::Stack(vec![Tree::Ridge(1), Tree::Ridge(0)], 1);
+    let pairs = declaring(&PAIRS);
+    for (facts, partition) in [(&pairs, true), (&declaring(&THREE_PAIRS), false)] {
+        // A stack first, a stack after a model, and a stack of one stack.
+        for stack in [
+            Tree::Stack(vec![inner(), Tree::Ridge(1)], 0),
+            Tree::Stack(vec![Tree::Ridge(1), inner()], 1),
+            Tree::Stack(vec![inner()], 0),
+        ] {
+            let run = train(declared(&stack.dsl(), facts).unwrap(), facts);
+            stack.assert_run(&run, &facts.sample_classes, partition);
+            // Predictions of rows that the branch models saw give another final model.
+            let (rows, held) = &materialized_folds(&run.request)[0];
+            let own = [(rows.clone(), rows.clone())];
+            let none = BTreeMap::new();
+            let leaked = stack.predict_from(&none, rows, held, &own);
+            assert!((leaked[&held[0]][0] - run.oof(0)[&held[0]]).abs() > 1e-3);
+        }
+    }
+    // Six rows, then three, then one.
+    let three = Tree::Stack(vec![Tree::Stack(vec![inner()], 0)], 0);
+    let error = try_train(declared(&three.dsl(), &pairs).unwrap(), &pairs);
+    let error = error.err().unwrap().to_string();
+    assert!(error.contains("two inner folds at each level"), "{error}");
+
+    // A second merge and model on the only model before them.
+    let mut chain = inner().steps();
+    let last = json!({"model": {"class": "toy:stack_mean", "params": {"column": 0}}});
+    chain.extend([json!({"merge": "predictions"}), last]);
+    let run = train(declared(&json!(chain).to_string(), &pairs).unwrap(), &pairs);
+    Tree::Stack(vec![inner()], 0).assert_run(&run, &BTreeMap::new(), true);
+    let mean = json!([{"branch": [inner().steps(), Tree::Ridge(1).steps()]}, {"merge": "mean"}]);
+    let error = compile_sites(&mean.to_string(), &pairs).unwrap_err();
+    let error = error.to_string();
+    assert!(
+        error.contains("a mean reads one model in each branch"),
+        "{error}"
+    );
+
+    // The folds of the inner stack stay in the training rows of the folds of the outer one.
+    let stack = Tree::Stack(vec![Tree::Ridge(1), inner()], 1);
+    let run = train(declared(&stack.dsl(), &pairs).unwrap(), &pairs);
+    let moved = try_train_with(run.request.clone(), &pairs, &[0], None).unwrap();
+    // The row 0 has other values: the prediction of the row 1, held out with it, stays.
+    assert_eq!(run.oof(0)[&sample(1)], moved.oof(0)[&sample(1)]);
+    assert_ne!(run.oof(0)[&sample(2)], moved.oof(0)[&sample(2)]);
 }
 
 /// Two ridges on the features 0 and 1, and the mean of their predictions.

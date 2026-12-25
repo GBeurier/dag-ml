@@ -124,13 +124,6 @@ impl<'a> StackLowering<'a> {
                 PipelineDslStep::MergeModel(step)
                     if !step.metadata.contains_key("residual_target_execution") =>
                 {
-                    if in_branch || (ended > 0 && ended == self.models.len()) {
-                        return Err(refuse(
-                            &path,
-                            "merge",
-                            "a stack of a stack does not run yet",
-                        ));
-                    }
                     // After a stack: the models that follow it, or else the stack itself.
                     let first = ended.min(self.models.len().saturating_sub(1));
                     let sources = self.models.split_off(first);

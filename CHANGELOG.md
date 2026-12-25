@@ -76,8 +76,8 @@ reads the predictions of the outer folds when they hold out every row once
 (`stacking_refit_oof: outer_or_inner_v1`), else those of two inner folds. The columns
 follow the written order of the branches. **Breaking:** the request of such a recipe
 changes, and before the final model learned from the rows that it was scored on.
-`merge: all`, a stack in a branch or after a branch by filter, tag or metadata, and an
-augmentation before a stack are refused.
+`merge: all`, a stack after a branch by filter, tag or metadata, and an augmentation
+before a stack are refused.
 After a splitter, a stack or a residual model whose samples each have their own group
 stopped with "grouped samples require a group-aware inner CV policy"; it now runs.
 
@@ -89,6 +89,11 @@ classes. Each branch model has a further prediction port `proba` for them.
 sample, and a stack of classifiers needs it. Rows without groups go to the two inner
 folds class by class, so other names of the classes give the same folds. A recipe is
 refused before any fit when a fold, or one of its inner folds, trains without a class.
+
+A stack can be a branch model of another stack, or be followed by `merge: predictions`
+and one model: each fit makes two inner folds of its own training rows, at every level.
+Rows that are too few for that are refused before any fit. `merge: mean` over a branch
+that is a stack is refused.
 
 `merge: mean`, or `average`, ends a training recipe: the output is the mean of the
 models of the branches, one regressor each, and nothing is fitted after them.
