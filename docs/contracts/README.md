@@ -1034,6 +1034,16 @@ pin the bytes of their referenced score schemas. See
 [the single holdout bank](../SINGLE_HOLDOUT_BANK.md) for the native reporting
 contract and its bounded, still-unmeasured integration requirements.
 
+### Declared regression
+
+Set the graph metadata `prediction_task` to `"regression"` when the predictions
+are quantities. The score set of a cross-validation or refit then holds no
+`accuracy`, `balanced_accuracy` or `f1`. These count the rows whose rounded
+prediction equals the rounded truth, which has no meaning for a quantity. An
+output that a controller attests as a class decision keeps its class metrics.
+Other values, and the declaration beside a `classification_report`, are refused.
+Without the declaration the score set holds both families.
+
 ### Binary indicator classification
 
 For a model with a single hard-decision output, set the graph metadata

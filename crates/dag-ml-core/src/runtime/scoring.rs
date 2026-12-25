@@ -59,6 +59,8 @@ pub(crate) struct TrainingScoreKinds {
     pub(crate) binary_targets: Option<NodeId>,
     /// Metrics by which a stack ranks a producer. Its reports keep them for a later replay.
     pub(crate) ranking: BTreeSet<(NodeId, String)>,
+    /// The graph declares a regression: an output without its own kind is a quantity.
+    pub(crate) regression: bool,
 }
 
 impl TrainingScoreKinds {
@@ -73,6 +75,14 @@ impl TrainingScoreKinds {
         struct Declaration {
             node_id: NodeId,
             profile: String,
+        }
+        if let Some(task) = graph.metadata.get("prediction_task") {
+            if task != "regression" || graph.metadata.contains_key("classification_report") {
+                return Err(DagMlError::RuntimeValidation(format!(
+                    "prediction_task accepts `regression`, without a classification report; found {task}"
+                )));
+            }
+            self.regression = true;
         }
         let Some(value) = graph.metadata.get("classification_report") else {
             return Ok(());
@@ -244,6 +254,9 @@ pub(crate) fn retain_metric_families(
         let Some(kind) = kinds
             .outputs
             .get(&(report.producer_node.clone(), report.producer_port.clone()))
+            .or(kinds
+                .regression
+                .then_some(&crate::training::PredictionKind::RegressionPoint))
         else {
             continue;
         };

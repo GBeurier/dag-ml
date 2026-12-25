@@ -638,3 +638,78 @@ fn a_separate_refit_reads_the_declared_binary_targets() {
         );
     }
 }
+
+#[test]
+fn a_declared_regression_reports_no_class_metric() {
+    let samples = ["s1", "s2", "s3"].map(|id| SampleId::new(id).unwrap());
+    let scored = |port: &str| {
+        crate::metrics::score_regression_prediction_block(
+            &PredictionBlock {
+                prediction_id: None,
+                producer_node: NodeId::new("model:base").unwrap(),
+                producer_port: Some(port.to_string()),
+                partition: PredictionPartition::Validation,
+                fold_id: None,
+                sample_ids: samples.to_vec(),
+                values: vec![vec![1.0], vec![2.0], vec![2.0]],
+                target_names: vec!["y".to_string()],
+            },
+            &crate::metrics::RegressionTargetBlock {
+                validity_masks: None,
+                level: crate::policy::PredictionLevel::Sample,
+                unit_ids: samples
+                    .iter()
+                    .cloned()
+                    .map(crate::aggregation::PredictionUnitId::Sample)
+                    .collect(),
+                values: vec![vec![1.0], vec![2.0], vec![4.0]],
+                target_names: vec!["y".to_string()],
+            },
+            SCORE_METRICS,
+        )
+        .unwrap()
+    };
+    let reports = |task: Option<&str>| {
+        let mut graph = oof_edge_graph();
+        if let Some(task) = task {
+            graph
+                .metadata
+                .insert("prediction_task".to_string(), json!(task));
+        }
+        let mut ctx = RunContext::new(RunId::new("run:task").unwrap(), None);
+        // A classifier inside the graph keeps the scores of its decisions.
+        bind_class_score_kind(
+            &mut ctx.training_score_kinds,
+            &NodeId::new("model:base").unwrap(),
+            &Some("class".to_string()),
+        )?;
+        ctx.training_score_kinds
+            .bind_classification_report(&graph)?;
+        ctx.score_collector = vec![scored("pred"), scored("class")];
+        Ok::<_, DagMlError>(ctx.build_score_set("plan:task", None).unwrap().reports)
+    };
+
+    // Two of the three rows are exact and one is wrong by 2: accuracy 2/3, RMSE sqrt(4/3).
+    let undeclared = reports(None).unwrap();
+    assert!((undeclared[0].metrics["accuracy"] - 2.0 / 3.0).abs() < 1e-12);
+    let declared = reports(Some("regression")).unwrap();
+    let names = |report: &RegressionMetricReport| {
+        report
+            .metrics
+            .keys()
+            .map(|name| name.split(':').next().unwrap().to_string())
+            .collect::<BTreeSet<_>>()
+    };
+    assert_eq!(
+        names(&declared[0]),
+        BTreeSet::from(["mae", "mse", "r2", "rmse"].map(String::from))
+    );
+    assert!((declared[0].metrics["rmse"] - (4.0f64 / 3.0).sqrt()).abs() < 1e-12);
+    assert!(declared[1].metrics.contains_key("accuracy"));
+
+    let error = reports(Some("ranking")).unwrap_err().to_string();
+    assert!(
+        error.contains("prediction_task accepts `regression`"),
+        "{error}"
+    );
+}

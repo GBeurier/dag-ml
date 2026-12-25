@@ -872,11 +872,15 @@ impl RunContext {
         if self.score_collector.is_empty() {
             return None;
         }
+        let mut reports = self.score_collector.clone();
+        if self.training_score_kinds.regression {
+            retain_metric_families(&self.training_score_kinds, &mut reports);
+        }
         Some(ScoreSet {
             schema_version: SCORE_SET_SCHEMA_VERSION,
             plan_id: plan_id.into(),
             selection_metric,
-            reports: self.score_collector.clone(),
+            reports,
         })
     }
 }

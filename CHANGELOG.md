@@ -59,6 +59,11 @@ Each linked result retains its sample and target axes, component scores
 and hard decisions. See [binary indicator classification](docs/contracts/README.md#binary-indicator-classification).
 A refit that runs apart from cross-validation, and the selection between candidates, use the same score.
 
+A graph can declare a regression with the metadata `prediction_task:
+"regression"`. Its score set then holds no accuracy, balanced accuracy or F1.
+The other scores keep their values. Without the declaration nothing changes.
+See [declared regression](docs/contracts/README.md#declared-regression).
+
 Native results V2 support an optional `dag-ml.score-links.v1` profile.
 Each displayed score links to an exact report, including untagged summaries.
 Rust callers constructing `NativePredictionRow` literals must set
