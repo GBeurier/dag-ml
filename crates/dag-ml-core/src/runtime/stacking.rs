@@ -10,6 +10,9 @@ pub(crate) const NESTED_STACKING_EXECUTION_METADATA_KEY: &str = "stacking_oof_ex
 pub(crate) const NESTED_STACKING_EXECUTION_V1: &str = "nested_oof_v1";
 pub(crate) const STACKING_REFIT_OOF_METADATA_KEY: &str = "stacking_refit_oof";
 pub(crate) const STACKING_REFIT_PARTITIONED_INNER_V1: &str = "partitioned_inner_v1";
+/// The outer folds, if they predict every refit row once, else the inner folds of
+/// [`STACKING_REFIT_PARTITIONED_INNER_V1`].
+pub(crate) const STACKING_REFIT_OUTER_OR_INNER_V1: &str = "outer_or_inner_v1";
 pub(crate) const RESIDUAL_TARGET_EXECUTION_METADATA_KEY: &str = "residual_target_execution";
 pub(crate) const RESIDUAL_TARGET_EXECUTION_V1: &str = "nested_oof_v1";
 
@@ -669,9 +672,15 @@ pub(crate) fn nested_stacking_campaign_plan_for_node(
         .iter()
         .find(|node| node.id == meta_node_id)
         .expect("validated meta node");
+    let outer_or_inner = |rule: &serde_json::Value| rule == STACKING_REFIT_OUTER_OR_INNER_V1;
+    let refit_rows = plan.refit_sample_ids().unwrap_or(&fold_set.sample_ids);
+    let held_out = || (fold_set.folds.iter()).flat_map(|fold| &fold.validation_sample_ids);
+    let held_out_once = held_out().count() == refit_rows.len()
+        && held_out().collect::<BTreeSet<_>>() == refit_rows.iter().collect();
     let refit_fold_set = match meta_node.metadata.get(STACKING_REFIT_OOF_METADATA_KEY) {
         None => None,
-        Some(value) if value.as_str() == Some(STACKING_REFIT_PARTITIONED_INNER_V1) => {
+        Some(rule) if outer_or_inner(rule) && held_out_once => None,
+        Some(rule) if outer_or_inner(rule) || rule == STACKING_REFIT_PARTITIONED_INNER_V1 => {
             let root_fold_id = if plan
                 .campaign
                 .split_invocation
@@ -697,10 +706,7 @@ pub(crate) fn nested_stacking_campaign_plan_for_node(
             // holdout REFIT scope keeps its holdout rows out of every fit).
             let full_train = crate::fold::FoldAssignment {
                 fold_id: FoldId::new(root_fold_id)?,
-                train_sample_ids: plan
-                    .refit_sample_ids()
-                    .unwrap_or(&fold_set.sample_ids)
-                    .to_vec(),
+                train_sample_ids: refit_rows.to_vec(),
                 validation_sample_ids: Vec::new(),
                 metadata: BTreeMap::new(),
             };

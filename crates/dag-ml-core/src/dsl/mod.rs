@@ -45,6 +45,7 @@ mod fanout;
 mod finetune;
 mod generation;
 mod training_request;
+mod training_stack;
 mod tuning;
 mod types;
 
@@ -58,6 +59,7 @@ pub use compiler::*;
 pub use fanout::*;
 pub use finetune::DslFinetuneOptions;
 pub use training_request::*;
+pub(crate) use training_stack::refuse_unstackable_folds;
 pub use tuning::*;
 pub use types::*;
 

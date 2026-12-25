@@ -6,6 +6,7 @@
 //! request. A construct that the route cannot carry into the request is refused.
 
 use super::finetune::refuse_unsearchable_folds;
+use super::training_stack::StackLowering;
 use super::*;
 
 use crate::campaign::stable_json_fingerprint;
@@ -936,7 +937,7 @@ fn lower_survivor(
             .metadata
             .insert("refit_prediction_partition".into(), partition);
         if spec.inner_cv.is_none() && learner.inner_cv.is_none() {
-            learner.inner_cv = Some(residual_inner_cv(data)?);
+            learner.inner_cv = Some(two_inner_folds(data)?);
         }
     }
     if let Some((column, merge, prefix_is_plain)) = group_models_mut(&mut spec.steps) {
@@ -954,6 +955,13 @@ fn lower_survivor(
         let marks = [partition, (key.into(), column.into())];
         merge.metadata.extend(marks);
     }
+    let mut stack = StackLowering {
+        data,
+        has_inner_cv: spec.inner_cv.is_some(),
+        models: Vec::new(),
+        refused: None,
+    };
+    stack.lower(&mut spec.steps, path, false)?;
     refuse_unsupported_steps(&spec.steps, path)?;
     refuse_other_groups(&spec.steps, data, path)?;
     if let Some((path, finetune)) = &finetune {
@@ -1481,9 +1489,9 @@ fn prepares_only(steps: &[PipelineDslStep]) -> bool {
     })
 }
 
-/// Two inner folds give the out-of-fold predictions of the base; rows that must
-/// stay together share one.
-fn residual_inner_cv(data: &TrainingDataFacts) -> Result<NestedCvSpec> {
+/// Two inner folds give the out-of-fold predictions of the base of a residual model or
+/// of the branch models of a stack; rows that must stay together share one.
+pub(super) fn two_inner_folds(data: &TrainingDataFacts) -> Result<NestedCvSpec> {
     let blocks = data.relations.split_blocks()?;
     let dependent = blocks.values().collect::<BTreeSet<_>>().len() < blocks.len();
     Ok(serde_json::from_value(if dependent {

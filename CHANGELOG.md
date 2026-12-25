@@ -69,6 +69,16 @@ request. `TrainingOutcome.fold_searches` has the winner and the trials of each s
 outside the fingerprint. **Breaking:** `DslOperatorBinding` has a new field `search`, the
 search that changes the parameters of the operator, from `tuning` or `finetune_params`.
 
+A training recipe with `branch`, `merge: predictions` and one model is a stack: in
+each fold the final model learns from predictions of the training rows by branch
+models that did not see them, on two inner folds that keep groups whole. The refit
+reads the predictions of the outer folds when they hold out every row once
+(`stacking_refit_oof: outer_or_inner_v1`), else those of two inner folds. The columns
+follow the written order of the branches. **Breaking:** the request of such a recipe
+changes, and before the final model learned from the rows that it was scored on.
+Stacks of classifiers, `merge: all`, a stack in a branch or after a branch by filter,
+tag or metadata, and an augmentation before a stack are refused.
+
 With one fold, a training whose structure was chosen by a search on that fold no longer
 has `holdout.independent_test: true`. The searches of the Python SDK change too.
 

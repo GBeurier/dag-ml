@@ -70,6 +70,7 @@ fn execute_training_inner(
 
     input.request.campaign.require_materialized_split()?;
     crate::dsl::refuse_unfitted_groups(input.request, input.relations)?;
+    crate::dsl::refuse_unstackable_folds(input.request)?;
     let mut projection = input.request.project()?;
     projection.plan = materialize_request_parameter_patches(projection.plan, input.request, input.controllers)?;
     projection.validate()?;

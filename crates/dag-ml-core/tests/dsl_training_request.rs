@@ -206,6 +206,18 @@ impl RuntimeDataProvider for Provider {
     }
 }
 
+/// The predictions of the first-level models by row, in the order of the task.
+fn stacking_table(task: &NodeTask, delivery: StackingDelivery) -> Rows {
+    let mut table = Rows::new();
+    for source in &task.stacking_features[&delivery] {
+        let input = &task.prediction_inputs[&source.key];
+        for (id, row) in input.sample_ids.iter().zip(&input.values) {
+            table.entry(id.clone()).or_default().extend(row);
+        }
+    }
+    table
+}
+
 struct Operator {
     id: ControllerId,
     lab: Arc<Lab>,
@@ -355,22 +367,28 @@ impl RuntimeController for Operator {
         }
         let mut fit = Vec::new();
         let (predicted_ids, values): (Vec<SampleId>, Vec<Vec<f64>>) = if method == "stack_mean" {
-            // Average the out-of-fold rows of the first-level models. Off-fold
-            // inputs carry a phase suffix after the port name.
-            let inputs = task
-                .prediction_inputs
-                .iter()
-                .filter(|(key, _)| key.ends_with(".oof"))
-                .map(|(_, input)| input)
-                .collect::<Vec<_>>();
-            let predicted_ids = inputs[0].sample_ids.clone();
-            let values = (0..predicted_ids.len())
-                .map(|row| {
-                    let total: f64 = inputs.iter().map(|input| input.values[row][0]).sum();
-                    vec![total / inputs.len() as f64]
-                })
-                .collect();
-            (predicted_ids, values)
+            // The mean of the first-level models, or with `column` a line that is
+            // fitted on the out-of-fold predictions of one of them.
+            let read = if task.phase == Phase::FitCv {
+                StackingDelivery::Outer
+            } else {
+                StackingDelivery::Oof
+            };
+            let read = stacking_table(task, read);
+            let line = params.get("column").map(|column| {
+                let table = stacking_table(task, StackingDelivery::Oof);
+                fit = table.keys().cloned().collect();
+                let column = column.as_u64().unwrap() as usize;
+                Line::fit_target(&table, &fit, &self.lab.targets(), column, 0.0)
+            });
+            if let (Some(line), Phase::Refit) = (line, task.phase) {
+                let mut lines = self.lab.lines.lock().unwrap();
+                lines.insert(node.node_id.to_string(), line);
+            }
+            let mean = |row: &[f64]| row.iter().sum::<f64>() / row.len() as f64;
+            let value = |row: &[f64]| line.map_or_else(|| mean(row), |line| line.predict(row));
+            let values = read.values().map(|row| vec![value(row)]).collect();
+            (read.into_keys().collect(), values)
         } else {
             let rows = self.lab.rows(task);
             fit = ids("data:x").unwrap_or_else(|| {
@@ -1122,18 +1140,6 @@ fn a_declared_fold_that_leaks_or_validates_nothing_is_refused() {
 }
 
 #[test]
-fn a_stack_on_one_declared_fold_is_refused() {
-    let facts = declaring(&[(&[0, 2, 3, 5, 6], &[1, 4, 7])]);
-    let request = declared(STACK, &facts).unwrap();
-    // The refit of the last model reads an out-of-fold value of every row.
-    let error = try_train(request, &facts).err().unwrap().to_string();
-    assert!(
-        error.contains("do not cover the refit sample universe"),
-        "{error}"
-    );
-}
-
-#[test]
 fn a_split_controller_materializes_the_folds_of_a_sweep() {
     let steps = SWEEP.trim_start().strip_prefix('[').unwrap();
     let request = compile(&format!(
@@ -1789,6 +1795,322 @@ fn a_stack_reads_the_features_of_the_steps_before_it() {
         (id.clone(), value)
     });
     assert_same_oof(&run.oof(0), &stacked.collect());
+}
+
+/// Branches with one line on `feature` each and a final line on the predictions of
+/// one branch, by hand.
+struct StackByHand<'a> {
+    features: &'a [usize],
+    column: usize,
+}
+
+impl StackByHand<'_> {
+    fn dsl(&self) -> String {
+        let model = |feature: &usize| json!([{"model": {"class": "toy:ridge", "params": {"feature": feature, "alpha": 0.5}}}]);
+        let branches = self.features.iter().map(model).collect::<Vec<_>>();
+        json!([{"branch": branches}, {"merge": "predictions"},
+            {"model": {"class": "toy:stack_mean", "params": {"column": self.column}}}])
+        .to_string()
+    }
+
+    /// The final line when `folds` give the out-of-fold predictions that it learns from.
+    fn line(&self, folds: &[(Vec<SampleId>, Vec<SampleId>)]) -> Line {
+        let (x, feature) = (features(), self.features[self.column]);
+        let mut table = Rows::new();
+        for (train, held) in folds {
+            let base = Line::fit(&x, train, feature, 0.5);
+            for id in held {
+                assert!(table
+                    .insert(id.clone(), vec![base.predict(&x[id])])
+                    .is_none());
+            }
+        }
+        let rows = table.keys().cloned().collect::<Vec<_>>();
+        Line::fit(&table, &rows, 0, 0.0)
+    }
+
+    /// The predictions of `new` rows by a stack that is fitted on `rows`.
+    fn predict(
+        &self,
+        rows: &[SampleId],
+        new: &[SampleId],
+        inner: &[(Vec<SampleId>, Vec<SampleId>)],
+    ) -> BTreeMap<SampleId, f64> {
+        let (x, line) = (features(), self.line(inner));
+        let base = Line::fit(&x, rows, self.features[self.column], 0.5);
+        let new = new.iter();
+        new.map(|id| (id.clone(), line.predict(&[base.predict(&x[id])])))
+            .collect()
+    }
+
+    fn oof(&self, folds: &Folds) -> BTreeMap<SampleId, f64> {
+        let folds = folds.iter();
+        folds
+            .flat_map(|(train, held)| self.predict(train, held, &ByHand::halves(train)))
+            .collect()
+    }
+
+    /// The final line of the run and the folds of the out-of-fold predictions that
+    /// only the refit makes.
+    fn refit(run: &Run) -> (Line, usize) {
+        let nodes = run.request.graph.nodes.iter();
+        let node = nodes.last().unwrap().id.as_str();
+        let line = run.lab.lines.lock().unwrap()[node];
+        let fits = run.lab.fits.lock().unwrap();
+        let folds = fits.iter().filter_map(|(_, _, fold, _)| fold.as_ref());
+        let folds = folds.filter(|fold| fold.as_str().starts_with("stacking.refit"));
+        (line, folds.collect::<BTreeSet<_>>().len())
+    }
+}
+
+fn assert_same_line(left: Line, right: Line) {
+    assert_close(left.predict(&[1.0]), right.predict(&[1.0]));
+    assert_close(left.predict(&[-3.0]), right.predict(&[-3.0]));
+}
+
+#[test]
+fn a_final_model_learns_from_rows_that_its_branches_did_not_see() {
+    let stack = StackByHand {
+        features: &[1, 0],
+        column: 0,
+    };
+    let thirds: [FoldRows; 3] = [
+        (&[1, 2, 4, 5, 7], &[0, 3, 6]),
+        (&[0, 2, 3, 5, 6], &[1, 4, 7]),
+        (&[0, 1, 3, 4, 6, 7], &[2, 5]),
+    ];
+    let facts = declaring(&thirds);
+    let run = train(declared(&stack.dsl(), &facts).unwrap(), &facts);
+    let folds = materialized_folds(&run.request);
+    let expected = stack.oof(&folds);
+    // The wrong stack learns from out-of-fold predictions that the held-out rows made.
+    let (train_rows, held) = &folds[0];
+    let leaked = |id: &SampleId| {
+        let other = folds.iter().filter(|(_, held)| !held.contains(id)).cloned();
+        stack.predict(train_rows, held, &other.collect::<Vec<_>>())
+    };
+    assert!((leaked(&held[0])[&held[0]] - expected[&held[0]]).abs() > 1e-3);
+    let column = StackByHand { column: 1, ..stack };
+    assert!((column.oof(&folds)[&held[0]] - expected[&held[0]]).abs() > 1e-3);
+    assert_same_oof(&run.oof(0), &expected);
+    assert_close(run.scores()[run.variants()[0].as_str()], rmse(&run.oof(0)));
+    // The folds hold out every row once: the refit learns from their predictions.
+    let (line, refit_folds) = StackByHand::refit(&run);
+    assert_same_line(line, stack.line(&folds));
+    assert_eq!(refit_folds, 0);
+
+    // Another value of two held-out rows changes no prediction of the third.
+    let moved = try_train_with(run.request.clone(), &facts, &[0, 3], None).unwrap();
+    let (before, after) = (run.oof(0), moved.oof(0));
+    assert_eq!(before[&sample(6)], after[&sample(6)]);
+    assert_ne!(before[&sample(1)], after[&sample(1)]);
+}
+
+#[test]
+fn a_refit_without_one_prediction_for_each_row_makes_two_inner_folds() {
+    let stack = StackByHand {
+        features: &[1, 0],
+        column: 0,
+    };
+    let everyone = features().into_keys().collect::<Vec<_>>();
+    let inner = ByHand::halves(&everyone);
+    let one: &[FoldRows] = &[(&[0, 2, 3, 5, 6], &[1, 4, 7])];
+    let repeated: &[FoldRows] = &[
+        (&[1, 2, 3, 5, 7], &[0, 4, 6]),
+        (&[0, 2, 4, 6, 7], &[1, 3, 5]),
+        (&[0, 1, 3, 4, 5], &[2, 6, 7]),
+    ];
+    for folds in [one, repeated] {
+        let facts = declaring(folds);
+        let run = train(declared(&stack.dsl(), &facts).unwrap(), &facts);
+        let (line, refit_folds) = StackByHand::refit(&run);
+        assert_same_line(line, stack.line(&inner));
+        assert_eq!(refit_folds, 2);
+        if folds.len() == 1 {
+            let folds = materialized_folds(&run.request);
+            assert_same_oof(&run.oof(0), &stack.oof(&folds));
+        }
+    }
+    // One fold of a splitter, then the same fold with a refit on its training rows only.
+    let split = stack.dsl().replacen(
+        '[',
+        r#"[{"split": "toy:blocks", "params": {"block": 3, "count": 1}}, "#,
+        1,
+    );
+    let mut request = compile(&split).unwrap();
+    for scope in [RefitScope::FullTrain, RefitScope::HoldoutTrain] {
+        let split = request.campaign.split_invocation.as_mut().unwrap();
+        split.refit_scope = scope;
+        let run = train(request.clone(), &facts());
+        let folds = materialized_folds(&run.request);
+        assert_same_oof(&run.oof(0), &stack.oof(&folds));
+        let rows = match scope {
+            RefitScope::FullTrain => &everyone,
+            RefitScope::HoldoutTrain => &folds[0].0,
+        };
+        let (line, refit_folds) = StackByHand::refit(&run);
+        assert_eq!(refit_folds, 2);
+        assert_same_line(line, stack.line(&ByHand::halves(rows)));
+    }
+}
+
+#[test]
+fn the_columns_of_a_stack_follow_the_written_order_of_its_branches() {
+    // By text, the branch 10 comes before the branch 2.
+    let stack = StackByHand {
+        features: &[0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+        column: 2,
+    };
+    let run = train(compile(&stack.dsl()).unwrap(), &facts());
+    assert_same_oof(&run.oof(0), &stack.oof(&alternating()));
+    // Two models in one branch, and names that sort in another order.
+    let model = |feature: usize| json!({"model": {"class": "toy:ridge", "params": {"feature": feature, "alpha": 0.5}}});
+    for (column, feature) in [(0, 1), (1, 0), (2, 1)] {
+        let dsl = format!(
+            r#"[{{"branch": {{"z": [{}, {}], "a": [{}]}}}}, {{"merge": "predictions"}},
+                {{"model": {{"class": "toy:stack_mean", "params": {{"column": {column}}}}}}}]"#,
+            model(1),
+            model(0),
+            model(1),
+        );
+        let run = train(compile(&dsl).unwrap(), &facts());
+        let one = StackByHand {
+            features: &[feature],
+            column: 0,
+        };
+        assert_same_oof(&run.oof(0), &one.oof(&alternating()));
+    }
+}
+
+#[test]
+fn a_stack_keeps_each_group_whole_at_both_levels() {
+    let stack = StackByHand {
+        features: &[1, 0],
+        column: 0,
+    };
+    let pairs: [FoldRows; 4] = [
+        (&[2, 3, 4, 5, 6, 7], &[0, 1]),
+        (&[0, 1, 4, 5, 6, 7], &[2, 3]),
+        (&[0, 1, 2, 3, 6, 7], &[4, 5]),
+        (&[0, 1, 2, 3, 4, 5], &[6, 7]),
+    ];
+    let grouped = |folds: &[FoldRows]| {
+        let mut facts = declaring(folds);
+        set_relations(&mut facts, |index, record| {
+            record.group_id = Some(GroupId::new(format!("g{}", index / 2)).unwrap());
+        });
+        facts
+    };
+    let facts = grouped(&pairs);
+    let run = train(declared(&stack.dsl(), &facts).unwrap(), &facts);
+    let fits = run.lab.fits.lock().unwrap();
+    let inner = fits.iter().filter(|(_, _, fold, _)| {
+        let fold = fold.as_ref();
+        fold.is_some_and(|fold| fold.as_str().contains(".inner."))
+    });
+    assert_eq!(inner.count(), 4 * 2 * 2, "folds, inner folds, branches");
+    for (.., rows) in fits.iter() {
+        for pair in 0..4 {
+            let pair = [sample(2 * pair), sample(2 * pair + 1)];
+            assert_eq!(rows.contains(&pair[0]), rows.contains(&pair[1]), "{rows:?}");
+        }
+    }
+    let refused = |facts: &TrainingDataFacts, reason: &str| {
+        let request = declared(&stack.dsl(), facts).unwrap();
+        let error = try_train(request, facts).err().unwrap().to_string();
+        assert!(error.contains(reason), "{error}");
+        assert!(error.contains("a stack makes two inner folds"), "{error}");
+    };
+    refused(
+        &grouped(&[(&[0, 1], &[2, 3, 4, 5, 6, 7])]),
+        "has only one group",
+    );
+    refused(
+        &declaring(&[(&[4], &[0, 1, 2, 3, 5, 6, 7])]),
+        "has only one training row",
+    );
+}
+
+#[test]
+fn stacks_that_cannot_run_are_refused() {
+    let models = r#"{"branch": [["toy:ridge"], ["toy:scale", "toy:ridge"]]}"#;
+    let merge = r#"{"merge": "predictions"}"#;
+    let last = r#"{"model": "toy:stack_mean"}"#;
+    let by_site = by_site(r#"["toy:scale"]"#);
+    let row = "a stack after a branch by filter, tag or metadata does not run";
+    let all = "`merge: all` does not run yet";
+    let open = "write one model after this merge, or `merge: mean`";
+    for (steps, path, reason) in [
+        (format!("{models}, {merge}"), "steps[1]", open),
+        (format!(r#"{models}, {{"merge": "all"}}"#), "steps[1]", open),
+        (
+            format!(r#"{models}, {{"merge": "all"}}, {last}"#),
+            "steps[1]",
+            all,
+        ),
+        (
+            format!(r#"{models}, {merge}, "toy:scale", {last}"#),
+            "steps[1]",
+            "the final model reads the predictions directly; put this step in the branches",
+        ),
+        (
+            format!(r#"{models}, {{"merge": "predictions", "include_original": true}}, {last}"#),
+            "steps[1]",
+            "write `merge: all`; it adds the features of the branches",
+        ),
+        (
+            format!(
+                r#"{models}, {{"merge": {{"predictions": [{{"branch": 0, "select": "best"}}]}}}}, {last}"#
+            ),
+            "steps[1]",
+            "a choice among the models of a branch does not run yet",
+        ),
+        (
+            format!(
+                r#"{}, {{"merge": "features"}}, {models}, {merge}, {last}"#,
+                by_filter("toy:tall")
+            ),
+            "steps[1]",
+            row,
+        ),
+        (
+            format!(r#"{by_site}, {{"merge": "features"}}, {models}, {merge}, {last}"#),
+            "steps[0]",
+            row,
+        ),
+        (
+            format!(
+                r#"{{"branch": [[{models}, {merge}, {last}], ["toy:ridge"]]}}, {merge}, {last}"#
+            ),
+            "steps[0].steps[1]",
+            "a stack in a branch does not run yet",
+        ),
+        (
+            format!(
+                r#"{{"branch": [[{{"exclude": "toy:tall"}}, "toy:ridge"], ["toy:ridge"]]}}, {merge}, {last}"#
+            ),
+            "steps[0].steps[0]",
+            "put this step before the branch",
+        ),
+        (
+            format!(r#"{models}, {merge}, {last}, {models}, {merge}, {last}"#),
+            "",
+            "training needs exactly one terminal model",
+        ),
+    ] {
+        let error = compile_sites(&format!("[{steps}]"), &sites(SITES))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(reason), "{steps}: {error}");
+        assert!(error.contains(path), "{steps}: {error}");
+    }
+    let mut facts = facts();
+    facts.task = TrainingTask::Classification;
+    let error = declared(STACK, &facts).unwrap_err().to_string();
+    assert!(
+        error.contains("a stack of classifiers does not run yet"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -3496,28 +3818,16 @@ fn group_models_that_cannot_run_are_refused() {
     );
 }
 
-/// The first two fingerprints were written before the branches by filter and by
-/// tag, the last one before the branches by metadata.
+/// The first fingerprint was written before the branches by filter and by tag, the
+/// second one before the branches by metadata and the stacks.
 #[test]
 fn a_recipe_without_a_row_branch_keeps_its_request() {
     let sweep = DslTrainingRecipe::from_json(&fixture("dsl_training_recipe.v1.json")).unwrap();
-    let branches = r#"["toy:scale",
-        {"branch": {"b": ["toy:scale", {"model": "toy:ridge"}], "a": [{"model": "toy:ridge"}]}},
-        {"merge": "predictions"}, {"model": "toy:stack_mean"}]"#;
-    let branches = recipe(branches, r#""seed":null"#);
-    for (recipe, expected) in [
-        (
-            sweep,
-            "f054325c49bf6b042b60640b2d5b963d58cc8e96b4623aa685af6f164f2f5093",
-        ),
-        (
-            branches,
-            "62d2d0183270f1a40916c811a436ec16eb0ab5b657e45dc501033d092f29c671",
-        ),
-    ] {
-        let request = compile_training_request(&recipe, &manifests(), &facts()).unwrap();
-        assert_eq!(request.request_fingerprint, expected);
-    }
+    let request = compile_training_request(&sweep, &manifests(), &facts()).unwrap();
+    assert_eq!(
+        request.request_fingerprint,
+        "f054325c49bf6b042b60640b2d5b963d58cc8e96b4623aa685af6f164f2f5093"
+    );
     let by_filter = row_recipe(&by_filter("toy:tall"), r#""features""#);
     let request = compile_rows(&by_filter).unwrap();
     assert_eq!(

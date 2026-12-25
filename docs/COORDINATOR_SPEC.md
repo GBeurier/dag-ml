@@ -893,6 +893,14 @@ For classification, the score uses the mean of aligned probabilities when
 available for every fold. With hard labels only, or when one fold has no
 probabilities, the most frequent label wins and ties go to the smallest label. This reduction applies to the reported validation
 score and to selection. It does not redefine the stacking features.
+
+`stacking_refit_oof="outer_or_inner_v1"` lets the scheduler choose once the folds
+exist: when the outer folds hold out every refit row exactly once, the final
+meta-model reads their predictions and nothing more is fitted. In every other case
+it uses the partitioned preparation above. The training entry writes this value,
+`inner_cv` with two folds and the ordered `sources` for a branch followed by
+`merge: predictions` and one model.
+
 Absent this opt-in, existing KFold plans, fingerprints and execution are
 unchanged; ordinary partial-OOF REFIT remains subject to the coverage policy
 above. Predict replay never prepares OOF or fits models.
