@@ -342,7 +342,7 @@ fn refuses_a_generator_inside_a_model() {
 fn other_operators_receive_a_generator_as_it_is() {
     let sweep = json!({"_range_": [1, 3]});
     let compiled = compile(json!([
-        {"feature_augmentation": {"_or_": ["SNV", "MSC"]}, "action": "extend"}, {"model": "Ridge"}
+        {"augmentation": {"_or_": ["SNV", "MSC"]}, "action": "extend"}, {"model": "Ridge"}
     ]));
     assert!(compiled
         .graph
@@ -1521,4 +1521,74 @@ fn a_generated_branch_has_one_branch_per_choice() {
         ["model:compat.0", "model:compat.1"]
     );
     assert!(compiled.graph.edges.is_empty());
+}
+
+#[test]
+fn feature_augmentation_gives_the_entering_columns_and_each_view() {
+    let snv = json!({"class": "n4m:snv"});
+    let views = json!([snv, null, [{"class": "n4m:sg"}, {"class": "n4m:msc"}]]);
+    for action in [json!("extend"), json!("add"), json!("replace"), json!(null)] {
+        let graph = compile(json!([
+            {"class": "n4m:detrend"},
+            {"feature_augmentation": views, "action": action},
+            {"model": "Ridge"}
+        ]))
+        .graph;
+        let join = graph
+            .nodes
+            .iter()
+            .find(|node| node.kind == NodeKind::FeatureJoin)
+            .unwrap();
+        let sources = join
+            .ports
+            .inputs
+            .iter()
+            .map(|port| {
+                let edge = graph.edges.iter().find(|edge| {
+                    edge.target.node_id == join.id && edge.target.port_name == port.name
+                });
+                let source = &edge.unwrap().source.node_id;
+                let node = graph.nodes.iter().find(|node| node.id == *source).unwrap();
+                node.operator.clone().unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            sources,
+            [
+                json!({"class": "n4m:detrend"}),
+                snv.clone(),
+                json!({"class": "n4m:msc"})
+            ]
+        );
+    }
+    let one = parse(json!([{"feature_augmentation": snv}, {"model": "Ridge"}])).unwrap();
+    let PipelineDslStep::ConcatTransform(one) = &one.steps[0] else {
+        panic!("{:?}", one.steps[0]);
+    };
+    assert_eq!(one.branches.len(), 2);
+    for step in [
+        json!({"feature_augmentation": [null]}),
+        json!({"feature_augmentation": [snv], "action": "extnd"}),
+        json!({"feature_augmentation": {"_or_": [snv, {"class": "n4m:msc"}]}}),
+    ] {
+        assert!(parse(json!([step, {"model": "Ridge"}])).is_err(), "{step}");
+    }
+}
+
+#[test]
+fn concat_transform_reads_its_long_form_and_a_single_operator() {
+    let (snv, msc) = (json!({"class": "n4m:snv"}), json!({"class": "n4m:msc"}));
+    for (value, views) in [
+        (json!([snv, msc]), 2),
+        (json!({"operations": [snv, msc]}), 2),
+        (json!({"left": snv, "right": msc}), 2),
+        (snv.clone(), 1),
+    ] {
+        let spec = parse(json!([{"concat_transform": value}, {"model": "Ridge"}])).unwrap();
+        let PipelineDslStep::ConcatTransform(step) = &spec.steps[0] else {
+            panic!("{:?}", spec.steps[0]);
+        };
+        assert_eq!(step.branches.len(), views, "{value}");
+        assert!(step.branches.iter().all(|branch| branch.steps.len() == 1));
+    }
 }

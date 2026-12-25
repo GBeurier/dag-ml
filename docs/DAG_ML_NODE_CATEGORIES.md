@@ -22,7 +22,7 @@ déclaré dans le DAG ne garantit pas une implémentation native de chaque exemp
 | Cibles | `y_transform` | DAG + DSL direct | `StandardScaler(y)`, encodage de classes, transformation logarithmique | `target:y` → `target:y_out` |
 | Annotation | `tag` | DAG + DSL direct | marquer un groupe, ajouter un label de qualité, tagger une source | `data:x` → `data:x_out` |
 | Filtrage | `exclude` | DAG + DSL sous `exclude`, `filter`, `sample_filter` | `YOutlierFilter`, filtre de qualité, exclusion par métadonnée | `data:x` → `data:x_out`, avec changement possible de population/relations |
-| Augmentation | `augmentation` | DAG + DSL sous `augmentation`, `feature_augmentation`, `sample_augmentation` | bruit gaussien, jitter spectral, création de répétitions | `data:x` → `data:x_out`, avec identité/origine et shape potentiellement modifiées |
+| Augmentation | `augmentation` | DAG + DSL sous `augmentation`, `sample_augmentation` | bruit gaussien, jitter spectral, création de répétitions | `data:x` → `data:x_out`, avec identité/origine et shape potentiellement modifiées |
 | Génération runtime | `generator` | DAG + DSL sous `data_generation` ou alias `generation` | `SMOTE`, génération synthétique, génération de features | `data:x` → `data:x_out` |
 | Modélisation | `model` | DAG + DSL direct | `PLSRegression`, `Ridge`, `RandomForestRegressor` | `data:x` → `prediction:oof` |
 | Optimisation | `tuner` | DAG + DSL sous `tuner` ou `finetune` | `OptunaTuner`, recherche d'hyperparamètres, fine-tuning réseau | `data:x` → `prediction:oof` |
@@ -56,7 +56,7 @@ mais tous ne deviennent pas un nœud runtime.
 | Conteneur | `sequential` | Aucun nœud propre ; ses enfants sont compilés dans la séquence | preprocessing, chaîne transform→model, bloc nommé | flux des étapes enfants |
 | Branchement | `branch` | Plusieurs sous-graphes partageant une entrée ou utilisant des vues sélectionnées | chemins PLS/RF, un modèle par instrument, un chemin par population | `data:x` → N branches de `data` et/ou `prediction` |
 | Branchement — variantes | `duplication`, `separation`, `by_source`, `by_metadata`, `by_tag`, `by_filter` | Modes de branche ; plans de vues et métadonnées selon le mode | duplication du même X, séparation par source, sélection par tag | une vue commune ou sélectionnée → N vues |
-| Concaténation | `concat_transform` | N chaînes de `transform` + un `feature_join` | PCA brut + PCA dérivée, SNV + MSC, plusieurs fenêtres spectrales | `data:x` dupliqué → N `data` → `data:x_out` |
+| Concaténation | `concat_transform`, `feature_augmentation` (garde aussi les colonnes d'entrée) | N chaînes de `transform` + un `feature_join` | PCA brut + PCA dérivée, SNV + MSC, plusieurs fenêtres spectrales | `data:x` dupliqué → N `data` → `data:x_out` |
 | Fusion | `merge` | `feature_join`, `prediction_join`, `mixed_join` ou `source_join` selon la configuration | concat features, fusion OOF, prédictions + X original | N flux produits en amont → un flux `data` ou `prediction` |
 | Stacking | `merge_model` | Un `model` avec plusieurs entrées OOF | Ridge stacker, PLS stacker, modèle de blending | N `prediction:oof` + X optionnel → `prediction:oof` |
 | Génération de variantes | `generator` (`or`/`cartesian`) | Expansion de sous-séquences ; distinct du `NodeKind::Generator` runtime | choisir SNV ou MSC, produit preprocessing×modèle, pick/arrange | une définition → plusieurs séquences candidates |

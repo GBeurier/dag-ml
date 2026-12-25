@@ -249,6 +249,15 @@ the same graph: a `tag` node with the operator `F`, a branch view with the tag
 filter whose controller needs `y` or emits no artifact, because it could not
 choose the branch of new rows. The choices of a generator may repeat a branch view.
 
+### `feature_augmentation` of nirs4all
+
+**Breaking:** `{"feature_augmentation": [A, [B, C]]}` gives the columns that enter the
+step, then those of `A` and those of `B` then `C`, as in the Python SDK of nirs4all: a
+feature join, with `extend`, `add` or `replace` as `action`. It was one `augmentation`
+node with the whole list as its operator. A canonical step
+`{"kind": "feature_augmentation", "operator": ...}` keeps this meaning.
+`concat_transform` accepts `{"operations": [...]}` and a single operator.
+
 ### Tied trials of a native search
 
 A native search whose best score is reached by several trials now finishes and

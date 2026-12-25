@@ -566,16 +566,24 @@ impl CompatDslLowerer {
                         )?,
                     )]);
                 }
-                if let Some(operator) = object.get("feature_augmentation") {
-                    return Ok(vec![PipelineDslStep::FeatureAugmentation(
-                        self.compat_operator_step(
-                            Some(object),
+                if object.contains_key("feature_augmentation") {
+                    warn_unread_keys(
+                        object,
+                        &[
                             "feature_augmentation",
-                            operator,
-                            None,
-                            Some(compat_augmentation_shape("feature", object)?),
-                            path,
-                        )?,
+                            "action",
+                            "name",
+                            "id",
+                            "metadata",
+                            "seed_label",
+                            "representation",
+                            "shape",
+                        ],
+                        path,
+                        "feature_augmentation",
+                    )?;
+                    return Ok(vec![PipelineDslStep::ConcatTransform(
+                        self.lower_feature_augmentation_step(object, path)?,
                     )]);
                 }
                 if let Some(operator) = object.get("augmentation") {
@@ -1153,7 +1161,10 @@ impl CompatDslLowerer {
         path: &str,
     ) -> Result<PipelineDslConcatTransformStep> {
         let value = object.get("concat_transform").expect("checked by caller");
-        let branches = match value {
+        // `{"operations": [...]}` is the long form of a list, and an operator is one view.
+        let value = value.get("operations").unwrap_or(value);
+        let single = value.get("class").map(|_| vec![value.clone()].into());
+        let branches = match single.as_ref().unwrap_or(value) {
             serde_json::Value::Array(values) => values
                 .iter()
                 .enumerate()
@@ -1186,6 +1197,52 @@ impl CompatDslLowerer {
                 )));
             }
         };
+        self.concat_step(object, branches)
+    }
+
+    /// Lower the nirs4all `feature_augmentation` step: the next step reads the columns
+    /// that enter this one, then the columns of each view. Each `action` gives the same.
+    fn lower_feature_augmentation_step(
+        &mut self,
+        object: &serde_json::Map<String, serde_json::Value>,
+        path: &str,
+    ) -> Result<PipelineDslConcatTransformStep> {
+        let action = object.get("action").filter(|action| !action.is_null());
+        if action.is_some_and(|action| !["extend", "add", "replace"].iter().any(|a| action == a)) {
+            return Err(DagMlError::GraphValidation(format!(
+                "{path}.action must be \"extend\", \"add\" or \"replace\""
+            )));
+        }
+        let value = &object["feature_augmentation"];
+        let views = value
+            .as_array()
+            .map_or(std::slice::from_ref(value), Vec::as_slice);
+        let mut branches = vec![PipelineDslConcatBranch {
+            id: "raw".into(),
+            steps: Vec::new(),
+        }];
+        for (index, view) in views.iter().enumerate() {
+            if !view.is_null() {
+                let path = format!("{path}.feature_augmentation[{index}]");
+                branches.push(PipelineDslConcatBranch {
+                    id: format!("view{index}"),
+                    steps: self.lower_concat_operator_steps(view, &path)?,
+                });
+            }
+        }
+        if branches.len() == 1 {
+            return Err(DagMlError::GraphValidation(format!(
+                "{path}.feature_augmentation has no operator"
+            )));
+        }
+        self.concat_step(object, branches)
+    }
+
+    fn concat_step(
+        &mut self,
+        object: &serde_json::Map<String, serde_json::Value>,
+        branches: Vec<PipelineDslConcatBranch>,
+    ) -> Result<PipelineDslConcatTransformStep> {
         Ok(PipelineDslConcatTransformStep {
             id: explicit_or_generated_node_id(object, "id", || self.next_node_id("join"))?,
             branches,
