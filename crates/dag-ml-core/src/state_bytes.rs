@@ -108,8 +108,7 @@ pub(crate) fn attach<'a>(
 
 /// The bytes of one state must be those that its signed record names.
 pub(crate) fn check_state(artifact: &ArtifactRef, state: &StateBytes) -> crate::Result<()> {
-    if state.is_empty()
-        || artifact.content_fingerprint.as_deref() != Some(state.sha256())
+    if artifact.content_fingerprint.as_deref() != Some(state.sha256())
         || artifact.size_bytes != Some(state.len() as u64)
     {
         return Err(DagMlError::RuntimeValidation(format!(
@@ -195,17 +194,18 @@ impl From<Vec<u8>> for StateBytes {
     }
 }
 
-impl PartialEq for StateBytes {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.held, &other.held) || **self == **other
+impl<T: AsRef<[u8]> + ?Sized> PartialEq<T> for StateBytes {
+    fn eq(&self, other: &T) -> bool {
+        let (one, other) = (&**self, other.as_ref());
+        std::ptr::eq(one, other) || one == other
     }
 }
 
 impl Eq for StateBytes {}
 
-impl PartialEq<Vec<u8>> for StateBytes {
-    fn eq(&self, other: &Vec<u8>) -> bool {
-        **self == **other
+impl PartialEq<StateBytes> for [u8] {
+    fn eq(&self, other: &StateBytes) -> bool {
+        *self == **other
     }
 }
 

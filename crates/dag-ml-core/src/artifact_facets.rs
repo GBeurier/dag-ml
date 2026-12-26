@@ -446,8 +446,8 @@ impl ArtifactFacetGraph {
         Ok(graph)
     }
 
-    /// The members that hold the fitted states of the models.
-    pub fn state_member_paths(&self) -> impl Iterator<Item = &String> {
+    /// The members that hold the fitted states of the models, with their facet.
+    pub fn state_member_paths(&self) -> impl Iterator<Item = (&ArtifactFacet, &String)> {
         let kinds = [ArtifactFacetKind::Model, ArtifactFacetKind::FullRefit];
         let models = self.artifacts.iter();
         let models = models
@@ -459,6 +459,7 @@ impl ArtifactFacetGraph {
             } => member_paths
                 .iter()
                 .filter(|path| *path != root_member)
+                .map(|path| (artifact, path))
                 .collect(),
             ArtifactFacetStorage::Reference { .. } => Vec::new(),
         })

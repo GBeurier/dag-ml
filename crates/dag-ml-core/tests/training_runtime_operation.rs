@@ -1742,7 +1742,7 @@ fn states_stand_in_the_json_or_beside_it(
         package
     );
     let named: Vec<_> = export.graph.state_member_paths().collect();
-    assert!(named.iter().all(|path| is_state(path)) && !named.is_empty());
+    assert!(named.iter().all(|(_, path)| is_state(path)) && !named.is_empty());
     assert!(validate_owner_facet_bytes(&content, root).is_err());
     let repeated = serde_json::to_vec(package).unwrap();
     assert!(validate_owner_facet_bytes(&content, &repeated).is_err());
