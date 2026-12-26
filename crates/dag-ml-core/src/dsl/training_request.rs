@@ -51,7 +51,7 @@ pub const DEFAULT_ROOT_SEED: u64 = 91;
 /// The variant enumeration refuses larger search spaces.
 const MAX_SURVIVORS: usize = 10_000;
 /// Short: controllers build other identifiers from the generated node ids.
-const SURVIVOR_GENERATOR_ID: &str = "sweep";
+pub(super) const SURVIVOR_GENERATOR_ID: &str = "sweep";
 const CONTROLLER_SPLIT_ID: &str = "split:campaign";
 /// Choice metadata with the index of the pipeline in the expansion of the recipe.
 const PIPELINE_MARK: &str = "survivor";
@@ -73,6 +73,10 @@ pub struct DslTrainingRecipe {
     pub tuning: Option<DslTuningOptions>,
     #[serde(default)]
     pub refit: DslRefit,
+    /// The charts of [`Self::charts`] that the host draws. The changes that a host makes to the
+    /// steps keep their places. They are no part of the recipe, and change no request.
+    #[serde(skip)]
+    pub charts: Vec<DslChartStep>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -554,6 +558,17 @@ pub fn compile_training_request_with(
     data: &TrainingDataFacts,
     admit: &mut AdmitOperator<'_>,
 ) -> Result<TrainingRequest> {
+    Ok(compile_training_request_with_charts(recipe, manifests, data, admit)?.0)
+}
+
+/// [`compile_training_request_with`], and the place of each of the `charts` of the recipe in
+/// each pipeline of the request, in the order of its choices.
+pub fn compile_training_request_with_charts(
+    recipe: &DslTrainingRecipe,
+    manifests: &[ControllerManifest],
+    data: &TrainingDataFacts,
+    admit: &mut AdmitOperator<'_>,
+) -> Result<(TrainingRequest, Vec<Vec<DslChartPlace>>)> {
     if recipe.schema != DSL_TRAINING_RECIPE_SCHEMA {
         return Err(refuse(
             "$",
@@ -621,7 +636,10 @@ pub fn compile_training_request_with(
     let count = survivors.len();
     // A search reads its structures from the source of a sweep, even one alone.
     let sweep = survivors.len() > 1 || recipe.tuning.is_some();
+    let drawn = (!recipe.charts.is_empty()).then(|| survivors.clone());
     let spec = join_survivors(survivors, sweep, &registry, data)?;
+    let places = drawn.map(|drawn| recipe.chart_places(&page, &drawn, &spec, &registry));
+    let places = places.transpose()?.unwrap_or_default();
 
     let mut compiled =
         compile_pipeline_dsl_with_generation_and_controller_registry(&spec, &registry)?;
@@ -814,7 +832,7 @@ pub fn compile_training_request_with(
     {
         request.validate()?;
     }
-    Ok(request)
+    Ok((request, places))
 }
 
 /// Check the cohort and return the training samples in the caller's order.
