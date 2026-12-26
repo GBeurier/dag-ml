@@ -183,20 +183,24 @@ pub fn fold_set_from_split_result(
 }
 
 /// The raw `x` binding a campaign split reads. Alternative graph heads may each
-/// bind it; they must then read the same view of the same data.
+/// bind it; they must then read the same view of the same data. A join of the raw sources
+/// binds it once for each branch, as `<branch>_x`.
 fn split_binding(request: &TrainingRequest) -> Result<&DataBinding> {
-    let bindings = request
-        .campaign
-        .data_bindings
-        .values()
-        .flatten()
-        .filter(|binding| binding.input_name == "x")
-        .collect::<Vec<_>>();
+    let named = |read: &dyn Fn(&str) -> bool| {
+        let bindings = request.campaign.data_bindings.values().flatten();
+        let bindings = bindings.filter(|binding| read(&binding.input_name));
+        bindings.collect::<Vec<_>>()
+    };
+    let mut bindings = named(&|name| name == "x");
+    if bindings.is_empty() {
+        bindings = named(&|name| name.ends_with("_x"));
+    }
     match bindings.as_slice() {
         [first, others @ ..]
             if others.iter().all(|other| {
                 DataBinding {
                     node_id: first.node_id.clone(),
+                    input_name: first.input_name.clone(),
                     ..(*other).clone()
                 } == **first
             }) =>
