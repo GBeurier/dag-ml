@@ -1350,6 +1350,36 @@ fn merge_selectors_reject_top_k_above_scope() {
 }
 
 #[test]
+fn merge_selectors_reject_an_empty_choice() {
+    let cases = [
+        (
+            serde_json::json!({"fold_candidates_top_k": 0}),
+            "fold_candidates_top_k must be a positive integer",
+        ),
+        (
+            serde_json::json!({"diverse_fold_candidates": {"max_per_class": 0, "preferred_classes": ["Ridge"]}}),
+            "needs positive max_per_class",
+        ),
+    ];
+    for (select, reason) in cases {
+        let spec: PipelineDslSpec = serde_json::from_value(serde_json::json!({
+            "id": "dsl-empty-choice",
+            "steps": [
+                {"kind": "branch", "branches": [{"id": "known", "steps": [
+                    {"kind": "model", "id": "model:ridge", "operator": {"type": "Ridge"}}
+                ]}]},
+                {"kind": "merge", "id": "merge:empty", "selectors": [
+                    {"branch": "known", "select": select, "metric": "rmse"}
+                ]}
+            ]
+        }))
+        .unwrap();
+        let error = compile_pipeline_dsl_with_generation(&spec).unwrap_err();
+        assert!(format!("{error}").contains(reason), "{error}");
+    }
+}
+
+#[test]
 fn merge_selector_explicit_models_stay_inside_branch_scope() {
     let mut value = serde_json::json!({
         "id": "dsl-explicit-merge-models",
