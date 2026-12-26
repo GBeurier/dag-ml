@@ -4,7 +4,9 @@
 
 use super::grid_search::GridProposals;
 use super::*;
-use crate::dsl::{searched_name, DslTuningOptions, PipelineDslSpec};
+use crate::dsl::{
+    searched_name, DslTuningOptions, PipelineDslSpec, DSL_TRAINING_RECIPE_METADATA_KEY,
+};
 use crate::realization_evidence::FailureStage;
 use crate::{ControllerRegistry, TrainingOutcome, TrainingRequest};
 
@@ -53,8 +55,11 @@ impl<'a> StructureSearch<'a> {
         let mut source: PipelineDslSpec =
             serde_json::from_value(source.cloned().unwrap_or_default())?;
         // The catalogue compiles this source again: it needs the whole campaign.
-        let campaign = request.campaign.clone();
-        source.campaign_id = Some(campaign.id);
+        // The recipe and the ids made from it hold `n_trials`, which a checkpoint of the
+        // same search can have lower: the winner gets them back.
+        let mut campaign = request.campaign.clone();
+        campaign.metadata.remove(DSL_TRAINING_RECIPE_METADATA_KEY);
+        source.campaign_id = Some("campaign:search".into());
         source.root_seed = campaign.root_seed;
         source.leakage_policy = Some(campaign.leakage_policy);
         source.aggregation_policy = Some(campaign.aggregation_policy);
@@ -80,7 +85,7 @@ impl<'a> StructureSearch<'a> {
         template.graph = compiled.graph;
         template.campaign = compiled.campaign_template;
         let plan = crate::build_execution_plan(
-            format!("{}:search", request.plan_id),
+            "plan:search",
             template.graph.clone(),
             template.campaign.clone(),
             &registry,
@@ -167,8 +172,15 @@ impl<'a> StructureSearch<'a> {
             checkpoint,
         )?;
         let mut winner = resolve_host_hpo_structural_winner(&self.search, &result, &self.template)?;
+        let campaign = &self.request.campaign;
+        winner.campaign.id = campaign.id.clone();
+        let recipe = campaign
+            .metadata
+            .get_key_value(DSL_TRAINING_RECIPE_METADATA_KEY);
+        let recipe = recipe.map(|(key, recipe)| (key.clone(), recipe.clone()));
+        winner.campaign.metadata.extend(recipe);
         // The compiled source has no shape plan of the request.
-        let mut shapes = self.request.campaign.shape_plans.clone();
+        let mut shapes = campaign.shape_plans.clone();
         shapes.retain(|id, _| winner.graph.nodes.iter().any(|node| &node.id == id));
         winner.campaign.shape_plans = shapes;
         winner.request_fingerprint = winner.compute_fingerprint()?;

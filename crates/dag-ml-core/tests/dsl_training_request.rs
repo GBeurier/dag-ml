@@ -5182,7 +5182,7 @@ fn a_tuning_that_cannot_run_is_refused_at_the_recipe() {
             r#""space":{"model.alpha":[]}"#,
             "`model.alpha` has no values",
         ),
-        (r#""space":{"model.alpha":[1,1.0]}"#, "or one twice"),
+        (r#""space":{"model.alpha":[1,1]}"#, "or one twice"),
         (r#""space":{}"#, "search space has no parameters"),
         (
             r#""space":{"model.alpha":{"type":"float","low":2.0,"high":1.0}}"#,
@@ -5426,13 +5426,17 @@ fn a_search_that_stopped_continues_without_fitting_its_finished_trials_again() {
         |keeper: Option<&mut Keeper>| search_with(MODELS, &tuning, &trials, 5.0, &facts, keeper);
     let (whole, told) = run(None).unwrap();
 
+    // A stop after two trials, then a search of three trials in all.
     let mut keeper = Keeper {
         kept: None,
-        stop: 3,
+        stop: 2,
     };
     run(Some(&mut keeper)).unwrap();
-    assert_eq!(keeper.kept.as_ref().unwrap().trials.len(), 3);
+    assert_eq!(keeper.kept.as_ref().unwrap().trials.len(), 2);
     keeper.stop = usize::MAX;
+    let short = &trials[..3];
+    search_with(MODELS, &tuning, short, 5.0, &facts, Some(&mut keeper)).unwrap();
+    assert_eq!(keeper.kept.as_ref().unwrap().trials.len(), 3);
     let (resumed, again) = run(Some(&mut keeper)).unwrap();
     assert_eq!(again, told);
     let (whole, resumed) = (whole.outcome, resumed.outcome);
@@ -6508,4 +6512,17 @@ fn the_trials_and_the_final_model_can_have_their_own_parameters() {
         error.contains("the model has no parameter `gamma`"),
         "{error}"
     );
+}
+
+#[test]
+fn a_whole_number_and_the_same_real_number_are_two_choices() {
+    // scikit-learn reads 1 as one column and 1.0 as all of them.
+    let values = |value: Value| DslTuningValues::try_from(value).unwrap();
+    let both = values(json!([1.0, 1, "sqrt"]));
+    assert_eq!(both.labels(), ["1.0", "1", "sqrt"]);
+    let when = values(json!({"choices": [2], "when": {"model.columns": 1}}));
+    assert_eq!(when.active_labels(&both).unwrap(), ["1"]);
+    // One spelling alone also answers to the other one.
+    let when = values(json!({"choices": [2], "when_not": {"model.columns": 1}}));
+    assert_eq!(when.active_labels(&values(json!([1.0, 3]))).unwrap(), ["3"]);
 }

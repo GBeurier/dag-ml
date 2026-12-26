@@ -309,13 +309,26 @@ impl DslTuningValues {
         same.or_else(|| choices.position(|choice| label(choice) == label(value)))
     }
 
-    /// The names of the choices, in their order. Empty for a range.
+    /// The names of the choices, in their order. Empty for a range. `1` and `1.0` differ
+    /// for some operators: a list with both has both names.
     pub fn labels(&self) -> Vec<String> {
         match &self.domain {
             DslTuningDomain::Choices {
                 names: Some(names), ..
             } => names.clone(),
-            DslTuningDomain::Choices { values, .. } => values.iter().map(label).collect(),
+            DslTuningDomain::Choices { values, .. } => {
+                let labels = values.iter().map(label).collect::<Vec<_>>();
+                match labels.iter().collect::<BTreeSet<_>>().len() == labels.len() {
+                    true => labels,
+                    false => {
+                        let written = |value: &serde_json::Value| match value.as_str() {
+                            Some(text) => text.to_string(),
+                            None => value.to_string(),
+                        };
+                        values.iter().map(written).collect()
+                    }
+                }
+            }
             _ => Vec::new(),
         }
     }
@@ -326,14 +339,20 @@ impl DslTuningValues {
             return Ok(parent.labels());
         };
         let labels = parent.labels();
+        let mut named = BTreeSet::new();
         for choice in &when.choices {
-            if !labels.contains(&label(choice)) {
-                return Err(format!("`{}` has no choice {choice}", when.parameter));
-            }
+            let place = match &parent.domain {
+                DslTuningDomain::Choices {
+                    names: Some(names), ..
+                } => names.iter().position(|name| *name == label(choice)),
+                _ => parent.position(choice),
+            };
+            let missing = || format!("`{}` has no choice {choice}", when.parameter);
+            named.insert(place.ok_or_else(missing)?);
         }
-        let named = |name: &String| when.choices.iter().any(|choice| label(choice) == *name);
-        let active = labels.into_iter().filter(|name| named(name) == when.active);
-        Ok(active.collect())
+        let labels = labels.into_iter().enumerate();
+        let active = labels.filter(|(place, _)| named.contains(place) == when.active);
+        Ok(active.map(|(_, name)| name).collect())
     }
 
     /// The parameter of the Methods optimiser. `named`: a condition names the choices.
@@ -350,7 +369,13 @@ impl DslTuningValues {
             DslTuningDomain::Choices { names, values } => {
                 let numbers = values.iter().map(serde_json::Value::as_f64);
                 let numbers = numbers.collect::<Option<Vec<_>>>();
-                let values = match numbers.filter(|_| !named && names.is_none()) {
+                let distinct = |numbers: &Vec<f64>| {
+                    let bits = numbers.iter().map(|number| number.to_bits());
+                    bits.collect::<BTreeSet<_>>().len() == numbers.len()
+                };
+                let numbers =
+                    numbers.filter(|numbers| !named && names.is_none() && distinct(numbers));
+                let values = match numbers {
                     Some(numbers) => numbers.into_iter().map(HpoCategory::Float).collect(),
                     None => self.labels().into_iter().map(HpoCategory::String).collect(),
                 };
