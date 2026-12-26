@@ -78,6 +78,19 @@ pub(crate) struct MaterializedReplayArtifacts {
     pub(crate) inputs: BTreeMap<NodeId, BTreeMap<String, ArtifactInputSpec>>,
 }
 
+/// One replay of a bundle that was checked and whose artifacts are materialized.
+pub(crate) struct BundleBatch<'a> {
+    pub(crate) plan: &'a ExecutionPlan,
+    pub(crate) bundle: &'a ExecutionBundle,
+    pub(crate) phase: Phase,
+    pub(crate) prediction_cache_store: Option<&'a dyn RuntimePredictionCacheStore>,
+    pub(crate) controllers: &'a RuntimeControllerRegistry,
+    pub(crate) data_provider: &'a dyn RuntimeDataProvider,
+    pub(crate) artifacts: &'a MaterializedReplayArtifacts,
+    pub(crate) data_envelopes: &'a BTreeMap<String, ExternalDataPlanEnvelope>,
+    pub(crate) direct_sample_prediction_only: bool,
+}
+
 fn validate_replay_external_test_authority(replay: &BundleReplayExecution<'_>) -> Result<()> {
     if !matches!(replay.replay_request.phase, Phase::Predict | Phase::Explain) {
         return Ok(());
@@ -100,10 +113,13 @@ fn validate_replay_external_test_authority(replay: &BundleReplayExecution<'_>) -
 
 /// Like one model, the models of the groups answer in the order of the request. Each of
 /// them sees its own rows only, so their merge needs the order of all rows.
-fn replay_request_order(replay: &BundleReplayExecution<'_>) -> Vec<SampleId> {
-    let mut nodes = replay.plan.graph_plan.graph.nodes.iter();
+fn replay_request_order(
+    plan: &ExecutionPlan,
+    envelopes: &BTreeMap<String, ExternalDataPlanEnvelope>,
+) -> Vec<SampleId> {
+    let mut nodes = plan.graph_plan.graph.nodes.iter();
     let key = crate::training::GROUP_MODELS_METADATA_KEY;
-    let mut envelopes = replay.data_envelopes.values();
+    let mut envelopes = envelopes.values();
     let relations = envelopes.find_map(|envelope| envelope.coordinator_relations.as_ref());
     let relations = relations.filter(|_| nodes.any(|node| node.metadata.contains_key(key)));
     let records = relations.into_iter().flat_map(|set| &set.records);
@@ -2743,6 +2759,45 @@ impl SequentialScheduler {
         if replay.replay_request.phase == Phase::Refit {
             replay.bundle.validate_refit_oof_requirements(replay.plan)?;
         }
+        replay
+            .replay_request
+            .validate_for_bundle_with_prediction_cache_store(
+                replay.bundle,
+                replay.prediction_cache_store.is_some(),
+            )?;
+        replay
+            .bundle
+            .validate_replay_envelopes(replay.data_envelopes)?;
+        validate_replay_external_test_authority(&replay)?;
+        let artifacts = materialize_replay_artifact_handles(
+            replay.plan,
+            replay.bundle,
+            replay.replay_request.phase,
+            replay.artifact_store,
+            &ctx.run_id,
+        )?;
+        self.execute_bundle_batch(
+            BundleBatch {
+                plan: replay.plan,
+                bundle: replay.bundle,
+                phase: replay.replay_request.phase,
+                prediction_cache_store: replay.prediction_cache_store,
+                controllers: replay.controllers,
+                data_provider: replay.data_provider,
+                artifacts: &artifacts,
+                data_envelopes: replay.data_envelopes,
+                direct_sample_prediction_only,
+            },
+            ctx,
+        )
+    }
+
+    /// The caller has checked the bundle against the plan, and the envelopes against the bundle.
+    pub(crate) fn execute_bundle_batch(
+        &self,
+        replay: BundleBatch<'_>,
+        ctx: &mut RunContext,
+    ) -> Result<Vec<NodeResult>> {
         ctx.stacking_weight_scores = replay
             .bundle
             .scores
@@ -2754,36 +2809,19 @@ impl SequentialScheduler {
         if let Some(value) = replay.bundle.metadata.get("residual_gates") {
             ctx.import_residual_gate_records(value)?;
         }
-        replay
-            .replay_request
-            .validate_for_bundle_with_prediction_cache_store(
-                replay.bundle,
-                replay.prediction_cache_store.is_some(),
-            )?;
-        replay
-            .bundle
-            .validate_replay_envelopes(replay.data_envelopes)?;
-        validate_replay_external_test_authority(&replay)?;
-        ctx.request_order = replay_request_order(&replay);
-        let prediction_cache_contracts = if replay.replay_request.phase == Phase::Refit {
+        ctx.request_order = replay_request_order(replay.plan, replay.data_envelopes);
+        let prediction_cache_contracts = if replay.phase == Phase::Refit {
             Some(replay_prediction_cache_contracts(replay.bundle)?)
         } else {
             None
         };
-        if replay.replay_request.phase == Phase::Refit {
+        if replay.phase == Phase::Refit {
             preload_replay_prediction_cache_store(
                 replay.bundle,
                 replay.prediction_cache_store,
                 ctx,
             )?;
         }
-        let replay_artifacts = materialize_replay_artifact_handles(
-            replay.plan,
-            replay.bundle,
-            replay.replay_request,
-            replay.artifact_store,
-            ctx,
-        )?;
         let selected_variant = replay
             .bundle
             .selected_variant_id
@@ -2813,7 +2851,7 @@ impl SequentialScheduler {
             replay.controllers,
             ctx,
             PhaseScope {
-                phase: replay.replay_request.phase,
+                phase: replay.phase,
                 variant_id: replay.bundle.selected_variant_id.clone(),
                 variant: selected_variant,
                 fold_id: None,
@@ -2821,13 +2859,13 @@ impl SequentialScheduler {
             },
             PhaseScopeResources {
                 data_provider: Some(replay.data_provider),
-                replay_artifact_handles: Some(&replay_artifacts.handles),
-                replay_artifact_inputs: Some(&replay_artifacts.inputs),
+                replay_artifact_handles: Some(&replay.artifacts.handles),
+                replay_artifact_inputs: Some(&replay.artifacts.inputs),
                 replay_bundle_id: Some(&replay.bundle.bundle_id),
                 data_envelopes: Some(replay.data_envelopes),
                 prediction_cache_store: replay.prediction_cache_store,
                 prediction_cache_contracts: prediction_cache_contracts.as_ref(),
-                direct_sample_prediction_only,
+                direct_sample_prediction_only: replay.direct_sample_prediction_only,
                 ..Default::default()
             },
         )
@@ -3588,7 +3626,7 @@ impl ParallelScheduler {
             .bundle
             .validate_replay_envelopes(replay.data_envelopes)?;
         validate_replay_external_test_authority(&replay)?;
-        ctx.request_order = replay_request_order(&replay);
+        ctx.request_order = replay_request_order(replay.plan, replay.data_envelopes);
         let prediction_cache_contracts = if replay.replay_request.phase == Phase::Refit {
             Some(replay_prediction_cache_contracts(replay.bundle)?)
         } else {
@@ -3604,9 +3642,9 @@ impl ParallelScheduler {
         let replay_artifacts = materialize_replay_artifact_handles(
             replay.plan,
             replay.bundle,
-            replay.replay_request,
+            replay.replay_request.phase,
             replay.artifact_store,
-            ctx,
+            &ctx.run_id,
         )?;
         let selected_variant = replay
             .bundle
@@ -6354,9 +6392,9 @@ pub(crate) fn replay_prediction_cache_contracts(
 pub(crate) fn materialize_replay_artifact_handles(
     plan: &ExecutionPlan,
     bundle: &ExecutionBundle,
-    replay_request: &ReplayPhaseRequest,
+    phase: Phase,
     artifact_store: &dyn RuntimeArtifactStore,
-    ctx: &RunContext,
+    run_id: &RunId,
 ) -> Result<MaterializedReplayArtifacts> {
     let mut handles = BTreeMap::<NodeId, BTreeMap<String, HandleRef>>::new();
     let mut inputs = BTreeMap::<NodeId, BTreeMap<String, ArtifactInputSpec>>::new();
@@ -6368,17 +6406,17 @@ pub(crate) fn materialize_replay_artifact_handles(
                 bundle.bundle_id, artifact.node_id
             ))
         })?;
-        if !node_plan.supported_phases.contains(&replay_request.phase) {
+        if !node_plan.supported_phases.contains(&phase) {
             return Err(DagMlError::RuntimeValidation(format!(
                 "bundle `{}` artifact node `{}` does not support replay phase {:?}",
-                bundle.bundle_id, artifact.node_id, replay_request.phase
+                bundle.bundle_id, artifact.node_id, phase
             )));
         }
         let handle = artifact_store.materialize(&ArtifactMaterializationRequest {
-            run_id: ctx.run_id.clone(),
+            run_id: run_id.clone(),
             bundle_id: bundle.bundle_id.clone(),
             node_id: artifact.node_id.clone(),
-            phase: replay_request.phase,
+            phase,
             variant_id: bundle.selected_variant_id.clone(),
             controller_id: artifact.controller_id.clone(),
             artifact: artifact.artifact.clone(),

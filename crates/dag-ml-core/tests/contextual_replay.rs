@@ -455,3 +455,46 @@ fn stored_current_cohort_rejects_incomplete_and_unknown_request_keys_without_pan
         ));
     }
 }
+#[test]
+fn a_predictor_opened_once_answers_each_batch_as_a_replay_of_its_own() {
+    let (source, pkg) = roots();
+    let counts = Arc::new(host::Counts::default());
+    counts.zero();
+    let registry = host::registry(&pkg, &envelopes(false, true), &counts, false);
+    let loaded = LoadedPredictor::<HandleRef>::new(pkg, BTreeMap::new()).unwrap();
+    let run_id = RunId::new("run:contextual.loaded").unwrap();
+    let request = request(&source, Phase::Predict, false);
+    let mut open = OpenPredictor::open(&loaded, &registry, Phase::Predict, &run_id).unwrap();
+    let states = counts.hydrate.load(Ordering::SeqCst);
+    assert!(states > 0);
+    // The test host numbers its answers by its calls, which start again for each batch.
+    let calls = counts.controller.load(Ordering::SeqCst);
+    // The batches change their envelopes, and the first form comes back at the end.
+    for v2 in [false, true, false] {
+        let envelopes = envelopes(false, v2);
+        let provider = host::Provider {
+            envelopes: envelopes.clone(),
+            counts: counts.clone(),
+        };
+        let batch = PredictorBatch {
+            request: &request,
+            run_id: run_id.clone(),
+            data_provider: &provider,
+            data_envelopes: &envelopes,
+        };
+        let alone = execute(Phase::Predict, false, v2, "normal", false).0;
+        let alone = alone.unwrap();
+        counts.controller.store(calls, Ordering::SeqCst);
+        let answer = open.predict(&batch).unwrap();
+        assert_eq!(answer.outputs, alone.outputs);
+        assert_eq!(answer.lineage, alone.lineage);
+        let outcome_id = "outcome:contextual.loaded".to_string();
+        counts.controller.store(calls, Ordering::SeqCst);
+        let record = open.replay(&batch, outcome_id, vec![], BTreeMap::new());
+        assert_eq!(record.unwrap(), alone);
+    }
+    assert_eq!(counts.hydrate.load(Ordering::SeqCst), states);
+    assert_eq!(counts.release.load(Ordering::SeqCst), 0);
+    open.close().unwrap();
+    assert_eq!(counts.release.load(Ordering::SeqCst), states);
+}

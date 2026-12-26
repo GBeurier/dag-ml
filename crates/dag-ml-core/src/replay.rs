@@ -36,6 +36,9 @@ use crate::training_runtime::{
     BOUND_TRAINING_OUTPUT_SCHEMA_VERSION,
 };
 
+mod open_predictor;
+pub use open_predictor::{OpenPredictor, PredictorAnswer, PredictorBatch};
+
 pub const TRAINING_REPLAY_REQUEST_SCHEMA_VERSION: u32 = 1;
 /// V3 permits target-free external data identities for PREDICT/EXPLAIN while
 /// retaining typed conformal-interval closure. Calibration evidence remains
@@ -1120,6 +1123,18 @@ fn validate_replay_current_rows<'a>(
             reason: "current input identities differ, including identity_fingerprint".into(),
         });
     }
+    validate_replay_output_rows(plan, bindings, request, outputs, envelopes)
+}
+
+/// Every answered row is one of the current rows that its output reads.
+fn validate_replay_output_rows<'a>(
+    plan: &ExecutionPlan,
+    bindings: impl IntoIterator<Item = &'a crate::OutputBinding>,
+    request: &TrainingReplayRequest,
+    outputs: &[BoundTrainingOutput],
+    envelopes: &BTreeMap<String, ExternalDataPlanEnvelope>,
+) -> std::result::Result<(), ReplayCurrentCohortError> {
+    use ReplayCurrentCohortError::{Mismatch, Missing};
     let bindings = bindings
         .into_iter()
         .map(|b| (b.binding_id.as_str(), b))
@@ -1285,38 +1300,45 @@ impl RuntimeArtifactStore for BundlePayloadArtifactStore<'_> {
 }
 
 impl BundlePayloadArtifactStore<'_> {
+    fn take_hydrated_handles(&self) -> Result<Vec<(ControllerId, HandleRef)>> {
+        let mut handles = self.hydrated_handles.lock().map_err(|_| {
+            DagMlError::RuntimeValidation(
+                "bundle payload hydrated-handle registry lock poisoned".to_string(),
+            )
+        })?;
+        Ok(std::mem::take(&mut *handles))
+    }
+
     fn release_hydrated_handles(&self) -> Result<()> {
-        let handles = {
-            let mut handles = self.hydrated_handles.lock().map_err(|_| {
-                DagMlError::RuntimeValidation(
-                    "bundle payload hydrated-handle registry lock poisoned".to_string(),
-                )
-            })?;
-            std::mem::take(&mut *handles)
-        };
-        let mut failures = Vec::new();
-        for (controller_id, handle) in handles.into_iter().rev() {
-            let release = self
-                .controllers
-                .get(&controller_id)
-                .ok_or_else(|| {
-                    DagMlError::RuntimeValidation(format!(
-                        "hydrated artifact owner controller `{controller_id}` is no longer registered"
-                    ))
-                })
-                .and_then(|controller| controller.release_hydrated_artifact_payload(&handle));
-            if let Err(error) = release {
-                failures.push(error.to_string());
-            }
+        release_hydrated_handles(self.controllers, self.take_hydrated_handles()?)
+    }
+}
+
+fn release_hydrated_handles(
+    controllers: &RuntimeControllerRegistry,
+    handles: Vec<(ControllerId, HandleRef)>,
+) -> Result<()> {
+    let mut failures = Vec::new();
+    for (controller_id, handle) in handles.into_iter().rev() {
+        let release = controllers
+            .get(&controller_id)
+            .ok_or_else(|| {
+                DagMlError::RuntimeValidation(format!(
+                    "hydrated artifact owner controller `{controller_id}` is no longer registered"
+                ))
+            })
+            .and_then(|controller| controller.release_hydrated_artifact_payload(&handle));
+        if let Err(error) = release {
+            failures.push(error.to_string());
         }
-        if failures.is_empty() {
-            Ok(())
-        } else {
-            Err(DagMlError::RuntimeValidation(format!(
-                "failed to release replay-hydrated artifact handles: {}",
-                failures.join("; ")
-            )))
-        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(DagMlError::RuntimeValidation(format!(
+            "failed to release replay-hydrated artifact handles: {}",
+            failures.join("; ")
+        )))
     }
 }
 
@@ -1324,7 +1346,10 @@ fn finish_bundle_payload_replay<T>(
     execution: Result<T>,
     artifact_store: &BundlePayloadArtifactStore<'_>,
 ) -> Result<T> {
-    let cleanup = artifact_store.release_hydrated_handles();
+    finish_replay(execution, artifact_store.release_hydrated_handles())
+}
+
+fn finish_replay<T>(execution: Result<T>, cleanup: Result<()>) -> Result<T> {
     match (execution, cleanup) {
         (Ok(value), Ok(())) => Ok(value),
         (Err(error), Ok(())) => Err(error),
@@ -1351,7 +1376,6 @@ impl RuntimeArtifactStore for RejectRefitSidecarStore {
 
 impl<'a> LoadedPredictorArtifactStore<'a> {
     fn new(predictor: &'a LoadedPredictor<HandleRef>) -> Result<Self> {
-        predictor.package().validate()?;
         let records = predictor
             .package()
             .execution_bundle
@@ -1576,19 +1600,8 @@ pub fn preflight_loaded_predictor_replay(
     envelopes: &BTreeMap<String, ExternalDataPlanEnvelope>,
 ) -> Result<()> {
     package.validate()?;
-    request.validate()?;
-    if request.source_outcome_fingerprint != package.training_outcome.outcome_fingerprint {
-        return contract_error("training replay request does not target package source outcome");
-    }
+    admit_replay_request(package, request, envelopes)?;
     preflight_replay_output_bindings(&package.output_bindings, request)?;
-    validate_replay_cohort_target_claims(
-        &package.effective_plan,
-        package.output_bindings.iter(),
-        request,
-        envelopes,
-        false,
-    )
-    .map_err(ReplayCohortTargetError::into_owner_error)?;
     replay_input_data_identities(&package.execution_bundle, request, envelopes)?;
     replay_plan_and_bundle_for_current_cohort(
         &package.effective_plan,
@@ -1799,152 +1812,60 @@ fn preflight_replay_output_bindings(
     Ok(())
 }
 
-pub fn execute_loaded_predictor_replay(
-    input: LoadedPredictorReplayInput<'_>,
-) -> Result<TrainingReplayOutcome> {
-    let package = input.predictor.package();
-    package.validate()?;
-    input.request.validate()?;
-    validate_sorted_unique_text("training replay execution warnings", &input.warnings, false)?;
-    validate_diagnostics(&input.diagnostics)?;
-    validate_replay_phase(input.request.phase)?;
-    if input.request.source_outcome_fingerprint != package.training_outcome.outcome_fingerprint {
+/// The request asks this package, and its cohort claims the targets that the package predicts.
+fn admit_replay_request(
+    package: &PortablePredictorPackage,
+    request: &TrainingReplayRequest,
+    envelopes: &BTreeMap<String, ExternalDataPlanEnvelope>,
+) -> Result<()> {
+    request.validate()?;
+    if request.source_outcome_fingerprint != package.training_outcome.outcome_fingerprint {
         return contract_error("training replay request does not target package source outcome");
     }
     validate_replay_cohort_target_claims(
         &package.effective_plan,
         package.output_bindings.iter(),
-        input.request,
-        input.data_envelopes,
+        request,
+        envelopes,
         false,
     )
-    .map_err(ReplayCohortTargetError::into_owner_error)?;
-    for node_plan in package.effective_plan.node_plans.values() {
-        if input.controllers.get(&node_plan.controller_id).is_none() {
-            return Err(DagMlError::RuntimeValidation(format!(
-                "loaded predictor replay controller `{}` for node `{}` is not registered",
-                node_plan.controller_id, node_plan.node_id
-            )));
-        }
-    }
+    .map_err(ReplayCohortTargetError::into_owner_error)
+}
 
-    let input_data_identities = replay_input_data_identities(
+/// Open the predictor for one batch, and keep the signed record of its answer. A request that
+/// is refused loads no state.
+pub fn execute_loaded_predictor_replay(
+    input: LoadedPredictorReplayInput<'_>,
+) -> Result<TrainingReplayOutcome> {
+    let package = input.predictor.package();
+    admit_replay_request(package, input.request, input.data_envelopes)?;
+    validate_sorted_unique_text("training replay execution warnings", &input.warnings, false)?;
+    validate_diagnostics(&input.diagnostics)?;
+    replay_input_data_identities(
         &package.execution_bundle,
         input.request,
         input.data_envelopes,
     )?;
-    let (replay_plan, replay_bundle) = replay_plan_and_bundle_for_current_cohort(
+    validate_replay_training_authority(
         &package.effective_plan,
         &package.execution_bundle,
         input.request,
         input.data_envelopes,
     )?;
-    let phase_request = ReplayPhaseRequest {
-        bundle_id: replay_bundle.bundle_id.clone(),
-        phase: input.request.phase,
-        data_envelope_keys: input.request.data_envelope_keys.clone(),
-    };
-    let loaded_artifact_store = LoadedPredictorArtifactStore::new(input.predictor)?;
-    let artifact_store = BundlePayloadArtifactStore {
-        bundle: &replay_bundle,
-        controllers: input.controllers,
-        fallback: &loaded_artifact_store,
-        hydrated_handles: Mutex::new(Vec::new()),
-    };
-    let mut ctx = RunContext::new(input.run_id.clone(), replay_plan.campaign.root_seed);
-    ctx.resource_limits = crate::python_torch_profile::torch_resources(&replay_plan);
-    let execution = SequentialScheduler.execute_bundle_replay(
-        BundleReplayExecution {
-            plan: &replay_plan,
-            bundle: &replay_bundle,
-            replay_request: &phase_request,
-            prediction_cache_store: None,
-            controllers: input.controllers,
-            data_provider: input.data_provider,
-            artifact_store: &artifact_store,
-            data_envelopes: input.data_envelopes,
-        },
-        &mut ctx,
-    );
-    let results = finish_bundle_payload_replay(execution, &artifact_store)?;
-    if results
-        .iter()
-        .any(|result| !result.artifacts.is_empty() || !result.artifact_handles.is_empty())
-    {
-        return contract_error("loaded predictor replay PREDICT/EXPLAIN cannot emit artifacts");
-    }
-
-    let outputs = bind_package_replay_outputs(package, input.request, &results)?;
-    let classification_probabilities = replay_probabilities(&outputs, &results);
-    let conformal_intervals = package
-        .conformal_calibration
-        .as_ref()
-        .map(|calibration| apply_replay_conformal_intervals(calibration, &outputs))
-        .transpose()?
-        .unwrap_or_default();
-    if let Some(calibration) = package.conformal_calibration.as_ref() {
-        validate_replay_interval_closure(calibration, &outputs, &conformal_intervals)?;
-    }
-    let explanations = bind_attached_replay_explanations(
-        &package.effective_plan,
-        &package.output_bindings,
-        input.request,
-        &results,
+    let mut predictor = OpenPredictor::open(
+        input.predictor,
+        input.controllers,
+        input.request.phase,
+        &input.run_id,
     )?;
-    let mut lineage = ctx.lineage.records().cloned().collect::<Vec<_>>();
-    for record in &mut lineage {
-        record.input_lineage.sort();
-        record
-            .artifact_refs
-            .sort_by(|left, right| left.id.cmp(&right.id));
-    }
-    lineage.sort_by(|left, right| left.record_id.cmp(&right.record_id));
-
-    let outcome = TrainingReplayOutcome {
-        schema_version: replay_outcome_schema_version(&input_data_identities),
-        outcome_id: input.outcome_id,
+    let batch = PredictorBatch {
+        request: input.request,
         run_id: input.run_id,
-        source_training_outcome: package.training_outcome.clone(),
-        replay_request_id: input.request.request_id.clone(),
-        replay_request_fingerprint: input.request.request_fingerprint.clone(),
-        input_data_identities,
-        bundle_id: package.execution_bundle.bundle_id.clone(),
-        plan_id: package.effective_plan.id.clone(),
-        phase: input.request.phase,
-        result_count: lineage.len(),
-        lineage_record_count: lineage.len(),
-        prediction_block_count: outputs.iter().map(|output| output.predictions.len()).sum(),
-        observation_prediction_block_count: outputs
-            .iter()
-            .map(|output| output.observation_predictions.len())
-            .sum(),
-        aggregated_prediction_block_count: outputs
-            .iter()
-            .map(|output| output.aggregated_predictions.len())
-            .sum(),
-        explanation_block_count: explanations.len(),
-        controller_count: lineage
-            .iter()
-            .map(|record| record.controller_id.as_str())
-            .collect::<BTreeSet<_>>()
-            .len(),
-        prediction_cache_store: false,
-        outputs,
-        conformal_intervals,
-        classification_probabilities,
-        explanations,
-        lineage,
-        warnings: input.warnings,
-        diagnostics: input.diagnostics,
-        outcome_fingerprint: zero_fingerprint(),
+        data_provider: input.data_provider,
+        data_envelopes: input.data_envelopes,
     };
-    let outcome = stabilize_training_replay_outcome_for_tcv1(outcome)?;
-    finish_current_row_check(outcome.validate_against_package_current_cohort(
-        package,
-        input.request,
-        input.data_envelopes,
-    ))?;
-    Ok(outcome)
+    let outcome = predictor.replay(&batch, input.outcome_id, input.warnings, input.diagnostics);
+    finish_replay(outcome, predictor.close())
 }
 
 /// Execute a PREDICT or EXPLAIN replay from a Package V3 full-refit child.
@@ -2481,6 +2402,18 @@ fn replay_plan_and_bundle_for_current_cohort(
     request: &TrainingReplayRequest,
     envelopes: &BTreeMap<String, ExternalDataPlanEnvelope>,
 ) -> Result<(ExecutionPlan, ExecutionBundle)> {
+    validate_replay_training_authority(plan, bundle, request, envelopes)?;
+    let (mut replay_plan, mut replay_bundle) = replay_plan_and_bundle(plan, bundle);
+    bind_replay_cohort(&mut replay_plan, &mut replay_bundle, request, envelopes);
+    seal_replay_plan(&mut replay_plan, &mut replay_bundle)?;
+    Ok((replay_plan, replay_bundle))
+}
+
+/// The plan and the bundle of a predictor without the state of its search.
+fn replay_plan_and_bundle(
+    plan: &ExecutionPlan,
+    bundle: &ExecutionBundle,
+) -> (ExecutionPlan, ExecutionBundle) {
     let mut replay_plan = plan.clone();
     let mut replay_bundle = bundle.clone();
     // A fresh-cohort PREDICT/EXPLAIN replay intentionally changes data
@@ -2503,54 +2436,73 @@ fn replay_plan_and_bundle_for_current_cohort(
     {
         replay_plan.campaign.metadata.remove("native_hpo_operation");
     }
+    (replay_plan, replay_bundle)
+}
+
+/// The envelopes of an external test cohort name the training rows of `plan` and `bundle`.
+fn validate_replay_training_authority(
+    plan: &ExecutionPlan,
+    bundle: &ExecutionBundle,
+    request: &TrainingReplayRequest,
+    envelopes: &BTreeMap<String, ExternalDataPlanEnvelope>,
+) -> Result<()> {
+    for requirement in &bundle.data_requirements {
+        let key = requirement.key();
+        if !request.data_envelope_keys.contains(&key) {
+            continue;
+        }
+        let envelope = envelopes.get(&key).ok_or_else(|| {
+            DagMlError::RuntimeValidation(format!(
+                "training replay is missing external data envelope for `{key}`"
+            ))
+        })?;
+        envelope.validate_external_test_training_authority(
+            requirement.relation_fingerprint.as_deref(),
+            None,
+            plan.fold_set.as_ref(),
+        )?;
+    }
+    Ok(())
+}
+
+/// Name the relations of the current rows in the data bindings of a replay plan and bundle.
+fn bind_replay_cohort(
+    replay_plan: &mut ExecutionPlan,
+    replay_bundle: &mut ExecutionBundle,
+    request: &TrainingReplayRequest,
+    envelopes: &BTreeMap<String, ExternalDataPlanEnvelope>,
+) {
     for requirement in &mut replay_bundle.data_requirements {
         let key = requirement.key();
-        if request.data_envelope_keys.contains(&key) {
-            let envelope = envelopes.get(&key).ok_or_else(|| {
-                DagMlError::RuntimeValidation(format!(
-                    "training replay is missing external data envelope for `{key}`"
-                ))
-            })?;
-            envelope.validate_external_test_training_authority(
-                requirement.relation_fingerprint.as_deref(),
-                None,
-                plan.fold_set.as_ref(),
-            )?;
-            requirement.relation_fingerprint = envelope.relation_fingerprint.clone();
-            for bindings in replay_plan.campaign.data_bindings.values_mut() {
-                for binding in bindings {
-                    if crate::data::data_binding_requirement_key(
-                        &binding.node_id,
-                        &binding.input_name,
-                    ) == key
-                    {
-                        binding.relation_fingerprint = envelope.relation_fingerprint.clone();
-                    }
-                }
-            }
-            for node_plan in replay_plan.node_plans.values_mut() {
-                for binding in &mut node_plan.data_bindings {
-                    if crate::data::data_binding_requirement_key(
-                        &binding.node_id,
-                        &binding.input_name,
-                    ) == key
-                    {
-                        binding.relation_fingerprint = envelope.relation_fingerprint.clone();
-                    }
-                }
+        let envelope = envelopes.get(&key);
+        let Some(envelope) = envelope.filter(|_| request.data_envelope_keys.contains(&key)) else {
+            continue;
+        };
+        requirement.relation_fingerprint = envelope.relation_fingerprint.clone();
+        let nodes = replay_plan.node_plans.values_mut();
+        let bindings = nodes.map(|node| &mut node.data_bindings);
+        for binding in bindings
+            .chain(replay_plan.campaign.data_bindings.values_mut())
+            .flatten()
+        {
+            if crate::data::data_binding_requirement_key(&binding.node_id, &binding.input_name)
+                == key
+            {
+                binding.relation_fingerprint = envelope.relation_fingerprint.clone();
             }
         }
     }
-    replay_plan.graph_fingerprint = stable_json_fingerprint(&replay_plan.graph_plan.graph)?;
-    replay_plan.campaign_fingerprint = stable_json_fingerprint(&replay_plan.campaign)?;
-    replay_plan.controller_fingerprint =
-        stable_json_fingerprint(&replay_plan.controller_manifests)?;
-    replay_plan.validate()?;
-    replay_bundle.graph_fingerprint = replay_plan.graph_fingerprint.clone();
-    replay_bundle.campaign_fingerprint = replay_plan.campaign_fingerprint.clone();
-    replay_bundle.controller_fingerprint = replay_plan.controller_fingerprint.clone();
-    replay_bundle.validate_against_plan(&replay_plan)?;
-    Ok((replay_plan, replay_bundle))
+}
+
+fn seal_replay_plan(plan: &mut ExecutionPlan, bundle: &mut ExecutionBundle) -> Result<()> {
+    plan.graph_fingerprint = stable_json_fingerprint(&plan.graph_plan.graph)?;
+    plan.campaign_fingerprint = stable_json_fingerprint(&plan.campaign)?;
+    plan.controller_fingerprint = stable_json_fingerprint(&plan.controller_manifests)?;
+    plan.validate()?;
+    bundle.graph_fingerprint = plan.graph_fingerprint.clone();
+    bundle.campaign_fingerprint = plan.campaign_fingerprint.clone();
+    bundle.controller_fingerprint = plan.controller_fingerprint.clone();
+    bundle.validate_against_plan(plan)
 }
 
 fn bind_attached_replay_outputs(

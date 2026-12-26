@@ -2,6 +2,15 @@
 
 ## [0.13.0] - Unreleased
 
+### A predictor that is opened once
+
+`OpenPredictor` checks the plan of a loaded predictor and gives its fitted states to their
+controllers once. `predict` then answers for each batch of rows, and `replay` signs the same
+answer as a `TrainingReplayOutcome`. Each batch still checks its request, its rows, their
+targets and the names of the rows that come back. `close` releases the states.
+`execute_loaded_predictor_replay` opens, replays one batch and closes. A controller must keep
+a state until it is released, because several batches read it.
+
 ### Workers, stop and resume of a training
 
 `execute_ranked_training` takes a `TrainingSupport`. Its `workers` compute the folds of the
