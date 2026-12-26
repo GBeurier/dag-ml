@@ -3,11 +3,14 @@
 //! `ridge__alpha`, `ridge.alpha` and `alpha` can name one parameter. The search has one
 //! path for it, `model.alpha`, and its results show the name of the recipe.
 
-use super::training_request::{refuse, DslTrainingRecipe, TrainingDataFacts};
+use super::training_request::{
+    invalid, refuse, DslTrainingRecipe, TrainingDataFacts, TrainingTask,
+};
 use super::tuning::MODEL_PATH_PREFIX;
 use super::*;
 
 use crate::ids::{FoldId, SampleId};
+use crate::runtime::IntervalObjective;
 use crate::split::SplitFoldIndices;
 
 /// The fold of the rows of `score_sample_ids`.
@@ -157,17 +160,17 @@ impl DslTrainingRecipe {
     /// The recipe for other rows than those that it names, with the count of the rows that
     /// scored its trials. Its search then needs the folds of the new rows.
     pub fn for_other_rows(mut self) -> (Self, usize) {
-        let rows = self
-            .tuning
-            .as_mut()
-            .map(|tuning| &mut tuning.score_sample_ids);
+        let rows = self.tuning.as_mut().map(|tuning| {
+            tuning.calibration_sample_ids.clear();
+            &mut tuning.score_sample_ids
+        });
         let count = rows.map_or(0, |rows| std::mem::take(rows).len());
         (self, count)
     }
 }
 
-/// `data` with the rows of `score_sample_ids` as the validation rows of its only fold. None
-/// when the recipe names no such row.
+/// `data` with the rows of `score_sample_ids` as the validation rows of its only fold, and with
+/// those of `calibration_sample_ids` in neither part. None when the recipe names no such row.
 pub(super) fn with_score_rows(
     recipe: &DslTrainingRecipe,
     data: &TrainingDataFacts,
@@ -183,7 +186,13 @@ pub(super) fn with_score_rows(
         let detail = "the folds of the data score the trials; remove one of the two";
         return Err(refuse(detail.into()));
     }
+    let intervals = recipe.tuning.as_ref().and_then(DslTuningOptions::intervals);
+    let left_out = match &intervals {
+        Some(own) => admit_calibration(own, &scored, data, sample_ids)?,
+        None => BTreeSet::new(),
+    };
     let rows = sample_ids.iter().enumerate();
+    let rows = rows.filter(|(_, id)| !left_out.contains(id));
     let (validation, train): (Vec<_>, Vec<_>) = rows.partition(|(_, id)| scored.remove(id));
     if let Some(id) = scored.first() {
         let detail = format!("`{id}` is not a training row of the dataset");
@@ -201,6 +210,57 @@ pub(super) fn with_score_rows(
         validation: places(validation),
     }];
     Ok(Some(data))
+}
+
+/// The rows that calibrate the intervals of each trial. They are enough for the coverage, and
+/// share no sample and no group with those that score or train.
+fn admit_calibration<'a>(
+    intervals: &'a IntervalObjective,
+    scored: &BTreeSet<&SampleId>,
+    data: &TrainingDataFacts,
+    sample_ids: &[SampleId],
+) -> Result<BTreeSet<&'a SampleId>> {
+    let refuse = |detail: String| Err(refuse("tuning", "calibration_sample_ids", detail));
+    let name = intervals.metric.name();
+    if data.task != TrainingTask::Regression {
+        return refuse(format!("`{name}` measures the intervals of a regression, and this dataset has classes: write a metric of classes, such as `balanced_accuracy`"));
+    }
+    let known = sample_ids.iter().collect::<BTreeSet<_>>();
+    let rows = intervals
+        .calibration_sample_ids
+        .iter()
+        .collect::<BTreeSet<_>>();
+    if let Some(id) = rows.iter().find(|id| !known.contains(*id)) {
+        return refuse(format!("`{id}` is not a training row of the dataset"));
+    }
+    let blocks = data.relations.split_blocks()?;
+    let block = |id: &SampleId| blocks.get(id).map(|block| block.as_str().to_owned());
+    let unit = |id: &SampleId| block(id).unwrap_or_else(|| id.to_string());
+    let units = rows.iter().map(|id| unit(id)).collect::<BTreeSet<_>>();
+    for id in sample_ids.iter().filter(|id| !rows.contains(id)) {
+        if units.contains(&unit(id)) {
+            let part = if scored.contains(id) {
+                "scores the trials"
+            } else {
+                "trains"
+            };
+            return refuse(format!("`{id}` {part}, and its sample or group is also in the calibration rows: the intervals would look better than they are. Move all rows of a sample or group to one part"));
+        }
+    }
+    if let Some(id) = rows.iter().find(|id| scored.contains(*id)) {
+        return refuse(format!(
+            "`{id}` also scores the trials: a row takes one part"
+        ));
+    }
+    let least = crate::conformal::minimum_conformal_sample_count(intervals.coverage);
+    let least = least.map_err(|error| invalid(error.to_string()))?;
+    if (units.len() as u64) < least {
+        return refuse(format!(
+            "a coverage of {} needs {least} independent calibration samples or groups, and there are {}: give more rows, or a lower `coverage`",
+            intervals.coverage, units.len()
+        ));
+    }
+    Ok(rows)
 }
 
 #[cfg(test)]

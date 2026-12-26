@@ -30,7 +30,7 @@ fn host_hpo_score(
             if fold_scores
                 .insert(
                     fold.as_str().to_owned(),
-                    host_hpo_metric(report, request.metric)?,
+                    host_hpo_metric(report, request.objective_name())?,
                 )
                 .is_some()
             {
@@ -47,7 +47,7 @@ fn host_hpo_score(
         let score = reduce_host_hpo_fold_scores(&fold_scores, reduction, request.direction)?;
         let candidate = crate::selection::CandidateScore {
             candidate_id: variant.as_str().to_owned(),
-            metrics: BTreeMap::from([(request.metric.name().to_owned(), score)]),
+            metrics: BTreeMap::from([(request.objective_name().to_owned(), score)]),
             metadata: BTreeMap::from([
                 (
                     "host_hpo_fold_score_reduction".into(),
@@ -67,7 +67,7 @@ fn host_hpo_score(
             ));
         };
         Ok((
-            host_hpo_metric(report, request.metric)?,
+            host_hpo_metric(report, request.objective_name())?,
             fold_scores,
             (*report).clone().into_candidate_score(variant.as_str())?,
         ))
@@ -76,12 +76,12 @@ fn host_hpo_score(
 
 fn host_hpo_metric(
     report: &crate::metrics::RegressionMetricReport,
-    metric: RegressionMetricKind,
+    metric: &str,
 ) -> Result<f64> {
-    report.refuse_undefined_fold_r2(metric.name())?;
+    report.refuse_undefined_fold_r2(metric)?;
     report
         .metrics
-        .get(metric.name())
+        .get(metric)
         .copied()
         .filter(|score| score.is_finite())
         .ok_or_else(|| {

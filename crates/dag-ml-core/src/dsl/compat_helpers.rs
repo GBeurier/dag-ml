@@ -1704,7 +1704,7 @@ pub(crate) fn compat_generator_options(
     let constrained = has_compat_constraints(object);
     let mut named: Vec<(String, serde_json::Value)> = Vec::with_capacity(options.len());
     for (index, option) in options.iter().enumerate() {
-        let mut id = compat_branch_id(option, index);
+        let mut id = compat_branch_id(option, "choice", index);
         for (known, content) in named.iter().filter(|_| constrained) {
             if same_compat_option(content, option, path)? {
                 id.clone_from(known);
@@ -1720,13 +1720,14 @@ pub(crate) fn has_compat_constraints(object: &serde_json::Map<String, serde_json
         .iter()
         .any(|key| object.get(*key).is_some_and(|value| !value.is_null()))
 }
-pub(crate) fn compat_branch_id(value: &serde_json::Value, index: usize) -> String {
+/// The `id` of a branch or of a choice, or its `kind` and its place: `branch_0`, `choice0`.
+pub(crate) fn compat_branch_id(value: &serde_json::Value, kind: &str, index: usize) -> String {
     value
         .as_object()
         .and_then(|object| object.get("id"))
         .and_then(serde_json::Value::as_str)
         .map(|id| sanitize_branch_id(id, index))
-        .unwrap_or_else(|| format!("choice{index}"))
+        .unwrap_or_else(|| format!("{kind}{index}"))
 }
 pub(crate) fn sanitize_branch_id(input: &str, index: usize) -> String {
     if validate_branch_id(input).is_ok() {

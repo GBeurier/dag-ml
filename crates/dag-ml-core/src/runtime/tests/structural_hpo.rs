@@ -49,6 +49,7 @@ pub(super) fn structural_host_fixture() -> (ExecutionPlan, HostHpoSearchRequest)
         fold_score_reduction: Some(HostHpoFoldReduction::Mean),
         parameter_bindings: BTreeMap::new(),
         structural_catalogue: Some(catalogue),
+        intervals: None,
     };
     (plan, request)
 }
@@ -772,6 +773,7 @@ fn structural_host_winner_request_preserves_output_alias_and_target_order_for_no
     .unwrap();
     let request = HostHpoSearchRequest {
         structural_catalogue: Some(catalogue),
+        intervals: None,
         ..old_request
     };
     let mut proposals = StructuralHostProposals::from_request(&request);

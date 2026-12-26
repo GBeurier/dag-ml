@@ -1454,6 +1454,7 @@ mod global_oof_tests {
             CrossFoldValidation {
                 reports: Vec::new(),
                 oof_averages: vec![average(&[("sample:1", 1.0, 1.0), ("sample:2", 1.0, 1.0)])],
+                fold_weights: Vec::new(),
             },
             &specs,
         )
@@ -1488,6 +1489,7 @@ mod global_oof_tests {
             CrossFoldValidation {
                 reports: Vec::new(),
                 oof_averages: vec![average(&[("sample:1", 1.0, 1.0), ("sample:2", 1.0, 2.0)])],
+                fold_weights: Vec::new(),
             },
             &specs,
         )
@@ -1655,6 +1657,7 @@ mod independent_unit_score_tests {
             crate::metrics::CrossFoldValidation {
                 reports: Vec::new(),
                 oof_averages: vec![average],
+                fold_weights: Vec::new(),
             },
             &specs,
         )
@@ -1706,6 +1709,7 @@ mod independent_unit_score_tests {
             crate::metrics::CrossFoldValidation {
                 reports: Vec::new(),
                 oof_averages: originals.clone(),
+                fold_weights: Vec::new(),
             },
             &specs,
         )
@@ -1736,6 +1740,7 @@ mod independent_unit_score_tests {
             crate::metrics::CrossFoldValidation {
                 reports: Vec::new(),
                 oof_averages: vec![fractional_label],
+                fold_weights: Vec::new(),
             },
             &specs,
         )
@@ -1771,6 +1776,7 @@ mod independent_unit_score_tests {
             crate::metrics::CrossFoldValidation {
                 reports: Vec::new(),
                 oof_averages: vec![average.clone()],
+                fold_weights: Vec::new(),
             },
             &specs,
         )
@@ -1782,7 +1788,8 @@ mod independent_unit_score_tests {
         assert!(apply_global_oof_aggregation(
             crate::metrics::CrossFoldValidation {
                 reports: Vec::new(),
-                oof_averages: vec![average]
+                oof_averages: vec![average],
+                fold_weights: Vec::new(),
             },
             &specs
         )
@@ -1849,6 +1856,7 @@ mod independent_unit_score_tests {
         let input = crate::metrics::CrossFoldValidation {
             reports: Vec::new(),
             oof_averages: vec![average],
+            fold_weights: Vec::new(),
         };
         let expected = apply_global_oof_aggregation(input.clone(), &specs).unwrap();
         specs
@@ -1897,6 +1905,7 @@ mod independent_unit_score_tests {
                 crate::metrics::CrossFoldValidation {
                     reports: Vec::new(),
                     oof_averages: vec![average],
+                    fold_weights: Vec::new(),
                 },
                 &specs,
             )

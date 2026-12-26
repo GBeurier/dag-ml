@@ -46,6 +46,8 @@ pub struct DslHostNeeds {
     pub seeded: bool,
     /// A model learns from the predictions of the models before a merge.
     pub stacks: bool,
+    /// A merge gives the mean of the models of the branches.
+    pub averages: bool,
     /// A model learns the residuals of another one.
     pub residual: bool,
 }
@@ -182,6 +184,11 @@ fn reads_predictions(merge: &&serde_json::Value) -> bool {
     mode == "all" || mode == "mixed" || merge.to_string().contains("\"prediction")
 }
 
+fn averages_models(merge: &&serde_json::Value) -> bool {
+    let mode = merge.get("mode").unwrap_or(merge).as_str();
+    mode.is_some_and(|mode| ["mean", "average", "proba_mean"].contains(&mode))
+}
+
 impl DslTrainingRecipe {
     /// What the host has to know or to apply. See `applied_steps` of [`TrainingDataFacts`].
     pub fn host_needs(&self) -> Result<DslHostNeeds> {
@@ -236,6 +243,7 @@ impl DslTrainingRecipe {
             searches: self.tuning.is_some() || !written(&dsl, "finetune_params").is_empty(),
             seeded: !written(&dsl, "root_seed").is_empty(),
             stacks: written(&dsl, "merge").iter().any(reads_predictions),
+            averages: written(&dsl, "merge").iter().any(averages_models),
             residual: !written(&dsl, "residual").is_empty(),
         })
     }

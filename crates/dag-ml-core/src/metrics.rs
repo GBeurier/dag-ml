@@ -1787,6 +1787,22 @@ impl OofAverageBlock {
 pub struct CrossFoldValidation {
     pub reports: Vec<RegressionMetricReport>,
     pub oof_averages: Vec<OofAverageBlock>,
+    /// The part of each fold in the averages `w_avg` of train and test rows.
+    pub fold_weights: Vec<FoldWeights>,
+}
+
+/// Key of the diagnostics of a training outcome with the [`FoldWeights`] of its selected
+/// variant. A run without `w_avg` predictions of its own does not have it.
+pub const FOLD_WEIGHTS: &str = "fold_weights";
+
+/// The part of each fold in one `w_avg`, by its validation score. They sum to 1.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FoldWeights {
+    pub producer_node: NodeId,
+    pub producer_port: Option<String>,
+    pub partition: PredictionPartition,
+    pub weights: BTreeMap<FoldId, f64>,
 }
 
 /// Score the cross-fold OOF average per producer port: concatenate each `(producer_node,
@@ -1947,6 +1963,7 @@ pub(crate) fn cross_fold_validation_reports_min_folds(
     Ok(CrossFoldValidation {
         reports,
         oof_averages,
+        fold_weights: Vec::new(),
     })
 }
 
@@ -2181,6 +2198,19 @@ pub(crate) fn cross_fold_ensemble_reports(
             };
             if !test {
                 average.partition = PredictionPartition::Train;
+            }
+            if let Some(weights) = weights {
+                let total = weights.iter().sum::<f64>();
+                let folds = blocks.iter().filter_map(|block| block.fold_id.clone());
+                output.fold_weights.push(FoldWeights {
+                    producer_node: producer.clone(),
+                    producer_port: port.clone(),
+                    partition: average.partition.clone(),
+                    weights: folds
+                        .zip(weights)
+                        .map(|(fold, weight)| (fold, weight / total))
+                        .collect(),
+                });
             }
             let mut report = score_sample_block(&average, &targets, &metrics, binary_targets)?;
             if let Some(probabilities) = &evidence {
@@ -3088,6 +3118,13 @@ mod tests {
             result.oof_averages[1].predictions.values,
             vec![vec![0.5], vec![2.5]]
         );
+        // The inverse errors 1 and 1/3, which sum to 1.
+        let [weights] = result.fold_weights.as_slice() else {
+            panic!("only `w_avg` has weights")
+        };
+        assert_eq!(weights.partition, PredictionPartition::Test);
+        assert_close(weights.weights[&FoldId::new("fold:0").unwrap()], 0.75);
+        assert_close(weights.weights[&FoldId::new("fold:1").unwrap()], 0.25);
         let sparse_validation = cross_fold_test_reports(
             &blocks,
             &[],

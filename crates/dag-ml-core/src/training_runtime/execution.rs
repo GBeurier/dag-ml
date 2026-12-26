@@ -1001,6 +1001,11 @@ fn complete_rank(
         holdout,
         outcome_fingerprint: zero_fingerprint(),
     };
+    if !selected_ctx.fold_weights.is_empty() {
+        let weights = serde_json::to_value(&selected_ctx.fold_weights)?;
+        let key = crate::metrics::FOLD_WEIGHTS.to_string();
+        outcome.diagnostics.insert(key, weights);
+    }
     outcome = stabilize_training_outcome_for_tcv1(outcome)?;
     let selected = &outcome.selected_variant_id;
     let mut fold_predictions = selection.selection.variant_validation_predictions;

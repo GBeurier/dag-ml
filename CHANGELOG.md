@@ -2,6 +2,19 @@
 
 ## [0.13.0] - Unreleased
 
+### Stacks, empty branches and messages
+
+- `finetune_params` on the last model of a stack searches its parameters. In each outer fold, the
+  trials fit it on out-of-fold predictions made from the training rows of this fold only. The step
+  was refused.
+- A branch without steps, `{"raw": []}`, gives the features as they are. It was refused without a
+  merge after it.
+- A mean of classifiers whose fold has no training row of a class is refused before any fit, with
+  the names of the fold and of the class. `DslHostNeeds::averages` tells the host to give the
+  classes of the rows.
+- The warning on pipelines that are not ranked, and the one on failed variants, name a step that
+  several branches repeat once, with the names of the branches.
+
 ### Stacks over sources that lack samples
 
 `TrainingDataFacts::absent_samples` names the training samples that each joined source lacks. The
@@ -21,6 +34,7 @@ the predictions of the branches. Before, only one model just after the merge cou
 
 ### Options and scores
 
+- The branches of a list are named `branch_0`, `branch_1`, as in nirs4all 1.10. They were `choice0`, `choice1`.
 - `action: replace` of `feature_augmentation` drops the earlier views. They stayed in the input of the model.
 - `group_features` and `group_target` of a split: `GroupValues` in the parameter `group_values_v1`.
 - `by_source` reads `target_policy: complete`, the rule of every model.
@@ -272,6 +286,19 @@ the recipe in place of its `tuning`.
 final model learns from them. They take the place of the folds, so a splitter or declared
 folds beside them are refused. `DslTrainingRecipe::for_other_rows` removes them from a recipe
 that is trained on other data.
+
+`tuning.metric` can be a measure of the prediction intervals: `conformal_mean_width`,
+`conformal_median_width`, `conformal_mean_interval_score` (also `conformal_interval_score`),
+`conformal_abs_coverage_gap`, `conformal_missed_rate` or `conformal_observed_coverage`. Each trial
+predicts the training rows of `calibration_sample_ids`, which no model learns from, takes from them the
+radius of the `coverage` (0.9), measures the intervals on `score_sample_ids`, and drops the
+calibrator. The calibration rows are in no score of the results. `HostHpoSearchRequest::intervals`
+carries the objective.
+
+### Weights of the folds
+
+`diagnostics.fold_weights` of a training outcome (`FoldWeights`) gives the part of each fold in the
+`w_avg` predictions of the train and test rows. They sum to 1.
 
 ### Workers, stop and resume of a training
 
