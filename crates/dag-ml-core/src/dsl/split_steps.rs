@@ -3,6 +3,7 @@
 //! from the features of all the training rows for the distances alone: each model learns its
 //! own steps again on its training rows.
 
+use super::source_chains::own_source;
 use super::training_request::{bind_operator, for_each_operator, AdmitOperator};
 use super::*;
 
@@ -49,6 +50,7 @@ pub(super) fn write_split_steps(
     mut chain: Vec<PipelineDslStep>,
     split: &mut BTreeMap<String, serde_json::Value>,
     path: &str,
+    sources: &[String],
     registry: &ControllerRegistry,
     admit: &mut AdmitOperator<'_>,
 ) -> Result<()> {
@@ -64,7 +66,7 @@ pub(super) fn write_split_steps(
             searched: Vec::new(),
             split_after_steps: false,
             warm_start: false,
-            source: None,
+            source: own_source(sources, None),
         })?;
         steps.push(OtherOperator {
             operator: step.operator.clone(),

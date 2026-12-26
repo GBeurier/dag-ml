@@ -1174,14 +1174,18 @@ fn lower_survivor(
                 true => Some(Vec::new()),
                 false => steps_before(&raw),
             };
-            let split_after_steps = before.is_none();
-            write_split_steps(
-                before.unwrap_or_default(),
-                &mut split.params,
-                path,
-                registry,
-                admit,
-            )?;
+            let before = before.map(|chain| {
+                write_split_steps(chain, &mut split.params, path, sources, registry, admit)
+            });
+            let split_after_steps = match before {
+                None => true,
+                // Such a step can need its source alone. Its own binding says what is wrong.
+                Some(Err(_)) if sources.len() > 1 => true,
+                Some(written) => {
+                    written?;
+                    false
+                }
+            };
             admit(DslOperatorBinding {
                 path: &format!("{path}.split"),
                 kind: NodeKind::Split,
