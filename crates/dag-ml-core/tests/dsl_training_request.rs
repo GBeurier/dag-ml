@@ -3426,7 +3426,7 @@ fn a_stack_in_a_branch_never_shows_a_model_the_rows_that_it_predicts() {
     let error = compile_sites(&mean.to_string(), &pairs).unwrap_err();
     let error = error.to_string();
     assert!(
-        error.contains("a mean reads one model in each branch"),
+        error.contains("a mean reads one or more models in each branch"),
         "{error}"
     );
 
@@ -3489,6 +3489,38 @@ fn an_average_gives_the_mean_of_the_models_of_its_branches() {
     }
 }
 
+/// A branch can have several models. A model before the branch is another final model.
+#[test]
+fn an_average_counts_each_model_of_its_branches_once() {
+    let ridge = |feature: usize, alpha: f64| {
+        json!({"model": {"class": "toy:ridge",
+        "params": {"feature": feature, "alpha": alpha}}})
+    };
+    let oof = |dsl: serde_json::Value, ordinal: usize| {
+        let request = compile_sites(&dsl.to_string(), &facts()).unwrap();
+        train(request, &facts()).oof(ordinal)
+    };
+    let mean = |models: &[serde_json::Value]| {
+        let models = models.iter().map(|steps| oof(steps.clone(), 0));
+        let models = models.collect::<Vec<_>>();
+        let ids = models[0].keys();
+        let of = |id: &SampleId| models.iter().map(|oof| oof[id]).sum::<f64>();
+        ids.map(|id| (id.clone(), of(id) / models.len() as f64))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let (first, second, third) = (ridge(0, 0.0), ridge(1, 1.0), ridge(1, 0.0));
+    let three = json!([{"branch": [[first, "toy:scale", second], [third]]}, {"merge": "mean"}]);
+    let alone = [json!([first]), json!(["toy:scale", second]), json!([third])];
+    assert_same_oof(&oof(three.clone(), 0), &mean(&alone));
+
+    let nested = json!([{"branch": [[[first, "toy:scale", second]], [third]]}, {"merge": "mean"}]);
+    assert_same_oof(&oof(nested, 0), &mean(&alone));
+
+    let both = json!([ridge(0, 1.0), three[0], three[1]]);
+    assert_same_oof(&oof(both.clone(), 0), &oof(json!([ridge(0, 1.0)]), 0));
+    assert_same_oof(&oof(both, 1), &mean(&alone));
+}
+
 #[test]
 fn an_average_competes_with_a_single_model() {
     let mean = mean_of_two(json!("mean"));
@@ -3516,7 +3548,7 @@ fn averages_that_cannot_run_are_refused() {
     let mean = || json!({"merge": "mean"});
     let two = || json!({"branch": [[ridge()], ["toy:scale", ridge()]]});
     let ends = "the mean of the branches ends a recipe";
-    let reads = "a mean reads one model in each branch";
+    let reads = "a mean reads one or more models in each branch";
     let write = "write `mean`, or a model after `merge: predictions`";
     let last = json!({"model": "toy:stack_mean"});
     let by_site: serde_json::Value = serde_json::from_str(&by_site(r#"["toy:ridge"]"#)).unwrap();
@@ -3531,15 +3563,6 @@ fn averages_that_cannot_run_are_refused() {
             json!([{"branch": [["toy:scale"], [ridge()]]}, mean()]),
             reads,
         ),
-        (
-            json!([{"branch": [[ridge(), ridge()], [ridge()]]}, mean()]),
-            reads,
-        ),
-        (
-            json!([{"branch": [[{"exclude": "toy:tall"}, ridge()], [ridge()]]}, mean()]),
-            "put `exclude` before the branch",
-        ),
-        (json!([ridge(), two(), mean()]), reads),
         (json!([ridge(), mean()]), reads),
         (
             json!([by_site, mean()]),
@@ -3643,8 +3666,28 @@ fn grouped_samples_need_folds_that_keep_the_groups_together() {
     let build = |facts: &TrainingDataFacts| {
         compile_training_request(&recipe(model, r#""seed":null"#), &manifests(), facts)
     };
-    let error = build(&facts).unwrap_err().to_string();
-    assert!(error.contains("keeps them together"), "{error}");
+    // Without folds, the groups alternate as the samples do.
+    let request = build(&facts).unwrap();
+    assert_eq!(request.campaign.leakage_policy.split_unit, SplitUnit::Group);
+    let folds = materialized_folds(&request);
+    let ids = |rows: [usize; 4]| rows.map(|row| sample(row).to_string()).to_vec();
+    let validation = folds.iter().map(|(_, validation)| {
+        let ids = validation.iter().map(ToString::to_string);
+        ids.collect::<Vec<_>>()
+    });
+    assert_eq!(
+        validation.collect::<Vec<_>>(),
+        [ids([0, 1, 4, 5]), ids([2, 3, 6, 7])]
+    );
+    let run = train(request, &facts);
+    assert_run_is_sound(&run, &[config(false, 1, 0.0)], &folds);
+    // One group cannot be on both sides.
+    let mut one = facts.clone();
+    set_relations(&mut one, |_, record| {
+        record.group_id = Some(GroupId::new("g").unwrap());
+    });
+    let error = build(&one).unwrap_err().to_string();
+    assert!(error.contains("whose samples stay together: 1"), "{error}");
     let fold = |train: [usize; 4], validation: [usize; 4]| SplitFoldIndices {
         train: train.to_vec(),
         validation: validation.to_vec(),
@@ -3685,8 +3728,12 @@ fn repeated_units_stay_together_with_or_without_groups() {
                 facts,
             )
         };
-        let error = build(&facts).unwrap_err().to_string();
-        assert!(error.contains("keeps them together"), "{error}");
+        let request = build(&facts).unwrap();
+        let folds = materialized_folds(&request);
+        let together = |rows: &[SampleId]| rows.contains(&sample(0)) == rows.contains(&sample(1));
+        assert!(folds.iter().all(|(train, _)| together(train)));
+        let run = train(request, &facts);
+        assert_run_is_sound(&run, &[config(false, 1, 0.0)], &folds);
         let split = |validation: [usize; 4]| SplitFoldIndices {
             train: (0..8).filter(|row| !validation.contains(row)).collect(),
             validation: validation.to_vec(),
@@ -5093,7 +5140,11 @@ fn the_choices_of_the_groups_are_combined() {
     };
     let expected = (0..8).map(|index| {
         let own = |(at, group): (usize, &str)| (group.to_string(), index >> at & 1 == 1);
-        ["A 1", "B", "Lot é"].into_iter().enumerate().map(own).collect()
+        ["A 1", "B", "Lot é"]
+            .into_iter()
+            .enumerate()
+            .map(own)
+            .collect()
     });
     let expected = expected.collect::<BTreeSet<Vec<_>>>();
     assert_eq!(run(choice), expected);

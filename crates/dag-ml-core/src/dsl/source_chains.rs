@@ -122,8 +122,14 @@ impl<'a> SourceChains<'a> {
                     let chains = self.chains(branch, alone, &path)?;
                     let ends = steps.len() < 2;
                     let next = steps.peek().map(|(_, next)| next);
-                    if self.branch_by_source(branch, alone, chains, (next, ends), &mut out, &path)?
-                    {
+                    if self.branch_by_source(
+                        branch,
+                        alone,
+                        chains,
+                        (next, ends),
+                        &mut out,
+                        &path,
+                    )? {
                         steps.next();
                     }
                     alone.clear();

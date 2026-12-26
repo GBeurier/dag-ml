@@ -17,6 +17,19 @@ operator to every source. Each group now chooses for itself: the choices of the 
 combined, as those of two steps are, and the best combination is the final model. More than 100
 variants come with a notice that gives their number.
 
+### Grouped samples without folds
+
+A recipe without a splitter on samples that share a group, an independent unit or an origin was
+refused. Two folds now alternate over these groups, as they do over the samples without groups,
+and the final model learns from every training sample.
+`KFoldSpec::split_blocks_in_input_order` makes the folds.
+
+### More means of models
+
+`merge: mean` counts every model of its branches once: a branch can have several models, and can
+`exclude` rows that its models do not learn from. A model before the branch is another final
+model.
+
 ### The validation that a dataset declares
 
 A recipe with a splitter runs on data that declare folds: the splitter wins, and a warning gives

@@ -408,7 +408,12 @@ fn a_model_on_each_source_is_a_candidate() {
         read.collect::<Vec<_>>()
     };
     let (transform, model) = (NodeKind::Transform, NodeKind::Model);
-    let one = |name: &str| [(transform.clone(), name.into()), (model.clone(), name.into())];
+    let one = |name: &str| {
+        [
+            (transform.clone(), name.into()),
+            (model.clone(), name.into()),
+        ]
+    };
     let both = [one("nir"), one("mir")].concat();
     assert_eq!(candidates(json!([same])), both);
     for merge in [json!("auto"), json!(true), json!({"sources": "concat"})] {
@@ -427,7 +432,9 @@ fn a_model_on_each_source_is_a_candidate() {
     let found = candidates(json!([{"branch": {"by_source": true, "steps": steps}}]));
     let count = |name: &str| {
         let models = found.iter();
-        models.filter(|(kind, read)| *kind == NodeKind::Model && read == name).count()
+        models
+            .filter(|(kind, read)| *kind == NodeKind::Model && read == name)
+            .count()
     };
     assert_eq!((count("nir"), count("mir")), (3, 6));
 

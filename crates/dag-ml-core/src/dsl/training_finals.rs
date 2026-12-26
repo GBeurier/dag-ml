@@ -71,7 +71,7 @@ fn keep_models(
     }
     // The branches whose features the next step reads.
     let joined = |steps: &[PipelineDslStep], index: usize| match steps.get(index + 1) {
-        Some(PipelineDslStep::Merge(merge)) => {
+        Some(PipelineDslStep::Merge(merge)) if !is_mean(merge) => {
             let named = merge.metadata.get("feature_branches");
             Some(named.and_then(|named| named.as_array()).cloned())
         }
@@ -88,6 +88,7 @@ fn keep_models(
         match step {
             PipelineDslStep::Model(step) => kept.contains(&step.id),
             PipelineDslStep::MergeModel(step) => kept.contains(&step.id),
+            PipelineDslStep::Merge(step) if is_mean(step) => kept.contains(&step.id),
             PipelineDslStep::Sequential(step) => {
                 keep_models(&mut step.steps, kept, true, &path, dropped);
                 !step.steps.is_empty()
@@ -114,11 +115,18 @@ fn keep_models(
     });
 }
 
+/// A mean of models ends a recipe, as a model does.
+pub(super) fn is_mean(step: &PipelineDslMergeStep) -> bool {
+    let modes = ["fusion", "fusion_proba_mean", FUSION_PROBA_MEAN_LABEL];
+    modes.contains(&step.merge_mode.as_str())
+}
+
 fn holds_model(step: &PipelineDslStep, kept: &BTreeSet<NodeId>) -> bool {
     let any = |steps: &[PipelineDslStep]| steps.iter().any(|step| holds_model(step, kept));
     match step {
         PipelineDslStep::Model(step) => kept.contains(&step.id),
         PipelineDslStep::MergeModel(step) => kept.contains(&step.id),
+        PipelineDslStep::Merge(step) => is_mean(step) && kept.contains(&step.id),
         PipelineDslStep::Sequential(step) => any(&step.steps),
         PipelineDslStep::Branch(step) => step.branches.iter().any(|branch| any(&branch.steps)),
         _ => false,

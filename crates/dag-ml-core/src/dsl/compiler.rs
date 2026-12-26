@@ -375,6 +375,8 @@ pub(crate) struct SequenceCompileState {
     current_data: DataSource,
     current_target: Option<PortRef>,
     pending_predictions: Vec<PredictionSource>,
+    /// The predictions before the last step that reads them or changes the data.
+    passed_predictions: Vec<PredictionSource>,
     pending_branch_data: Vec<BranchDataSource>,
 }
 impl SequenceCompileState {
@@ -383,6 +385,7 @@ impl SequenceCompileState {
             current_data,
             current_target: None,
             pending_predictions: Vec::new(),
+            passed_predictions: Vec::new(),
             pending_branch_data: Vec::new(),
         }
     }
@@ -395,7 +398,8 @@ impl SequenceCompileState {
     }
 
     fn clear_pending(&mut self) {
-        self.pending_predictions.clear();
+        self.passed_predictions
+            .append(&mut self.pending_predictions);
         self.pending_branch_data.clear();
     }
 }
@@ -595,18 +599,20 @@ impl PipelineCompiler {
                     state.current_target.as_ref(),
                     extra_metadata,
                 )?;
+                state.clear_pending();
                 state.pending_predictions = output.predictions;
                 state.pending_branch_data = output.data_sources;
                 Ok(())
             }
             PipelineDslStep::Generator(step) => {
-                state.pending_predictions = self.compile_generator_with_extra(
+                let predictions = self.compile_generator_with_extra(
                     step,
                     &state.current_data,
                     state.current_target.as_ref(),
                     extra_metadata,
                 )?;
-                state.pending_branch_data.clear();
+                state.clear_pending();
+                state.pending_predictions = predictions;
                 Ok(())
             }
             PipelineDslStep::Sequential(step) => {
@@ -827,7 +833,6 @@ impl PipelineCompiler {
                 .get("retain_model_predictions")
                 .and_then(serde_json::Value::as_bool)
                 == Some(true);
-            let mut checkpoints = Vec::new();
             for branch_step in &branch.steps {
                 self.compile_sequence_step(
                     branch_step,
@@ -836,23 +841,11 @@ impl PipelineCompiler {
                     Some(&branch.id),
                     branch_metadata.clone(),
                 )?;
-                if retain
-                    && matches!(
-                        branch_step,
-                        PipelineDslStep::Model(_) | PipelineDslStep::MergeModel(_)
-                    )
-                {
-                    checkpoints.push(
-                        branch_state
-                            .pending_predictions
-                            .last()
-                            .expect("compiled model output")
-                            .clone(),
-                    );
-                }
             }
             if retain {
-                branch_state.pending_predictions = checkpoints;
+                let mut every = branch_state.passed_predictions;
+                every.append(&mut branch_state.pending_predictions);
+                branch_state.pending_predictions = every;
             }
             if branch_state.pending_predictions.is_empty()
                 && branch_state.pending_branch_data.is_empty()

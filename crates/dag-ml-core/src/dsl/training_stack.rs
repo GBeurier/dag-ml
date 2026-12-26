@@ -4,6 +4,7 @@
 //! With `merge: all` or `include_original` it reads features beside the predictions.
 //! Also the average, which ends in `merge: mean` and fits nothing after the branches.
 
+use super::training_finals::is_mean;
 use super::training_request::{default_metric, read_metric, refuse, two_inner_folds, unsupported};
 use super::*;
 
@@ -35,7 +36,7 @@ const WEIGHTED_CLASSES: &str = "the weighted mean counts the models equally, bec
     probabilities have no validation score; write `mean` for the same result";
 const RESIDUAL: &str = "a stack cannot read a residual model";
 const MEAN_ENDS: &str = "the mean of the branches ends a recipe; for a model on the predictions, write `merge: predictions` before it";
-const MEAN_READS: &str = "a mean reads one model in each branch of a plain `branch`, without another model before it, and no other data; put `exclude` before the branch";
+const MEAN_READS: &str = "a mean reads one or more models in each branch of a plain `branch` just before it, no stack and no other data";
 const OPEN_MERGE: &str = "write one model after this merge, or `merge: mean`";
 const RESIDUAL_READS: &str = "a residual model cannot read the features and the predictions of the branches together; write `merge: features`";
 const DIRECT: &str = "the final model reads the predictions directly; put this step in the branches, and write a model as `{\"model\": ...}`";
@@ -65,8 +66,8 @@ pub(super) struct StackLowering<'a> {
     models: Vec<StackModel<'a>>,
     /// The first step that no stack can follow or be in.
     refused: Option<DagMlError>,
-    /// The mean of the branches ends the recipe.
-    closed: bool,
+    /// The mean of the branches, which ends the recipe.
+    mean: Option<NodeId>,
     /// The models of each stack, by its final model.
     sources: Reads,
     /// The models of a branch that its merge does not choose, with what the user must know
@@ -83,7 +84,7 @@ impl<'a> StackLowering<'a> {
             has_inner_cv,
             models: Vec::new(),
             refused: None,
-            closed: false,
+            mean: None,
             sources: BTreeMap::new(),
             left_out: BTreeMap::new(),
             told: Vec::new(),
@@ -105,8 +106,8 @@ impl<'a> StackLowering<'a> {
             )
         };
         let last_model = steps.iter().rposition(is_model).unwrap_or_default();
-        // Whether the step before is a branch with the only models, one in each list.
-        let mut one_model_each = false;
+        // Whether the step before is a branch with a model in each list, and no stack.
+        let mut models_in_each = false;
         // The step before is a branch, or the merge of its features beside its predictions.
         let mut closes_branch = false;
         // The number of models before the last branch.
@@ -117,9 +118,11 @@ impl<'a> StackLowering<'a> {
         let mut ended = 0..0;
         // The merge of a branch: every model that follows it reads the same table.
         let mut shared: Option<(PipelineDslMergeModelStep, Metadata)> = None;
+        let before_mean = |pair: &[PipelineDslStep]| matches!(&pair[1], PipelineDslStep::Merge(merge) if is_mean(merge));
+        let before_mean = steps.windows(2).map(before_mean).collect::<Vec<_>>();
         for (index, step) in steps.iter_mut().enumerate() {
             let path = format!("{path}.steps[{index}]");
-            let averages = std::mem::take(&mut one_model_each);
+            let averages = std::mem::take(&mut models_in_each);
             let after_branch = std::mem::take(&mut closes_branch);
             let modelless_before = std::mem::take(&mut modelless);
             let mut sibling = false;
@@ -144,22 +147,23 @@ impl<'a> StackLowering<'a> {
                 PipelineDslStep::Branch(step) => {
                     closes_branch = true;
                     before_branch = self.models.len();
-                    one_model_each = step.mode == PipelineDslBranchMode::Duplication;
-                    if !one_model_each {
+                    models_in_each = step.mode == PipelineDslBranchMode::Duplication;
+                    if !models_in_each {
                         let refused = || unsupported(&path, "branch", ROW_BRANCH);
                         self.refused.get_or_insert_with(refused);
                     }
-                    one_model_each &= self.unread().next().is_none();
                     for branch in &mut step.branches {
                         // A branch that is a stack runs in the folds of a stack only.
-                        one_model_each &= !(branch.steps.iter()).any(|step| {
-                            use PipelineDslStep::{Exclude, MergeModel};
-                            matches!(step, Exclude(_) | MergeModel(_))
-                        });
+                        let is_stack = |step| matches!(step, &PipelineDslStep::MergeModel(_));
+                        models_in_each &= !branch.steps.iter().any(is_stack);
                         let before = std::mem::take(&mut self.models);
                         self.lower(&mut branch.steps, &path, true)?;
                         let count = self.unread().count();
-                        one_model_each &= count == 1;
+                        models_in_each &= count > 0;
+                        if count > 1 && before_mean.get(index) == Some(&true) {
+                            let key = "retain_model_predictions".to_string();
+                            branch.metadata.insert(key, true.into());
+                        }
                         if count == 0 {
                             modelless.get_or_insert_with(|| branch.id.clone());
                         }
@@ -205,16 +209,24 @@ impl<'a> StackLowering<'a> {
                         metadata.insert("refit_prediction_partition".into(), partition);
                         // The mean of class numbers can name a class that no branch chose:
                         // classifiers give the mean of their class probabilities.
+                        let read = &mut self.models[before_branch..];
+                        let mut sources = Vec::new();
+                        for model in read.iter_mut().filter(|model| !model.read) {
+                            model.read = true;
+                            sources.push(model.id.clone());
+                        }
                         if classifies {
                             step.merge_mode = FUSION_PROBA_MEAN_LABEL.into();
                             step.output_as = PipelineDslMergeOutput::Predictions;
-                            for model in self.models.iter_mut().filter(|model| !model.read) {
+                            for model in read.iter_mut().filter(|model| sources.contains(&model.id))
+                            {
                                 model.ports.push(PROBABILITIES.into());
                                 let port = PROBABILITIES.to_string();
                                 step.source_ports.insert(model.id.clone(), port);
                             }
                         }
-                        self.closed = true;
+                        self.sources.insert(step.id.clone(), sources);
+                        self.mean = Some(step.id.clone());
                         return Ok(());
                     };
                     return Err(unsupported(&path, "merge", refused));
@@ -276,19 +288,22 @@ impl<'a> StackLowering<'a> {
         Ok(())
     }
 
-    /// The models that train, each with the models that it reads, and those that no other
-    /// model reads. None when one fusion ends the recipe.
+    /// The models that train and the mean of the branches, each with the models that it reads,
+    /// and those that no other model reads.
     pub(super) fn finals(&self) -> Option<(Reads, Vec<NodeId>)> {
-        if self.closed || self.models.is_empty() {
+        if self.models.is_empty() {
             return None;
         }
         let models = self.models.iter().map(|model| &model.id);
+        let models = models.chain(&self.mean);
         let trained = models.filter(|id| !self.left_out.contains_key(id));
         let read = |id: &NodeId| self.sources.get(id).cloned().unwrap_or_default();
         let trained = trained.map(|id| (id.clone(), read(id))).collect();
         Some((
             trained,
-            self.unread().map(|model| model.id.clone()).collect(),
+            (self.unread().map(|model| &model.id).chain(&self.mean))
+                .cloned()
+                .collect(),
         ))
     }
 

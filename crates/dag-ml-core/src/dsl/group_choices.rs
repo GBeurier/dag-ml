@@ -95,7 +95,10 @@ fn write_for_each_group(
         (Some(TemplateValue::String(column)), _) => {
             let groups = metadata_groups(column, &data.relations)?;
             let names = groups.iter().filter_map(CellText::cell_text);
-            names.collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>()
+            names
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>()
         }
         (Some(_), _) => {
             return Err(unsupported(path, key, "the column of the branch is a choice too, so its groups are not known; choose between complete branches"));
