@@ -118,6 +118,7 @@ comment | step option | supported | A remark. It changes nothing.
 description | step option | supported | A remark. It changes nothing.
 group_by | split option | supported | The metadata columns whose groups stay in one part of each fold.
 group | split option | alias | Same as `group_by`.
+ignore_repetition | split option | supported | It has no effect: the rows of one sample always stay in one part of each fold.
 preprocessing_spec | auto_transfer_preproc option | supported | The steps to compare, as a list or as generators.
 depth | auto_transfer_preproc option | supported | The largest number of candidates in a chain. Default 1.
 keep | auto_transfer_preproc option | supported | The best candidates that make the longer chains. Default 5.
@@ -130,6 +131,7 @@ transformers | sample_augmentation option | supported | The augmenters.
 count | sample_augmentation option | supported | The copies of each row. Default 1.
 selection | sample_augmentation option | supported | `random` draws the augmenter of each copy, `all` takes them in turn.
 random_state | sample_augmentation option | supported | The seed of the copies.
+variation_scope | sample_augmentation option | supported | The `variation_scope` of the augmenters that do not write it: `sample` draws for each row, `batch` once for all the rows of a copy.
 balance | sample_augmentation option | supported | `y` or a metadata column. The small groups get the copies.
 target_size | sample_augmentation option | supported | The rows of each group after the copies.
 max_factor | sample_augmentation option | supported | The largest growth of a group.
@@ -192,7 +194,7 @@ _preset_ | generator option | supported | The name of a stored part of a recipe,
 #[cfg(test)]
 mod tests {
     use super::super::compat_augmentation::augmentation_option_names;
-    use super::super::split_groups::GROUP_KEYS;
+    use super::super::split_groups::{GROUP_KEYS, IGNORE_REPETITION};
     use super::*;
 
     fn names(place: &str) -> BTreeSet<&'static str> {
@@ -228,7 +230,8 @@ mod tests {
         .concat();
         assert_eq!(names("step option"), set(&options));
         assert_eq!(names("residual option"), set(&RESIDUAL_KEYS));
-        assert_eq!(names("split option"), set(&GROUP_KEYS));
+        let split = [&GROUP_KEYS[..], &[IGNORE_REPETITION]].concat();
+        assert_eq!(names("split option"), set(&split));
         let augmentation = augmentation_option_names();
         assert_eq!(names("sample_augmentation option"), set(&augmentation));
         assert_eq!(names("generator"), set(&COMPAT_GENERATOR_KEYWORDS));

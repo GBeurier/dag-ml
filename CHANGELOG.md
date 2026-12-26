@@ -10,6 +10,13 @@ prediction and their fingerprint accept it. An infinite value and a missing targ
 place of each missing value that the step reads, in its fits and in its predictions. The node has
 it as `FILL_MISSING_PARAM`. It had no effect.
 
+### Options of a step
+
+`ignore_repetition`, beside `split`, is an option of the step and no parameter of its splitter. It
+has no effect, and a warning says so: the rows of one sample stay in one part of each fold.
+`variation_scope` of `sample_augmentation` is the one of each augmenter that does not write it.
+Both were refused.
+
 ### The validation that a dataset declares
 
 A recipe with a splitter runs on data that declare folds: the splitter wins, and a warning gives

@@ -23,7 +23,7 @@ impl ClassVocabulary {
     pub fn validate(&self) -> Result<()> {
         let count = self.class_labels.len();
         if self.schema_version != 1
-            || !(2..=65_536).contains(&count)
+            || !(1..=65_536).contains(&count)
             || self.class_labels != (0..count).collect::<Vec<_>>()
             || self.label_names.len() != count
         {

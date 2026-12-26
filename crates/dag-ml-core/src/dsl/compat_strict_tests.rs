@@ -515,6 +515,59 @@ fn a_split_step_keeps_its_parameters_object() {
 }
 
 #[test]
+fn an_option_beside_split_is_no_parameter_of_the_splitter() {
+    let split = |option: serde_json::Value| {
+        let mut step = json!({"split": "KFold", "n_splits": 3});
+        let option = option.as_object().unwrap().clone();
+        step.as_object_mut().unwrap().extend(option);
+        parse(json!([step, {"model": "Ridge"}])).map(|spec| spec.split_invocation.unwrap().params)
+    };
+    let expected = split(json!({})).unwrap();
+    for value in [json!(true), json!(false), json!(null)] {
+        assert_eq!(
+            split(json!({"ignore_repetition": value})).unwrap(),
+            expected
+        );
+    }
+    for (option, detail) in [
+        (
+            json!({"ignore_repetition": "yes"}),
+            "write `true` or `false`",
+        ),
+        (json!({"split_params": {"n_splits": 4}}), "in `params`"),
+    ] {
+        let error = split(option).unwrap_err().to_string();
+        assert!(error.contains(detail), "{error}");
+    }
+}
+
+/// The scope of the step is the one of each augmenter that has none.
+#[test]
+fn a_step_gives_its_variation_scope_to_its_augmenters() {
+    let node = |options: serde_json::Value| {
+        let mut step = json!({"transformers": [
+            {"class": "toy:gain", "params": {"variation_scope": "sample"}}, "toy:noise",
+        ]});
+        let options = options.as_object().unwrap().clone();
+        step.as_object_mut().unwrap().extend(options);
+        let spec = parse(json!([{"sample_augmentation": step}, {"model": "Ridge"}]))?;
+        let PipelineDslStep::SampleAugmentation(step) = &spec.steps[0] else {
+            panic!("an augmentation")
+        };
+        let others = &step.params["sample_augmentation_v1"]["augmenters"][0]["params"];
+        Ok::<_, DagMlError>((step.params["variation_scope"].clone(), others.clone()))
+    };
+    let (first, second) = node(json!({"variation_scope": "batch"})).unwrap();
+    assert_eq!(
+        (first, second),
+        (json!("sample"), json!({"variation_scope": "batch"}))
+    );
+    assert_eq!(node(json!({})).unwrap().1, json!({}));
+    let error = node(json!({"variation_scope": "fold"})).unwrap_err();
+    assert!(error.to_string().contains("must be `sample` or `batch`"));
+}
+
+#[test]
 fn a_fold_set_inside_the_split_is_kept() {
     let folds = |first: &str, second: &str| {
         json!({"id": "folds", "sample_ids": ["a", "b"], "folds": [
