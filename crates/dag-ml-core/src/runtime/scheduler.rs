@@ -1813,18 +1813,7 @@ impl SequentialScheduler {
             nested,
             folds,
         )?);
-        let mut dependent_metas = BTreeSet::new();
-        for node_id in &nested.base_node_ids {
-            if is_nested_stacking_meta_node(plan, node_id)? {
-                dependent_metas.insert(node_id.clone());
-            }
-        }
-        let dependent_closure = dependency_closure(plan, &dependent_metas);
-        let base_node_ids = nested
-            .base_node_ids
-            .difference(&dependent_closure)
-            .cloned()
-            .collect::<BTreeSet<_>>();
+        let base_node_ids = own_base_node_ids(plan, nested)?;
         let meta_data_to_run = nested
             .meta_data_node_ids
             .difference(&nested.base_node_ids)
@@ -2304,18 +2293,7 @@ impl SequentialScheduler {
                 folds,
             )?);
         }
-        let mut dependent_metas = BTreeSet::new();
-        for node_id in &nested.base_node_ids {
-            if is_nested_stacking_meta_node(plan, node_id)? {
-                dependent_metas.insert(node_id.clone());
-            }
-        }
-        let dependent_closure = dependency_closure(plan, &dependent_metas);
-        let base_node_ids = nested
-            .base_node_ids
-            .difference(&dependent_closure)
-            .cloned()
-            .collect::<BTreeSet<_>>();
+        let base_node_ids = own_base_node_ids(plan, nested)?;
         let meta_data_to_run = nested
             .meta_data_node_ids
             .difference(&nested.base_node_ids)

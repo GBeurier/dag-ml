@@ -485,6 +485,76 @@ fn nested_stacking_then_residual_accepts_dependent_meta_models() {
     assert!(!upstream.base_node_ids.contains(&terminal.meta_node_id));
 }
 
+// `model:base.c` is no part of the first stack, and it reads the transform of the first stack.
+#[test]
+fn a_base_model_beside_a_stack_keeps_the_transform_that_both_read() {
+    let samples = ["s1", "s2", "s3", "s4", "s5", "s6"].map(|name| SampleId::new(name).unwrap());
+    let spec = crate::fold::KFoldSpec {
+        n_splits: 3,
+        shuffle: false,
+        seed: Some(7),
+    };
+    let plan = nested_stacking_test_plan(spec.split("outer", &samples).unwrap(), false);
+    let mut graph = plan.graph_plan.graph.clone();
+    let output = || vec![port("pred", PortKind::Prediction)];
+    let data = || vec![port("x", PortKind::Data)];
+    for base in &mut graph.nodes {
+        if base.id.as_str().starts_with("model:base") {
+            base.ports.inputs = data();
+        }
+    }
+    let mut top = node(
+        "model:top",
+        NodeKind::Model,
+        vec![
+            port("c", PortKind::Prediction),
+            port("meta", PortKind::Prediction),
+        ],
+        output(),
+    );
+    top.metadata.insert(
+        NESTED_STACKING_EXECUTION_METADATA_KEY.to_string(),
+        json!(NESTED_STACKING_EXECUTION_V1),
+    );
+    graph.nodes.extend([
+        node("transform:x", NodeKind::Transform, Vec::new(), data()),
+        node("model:base.c", NodeKind::Model, data(), output()),
+        top,
+    ]);
+    let edge = |source: (&str, &str), target: (&str, &str), contract| EdgeSpec {
+        source: PortRef {
+            node_id: NodeId::new(source.0).unwrap(),
+            port_name: source.1.to_string(),
+        },
+        target: PortRef {
+            node_id: NodeId::new(target.0).unwrap(),
+            port_name: target.1.to_string(),
+        },
+        contract,
+    };
+    for base in ["model:base.a", "model:base.b", "model:base.c"] {
+        let contract = EdgeContract::new(PortKind::Data, None);
+        (graph.edges).push(edge(("transform:x", "x"), (base, "x"), contract));
+    }
+    for (source, target) in [("model:base.c", "c"), ("model:meta", "meta")] {
+        let contract = EdgeContract {
+            requires_oof: true,
+            requires_fold_alignment: true,
+            ..EdgeContract::new(PortKind::Prediction, None)
+        };
+        (graph.edges).push(edge((source, "pred"), ("model:top", target), contract));
+    }
+    let plan = build_execution_plan("plan:beside", graph, plan.campaign, &manifests()).unwrap();
+    let top = nested_stacking_campaign_plan(&plan).unwrap().unwrap();
+    assert_eq!(top.meta_node_id.as_str(), "model:top");
+    assert_eq!(
+        own_base_node_ids(&plan, &top).unwrap(),
+        ["model:base.c", "transform:x"]
+            .map(|name| NodeId::new(name).unwrap())
+            .into()
+    );
+}
+
 #[test]
 fn dependent_stacking_executes_parent_bound_oof_at_both_levels() {
     use crate::fold::{KFoldSpec, NestedCvSpec};

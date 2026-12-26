@@ -1124,6 +1124,31 @@ pub(crate) fn residual_learner_oof(
     Ok(oof)
 }
 
+/// The base nodes that this campaign runs itself: those of the models below it that are
+/// stacks run in campaigns of their own. A step on the data that both read stays here,
+/// and its output of the same fold is used again.
+pub(crate) fn own_base_node_ids(
+    plan: &ExecutionPlan,
+    nested: &NestedStackingCampaignPlan,
+) -> Result<BTreeSet<NodeId>> {
+    let mut dependent = BTreeSet::new();
+    for node_id in &nested.base_node_ids {
+        if is_nested_stacking_meta_node(plan, node_id)? {
+            dependent.insert(node_id.clone());
+        }
+    }
+    let dependent = dependency_closure(plan, &dependent);
+    let mut own = (nested.base_node_ids.difference(&dependent).cloned()).collect::<BTreeSet<_>>();
+    let shared = dependency_closure(plan, &own);
+    own.extend(shared.into_iter().filter(|node_id| {
+        matches!(
+            plan.node_plans[node_id].kind,
+            NodeKind::Transform | NodeKind::YTransform
+        )
+    }));
+    Ok(own)
+}
+
 pub(crate) fn dependency_closure(
     plan: &ExecutionPlan,
     seeds: &BTreeSet<NodeId>,
