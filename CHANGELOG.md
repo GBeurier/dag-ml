@@ -2,6 +2,11 @@
 
 ## [0.13.0] - Unreleased
 
+### Time of a run
+
+A run checks its folds once and not at each step of the plan. With 2,000 rows this was
+about a quarter of the time of a run.
+
 ### Rows of a training outcome
 
 A `TrainingOutcome` in memory has `fold_predictions`: the scored predictions, targets

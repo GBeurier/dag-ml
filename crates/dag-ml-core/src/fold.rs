@@ -78,8 +78,37 @@ pub struct FoldSet {
     pub target_missing_sample_ids: Vec<SampleId>,
 }
 
+/// The last fold set that this thread checked, and its fingerprint once it is asked for. A
+/// run checks its plan at each step, always with the same folds, and an equal set gives the
+/// same answer.
+struct CheckedFoldSet {
+    fold_set: FoldSet,
+    fingerprint: Option<String>,
+}
+
+thread_local! {
+    static CHECKED: std::cell::RefCell<Option<CheckedFoldSet>> = const { std::cell::RefCell::new(None) };
+}
+
 impl FoldSet {
     pub fn validate(&self) -> Result<()> {
+        self.checked(|_| Ok(()))
+    }
+
+    fn checked<T>(&self, answer: impl FnOnce(&mut CheckedFoldSet) -> Result<T>) -> Result<T> {
+        CHECKED.with_borrow_mut(|last| match last {
+            Some(last) if last.fold_set == *self => answer(last),
+            _ => {
+                self.check()?;
+                answer(last.insert(CheckedFoldSet {
+                    fold_set: self.clone(),
+                    fingerprint: None,
+                }))
+            }
+        })
+    }
+
+    fn check(&self) -> Result<()> {
         if self.id.trim().is_empty() {
             return Err(DagMlError::OofValidation(
                 "fold set id is empty".to_string(),
@@ -394,8 +423,16 @@ impl FoldSet {
 }
 
 pub fn fold_set_fingerprint(fold_set: &FoldSet) -> Result<String> {
+    fold_set.checked(|last| {
+        if last.fingerprint.is_none() {
+            last.fingerprint = Some(canonical_fingerprint(&last.fold_set)?);
+        }
+        Ok(last.fingerprint.clone().unwrap_or_default())
+    })
+}
+
+fn canonical_fingerprint(fold_set: &FoldSet) -> Result<String> {
     let mut canonical = fold_set.clone();
-    canonical.validate()?;
     canonical.sample_ids.sort();
     canonical.target_missing_sample_ids.sort();
     canonical
@@ -1421,6 +1458,27 @@ mod tests {
         };
 
         assert!(fold_set.validate().is_err());
+    }
+
+    #[test]
+    fn a_changed_fold_set_is_checked_again() {
+        let samples = ["a", "b", "c", "d"].map(|name| SampleId::new(name).unwrap());
+        let folds = KFoldSpec {
+            n_splits: 2,
+            shuffle: false,
+            seed: None,
+        };
+        let folds = folds.split("folds", &samples).unwrap();
+        folds.validate().unwrap();
+        let fingerprint = fold_set_fingerprint(&folds).unwrap();
+        let mut leaking = folds.clone();
+        let validated = leaking.folds[0].validation_sample_ids[0].clone();
+        leaking.folds[0].train_sample_ids.push(validated);
+        assert!(leaking.validate().is_err() && fold_set_fingerprint(&leaking).is_err());
+        assert_eq!(fold_set_fingerprint(&folds).unwrap(), fingerprint);
+        let mut renamed = folds.clone();
+        renamed.id = "other".into();
+        assert_ne!(fold_set_fingerprint(&renamed).unwrap(), fingerprint);
     }
 
     #[test]
