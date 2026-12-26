@@ -1510,24 +1510,10 @@ fn refuse_other_groups(
         let (columns, named): (Vec<_>, BTreeSet<_>) = groups.unzip();
         let present = metadata_groups(&columns[0], &data.relations)?;
         refuse_unplaced_rows(&columns[0], &present, &data.envelope)?;
-        let of_groups = present.iter().map(CellText::cell_text);
-        let present = of_groups.collect::<BTreeSet<_>>();
-        if present.contains(&None) && !named.contains(&None) {
-            let records = data.relations.records.iter();
-            let empty = records.filter(|record| {
-                let value = record.metadata.get(&columns[0]);
-                value.is_none_or(serde_json::Value::is_null)
-            });
-            return Err(refuse(
-                &path,
-                &columns[0],
-                format!("{} training row(s) have no value, and no name of the branch stands for them; give one list of steps for all groups, or fill in the column", empty.count()),
-            ));
-        }
+        let present = present.iter().filter_map(CellText::cell_text);
+        let present = present.collect::<BTreeSet<_>>();
         if named != present {
-            let list = |a: &BTreeSet<Option<String>>, b| {
-                a.difference(b).flatten().cloned().collect::<Vec<_>>()
-            };
+            let list = |a: &BTreeSet<String>, b| a.difference(b).cloned().collect::<Vec<_>>();
             return Err(refuse(
                 &path,
                 &columns[0],
@@ -1560,10 +1546,10 @@ pub(crate) fn refuse_unfitted_groups(
         for model in crate::training::terminal_learners(graph, merge) {
             let node = graph.nodes.iter().find(|node| node.id.as_str() == model);
             let view = node.and_then(|node| node.metadata.get("dsl_branch_view_plan"));
-            let group = view.map(|view| view["selector"]["metadata"][column].cell_text());
+            let group = view.and_then(|view| view["selector"]["metadata"][column].cell_text());
             let records = relations.records.iter();
             let value = |record: &SampleRelation| record.metadata.get(column)?.cell_text();
-            let of_group = |record| Some(value(record)) == group;
+            let of_group = |record| group.is_some() && value(record) == group;
             let records = records.filter(|record| of_group(record));
             let rows: BTreeSet<_> = records.map(|record| &record.sample_id).collect();
             let count = |ids: &[SampleId]| ids.iter().filter(|id| rows.contains(id)).count();
@@ -1584,7 +1570,7 @@ pub(crate) fn refuse_unfitted_groups(
             unfitted.push(format!(
                 "{} {verb} no training row for '{}' ({})",
                 absent.len(),
-                group.flatten().unwrap_or_default(),
+                group.unwrap_or_default(),
                 absent.join(", ")
             ));
         }

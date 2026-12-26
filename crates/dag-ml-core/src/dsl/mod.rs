@@ -60,6 +60,7 @@ mod tuning;
 mod tuning_steps;
 mod tuning_values;
 mod types;
+mod unplaced_rows;
 
 // `types`, `compiler`, and `fanout` carry the public DSL surface (the
 // `PipelineDsl*` types, the `compile_*`/`parse_*`/`lower_*`/`resolve_*` entry
@@ -81,6 +82,7 @@ pub(crate) use training_stack::refuse_unstackable_folds;
 pub use training_task::{RecipeTask, TargetReading};
 pub use tuning::*;
 pub use types::*;
+pub use unplaced_rows::MetadataBranch;
 
 // The operator-variant content-fingerprint contract (Phase 5) is part of the PUBLIC surface so the
 // dag-ml-py binding can expose the SAME canonicalization to the nirs4all host (one codepath, two

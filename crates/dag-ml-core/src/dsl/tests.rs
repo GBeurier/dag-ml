@@ -5118,16 +5118,10 @@ fn metadata_fan_out_requires_complete_training_and_prediction_partitions() {
     let training = envelope.coordinator_relations.as_mut().unwrap();
     training.records[0].metadata.remove("site");
     envelope.relation_fingerprint = Some(training.fingerprint().unwrap());
-    // The rows without a value are one group.
-    let fanned = fan_out_data_aware_branches(&spec, &envelope).unwrap();
-    let mut names = Vec::new();
-    for step in &fanned.steps {
-        if let PipelineDslStep::Branch(step) = step {
-            names.extend(step.branches.iter().map(|branch| &branch.selector));
-        }
-    }
-    let of_null = serde_json::json!({"metadata": {"site": null}});
-    assert!(names.contains(&&Some(of_null)), "{names:?}");
+    let message = fan_out_data_aware_branches(&spec, &envelope)
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("missing training partition"), "{message}");
 }
 
 #[test]

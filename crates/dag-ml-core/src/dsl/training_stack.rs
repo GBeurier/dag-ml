@@ -36,6 +36,7 @@ const RESIDUAL: &str = "a stack cannot read a residual model";
 const MEAN_ENDS: &str = "the mean of the branches ends a recipe; for a model on the predictions, write `merge: predictions` before it";
 const MEAN_READS: &str = "a mean reads one model in each branch of a plain `branch`, without another model before it, and no other data; put `exclude` before the branch";
 const OPEN_MERGE: &str = "write one model after this merge, or `merge: mean`";
+const RESIDUAL_READS: &str = "a residual model cannot read the features and the predictions of the branches together; write `merge: features`";
 const DIRECT: &str = "the final model reads the predictions directly; put this step in the branches, and write a model as `{\"model\": ...}`";
 
 type Metadata = BTreeMap<String, serde_json::Value>;
@@ -479,7 +480,11 @@ fn read_features_beside(steps: &mut [PipelineDslStep], path: &str) -> Result<()>
         let model = match after.first_mut() {
             None => return refused("merge", OPEN_MERGE),
             Some(PipelineDslStep::Model(model)) if model.model_input.is_none() => model.clone(),
-            Some(_) => return refused("merge", DIRECT),
+            Some(_) => {
+                let residual = matches!(after.get(1), Some(PipelineDslStep::MergeModel(step))
+                    if step.metadata.contains_key("residual_target_execution"));
+                return refused("merge", if residual { RESIDUAL_READS } else { DIRECT });
+            }
         };
         if merge
             .on_missing

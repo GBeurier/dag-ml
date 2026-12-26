@@ -2313,6 +2313,13 @@ fn stacks_that_cannot_run_are_refused() {
             "put this step in the branches",
         ),
         (
+            format!(
+                r#"{models}, {{"merge": "all"}}, {{"residual": {{"base": "toy:ridge", "learner": "toy:ridge"}}}}"#
+            ),
+            "steps[1]",
+            "a residual model cannot read the features and the predictions",
+        ),
+        (
             format!(r#"{models}, {merge}, "toy:scale", {last}"#),
             "steps[1]",
             "the final model reads the predictions directly; put this step in the branches",
@@ -4968,10 +4975,8 @@ fn a_branch_by_metadata_that_cannot_place_every_row_is_refused() {
         5 => drop(record.metadata.remove("site")),
         _ => {}
     });
-    compile_sites(&row_recipe(&list, merge), &facts).unwrap();
-    let named = r#"{"A 1": ["toy:scale"], "B": ["toy:scale"], "Lot é": ["toy:scale"]}"#;
-    let error = compile_sites(&row_recipe(&by_site(named), merge), &facts).unwrap_err();
-    let expected = "2 training row(s) have no value, and no name of the branch";
+    let error = compile_sites(&row_recipe(&list, merge), &facts).unwrap_err();
+    let expected = "2 row(s) have no value, first `s2`, `s5`";
     assert!(error.to_string().contains(expected), "{error}");
 
     // The held-out rows make no branch.

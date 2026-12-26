@@ -325,17 +325,16 @@ fn grouping_column(
     .then_some(column)
 }
 
-/// The metadata column and the value, as text, that one explicit branch selects. None is the
-/// group of the rows without a value.
+/// The metadata column and the value, as text, that one explicit branch selects.
 pub(crate) fn metadata_group(
     step: &PipelineDslBranchStep,
     branch: &PipelineDslBranch,
-) -> Option<(String, Option<String>)> {
+) -> Option<(String, String)> {
     let selector = branch_view_selector_by_metadata(step.selector.as_ref(), branch).ok()?;
     let mut metadata = selector.metadata.into_iter();
     match (metadata.next()?, metadata.next()) {
         ((column, value), None) if !value.is_array() && !value.is_object() => {
-            Some((column, value.cell_text()))
+            value.cell_text().map(|text| (column, text))
         }
         _ => None,
     }

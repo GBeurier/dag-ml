@@ -530,14 +530,14 @@ one filter is accepted and changes nothing; it was given to the filter as a para
 `{"branch": {"by_metadata": "site", "steps": [...]}}` followed by
 `merge: "features"` or `"concat"` gives one chain of transforms to each text of the
 column `site`, then joins the rows for the next step. The groups are those of the
-training rows. A cell can be a text, a number or a truth value, and the training rows
-without a value are one more group. `steps` can also be an object with one list for each group; its names
+training rows. A cell can be a text, a number or a truth value.
+`DslTrainingRecipe::metadata_branches` tells which rows no branch takes, so the host can
+leave them out: those without a value, and those of a group without a branch. `steps` can also be an object with one list for each group; its names
 must be exactly these groups. Each node of a chain has a branch view with the
 selector `{"metadata": {"site": "<text>"}}`; the host reads it to route the rows.
 
 `compile_training_request` accepts these branches, also before a residual model. It
-refuses a column that the training rows do not have, rows without a value when the branch
-names its groups, a held-out row of another group, and a choice inside the branch.
+refuses a column that the training rows do not have, a row without a value, a held-out row of another group, and a choice inside the branch.
 
 With a model at the end of each list and the branch as the last step, or `merge: "concat"`
 after it, each group has its own model, a regressor or a classifier. The joined
