@@ -21,9 +21,11 @@ impl NativeResultsView {
         for row in &self.predictions {
             let measured = row.arrays_present && !row.is_unscored_test();
             let axis = self.classification_axis(row);
-            let scores = measured
-                .then(|| further_scores(row, axis))
-                .unwrap_or_default();
+            let scores = if measured {
+                further_scores(row, axis)
+            } else {
+                Default::default()
+            };
             if let (true, Some(link)) = (measured, row.primary_score_link()) {
                 by_report.insert((link.report.clone(), by(row)), scores.clone());
             }

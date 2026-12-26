@@ -1650,9 +1650,7 @@ pub fn failure_warning(
     })
 }
 
-/// Score each variant on its own plan. Selection-only callers discard the live
-/// contexts. Execution retains at most the requested refit quota while scoring.
-#[allow(clippy::too_many_arguments)]
+/// Refuse to rank a variant without the metric of the selection.
 fn refuse_undefined_score(
     report: &RegressionMetricReport,
     metric: RegressionMetricKind,
@@ -1677,6 +1675,9 @@ fn refuse_undefined_score(
     )))
 }
 
+/// Score each variant on its own plan. Selection-only callers discard the live
+/// contexts. Execution retains at most the requested refit quota while scoring.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn rank_cv_plans<F>(
     plan: &ExecutionPlan,
     models: &[OperatorVariantModel],
