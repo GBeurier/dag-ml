@@ -1443,6 +1443,14 @@ fn the_charts_of_a_recipe_leave_its_training() {
         ),
         (json!(["exclusion_chart"]), "there is none before it"),
         (
+            json!([{"branch": {"a": ["toy:scale", "chart_2d"], "b": ["toy:scale"]}}]),
+            "write it after the branch",
+        ),
+        (
+            json!([{"branch": [[{"branch": [["y_chart"]]}], ["toy:scale"]]}]),
+            "write it after the branch",
+        ),
+        (
             json!([{"exclude": "toy:tall"}, "toy:scale", "exclusion_chart"]),
             "before the first step that changes the columns",
         ),

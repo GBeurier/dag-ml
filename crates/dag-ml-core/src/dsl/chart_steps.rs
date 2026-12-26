@@ -92,6 +92,21 @@ pub(super) fn chart_word(step: &serde_json::Value) -> Option<(&str, &serde_json:
     }
 }
 
+/// The first chart among the steps of these branches.
+fn chart_in_branch(branches: &serde_json::Value) -> Option<&str> {
+    match branches {
+        serde_json::Value::Object(branches) => branches.values().find_map(chart_in_branch),
+        serde_json::Value::Array(steps) => steps.iter().find_map(|step| {
+            let own = chart_word(step).map(|(word, _)| word);
+            own.or_else(|| match step {
+                serde_json::Value::Array(_) => chart_in_branch(step),
+                _ => chart_in_branch(step.get("branch")?),
+            })
+        }),
+        _ => None,
+    }
+}
+
 /// Whether this step removes rows of the training.
 fn removes_rows(step: &serde_json::Value) -> bool {
     let words = ["exclude", "filter", "sample_filter"];
@@ -112,6 +127,11 @@ impl DslTrainingRecipe {
         let (mut charts, mut before) = (Vec::new(), Vec::new());
         for (at, step) in recipe_steps(&dsl).iter().enumerate() {
             let Some((keyword, options)) = chart_word(step) else {
+                if let Some(keyword) = step.get("branch").and_then(chart_in_branch) {
+                    let detail = "it stands inside a branch; write it after the branch, where it \
+                                  shows each branch";
+                    return Err(unsupported(&format!("dsl[{at}].branch"), keyword, detail));
+                }
                 before.push(step);
                 continue;
             };
