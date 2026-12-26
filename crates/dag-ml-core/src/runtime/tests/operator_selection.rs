@@ -1398,7 +1398,7 @@ fn an_error_in_an_operator_variant_names_the_steps_of_its_choice() {
         "{error}"
     );
     assert!(
-        error.ends_with(r#"("MSC" {}, "Ridge" {"alpha":0.5})"#),
+        error.ends_with(r#"("MSC", "Ridge" {"alpha":0.5})"#),
         "{error}"
     );
 }

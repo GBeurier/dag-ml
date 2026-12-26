@@ -315,8 +315,9 @@ impl CompatDslLowerer {
         if !(by_source || branch.mode == PipelineDslBranchMode::Duplication)
             || branch.selector.is_some()
             || branch.branches.iter().any(|body| {
+                // A plain branch without steps gives the features as they enter the branches.
                 (body.selector.is_some() && !by_source)
-                    || body.steps.is_empty()
+                    || (by_source && body.steps.is_empty())
                     || !gives_features(&body.steps)
             })
         {
@@ -1028,7 +1029,7 @@ impl CompatDslLowerer {
                 .iter()
                 .enumerate()
                 .map(|(index, value)| {
-                    let id = compat_branch_id(value, index);
+                    let id = compat_branch_id(value, "branch_", index);
                     Ok(PipelineDslBranch {
                         id,
                         selector: None,
@@ -1138,7 +1139,7 @@ impl CompatDslLowerer {
                     .get("id")
                     .and_then(serde_json::Value::as_str)
                     .map(|id| sanitize_branch_id(id, index))
-                    .unwrap_or_else(|| format!("branch{index}"));
+                    .unwrap_or_else(|| format!("branch_{index}"));
                 let selector = object.get("selector").cloned();
                 let metadata = optional_object_field(object, "metadata")?.unwrap_or_default();
                 let steps_value = object
@@ -1158,7 +1159,7 @@ impl CompatDslLowerer {
             }
         }
         Ok(PipelineDslBranch {
-            id: compat_branch_id(value, index),
+            id: compat_branch_id(value, "branch_", index),
             selector: None,
             metadata: BTreeMap::new(),
             steps: self.lower_pipeline_fragment(value, path)?,
@@ -1180,7 +1181,7 @@ impl CompatDslLowerer {
                 .enumerate()
                 .map(|(index, value)| {
                     Ok(PipelineDslConcatBranch {
-                        id: compat_branch_id(value, index),
+                        id: compat_branch_id(value, "choice", index),
                         steps: self.lower_concat_operator_steps(
                             value,
                             &format!("{path}.concat_transform[{index}]"),

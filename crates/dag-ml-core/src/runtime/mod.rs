@@ -1153,7 +1153,13 @@ pub struct VariantChoice {
 impl std::fmt::Display for VariantChoice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if let Some(operator) = &self.operator {
-            return write!(f, "{operator} {}", serde_json::json!(self.params));
+            // The method of a class is the class.
+            let params = self.params.iter().filter(|(name, _)| *name != "method_id");
+            let params = params.collect::<BTreeMap<_, _>>();
+            return match params.is_empty() {
+                true => write!(f, "{operator}"),
+                false => write!(f, "{operator} {}", serde_json::json!(params)),
+            };
         }
         let params = self.params.iter();
         let params = params.map(|(name, value)| format!("{name}={value}"));
@@ -1536,7 +1542,7 @@ fn error_in_variant(
     if variant.choices.is_empty() {
         return error;
     }
-    let choices = describe(&readable_choices(variant, plan, models));
+    let choices = describe_variant(variant, plan, models);
     error_in(
         error,
         format_args!("variant `{}` ({choices})", variant.variant_id),
@@ -1559,6 +1565,14 @@ fn readable_choices(
     plan: &ExecutionPlan,
     models: &[OperatorVariantModel],
 ) -> Vec<VariantChoice> {
+    let mut choices = swept_choices(variant, models);
+    let steps = generated_steps(variant, plan, models);
+    choices.extend(steps.filter_map(|node| step_choice(node, node.params.clone())));
+    choices
+}
+
+/// The values of the parameter sweeps.
+fn swept_choices(variant: &VariantPlan, models: &[OperatorVariantModel]) -> Vec<VariantChoice> {
     let mut choices = Vec::new();
     for (dimension, choice) in &variant.choices {
         if choice.param_overrides.is_empty() && models.is_empty() {
@@ -1574,16 +1588,67 @@ fn readable_choices(
             });
         }
     }
+    choices
+}
+
+/// The steps of a chosen pipeline.
+fn generated_steps<'a>(
+    variant: &'a VariantPlan,
+    plan: &'a ExecutionPlan,
+    models: &'a [OperatorVariantModel],
+) -> impl Iterator<Item = &'a crate::graph::NodeSpec> {
     let generated = models.iter().filter_map(|model| {
         let key = operator_variant_active_subsequence(model, variant).ok()?;
         model.active_nodes.get(key)
     });
-    for node in &plan.graph_plan.graph.nodes {
-        if generated.clone().any(|nodes| nodes.contains(&node.id)) {
-            choices.extend(step_choice(node, node.params.clone()));
+    let nodes = plan.graph_plan.graph.nodes.iter();
+    nodes.filter(move |node| generated.clone().any(|nodes| nodes.contains(&node.id)))
+}
+
+/// The choices of a variant for a reader. A step that several branches repeat comes once, with
+/// the names of these branches.
+fn describe_variant(
+    variant: &VariantPlan,
+    plan: &ExecutionPlan,
+    models: &[OperatorVariantModel],
+) -> String {
+    let swept = swept_choices(variant, models);
+    let mut found = Vec::from_iter(swept.iter().map(|choice| (choice.to_string(), Vec::new())));
+    for node in generated_steps(variant, plan, models) {
+        let Some(choice) = step_choice(node, node.params.clone()) else {
+            continue;
+        };
+        let (text, branch) = (choice.to_string(), branch_name(&node.metadata));
+        let mut known = found.iter_mut();
+        let known = known.find(|(known, branches)| *known == text && !branches.is_empty());
+        match (known, branch) {
+            (Some((_, branches)), Some(branch)) => branches.push(branch),
+            (_, branch) => found.push((text, branch.into_iter().collect())),
         }
     }
-    choices
+    let texts = found.into_iter().map(|(text, branches)| {
+        let names = branches.iter().map(|name| format!("`{name}`"));
+        let names = names.collect::<Vec<_>>().join(", ");
+        match branches.len() {
+            0 => text,
+            1 => format!("{text} in the branch {names}"),
+            _ => format!("{text} in the branches {names}"),
+        }
+    });
+    texts.collect::<Vec<_>>().join(", ")
+}
+
+/// The branch of a step, read from the metadata of its node: its group in a branch by metadata,
+/// or the name in the recipe. A choice of a generator is no branch.
+pub fn branch_name(metadata: &BTreeMap<String, serde_json::Value>) -> Option<&str> {
+    let group = metadata.get("dsl_branch_selector");
+    let group = group.and_then(|by| by["metadata"].as_object());
+    let group = group.filter(|columns| columns.len() == 1);
+    let group = group.and_then(|columns| columns.values().next()?.as_str());
+    let choice = metadata.get("dsl_generator_choice");
+    let branch = metadata.get("dsl_branch");
+    let branch = branch.filter(|name| Some(*name) != choice);
+    group.or(branch.and_then(|name| name.as_str()))
 }
 
 /// A join of columns has no operator, and is no choice.
@@ -1609,6 +1674,8 @@ pub(crate) struct Comparison {
     records: Vec<VariantRecord>,
     variants: Vec<FailedVariant>,
     descriptions: Vec<String>,
+    /// The text of each record for a reader.
+    texts: Vec<String>,
     /// The scored variants that are not comparable with the others.
     unranked: Vec<String>,
     first_error: Option<DagMlError>,
@@ -1621,6 +1688,7 @@ impl Comparison {
             records: Vec::new(),
             variants: Vec::new(),
             descriptions: Vec::new(),
+            texts: Vec::new(),
             unranked: Vec::new(),
             first_error: None,
         }
@@ -1641,13 +1709,14 @@ impl Comparison {
             return result.map(Some);
         }
         let choices = readable_choices(variant, plan, models);
+        let text = describe_variant(variant, plan, models);
         let result = match result {
             Ok(result) => Some(result),
             Err(error) => {
                 let DagMlError::OperatorFailure { summary, .. } = &error else {
                     return Err(error);
                 };
-                let description = format!("{} ({summary})", describe(&choices));
+                let description = format!("{text} ({summary})");
                 self.descriptions.push(description);
                 self.variants.push(FailedVariant {
                     variant_id: variant.variant_id.clone(),
@@ -1658,6 +1727,7 @@ impl Comparison {
                 None
             }
         };
+        self.texts.push(text);
         self.records.push(VariantRecord {
             variant_id: variant.variant_id.clone(),
             choices,
@@ -1674,11 +1744,11 @@ impl Comparison {
 
     /// Leave a scored variant out of the ranking, for `reason`.
     pub(crate) fn leave_out(&mut self, variant: &VariantPlan, reason: String) {
-        let mut records = self.records.iter_mut();
-        if let Some(record) = records.find(|record| record.variant_id == variant.variant_id) {
+        let mut records = self.records.iter_mut().zip(&self.texts);
+        if let Some((record, text)) = records.find(|(one, _)| one.variant_id == variant.variant_id)
+        {
             record.status = VariantStatus::Failed;
-            let description = format!("{} has {reason}", describe(&record.choices));
-            self.unranked.push(description);
+            self.unranked.push(format!("{text} has {reason}"));
         }
         self.variants.push(FailedVariant {
             variant_id: variant.variant_id.clone(),
