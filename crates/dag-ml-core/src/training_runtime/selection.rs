@@ -217,10 +217,7 @@ fn training_metric_maps_match(
     if rescored.metric_profile != report.metric_profile {
         return false;
     }
-    let kind = kinds
-        .outputs
-        .get(&(report.producer_node.clone(), report.producer_port.clone()))
-        .copied();
+    let kind = kinds.of(report);
     if report.target_domain.is_some()
         || !matches!(
             kind,

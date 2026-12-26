@@ -656,8 +656,18 @@ pub fn compile_training_request_with_charts(
     let places = drawn.map(|drawn| recipe.chart_places(&page, &drawn, &spec, &registry));
     let places = places.transpose()?.unwrap_or_default();
 
-    let mut compiled =
-        compile_pipeline_dsl_with_generation_and_controller_registry(&spec, &registry)?;
+    let compile = |spec: &PipelineDslSpec| {
+        compile_pipeline_dsl_with_generation_and_controller_registry(spec, &registry)
+    };
+    let mut compiled = compile(&spec)?;
+    // The outputs of the request say what they predict. The models that others read are no
+    // outputs, and no class metric scores their quantities.
+    let mut edges = compiled.graph.edges.iter();
+    if data.task == TrainingTask::Regression && edges.any(|edge| edge.contract.requires_oof) {
+        let task = ("prediction_task".to_string(), "regression".into());
+        spec.metadata.extend([task]);
+        compiled = compile(&spec)?;
+    }
     refuse_unroutable_filters(&compiled.graph, &registry)?;
     let output = if sweep {
         let source = PipelineDslSpec {
