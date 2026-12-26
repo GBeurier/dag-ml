@@ -31,6 +31,12 @@ and the final model learns from every training sample.
 second splitter makes the folds of the others. Such a recipe was refused.
 `DslHostNeeds::compares` says whether a recipe has choices or a search.
 
+### A model after any branch without models
+
+A model after an open branch is copied into each branch when no branch has a model of its own. The
+steps can transform the target, exclude rows, or join a nested branch or several sources. Before,
+only transforms could precede it.
+
 ### More means of models
 
 `merge: mean` counts every model of its branches once: a branch can have several models, and can

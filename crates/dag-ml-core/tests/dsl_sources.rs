@@ -182,6 +182,22 @@ fn a_plain_branch_applies_its_steps_to_each_source() {
 }
 
 /// The rows of a group go through the steps of each source, with their view.
+/// Each branch transforms the two sources and joins them for its own copy of the model.
+#[test]
+fn a_model_after_a_plain_branch_reads_every_source() {
+    let branch = json!({"branch": {"a": [SCALE], "b": [SCALE, SCALE]}});
+    let written = json!([{"branch": {"a": [SCALE, ridge()], "b": [SCALE, SCALE, ridge()]}}]);
+    let nodes = |steps| {
+        let nodes = graph(steps).into_iter();
+        let nodes = nodes.map(|node| node.split_once('(').unwrap().1.to_string());
+        nodes.collect::<Vec<_>>()
+    };
+    let shared = nodes(json!([branch, ridge()]));
+    assert_eq!(shared.len(), nodes(written).len());
+    let joins = shared.iter().filter(|node| node.ends_with("[nir mir]"));
+    assert_eq!(joins.count(), 2, "{shared:?}");
+}
+
 #[test]
 fn a_branch_of_rows_applies_its_steps_to_each_source() {
     let branches = [

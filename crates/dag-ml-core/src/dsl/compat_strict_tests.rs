@@ -1447,6 +1447,34 @@ fn model_paths(recipe: serde_json::Value) -> Vec<String> {
     paths
 }
 
+/// The model is copied into each branch, whatever the steps in it, unless one is a model.
+#[test]
+fn a_shared_model_follows_any_steps_without_a_model() {
+    let ridge = json!({"model": "Ridge"});
+    let target = json!({"y_processing": "Scale"});
+    for steps in [
+        json!(["SNV", target]),
+        json!([{"exclude": "Outliers"}, "SNV"]),
+        json!([{"concat_transform": ["PCA", "SG"]}]),
+        json!([{"branch": [["PCA"], ["SG"]]}, {"merge": "features"}]),
+    ] {
+        let mut own = steps.clone();
+        own.as_array_mut().unwrap().push(ridge.clone());
+        let shared = json!([{"branch": {"a": steps, "b": ["MSC"]}}, ridge]);
+        let written = json!([{"branch": {"a": own, "b": ["MSC", ridge]}}]);
+        let kinds = |recipe| {
+            let graph = compile(recipe).graph;
+            let nodes = graph.nodes.iter();
+            let nodes = nodes.map(|node| (operator(node), graph.edges.len()));
+            nodes.collect::<Vec<_>>()
+        };
+        assert_eq!(kinds(shared), kinds(written));
+    }
+    let error = parse(json!([{"branch": [["SNV", ridge], ["MSC"]]}, ridge]));
+    let error = error.unwrap_err().to_string();
+    assert!(error.contains("only feature transforms"), "{error}");
+}
+
 /// Version 0.12.1 ignored the first step: it fitted `Ridge` on the raw input. The expected fits
 /// are the nested pipelines, one per pair of branches, as in `tests/integration/pipeline/
 /// test_branch_nested.py` of nirs4all 1.10.0: "Multiple sequential branch steps create Cartesian

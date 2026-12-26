@@ -316,13 +316,7 @@ impl CompatDslLowerer {
             || branch.branches.iter().any(|body| {
                 (body.selector.is_some() && !by_source)
                     || body.steps.is_empty()
-                    || !body.steps.iter().all(|step| match step {
-                        PipelineDslStep::Transform(_) => true,
-                        PipelineDslStep::Model(shared) | PipelineDslStep::Chart(shared) => {
-                            shared.metadata.contains_key("dsl_shared_model_path")
-                        }
-                        _ => false,
-                    })
+                    || !gives_features(&body.steps)
             })
         {
             return Err(DagMlError::GraphValidation(format!(
@@ -2398,4 +2392,22 @@ fn unknown_step(object: &serde_json::Map<String, serde_json::Value>, path: &str)
         names(found),
         names(keywords.map(|one| one.name).collect())
     ))
+}
+
+/// Whether a model shared by the branches can follow these steps of one branch: they hold no
+/// model of their own, and a merge joins each branch in them.
+pub(super) fn gives_features(steps: &[PipelineDslStep]) -> bool {
+    use PipelineDslStep::*;
+    let merged = |at: usize| matches!(steps.get(at + 1), Some(Merge(_)));
+    steps.iter().enumerate().all(|(at, step)| match step {
+        Model(shared) => shared.metadata.contains_key("dsl_shared_model_path"),
+        MergeModel(_) | Tuner(_) | Generator(_) => false,
+        Merge(merge) => !merge_consumes_predictions(merge),
+        Sequential(sequence) => gives_features(&sequence.steps),
+        Branch(branch) => {
+            let mut branches = branch.branches.iter();
+            merged(at) && branches.all(|branch| gives_features(&branch.steps))
+        }
+        _ => true,
+    })
 }
