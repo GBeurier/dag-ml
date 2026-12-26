@@ -165,6 +165,9 @@ pub struct DslOperatorBinding<'a> {
     /// operator. The owner of the operator writes each value in the type of its
     /// parameter: some hosts write `8` for `8.0`, and the two are signed apart.
     pub searched: Vec<(&'a str, DslSearchedParameter<'a>)>,
+    /// Steps come before this split, which receives the raw input all the same. The owner
+    /// refuses an operator that reads the features.
+    pub split_after_steps: bool,
 }
 
 /// What a search gives to one parameter.
@@ -463,7 +466,14 @@ pub fn compile_training_request(
             "the recipe has a `tuning` search, which needs a host with an optimiser",
         ));
     }
-    let request = compile_training_request_with(recipe, manifests, data, &mut |_| Ok(()))?;
+    let admit = &mut |operator: DslOperatorBinding<'_>| {
+        if operator.split_after_steps {
+            let detail = "the split receives the raw input; write it before every other step";
+            return Err(refuse("dsl", "split", detail));
+        }
+        Ok(())
+    };
+    let request = compile_training_request_with(recipe, manifests, data, admit)?;
     if let Some((node, _)) = DslFinetuneOptions::of_graph(&request.graph)? {
         return Err(refuse_finetune(
             node.as_str(),
@@ -1054,19 +1064,6 @@ fn lower_survivor(
     if let Some((path, finetune)) = &finetune {
         finetune.attach(&mut spec, path)?;
     }
-    if spec
-        .split_invocation
-        .as_ref()
-        .is_some_and(|split| split.fold_set.is_none())
-        && !canonical
-        && !split_reads_raw_input(&raw)
-    {
-        return Err(refuse(
-            path,
-            "split",
-            "a split controller reads the raw input; declare the split before every other step",
-        ));
-    }
     if let Some(split) = &mut spec.split_invocation {
         let grouped = GROUP_KEYS.map(|key| split.params.remove(key));
         let grouped = grouped.iter().flatten().any(|column| !column.is_null());
@@ -1084,6 +1081,7 @@ fn lower_survivor(
                 params: &mut split.params,
                 augmentation_policy: None,
                 searched: Vec::new(),
+                split_after_steps: !canonical && !split_comes_first(&raw),
             })?;
         }
     }
@@ -1120,6 +1118,7 @@ fn lower_survivor(
                 .shape
                 .and_then(|shape| shape.augmentation_policy.as_ref()),
             searched,
+            split_after_steps: false,
         })
     })?;
     if let Some((path, finetune)) = &finetune {
@@ -1140,7 +1139,7 @@ fn lower_survivor(
 }
 
 /// True when no step before the split produces a graph node.
-fn split_reads_raw_input(raw: &serde_json::Value) -> bool {
+fn split_comes_first(raw: &serde_json::Value) -> bool {
     let steps = raw
         .get("pipeline")
         .or_else(|| raw.get("steps"))

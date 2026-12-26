@@ -232,6 +232,10 @@ A training recipe reads these keys beside an operator. It refused them, or ignor
 
 `recipe_keywords` lists them, with the options of `sample_augmentation`.
 
+The owner of a splitter now decides if it can come after other steps, with
+`DslOperatorBinding::split_after_steps`: a splitter that reads no features gives the same
+folds there.
+
 ### Test rows without a score
 
 `FoldPredictions` has a second field, the test predictions of the selected variant that no
