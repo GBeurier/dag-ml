@@ -49,7 +49,11 @@ fn compile_for(steps: Value, sources: &[&str]) -> Result<TrainingRequest> {
 
 /// The nodes that read or join sources: their inputs and the source of each.
 fn graph(steps: Value) -> Vec<String> {
-    let request = compile_for(steps, &["nir", "mir"]).unwrap();
+    graph_for(steps, &["nir", "mir"])
+}
+
+fn graph_for(steps: Value, sources: &[&str]) -> Vec<String> {
+    let request = compile_for(steps, sources).unwrap();
     let graph = &request.graph;
     let short = |id: &NodeId| {
         let id = id
@@ -161,7 +165,7 @@ fn views_stay_inside_their_source() {
     let nodes = graph(json!([{"feature_augmentation": [SCALE]}, ridge()]));
     let join = &nodes[2];
     assert!(
-        join.ends_with("*(data t0__nir data t0__mir)[nir nir mir mir]"),
+        join.ends_with("*(data t0__nir.view0 data t0__mir.view0)[nir nir mir mir]"),
         "{join}"
     );
 }
@@ -225,6 +229,145 @@ fn a_model_on_each_source_ends_in_a_mean_or_a_stack() {
         let detail = refusal(json!([branch, merge]), &["nir", "mir"]);
         assert!(detail.contains("For one model on each source"), "{detail}");
     }
+}
+
+/// The joined views: one entry for each chain of steps, in the order of the columns.
+fn views(steps: Value, sources: &[&str]) -> Vec<String> {
+    let request = compile_for(steps, sources).unwrap();
+    let nodes = &request.graph.nodes;
+    let model = nodes
+        .iter()
+        .find(|node| node.kind == NodeKind::Model)
+        .unwrap();
+    columns(&request.graph, &model.id)
+}
+
+/// The steps behind an input, with the place of each view inside the joins.
+fn columns(graph: &GraphSpec, target: &NodeId) -> Vec<String> {
+    let node = graph.nodes.iter().find(|node| node.id == *target).unwrap();
+    let names = |key: &str| -> Vec<String> {
+        let names = node.metadata.get(key).cloned().unwrap_or(json!([]));
+        serde_json::from_value(names).unwrap()
+    };
+    let read = names(DSL_SOURCES_METADATA_KEY);
+    let mut found = Vec::new();
+    let data = node.ports.inputs.iter();
+    let data = data.filter(|port| port.kind == PortKind::Data);
+    for (at, port) in data.enumerate() {
+        let edge = graph
+            .edges
+            .iter()
+            .find(|edge| edge.target.node_id == node.id && edge.target.port_name == port.name);
+        let Some(edge) = edge else {
+            found.push(String::new());
+            continue;
+        };
+        let source = &edge.source.node_id;
+        let from = graph.nodes.iter().find(|node| node.id == *source).unwrap();
+        let all = columns(graph, source);
+        // A tag passes the columns on.
+        let from = match from.kind {
+            NodeKind::Tag => {
+                let edge = graph
+                    .edges
+                    .iter()
+                    .find(|edge| edge.target.node_id == from.id);
+                let before = &edge.unwrap().source.node_id;
+                graph.nodes.iter().find(|node| node.id == *before).unwrap()
+            }
+            _ => from,
+        };
+        let blocks = from.metadata.get(DSL_VIEWS_METADATA_KEY);
+        let blocks = blocks.or(from.metadata.get(DSL_SOURCES_METADATA_KEY));
+        let all = match (blocks, read.get(at)) {
+            (Some(blocks), Some(name)) if from.kind == NodeKind::FeatureJoin => {
+                let blocks: Vec<String> = serde_json::from_value(blocks.clone()).unwrap();
+                let kept = blocks.iter().zip(all).filter(|(block, _)| *block == name);
+                kept.map(|(_, columns)| columns).collect()
+            }
+            _ => all,
+        };
+        found.extend(all);
+    }
+    if node.kind == NodeKind::Transform {
+        let step = node.params["k"].to_string();
+        let joined = found.join("|");
+        return vec![format!("{joined}>{step}")];
+    }
+    found
+}
+
+/// The next steps change each view alone, with a state for each. `add` applies each operator
+/// to every view, `extend` to the first one, and `replace` leaves the earlier views as they are.
+#[test]
+fn the_steps_after_new_views_read_each_view_alone() {
+    let step = |k: u64| json!({"class": SCALE, "params": {"k": k}});
+    let of = |action: Value| {
+        let views_of =
+            |ks: [u64; 2]| json!({"feature_augmentation": ks.map(step), "action": action});
+        let once = json!([step(0), views_of([1, 2]), step(3), ridge()]);
+        let twice = json!([
+            views_of([1, 2]),
+            step(3),
+            views_of([4, 1]),
+            step(5),
+            ridge()
+        ]);
+        [views(once, &[]), views(twice, &[])]
+    };
+    let once = [">0>3", ">0>1>3", ">0>2>3"];
+    for action in [json!("add"), json!(null)] {
+        let [first, second] = of(action);
+        assert_eq!(first, once);
+        assert_eq!(
+            second,
+            [
+                ">3>5", ">1>3>5", ">2>3>5", ">3>4>5", ">1>3>4>5", ">2>3>4>5", ">3>1>5", ">1>3>1>5",
+                ">2>3>1>5"
+            ]
+        );
+    }
+    let [first, second] = of(json!("extend"));
+    assert_eq!(first, once);
+    assert_eq!(second, [">3>5", ">1>3>5", ">2>3>5", ">3>4>5", ">3>1>5"]);
+    let [first, second] = of(json!("replace"));
+    assert_eq!(first, [">0", ">0>1>3", ">0>2>3"]);
+    assert_eq!(
+        second,
+        ["", ">1>3", ">2>3", ">1>3>4>5", ">2>3>4>5", ">1>3>1>5", ">2>3>1>5"]
+    );
+    // `extend` adds no view twice.
+    let again = json!([{"feature_augmentation": [step(1)], "action": "extend"},
+        {"feature_augmentation": [step(1), step(2), step(2)], "action": "extend"}, ridge()]);
+    assert_eq!(views(again, &[]), ["", ">1", ">2"]);
+}
+
+#[test]
+fn views_stay_apart_through_the_other_steps() {
+    let step = |k: u64| json!({"class": SCALE, "params": {"k": k}});
+    let new = json!({"feature_augmentation": [step(1)]});
+    // A `concat_transform` works on each view, and the next step reads its columns as one.
+    let steps = json!([new, {"concat_transform": [step(2), step(3)]}, step(4), ridge()]);
+    assert_eq!(views(steps, &[]), [">2|>3>4", ">1>2|>1>3>4"]);
+    let tagged = json!([new, {"tag": "toy:tall"}, step(2), ridge()]);
+    assert_eq!(views(tagged, &[]), [">2", ">1>2"]);
+    let branch =
+        json!([new, {"branch": [[step(2)], [step(3)]]}, {"merge": "features"}, step(4), ridge()]);
+    assert_eq!(views(branch, &[]), [">2|>1>2|>3|>1>3>4"]);
+    // The views of each source stay beside it.
+    let sources = json!([new, step(2), ridge()]);
+    assert_eq!(
+        views(sources, &["nir", "mir"]),
+        [">2", ">1>2", ">2", ">1>2"]
+    );
+    let nodes = graph(json!([new, step(2), ridge()]));
+    let join = nodes.iter().find(|node| node.contains('*')).unwrap();
+    assert!(join.ends_with("[nir nir mir mir]"), "{nodes:?}");
+    // A list of a branch by source can make views too.
+    let list =
+        json!({"branch": {"by_source": true, "steps": {"nir": [new, step(2)], "mir": [step(3)]}}});
+    let joined = json!([list, {"merge": "concat"}, ridge()]);
+    assert_eq!(views(joined, &["nir", "mir"]), [">2", ">1>2", ">3"]);
 }
 
 /// With one source there is nothing to join, and the request is the one of the plain steps.

@@ -107,7 +107,7 @@ comment | step option | supported | A remark. It changes nothing.
 description | step option | supported | A remark. It changes nothing.
 group_by | split option | supported | The metadata columns whose groups stay in one part of each fold.
 group | split option | alias | Same as `group_by`.
-action | feature_augmentation option | supported | `extend`, `add` or `replace`, with the same result.
+action | feature_augmentation option | supported | `add` (default) gives new views of every view, `extend` of the first one; `replace` gives new views of every view, and the next steps leave the earlier ones as they are.
 transformers | sample_augmentation option | supported | The augmenters.
 count | sample_augmentation option | supported | The copies of each row. Default 1.
 selection | sample_augmentation option | supported | `random` draws the augmenter of each copy, `all` takes them in turn.

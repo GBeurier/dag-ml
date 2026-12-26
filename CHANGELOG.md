@@ -11,6 +11,15 @@ variant. The stored and signed outcome is unchanged and does not hold them.
 With an external test cohort, a stack of the training DSL also predicts the test rows
 in each fold, each time with the branch models of that fold.
 
+### Views
+
+- A training recipe keeps the views of `feature_augmentation` apart: the next steps read
+  each view alone, with a state for each, until a model or a merge joins them. `action`
+  tells which views an operator reads: `add` every one, `extend` the first one. After
+  `replace`, the earlier views reach the model as they are. The three actions gave one
+  graph, in which the next step read the joined columns. The joins name their columns in
+  `dsl_views` of their metadata, for the nodes that read them.
+
 ### Repetitions
 
 - A training recipe accepts `rep_to_sources` and `rep_to_pp` as its first step, or just after

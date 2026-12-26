@@ -1,13 +1,20 @@
 //! With several sources, a step reads each source alone, until a merge of sources, a merge
-//! of features or a model joins them. The runtime binds one matrix with the columns of all
-//! sources, and each node that reads some of them names them in its metadata.
+//! of features or a model joins them. `feature_augmentation` gives several views of each
+//! source, and the next steps read each view alone in the same way. The runtime binds one
+//! matrix with the columns of all, and each node that reads some of them names them in its
+//! metadata.
 
+use super::compat::FEATURE_AUGMENTATION_ACTION as ACTION;
 use super::training_request::refuse;
 use super::*;
 
 /// The sources that a node reads, in the order of the dataset. A join has one entry for each
 /// input. A `sample_augmentation` treats each one alone. Absent: every column of its input.
 pub const DSL_SOURCES_METADATA_KEY: &str = "dsl_sources";
+
+/// The names that a join gives to its inputs, when `feature_augmentation` made new views.
+/// `dsl_sources` of the next nodes reads these names.
+pub const DSL_VIEWS_METADATA_KEY: &str = "dsl_views";
 
 const NO_MERGE: &str = "a branch by source needs {\"merge\": \"concat\"} just after it, then one model for all sources. For one model on each source, end each list with a model, and write {\"merge\": \"mean\"}, or {\"merge\": \"predictions\"} and one more model";
 const MODELS: &str =
@@ -18,8 +25,28 @@ const STEPS: &str = "a list of a branch by source holds X transforms, or X trans
 const PARTIAL: &str =
     "a merge of sources joins every source; write {\"merge\": {\"sources\": \"concat\"}}";
 
-/// One list of X steps for one source, by its position.
-type Chain = (usize, Vec<PipelineDslStep>);
+/// One list of steps for one source, by its position.
+type SourceList = (usize, Vec<PipelineDslStep>);
+
+/// Columns that the next steps read alone: a source, or a view of it.
+#[derive(Clone)]
+struct Stream {
+    source: usize,
+    name: String,
+    /// The end of the node IDs of its steps.
+    label: String,
+    /// False for the views that `replace` leaves to the model as they are.
+    active: bool,
+    /// The operators that made it, to add no view twice.
+    made: Vec<serde_json::Value>,
+}
+
+/// X steps that read the columns `input` (none: every column) and give those of `stream`.
+struct Chain {
+    input: Option<String>,
+    stream: Stream,
+    steps: Vec<PipelineDslStep>,
+}
 /// The operators of each view of one step or of consecutive transforms. One view without an
 /// operator passes the columns on.
 type Views = Vec<(String, Vec<PipelineDslOperatorStep>)>;
@@ -43,16 +70,26 @@ impl<'a> SourceChains<'a> {
     ) -> Result<Vec<PipelineDslStep>> {
         let mut alone = match self.names.len() {
             1 => Vec::new(),
-            count => (0..count).collect(),
+            count => (0..count).map(|source| self.stream(source)).collect(),
         };
         self.steps(steps, &mut alone, path)
     }
 
-    /// `alone` holds the sources that are not joined yet.
+    fn stream(&self, source: usize) -> Stream {
+        Stream {
+            source,
+            name: self.names[source].clone(),
+            label: self.suffixes[source].clone(),
+            active: true,
+            made: Vec::new(),
+        }
+    }
+
+    /// `alone` holds the sources and views that are not joined yet.
     fn steps(
         &self,
         steps: Vec<PipelineDslStep>,
-        alone: &mut Vec<usize>,
+        alone: &mut Vec<Stream>,
         path: &str,
     ) -> Result<Vec<PipelineDslStep>> {
         let mut out: Vec<PipelineDslStep> = Vec::with_capacity(steps.len());
@@ -64,7 +101,11 @@ impl<'a> SourceChains<'a> {
                 step,
                 PipelineDslStep::Transform(_) | PipelineDslStep::ConcatTransform(_)
             );
-            if is_x && !alone.is_empty() {
+            let views = is_views(&step);
+            if views && !run.iter().any(is_views) {
+                self.flush(&mut run, alone, &mut out)?;
+            }
+            if views || (is_x && !(alone.is_empty() && run.is_empty())) {
                 run.push(step);
                 continue;
             }
@@ -76,7 +117,7 @@ impl<'a> SourceChains<'a> {
                 {
                     let chains = self.chains(branch, alone, &path)?;
                     let next = steps.peek().map(|(_, next)| next);
-                    if self.branch_by_source(branch, chains, next, &mut out, &path)? {
+                    if self.branch_by_source(branch, alone, chains, next, &mut out, &path)? {
                         steps.next();
                     }
                     alone.clear();
@@ -106,7 +147,7 @@ impl<'a> SourceChains<'a> {
                 | PipelineDslStep::FeatureAugmentation(step)
                     if !alone.is_empty() =>
                 {
-                    self.mark(&mut step.metadata, alone);
+                    mark_streams(&mut step.metadata, alone);
                 }
                 // In a list of one source, every other step reads this source.
                 PipelineDslStep::Model(step)
@@ -116,7 +157,7 @@ impl<'a> SourceChains<'a> {
                 | PipelineDslStep::SampleFilter(step)
                     if alone.len() == 1 =>
                 {
-                    self.mark(&mut step.metadata, alone);
+                    mark_streams(&mut step.metadata, alone);
                 }
                 _ => {}
             }
@@ -126,33 +167,145 @@ impl<'a> SourceChains<'a> {
         Ok(out)
     }
 
-    /// Give each source its own copy of consecutive X steps.
+    /// Give each source and view its own copy of consecutive X steps.
     fn flush(
         &self,
         run: &mut Vec<PipelineDslStep>,
-        alone: &[usize],
+        alone: &mut Vec<Stream>,
         out: &mut Vec<PipelineDslStep>,
     ) -> Result<()> {
+        if run.is_empty() {
+            return Ok(());
+        }
         let run = std::mem::take(run);
-        let chains = alone.iter().map(|source| (*source, run.clone()));
-        out.extend(self.join(chains.collect())?);
+        let head = run.first().and_then(|step| match step {
+            PipelineDslStep::ConcatTransform(step) if step.metadata.contains_key(ACTION) => {
+                Some(step.clone())
+            }
+            _ => None,
+        });
+        let chains = match alone.is_empty() {
+            true => self.expand(self.whole(), run),
+            false => self.expand(self.read(alone), run),
+        };
+        *alone = chains.iter().map(|chain| chain.stream.clone()).collect();
+        out.extend(self.join(chains, head)?);
         Ok(())
+    }
+
+    /// The columns of the only source, or of all when they are joined.
+    fn whole(&self) -> Vec<Chain> {
+        vec![Chain {
+            input: None,
+            stream: Stream {
+                source: 0,
+                name: self.names.join("+"),
+                label: "raw".into(),
+                active: true,
+                made: Vec::new(),
+            },
+            steps: Vec::new(),
+        }]
+    }
+
+    fn read(&self, streams: &[Stream]) -> Vec<Chain> {
+        let chain = |stream: &Stream| Chain {
+            input: Some(stream.name.clone()),
+            stream: stream.clone(),
+            steps: Vec::new(),
+        };
+        streams.iter().map(chain).collect()
+    }
+
+    /// Follow the columns through X steps. A step changes each active view. With
+    /// `feature_augmentation`, `add` and `replace` apply each operator to every active view
+    /// and `extend` to the first one. The views of a source stay together: those that were
+    /// there, then those of each operator.
+    fn expand(&self, mut chains: Vec<Chain>, run: Vec<PipelineDslStep>) -> Vec<Chain> {
+        for step in flat(run) {
+            let views = match &step {
+                PipelineDslStep::ConcatTransform(views) => {
+                    let action = views.metadata.get(ACTION);
+                    action.map(|action| (views, action))
+                }
+                _ => None,
+            };
+            let Some((views, action)) = views else {
+                let active = chains.iter_mut().filter(|chain| chain.stream.active);
+                active.for_each(|chain| chain.push(step.clone()));
+                continue;
+            };
+            let mut next: Vec<Chain> = Vec::new();
+            let mut chains_left = chains.into_iter().peekable();
+            while let Some(first) = chains_left.next() {
+                let source = first.stream.source;
+                let mut own = vec![first];
+                while let Some(more) = chains_left.next_if(|chain| chain.stream.source == source) {
+                    own.push(more);
+                }
+                let mut made: Vec<Chain> = Vec::new();
+                for view in views.branches.iter().filter(|view| !view.steps.is_empty()) {
+                    let active = own.iter().filter(|chain| chain.stream.active);
+                    let count = match action == "extend" {
+                        true => 1,
+                        false => usize::MAX,
+                    };
+                    for parent in active.take(count) {
+                        let mut chain = Chain {
+                            input: parent.input.clone(),
+                            stream: parent.stream.clone(),
+                            steps: parent.steps.clone(),
+                        };
+                        for step in &view.steps {
+                            chain.push(PipelineDslStep::Transform(step.clone()));
+                        }
+                        let twice = |other: &Chain| other.stream.made == chain.stream.made;
+                        if action == "extend" && own.iter().chain(&made).any(twice) {
+                            continue;
+                        }
+                        let base = &parent.stream;
+                        let mut label = match base.label == "raw" && self.names.len() == 1 {
+                            true => view.id.clone(),
+                            false => format!("{}.{}", base.label, view.id),
+                        };
+                        let known = |label: &str| {
+                            let labels = own.iter().chain(&made);
+                            labels.into_iter().any(|chain| chain.stream.label == label)
+                        };
+                        if known(&label) {
+                            label = format!("{label}.{}", views.id.as_str().replace(':', "."));
+                        }
+                        chain.stream.name = format!("{}/{label}", self.names[source]);
+                        chain.stream.label = label;
+                        made.push(chain);
+                    }
+                }
+                if action == "replace" {
+                    own.iter_mut().for_each(|chain| chain.stream.active = false);
+                }
+                next.extend(own);
+                next.extend(made);
+            }
+            chains = next;
+        }
+        chains
     }
 
     /// The steps of each source, in the order of the dataset.
     fn chains(
         &self,
         branch: &mut PipelineDslBranchStep,
-        alone: &[usize],
+        alone: &[Stream],
         path: &str,
-    ) -> Result<Vec<Chain>> {
+    ) -> Result<Vec<SourceList>> {
         if alone.is_empty() && self.names.len() > 1 {
             return Err(refuse(path, "by_source", JOINED));
         }
-        let sources = match alone {
+        let mut sources = match alone {
             [] => vec![0],
-            alone => alone.to_vec(),
+            alone => alone.iter().map(|stream| stream.source).collect(),
         };
+        sources.dedup();
         if let [branch] = branch.branches.as_slice() {
             if branch.selector.is_none() {
                 let chain = |source| (source, branch.steps.clone());
@@ -187,7 +340,8 @@ impl<'a> SourceChains<'a> {
     fn branch_by_source(
         &self,
         branch: &PipelineDslBranchStep,
-        chains: Vec<Chain>,
+        alone: &[Stream],
+        chains: Vec<SourceList>,
         next: Option<&PipelineDslStep>,
         out: &mut Vec<PipelineDslStep>,
         path: &str,
@@ -218,8 +372,17 @@ impl<'a> SourceChains<'a> {
                 if self.names.len() > 1 {
                     let mut ids = BTreeMap::new();
                     rewrite_branch_step_ids(&mut steps, &self.suffixes[source], &mut ids)?;
-                    steps = self.steps(steps, &mut vec![source], path)?;
                 }
+                let own = alone.iter().filter(|stream| stream.source == source);
+                let mut own = own.cloned().collect::<Vec<_>>();
+                let mut first = Vec::new();
+                if own.len() > 1 {
+                    let id = NodeId::new(format!("join:{path}.{}", self.suffixes[source]))?;
+                    let read = self.read(&own).into_iter().map(|chain| (chain, None));
+                    first.push(self.join_stage(id, read.collect(), &BTreeMap::new())?);
+                }
+                first.extend(self.steps(steps, &mut own, path)?);
+                let steps = first;
                 branches.push(PipelineDslBranch {
                     id: self.suffixes[source].clone(),
                     selector: None,
@@ -248,103 +411,146 @@ impl<'a> SourceChains<'a> {
         if !chains.iter().all(|(_, steps)| is_x_chain(steps)) {
             return refused(STEPS);
         }
-        out.extend(self.join(chains)?);
+        let whole = alone.is_empty();
+        let mut lists = Vec::new();
+        for (source, steps) in chains {
+            let own = alone.iter().filter(|stream| stream.source == source);
+            let own = match whole {
+                true => self.whole(),
+                false => self.read(&own.cloned().collect::<Vec<_>>()),
+            };
+            lists.extend(self.expand(own, steps));
+        }
+        out.extend(self.join(lists, None)?);
         Ok(true)
     }
 
-    /// One join of the sources after each transform list or `concat_transform` of the longest
-    /// chain, so that every source has its own state and its columns stay together.
-    fn join(&self, chains: Vec<Chain>) -> Result<Vec<PipelineDslStep>> {
+    /// One join of the sources and views after each transform list or `concat_transform` of
+    /// the longest chain, so that each has its own state and its columns stay together.
+    /// `head` is the step that made the views.
+    fn join(
+        &self,
+        mut chains: Vec<Chain>,
+        head: Option<PipelineDslConcatTransformStep>,
+    ) -> Result<Vec<PipelineDslStep>> {
+        if let [chain] = chains.as_mut_slice() {
+            let mut steps = std::mem::take(&mut chain.steps);
+            if let Some(input) = &chain.input {
+                steps.iter_mut().for_each(|step| mark_step(step, input));
+            }
+            return Ok(steps);
+        }
+        let mut seen = BTreeMap::new();
         let mut lists = Vec::with_capacity(chains.len());
-        for (source, steps) in chains {
-            let steps = flat(steps);
-            if self.names.len() == 1 {
-                return Ok(steps);
+        for mut chain in chains {
+            let steps = stages(std::mem::take(&mut chain.steps));
+            for (_, views) in &steps {
+                for step in views.iter().flat_map(|(_, steps)| steps) {
+                    *seen.entry(step.id.clone()).or_insert(0) += 1;
+                }
             }
-            lists.push((source, steps));
+            lists.push((chain, steps.into_iter()));
         }
-        if let [(source, steps)] = lists.as_mut_slice() {
-            for step in steps.iter_mut() {
-                self.mark_step(step, *source);
-            }
-            return Ok(std::mem::take(steps));
-        }
-        let mut lists = lists
-            .into_iter()
-            .map(|(source, steps)| Ok((source, stages(steps).into_iter())))
-            .collect::<Result<Vec<_>>>()?;
+        let mut head = head;
         let mut joins = Vec::new();
         loop {
-            let stage = lists
-                .iter_mut()
-                .map(|(source, stages)| (*source, stages.next()));
+            let stage = lists.iter_mut().map(|(chain, stages)| {
+                let read = Chain {
+                    input: chain.input.clone(),
+                    stream: chain.stream.clone(),
+                    steps: Vec::new(),
+                };
+                // The next stage reads this one.
+                chain.input = Some(chain.stream.name.clone());
+                (read, stages.next())
+            });
             let stage = stage.collect::<Vec<_>>();
             let first = stage.iter().find_map(|(_, stage)| Some(&stage.as_ref()?.0));
             let Some(first) = first else {
-                return Ok(joins);
+                return Ok(joins.into_iter().map(|(_, join)| join).collect());
             };
-            let id = NodeId::new(format!("{first}__sources"))?;
-            let mut branches = Vec::new();
-            let mut sources = Vec::new();
-            for (source, stage) in stage {
-                let suffix = &self.suffixes[source];
-                let views = match stage {
-                    Some((_, views)) => views,
-                    None => vec![(String::new(), Vec::new())],
-                };
-                for (view, mut steps) in views {
-                    for step in &mut steps {
-                        step.id = NodeId::new(format!("{}__{suffix}", step.id))?;
-                        self.mark(&mut step.metadata, &[source]);
+            let first = head.as_ref().map_or(first, |head| &head.id);
+            let id = match self.names.len() {
+                1 if head.is_some() => first.to_string(),
+                1 => format!("{first}__views"),
+                _ => format!("{first}__sources"),
+            };
+            // A longer chain meets a step one stage later than the others.
+            let again = joins.iter().any(|(known, _)| *known == id);
+            let id = match again {
+                true => format!("{id}.{}", joins.len()),
+                false => id,
+            };
+            let mut join = self.join_stage(NodeId::new(id.as_str())?, stage, &seen)?;
+            if let (Some(mut head), PipelineDslStep::ConcatTransform(join)) =
+                (head.take(), &mut join)
+            {
+                head.metadata.remove(ACTION);
+                join.metadata.append(&mut head.metadata);
+                join.seed_label = head.seed_label;
+                join.representation = head.representation;
+                join.shape = head.shape;
+            }
+            joins.push((id, join));
+        }
+    }
+
+    /// One join: the columns of each chain after its stage, if it has one.
+    fn join_stage(
+        &self,
+        id: NodeId,
+        stage: Vec<(Chain, Option<(NodeId, Views)>)>,
+        seen: &BTreeMap<NodeId, usize>,
+    ) -> Result<PipelineDslStep> {
+        let mut branches = Vec::new();
+        let (mut inputs, mut outputs) = (Vec::new(), Vec::new());
+        for (chain, stage) in stage {
+            let label = &chain.stream.label;
+            let views = match stage {
+                Some((_, views)) => views,
+                None => vec![(String::new(), Vec::new())],
+            };
+            for (view, mut steps) in views {
+                for step in &mut steps {
+                    if self.names.len() > 1 || seen.get(&step.id).is_some_and(|count| *count > 1) {
+                        step.id = NodeId::new(format!("{}__{label}", step.id))?;
                     }
-                    let view = if view.is_empty() {
-                        view
-                    } else {
-                        format!(".{view}")
-                    };
-                    branches.push(PipelineDslConcatBranch {
-                        id: format!("{suffix}{view}"),
-                        steps,
-                    });
-                    sources.push(source);
+                    if let Some(input) = &chain.input {
+                        mark(&mut step.metadata, DSL_SOURCES_METADATA_KEY, &[input]);
+                    }
                 }
+                let view = if view.is_empty() {
+                    view
+                } else {
+                    format!(".{view}")
+                };
+                branches.push(PipelineDslConcatBranch {
+                    id: format!("{label}{view}"),
+                    steps,
+                });
+                inputs.extend(chain.input.clone());
+                outputs.push(chain.stream.name.clone());
             }
-            let mut metadata = BTreeMap::new();
-            self.mark(&mut metadata, &sources);
-            joins.push(PipelineDslStep::ConcatTransform(
-                PipelineDslConcatTransformStep {
-                    id,
-                    branches,
-                    metadata,
-                    seed_label: None,
-                    representation: None,
-                    variants: Vec::new(),
-                    param_generators: Vec::new(),
-                    shape: None,
-                },
-            ));
         }
-    }
-
-    fn mark(&self, metadata: &mut BTreeMap<String, serde_json::Value>, sources: &[usize]) {
-        let names = sources.iter().map(|source| &self.names[*source]);
-        let names = serde_json::json!(names.collect::<Vec<_>>());
-        metadata.insert(DSL_SOURCES_METADATA_KEY.into(), names);
-    }
-
-    fn mark_step(&self, step: &mut PipelineDslStep, source: usize) {
-        match step {
-            PipelineDslStep::Transform(step) => self.mark(&mut step.metadata, &[source]),
-            PipelineDslStep::ConcatTransform(step) => {
-                self.mark(&mut step.metadata, &vec![source; step.branches.len()]);
-                let steps = step
-                    .branches
-                    .iter_mut()
-                    .flat_map(|branch| &mut branch.steps);
-                steps.for_each(|step| self.mark(&mut step.metadata, &[source]));
-            }
-            _ => {}
+        let mut metadata = BTreeMap::new();
+        if !inputs.is_empty() {
+            mark(&mut metadata, DSL_SOURCES_METADATA_KEY, &inputs);
         }
+        if inputs != outputs {
+            mark(&mut metadata, DSL_VIEWS_METADATA_KEY, &outputs);
+        }
+        Ok(PipelineDslStep::ConcatTransform(
+            PipelineDslConcatTransformStep {
+                id,
+                branches,
+                metadata,
+                seed_label: None,
+                representation: None,
+                variants: Vec::new(),
+                param_generators: Vec::new(),
+                shape: None,
+            },
+        ))
     }
 
     /// The declared sources of a merge are all of them, in the order of the dataset.
@@ -371,6 +577,58 @@ impl<'a> SourceChains<'a> {
         }
         Err(refuse(path, "sources", PARTIAL))
     }
+}
+
+impl Chain {
+    fn push(&mut self, step: PipelineDslStep) {
+        let made = match &step {
+            PipelineDslStep::Transform(step) => serde_json::json!([step.operator, step.params]),
+            PipelineDslStep::ConcatTransform(step) => {
+                let steps = step.branches.iter().flat_map(|branch| &branch.steps);
+                let steps = steps.map(|step| serde_json::json!([step.operator, step.params]));
+                serde_json::json!({"concat": steps.collect::<Vec<_>>()})
+            }
+            _ => serde_json::Value::Null,
+        };
+        self.stream.made.push(made);
+        self.steps.push(step);
+    }
+}
+
+fn mark(metadata: &mut BTreeMap<String, serde_json::Value>, key: &str, names: &[impl AsRef<str>]) {
+    let names = names.iter().map(AsRef::as_ref).collect::<Vec<&str>>();
+    metadata.insert(key.into(), serde_json::json!(names));
+}
+
+fn mark_streams(metadata: &mut BTreeMap<String, serde_json::Value>, streams: &[Stream]) {
+    let names = streams.iter().map(|stream| &stream.name);
+    mark(
+        metadata,
+        DSL_SOURCES_METADATA_KEY,
+        &names.collect::<Vec<_>>(),
+    );
+}
+
+fn mark_step(step: &mut PipelineDslStep, source: &str) {
+    match step {
+        PipelineDslStep::Transform(step) => {
+            mark(&mut step.metadata, DSL_SOURCES_METADATA_KEY, &[source])
+        }
+        PipelineDslStep::ConcatTransform(step) => {
+            let names = vec![source; step.branches.len()];
+            mark(&mut step.metadata, DSL_SOURCES_METADATA_KEY, &names);
+            let steps = step.branches.iter_mut();
+            steps
+                .flat_map(|branch| &mut branch.steps)
+                .for_each(|step| mark(&mut step.metadata, DSL_SOURCES_METADATA_KEY, &[source]));
+        }
+        _ => {}
+    }
+}
+
+/// `feature_augmentation`, which the DSL writes as a `concat_transform` with its action.
+fn is_views(step: &PipelineDslStep) -> bool {
+    matches!(step, PipelineDslStep::ConcatTransform(step) if step.metadata.contains_key(ACTION))
 }
 
 /// The steps with every nested list written in place.
