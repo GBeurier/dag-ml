@@ -139,7 +139,7 @@ direction | finetune_params option | supported | `minimize` or `maximize`.
 n_trials | finetune_params option | supported | The number of trials. Default: every point of a `grid`, or 50.
 phases | finetune_params option | supported | Parts of the search, each with `n_trials` and `sampler`.
 force_params | finetune_params option | supported | The parameters of the first trial.
-approach | finetune_params option | supported | `grouped`: inner folds. `single` and `individual`: 20 % of the rows, held out once.
+approach | finetune_params option | supported | `grouped`: inner folds. `single`: 20 % of the rows, held out once. Each outer fold has its own search with both.
 eval_mode | finetune_params option | supported | Join the scores of the inner folds: `mean` or `best`.
 model_params | finetune_params option | supported | The searched parameters, each a list or a range. A number or a text is one value.
 train_params | finetune_params option | supported | As `model_params`. A number or a text serves the trials only.

@@ -34,7 +34,7 @@ pub struct DslFinetuneOptions {
     fixed: BTreeMap<String, serde_json::Value>,
 }
 
-/// The folds that score the trials of a scope.
+/// The rows that score the trials of a scope: an outer fold, or the final model.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DslFinetuneApproach {
@@ -43,8 +43,6 @@ pub enum DslFinetuneApproach {
     Grouped,
     /// One fold, which holds out 20 % of the rows of the scope.
     Single,
-    /// As `single`: each outer fold has its own search with each `approach`.
-    Individual,
 }
 
 /// The seed of the held out rows of a search without a seed.
@@ -113,7 +111,7 @@ impl DslFinetuneOptions {
     pub(crate) fn holdout(&self) -> Option<u32> {
         // The stream of NumPy takes 32 bits.
         let seed = self.search.seed.map_or(HOLDOUT_SEED, |seed| seed as u32);
-        (self.approach != DslFinetuneApproach::Grouped).then_some(seed)
+        (self.approach == DslFinetuneApproach::Single).then_some(seed)
     }
 
     /// Take the search out of a raw pipeline, with the path of its step.
@@ -156,7 +154,8 @@ impl DslFinetuneOptions {
             None => DslFinetuneApproach::default(),
             Some(Ok(approach)) => approach,
             Some(Err(_)) => {
-                return refuse("`approach`: write `grouped`, `single` or `individual`".into())
+                let detail = "`approach`: write `grouped` or `single`; each outer fold has its own search with both";
+                return Err(unsupported(path, KEY, detail));
             }
         };
         let mut params = |key: &str| match fields.remove(key) {
@@ -284,8 +283,7 @@ impl DslFinetuneOptions {
         }
         let options = self.signed_value()?;
         model.metadata.insert(FINETUNE_METADATA_KEY.into(), options);
-        let structures = std::slice::from_mut(spec);
-        let admitted = self.search.admit_structures(structures);
+        let admitted = self.search.admit_structures([spec]);
         admitted.map_err(at_step(path))
     }
 
