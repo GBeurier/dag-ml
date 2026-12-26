@@ -177,9 +177,13 @@ pub(crate) const REPETITION_METADATA_KEY: &str = "dsl_repetition_step";
 /// The host applies it to its data before it gives the facts of the training, which name it in
 /// `repetition_step`. The compiler checks its place.
 pub fn repetition_step(recipe: &serde_json::Value) -> Option<(&'static str, &serde_json::Value)> {
+    recipe_steps(recipe).iter().find_map(repetition_options)
+}
+/// The steps of a recipe that is a list, or has the list in `pipeline` or `steps`.
+pub(super) fn recipe_steps(recipe: &serde_json::Value) -> &[serde_json::Value] {
     let steps = recipe.get("pipeline").or_else(|| recipe.get("steps"));
-    let steps = steps.unwrap_or(recipe).as_array()?;
-    steps.iter().find_map(repetition_options)
+    let steps = steps.unwrap_or(recipe).as_array();
+    steps.map_or(&[], Vec::as_slice)
 }
 pub(crate) fn repetition_options(
     step: &serde_json::Value,

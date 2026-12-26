@@ -658,16 +658,18 @@ impl RuntimeController for Operator {
             });
         }
         let most = task.params.get("count").and_then(Value::as_u64);
+        let unused = task.params.get("unused").and_then(Value::as_u64);
+        let unused = unused.unwrap_or_default() as usize;
         Ok(SplitControllerResult {
             schema: SPLIT_CONTROLLER_RESULT_SCHEMA.into(),
-            folds: (0..count)
+            folds: (unused..count)
                 .step_by(block)
                 .take(most.unwrap_or(u64::MAX) as usize)
                 .map(|start| {
                     let held = |row: &usize| (start..start + block).contains(row);
                     SplitFoldIndices {
-                        train: (0..count).filter(|row| !held(row)).collect(),
-                        validation: (0..count).filter(held).collect(),
+                        train: (unused..count).filter(|row| !held(row)).collect(),
+                        validation: (unused..count).filter(held).collect(),
                     }
                 })
                 .collect(),
@@ -886,6 +888,11 @@ impl Run {
             .iter()
             .position(|variant| variant == &self.outcome.selected_variant_id)
             .unwrap()
+    }
+
+    fn trained_pipeline(&self) -> usize {
+        let graph = &self.outcome.effective_plan.graph_plan.graph;
+        DslTrainingRecipe::trained_pipeline(graph).unwrap()
     }
 
     /// Out-of-fold predictions of one variant, by sample.
@@ -1127,6 +1134,7 @@ fn a_fixed_pipeline_trains_on_the_default_folds() {
 fn a_sweep_selects_on_out_of_fold_scores_and_refits_the_winner_once() {
     let run = train(compile(SWEEP).unwrap(), &facts());
     assert_run_is_sound(&run, &sweep_configs(), &alternating());
+    assert_eq!(run.trained_pipeline(), run.selected_ordinal());
 }
 
 #[test]
@@ -1150,6 +1158,23 @@ fn declared_folds_index_the_declared_sample_order() {
         compile_training_request(&recipe(SWEEP, r#""seed":null"#), &manifests(), &facts).unwrap();
     let run = train(request, &facts);
     assert_run_is_sound(&run, &sweep_configs(), &folds);
+}
+
+#[test]
+fn the_final_model_does_not_learn_from_rows_in_no_fold() {
+    let request = compile(
+        r#"[{"split": "toy:blocks", "params": {"block": 2, "unused": 2}}, {"model": "toy:ridge"}]"#,
+    );
+    let run = train(request.unwrap(), &facts());
+    assert_eq!(materialized_folds(&run.request).len(), 3);
+    let fits = run.lab.fits.lock().unwrap();
+    let last = fits.iter().filter(|(phase, ..)| *phase == Phase::Refit);
+    let last = last.map(|(.., rows)| rows.clone()).collect::<Vec<_>>();
+    assert_eq!(last, [(2..8).map(sample).collect::<Vec<_>>()]);
+    assert_eq!(
+        run.outcome.warnings,
+        ["2 of 8 training rows are in no fold, so the final model does not learn from them either"]
+    );
 }
 
 type FoldRows<'a> = (&'a [usize], &'a [usize]);
@@ -1215,6 +1240,42 @@ fn declared_folds_may_validate_a_row_several_times_or_never() {
             .collect();
         assert_same_oof(&run.oof(ordinal), &average);
         assert_close(scores[run.variants()[ordinal].as_str()], rmse(&average));
+    }
+}
+
+#[test]
+fn the_steps_that_the_host_applied_have_no_node() {
+    let (split, cut) = (json!({"split": "folds.csv"}), json!({"y_processing": ["toy:cut"]}));
+    let ridge = json!({"model": "toy:ridge"});
+    let written = recipe(
+        &json!([split, cut, "toy:scale", ridge]).to_string(),
+        r#""seed":null"#,
+    );
+    let needs = written.host_needs().unwrap();
+    assert_eq!(needs.split, Some(split.clone()));
+    assert_eq!(needs.target, Some((cut.clone(), json!("toy:cut"))));
+    assert!(!needs.searches && !needs.seeded && !needs.stacks);
+    let mut facts = declaring(&[(&[0, 1, 2, 3], &[4, 5, 6, 7]), (&[4, 5, 6, 7], &[0, 1, 2, 3])]);
+    let plain = declared(r#"["toy:scale", {"model": "toy:ridge"}]"#, &facts).unwrap();
+    facts.applied_steps = vec![split.clone(), cut.clone()];
+    let request = compile_training_request(&written, &manifests(), &facts).unwrap();
+    // The run keeps the recipe as the user wrote it.
+    assert_eq!(
+        request.campaign.metadata[DSL_TRAINING_RECIPE_METADATA_KEY],
+        written.signed_value().unwrap()
+    );
+    let operators = |request: &TrainingRequest| {
+        let nodes = request.graph.nodes.iter();
+        nodes.map(|node| node.operator.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(operators(&request), operators(&plain));
+    for (steps, message) in [
+        (json!([split, ridge]), "a step that the recipe does not have"),
+        (json!([split, ridge, cut, ridge]), "one pipeline for each of the two tasks"),
+        (json!([split, cut, {"y_processing": "toy:scale"}, ridge]), "remove that step"),
+    ] {
+        let error = declared(&steps.to_string(), &facts).unwrap_err().to_string();
+        assert!(error.contains(message), "{error}");
     }
 }
 
@@ -2211,7 +2272,7 @@ fn a_refit_without_one_prediction_for_each_row_makes_two_inner_folds() {
         assert_same_oof(&run.oof(0), &stack.oof(&folds));
         let rows = match scope {
             RefitScope::FullTrain => &everyone,
-            RefitScope::HoldoutTrain => &folds[0].0,
+            _ => &folds[0].0,
         };
         let (line, refit_folds) = StackByHand::refit(&run);
         assert_eq!(refit_folds, 2);
@@ -2716,6 +2777,7 @@ fn each_final_model_has_its_scores_and_its_rank() {
     );
     let record = &run.request.campaign.metadata[DSL_SURVIVORS_METADATA_KEY];
     assert_eq!(record["total_count"], json!(4));
+    assert_eq!(run.trained_pipeline(), run.selected_ordinal() / 2);
     assert_eq!(record["choices"][0], record["choices"][1]);
     assert_ne!(record["choices"][1], record["choices"][2]);
     // A step after the last model.
@@ -6651,7 +6713,7 @@ fn a_search_in_each_fold_that_cannot_run_is_refused_before_any_fit() {
         ),
         (
             format!(r#""approach": "each", {space}"#),
-            "`approach`: write `grouped`, `single` or `individual`",
+            "`approach`: write `grouped` or `single`",
         ),
         (
             format!(r#""n_trials": "many", {space}"#),
@@ -6941,6 +7003,10 @@ fn a_search_changes_a_step_that_it_names() {
         let step = if scaled { "toy:scale" } else { "passthrough" };
         assert_eq!(record.params["scaler"], json!(step));
     }
+    let better = records[1].score.unwrap() < records[0].score.unwrap();
+    assert_eq!(run.trained_pipeline(), usize::from(better));
+    let recipe = searching(dsl, space).pipeline(usize::from(better)).unwrap();
+    assert_eq!(json!(recipe.dsl)[0].is_null(), !better);
     let error = compile_search(&searching(dsl, r#""space":{"scaler":[null]}"#), &facts());
     let error = error.unwrap_err().to_string();
     assert!(
@@ -7025,16 +7091,10 @@ fn a_parameter_with_one_value_is_a_parameter_of_the_step() {
 #[test]
 fn a_search_on_held_out_rows_draws_them_as_scikit_learn() {
     // `ShuffleSplit(1, test_size=0.2, random_state=seed)` on the training rows.
-    let held: [(&str, &[usize], &[usize]); 3] = [
-        ("", &[1], &[1, 5]),
-        (r#""seed": 7,"#, &[], &[2, 5]),
-        (r#""approach": "individual","#, &[1], &[1, 5]),
-    ];
+    let held: [(&str, &[usize], &[usize]); 2] =
+        [("", &[1], &[1, 5]), (r#""seed": 7,"#, &[], &[2, 5])];
     for (options, first, last) in held {
-        let options = match options.contains("approach") {
-            true => options.to_string(),
-            false => format!(r#"{options} "approach": "single","#),
-        };
+        let options = format!(r#"{options} "approach": "single","#);
         // Two folds leave no inner folds, and the held out rows need none.
         let facts = declaring(&[
             (&[3, 4, 5, 6, 7], &[0, 1, 2]),

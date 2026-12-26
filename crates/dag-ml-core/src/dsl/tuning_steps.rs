@@ -19,7 +19,7 @@ fn is_passthrough(choice: &serde_json::Value) -> bool {
 }
 
 /// The pipeline of a recipe, in its list of steps or in its object.
-fn steps_mut(dsl: &mut TemplateValue) -> Option<&mut Vec<TemplateValue>> {
+pub(super) fn steps_mut(dsl: &mut TemplateValue) -> Option<&mut Vec<TemplateValue>> {
     match dsl {
         TemplateValue::Array(steps) => Some(steps),
         TemplateValue::Object(fields) => {

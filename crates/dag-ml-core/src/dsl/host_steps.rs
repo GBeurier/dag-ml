@@ -1,0 +1,111 @@
+//! What a recipe needs from its host. DAG-ML reads the recipe and names the steps; the
+//! host brings a file of folds, or changes its data, and names back what it applied.
+use super::training_request::refuse;
+use super::tuning_steps::steps_mut;
+use super::*;
+
+use crate::template::TemplateValue;
+
+/// The key of a step on the target.
+const TARGET_STEP: &str = "y_processing";
+
+/// The parts of a recipe that a host reads before it describes its training data.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DslHostNeeds {
+    /// The first step with a `split`. Its text can be a file of folds.
+    pub split: Option<serde_json::Value>,
+    /// The first step on the target, with its operator. A step that learns nothing, such as
+    /// a cut at written points, can change the target before the run.
+    pub target: Option<(serde_json::Value, serde_json::Value)>,
+    /// A step learns from the target of a second source.
+    pub reads_target_source: bool,
+    /// The run searches parameters.
+    pub searches: bool,
+    /// The recipe has its own `root_seed`.
+    pub seeded: bool,
+    /// The recipe writes `refit_scope: full_train`, which a request does not tell from the
+    /// default.
+    pub full_train: bool,
+    /// A model learns from the predictions of the models before a merge.
+    pub stacks: bool,
+    /// A model learns the residuals of another one.
+    pub residual: bool,
+}
+
+/// The values of `key`, wherever a generator put them.
+fn written<'a>(value: &'a serde_json::Value, key: &str) -> Vec<&'a serde_json::Value> {
+    match value {
+        serde_json::Value::Object(fields) => {
+            let values = fields.iter().flat_map(|(name, value)| match name == key {
+                true => vec![value],
+                false => written(value, key),
+            });
+            values.filter(|value| !value.is_null()).collect()
+        }
+        serde_json::Value::Array(items) => {
+            items.iter().flat_map(|item| written(item, key)).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Whether a model learns from the predictions that this merge gives.
+fn reads_predictions(merge: &&serde_json::Value) -> bool {
+    let mode = merge.get("mode").unwrap_or(merge);
+    mode == "all" || mode == "mixed" || merge.to_string().contains("\"prediction")
+}
+
+impl DslTrainingRecipe {
+    /// What the host has to know or to apply. See `applied_steps` of [`TrainingDataFacts`].
+    pub fn host_needs(&self) -> Result<DslHostNeeds> {
+        let dsl = serde_json::to_value(&self.dsl)?;
+        let first = |key: &str| recipe_steps(&dsl).iter().find(|step| step.get(key).is_some());
+        let target = first(TARGET_STEP).map(|step| {
+            let operator = &step[TARGET_STEP];
+            let alone = operator.as_array().filter(|chain| chain.len() == 1);
+            (step.clone(), alone.map_or(operator, |chain| &chain[0]).clone())
+        });
+        let scopes = written(&dsl, "split_invocation").into_iter();
+        let mut scopes = scopes.flat_map(|split| written(split, "refit_scope"));
+        Ok(DslHostNeeds {
+            split: first("split").cloned(),
+            target,
+            reads_target_source: !written(&dsl, "target_source").is_empty(),
+            searches: self.tuning.is_some() || !written(&dsl, "finetune_params").is_empty(),
+            seeded: !written(&dsl, "root_seed").is_empty(),
+            full_train: scopes.any(|scope| scope.to_string().contains("\"full_train\"")),
+            stacks: written(&dsl, "merge").iter().any(reads_predictions),
+            residual: !written(&dsl, "residual").is_empty(),
+        })
+    }
+
+    /// The recipe without the steps that the host applied. An empty step keeps the place of
+    /// the others.
+    pub(super) fn without_steps(mut self, applied: &[serde_json::Value]) -> Result<Self> {
+        for step in applied {
+            let written = |one: &TemplateValue| serde_json::to_value(one).ok();
+            let steps = steps_mut(&mut self.dsl).map_or(&mut [][..], Vec::as_mut_slice);
+            let at = steps.iter().position(|one| written(one).as_ref() == Some(step));
+            let Some(at) = at else {
+                let detail = "the host applied a step that the recipe does not have";
+                return Err(refuse("dsl", "applied_steps", detail));
+            };
+            if step.get(TARGET_STEP).is_some() {
+                let has = |step: &TemplateValue, key: &str| {
+                    written(step).is_some_and(|step| !self::written(&step, key).is_empty())
+                };
+                let path = format!("dsl[{at}]");
+                if steps[..at].iter().any(|step| has(step, "model")) {
+                    let detail = "this step gives another target to every model, and a model of the pipeline comes before it: write one pipeline for each of the two tasks";
+                    return Err(refuse(&path, TARGET_STEP, detail));
+                }
+                if steps[at + 1..].iter().any(|step| has(step, TARGET_STEP)) {
+                    let detail = "this step cuts the target into classes, which no later step on the target can transform: remove that step";
+                    return Err(refuse(&path, TARGET_STEP, detail));
+                }
+            }
+            steps[at] = TemplateValue::Null;
+        }
+        Ok(self)
+    }
+}

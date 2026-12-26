@@ -49,6 +49,8 @@ const MAX_SURVIVORS: usize = 10_000;
 /// Short: controllers build other identifiers from the generated node ids.
 const SURVIVOR_GENERATOR_ID: &str = "sweep";
 const CONTROLLER_SPLIT_ID: &str = "split:campaign";
+/// Choice metadata with the index of the pipeline in the expansion of the recipe.
+const PIPELINE_MARK: &str = "survivor";
 
 /// A pipeline DSL with the choices that turn it into a training request.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -134,6 +136,11 @@ pub struct TrainingDataFacts {
     /// Every row is then one sample. See [`crate::repetition_step`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repetition_step: Option<serde_json::Value>,
+    /// The other steps that the host applied, as the recipe writes them: the file of
+    /// `declared_folds`, or a change of the target. They have no node. See
+    /// [`DslTrainingRecipe::host_needs`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub applied_steps: Vec<serde_json::Value>,
     /// Predicted targets, in output order.
     pub targets: Vec<TrainingTargetFacts>,
     pub task: TrainingTask,
@@ -197,10 +204,12 @@ impl DslTrainingRecipe {
         Ok(self.template()?.draws_unseeded())
     }
 
-    /// The recipe of pipeline `index` of the expansion alone. Its search stays: a caller
-    /// that knows the chosen parameters writes them.
+    /// The recipe of pipeline `index` of the expansion alone. Its search of parameters
+    /// stays: a caller that knows the chosen ones writes them.
     pub fn pipeline(&self, index: usize) -> Result<Self> {
-        let page = self.template()?.page(index, Some(index.saturating_add(1)));
+        let recipe = self.with_searched_steps()?;
+        let recipe = recipe.as_ref().unwrap_or(self);
+        let page = recipe.template()?.page(index, Some(index.saturating_add(1)));
         let page = page.map_err(|error| refuse("dsl", "generation", error))?;
         let variant =
             page.variants.into_iter().next().ok_or_else(|| {
@@ -208,8 +217,23 @@ impl DslTrainingRecipe {
             })?;
         Ok(Self {
             dsl: variant.value,
-            ..self.clone()
+            ..recipe.clone()
         })
+    }
+
+    /// The index of the trained pipeline in the expansion of its recipe, as
+    /// [`Self::pipeline`] takes it. `graph` is the one of the effective plan.
+    pub fn trained_pipeline(graph: &GraphSpec) -> Result<usize> {
+        // A recipe with one pipeline has no mark.
+        let marks = graph.nodes.iter().filter_map(|node| {
+            let choice = node.metadata.get("dsl_generator_choice_metadata")?;
+            choice.get(PIPELINE_MARK)?.as_u64()
+        });
+        let marks = marks.collect::<BTreeSet<_>>();
+        if marks.len() > 1 {
+            return Err(invalid("the graph holds several pipelines of its recipe"));
+        }
+        Ok(marks.first().map_or(0, |index| *index as usize))
     }
 
     fn template(&self) -> Result<OrderedTemplate> {
@@ -513,8 +537,9 @@ pub fn compile_training_request_with(
             format!("expected `{DSL_TRAINING_RECIPE_SCHEMA}`"),
         ));
     }
-    let (written, with_steps) = (recipe, recipe.with_searched_steps()?);
-    let recipe = with_steps.as_ref().unwrap_or(written);
+    let written = recipe;
+    let left = written.clone().without_steps(&data.applied_steps)?;
+    let recipe = &left.with_searched_steps()?.unwrap_or(left);
     if let Some(tuning) = &recipe.tuning {
         tuning.admit()?;
     }
@@ -557,10 +582,10 @@ pub fn compile_training_request_with(
         // The final models of one variant share its choices.
         let choice = whole_numbers(serde_json::to_value(&variant.choices)?);
         choices.extend(finals.iter().map(|_| choice.clone()));
-        survivors.extend(finals);
+        survivors.extend(finals.into_iter().map(|spec| (variant.index, spec)));
     }
     if let Some(tuning) = &recipe.tuning {
-        tuning.admit_structures(&mut survivors)?;
+        tuning.admit_structures(survivors.iter_mut().map(|(_, spec)| spec))?;
     }
     if survivors.len() > MAX_SURVIVORS {
         let count = survivors.len();
@@ -1779,14 +1804,14 @@ fn terminal_model<'a>(graph: &'a GraphSpec, path: &str) -> Result<&'a NodeSpec> 
 /// Join the survivors as the branches of one flat operator generator. Their
 /// terminal models are alternatives of the single logical output source.
 fn join_survivors(
-    survivors: Vec<PipelineDslSpec>,
+    survivors: Vec<(usize, PipelineDslSpec)>,
     sweep: bool,
     registry: &ControllerRegistry,
     data: &TrainingDataFacts,
 ) -> Result<PipelineDslSpec> {
     let mut joined: Option<PipelineDslSpec> = None;
     let mut branches = Vec::with_capacity(survivors.len());
-    for (index, mut survivor) in survivors.into_iter().enumerate() {
+    for (index, (pipeline, mut survivor)) in survivors.into_iter().enumerate() {
         if !sweep {
             return Ok(survivor);
         }
@@ -1802,7 +1827,7 @@ fn join_survivors(
         branches.push(PipelineDslBranch {
             id: format!("survivor{index}"),
             selector: None,
-            metadata: BTreeMap::from([("survivor".to_string(), serde_json::json!(index))]),
+            metadata: BTreeMap::from([(PIPELINE_MARK.to_string(), serde_json::json!(pipeline))]),
             steps: std::mem::take(&mut survivor.steps),
         });
         match &joined {
