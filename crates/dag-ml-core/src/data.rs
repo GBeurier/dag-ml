@@ -1,5 +1,5 @@
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
@@ -2162,13 +2162,17 @@ pub struct DataViewHandleRecord {
     pub view: DataProviderViewSpec,
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 #[derive(Debug)]
 pub struct InMemoryDataProvider {
     owner_controller: ControllerId,
     envelopes: BTreeMap<DataEnvelopeKey, ExternalDataPlanEnvelope>,
-    next_handle: RefCell<u64>,
-    records: RefCell<BTreeMap<u64, DataHandleRecord>>,
-    view_records: RefCell<BTreeMap<u64, DataViewHandleRecord>>,
+    next_handle: Mutex<u64>,
+    records: Mutex<BTreeMap<u64, DataHandleRecord>>,
+    view_records: Mutex<BTreeMap<u64, DataViewHandleRecord>>,
 }
 
 impl InMemoryDataProvider {
@@ -2176,9 +2180,9 @@ impl InMemoryDataProvider {
         Self {
             owner_controller,
             envelopes: BTreeMap::new(),
-            next_handle: RefCell::new(1),
-            records: RefCell::new(BTreeMap::new()),
-            view_records: RefCell::new(BTreeMap::new()),
+            next_handle: Mutex::new(1),
+            records: Mutex::new(BTreeMap::new()),
+            view_records: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -2207,17 +2211,15 @@ impl InMemoryDataProvider {
     }
 
     pub fn handle_record(&self, handle: u64) -> Option<DataHandleRecord> {
-        self.records.borrow().get(&handle).cloned()
+        lock(&self.records).get(&handle).cloned()
     }
 
     pub fn handle_records(&self) -> Vec<DataHandleRecord> {
-        self.records.borrow().values().cloned().collect()
+        lock(&self.records).values().cloned().collect()
     }
 
     pub fn discard_view_handle(&self, handle: &HandleRef) -> Result<()> {
-        if self
-            .view_records
-            .borrow()
+        if lock(&self.view_records)
             .get(&handle.handle)
             .is_some_and(|record| record.handle != *handle)
         {
@@ -2225,20 +2227,20 @@ impl InMemoryDataProvider {
                 "view rollback handle does not match provider record".into(),
             ));
         }
-        self.view_records.borrow_mut().remove(&handle.handle);
+        lock(&self.view_records).remove(&handle.handle);
         Ok(())
     }
 
     pub fn view_record(&self, handle: u64) -> Option<DataViewHandleRecord> {
-        self.view_records.borrow().get(&handle).cloned()
+        lock(&self.view_records).get(&handle).cloned()
     }
 
     pub fn view_records(&self) -> Vec<DataViewHandleRecord> {
-        self.view_records.borrow().values().cloned().collect()
+        lock(&self.view_records).values().cloned().collect()
     }
 
     fn next_handle(&self) -> u64 {
-        let mut next = self.next_handle.borrow_mut();
+        let mut next = lock(&self.next_handle);
         let handle = *next;
         *next += 1;
         handle
@@ -2562,7 +2564,7 @@ impl RuntimeDataProvider for InMemoryDataProvider {
                 .as_ref()
                 .map(|relations| relations.records.len()),
         };
-        self.records.borrow_mut().insert(handle.handle, record);
+        lock(&self.records).insert(handle.handle, record);
         Ok(handle)
     }
 
@@ -2586,9 +2588,7 @@ impl RuntimeDataProvider for InMemoryDataProvider {
                 request.input_name, request.node_id
             )));
         }
-        let parent = self
-            .records
-            .borrow()
+        let parent = lock(&self.records)
             .get(&request.data_handle.handle)
             .cloned()
             .ok_or_else(|| {
@@ -2634,7 +2634,7 @@ impl RuntimeDataProvider for InMemoryDataProvider {
             feature_set_id: request.binding.feature_set_id().to_string(),
             view: request.view.clone(),
         };
-        self.view_records.borrow_mut().insert(handle.handle, record);
+        lock(&self.view_records).insert(handle.handle, record);
         Ok(handle)
     }
 

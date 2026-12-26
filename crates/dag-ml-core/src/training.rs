@@ -3422,7 +3422,7 @@ fn validate_selection_output(
     Ok(())
 }
 
-fn validate_scheduler_capabilities(
+pub(crate) fn validate_scheduler_capabilities(
     scheduler: &TrainingSchedulerOptions,
     plan: &ExecutionPlan,
     closure: &BTreeSet<NodeId>,

@@ -215,6 +215,10 @@ pub enum DagMlError {
         summary: String,
     },
 
+    /// A host stopped the run. Nothing of it is a result.
+    #[error("{0}")]
+    RunStopped(String),
+
     #[error("OOF validation failed: {0}")]
     OofValidation(String),
 
@@ -314,6 +318,10 @@ impl DagMlError {
                 "Change the parameters of the operator, or the data of the fold, that its error names."
                     .to_string()
             }
+            Self::RunStopped(_) => {
+                "Run the recipe again; with a checkpoint file it continues from the finished folds."
+                    .to_string()
+            }
             Self::OofValidation(_) => {
                 "Use validated out-of-fold contracts and keep training predictions out of feature inputs unless explicitly allowed."
                     .to_string()
@@ -359,6 +367,7 @@ impl DagMlError {
             | Self::CampaignValidation(detail)
             | Self::Planning(detail)
             | Self::RuntimeValidation(detail)
+            | Self::RunStopped(detail)
             | Self::OofValidation(detail)
             | Self::HostHpoPredecessorRefused(detail) => {
                 context.insert("detail".to_string(), json!(detail));
@@ -466,6 +475,7 @@ impl DagMlError {
             Self::Planning(_) => ("runtime", "planning_failed", "error"),
             Self::RuntimeValidation(_) => ("runtime", "runtime_validation", "error"),
             Self::OperatorFailure { .. } => ("runtime", "operator_failure", "error"),
+            Self::RunStopped(_) => ("runtime", "run_stopped", "error"),
             Self::OofValidation(_) => ("validation", "oof_validation", "error"),
             Self::OofLeakage(_) => ("validation", "oof_leakage", "error"),
             Self::TargetMissing(_) => ("validation", "target_missing_exclusion", "error"),
@@ -502,6 +512,7 @@ impl DagMlError {
             Self::HostHpoCaptureAbort(_) => (1, 3),
             Self::HostHpoPredecessorRefused(_) => (1, 4),
             Self::OperatorFailure { .. } => (1, 5),
+            Self::RunStopped(_) => (1, 6),
             Self::Serialization(_) => (8, 1),
         }
     }

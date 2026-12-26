@@ -12,6 +12,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+#[path = "dsl_training_request/run_units.rs"]
+mod run_units;
+
 type Rows = BTreeMap<SampleId, Vec<f64>>;
 type FitCall = (Phase, VariantId, Option<FoldId>, Vec<SampleId>);
 type ResidualFit = (Phase, Option<FoldId>, BTreeMap<SampleId, f64>);
@@ -816,17 +819,33 @@ fn try_train_with(
     request: TrainingRequest,
     facts: &TrainingDataFacts,
     changed: &[usize],
-    optimizer: Option<&mut ScopeOptimizer<'_>>,
+    optimizer: Option<&ScopeOptimizer<'_>>,
 ) -> Result<Run> {
     try_train_ranks(request, facts, changed, optimizer, 1).map(|(run, _)| run)
 }
 
 fn try_train_ranks(
+    request: TrainingRequest,
+    facts: &TrainingDataFacts,
+    changed: &[usize],
+    optimizer: Option<&ScopeOptimizer<'_>>,
+    top_k: usize,
+) -> Result<(Run, Vec<RankedTraining>)> {
+    let train = |request: TrainingRequest, support: TrainingSupport<'_>| {
+        try_train_supported(request, facts, changed, optimizer, top_k, support)
+    };
+    let trained = train(request.clone(), TrainingSupport::default());
+    run_units::assert_units_agree(&trained, train, &request);
+    trained
+}
+
+fn try_train_supported(
     mut request: TrainingRequest,
     facts: &TrainingDataFacts,
     changed: &[usize],
-    optimizer: Option<&mut ScopeOptimizer<'_>>,
+    optimizer: Option<&ScopeOptimizer<'_>>,
     top_k: usize,
+    support: TrainingSupport<'_>,
 ) -> Result<(Run, Vec<RankedTraining>)> {
     // The toy controllers keep their fitted state in memory.
     request.options.artifacts.fitted_artifacts = FittedArtifactMode::AllowHostSidecar;
@@ -855,7 +874,7 @@ fn try_train_ranks(
         warnings: Vec::new(),
         diagnostics: BTreeMap::new(),
     };
-    let outcome = execute_ranked_training(input, optimizer, top_k);
+    let outcome = execute_ranked_training(input, optimizer, top_k, support);
     if matches!(outcome, Err(DagMlError::TrainingRecipeRefused(_))) {
         let fits = lab.fits.lock().unwrap();
         assert!(fits.is_empty(), "a refusal comes before any fit");
@@ -6296,7 +6315,7 @@ fn try_finetune(
     let recipe = recipe(dsl, r#""seed":null"#);
     let mut request = compile_search(&recipe, facts)?;
     edit(&mut request);
-    let mut optimizer = |search: &DslTuningOptions, plan: &ExecutionPlan, node: &NodeId| {
+    let optimizer = |search: &DslTuningOptions, plan: &ExecutionPlan, node: &NodeId| {
         assert_eq!(search.space.len(), 1);
         assert!(plan.node_plans[node].params.contains_key("alpha"));
         let trials = alphas.to_vec();
@@ -6305,7 +6324,7 @@ fn try_finetune(
             prune_above,
         }) as Box<dyn HostHpoProposalSource>)
     };
-    try_train_with(request, facts, changed, Some(&mut optimizer))
+    try_train_with(request, facts, changed, Some(&optimizer))
 }
 
 /// The other folds, without the rows outside the training rows of fold `outer`.

@@ -2,6 +2,28 @@
 
 ## [0.13.0] - Unreleased
 
+### Workers, stop and resume of a training
+
+`execute_ranked_training` takes a `TrainingSupport`. Its `workers` compute the folds of the
+candidates in threads, one fold each, or one candidate each when a step reads out-of-fold
+predictions. The run then takes their results in its usual order, so the scores, the ranking,
+the lineage and the signed outcome are those of one worker. `worker` prepares each thread
+for the host. The parallel scheduler of a signed request uses the same workers. The refit and
+the trials of a structure search stay on the thread of the run.
+
+`RunCheckpoint` is a file that keeps each finished fold. A training that finds it takes the
+finished folds from there and computes the others. Another recipe, seed, dataset, set of
+folds or library version is refused, with the difference in the message. A line that a crash
+cut is dropped, and a damaged file is refused.
+
+`observe_tasks` calls a `RunListener` after each finished task, with the node, the phase, the
+variant, the fold and the number of finished folds, and asks it whether to stop. A stopped
+run gives `DagMlError::RunStopped`, code `run_stopped`, and no outcome.
+
+`RuntimeDataProvider` requires `Sync`, `ScopeOptimizer` is a `Fn + Sync`, and
+`RuntimeController` has `take_notes` and `record_notes` for what a call says beside its
+result. `NativeTrainingScheduler` is gone.
+
 ### Rows of a training outcome
 
 A `TrainingOutcome` in memory has `fold_predictions`: the scored predictions, targets

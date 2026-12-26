@@ -799,7 +799,6 @@ impl<P: RuntimeDataProvider> RuntimeDataProvider
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
     use std::collections::BTreeMap;
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
@@ -1090,20 +1089,22 @@ mod tests {
 
     struct SubstitutedCohortProvider {
         cohort: PredictCohort,
-        materialize_calls: Cell<usize>,
-        view_calls: Cell<usize>,
+        materialize_calls: std::sync::atomic::AtomicUsize,
+        view_calls: std::sync::atomic::AtomicUsize,
     }
 
     impl RuntimeDataProvider for SubstitutedCohortProvider {
         fn materialize(&self, _request: &DataMaterializationRequest) -> Result<HandleRef> {
-            self.materialize_calls.set(self.materialize_calls.get() + 1);
+            self.materialize_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Err(DagMlError::RuntimeValidation(
                 "substituted provider was allowed to materialize data".to_string(),
             ))
         }
 
         fn make_view(&self, _request: &DataViewRequest) -> Result<HandleRef> {
-            self.view_calls.set(self.view_calls.get() + 1);
+            self.view_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Err(DagMlError::RuntimeValidation(
                 "substituted provider was allowed to construct a view".to_string(),
             ))
@@ -1328,8 +1329,8 @@ mod tests {
         substituted.cohort_fingerprint = substituted.fingerprint().unwrap();
         let provider = SubstitutedCohortProvider {
             cohort: substituted,
-            materialize_calls: Cell::new(0),
-            view_calls: Cell::new(0),
+            materialize_calls: std::sync::atomic::AtomicUsize::new(0),
+            view_calls: std::sync::atomic::AtomicUsize::new(0),
         };
         let mut controllers = RuntimeControllerRegistry::new();
         controllers
@@ -1357,8 +1358,18 @@ mod tests {
         )
         .expect_err("a provider cohort substitution must fail before data materialization");
         assert!(error.to_string().contains("supplied by runtime provider"));
-        assert_eq!(provider.materialize_calls.get(), 0);
-        assert_eq!(provider.view_calls.get(), 0);
+        assert_eq!(
+            provider
+                .materialize_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+        assert_eq!(
+            provider
+                .view_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
     }
 
     #[test]

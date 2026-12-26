@@ -1,6 +1,8 @@
 //! The search of `finetune_params`: one for the training rows of each outer fold
 //! and one for the final model. The host supplies one optimiser for each search.
 
+use std::sync::Arc;
+
 use super::grid_search::GridProposals;
 use super::structure_search::{run_trials, search_request, StepChoices};
 use super::*;
@@ -12,8 +14,9 @@ use crate::split::scope_folds;
 use crate::{SampleRelationSet, TrainingRequest};
 
 /// A new optimiser for one search over the model `NodeId` of the plan, whose folds
-/// are the inner folds.
-pub type ScopeOptimizer<'a> = dyn FnMut(&DslTuningOptions, &ExecutionPlan, &NodeId) -> Result<Box<dyn HostHpoProposalSource>>
+/// are the inner folds. Each worker of a run calls it for the folds that it computes.
+pub type ScopeOptimizer<'a> = dyn Fn(&DslTuningOptions, &ExecutionPlan, &NodeId) -> Result<Box<dyn HostHpoProposalSource>>
+    + Sync
     + 'a;
 
 /// What the search of one scope chose, for display. The parameters are also in the
@@ -48,27 +51,32 @@ impl FoldSearch {
     }
 }
 
-/// The searches of one training.
-pub(crate) struct FoldSearches<'a, 'o> {
-    optimizer: &'a mut ScopeOptimizer<'o>,
+/// Makes the search of one scope. The workers of a run share it.
+pub(crate) struct FoldSearcher<'a> {
+    optimizer: &'a ScopeOptimizer<'a>,
     controllers: &'a RuntimeControllerRegistry,
-    provider: &'a dyn RuntimeDataProvider,
     /// The inner folds of each outer fold.
     inner: Vec<(FoldId, FoldSet)>,
+}
+
+/// The searches of one training.
+pub(crate) struct FoldSearches<'a> {
+    pub(crate) searcher: Arc<FoldSearcher<'a>>,
+    provider: &'a dyn RuntimeDataProvider,
     /// The one fold of the search of the final model. Absent: the outer folds.
     last: Option<FoldSet>,
     done: BTreeMap<VariantId, Vec<FoldSearch>>,
     pub(crate) warnings: Vec<String>,
 }
 
-impl<'a, 'o> FoldSearches<'a, 'o> {
+impl<'a> FoldSearches<'a> {
     /// Make every inner fold before any fit. None without `finetune_params`.
     pub(crate) fn new(
         request: &TrainingRequest,
         relations: &SampleRelationSet,
         controllers: &'a RuntimeControllerRegistry,
         provider: &'a dyn RuntimeDataProvider,
-        optimizer: Option<&'a mut ScopeOptimizer<'o>>,
+        optimizer: Option<&'a ScopeOptimizer<'a>>,
     ) -> Result<Option<Self>> {
         let Some((node, options)) = DslFinetuneOptions::of_graph(&request.graph)? else {
             return Ok(None);
@@ -97,10 +105,12 @@ impl<'a, 'o> FoldSearches<'a, 'o> {
             })
         });
         Ok(Some(Self {
-            optimizer,
-            controllers,
+            searcher: Arc::new(FoldSearcher {
+                optimizer,
+                controllers,
+                inner,
+            }),
             provider,
-            inner,
             last: last.transpose()?,
             done: BTreeMap::new(),
             warnings: Vec::new(),
@@ -113,20 +123,30 @@ impl<'a, 'o> FoldSearches<'a, 'o> {
         plan: &ExecutionPlan,
         ctx: &mut RunContext,
     ) -> Result<Vec<NodeResult>> {
-        let [variant] = plan.variants.as_slice() else {
-            return Err(DagMlError::RuntimeValidation(
-                "a search inside each fold runs one variant at a time".into(),
-            ));
-        };
-        let mut searches = Vec::with_capacity(self.inner.len());
-        for (fold, inner) in self.inner.clone() {
-            searches.push(self.search(plan, variant, inner, Some(fold))?);
-        }
+        let searches = self.searcher.inner.iter();
+        let searches = searches.map(|(fold, _)| {
+            self.searcher
+                .search_fold(plan, only_variant(plan)?, fold, self.provider)
+        });
+        let searches = searches.collect::<Result<_>>()?;
+        self.fit_searched(plan, searches, ctx)
+    }
+
+    /// FIT_CV of the one variant of `plan` with the winners of these searches.
+    pub(crate) fn fit_searched(
+        &mut self,
+        plan: &ExecutionPlan,
+        searches: Vec<(FoldSearch, Option<String>)>,
+        ctx: &mut RunContext,
+    ) -> Result<Vec<NodeResult>> {
+        let variant = only_variant(plan)?;
+        let (searches, warnings): (Vec<_>, Vec<_>) = searches.into_iter().unzip();
+        self.warnings.extend(warnings.into_iter().flatten());
         let results = SequentialScheduler.execute_searched_fit_cv(
             plan,
             variant,
             &searches,
-            self.controllers,
+            self.searcher.controllers,
             self.provider,
             ctx,
         )?;
@@ -167,8 +187,12 @@ impl<'a, 'o> FoldSearches<'a, 'o> {
                     folds
                 }
             };
-            self.search(plan, selected, folds, None)
-                .map_err(DagMlError::outside_cross_validation)?
+            let search = self
+                .searcher
+                .search(plan, selected, folds, None, self.provider);
+            let (search, warning) = search.map_err(DagMlError::outside_cross_validation)?;
+            self.warnings.extend(warning);
+            search
         };
         let node = plan.node_plans.get_mut(&last.node_id).expect("searched");
         node.params = last.apply(&node.params);
@@ -177,14 +201,47 @@ impl<'a, 'o> FoldSearches<'a, 'o> {
         searches.push(last);
         Ok(searches)
     }
+}
+
+/// The variant of a plan of one candidate.
+pub(crate) fn only_variant(plan: &ExecutionPlan) -> Result<&VariantPlan> {
+    let [variant] = plan.variants.as_slice() else {
+        let message = "the folds of a candidate have the plan of one variant";
+        return Err(DagMlError::RuntimeValidation(message.into()));
+    };
+    Ok(variant)
+}
+
+impl FoldSearcher<'_> {
+    /// The search of the outer fold `fold_id`, with its warning.
+    pub(crate) fn search_fold(
+        &self,
+        plan: &ExecutionPlan,
+        variant: &VariantPlan,
+        fold_id: &FoldId,
+        provider: &dyn RuntimeDataProvider,
+    ) -> Result<(FoldSearch, Option<String>)> {
+        let inner = self.inner.iter().find(|(fold, _)| fold == fold_id);
+        let (_, folds) = inner.ok_or_else(|| {
+            DagMlError::RuntimeValidation(format!("fold `{fold_id}` has no inner folds"))
+        })?;
+        self.search(
+            plan,
+            variant,
+            folds.clone(),
+            Some(fold_id.clone()),
+            provider,
+        )
+    }
 
     fn search(
-        &mut self,
+        &self,
         plan: &ExecutionPlan,
         variant: &VariantPlan,
         folds: FoldSet,
         fold_id: Option<FoldId>,
-    ) -> Result<FoldSearch> {
+        provider: &dyn RuntimeDataProvider,
+    ) -> Result<(FoldSearch, Option<String>)> {
         let place = match &fold_id {
             Some(fold) => format!("the search of fold `{fold}`"),
             None => "the search of the final model".into(),
@@ -216,13 +273,12 @@ impl<'a, 'o> FoldSearches<'a, 'o> {
             Some(grid) => Box::new(grid),
             None => (self.optimizer)(&options.search, &study, node)?,
         };
-        let (controllers, provider) = (self.controllers, self.provider);
+        let controllers = self.controllers;
         let source = source.as_mut();
         let named = StepChoices::new();
         let mut done = run_trials(&study, controllers, provider, &search, source, &named, None)
             .map_err(|error| error_in(error, format_args!("{place}")))?;
         let warning = done.warning.map(|warning| format!("In {place}, {warning}"));
-        self.warnings.extend(warning);
         let score = done.records[done.result.selected_trial_index as usize].score;
         // The search is that of one step: its parameters need no `model.`.
         let names = |params: BTreeMap<String, serde_json::Value>| {
@@ -233,14 +289,15 @@ impl<'a, 'o> FoldSearches<'a, 'o> {
         for trial in &mut done.records {
             trial.params = names(std::mem::take(&mut trial.params));
         }
-        Ok(FoldSearch {
+        let search = FoldSearch {
             fold_id,
             node_id: node.clone(),
             params: names(done.result.selected_params),
             score: score.expect("the winner has a score"),
             optimizer: search.optimizer_descriptor,
             trials: done.records,
-        })
+        };
+        Ok((search, warning))
     }
 }
 

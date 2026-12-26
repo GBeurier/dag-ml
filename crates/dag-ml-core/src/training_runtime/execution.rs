@@ -32,16 +32,16 @@ fn consume_native_hpo_resume_transport(plan: &mut ExecutionPlan) -> Result<()> {
 ///
 /// A recipe with `finetune_params` needs [`execute_training_with_search`].
 pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOutcome> {
-    execute_ranks(input, None, 1).map(|run| run.0)
+    execute_ranks(input, None, 1, TrainingSupport::default()).map(|run| run.0)
 }
 
 /// [`execute_training`] of a host that has an optimiser for `finetune_params`. Each
 /// outer fold is fitted with the winner of a search on its own training rows.
 pub fn execute_training_with_search(
     input: TrainingExecutionInput<'_>,
-    optimizer: &mut ScopeOptimizer<'_>,
+    optimizer: &ScopeOptimizer<'_>,
 ) -> Result<TrainingOutcome> {
-    execute_ranks(input, Some(optimizer), 1).map(|run| run.0)
+    execute_ranks(input, Some(optimizer), 1, TrainingSupport::default()).map(|run| run.0)
 }
 
 /// A pipeline that a run refitted beside its winner. It is what [`execute_training`]
@@ -54,10 +54,14 @@ pub struct RankedTraining {
 
 /// [`execute_training`], then the refit of the pipelines that the same
 /// cross-validation ranked second to `top_k`-th. Each gets its own outcome.
+///
+/// `support` has the workers of the cross-validation and its checkpoint. They change
+/// no score, no selection and no lineage.
 pub fn execute_ranked_training(
     input: TrainingExecutionInput<'_>,
-    optimizer: Option<&mut ScopeOptimizer<'_>>,
+    optimizer: Option<&ScopeOptimizer<'_>>,
     top_k: usize,
+    support: TrainingSupport<'_>,
 ) -> Result<(TrainingOutcome, Vec<RankedTraining>)> {
     let options = &input.request.options;
     if top_k > 1 && (!options.refit || options.selection.requested_rank.is_some()) {
@@ -66,8 +70,18 @@ pub fn execute_ranked_training(
                 .into(),
         ));
     }
-    execute_ranks(input, optimizer, top_k.max(1))
+    execute_ranks(input, optimizer, top_k.max(1), support).map_err(|error| match error {
+        DagMlError::RunStopped(message) => DagMlError::RunStopped(match support.checkpoint {
+            Some(checkpoint) => format!("{message}; {}", checkpoint.advice()),
+            None => message,
+        }),
+        error => error,
+    })
 }
+
+/// FIT_CV of one candidate, with the searches of the training when its model has some.
+type CandidateFit<'a> = dyn FnMut(&ExecutionPlan, &mut RunContext, Option<&mut FoldSearches<'_>>) -> Result<Vec<NodeResult>>
+    + 'a;
 
 /// What the refit of each ranked pipeline starts from.
 #[derive(Clone)]
@@ -88,8 +102,9 @@ struct RankedVariants<'a> {
 
 fn execute_ranks(
     input: TrainingExecutionInput<'_>,
-    optimizer: Option<&mut ScopeOptimizer<'_>>,
+    optimizer: Option<&ScopeOptimizer<'_>>,
     top_k: usize,
+    support: TrainingSupport<'_>,
 ) -> Result<(TrainingOutcome, Vec<RankedTraining>)> {
     if !input.artifact_store.is_empty() {
         return Err(DagMlError::RuntimeValidation(
@@ -228,7 +243,7 @@ fn execute_ranks(
                 .to_string(),
         ));
     }
-    let scheduler = NativeTrainingScheduler::from_request(input.request)?;
+    let workers = training_workers(input.request, &projection, &support)?;
     let selection_metric = parse_selection_metric(input.request)?;
     let metric_level = effective_selection_metric_level(input.request)?;
     let selection_output = projection
@@ -254,26 +269,35 @@ fn execute_ranks(
         input.data_provider,
         optimizer,
     )?;
-    let mut run_candidate_fit_cv =
-        |candidate_plan: &ExecutionPlan, candidate_ctx: &mut RunContext| {
-            candidate_ctx.resource_limits = Some(input.request.options.resources.clone());
-            candidate_ctx.training_score_kinds =
-                crate::runtime::training_score_kinds(&input.request.graph, &projection.outputs);
-            if let Some(searches) = &mut fold_searches {
-                let results = searches.fit_cv(candidate_plan, candidate_ctx)?;
-                score_one_fold(candidate_plan, candidate_ctx);
-                return Ok(results);
-            }
-            scheduler.fit_cv(
-                candidate_plan,
-                input.controllers,
-                input.data_provider,
-                candidate_ctx,
-            )
-        };
+    let maker = UnitMaker {
+        controllers: input.controllers,
+        searcher: fold_searches.as_ref().map(|searches| searches.searcher.clone()),
+        run_id: &input.run_id,
+        seed: input.request.options.seed,
+        limits: &input.request.options.resources,
+        kinds: crate::runtime::training_score_kinds(&input.request.graph, &projection.outputs),
+    };
+    let mut select = |fit: &mut CandidateFit<'_>| {
+        select_training_variants(&projection.plan, &input.run_id, input.request.options.seed,
+            selection_metric, &selection_producer, selection_producer_port.as_str(), metric_level,
+            &mut retained, |plan, ctx| {
+                maker.prepare(ctx);
+                fit(plan, ctx, fold_searches.as_mut())
+            })?
+        .ok_or_else(|| DagMlError::RuntimeValidation(
+            "native training SELECT received no scored candidate; controllers must emit targets".to_string(),
+        ))
+    };
     let mut native_hpo_resume_state = None;
     let mut native_fold_hpo_state = None;
     let selection = if let Some(descriptor) = native_hpo_descriptor.as_ref() {
+        if support.checkpoint.is_some() || workers > 1 {
+            return Err(DagMlError::RuntimeValidation(
+                "a native HPO study has one worker and its own resume state: train it without \
+                 a run checkpoint and without other workers"
+                    .into(),
+            ));
+        }
         let hpo_execution = HpoExecutionContext {
             request: input.request,
             projection: &projection,
@@ -323,13 +347,26 @@ fn execute_ranks(
             native_hpo_resume_state = Some(resume_state);
             selection
         }
+    } else if workers == 1 && support.checkpoint.is_none() && Observer::current().is_none() {
+        select(&mut |plan, ctx, searches| match searches {
+            Some(searches) => {
+                let results = searches.fit_cv(plan, ctx)?;
+                score_one_fold(plan, ctx);
+                Ok(results)
+            }
+            None => fit_cv(plan, input.controllers, input.data_provider, ctx),
+        })?
     } else {
-        select_training_variants(&projection.plan, &input.run_id, input.request.options.seed,
-            selection_metric, &selection_producer, selection_producer_port.as_str(), metric_level,
-            &mut retained, &mut run_candidate_fit_cv)?
-        .ok_or_else(|| DagMlError::RuntimeValidation(
-            "native training SELECT received no scored candidate; controllers must emit targets".to_string(),
-        ))?
+        let stored = support.checkpoint;
+        let stored = stored.map(|file| file.start(&support, input.request)).transpose()?;
+        let (plan, provider) = (&projection.plan, input.data_provider);
+        with_units(&maker, plan, provider, workers, support.worker, stored.as_ref(), |units| {
+            select(&mut |plan, ctx, searches| {
+                let results = units.fit_cv(plan, ctx, searches)?;
+                score_one_fold(plan, ctx);
+                Ok(results)
+            })
+        })?
     };
     if crate::training::training_operator_union_plan(&projection.plan)?.is_none() {
         validate_selection_report_levels(
@@ -384,11 +421,11 @@ fn execute_ranks(
             diagnostics: input.diagnostics.clone(),
         };
         let outcome =
-            complete_rank(member, shared.clone(), &scheduler, &mut retained, &mut fold_searches)?;
+            complete_rank(member, shared.clone(), &mut retained, &mut fold_searches)?;
         others.push(RankedTraining { request, outcome, artifacts });
     }
     let input = TrainingExecutionInput { warnings, ..input };
-    let first = complete_rank(input, shared, &scheduler, &mut retained, &mut fold_searches)?;
+    let first = complete_rank(input, shared, &mut retained, &mut fold_searches)?;
     Ok((first, others))
 }
 
@@ -396,9 +433,8 @@ fn execute_ranks(
 fn complete_rank(
     input: TrainingExecutionInput<'_>,
     shared: RankedVariants<'_>,
-    scheduler: &NativeTrainingScheduler,
     retained: &mut crate::cv_refit::RetainedCv,
-    fold_searches: &mut Option<FoldSearches<'_, '_>>,
+    fold_searches: &mut Option<FoldSearches<'_>>,
 ) -> Result<TrainingOutcome> {
     let RankedVariants {
         mut projection,
@@ -515,7 +551,7 @@ fn complete_rank(
                 &mut ctx,
             )?
         } else {
-            scheduler.fit_cv(
+            fit_cv(
                 &effective_plan,
                 input.controllers,
                 input.data_provider,
@@ -577,12 +613,13 @@ fn complete_rank(
 
     let mut staged_artifact_store = InMemoryArtifactStore::new();
     let refit_results = if input.request.options.refit {
-        scheduler.refit(
+        SequentialScheduler.execute_campaign_phase_with_data_provider_and_artifact_store(
             &effective_plan,
             input.controllers,
             input.data_provider,
             &mut staged_artifact_store,
             &mut selected_ctx,
+            Phase::Refit,
         )?
     } else {
         Vec::new()

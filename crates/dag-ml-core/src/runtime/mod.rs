@@ -83,6 +83,9 @@ mod merge;
 pub(crate) use merge::class_id_of_distribution;
 mod oof;
 mod prediction_store;
+mod run_checkpoint;
+mod run_progress;
+mod run_units;
 mod scheduler;
 mod scoring;
 mod single_holdout;
@@ -95,13 +98,18 @@ pub use artifact::*;
 pub use data_provider_bootstrap::*;
 pub use dataview::*;
 pub(crate) use experimental_units::*;
-pub(crate) use fold_search::FoldSearches;
+pub(crate) use fold_search::{only_variant, FoldSearcher, FoldSearches};
 pub use fold_search::{FoldSearch, ScopeOptimizer};
 pub use host_hpo::*;
 pub use host_hpo_structural::*;
 pub(crate) use merge::*;
 pub use oof::*;
 pub use prediction_store::*;
+pub use run_checkpoint::RunCheckpoint;
+pub(crate) use run_progress::Observer;
+pub use run_progress::{observe_tasks, RunListener, TaskEvent};
+pub(crate) use run_units::*;
+pub use run_units::{TrainingSupport, WorkerSetup};
 pub use scheduler::*;
 pub(crate) use scoring::*;
 pub use scoring::{aggregate_scored_sample_block, finalize_variant_scores};
@@ -281,7 +289,7 @@ pub struct RunContext {
     pub(crate) target_domain_policy: Option<crate::target_domain::TargetDomainPolicy>,
     pub(crate) target_domain_folds: BTreeSet<FoldId>,
     executed_variants: BTreeSet<VariantId>,
-    run_resources: BTreeMap<Option<VariantId>, ControllerResources>,
+    pub(crate) run_resources: BTreeMap<Option<VariantId>, ControllerResources>,
     pub run_id: RunId,
     pub root_seed: Option<u64>,
     pub variant_id: Option<VariantId>,
@@ -343,6 +351,9 @@ pub struct RunContext {
     /// selection rule as `terminal_data_outputs`.
     pub(crate) terminal_procedures:
         BTreeMap<NodeId, Vec<crate::terminal_procedure::TerminalProcedureRequest>>,
+    /// Whether the controllers compute the tasks of this context or a unit did it before.
+    pub(crate) calls: Calls,
+    pub(crate) observer: Option<Observer>,
 }
 
 pub(crate) type DataOutputScopeKey = (NodeId, Phase, Option<VariantId>, Option<FoldId>, String);
@@ -489,7 +500,7 @@ impl RunContext {
         Ok(())
     }
 
-    fn retain_controller_resources(
+    pub(crate) fn retain_controller_resources(
         &mut self,
         controllers: &RuntimeControllerRegistry,
         variant_id: Option<&VariantId>,
@@ -551,6 +562,8 @@ impl RunContext {
             data_output_cache: BTreeMap::new(),
             terminal_data_outputs: BTreeMap::new(),
             terminal_procedures: BTreeMap::new(),
+            calls: Calls::default(),
+            observer: Observer::current(),
         }
     }
 

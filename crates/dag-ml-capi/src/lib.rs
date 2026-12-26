@@ -1439,6 +1439,10 @@ pub struct CAbiRuntimeDataProvider {
     live_handles: Mutex<Vec<DagMlHandle>>,
 }
 
+// As for the controllers below: a host that asks for several workers makes its data
+// callbacks safe for them.
+unsafe impl Sync for CAbiRuntimeDataProvider {}
+
 impl CAbiRuntimeDataProvider {
     pub fn new(
         owner_controller: ControllerId,

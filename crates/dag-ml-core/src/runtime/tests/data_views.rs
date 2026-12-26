@@ -1259,14 +1259,15 @@ fn predict_uses_attested_cohort_without_resolving_cv_relations() {
     struct PredictCohortProbe {
         owner: ControllerId,
         cohort: PredictCohort,
-        materialize_calls: std::cell::Cell<usize>,
-        make_view_calls: std::cell::Cell<usize>,
-        relation_calls: std::cell::Cell<usize>,
+        materialize_calls: std::sync::atomic::AtomicUsize,
+        make_view_calls: std::sync::atomic::AtomicUsize,
+        relation_calls: std::sync::atomic::AtomicUsize,
     }
 
     impl RuntimeDataProvider for PredictCohortProbe {
         fn materialize(&self, request: &DataMaterializationRequest) -> Result<HandleRef> {
-            self.materialize_calls.set(self.materialize_calls.get() + 1);
+            self.materialize_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             assert_eq!(request.phase, Phase::Predict);
             assert_eq!(request.predict_cohort.as_ref(), Some(&self.cohort));
             Ok(HandleRef {
@@ -1277,7 +1278,8 @@ fn predict_uses_attested_cohort_without_resolving_cv_relations() {
         }
 
         fn make_view(&self, request: &DataViewRequest) -> Result<HandleRef> {
-            self.make_view_calls.set(self.make_view_calls.get() + 1);
+            self.make_view_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             assert_eq!(request.phase, Phase::Predict);
             assert!(request.view_key.starts_with("view:v1:"));
             assert!(request.view_seed.is_some());
@@ -1317,7 +1319,8 @@ fn predict_uses_attested_cohort_without_resolving_cv_relations() {
             &self,
             _binding: &crate::data::DataBinding,
         ) -> Result<Option<SampleRelationSet>> {
-            self.relation_calls.set(self.relation_calls.get() + 1);
+            self.relation_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Err(DagMlError::RuntimeValidation(
                 "PREDICT must not resolve CV coordinator relations".to_string(),
             ))
@@ -1371,9 +1374,9 @@ fn predict_uses_attested_cohort_without_resolving_cv_relations() {
     let provider = PredictCohortProbe {
         owner: ControllerId::new("controller:data.predict-cohort").unwrap(),
         cohort: cohort.clone(),
-        materialize_calls: std::cell::Cell::new(0),
-        make_view_calls: std::cell::Cell::new(0),
-        relation_calls: std::cell::Cell::new(0),
+        materialize_calls: std::sync::atomic::AtomicUsize::new(0),
+        make_view_calls: std::sync::atomic::AtomicUsize::new(0),
+        relation_calls: std::sync::atomic::AtomicUsize::new(0),
     };
     let resources = PhaseScopeResources {
         data_provider: Some(&provider),
@@ -1397,9 +1400,24 @@ fn predict_uses_attested_cohort_without_resolving_cv_relations() {
     )
     .unwrap();
 
-    assert_eq!(provider.materialize_calls.get(), 1);
-    assert_eq!(provider.make_view_calls.get(), 1);
-    assert_eq!(provider.relation_calls.get(), 0);
+    assert_eq!(
+        provider
+            .materialize_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    assert_eq!(
+        provider
+            .make_view_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    assert_eq!(
+        provider
+            .relation_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
     let receipt = &collected.data_view_receipts["data:x"];
     assert_eq!(receipt.handle, collected.handles["data:x"]);
     assert_eq!(receipt.sample_ids, vec![held_out.clone()]);
@@ -1420,9 +1438,9 @@ fn refit_issues_an_attested_external_test_companion_view() {
         generated: bool,
         cohort: Option<PredictCohort>,
         refit_ids: Option<Vec<SampleId>>,
-        refit_id_calls: std::cell::Cell<usize>,
-        materializations: std::cell::RefCell<Vec<DataMaterializationRequest>>,
-        views: std::cell::RefCell<Vec<DataViewRequest>>,
+        refit_id_calls: std::sync::atomic::AtomicUsize,
+        materializations: std::sync::RwLock<Vec<DataMaterializationRequest>>,
+        views: std::sync::RwLock<Vec<DataViewRequest>>,
     }
 
     impl RuntimeDataProvider for RefitTestProvider {
@@ -1431,7 +1449,7 @@ fn refit_issues_an_attested_external_test_companion_view() {
         }
 
         fn materialize(&self, request: &DataMaterializationRequest) -> Result<HandleRef> {
-            self.materializations.borrow_mut().push(request.clone());
+            self.materializations.write().unwrap().push(request.clone());
             Ok(HandleRef {
                 handle: if request.predict_cohort.is_some() {
                     91
@@ -1456,7 +1474,7 @@ fn refit_issues_an_attested_external_test_companion_view() {
         }
 
         fn make_view_attested(&self, request: &DataViewRequest) -> Result<AttestedDataView> {
-            self.views.borrow_mut().push(request.clone());
+            self.views.write().unwrap().push(request.clone());
             let handle = self.make_view(request)?;
             Ok(AttestedDataView {
                 receipt: self.generated.then(|| DataViewReceipt {
@@ -1482,8 +1500,12 @@ fn refit_issues_an_attested_external_test_companion_view() {
         }
 
         fn refit_sample_ids(&self, _binding: &DataBinding) -> Result<Option<Vec<SampleId>>> {
-            let calls = self.refit_id_calls.get() + 1;
-            self.refit_id_calls.set(calls);
+            let calls = self
+                .refit_id_calls
+                .load(std::sync::atomic::Ordering::SeqCst)
+                + 1;
+            self.refit_id_calls
+                .store(calls, std::sync::atomic::Ordering::SeqCst);
             if calls > 1 {
                 return Ok(self
                     .cohort
@@ -1546,9 +1568,9 @@ fn refit_issues_an_attested_external_test_companion_view() {
         generated: true,
         cohort: Some(cohort.clone()),
         refit_ids: None,
-        refit_id_calls: std::cell::Cell::new(0),
-        materializations: std::cell::RefCell::new(Vec::new()),
-        views: std::cell::RefCell::new(Vec::new()),
+        refit_id_calls: std::sync::atomic::AtomicUsize::new(0),
+        materializations: std::sync::RwLock::new(Vec::new()),
+        views: std::sync::RwLock::new(Vec::new()),
     };
     let ctx = RunContext::new(
         RunId::new("run:refit.external.test.view").unwrap(),
@@ -1599,16 +1621,16 @@ fn refit_issues_an_attested_external_test_companion_view() {
         collected.data_view_receipts["data:x:test"].handle,
         collected.handles["data:x:test"]
     );
-    assert_eq!(provider.materializations.borrow().len(), 2);
-    assert!(provider.materializations.borrow()[0]
+    assert_eq!(provider.materializations.read().unwrap().len(), 2);
+    assert!(provider.materializations.read().unwrap()[0]
         .predict_cohort
         .is_none());
     assert_eq!(
-        provider.materializations.borrow()[1].predict_cohort,
+        provider.materializations.read().unwrap()[1].predict_cohort,
         Some(cohort.clone())
     );
     assert_eq!(
-        provider.views.borrow()[1].predict_cohort,
+        provider.views.read().unwrap()[1].predict_cohort,
         Some(cohort.clone())
     );
 
@@ -1629,9 +1651,9 @@ fn refit_issues_an_attested_external_test_companion_view() {
             generated: true,
             cohort: Some(candidate),
             refit_ids: None,
-            refit_id_calls: std::cell::Cell::new(0),
-            materializations: std::cell::RefCell::new(Vec::new()),
-            views: std::cell::RefCell::new(Vec::new()),
+            refit_id_calls: std::sync::atomic::AtomicUsize::new(0),
+            materializations: std::sync::RwLock::new(Vec::new()),
+            views: std::sync::RwLock::new(Vec::new()),
         };
     let make_cohort = |sample: SampleId, origin: Option<SampleId>| {
         let mut relation =
@@ -1676,7 +1698,7 @@ fn refit_issues_an_attested_external_test_companion_view() {
         error.contains("overlaps CV fold sample or origin"),
         "{error}"
     );
-    assert!(physical_overlap.materializations.borrow().is_empty());
+    assert!(physical_overlap.materializations.read().unwrap().is_empty());
 
     let origin_overlap = make_candidate(
         make_cohort(test_id.clone(), Some(training_ids[0].clone())),
@@ -1701,7 +1723,7 @@ fn refit_issues_an_attested_external_test_companion_view() {
         error.contains("overlaps CV fold sample or origin"),
         "{error}"
     );
-    assert!(origin_overlap.materializations.borrow().is_empty());
+    assert!(origin_overlap.materializations.read().unwrap().is_empty());
 
     let mut aliased_relations = provider.train_relations.clone();
     aliased_relations.records[0].origin_sample_id = Some(test_id.clone());
@@ -1725,7 +1747,7 @@ fn refit_issues_an_attested_external_test_companion_view() {
         error.contains("overlaps CV relation identity closure"),
         "{error}"
     );
-    assert!(relation_overlap.materializations.borrow().is_empty());
+    assert!(relation_overlap.materializations.read().unwrap().is_empty());
 
     let mut override_fold_set = two_fold_set();
     let replaced_id = SampleId::new("s2").unwrap();
@@ -1771,7 +1793,11 @@ fn refit_issues_an_attested_external_test_companion_view() {
         error.contains("overlaps CV fold sample or origin"),
         "{error}"
     );
-    assert!(override_provider.materializations.borrow().is_empty());
+    assert!(override_provider
+        .materializations
+        .read()
+        .unwrap()
+        .is_empty());
 
     let mut no_fold_plan = plan.clone();
     no_fold_plan.fold_set = None;
@@ -1792,7 +1818,7 @@ fn refit_issues_an_attested_external_test_companion_view() {
     .expect("invalid external test must fail")
     .to_string();
     assert!(error.contains("without attested training IDs"), "{error}");
-    assert!(no_fold_provider.materializations.borrow().is_empty());
+    assert!(no_fold_provider.materializations.read().unwrap().is_empty());
 
     let mut no_fold_attested = make_candidate(cohort.clone(), provider.train_relations.clone());
     no_fold_attested.refit_ids = Some(training_ids.clone());
@@ -1809,7 +1835,12 @@ fn refit_issues_an_attested_external_test_companion_view() {
         &scope,
     )
     .unwrap();
-    assert_eq!(no_fold_attested.refit_id_calls.get(), 1);
+    assert_eq!(
+        no_fold_attested
+            .refit_id_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
     assert_eq!(
         no_fold.data_views["data:x"].sample_ids,
         Some(training_ids.clone())
@@ -1832,7 +1863,12 @@ fn refit_issues_an_attested_external_test_companion_view() {
         &scope,
     )
     .unwrap();
-    assert_eq!(no_fold_static.refit_id_calls.get(), 1);
+    assert_eq!(
+        no_fold_static
+            .refit_id_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
     assert!(!static_refit.data_views.contains_key("data:x:test"));
 
     let mut no_relations_provider =
@@ -1860,7 +1896,11 @@ fn refit_issues_an_attested_external_test_companion_view() {
         error.contains("without CV coordinator relations"),
         "{error}"
     );
-    assert!(no_relations_provider.materializations.borrow().is_empty());
+    assert!(no_relations_provider
+        .materializations
+        .read()
+        .unwrap()
+        .is_empty());
 
     let without_test = RefitTestProvider {
         owner: provider.owner.clone(),
@@ -1869,9 +1909,9 @@ fn refit_issues_an_attested_external_test_companion_view() {
         generated: true,
         cohort: None,
         refit_ids: None,
-        refit_id_calls: std::cell::Cell::new(0),
-        materializations: std::cell::RefCell::new(Vec::new()),
-        views: std::cell::RefCell::new(Vec::new()),
+        refit_id_calls: std::sync::atomic::AtomicUsize::new(0),
+        materializations: std::sync::RwLock::new(Vec::new()),
+        views: std::sync::RwLock::new(Vec::new()),
     };
     let collected_without_test = collect_input_handles(
         &plan,
@@ -1889,7 +1929,7 @@ fn refit_issues_an_attested_external_test_companion_view() {
     assert!(!collected_without_test
         .data_views
         .contains_key("data:x:test"));
-    assert_eq!(without_test.materializations.borrow().len(), 1);
+    assert_eq!(without_test.materializations.read().unwrap().len(), 1);
 
     // Raw hosts opt in to the same external-test isolation without claiming
     // generated buffers or manufacturing dynamic-view receipts.
@@ -1947,17 +1987,19 @@ fn refit_issues_an_attested_external_test_companion_view() {
         .extra
         .contains_key("include_augmented_refit_predictions"));
     assert!(raw.data_view_receipts.is_empty());
-    assert_eq!(raw_provider.materializations.borrow().len(), 2);
-    assert!(raw_provider.materializations.borrow()[0]
+    assert_eq!(raw_provider.materializations.read().unwrap().len(), 2);
+    assert!(raw_provider.materializations.read().unwrap()[0]
         .predict_cohort
         .is_none());
     assert_eq!(
-        raw_provider.materializations.borrow()[1].predict_cohort,
+        raw_provider.materializations.read().unwrap()[1].predict_cohort,
         Some(cohort.clone())
     );
-    assert!(raw_provider.views.borrow()[0].predict_cohort.is_none());
+    assert!(raw_provider.views.read().unwrap()[0]
+        .predict_cohort
+        .is_none());
     assert_eq!(
-        raw_provider.views.borrow()[1].predict_cohort,
+        raw_provider.views.read().unwrap()[1].predict_cohort,
         Some(cohort.clone())
     );
     let mut raw_task = task.clone();
@@ -1973,7 +2015,12 @@ fn refit_issues_an_attested_external_test_companion_view() {
         make_raw_candidate(cohort.clone(), provider.train_relations.clone());
     raw_no_fold_provider.refit_ids = Some(training_ids.clone());
     let raw_no_fold = collect_raw(&raw_no_fold_plan, &raw_no_fold_provider, None).unwrap();
-    assert_eq!(raw_no_fold_provider.refit_id_calls.get(), 1);
+    assert_eq!(
+        raw_no_fold_provider
+            .refit_id_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
     assert_eq!(
         raw_no_fold.data_views["data:x"].sample_ids,
         Some(training_ids.clone())
@@ -1983,11 +2030,11 @@ fn refit_issues_an_attested_external_test_companion_view() {
         Some(vec![test_id.clone()])
     );
     assert!(raw_no_fold.data_view_receipts.is_empty());
-    assert!(raw_no_fold_provider.materializations.borrow()[0]
+    assert!(raw_no_fold_provider.materializations.read().unwrap()[0]
         .predict_cohort
         .is_none());
     assert_eq!(
-        raw_no_fold_provider.materializations.borrow()[1].predict_cohort,
+        raw_no_fold_provider.materializations.read().unwrap()[1].predict_cohort,
         Some(cohort.clone())
     );
 
@@ -2033,8 +2080,11 @@ fn refit_issues_an_attested_external_test_companion_view() {
             .expect("invalid raw external test must fail")
             .to_string();
         assert!(error.contains(expected_error), "{label}: {error}");
-        assert!(candidate.materializations.borrow().is_empty(), "{label}");
-        assert!(candidate.views.borrow().is_empty(), "{label}");
+        assert!(
+            candidate.materializations.read().unwrap().is_empty(),
+            "{label}"
+        );
+        assert!(candidate.views.read().unwrap().is_empty(), "{label}");
     }
     let mut raw_override_relations = provider.train_relations.clone();
     raw_override_relations.records[1].sample_id = test_id.clone();
@@ -2047,8 +2097,12 @@ fn refit_issues_an_attested_external_test_companion_view() {
         error.contains("overlaps CV fold sample or origin"),
         "{error}"
     );
-    assert!(raw_override_provider.materializations.borrow().is_empty());
-    assert!(raw_override_provider.views.borrow().is_empty());
+    assert!(raw_override_provider
+        .materializations
+        .read()
+        .unwrap()
+        .is_empty());
+    assert!(raw_override_provider.views.read().unwrap().is_empty());
 
     let raw_missing_ids = make_raw_candidate(cohort.clone(), provider.train_relations.clone());
     let error = collect_raw(&raw_no_fold_plan, &raw_missing_ids, None)
@@ -2056,8 +2110,8 @@ fn refit_issues_an_attested_external_test_companion_view() {
         .expect("raw REFIT external test needs explicit training IDs")
         .to_string();
     assert!(error.contains("without attested training IDs"), "{error}");
-    assert!(raw_missing_ids.materializations.borrow().is_empty());
-    assert!(raw_missing_ids.views.borrow().is_empty());
+    assert!(raw_missing_ids.materializations.read().unwrap().is_empty());
+    assert!(raw_missing_ids.views.read().unwrap().is_empty());
 
     let mut raw_overlap_ids = make_raw_candidate(cohort.clone(), provider.train_relations.clone());
     raw_overlap_ids.refit_ids = Some(vec![test_id]);
@@ -2066,6 +2120,6 @@ fn refit_issues_an_attested_external_test_companion_view() {
         .expect("raw REFIT training IDs must exclude external test identities")
         .to_string();
     assert!(error.contains("overlaps REFIT training IDs"), "{error}");
-    assert!(raw_overlap_ids.materializations.borrow().is_empty());
-    assert!(raw_overlap_ids.views.borrow().is_empty());
+    assert!(raw_overlap_ids.materializations.read().unwrap().is_empty());
+    assert!(raw_overlap_ids.views.read().unwrap().is_empty());
 }

@@ -47,6 +47,7 @@ Every error variant carries a `remediation_hint` — a single sentence telling t
 | Code | Packed | Meaning |
 | --- | --- | --- |
 | `operator_failure` | `(1, 5)` | The code that called an operator says that the operator failed on the rows of a fold. The text is the one of `runtime_validation`. The context carries `detail` and `error`, the type and the first line of the error with the fold. |
+| `run_stopped` | `(1, 6)` | The listener of a run stopped it. No pipeline was chosen, or the chosen one was not refitted. |
 
 A comparison of several variants leaves the variant out and goes on. A run with one
 variant, or without any scored variant, stops with this code. Outside
