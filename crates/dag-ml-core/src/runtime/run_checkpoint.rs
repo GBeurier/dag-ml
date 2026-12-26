@@ -191,6 +191,22 @@ impl RunCheckpoint {
         })
     }
 
+    /// The number of folds that the trainings of `place` took from the file of an earlier
+    /// attempt. They are no part of the outcome, which is the one of a run without a stop.
+    pub fn notice(&self, place: &str) -> Option<String> {
+        let content = self.content();
+        let units = content.units.iter();
+        let taken =
+            units.filter(|((run, _), unit)| unit.is_none() && content.headers[*run].place == place);
+        let taken = taken.count();
+        (taken > 0).then(|| {
+            format!(
+                "an earlier attempt computed {taken} folds of this run, read from the checkpoint `{}`",
+                self.path.display()
+            )
+        })
+    }
+
     /// What to do after a stop.
     pub(crate) fn advice(&self) -> String {
         format!(

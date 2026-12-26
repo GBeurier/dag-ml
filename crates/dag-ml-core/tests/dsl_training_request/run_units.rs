@@ -195,9 +195,11 @@ fn a_run_stopped_after_any_task_goes_on_from_its_finished_folds() {
         let scratch = Scratch::new();
         let run = |limit| {
             let file = scratch.open();
-            watched(limit, || attempt(SWEEP, &facts, from_file(&file), |_| {}))
+            let run = watched(limit, || attempt(SWEEP, &facts, from_file(&file), |_| {}));
+            (run.0, run.1, file.notice(""))
         };
-        let (stopped, before) = run(limit);
+        let (stopped, before, notice) = run(limit);
+        assert_eq!(notice, None);
         let Err(DagMlError::RunStopped(message)) = stopped else {
             panic!("task {limit} did not stop the run")
         };
@@ -210,7 +212,12 @@ fn a_run_stopped_after_any_task_goes_on_from_its_finished_folds() {
             false => format!("after {} of the {} folds", finished.len(), planned.len()),
         };
         assert!(message.contains(&expected), "{message}");
-        let (resumed, after) = run(usize::MAX);
+        let (resumed, after, notice) = run(usize::MAX);
+        let taken = format!("computed {} folds", finished.len());
+        assert!(match notice {
+            Some(notice) => notice.contains(&taken),
+            None => finished.is_empty(),
+        });
         assert_eq!(
             resumed.unwrap().0.outcome.outcome_fingerprint,
             whole.outcome.outcome_fingerprint
