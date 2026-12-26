@@ -2377,6 +2377,14 @@ impl ExecutionBundle {
         envelopes: &BTreeMap<String, ExternalDataPlanEnvelope>,
     ) -> Result<()> {
         self.validate()?;
+        self.validate_requirement_envelopes(envelopes)
+    }
+
+    /// [`Self::validate_replay_envelopes`] for a bundle that its owner validated once.
+    pub(crate) fn validate_requirement_envelopes(
+        &self,
+        envelopes: &BTreeMap<String, ExternalDataPlanEnvelope>,
+    ) -> Result<()> {
         for requirement in &self.data_requirements {
             let key = requirement.key();
             let envelope = envelopes.get(&key).ok_or_else(|| {
@@ -3653,7 +3661,7 @@ impl ReplayPhaseRequest {
         self.validate_data_envelope_keys(bundle)
     }
 
-    fn validate_data_envelope_keys(&self, bundle: &ExecutionBundle) -> Result<()> {
+    pub(crate) fn validate_data_envelope_keys(&self, bundle: &ExecutionBundle) -> Result<()> {
         let expected = bundle
             .data_requirements
             .iter()
