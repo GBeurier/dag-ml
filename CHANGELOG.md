@@ -2,6 +2,19 @@
 
 ## [0.13.0] - Unreleased
 
+### Stacks, empty branches and messages
+
+- `finetune_params` on the last model of a stack searches its parameters. In each outer fold, the
+  trials fit it on out-of-fold predictions made from the training rows of this fold only. The step
+  was refused.
+- A branch without steps, `{"raw": []}`, gives the features as they are. It was refused without a
+  merge after it.
+- A mean of classifiers whose fold has no training row of a class is refused before any fit, with
+  the names of the fold and of the class. `DslHostNeeds::averages` tells the host to give the
+  classes of the rows.
+- The warning on pipelines that are not ranked, and the one on failed variants, name a step that
+  several branches repeat once, with the names of the branches.
+
 ### Stacks over sources that lack samples
 
 `TrainingDataFacts::absent_samples` names the training samples that each joined source lacks. The
