@@ -852,16 +852,7 @@ impl FitInfluenceTask {
                     "invalid independent-unit fit influence identity".into(),
                 ));
             }
-            let mut counts = BTreeMap::<&str, usize>::new();
-            for unit in &self.independent_unit_ids {
-                *counts.entry(unit).or_default() += 1;
-            }
-            if self
-                .row_weights
-                .iter()
-                .zip(&self.independent_unit_ids)
-                .any(|(weight, unit)| *weight != 1.0 / counts[unit.as_str()] as f64)
-            {
+            if self.row_weights != equal_unit_weights(&self.independent_unit_ids) {
                 return Err(DagMlError::RuntimeValidation(
                     "independent-unit row weights differ from attested scope counts".into(),
                 ));

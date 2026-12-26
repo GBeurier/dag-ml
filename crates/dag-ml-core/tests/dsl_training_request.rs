@@ -14,6 +14,8 @@ use std::sync::{Arc, Mutex};
 
 #[path = "dsl_training_request/run_units.rs"]
 mod run_units;
+#[path = "dsl_training_request/unit_weights.rs"]
+mod unit_weights;
 
 type Rows = BTreeMap<SampleId, Vec<f64>>;
 type FitCall = (Phase, VariantId, Option<FoldId>, Vec<SampleId>);
@@ -70,17 +72,27 @@ impl Line {
         feature: usize,
         alpha: f64,
     ) -> Self {
-        let count = ids.len() as f64;
-        let x_mean = ids.iter().map(|id| rows[id][feature]).sum::<f64>() / count;
-        let y_mean = ids.iter().map(|id| y[id]).sum::<f64>() / count;
-        let covariance: f64 = ids
-            .iter()
-            .map(|id| (rows[id][feature] - x_mean) * (y[id] - y_mean))
-            .sum();
-        let variance: f64 = ids
-            .iter()
-            .map(|id| (rows[id][feature] - x_mean).powi(2))
-            .sum();
+        Self::fit_weighted(rows, ids, y, &BTreeMap::new(), feature, alpha)
+    }
+
+    /// A row without a weight counts for 1.
+    fn fit_weighted(
+        rows: &Rows,
+        ids: &[SampleId],
+        y: &BTreeMap<SampleId, f64>,
+        weights: &BTreeMap<SampleId, f64>,
+        feature: usize,
+        alpha: f64,
+    ) -> Self {
+        let sum = |value: &dyn Fn(&SampleId) -> f64| -> f64 {
+            let weight = |id| weights.get(id).copied().unwrap_or(1.0);
+            ids.iter().map(|id| weight(id) * value(id)).sum()
+        };
+        let count = sum(&|_| 1.0);
+        let x_mean = sum(&|id| rows[id][feature]) / count;
+        let y_mean = sum(&|id| y[id]) / count;
+        let covariance = sum(&|id| (rows[id][feature] - x_mean) * (y[id] - y_mean));
+        let variance = sum(&|id| (rows[id][feature] - x_mean).powi(2));
         Self {
             feature,
             slope: covariance / (variance + alpha),
@@ -97,10 +109,16 @@ impl Line {
 /// Divide each feature by its root mean square over the fitted samples. The
 /// scale depends on the fitted rows, so a leak changes the ridge predictions.
 fn scale(rows: &Rows, ids: &[SampleId]) -> Rows {
+    scale_weighted(rows, ids, &BTreeMap::new())
+}
+
+fn scale_weighted(rows: &Rows, ids: &[SampleId], weights: &BTreeMap<SampleId, f64>) -> Rows {
+    let weight = |id| weights.get(id).copied().unwrap_or(1.0);
     let width = rows.values().next().unwrap().len();
     let scales = (0..width)
         .map(|column| {
-            (ids.iter().map(|id| rows[id][column].powi(2)).sum::<f64>() / ids.len() as f64).sqrt()
+            let squares = ids.iter().map(|id| weight(id) * rows[id][column].powi(2));
+            (squares.sum::<f64>() / ids.iter().map(weight).sum::<f64>()).sqrt()
         })
         .collect::<Vec<_>>();
     rows.iter()
@@ -132,6 +150,8 @@ struct Lab {
     probabilities: BTreeSet<NodeId>,
     /// The scores of the classes that each model gave, by node and fold.
     scores: Mutex<BTreeMap<(String, String), Rows>>,
+    /// The target of each row whose unit counts once.
+    unit_targets: BTreeMap<SampleId, f64>,
 }
 
 impl Lab {
@@ -176,6 +196,7 @@ impl Lab {
         let codes = (self.classes.iter()).map(|(id, class)| (id.clone(), code(class)));
         let mut y = targets();
         y.extend(codes);
+        y.extend(self.unit_targets.clone());
         for id in self.changed.lock().unwrap().iter() {
             y.insert(id.clone(), 500.0);
         }
@@ -426,7 +447,7 @@ impl RuntimeController for Operator {
             }
             let rows = match params.get("power").and_then(Value::as_u64) {
                 Some(0) => rows,
-                _ => scale(&rows, &fit),
+                _ => scale_weighted(&rows, &fit, &unit_weights::received(task)),
             };
             self.record(task, fit);
             result.outputs.insert(
@@ -435,6 +456,7 @@ impl RuntimeController for Operator {
             );
             return Ok(result);
         }
+        let weights = unit_weights::received(task);
         let mut fit = Vec::new();
         let mut scores = Rows::new();
         let classes = &self.lab.classes;
@@ -543,10 +565,11 @@ impl RuntimeController for Operator {
                 let error = "ValueError: alpha is negative";
                 return Err(DagMlError::operator_failure("the model failed", error));
             }
-            let line = Line::fit_target(
+            let line = Line::fit_weighted(
                 &rows,
                 &fit,
                 &y,
+                &weights,
                 params
                     .get("feature")
                     .map_or(1, |value| value.as_u64().unwrap() as usize),
@@ -796,6 +819,7 @@ fn bench(
         probabilities: probabilities.map(|node| node.id.clone()).collect(),
         marks,
         groups,
+        unit_targets: unit_weights::targets_of(&request.graph),
         ..Lab::default()
     });
     let mut controllers = RuntimeControllerRegistry::new();
@@ -858,7 +882,7 @@ fn try_train_supported(
     let request =
         materialize_training_split(&request, &facts.relations, &provider, &controllers).unwrap();
     let influence = TrainingInfluenceManifest::derive_for_projection(
-        &request.project().unwrap(),
+        &request.project()?,
         &request,
         &facts.relations,
     )

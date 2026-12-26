@@ -11,6 +11,7 @@
 //! the fixed paths.  That keeps a corrupt manifest from redirecting a results
 //! read outside its run directory.
 
+use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::io;
 use std::io::Write;
@@ -210,6 +211,55 @@ pub fn read_native_results_bytes(
         score_set,
         predictions,
     })
+}
+
+impl NativeResultsView {
+    /// Add to each row the predictions and the targets of its independent units, when the
+    /// manifest names the unit of each sample. A written result has them too.
+    pub fn attach_independent_units(&mut self) -> Result<()> {
+        let count = aggregated::scored_rows(&self.predictions)?.len();
+        let scored = &self.predictions[..count];
+        if let Some(units) = score_links::validate(&self.manifest, &self.score_set, scored)? {
+            units.attach(&mut self.predictions[..count])?;
+        }
+        Ok(())
+    }
+
+    /// Give each row the scores of its independent units, for a reader that shows one score:
+    /// the one that selected the models. Without units, or without a score by unit, a row
+    /// keeps its scores.
+    pub fn show_unit_scores(&mut self) -> Result<()> {
+        if self.manifest.get("independent_units").is_none() {
+            return Ok(());
+        }
+        let scores = dag_ml_core::ScoreSet::deserialize(&self.score_set)
+            .map_err(|error| validation(format!("invalid ScoreSet: {error}")))?;
+        let reports = scores.reports.iter().map(|report| (report.key(), report));
+        let reports = reports.collect::<BTreeMap<_, _>>();
+        for row in &mut self.predictions {
+            if row.aggregation.is_some() {
+                continue;
+            }
+            let Some(links) = &row.score_links else {
+                continue;
+            };
+            for (role, link, score) in [
+                ("train", &links.train, &mut row.train_score),
+                ("val", &links.val, &mut row.val_score),
+                ("test", &links.test, &mut row.test_score),
+            ] {
+                let Some(link) = link else { continue };
+                let mut key = link.report.clone();
+                key.level = dag_ml_core::PredictionLevel::Group;
+                if let Some(report) = reports.get(&key) {
+                    *score = report.metrics.get(&row.metric).copied();
+                    row.scores
+                        .insert(role.into(), serde_json::json!(report.metrics));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Write the generic, portable portion of a native results V2 directory.
@@ -1678,6 +1728,13 @@ mod tests {
         let summaries = view.linked_score_summaries().unwrap();
         assert_eq!(summaries[0].selection_val_score, Some(0.5));
         assert_eq!(summaries[0].selection_basis, "oof");
+        // A reader shows the score by unit, where there is one.
+        let mut shown = view.clone();
+        shown.show_unit_scores().unwrap();
+        assert_eq!(shown.predictions[0].val_score, Some(0.5));
+        assert_eq!(shown.predictions[0].scores["val"], json!({"rmse": 0.5}));
+        assert_eq!(shown.predictions[1], view.predictions[1]);
+        assert_eq!(shown.linked_score_summaries().unwrap(), summaries);
         let mut overlap = view.manifest.clone();
         overlap["independent_units"]["unit_by_sample"]["s3"] = json!("leaf.1");
         assert_validation(
