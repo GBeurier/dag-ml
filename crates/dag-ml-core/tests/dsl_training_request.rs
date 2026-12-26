@@ -6195,7 +6195,8 @@ fn a_recipe_gives_each_generated_pipeline_alone() {
         assert_eq!(one.pipeline(0).unwrap(), one);
         serde_json::to_value(&one.dsl).unwrap()["pipeline"].clone()
     };
-    let expected = |first: &str, n: Value| json!([first, {"model": {"class": "PLS", "params": {"n": n}}}]);
+    let expected =
+        |first: &str, n: Value| json!([first, {"model": {"class": "PLS", "params": {"n": n}}}]);
     assert_eq!(steps(0), expected("SNV", json!(1)));
     assert_eq!(steps(1), expected("SNV", json!(2.0)));
     assert_eq!(steps(3), expected("MSC", json!(2.0)));

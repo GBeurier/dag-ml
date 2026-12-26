@@ -187,9 +187,10 @@ impl DslTrainingRecipe {
     pub fn pipeline(&self, index: usize) -> Result<Self> {
         let page = self.template()?.page(index, Some(index.saturating_add(1)));
         let page = page.map_err(|error| refuse("dsl", "generation", error))?;
-        let variant = page.variants.into_iter().next().ok_or_else(|| {
-            refuse("dsl", "generation", format!("there is no pipeline {index}"))
-        })?;
+        let variant =
+            page.variants.into_iter().next().ok_or_else(|| {
+                refuse("dsl", "generation", format!("there is no pipeline {index}"))
+            })?;
         Ok(Self {
             dsl: variant.value,
             ..self.clone()
