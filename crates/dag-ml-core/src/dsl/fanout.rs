@@ -383,12 +383,24 @@ pub(crate) fn metadata_groups(
     }
     let has_key = |record: &crate::relation::SampleRelation| record.metadata.contains_key(key);
     if !relations.records.iter().any(has_key) {
+        // The host repeats the identity of a row in its metadata. That is no column of the user.
+        let own = |record: &crate::relation::SampleRelation, value: &serde_json::Value| {
+            let origin = record.origin_sample_id.as_ref();
+            value == record.sample_id.as_str() || origin.is_some_and(|id| value == id.as_str())
+        };
+        let repeats = |column: &str| {
+            let mut records = relations.records.iter();
+            let value =
+                |record: &crate::relation::SampleRelation| record.metadata.get(column).cloned();
+            records.all(|record| value(record).is_none_or(|value| own(record, &value)))
+        };
         let records = relations.records.iter();
         let columns = records
             .flat_map(|record| record.metadata.keys())
-            .filter(|column| !column.starts_with("io."))
             .collect::<std::collections::BTreeSet<_>>();
-        let columns = columns.into_iter().map(|column| format!("`{column}`"));
+        let columns = columns.into_iter();
+        let columns = columns.filter(|column| !column.starts_with("io.") && !repeats(column));
+        let columns = columns.map(|column| format!("`{column}`"));
         let has = match columns.collect::<Vec<_>>().join(", ") {
             none if none.is_empty() => "they have none".to_string(),
             columns => format!("they have {columns}"),
