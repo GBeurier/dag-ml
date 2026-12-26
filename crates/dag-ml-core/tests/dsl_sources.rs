@@ -470,3 +470,39 @@ fn the_host_applies_the_repetition_step() {
     assert_eq!(found(json!({"steps": [split, {"rep_to_pp": true}]})), pp);
     assert_eq!(found(json!([ridge()])), None);
 }
+
+#[test]
+fn a_recipe_says_what_a_missing_source_gives() {
+    let merge = |policy: &str| json!({"merge": {"sources": {"strategy": "concat", "missing_source_policy": policy}}});
+    let branch = json!({"branch": {"by_source": true, "steps": [SCALE], "missing_source_policy": "zero_with_indicator"}});
+    let join = json!({"merge": "concat"});
+    let compile = |steps: &Value, presence: bool| {
+        let recipe = json!({"schema": "dag-ml.pipeline-dsl.v1", "dsl": steps});
+        let recipe = DslTrainingRecipe::from_json(&recipe.to_string()).unwrap();
+        let mut facts = facts(&["nir", "mir"]);
+        facts.presence_columns = presence;
+        let needs = recipe.host_needs().unwrap().fills_missing_sources;
+        (
+            needs,
+            compile_training_request(&recipe, &manifests(), &facts),
+        )
+    };
+    let plain = compile_for(json!([SCALE, ridge()]), &["nir", "mir"]).unwrap();
+    for steps in [
+        json!([SCALE, merge("zero_with_indicator"), ridge()]),
+        json!([branch, join, ridge()]),
+    ] {
+        let (needs, request) = compile(&steps, true);
+        assert!(needs);
+        assert_eq!(request.unwrap().graph.nodes.len(), plain.graph.nodes.len());
+        let error = compile(&steps, false).1.unwrap_err().to_string();
+        assert!(error.contains("presence_columns"), "{error}");
+    }
+    let (needs, request) = compile(&json!([SCALE, merge("error"), ridge()]), false);
+    assert!(!needs && request.is_ok());
+    let error = refusal(json!([merge("mean"), ridge()]), &["nir", "mir"]);
+    assert!(error.contains(r#""mean" is not `error`"#), "{error}");
+    let both = json!([branch, merge("error"), ridge()]);
+    let error = refusal(both, &["nir", "mir"]);
+    assert!(error.contains("keep one of them"), "{error}");
+}

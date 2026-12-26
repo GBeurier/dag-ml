@@ -108,6 +108,9 @@ with the reason, and gives any value for it. The run goes on with the same data.
 these rows leave the test predictions and scores of the outcome, which lists them in
 `test_rows_without_prediction`, with a warning.
 
+The group of a row in a branch by metadata is the same for `1`, `1.0` and `"1"`: a whole number
+in a column of floats loses its `.0`, as in the text of IO.
+
 When the test rows have no value for one target, they still have the scores of the other
 targets, and the mean is over these. Before, the scorer refused such a report.
 
@@ -178,6 +181,11 @@ for every source, or one list for each source by its name. `merge` with `sources
 `merge_sources` join the sources before the next step. A node that reads some sources has
 their names in the metadata entry `dsl_sources`, one for each data input. With one source
 the graph is the one of the same steps without a branch.
+
+`missing_source_policy`, beside `by_source` or in the options of `sources` of a merge, says what
+a source gives for the samples that it lacks: `error`, or `zero_with_indicator` for zeros and one
+more column for each source. The host does it, and writes `presence_columns` in the data facts;
+`fills_missing_sources` of `DslHostNeeds` asks for it.
 
 ### Names of samples
 

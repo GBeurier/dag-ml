@@ -101,15 +101,18 @@ mod tests {
             let [branch] = Vec::from_iter(branches).try_into().unwrap();
             assert_eq!(branch.column, "site");
             let trained = BTreeSet::from(["A".to_string(), "3".to_string()]);
-            let cells = [json!("A"), json!(3), json!("C"), json!(null)];
+            let cells = [json!("A"), json!(3), json!(3.0), json!("C"), json!(null)];
             cells.map(|cell| branch.leaves_out(&cell, &trained))
         };
         let without = Some("without a `site`".to_string());
         let unknown = Some("of the `site` `C`, which no training row has".to_string());
         let every = reasons(json!(["lib.Scaler"]));
-        assert_eq!(every, [None, None, unknown, without.clone()]);
+        assert_eq!(every, [None, None, None, unknown, without.clone()]);
         let unnamed = |group: &str| Some(format!("of the `site` `{group}`, which has no branch"));
         let named = reasons(json!({"A": ["lib.Scaler"]}));
-        assert_eq!(named, [None, unnamed("3"), unnamed("C"), without]);
+        assert_eq!(
+            named,
+            [None, unnamed("3"), unnamed("3"), unnamed("C"), without]
+        );
     }
 }

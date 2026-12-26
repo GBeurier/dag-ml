@@ -564,7 +564,8 @@ impl<'a> SourceChains<'a> {
         };
         let accepted = match sources {
             serde_json::Value::Object(options) => {
-                refuse_unread_keys(options, &["strategy", "sources"], path, "merge")?;
+                let read = ["strategy", "sources", MISSING_SOURCES];
+                refuse_unread_keys(options, &read, path, "merge")?;
                 options
                     .get("strategy")
                     .is_none_or(|strategy| strategy == "concat")

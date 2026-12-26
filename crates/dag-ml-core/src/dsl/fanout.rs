@@ -368,8 +368,8 @@ pub(crate) fn refuse_unplaced_rows(
     }
     Ok(())
 }
-/// The text of a metadata cell, which a recipe writes to name a group: `3` for the number 3.
-/// A cell without a value has none.
+/// The text of a metadata cell, which a recipe writes to name a group: `3` for the numbers 3
+/// and 3.0, as a column with an empty cell can hold floats. A cell without a value has none.
 pub trait CellText {
     fn cell_text(&self) -> Option<String>;
 }
@@ -379,6 +379,14 @@ impl CellText for serde_json::Value {
         match self {
             Self::Null => None,
             Self::String(text) => Some(text.clone()),
+            Self::Number(number) => {
+                let whole = number.as_f64().filter(|value| value.fract() == 0.0);
+                match whole.filter(|value| number.is_f64() && value.abs() < 9_007_199_254_740_992.0)
+                {
+                    Some(value) => Some((value as i64).to_string()),
+                    None => Some(number.to_string()),
+                }
+            }
             other => Some(other.to_string()),
         }
     }
