@@ -634,6 +634,9 @@ impl RuntimeController for ProbaBranchController {
     }
 }
 
+/// Class ids of the columns, which are the classes of the training rows.
+const CLASSES: [f64; 3] = [1.0, 2.0, 4.0];
+
 /// A classifier branch emitting scored class ids on `oof`, its distribution on
 /// the auxiliary `probabilities` port and the label truth, for label fusion.
 struct LabelProbaBranchController {
@@ -657,7 +660,7 @@ impl RuntimeController for LabelProbaBranchController {
             .and_then(|view| view.sample_ids.clone())
             .unwrap_or_default();
         let row = self.rows[&node_id].clone();
-        let label = super::super::merge::class_id_of_distribution(&row) as f64;
+        let label = CLASSES[super::super::merge::class_id_of_distribution(&row)];
         let block = |port: &str, values: Vec<Vec<f64>>, names: Vec<String>| PredictionBlock {
             prediction_id: Some(format!("pred:{node_id}:{port}")),
             producer_node: task.node_plan.node_id.clone(),
@@ -695,7 +698,7 @@ impl RuntimeController for LabelProbaBranchController {
             predictions.push(block(
                 "probabilities",
                 samples.iter().map(|_| row.clone()).collect(),
-                vec!["y:a".into(), "y:b".into(), "y:c".into()],
+                CLASSES.map(|class| class.to_string()).to_vec(),
             ));
         }
         let handle = HandleRef {
@@ -705,7 +708,21 @@ impl RuntimeController for LabelProbaBranchController {
         };
         Ok(NodeResult {
             schema_version: None,
-            classification_probabilities: Vec::new(),
+            classification_probabilities: predictions
+                .iter()
+                .filter(|_| self.emit_labels)
+                .filter(|block| block.producer_port.as_deref() == Some("probabilities"))
+                .map(|block| ClassificationProbabilityBlock {
+                    producer_node: block.producer_node.clone(),
+                    producer_port: Some("oof".into()),
+                    partition: block.partition.clone(),
+                    fold_id: block.fold_id.clone(),
+                    sample_ids: block.sample_ids.clone(),
+                    class_labels: CLASSES.to_vec(),
+                    values: block.values.clone(),
+                    point_is_class_label: true,
+                })
+                .collect(),
             consumed_data_views: BTreeMap::new(),
             node_id: task.node_plan.node_id.clone(),
             outputs: BTreeMap::from([
@@ -871,12 +888,12 @@ fn run_label_fusion(emit_labels: bool) -> Result<RunContext> {
     controllers
         .register(Box::new(LabelProbaBranchController {
             id: ControllerId::new("controller:model").unwrap(),
-            // A favours class 0, B class 2; their mean [0.4, 0.2, 0.4] ties.
+            // A favours class 1, B class 4; their mean [0.4, 0.2, 0.4] ties.
             rows: BTreeMap::from([
                 ("model:A".to_string(), vec![0.7, 0.2, 0.1]),
                 ("model:B".to_string(), vec![0.1, 0.2, 0.7]),
             ]),
-            truth: BTreeMap::from([("sample:1".into(), 0.0), ("sample:2".into(), 2.0)]),
+            truth: BTreeMap::from([("sample:1".into(), 1.0), ("sample:2".into(), 4.0)]),
             emit_labels,
         }))
         .unwrap();
@@ -912,16 +929,25 @@ fn fusion_proba_mean_label_scores_argmax_class_ids_and_keeps_the_mean_distributi
         match block.producer_port.as_deref() {
             // The tied mean resolves deterministically to the lowest class id.
             Some("prediction") => {
-                assert_eq!(block.values, vec![vec![0.0]]);
+                assert_eq!(block.values, vec![vec![1.0]]);
                 assert_eq!(block.target_names, vec!["y".to_string()]);
             }
             Some("probabilities") => {
                 let row = &block.values[0];
                 assert!((row[0] - 0.4).abs() < 1e-12 && (row[1] - 0.2).abs() < 1e-12);
-                assert_eq!(block.target_names, vec!["y:a", "y:b", "y:c"]);
+                assert_eq!(block.target_names, ["1", "2", "4"]);
             }
             other => panic!("unexpected merge port {other:?}"),
         }
+    }
+    let evidence = ctx.classification_probability_blocks.iter();
+    let evidence = evidence.filter(|block| block.producer_node == merge_id);
+    let evidence = evidence.collect::<Vec<_>>();
+    assert_eq!(evidence.len(), 2);
+    for block in evidence {
+        assert_eq!(block.class_labels, CLASSES);
+        assert_eq!(block.producer_port.as_deref(), Some("prediction"));
+        assert!((block.values[0][0] - 0.4).abs() < 1e-12);
     }
     let average = ctx
         .score_collector
@@ -950,6 +976,28 @@ fn fusion_proba_mean_label_refuses_branches_without_scored_class_ids() {
     assert!(error
         .to_string()
         .contains("needs exactly one scored single-target class-id block"));
+}
+
+/// The training rows of a group can lack a class of the other groups.
+#[test]
+fn joined_groups_have_the_classes_of_all_groups() {
+    let id = |name: &str| SampleId::new(name).unwrap();
+    let block = |name: &str, class_labels: [f64; 2]| ClassificationProbabilityBlock {
+        producer_node: NodeId::new("model:A").unwrap(),
+        producer_port: Some("oof".into()),
+        partition: PredictionPartition::Validation,
+        fold_id: Some(FoldId::new("fold:0").unwrap()),
+        sample_ids: vec![id(name)],
+        class_labels: class_labels.to_vec(),
+        values: vec![vec![0.25, 0.75]],
+        point_is_class_label: true,
+    };
+    let (a, b) = (block("s:1", [1.0, 2.0]), block("s:2", [0.0, 2.0]));
+    let join = |ids: &[SampleId]| super::super::merge::join_class_rows(&[&a, &b], ids);
+    let (labels, rows) = join(&[id("s:2"), id("s:1")]).unwrap();
+    assert_eq!(labels, [0.0, 1.0, 2.0]);
+    assert_eq!(rows, [[0.25, 0.0, 0.75], [0.0, 0.25, 0.75]]);
+    assert!(join(&[id("s:3")]).is_none());
 }
 
 #[test]

@@ -35,8 +35,7 @@ const RESIDUAL: &str = "a stack cannot read a residual model";
 const MEAN_ENDS: &str = "the mean of the branches ends a recipe; for a model on the predictions, write `merge: predictions` before it";
 const MEAN_READS: &str = "a mean reads one model in each branch of a plain `branch`, without another model before it, and no other data; put `exclude` before the branch";
 const OPEN_MERGE: &str = "write one model after this merge, or `merge: mean`";
-const DIRECT: &str =
-    "the final model reads the predictions directly; put this step in the branches";
+const DIRECT: &str = "the final model reads the predictions directly; put this step in the branches, and write a model as `{\"model\": ...}`";
 
 type Metadata = BTreeMap<String, serde_json::Value>;
 /// The models that each model reads.

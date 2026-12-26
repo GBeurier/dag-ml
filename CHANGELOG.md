@@ -174,6 +174,10 @@ nothing: a notice says so, and `y_processing` or `exclude` there is refused.
 `merge: mean`, or `average`, ends a training recipe: the output is the mean of the
 models of the branches, one each, and nothing is fitted after them. For classifiers it is
 the class with the highest mean probability, also written `proba_mean`.
+The mean, and the joined models of a branch by metadata, also give class probabilities
+beside their classes, for the scores that read them and for new rows. The class of a mean is
+the one that names its column, no longer the number of the column: the classes 3 and 7 stay
+3 and 7.
 `{"predictions": "all", "aggregate": "mean"}` is the same merge. An `aggregate` that a
 merge does not read is now refused; it was ignored with a warning. `weighted_mean` over all
 branches, and a step after the mean are refused.
@@ -489,8 +493,8 @@ refuses a column that the training rows do not have, a row without a value, a he
 row of another group, and a choice inside the branch.
 
 With a model at the end of each list and the branch as the last step, or `merge: "concat"`
-after it, each group has its own model, a regressor or a classifier, and the joined predictions, each row once, give the scores and
-the output. `execute_training` refuses, before any fit, folds where a group has no
+after it, each group has its own model, a regressor or a classifier. The joined
+predictions, each row once, give the scores and the output. `execute_training` refuses, before any fit, folds where a group has no
 training row. A search is refused.
 
 Two values that give the same identifier, such as `Site A` and `Site-A`, are now two

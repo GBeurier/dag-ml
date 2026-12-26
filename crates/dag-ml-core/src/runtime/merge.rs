@@ -28,8 +28,8 @@ pub(crate) enum MergeReduction {
     /// [`MergeReduction::FusionProbaMean`] whose scored primary `prediction`
     /// output is the class id of each fused distribution (its argmax column;
     /// ties take the lowest column), with the renormalized mean distribution on
-    /// the auxiliary `probabilities` port. Column `j` of every branch block is
-    /// class id `j`. DSL `merge_mode == "fusion_proba_mean_label"`.
+    /// the auxiliary `probabilities` port. A column named by a number has this class
+    /// id, and otherwise column `j` has the class id `j`. DSL `merge_mode == "fusion_proba_mean_label"`.
     FusionProbaMeanLabel,
     /// Base prediction plus a calibrated residual learner correction.
     ResidualFusion,
@@ -240,25 +240,117 @@ pub(crate) fn reassemble_branch_merge(
     // test/predict block under the merge producer. The Validation OOF path is left
     // untouched, so the FIT_CV meta-features stay Validation-only (the leakage
     // invariant): the test/predict reassembly only ever reads non-fold blocks.
-    if scope.phase != Phase::FitCv {
-        return reassemble_branch_merge_off_fold(
-            plan,
-            node_plan,
-            ctx,
-            scope,
-            reduction,
-            phase_results,
-        );
+    let mut merged = if scope.phase != Phase::FitCv {
+        reassemble_branch_merge_off_fold(plan, node_plan, ctx, scope, reduction, phase_results)?
+    } else if reduction == MergeReduction::Concat {
+        reassemble_separation_merge(plan, node_plan, ctx, scope)?
+    } else {
+        reassemble_fusion_merge(plan, node_plan, ctx, scope, reduction)?
+    };
+    if let Some(result) = &mut merged {
+        attach_class_probabilities(node_plan, scope, reduction, phase_results, result)?;
     }
-    match reduction {
-        MergeReduction::Concat => reassemble_separation_merge(plan, node_plan, ctx, scope),
-        MergeReduction::Fusion
-        | MergeReduction::FusionProbaMean
-        | MergeReduction::FusionProbaMeanLabel
-        | MergeReduction::ResidualFusion => {
-            reassemble_fusion_merge(plan, node_plan, ctx, scope, reduction)
+    Ok(merged)
+}
+
+/// The class probabilities of a merge of classifiers, beside its class ids: the mean of
+/// the branches, or for each row those of the branch that predicts it. A class that a
+/// branch did not see in its training rows has the probability zero there.
+fn attach_class_probabilities(
+    node_plan: &NodePlan,
+    scope: &PhaseScope,
+    reduction: MergeReduction,
+    phase_results: &[NodeResult],
+    merged: &mut NodeResult,
+) -> Result<()> {
+    let averages = reduction == MergeReduction::FusionProbaMeanLabel;
+    if !averages && reduction != MergeReduction::Concat {
+        return Ok(());
+    }
+    let is_mean = |block: &PredictionBlock| {
+        averages && block.producer_port.as_deref() == Some(crate::dsl::FUSION_PROBABILITY_PORT)
+    };
+    let means = merged.predictions.iter().filter(|block| is_mean(block));
+    let means = means.cloned().collect::<Vec<_>>();
+    let points = merged.predictions.iter().filter(|one| !is_mean(one));
+    for point in points {
+        let branches = phase_results.iter().filter(|result| {
+            node_plan.input_nodes.contains(&result.node_id)
+                && result.lineage.phase == scope.phase
+                && result.lineage.variant_id == scope.variant_id
+                && result.lineage.fold_id == point.fold_id
+        });
+        let blocks = branches
+            .flat_map(|result| &result.classification_probabilities)
+            .filter(|block| {
+                block.point_is_class_label
+                    && block.partition == point.partition
+                    && block.fold_id == point.fold_id
+            })
+            .collect::<Vec<_>>();
+        let Some(first) = blocks.first() else {
+            continue;
+        };
+        let (class_labels, values) = if averages {
+            if blocks
+                .iter()
+                .any(|one| one.class_labels != first.class_labels)
+            {
+                return Err(DagMlError::OofValidation(format!(
+                    "the branches of the mean `{}` know different classes",
+                    node_plan.node_id
+                )));
+            }
+            let mean = means.iter().find(|mean| mean.partition == point.partition);
+            let Some(mean) = mean else {
+                continue;
+            };
+            (first.class_labels.clone(), mean.values.clone())
+        } else {
+            let Some(joined) = join_class_rows(&blocks, &point.sample_ids) else {
+                continue;
+            };
+            joined
+        };
+        let block = ClassificationProbabilityBlock {
+            producer_node: point.producer_node.clone(),
+            producer_port: point.producer_port.clone(),
+            partition: point.partition.clone(),
+            fold_id: point.fold_id.clone(),
+            sample_ids: point.sample_ids.clone(),
+            class_labels,
+            values,
+            point_is_class_label: true,
+        };
+        block.validate()?;
+        merged.classification_probabilities.push(block);
+    }
+    Ok(())
+}
+
+/// All classes of the blocks in their order, and for each of `sample_ids` its row.
+pub(crate) fn join_class_rows(
+    blocks: &[&ClassificationProbabilityBlock],
+    sample_ids: &[SampleId],
+) -> Option<(Vec<f64>, Vec<Vec<f64>>)> {
+    let labels = blocks.iter().flat_map(|block| &block.class_labels);
+    let mut labels = labels.copied().collect::<Vec<_>>();
+    labels.sort_by(f64::total_cmp);
+    labels.dedup();
+    let mut rows = BTreeMap::new();
+    for block in blocks {
+        for (id, values) in block.sample_ids.iter().zip(&block.values) {
+            let known = || block.class_labels.iter().zip(values);
+            let of = |label| {
+                known()
+                    .find(|cell| cell.0 == label)
+                    .map_or(0.0, |cell| *cell.1)
+            };
+            rows.insert(id, labels.iter().map(of).collect::<Vec<_>>());
         }
     }
+    let rows = sample_ids.iter().map(|id| rows.remove(id));
+    Some((labels, rows.collect::<Option<_>>()?))
 }
 
 /// The off-fold prediction partition a given non-FIT_CV phase consumes / produces:
@@ -1430,8 +1522,8 @@ fn label_fusion_companion_names(
     }
 }
 
-/// Emit a label fusion as its scored class ids (argmax column, lowest column on
-/// ties) plus the auxiliary renormalized mean distribution, in the same row order.
+/// Emit a label fusion as its scored class ids (that of the largest column, the
+/// lowest one on ties) plus the auxiliary renormalized mean distribution, in the same row order.
 /// Other reductions keep their single merged block unchanged.
 fn label_fusion_predictions(
     reduction: MergeReduction,
@@ -1460,13 +1552,14 @@ fn label_fusion_predictions(
             merged.producer_node
         )));
     }
+    let class_ids = class_ids_of_columns(&merged.target_names);
+    let class_id = |row: &Vec<f64>| {
+        let column = class_id_of_distribution(row);
+        vec![class_ids.as_ref().map_or(column as f64, |ids| ids[column])]
+    };
     let label = PredictionBlock {
         producer_port: Some("prediction".to_string()),
-        values: merged
-            .values
-            .iter()
-            .map(|row| vec![class_id_of_distribution(row) as f64])
-            .collect(),
+        values: merged.values.iter().map(class_id).collect(),
         target_names: names.clone(),
         ..merged.clone()
     };
@@ -1480,6 +1573,14 @@ fn label_fusion_predictions(
         ..merged
     };
     Ok(vec![label, probabilities])
+}
+
+/// The class ids of probability columns whose names are these ids. The training rows
+/// can hold the classes 3 and 7, or lack the class 0.
+fn class_ids_of_columns(names: &[String]) -> Option<Vec<f64>> {
+    let ids = names.iter().map(|name| name.parse::<f64>().ok());
+    ids.collect::<Option<Vec<_>>>()
+        .filter(|ids| !ids.is_empty() && ids.iter().all(|id| id.is_finite()))
 }
 
 /// Deterministic argmax of a validated finite distribution: the lowest column wins ties.
