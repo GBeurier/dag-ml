@@ -1472,17 +1472,18 @@ impl PipelineCompiler {
         for prediction in prediction_inputs {
             input_ports.push(prediction_port(&prediction.input_name, ""));
         }
-        for branch_source in branch_data_inputs {
-            input_ports.push(data_port(
-                &branch_source.input_name,
-                branch_source.source.representation.clone(),
-                "",
-            ));
-        }
+        // A join puts the columns in the order of these ports.
         if step.include_original_data {
             input_ports.push(data_port(
                 "x_original",
                 original_data.representation.clone(),
+                "",
+            ));
+        }
+        for branch_source in branch_data_inputs {
+            input_ports.push(data_port(
+                &branch_source.input_name,
+                branch_source.source.representation.clone(),
                 "",
             ));
         }

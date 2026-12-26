@@ -166,6 +166,10 @@ predictions: the original features, those of the branches, then one column for e
 prediction. The node has `stacking_original_features: true` and reads them at its data port
 `x`; the port `x_original` of the other stacks only gives the rows and their targets.
 
+**Breaking:** a merge of features with `include_original` puts the original features first,
+as the Python SDK does. They came after those of the branches, which changes a model that
+depends on the order of its columns, such as a random forest.
+
 A branch that `merge: {"features": [0, 1]}` does not name does not run, and a notice says so.
 It stopped the recipe with "training needs exactly one terminal model".
 

@@ -2587,7 +2587,7 @@ fn a_final_model_learns_from_features_beside_the_predictions() {
         }
     }
     // The features of the branches, whose steps learn from the training rows, then the
-    // predictions of the models. A step before the branch gives the features that enter it.
+    // predictions of the models. The original features come first, without the scale of the branches.
     let scaled = |ids: &[SampleId]| scale(&features(), ids);
     for (column, original) in (0..4).map(|c| (c, false)).chain((0..6).map(|c| (c, true))) {
         let merge = json!({"merge": "all", "include_original": original});
@@ -2595,7 +2595,10 @@ fn a_final_model_learns_from_features_beside_the_predictions() {
             json!(["toy:scale", ridge(1)]),
             json!(["toy:scale", ridge(0)]),
         ];
-        let head = json!(["toy:scale", {"branch": steps}, merge, last(column)]);
+        let mut head = json!(["toy:scale", {"branch": steps}, merge, last(column)]);
+        if original {
+            head.as_array_mut().unwrap().remove(0);
+        }
         let run = train(
             compile_sites(&head.to_string(), &facts()).unwrap(),
             &facts(),
@@ -2605,7 +2608,7 @@ fn a_final_model_learns_from_features_beside_the_predictions() {
             let one = scaled(train);
             let mut table = beside(&one, one.clone());
             if original {
-                table = beside(&one, table);
+                table = beside(&features(), table);
             }
             for feature in [1, 0] {
                 for (rows, held) in folds {
