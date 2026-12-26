@@ -26,6 +26,14 @@ gives the number of the pipeline that a trained graph comes from.
 When a splitter gives rows to no fold, the final model does not learn from them either. The
 split has `refit_scope: fold_rows`, and a warning gives their number.
 
+A node that cannot compute a test row lists it in `rows_without_prediction` of its result,
+with the reason, and gives any value for it. The run goes on with the same data. At the end
+these rows leave the test predictions and scores of the outcome, which lists them in
+`test_rows_without_prediction`, with a warning.
+
+When the test rows have no value for one target, they still have the scores of the other
+targets, and the mean is over these. Before, the scorer refused such a report.
+
 **Breaking:** `refit` has no list form and no `ranking`, which was always `rmsecv`, and
 `approach: individual` of a search is `single`. `SplitInvocation::refit_sample_ids` and
 `ExecutionPlan::refit_sample_ids` give a `Vec`.

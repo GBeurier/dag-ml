@@ -1147,7 +1147,8 @@ fn score_regression_rows(
 }
 
 /// Slice observed cells in the coordinator, then reuse the same native metric providers.
-/// Each output is evaluated independently and the public scalar is their unweighted mean.
+/// Each output is evaluated independently and the public scalar is their unweighted mean. An
+/// output that no external test row observes has no part in it.
 fn score_masked_regression_rows(
     predictions: PredictionRows<'_>,
     targets: &RegressionTargetBlock,
@@ -1229,8 +1230,15 @@ fn score_masked_regression_rows_with_grouping(
         .map(|(index, unit)| (unit, index))
         .collect::<BTreeMap<_, _>>();
     let suffixes = target_metric_names(predictions.width, &target_names);
+    let observed = |column: &usize| masks.iter().any(|row| row[*column]);
+    let scored = (0..predictions.width).filter(observed).count();
+    // A target without a value in the external test rows has no score there. The others do.
+    let hidden = predictions.origin.partition == PredictionPartition::Test && scored > 0;
     let mut values = BTreeMap::new();
     for (column, suffix) in suffixes.iter().enumerate() {
+        if hidden && !observed(&column) {
+            continue;
+        }
         let mut unit_ids = Vec::new();
         let mut observed_predictions = Vec::new();
         let mut observed_targets = Vec::new();
@@ -1271,8 +1279,7 @@ fn score_masked_regression_rows_with_grouping(
         for metric in metrics {
             let value = report.metrics[metric.name()];
             values.insert(format!("{}:{suffix}", metric.name()), value);
-            *values.entry(metric.name().to_string()).or_insert(0.0) +=
-                value / predictions.width as f64;
+            *values.entry(metric.name().to_string()).or_insert(0.0) += value / scored as f64;
         }
     }
     let report = RegressionMetricReport {
@@ -3332,6 +3339,17 @@ mod tests {
             .unwrap_err();
             assert!(error.to_string().contains("no observed values"), "{error}");
         }
+        // An external test cohort scores the target that it has.
+        let mut held_out = predictions.clone();
+        held_out.partition = PredictionPartition::Test;
+        let mut hidden = targets.clone();
+        hidden.validity_masks = Some(vec![vec![true, false]; 3]);
+        let metrics = [RegressionMetricKind::Rmse];
+        let report = score_regression_prediction_block(&held_out, &hidden, &metrics).unwrap();
+        let [(_, whole), (name, own)] = report.metrics.iter().collect::<Vec<_>>()[..] else {
+            panic!("{:?}", report.metrics)
+        };
+        assert!(name.starts_with("rmse:") && whole == own);
         let mut invalid = serde_json::to_value(&targets).unwrap();
         invalid["validity_masks"][0][0] = serde_json::json!(1);
         assert!(serde_json::from_value::<RegressionTargetBlock>(invalid).is_err());
