@@ -4431,6 +4431,9 @@ fn several_filters_of_an_exclude_are_one_node() {
         assert_eq!(seen.len(), 2);
         assert!(seen[1].0.ends_with("steps[0].exclude[1]"), "{}", seen[1].0);
     }
+    let inside = r#""sample_filter": {"filters": ["toy:tall", "toy:short"], "mode": "all"}"#;
+    let beside = r#""exclude": ["toy:tall", "toy:short"], "mode": "all""#;
+    assert_eq!(nodes(inside).unwrap().0, nodes(beside).unwrap().0);
     // One filter in a list, or beside a mode, is the filter alone.
     let alone = nodes(r#""exclude": "toy:tall""#).unwrap().0;
     for one in [

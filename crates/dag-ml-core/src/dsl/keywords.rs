@@ -59,7 +59,7 @@ split | step | supported | Choose the rows of each fold.
 tag | step | supported | Mark rows and keep them.
 exclude | step | supported | Remove the marked rows from the training.
 filter | step | supported | Remove rows with one filter.
-sample_filter | step | supported | Remove rows with one filter.
+sample_filter | step | supported | Remove rows with one filter. With `filters` and `mode` inside, it is `exclude`.
 sample_augmentation | step | supported | Add changed copies of the training rows.
 feature_augmentation | step | supported | Add transformed views of the features.
 augmentation | step | supported | Add copies with an operator that changes rows and features.

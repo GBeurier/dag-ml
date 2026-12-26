@@ -564,6 +564,10 @@ impl CompatDslLowerer {
                     )?)]);
                 }
                 if let Some(operator) = object.get("sample_filter") {
+                    if let Some(object) = listed_filters(object) {
+                        let step = self.lower_exclude_step(&object, path)?;
+                        return Ok(vec![PipelineDslStep::Exclude(step)]);
+                    }
                     return Ok(vec![PipelineDslStep::SampleFilter(
                         self.compat_operator_step(
                             Some(object),

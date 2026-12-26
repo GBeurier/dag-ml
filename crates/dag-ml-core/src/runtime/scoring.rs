@@ -87,6 +87,11 @@ impl TrainingScoreKinds {
         self
     }
 
+    /// The scores of a search by `metric`.
+    pub(crate) fn searching(metric: RegressionMetricKind) -> Self {
+        Self::default().selecting(Some(metric))
+    }
+
     /// Binary targets are an explicit statement about the meaning of the
     /// cells. A matrix width alone cannot distinguish it from regression.
     pub(crate) fn bind_classification_report(
@@ -950,6 +955,7 @@ pub(crate) fn add_ranking_scores(
             .iter()
             .filter(|metric| !report.metrics.contains_key(**metric))
             .filter_map(|metric| RegressionMetricKind::from_name(metric))
+            .filter(|metric| !metric.needs_probabilities())
             .collect::<Vec<_>>();
         let scored = result.predictions.iter().find(|block| {
             block.producer_node == report.producer_node
