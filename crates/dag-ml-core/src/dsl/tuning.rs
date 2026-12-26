@@ -44,9 +44,9 @@ pub struct DslTuningOptions {
     #[serde(default)]
     pub engine: DslTuningEngine,
     /// Absent or `auto`: `tpe`. Optuna takes `grid` when each parameter is a list.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "name", skip_serializing_if = "Option::is_none")]
     pub sampler: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "name", skip_serializing_if = "Option::is_none")]
     pub pruner: Option<String>,
     /// Absent: 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -82,7 +82,7 @@ pub struct DslTuningOptions {
 pub struct DslTuningPhase {
     pub n_trials: NonZeroU32,
     /// Absent: `tpe`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "name", skip_serializing_if = "Option::is_none")]
     pub sampler: Option<String>,
 }
 
@@ -108,6 +108,18 @@ pub enum DslTuningRangeKind {
 
 /// Trials of a search that names no number.
 const DEFAULT_TRIALS: u32 = 50;
+/// The names of samplers and pruners are read in any case, as `TPE`.
+fn name<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    let name = Option::<String>::deserialize(deserializer)?;
+    Ok(name.map(|name| name.trim().to_lowercase()))
+}
+
+const N4M_SAMPLERS: [&str; 11] = [
+    "auto", "grid", "binary", "tpe", "random", "sobol", "lhs", "ga", "pso", "cmaes", "gp_ei",
+];
+const N4M_PRUNERS: [&str; 5] = ["none", "median", "successive_halving", "hyperband", "racing"];
 const OPTUNA_SAMPLERS: [&str; 5] = ["auto", "grid", "tpe", "random", "cmaes"];
 const OPTUNA_PRUNERS: [&str; 4] = ["none", "median", "successive_halving", "hyperband"];
 
@@ -267,9 +279,9 @@ impl DslTuningOptions {
             DslTuningEngine::Optuna => {
                 let samplers = self.phases.iter().map(|phase| self.phase_sampler(phase));
                 for sampler in samplers.chain([self.sampler()]) {
-                    known("sampler", sampler, &OPTUNA_SAMPLERS)?;
+                    known(sampler, "sampler", &OPTUNA_SAMPLERS)?;
                 }
-                known("pruner", self.pruner(), &OPTUNA_PRUNERS)?;
+                known(self.pruner(), "pruner", &OPTUNA_PRUNERS)?;
                 let mut ranges = self.space.iter();
                 let range = ranges.find(|(_, values)| values.choices().is_none());
                 if let (GRID, Some((path, _))) = (self.sampler(), range) {
@@ -432,20 +444,28 @@ pub(crate) fn searched_name(path: &str) -> &str {
     path.split_once('.').map_or(path, |(_, name)| name)
 }
 
-fn known(key: &str, name: &str, names: &[&str]) -> Result<()> {
+fn known(name: &str, key: &str, names: &[&str]) -> Result<()> {
     match names.contains(&name) {
         true => Ok(()),
-        false => Err(refuse(
-            "tuning",
-            key,
-            format!(
-                "`optuna` has no `{name}`; write one of {}",
-                names.join(", ")
-            ),
-        )),
+        false => Err(unknown(DslTuningEngine::Optuna, key, name, names)),
     }
 }
 
+fn unknown(engine: DslTuningEngine, key: &str, name: &str, names: &[&str]) -> DagMlError {
+    let (engine, names) = (engine.name(), names.join(", "));
+    refuse(
+        "tuning",
+        key,
+        format!("`{engine}` has no `{name}`; write one of {names}"),
+    )
+}
+
 fn read_name<T: DeserializeOwned>(key: &str, name: &str) -> Result<T> {
-    serde_json::from_value(name.into()).map_err(|error| refuse("tuning", key, error.to_string()))
+    serde_json::from_value(name.into()).map_err(|_| {
+        let names: &[&str] = match key {
+            "pruner" => &N4M_PRUNERS,
+            _ => &N4M_SAMPLERS,
+        };
+        unknown(DslTuningEngine::N4m, key, name, names)
+    })
 }

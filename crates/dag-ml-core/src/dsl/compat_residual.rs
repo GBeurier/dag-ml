@@ -23,7 +23,7 @@ impl CompatDslLowerer {
         object: &Object,
         path: &str,
     ) -> Result<Vec<PipelineDslStep>> {
-        refuse_unread_keys(object, &["residual"], path, "residual")?;
+        refuse_unread_keys(object, &["residual", "train_params"], path, "residual")?;
         let path = format!("{path}.residual");
         let invalid = |detail: &str| DagMlError::GraphValidation(format!("{path}: {detail}"));
         let options = object["residual"]
@@ -47,9 +47,16 @@ impl CompatDslLowerer {
             if model.get("residual").is_some() {
                 return Err(invalid("the base or the learner is a residual model"));
             }
-            let step = Object::from_iter([("model".to_string(), model.clone())]);
             let path = format!("{path}.{key}");
-            self.compat_operator_step(Some(&step), "model", model, None, None, &path)
+            let step = match model.as_object().filter(|step| step.contains_key("model")) {
+                Some(step) => step.clone(),
+                None => Object::from_iter([("model".to_string(), model.clone())]),
+            };
+            if key == "learner" {
+                let read = ["model", "params", "train_params", "name"];
+                refuse_unread_keys(&step, &read, &path, "the learner of a residual model")?;
+            }
+            self.compat_operator_step(Some(&step), "model", &step["model"], None, None, &path)
         };
         let base = model("base")?;
         let mut learner = model("learner")?;
@@ -65,6 +72,16 @@ impl CompatDslLowerer {
         ] {
             learner.metadata.insert(key.to_string(), value);
         }
+        // The nearer to the learner, the stronger.
+        let mut train_params = Object::new();
+        for given in [object.get("train_params"), given("train_params")] {
+            match given {
+                None | Some(serde_json::Value::Null) => {}
+                Some(serde_json::Value::Object(params)) => train_params.extend(params.clone()),
+                Some(_) => return Err(invalid("`train_params` takes an object")),
+            }
+        }
+        train_params.extend(std::mem::take(&mut learner.train_params));
         if let Some(name) = given("name") {
             learner
                 .metadata
@@ -78,7 +95,7 @@ impl CompatDslLowerer {
                 "kind": "merge_model", "id": learner.id, "operator": learner.operator,
                 "params": learner.params, "include_original_data": true,
                 "metadata": learner.metadata,
-                "train_params": given("train_params").cloned().unwrap_or_else(|| Object::new().into()),
+                "train_params": train_params,
             },
         ]);
         deserialize_value(steps, "residual model")

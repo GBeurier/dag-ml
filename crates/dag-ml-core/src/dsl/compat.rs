@@ -427,9 +427,6 @@ impl CompatDslLowerer {
         let Some(object) = value.as_object() else {
             return Ok(false);
         };
-        if is_comment_only_object(object) {
-            return Ok(true);
-        }
         if let Some(split) = object.get("split") {
             // Other siblings are splitter parameters; a step keyword is an operator of its own.
             if let Some(key) = object
@@ -2220,11 +2217,7 @@ impl CompatDslLowerer {
 
 /// Index of the next value after `index` that is a step.
 pub(crate) fn next_step_index(values: &[serde_json::Value], index: usize) -> Option<usize> {
-    (index + 1..values.len()).find(|next| match &values[*next] {
-        serde_json::Value::Null => false,
-        serde_json::Value::Object(object) => !is_comment_only_object(object),
-        _ => true,
-    })
+    (index + 1..values.len()).find(|next| !values[*next].is_null())
 }
 
 /// Fuse a prediction merge with the model that reads it.
@@ -2376,7 +2369,7 @@ fn check_nested_operator_generators(
     Ok(())
 }
 
-/// A step whose keys have no keyword. An option alone, as `name`, says nothing to do.
+/// A step whose keys have no keyword. An option alone, as `name` or `_comment`, says nothing to do.
 fn unknown_step(object: &serde_json::Map<String, serde_json::Value>, path: &str) -> DagMlError {
     let names = |names: Vec<&str>| {
         let names = names.iter().map(|name| format!("`{name}`"));

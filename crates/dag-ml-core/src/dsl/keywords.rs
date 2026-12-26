@@ -113,11 +113,12 @@ fit_inputs | step option | supported | The columns that a fit reads beside the f
 force_layout | step option | supported | The table that the operator receives. Only `2d`: one row for each sample. A model without a parameter `force_layout` receives it already.
 na_policy | step option | supported | Of a `preprocessing` or a `model`: `replace` puts `fill_value` in the place of each missing value that the step reads.
 fill_value | step option | supported | The number of `na_policy: replace`. Default 0.
-_comment | step option | supported | A remark. It changes nothing.
+_comment | step option | supported | A remark beside a keyword. It changes nothing.
 comment | step option | supported | A remark. It changes nothing.
 description | step option | supported | A remark. It changes nothing.
 group_by | split option | supported | The metadata columns whose groups stay in one part of each fold.
 group | split option | alias | Same as `group_by`.
+split_params | split option | supported | The parameters of the splitter. They can also stand beside `split` or in `params`.
 ignore_repetition | split option | supported | It has no effect: the rows of one sample always stay in one part of each fold.
 preprocessing_spec | auto_transfer_preproc option | supported | The steps to compare, as a list or as generators.
 depth | auto_transfer_preproc option | supported | The largest number of candidates in a chain. Default 1.
@@ -151,7 +152,7 @@ learner | residual option | supported | The model of what the first one misses.
 lam | residual option | supported | The weight of the learner. Default 1.
 gate | residual option | supported | Whether the learner is used: `auto`, false or a number.
 rli_threshold | residual option | supported | The limit of the gate `auto`.
-train_params | residual option | supported | The parameters of the training.
+train_params | residual option | supported | The parameters of the training of the learner. They can also stand beside `residual`, or beside the `model` of the learner.
 name | residual option | supported | A label for the step.
 engine | finetune_params option | supported | The optimizer. Default `n4m`, in every language. `optuna` needs the Python SDK.
 sampler | finetune_params option | supported | How the next trial is chosen. Default `tpe`. `grid` tries every value.
@@ -165,7 +166,7 @@ force_params | finetune_params option | supported | The parameters of the first 
 approach | finetune_params option | supported | `grouped`: inner folds. `single`: 20 % of the rows, held out once. Each outer fold has its own search with both.
 eval_mode | finetune_params option | supported | Join the scores of the inner folds: `mean` or `best`.
 model_params | finetune_params option | supported | The searched parameters, each a list or a range. A number or a text is one value.
-train_params | finetune_params option | supported | As `model_params`. A number or a text serves the trials only.
+train_params | finetune_params option | supported | As `model_params`. A number, a text or a dictionary serves the trials only.
 verbose | finetune_params option | supported | Text on the screen. It changes nothing.
 _or_ | generator | supported | One of several choices.
 _range_ | generator | supported | Numbers with a fixed step, end included: `[from, to, step]`.
