@@ -5993,9 +5993,7 @@ fn a_residual_model_follows_a_feature_branch_and_sweeps_its_base() {
         .filter(|node| node.metadata.contains_key("residual_target_execution"))
         .collect::<Vec<_>>();
     assert_eq!(learners.len(), 3);
-    assert!(learners
-        .iter()
-        .all(|node| node.metadata["dsl_train_params"]["rounds"] == 5));
+    assert!(learners.iter().all(|node| node.params["rounds"] == 5));
     let alphas = of_kind(NodeKind::Model).into_iter().filter_map(|node| {
         let alpha = node.params.get("alpha")?;
         alpha.as_f64()
@@ -7732,6 +7730,25 @@ fn the_parameters_beside_a_model_reach_its_fits() {
         json!(params),
         json!({"method_id": "ridge", "alpha": 2.0, "tol": 5.0})
     );
+}
+
+/// The final model of a stack learns with them in the folds too.
+#[test]
+fn the_training_parameters_of_a_stack_reach_each_of_its_models() {
+    let dsl = r#"[
+        {"branch": [
+            [{"model": {"class": "toy:ridge", "params": {"alpha": 11}}, "train_params": {"alpha": 1}}],
+            [{"model": {"class": "toy:ridge", "params": {"alpha": 22}}, "train_params": {"alpha": 2}}]
+        ]},
+        {"merge": "predictions"},
+        {"model": {"class": "toy:ridge", "params": {"alpha": 33}}, "train_params": {"alpha": 3}}
+    ]"#;
+    let recipe = recipe(dsl, r#""seed":null"#);
+    let request = compile_training_request(&recipe, &manifests(), &facts()).unwrap();
+    let nodes = request.graph.nodes.iter();
+    let models = nodes.filter(|node| node.kind == NodeKind::Model);
+    let alphas = models.map(|node| node.params["alpha"].as_f64().unwrap());
+    assert_eq!(alphas.collect::<Vec<_>>(), [1.0, 2.0, 3.0]);
 }
 
 #[test]
