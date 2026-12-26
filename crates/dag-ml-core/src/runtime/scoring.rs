@@ -87,6 +87,17 @@ impl TrainingScoreKinds {
         self
     }
 
+    /// What the output of a report predicts, when the graph says it.
+    pub(crate) fn of(
+        &self,
+        report: &RegressionMetricReport,
+    ) -> Option<crate::training::PredictionKind> {
+        let port = (report.producer_node.clone(), report.producer_port.clone());
+        let quantity = crate::training::PredictionKind::RegressionPoint;
+        let own = self.outputs.get(&port).copied();
+        own.or(self.regression.then_some(quantity))
+    }
+
     /// The scores of a search by `metric`.
     pub(crate) fn searching(metric: RegressionMetricKind) -> Self {
         Self::default().selecting(Some(metric))
@@ -269,6 +280,10 @@ pub(crate) fn training_score_kinds(
     }
     TrainingScoreKinds {
         outputs: kinds,
+        regression: graph
+            .metadata
+            .get("prediction_task")
+            .is_some_and(|task| task == "regression"),
         ..Default::default()
     }
 }
@@ -283,13 +298,7 @@ pub(crate) fn retain_metric_families(
         if report.target_domain.is_some() {
             continue;
         }
-        let Some(kind) = kinds
-            .outputs
-            .get(&(report.producer_node.clone(), report.producer_port.clone()))
-            .or(kinds
-                .regression
-                .then_some(&crate::training::PredictionKind::RegressionPoint))
-        else {
+        let Some(kind) = kinds.of(report) else {
             continue;
         };
         if !matches!(
@@ -309,7 +318,7 @@ pub(crate) fn retain_metric_families(
                     RegressionMetricKind::resolve_for_prediction_kind(
                         base,
                         metric.objective(),
-                        *kind,
+                        kind,
                     )
                     .is_ok()
                 })

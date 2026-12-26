@@ -1029,7 +1029,7 @@ impl CompatDslLowerer {
                 .iter()
                 .enumerate()
                 .map(|(index, value)| {
-                    let id = compat_branch_id(value, index);
+                    let id = compat_branch_id(value, "branch_", index);
                     Ok(PipelineDslBranch {
                         id,
                         selector: None,
@@ -1139,7 +1139,7 @@ impl CompatDslLowerer {
                     .get("id")
                     .and_then(serde_json::Value::as_str)
                     .map(|id| sanitize_branch_id(id, index))
-                    .unwrap_or_else(|| format!("branch{index}"));
+                    .unwrap_or_else(|| format!("branch_{index}"));
                 let selector = object.get("selector").cloned();
                 let metadata = optional_object_field(object, "metadata")?.unwrap_or_default();
                 let steps_value = object
@@ -1159,7 +1159,7 @@ impl CompatDslLowerer {
             }
         }
         Ok(PipelineDslBranch {
-            id: compat_branch_id(value, index),
+            id: compat_branch_id(value, "branch_", index),
             selector: None,
             metadata: BTreeMap::new(),
             steps: self.lower_pipeline_fragment(value, path)?,
@@ -1181,7 +1181,7 @@ impl CompatDslLowerer {
                 .enumerate()
                 .map(|(index, value)| {
                     Ok(PipelineDslConcatBranch {
-                        id: compat_branch_id(value, index),
+                        id: compat_branch_id(value, "choice", index),
                         steps: self.lower_concat_operator_steps(
                             value,
                             &format!("{path}.concat_transform[{index}]"),
@@ -1220,7 +1220,7 @@ impl CompatDslLowerer {
         path: &str,
     ) -> Result<PipelineDslConcatTransformStep> {
         let action = object.get("action").filter(|action| !action.is_null());
-        let action = action.cloned().unwrap_or_else(|| "add".into());
+        let mut action = action.cloned().unwrap_or_else(|| "add".into());
         if !["extend", "add", "replace"].iter().any(|a| action == *a) {
             return Err(DagMlError::GraphValidation(format!(
                 "{path}.action must be \"extend\", \"add\" or \"replace\""
@@ -1247,6 +1247,13 @@ impl CompatDslLowerer {
             return Err(DagMlError::GraphValidation(format!(
                 "{path}.feature_augmentation has no operator"
             )));
+        }
+        // A view without an operator is the earlier views themselves.
+        let mut written = branches.iter().skip(1);
+        let keeps = views.iter().any(serde_json::Value::is_null)
+            || written.any(|view| view.steps.is_empty());
+        if action == "replace" && keeps {
+            action = "add".into();
         }
         let mut step = self.concat_step(object, branches)?;
         step.metadata

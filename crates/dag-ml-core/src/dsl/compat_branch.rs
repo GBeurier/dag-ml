@@ -279,9 +279,17 @@ impl CompatDslLowerer {
         let at = format!("{path}[{index}]");
         let label = branch_label(step, &at)?;
         let at = format!("{at}.branch");
-        let read = ["by_source", "steps", MISSING_SOURCES];
+        let read = ["by_source", "steps", MISSING_SOURCES, TARGET_POLICY];
         refuse_unread_keys(branch, &read, &at, "by_source")?;
         self.set_missing_sources(branch, &at)?;
+        match branch.get(TARGET_POLICY) {
+            None => {}
+            Some(policy) if policy == "complete" => {}
+            Some(policy) => {
+                let detail = format!("{at}.{TARGET_POLICY}: {policy} is not `complete`, the rule of every model. For targets that lack values, run the recipe once for each target");
+                return Err(DagMlError::GraphValidation(detail));
+            }
+        }
         if branch["by_source"] != true && branch["by_source"] != "auto" {
             return Err(DagMlError::GraphValidation(format!(
                 "{at}.by_source must be true; `steps` names the sources"

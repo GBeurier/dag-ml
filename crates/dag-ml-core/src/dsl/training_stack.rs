@@ -39,8 +39,6 @@ const RESIDUAL: &str = "a stack cannot read a residual model";
 const MEAN_ENDS: &str = "the mean of the branches ends a recipe; for a model on the predictions, write `merge: predictions` before it";
 const MEAN_READS: &str = "a mean reads one or more models in each branch of a plain `branch` just before it, no stack and no other data";
 const OPEN_MERGE: &str = "write one model after this merge, or `merge: mean`";
-const RESIDUAL_READS: &str = "a residual model cannot read the features and the predictions of the branches together; write `merge: features` or `merge: predictions`";
-const DIRECT: &str = "a model that reads the features and the predictions of the branches comes just after the merge; put this step in the branches, and write a model as `{\"model\": ...}`";
 
 type Metadata = BTreeMap<String, serde_json::Value>;
 /// The models that each model reads.
@@ -416,7 +414,12 @@ impl<'a> StackLowering<'a> {
                 self.told.push(format!("{path}: {WEIGHTED_CLASSES}"));
             }
             complete_selector(selector, classifies, path)?;
-            let models = self.selected(selector, &offered);
+            let mut models = self.selected(selector, &offered);
+            // A named branch can feed several models: another one may have read it before.
+            if models.is_empty() && selector.branch.is_some() {
+                let every = (0..self.models.len()).collect::<Vec<_>>();
+                models = self.selected(selector, &every);
+            }
             if models.is_empty() {
                 let detail =
                     "a selector reads no model before the merge; name a branch that has one";
@@ -683,12 +686,15 @@ fn complete_selector(
     Ok(())
 }
 
-/// `merge: all` before a model becomes a merge of the features, and a model that reads them
-/// beside the predictions.
-fn read_features_beside(steps: &mut [PipelineDslStep], path: &str) -> Result<()> {
-    for index in 0..steps.len() {
+/// `merge: all` becomes a merge of the features, then a model that reads them beside the
+/// predictions. When another step follows, or a residual model, a table has both for every later
+/// step.
+fn read_features_beside(steps: &mut Vec<PipelineDslStep>, path: &str) -> Result<()> {
+    let mut index = 0;
+    while index < steps.len() {
         let (before, after) = steps.split_at_mut(index + 1);
-        let PipelineDslStep::Merge(merge) = &mut before[index] else {
+        index += 1;
+        let PipelineDslStep::Merge(merge) = &mut before[index - 1] else {
             continue;
         };
         if !matches!(merge.merge_mode.as_str(), "all" | "mixed")
@@ -696,33 +702,44 @@ fn read_features_beside(steps: &mut [PipelineDslStep], path: &str) -> Result<()>
         {
             continue;
         }
-        let refused =
-            |key: &str, detail: &str| Err(refuse(&format!("{path}.steps[{index}]"), key, detail));
-        let model = match after.first_mut() {
-            None => return refused("merge", OPEN_MERGE),
-            Some(PipelineDslStep::Model(model)) if model.model_input.is_none() => model.clone(),
-            Some(_) => {
-                let residual = matches!(after.get(1), Some(PipelineDslStep::MergeModel(step))
-                    if step.metadata.contains_key("residual_target_execution"));
-                return refused("merge", if residual { RESIDUAL_READS } else { DIRECT });
-            }
-        };
+        let path = format!("{path}.steps[{}]", index - 1);
+        if !after.iter().any(holds_model) {
+            return Err(refuse(&path, "merge", OPEN_MERGE));
+        }
         if merge
             .on_missing
             .take()
             .is_some_and(|policy| policy != "error")
         {
-            return refused("on_missing", "a missing prediction is always an error");
+            let detail = "a missing prediction is always an error";
+            return Err(refuse(&path, "on_missing", detail));
         }
-        merge.merge_mode = "features".into();
-        let mut model = merge_model_of(model);
         let rule = merge.metadata.remove_entry(TEST_AGGREGATION);
-        model.metadata.extend(rule);
-        after[0] = PipelineDslStep::MergeModel(PipelineDslMergeModelStep {
-            selectors: std::mem::take(&mut merge.selectors),
-            include_original_data: true,
-            ..model
-        });
+        let selectors = std::mem::take(&mut merge.selectors);
+        match after.first_mut() {
+            Some(PipelineDslStep::Model(model)) if model.model_input.is_none() => {
+                merge.merge_mode = "features".into();
+                let mut model = merge_model_of(model.clone());
+                model.metadata.extend(rule);
+                after[0] = PipelineDslStep::MergeModel(PipelineDslMergeModelStep {
+                    selectors,
+                    include_original_data: true,
+                    ..model
+                });
+            }
+            _ => {
+                let mut table = merge.clone();
+                merge.merge_mode = "features".into();
+                table.id = NodeId::new(format!("{}.predictions", merge.id))?;
+                table.merge_mode = "predictions".into();
+                table.output_as = PipelineDslMergeOutput::Features;
+                table.include_original_data = true;
+                table.selectors = selectors;
+                table.metadata = rule.into_iter().collect();
+                steps.insert(index, PipelineDslStep::Merge(table));
+                index += 1;
+            }
+        }
     }
     Ok(())
 }

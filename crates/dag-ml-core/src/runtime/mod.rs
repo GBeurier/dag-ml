@@ -1611,7 +1611,7 @@ fn describe_variant(
         let Some(choice) = step_choice(node, node.params.clone()) else {
             continue;
         };
-        let (text, branch) = (choice.to_string(), branch_name(node));
+        let (text, branch) = (choice.to_string(), branch_name(&node.metadata));
         let mut known = found.iter_mut();
         let known = known.find(|(known, branches)| *known == text && !branches.is_empty());
         match (known, branch) {
@@ -1631,15 +1631,16 @@ fn describe_variant(
     texts.collect::<Vec<_>>().join(", ")
 }
 
-/// The branch of a step: its group in a branch by metadata, or the name in the recipe. A choice
-/// of a generator is no branch.
-fn branch_name(node: &crate::graph::NodeSpec) -> Option<&str> {
-    let metadata = |key: &str| node.metadata.get(key);
-    let group = metadata("dsl_branch_selector").and_then(|by| by["metadata"].as_object());
+/// The branch of a step, read from the metadata of its node: its group in a branch by metadata,
+/// or the name in the recipe. A choice of a generator is no branch.
+pub fn branch_name(metadata: &BTreeMap<String, serde_json::Value>) -> Option<&str> {
+    let group = metadata.get("dsl_branch_selector");
+    let group = group.and_then(|by| by["metadata"].as_object());
     let group = group.filter(|columns| columns.len() == 1);
     let group = group.and_then(|columns| columns.values().next()?.as_str());
-    let choice = metadata("dsl_generator_choice");
-    let branch = metadata("dsl_branch").filter(|name| Some(*name) != choice);
+    let choice = metadata.get("dsl_generator_choice");
+    let branch = metadata.get("dsl_branch");
+    let branch = branch.filter(|name| Some(*name) != choice);
     group.or(branch.and_then(|name| name.as_str()))
 }
 

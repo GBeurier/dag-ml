@@ -2808,18 +2808,6 @@ fn stacks_that_cannot_run_are_refused() {
         (format!("{models}, {merge}"), "steps[1]", open),
         (format!(r#"{models}, {{"merge": "all"}}"#), "steps[1]", open),
         (
-            format!(r#"{models}, {{"merge": "all"}}, "toy:scale", {last}"#),
-            "steps[1]",
-            "put this step in the branches",
-        ),
-        (
-            format!(
-                r#"{models}, {{"merge": "all"}}, {{"residual": {{"base": "toy:ridge", "learner": "toy:ridge"}}}}"#
-            ),
-            "steps[1]",
-            "a residual model cannot read the features and the predictions",
-        ),
-        (
             format!(r#"{models}, {merge}, {{"exclude": "toy:tall"}}, {last}"#),
             "steps[2]",
             "trains no model of a stack; put this step before the branch",
@@ -2839,7 +2827,7 @@ fn stacks_that_cannot_run_are_refused() {
         (
             format!(r#"{{"branch": [["toy:scale"], ["toy:ridge"]]}}, {merge}, {last}"#),
             "steps[1]",
-            "the branch `choice0` has no model",
+            "the branch `branch_0` has no model",
         ),
         (
             format!(
@@ -6386,8 +6374,8 @@ fn a_residual_step_that_cannot_run_is_refused() {
         (residual_step(r#", "lambda": 2"#), "lambda"),
         // Only the preparation of X or of the target comes before.
         (
-            format!(r#"{predictions}, {{"merge": "all"}}, {step}"#),
-            "a residual model cannot read the features and the predictions",
+            format!(r#"{predictions}, {{"merge": "all"}}"#),
+            "write one model after this merge",
         ),
         (
             format!(
@@ -8341,6 +8329,24 @@ fn a_split_names_the_columns_of_its_groups() {
         let split = compile(options, &data).unwrap().campaign.split_invocation;
         let names = split.unwrap().params.into_keys().collect::<Vec<_>>();
         assert_eq!(names, ["block", "method_id"], "{options}");
+    }
+    let one_row = r#", "group_by": "batch", "group_features": "median", "group_target": "first""#;
+    let split = compile(one_row, &data).unwrap().campaign.split_invocation;
+    let values = json!({"features": "median", "target": "first"});
+    assert_eq!(split.unwrap().params["group_values_v1"], values);
+    for (options, message) in [
+        (r#", "group_target": "mode""#, "write `group_by` too"),
+        (
+            r#", "group_by": "batch", "group_features": "mode""#,
+            r#"write "mean", "median", "first""#,
+        ),
+        (
+            r#", "group_by": "batch", "group_target": "median""#,
+            r#"write "mean", "mode", "first""#,
+        ),
+    ] {
+        let error = compile(options, &data).unwrap_err().to_string();
+        assert!(error.contains(message), "{error}");
     }
     for (options, message) in [
         (r#", "group_by": 3"#, "write the name of a metadata column"),
