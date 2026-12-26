@@ -115,7 +115,15 @@ impl DslTuningOptions {
                     "tpe"
                 }
             }
-            Some(name) => name,
+            Some(name) => self.sampler_name(name),
+        }
+    }
+
+    /// `binary` is the name of the documentation for the `ternary` search of Methods.
+    fn sampler_name<'a>(&self, name: &'a str) -> &'a str {
+        match name {
+            "binary" if self.engine == DslTuningEngine::N4m => "ternary",
+            name => name,
         }
     }
 
@@ -272,7 +280,10 @@ impl DslTuningOptions {
                 return Err(refuse(
                     "tuning",
                     "n_trials",
-                    format!("the phases have {total} trials; remove `n_trials`"),
+                    format!(
+                        "`n_trials` asks for {} trials and the `phases` have {total}: remove `n_trials`",
+                        self.trials()
+                    ),
                 ));
             }
             if self.sampler.is_some() {
@@ -336,7 +347,7 @@ impl DslTuningOptions {
     fn phase_sampler<'a>(&self, phase: &'a DslTuningPhase) -> &'a str {
         match phase.sampler.as_deref() {
             None | Some("auto") => "tpe",
-            Some(name) => name,
+            Some(name) => self.sampler_name(name),
         }
     }
 

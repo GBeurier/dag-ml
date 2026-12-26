@@ -96,6 +96,10 @@ a file or a cut of the target into classes, gives it back in `applied_steps` of 
 facts: it has no node, and the signed recipe keeps it. `DslTrainingRecipe::trained_pipeline`
 gives the number of the pipeline that a trained graph comes from.
 
+It also gives the `exclude` steps before the first model, each a `DslExcludeStep` with its
+filters and its mode. A host whose filters read the metadata alone can remove their rows
+before the folds, and gives the step back in `applied_steps`.
+
 When a splitter gives rows to no fold, the final model does not learn from them either. The
 split has `refit_scope: fold_rows`, and a warning gives their number.
 
@@ -243,7 +247,8 @@ outside the fingerprint.
 
 A search without `engine` uses `n4m`, the optimiser of Methods. `engine: optuna` leaves the
 proposals to a Python host. The recorded recipe names the engine, and the result also the
-sampler and the seed. `sampler: grid` tries each point once and needs no optimiser. The
+sampler and the seed. `sampler: grid` tries each point once and needs no optimiser.
+`binary` is the sampler `ternary` of Methods. The
 options `phases` and `force_params`, choices of any type, the short forms
 `["int", 1, 20]` and `["float_log", 0.001, 10]`, `sorted_tuple`, `when` and `when_not`
 are those of the Python SDK. `tuning` can change the parameters of any named step, or

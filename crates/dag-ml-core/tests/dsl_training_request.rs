@@ -1317,6 +1317,42 @@ fn the_steps_that_the_host_applied_have_no_node() {
 }
 
 #[test]
+fn a_host_reads_the_exclude_steps_before_the_models() {
+    let site = json!({"class": "toy:site", "params": {"drop": ["B"]}});
+    let step = json!({"exclude": [site, "toy:tall"], "mode": "all", "keep_in_oof": false});
+    let ridge = json!({"model": "toy:ridge"});
+    let after = json!({"exclude": "toy:tall"});
+    let kept = json!({"exclude": "toy:tall", "keep_in_oof": true});
+    let unread = json!({"exclude": "toy:tall", "speed": 3});
+    let steps = json!([step, kept, unread, ridge, after, ridge]).to_string();
+    let needs = recipe(&steps, r#""seed":null"#).host_needs().unwrap();
+    let [found] = needs.excludes.as_slice() else {
+        panic!("{:?}", needs.excludes)
+    };
+    assert_eq!((&found.step, found.mode), (&step, FilterMode::All));
+    let params = BTreeMap::from([("drop".to_string(), json!(["B"]))]);
+    let expected = [
+        ("toy:site".into(), params),
+        ("toy:tall".into(), BTreeMap::new()),
+    ];
+    assert_eq!(found.filters, expected);
+    // The step leaves the recipe when the host has applied it.
+    let written = recipe(
+        &json!([step, "toy:scale", ridge]).to_string(),
+        r#""seed":null"#,
+    );
+    let mut facts = facts();
+    let plain = compile_training_request(
+        &recipe(r#"["toy:scale", {"model": "toy:ridge"}]"#, r#""seed":null"#),
+        &manifests(),
+        &facts,
+    );
+    facts.applied_steps = vec![step];
+    let request = compile_training_request(&written, &manifests(), &facts).unwrap();
+    assert_eq!(request.graph.nodes.len(), plain.unwrap().graph.nodes.len());
+}
+
+#[test]
 fn a_declared_partition_keeps_its_request() {
     let facts = declaring(&[
         (&[4, 5, 6, 7], &[0, 1, 2, 3]),
@@ -5901,6 +5937,21 @@ const MODELS: &str = r#"[
 ]"#;
 
 #[test]
+fn binary_is_the_ternary_sampler_of_methods() {
+    let sampler = |text: &str| {
+        let options = serde_json::from_str::<DslTuningOptions>(text).unwrap();
+        options.optimizer().map(|(sampler, _)| sampler)
+    };
+    for text in [
+        r#"{"sampler": "binary", "space": {"model.alpha": [0.1, 2.0]}}"#,
+        r#"{"phases": [{"n_trials": 2, "sampler": "binary"}], "space": {"model.alpha": [0.1, 2.0]}}"#,
+    ] {
+        assert_eq!(sampler(text).unwrap(), HpoSampler::Ternary);
+        assert!(compile_search(&searching(MODELS, &text[1..text.len() - 1]), &facts()).is_ok());
+    }
+}
+
+#[test]
 fn a_tuning_that_cannot_run_is_refused_at_the_recipe() {
     let space = r#""space":{"model.alpha":[0.1,2.0]}"#;
     for (tuning, words) in [
@@ -5956,7 +6007,7 @@ fn a_tuning_that_cannot_run_is_refused_at_the_recipe() {
         ),
         (
             &format!(r#""n_trials":3,"phases":[{{"n_trials":2}}],{space}"#),
-            "key `n_trials`: the phases have 2 trials",
+            "key `n_trials`: `n_trials` asks for 3 trials and the `phases` have 2: remove `n_trials`",
         ),
         (
             &format!(r#""force_params":{{"model.alpha":7.0}},{space}"#),
