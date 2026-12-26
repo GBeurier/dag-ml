@@ -9,7 +9,10 @@ use super::declared_validation::folds_under_a_splitter;
 use super::finetune::{admit_searches, attach, refuse_unsearchable_folds, search_of};
 use super::group_choices::{choose_in_each_group, many_variants};
 use super::source_chains::{own_source, steps_of_one_source, SourceChains};
-use super::split_groups::{GROUP_KEYS, IGNORE_REPETITION};
+use super::source_presence::{mark_models_of_sources, sign_presence};
+use super::split_groups::{
+    GroupValues, GROUP_KEYS, GROUP_VALUES_PARAM, GROUP_VALUE_KEYS, IGNORE_REPETITION,
+};
 use super::split_steps::{steps_before, write_split_steps};
 use super::training_finals::split_finals;
 use super::training_params::apply_train_params;
@@ -145,6 +148,10 @@ pub struct TrainingDataFacts {
     /// for the others, whose cells are 0. See [`DslHostNeeds::fills_missing_sources`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub presence_columns: bool,
+    /// With `presence_columns`, the training samples that each joined source lacks. A source
+    /// that has them all can be left out.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub absent_samples: BTreeMap<String, BTreeSet<SampleId>>,
     /// The dataset has copies of some training rows. They are not in `relations`: the data
     /// provider adds them to a fit with the row that they copy, and to nothing else.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -649,10 +656,16 @@ pub fn compile_training_request_with_charts(
     }
     let count = survivors.len();
     notices.extend(many_variants(count).filter(|_| in_groups));
+    let mut read_alone = BTreeSet::new();
+    for (index, (_, spec)) in survivors.iter_mut().enumerate() {
+        let path = format!("survivor[{index}]");
+        read_alone.extend(mark_models_of_sources(spec, &registry, data, &path)?);
+    }
     // A search reads its structures from the source of a sweep, even one alone.
     let sweep = survivors.len() > 1 || recipe.tuning.is_some();
     let drawn = (!recipe.charts.is_empty()).then(|| survivors.clone());
-    let spec = join_survivors(survivors, sweep, &registry, data)?;
+    let mut spec = join_survivors(survivors, sweep, &registry, data)?;
+    sign_presence(&mut spec, &read_alone, data)?;
     let places = drawn.map(|drawn| recipe.chart_places(&page, &drawn, &spec, &registry));
     let places = places.transpose()?.unwrap_or_default();
 
@@ -918,6 +931,16 @@ fn admit_data(data: &TrainingDataFacts) -> Result<Vec<SampleId>> {
                 "training needs one relation per sample; `{sample}` is repeated"
             )));
         }
+    }
+    let absent = data.absent_samples.iter();
+    let known = |source: &String| data.presence_columns && joined.contains(source);
+    if !absent
+        .into_iter()
+        .all(|(source, rows)| known(source) && rows.is_subset(&seen))
+    {
+        return Err(invalid(
+            "absent_samples must give training samples that a joined source lacks, with `presence_columns`",
+        ));
     }
     if !data.sample_classes.is_empty() && !data.sample_classes.keys().eq(&seen) {
         return Err(invalid(
@@ -1961,7 +1984,7 @@ fn join_survivors(
     Ok(spec)
 }
 
-fn step_metadata_mut<'a>(
+pub(super) fn step_metadata_mut<'a>(
     steps: &'a mut [PipelineDslStep],
     id: &NodeId,
 ) -> Option<&'a mut BTreeMap<String, serde_json::Value>> {

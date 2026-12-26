@@ -155,7 +155,8 @@ by_metadata | branch option | supported | One list of steps for each group of a 
 values | by_metadata option | supported | The name of each group, and the values of the column that it joins. The rows with another value take no part.
 min_samples | by_metadata option | supported | The training rows that a group needs. The rows of a smaller group take no part.
 by_source | branch option | supported | One list of steps for each data source.
-missing_source_policy | branch option | supported | With `by_source`: what a source gives for the samples that it lacks, as in a merge.
+missing_source_policy | branch option | supported | With `by_source`: what a source gives for the samples that it lacks, as in a merge. A model of a source learns from the samples that have it, and its prediction for the others is 0 beside such a column.
+target_policy | branch option | supported | With `by_source`: `complete`, the rule of every model. For targets that lack values, run the recipe once for each target.
 sources | merge option | supported | Join the data sources before the next step. `concat` puts their columns side by side, `stack` makes an array of sources x columns for a network or another operator that reads it, `dict` keeps each source under its name for an operator that reads them apart. A list chooses the sources. An object has `strategy`, `sources` and `output_name`.
 missing_source_policy | sources option | supported | What a source gives for the samples that it lacks: `error` (default) refuses them, `zero_with_indicator` gives 0 and adds one column for each source, which says the samples that it has.
 base | residual option | supported | The first model.

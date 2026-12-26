@@ -2523,6 +2523,9 @@ fn validate_prediction_requirement_against_plan(
             plan.id
         ))
     })?;
+    // A model of a source predicts the samples that the source has, and no other one.
+    let present = crate::runtime::folds_of_source(plan, &edge.source.node_id, fold_set)?;
+    let fold_set = present.as_ref().unwrap_or(fold_set);
     let expected_fold_ids = fold_set
         .folds
         .iter()

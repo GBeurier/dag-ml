@@ -181,6 +181,8 @@ pub(crate) const MISSING_SOURCES: &str = "missing_source_policy";
 /// Its value that fills their cells with 0 and adds one column for each source, which is 1 for
 /// the samples that it has.
 pub(crate) const ZERO_WITH_INDICATOR: &str = "zero_with_indicator";
+/// Beside `by_source`: a model learns from the samples that have a value in each target.
+pub(crate) const TARGET_POLICY: &str = "target_policy";
 /// The step of a recipe that puts the repetitions of a sample side by side, with its options.
 /// The host applies it to its data before it gives the facts of the training, which name it in
 /// `repetition_step`. The compiler checks its place.
@@ -209,6 +211,7 @@ pub(crate) fn is_reserved_branch_name(name: &str) -> bool {
                 | "by_filter"
                 | "by_source"
                 | MISSING_SOURCES
+                | TARGET_POLICY
                 | "parallel"
                 | "n_jobs"
         )
