@@ -692,12 +692,7 @@ pub(crate) fn nested_stacking_campaign_plan_for_node(
                     == Some("auto"),
                 prediction_join: join.is_some(),
             };
-            resolve_capacity_kfold(
-                requested,
-                fold_set,
-                &refit_rows,
-                &requirements,
-            )?
+            resolve_capacity_kfold(requested, fold_set, &refit_rows, &requirements)?
         }
         fixed => fixed.clone(),
     };

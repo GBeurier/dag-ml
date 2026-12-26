@@ -437,7 +437,10 @@ mod tests {
                 (row.fold_id.as_str(), row.partition.as_str()),
                 ("fold0_agg", "val")
             );
-            assert_eq!((row.source_fold(), scans.predictions[0].source_fold()), ("fold0", "fold0"));
+            assert_eq!(
+                (row.source_fold(), scans.predictions[0].source_fold()),
+                ("fold0", "fold0")
+            );
             assert_eq!(row.sample_ids.as_deref().unwrap(), ["a", "b"]);
             assert_eq!(row.sample_indices, [0, 1]);
             assert_eq!((&row.y_pred, &row.y_true), (&vec![a, 4.5], &vec![1.0, 5.0]));

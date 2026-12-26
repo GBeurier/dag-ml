@@ -209,7 +209,9 @@ impl DslTrainingRecipe {
     pub fn pipeline(&self, index: usize) -> Result<Self> {
         let recipe = self.with_searched_steps()?;
         let recipe = recipe.as_ref().unwrap_or(self);
-        let page = recipe.template()?.page(index, Some(index.saturating_add(1)));
+        let page = recipe
+            .template()?
+            .page(index, Some(index.saturating_add(1)));
         let page = page.map_err(|error| refuse("dsl", "generation", error))?;
         let variant =
             page.variants.into_iter().next().ok_or_else(|| {

@@ -324,6 +324,7 @@ impl RuntimeController for Operator {
             regression_targets: Vec::new(),
             procedure_results: Vec::new(),
             operator_elapsed_ns: None,
+            rows_without_prediction: Default::default(),
             consumed_data_views: BTreeMap::new(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
@@ -1245,7 +1246,10 @@ fn declared_folds_may_validate_a_row_several_times_or_never() {
 
 #[test]
 fn the_steps_that_the_host_applied_have_no_node() {
-    let (split, cut) = (json!({"split": "folds.csv"}), json!({"y_processing": ["toy:cut"]}));
+    let (split, cut) = (
+        json!({"split": "folds.csv"}),
+        json!({"y_processing": ["toy:cut"]}),
+    );
     let ridge = json!({"model": "toy:ridge"});
     let written = recipe(
         &json!([split, cut, "toy:scale", ridge]).to_string(),
@@ -1255,7 +1259,10 @@ fn the_steps_that_the_host_applied_have_no_node() {
     assert_eq!(needs.split, Some(split.clone()));
     assert_eq!(needs.target, Some((cut.clone(), json!("toy:cut"))));
     assert!(!needs.searches && !needs.seeded && !needs.stacks);
-    let mut facts = declaring(&[(&[0, 1, 2, 3], &[4, 5, 6, 7]), (&[4, 5, 6, 7], &[0, 1, 2, 3])]);
+    let mut facts = declaring(&[
+        (&[0, 1, 2, 3], &[4, 5, 6, 7]),
+        (&[4, 5, 6, 7], &[0, 1, 2, 3]),
+    ]);
     let plain = declared(r#"["toy:scale", {"model": "toy:ridge"}]"#, &facts).unwrap();
     facts.applied_steps = vec![split.clone(), cut.clone()];
     let request = compile_training_request(&written, &manifests(), &facts).unwrap();
@@ -1270,11 +1277,22 @@ fn the_steps_that_the_host_applied_have_no_node() {
     };
     assert_eq!(operators(&request), operators(&plain));
     for (steps, message) in [
-        (json!([split, ridge]), "a step that the recipe does not have"),
-        (json!([split, ridge, cut, ridge]), "one pipeline for each of the two tasks"),
-        (json!([split, cut, {"y_processing": "toy:scale"}, ridge]), "remove that step"),
+        (
+            json!([split, ridge]),
+            "a step that the recipe does not have",
+        ),
+        (
+            json!([split, ridge, cut, ridge]),
+            "one pipeline for each of the two tasks",
+        ),
+        (
+            json!([split, cut, {"y_processing": "toy:scale"}, ridge]),
+            "remove that step",
+        ),
     ] {
-        let error = declared(&steps.to_string(), &facts).unwrap_err().to_string();
+        let error = declared(&steps.to_string(), &facts)
+            .unwrap_err()
+            .to_string();
         assert!(error.contains(message), "{error}");
     }
 }

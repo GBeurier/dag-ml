@@ -59,11 +59,18 @@ impl DslTrainingRecipe {
     /// What the host has to know or to apply. See `applied_steps` of [`TrainingDataFacts`].
     pub fn host_needs(&self) -> Result<DslHostNeeds> {
         let dsl = serde_json::to_value(&self.dsl)?;
-        let first = |key: &str| recipe_steps(&dsl).iter().find(|step| step.get(key).is_some());
+        let first = |key: &str| {
+            recipe_steps(&dsl)
+                .iter()
+                .find(|step| step.get(key).is_some())
+        };
         let target = first(TARGET_STEP).map(|step| {
             let operator = &step[TARGET_STEP];
             let alone = operator.as_array().filter(|chain| chain.len() == 1);
-            (step.clone(), alone.map_or(operator, |chain| &chain[0]).clone())
+            (
+                step.clone(),
+                alone.map_or(operator, |chain| &chain[0]).clone(),
+            )
         });
         let scopes = written(&dsl, "split_invocation").into_iter();
         let mut scopes = scopes.flat_map(|split| written(split, "refit_scope"));
@@ -85,7 +92,9 @@ impl DslTrainingRecipe {
         for step in applied {
             let written = |one: &TemplateValue| serde_json::to_value(one).ok();
             let steps = steps_mut(&mut self.dsl).map_or(&mut [][..], Vec::as_mut_slice);
-            let at = steps.iter().position(|one| written(one).as_ref() == Some(step));
+            let at = steps
+                .iter()
+                .position(|one| written(one).as_ref() == Some(step));
             let Some(at) = at else {
                 let detail = "the host applied a step that the recipe does not have";
                 return Err(refuse("dsl", "applied_steps", detail));
