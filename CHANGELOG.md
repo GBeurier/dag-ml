@@ -2,6 +2,14 @@
 
 ## [0.13.0] - Unreleased
 
+### A model on each source
+
+A branch by source with a model at the end of each list, without a merge or with `merge: auto`,
+`true` or `concat` as the last step, gives one candidate for each source, which reads this source
+alone. It was refused. One model just after a branch by source without a merge is the model of
+each list. A choice in the list of a source gives candidates of this source only: the models of
+the other sources are not repeated.
+
 ### The validation that a dataset declares
 
 A recipe with a splitter runs on data that declare folds: the splitter wins, and a warning gives

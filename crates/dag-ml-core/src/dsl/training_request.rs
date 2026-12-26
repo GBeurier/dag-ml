@@ -7,7 +7,7 @@
 
 use super::declared_validation::folds_under_a_splitter;
 use super::finetune::refuse_unsearchable_folds;
-use super::source_chains::{own_source, SourceChains};
+use super::source_chains::{own_source, steps_of_one_source, SourceChains};
 use super::split_groups::GROUP_KEYS;
 use super::split_steps::{steps_before, write_split_steps};
 use super::training_finals::split_finals;
@@ -582,6 +582,7 @@ pub fn compile_training_request_with(
     let mut survivors = Vec::with_capacity(page.variants.len());
     let mut choices = Vec::with_capacity(page.variants.len());
     let mut notices = Vec::new();
+    let mut of_one_source = BTreeSet::new();
     for variant in &page.variants {
         let path = if page.total_count == 1 {
             "dsl".to_string()
@@ -607,8 +608,15 @@ pub fn compile_training_request_with(
         }
         // The final models of one variant share its choices.
         let choice = whole_numbers(serde_json::to_value(&variant.choices)?);
-        choices.extend(finals.iter().map(|_| choice.clone()));
-        survivors.extend(finals.into_iter().map(|spec| (variant.index, spec)));
+        for spec in finals {
+            // The choices of a source leave the models of the other sources as they are.
+            let known = steps_of_one_source(&spec.steps)?;
+            if known.is_some_and(|steps| !of_one_source.insert(steps)) {
+                continue;
+            }
+            choices.push(choice.clone());
+            survivors.push((variant.index, spec));
+        }
     }
     if let Some(tuning) = &recipe.tuning {
         tuning.admit_structures(survivors.iter_mut().map(|(_, spec)| spec))?;

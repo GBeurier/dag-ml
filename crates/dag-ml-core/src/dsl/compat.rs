@@ -310,10 +310,11 @@ impl CompatDslLowerer {
             unreachable!("only models and charts continue a branch");
         };
         let explicit_id = tail.get("id").is_some();
-        if branch.mode != PipelineDslBranchMode::Duplication
+        let by_source = branch.mode == PipelineDslBranchMode::BySource;
+        if !(by_source || branch.mode == PipelineDslBranchMode::Duplication)
             || branch.selector.is_some()
             || branch.branches.iter().any(|body| {
-                body.selector.is_some()
+                (body.selector.is_some() && !by_source)
                     || body.steps.is_empty()
                     || !body.steps.iter().all(|step| match step {
                         PipelineDslStep::Transform(_) => true,
