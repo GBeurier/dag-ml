@@ -72,6 +72,7 @@ residual | step | supported | Learn what a first model misses.
 sources | step | supported | The names of the data sources, which must be those of the data.
 rep_to_sources | step | supported | Put the repetitions of a sample side by side, each as a data source.
 rep_to_pp | step | supported | Put the repetitions of a sample side by side, each as a view of its source.
+auto_transfer_preproc | step | supported | Choose the steps that bring the test rows, of another instrument, close to the training rows. The host replaces it by these steps before the training.
 chart | step | supported | Draw, with a controller of the host.
 step | step | supported | Hold a named step, with `name` beside it.
 kind | step | supported | The kind of a step in the canonical form.
@@ -107,6 +108,13 @@ comment | step option | supported | A remark. It changes nothing.
 description | step option | supported | A remark. It changes nothing.
 group_by | split option | supported | The metadata columns whose groups stay in one part of each fold.
 group | split option | alias | Same as `group_by`.
+preprocessing_spec | auto_transfer_preproc option | supported | The steps to compare, as a list or as generators.
+depth | auto_transfer_preproc option | supported | The largest number of candidates in a chain. Default 1.
+keep | auto_transfer_preproc option | supported | The best candidates that make the longer chains. Default 5.
+top_k | auto_transfer_preproc option | supported | The chains given to the recipe, whose folds compare them. Default 1.
+merge | auto_transfer_preproc option | supported | Give these chains side by side to one model.
+n_components | auto_transfer_preproc option | supported | The principal components of the measures. Default 10.
+weights | auto_transfer_preproc option | supported | The part of each measure in the rank: `centroid`, `covariance`, `spread` and `evr`.
 action | feature_augmentation option | supported | `extend`, `add` or `replace`, with the same result.
 transformers | sample_augmentation option | supported | The augmenters.
 count | sample_augmentation option | supported | The copies of each row. Default 1.
@@ -191,6 +199,8 @@ mod tests {
         let reserved = set(&["merge_predictions"]);
         let mut steps = set(&COMPAT_STEP_KEYWORDS);
         steps.retain(|name| !reserved.contains(name));
+        // The host reads this one, as Core does with the numbers of Methods.
+        steps.insert("auto_transfer_preproc");
         assert_eq!(names("step"), steps);
         let mut component = set(&COMPAT_PLAIN_OPERATOR_KEYS);
         component.insert("params");

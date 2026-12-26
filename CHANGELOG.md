@@ -24,6 +24,11 @@ run gives `DagMlError::RunStopped`, code `run_stopped`, and no outcome.
 `RuntimeController` has `take_notes` and `record_notes` for what a call says beside its
 result. `NativeTrainingScheduler` is gone.
 
+### Word of a transfer search
+
+`recipe_keywords` lists `auto_transfer_preproc` and its options. The host replaces this step by
+the steps that it chooses, before DAG-ML reads the recipe.
+
 ### Rows of a training outcome
 
 A `TrainingOutcome` in memory has `fold_predictions`: the scored predictions, targets
