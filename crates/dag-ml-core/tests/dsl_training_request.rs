@@ -8351,3 +8351,30 @@ fn the_views_of_the_training_take_the_copies_that_a_dataset_has() {
     assert!(with.contains(r#""include_augmented_train":true"#));
     assert!(!with.contains(r#""include_augmented_validation":true"#));
 }
+
+/// The order of the rules is the meaning of a recipe: a host that changes it trains another one.
+#[test]
+fn the_rules_on_a_dataset_have_one_order() {
+    let rules = |steps: serde_json::Value| {
+        let recipe = json!({"schema": "dag-ml.pipeline-dsl.v1", "dsl": steps});
+        let recipe: DslTrainingRecipe = serde_json::from_value(recipe).unwrap();
+        let rules = recipe.host_needs().unwrap().dataset_rules();
+        rules
+            .iter()
+            .map(|rule| format!("{rule:?}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert_eq!(
+        rules(json!([{"model": "m"}])),
+        "ValidationRows Groups ListedFolds SplitterGroups Task Repetitions"
+    );
+    assert_eq!(
+        rules(
+            json!([{"y_processing": "cut"}, {"auto_transfer_preproc": {}}, {"exclude": "filter"},
+            {"split": "first"}, {"split": "second"}, {"model": "m"}])
+        ),
+        "ValidationRows TestSplit Transfer Groups ListedFolds SplitterGroups Task Repetitions \
+         Excludes CutTarget"
+    );
+}
