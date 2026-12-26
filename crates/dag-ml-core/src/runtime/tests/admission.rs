@@ -226,6 +226,7 @@ fn host_hpo_entry_admits_the_fold_set_before_any_proposal() {
     let request = HostHpoSearchRequest {
         parameter_bindings: BTreeMap::new(),
         structural_catalogue: None,
+        intervals: None,
         phase_trial_budgets: Vec::new(),
         progressive_pruning: false,
         fold_score_reduction: None,

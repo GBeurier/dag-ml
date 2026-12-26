@@ -136,7 +136,7 @@ pub fn prepare_host_hpo_checkpoint(
                                 .into(),
                         ));
                     };
-                    if host_hpo_metric(report, request.metric)? != *recorded {
+                    if host_hpo_metric(report, request.objective_name())? != *recorded {
                         return Err(DagMlError::RuntimeValidation(
                             "host HPO pruned checkpoint intermediate differs from native score"
                                 .into(),

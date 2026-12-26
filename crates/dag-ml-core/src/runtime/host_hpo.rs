@@ -54,6 +54,9 @@ pub struct HostHpoSearchRequest {
     /// bytes, objective hashes and schema-1 checkpoints.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub structural_catalogue: Option<HostHpoStructuralCatalogue>,
+    /// Score the trials by their intervals, and not by `metric`. The serial search does it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intervals: Option<IntervalObjective>,
 }
 
 #[derive(Deserialize)]
@@ -269,7 +272,7 @@ impl HostHpoSearchRequest {
             &self.optimizer_descriptor,
             "optimizer descriptor",
         )?;
-        if self.direction != self.metric.objective() {
+        if self.direction != self.objective() {
             return Err(DagMlError::RuntimeValidation(
                 "host HPO direction must match metric objective".into(),
             ));
