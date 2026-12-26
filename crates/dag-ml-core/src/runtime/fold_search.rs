@@ -107,6 +107,11 @@ impl<'a, 'o> FoldSearches<'a, 'o> {
         }))
     }
 
+    /// Whether the model of `plan` has a search: a choice can hold a model without one.
+    pub(crate) fn applies(plan: &ExecutionPlan) -> Result<bool> {
+        Ok(DslFinetuneOptions::of_graph(&plan.graph_plan.graph)?.is_some())
+    }
+
     /// FIT_CV of the one variant of `plan`: each fold with the winner of its search.
     pub(crate) fn fit_cv(
         &mut self,
@@ -143,7 +148,7 @@ impl<'a, 'o> FoldSearches<'a, 'o> {
         refit: bool,
     ) -> Result<Vec<FoldSearch>> {
         let mut searches = self.done.remove(&selected.variant_id).unwrap_or_default();
-        if !refit {
+        if !refit || searches.is_empty() {
             return Ok(searches);
         }
         let split = plan.campaign.split_invocation.as_ref();

@@ -259,7 +259,11 @@ fn execute_ranks(
             candidate_ctx.resource_limits = Some(input.request.options.resources.clone());
             candidate_ctx.training_score_kinds =
                 crate::runtime::training_score_kinds(&input.request.graph, &projection.outputs);
-            if let Some(searches) = &mut fold_searches {
+            let searches = match FoldSearches::applies(candidate_plan)? {
+                true => fold_searches.as_mut(),
+                false => None,
+            };
+            if let Some(searches) = searches {
                 let results = searches.fit_cv(candidate_plan, candidate_ctx)?;
                 score_one_fold(candidate_plan, candidate_ctx);
                 return Ok(results);
