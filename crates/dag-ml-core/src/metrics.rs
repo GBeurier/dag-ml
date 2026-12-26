@@ -1942,6 +1942,12 @@ pub(crate) fn cross_fold_ensemble_reports(
             .push(block.clone());
     }
     let mut output = CrossFoldValidation::default();
+    // A fold weighs by the score that selects: that of the independent units, when they count.
+    let by_unit = |report: &RegressionMetricReport| report.grouping_key.is_some();
+    let level = match validation_reports.iter().any(by_unit) {
+        true => PredictionLevel::Group,
+        false => PredictionLevel::Sample,
+    };
     for ((producer, port), blocks) in by_producer {
         if blocks.len() < 2 {
             continue;
@@ -1982,7 +1988,7 @@ pub(crate) fn cross_fold_ensemble_reports(
                         && report.producer_port == port
                         && report.partition == PredictionPartition::Validation
                         && report.fold_id == block.fold_id
-                        && report.level == PredictionLevel::Sample
+                        && report.level == level
                 });
                 let Some(report) = report else {
                     continue;

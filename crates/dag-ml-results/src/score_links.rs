@@ -152,7 +152,7 @@ pub struct ScoreLinks {
 
 impl NativePredictionRow {
     /// Predictions of test rows that have no known target, so no score measures them.
-    fn is_unscored_test(&self) -> bool {
+    pub(super) fn is_unscored_test(&self) -> bool {
         let hidden = |mask: &Vec<bool>| !mask.contains(&true);
         self.partition == "test"
             && self.arrays_present

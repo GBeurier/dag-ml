@@ -2,6 +2,17 @@
 
 ## [0.13.0] - Unreleased
 
+### Independent units that count once
+
+`TrainingRequest::count_units_once` takes the `independent_unit_id` of the sample relations
+and signs an `experimental_unit` descriptor. Each row of a unit then weighs 1/n in every fit,
+where n counts the rows of the unit in this fit, and the reports, the selection and the search
+read one prediction for each unit: the mean of its rows, or the majority class. A controller
+that learns from the rows and has no `supports_sample_weights` is refused by its name, and so
+is a unit with two target values. The averages `avg` and `w_avg` over the folds have their
+scores by unit too, for the validation, training and test rows. `NativeResultsView` reads
+them with `attach_independent_units` and `show_unit_scores`.
+
 ### The validation that a dataset declares
 
 A recipe with a splitter runs on data that declare folds: the splitter wins, and a warning gives

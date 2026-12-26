@@ -1,5 +1,8 @@
 use super::*;
 
+/// The signed entry of the graph that names the independent unit of each training row.
+pub(crate) const EXPERIMENTAL_UNIT: &str = "experimental_unit";
+
 /// Explicit statistical units, signed independently of physical row and splitter identities.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -17,7 +20,7 @@ pub(crate) fn experimental_units(plan: &ExecutionPlan) -> Result<Option<Experime
     plan.graph_plan
         .graph
         .metadata
-        .get("experimental_unit")
+        .get(EXPERIMENTAL_UNIT)
         .map(|value| {
             serde_json::from_value(value.clone()).map_err(|error| {
                 DagMlError::RuntimeValidation(format!(
@@ -26,6 +29,33 @@ pub(crate) fn experimental_units(plan: &ExecutionPlan) -> Result<Option<Experime
             })
         })
         .transpose()
+}
+
+/// The weight of each row of one fit when each unit counts once: 1/n for a unit that has n of
+/// these rows. The rows are those that enter the fit, after the filters and the copies: the
+/// weights of a unit then have the sum 1.
+pub fn equal_unit_weights<T: Ord>(units: &[T]) -> Vec<f64> {
+    let mut rows = BTreeMap::<&T, usize>::new();
+    for unit in units {
+        *rows.entry(unit).or_default() += 1;
+    }
+    units.iter().map(|unit| 1.0 / rows[unit] as f64).collect()
+}
+
+/// Whether a step before the model learns from the training rows.
+fn fits_apart(node: &NodePlan) -> bool {
+    matches!(
+        node.fit_scope,
+        crate::controller::ControllerFitScope::FoldTrain
+            | crate::controller::ControllerFitScope::FullTrain
+    )
+}
+
+fn takes_no_weights(node: &NodePlan) -> DagMlError {
+    DagMlError::RuntimeValidation(format!(
+        "`{}` learns from the training rows, and its controller `{}` takes no sample weights: a unit with several rows would count several times",
+        node.node_id, node.controller_id
+    ))
 }
 
 struct ExperimentalUnitRows<'a> {
@@ -112,9 +142,10 @@ impl ExperimentalUnits {
                         .insert((unit, target), *value)
                         .is_some_and(|previous| previous != *value)
                     {
-                        return Err(DagMlError::RuntimeValidation(
-                            "independent unit has conflicting observed targets".into(),
-                        ));
+                        return Err(DagMlError::RuntimeValidation(format!(
+                            "independent unit `{unit}` has conflicting observed targets for `{}`: give one value to all its rows, or leave the units out",
+                            self.target_names[target]
+                        )));
                     }
                 }
             }
@@ -246,13 +277,10 @@ impl ExperimentalUnits {
         data_views: &BTreeMap<String, DataProviderViewSpec>,
         prediction_inputs: &BTreeMap<String, PredictionInputSpec>,
     ) -> Result<FitInfluenceTask> {
-        if !plan
-            .graph_plan
-            .graph
-            .nodes
-            .iter()
-            .any(|candidate| candidate.id == node.node_id && candidate.kind == NodeKind::Model)
-        {
+        let mut nodes = plan.graph_plan.graph.nodes.iter();
+        let is_model =
+            nodes.any(|one| one.id == node.node_id && matches!(one.kind, NodeKind::Model));
+        if !is_model && !fits_apart(node) {
             return Ok(FitInfluenceTask::default());
         }
         let positions = self.validate()?;
@@ -260,9 +288,7 @@ impl ExperimentalUnits {
             .controller_capabilities
             .contains(&ControllerCapability::SupportsSampleWeights)
         {
-            return Err(DagMlError::RuntimeValidation(
-                "experimental-unit model requires sample-weight support".into(),
-            ));
+            return Err(takes_no_weights(node));
         }
         let scope = data_views
             .values()
@@ -286,24 +312,42 @@ impl ExperimentalUnits {
                         )
                     })
                     .map(|input| &input.sample_ids)
-            })
-            .ok_or_else(|| {
-                DagMlError::RuntimeValidation(
+            });
+        let scope = match scope {
+            Some(scope) => scope,
+            // A step on the target reads no rows here: the model fits it, with its own weights.
+            None if !is_model => return Ok(FitInfluenceTask::default()),
+            None => {
+                return Err(DagMlError::RuntimeValidation(
                     "experimental-unit FIT has no authoritative training row scope".into(),
-                )
-            })?;
+                ))
+            }
+        };
+        // The controller weighs the copies of a row with their unit when it has them: see
+        // `equal_unit_weights`.
+        let originals = scope.iter().filter(|id| !is_generated_sample_id(id));
+        let scope = originals.cloned().collect::<Vec<_>>();
         let availability = prediction_availability(plan)?;
         let source = availability_source(plan, &node.node_id)?;
         let rows = ExperimentalUnitRows::new(positions, availability.as_ref());
-        let positions = self.selected_positions(&rows, node, source, scope)?;
+        // A step before the model reads no target: it learns from every row that it has.
+        let positions = if is_model {
+            self.selected_positions(&rows, node, source, &scope)?
+        } else {
+            let mut present = Vec::new();
+            for id in &scope {
+                if rows.present(source, id)? {
+                    present.push(rows.position(id)?);
+                }
+            }
+            present
+        };
         let units = positions
             .iter()
             .map(|position| self.independent_unit_ids[*position].clone())
             .collect::<Vec<_>>();
-        let mut counts = BTreeMap::<&str, usize>::new();
         let mut target_counts = BTreeMap::<(&str, usize), usize>::new();
         for (position, unit) in positions.iter().zip(&units) {
-            *counts.entry(unit).or_default() += 1;
             for (target, value) in self.target_values[*position].iter().enumerate() {
                 if value.is_some() {
                     *target_counts.entry((unit, target)).or_default() += 1;
@@ -314,19 +358,20 @@ impl ExperimentalUnits {
             requested_policy: FitInfluencePolicy::EqualSampleInfluence,
             effective_policy: FitInfluencePolicy::EqualSampleInfluence,
             mechanism: FitInfluenceMechanism::SampleWeights,
-            row_weights: units
-                .iter()
-                .map(|unit| 1.0 / counts[unit.as_str()] as f64)
-                .collect(),
+            row_weights: equal_unit_weights(&units),
             fit_sample_ids: positions
                 .iter()
                 .map(|position| self.sample_ids[*position].clone())
                 .collect(),
             independent_unit_ids: units.clone(),
-            target_names: self.target_names.clone(),
+            target_names: if is_model {
+                self.target_names.clone()
+            } else {
+                Vec::new()
+            },
             // Per-target regression fitting also needs this matrix when a
             // particular native fold/source intersection is fully observed.
-            target_row_weights: (self.task_type == "regression").then(|| {
+            target_row_weights: (is_model && self.task_type == "regression").then(|| {
                 positions
                     .iter()
                     .zip(&units)
@@ -368,8 +413,9 @@ impl ExperimentalUnits {
         let key = crate::policy::AggregationGroupingKey::RelationMetadata {
             key: "independent_unit_id".into(),
         };
+        let index = key.index(relations)?;
         for (id, unit) in self.sample_ids.iter().zip(&self.independent_unit_ids) {
-            if key.group_for_sample(relations, id)?.as_str() != unit {
+            if index.group_for_sample(id)?.as_str() != unit {
                 return Err(DagMlError::RuntimeValidation(
                     "relation independent units differ from the signed training descriptor".into(),
                 ));
@@ -392,8 +438,9 @@ impl ExperimentalUnits {
             .iter()
             .map(String::as_str)
             .collect::<BTreeSet<_>>();
+        let index = key.index(&cohort.relations)?;
         for id in &cohort.physical_sample_ids {
-            let unit = key.group_for_sample(&cohort.relations, id)?;
+            let unit = index.group_for_sample(id)?;
             if train.contains(unit.as_str()) {
                 return Err(DagMlError::RuntimeValidation(
                     "independent unit leaks between Train and external Test".into(),
@@ -475,13 +522,7 @@ impl ExecutionPlan {
             ));
         }
         if let Some(folds) = &self.fold_set {
-            if folds.sample_ids.iter().collect::<BTreeSet<_>>()
-                != units.sample_ids.iter().collect::<BTreeSet<_>>()
-            {
-                return Err(DagMlError::RuntimeValidation(
-                    "experimental-unit universe differs from FoldSet".into(),
-                ));
-            }
+            // The search of one fold has the rows of this fold only.
             units.validate_fold_set(&rows, folds)?;
         }
         let nested = nested_stacking_campaign_plans(self)?;
@@ -496,12 +537,12 @@ impl ExecutionPlan {
         for graph_node in &self.graph_plan.graph.nodes {
             let node = &self.node_plans[&graph_node.id];
             if graph_node.kind != NodeKind::Model {
-                if matches!(
-                    node.fit_scope,
-                    crate::controller::ControllerFitScope::FoldTrain
-                        | crate::controller::ControllerFitScope::FullTrain
-                ) {
-                    return Err(DagMlError::RuntimeValidation("independent-unit profile requires weighted preprocessing inside the model owner; separate fitting nodes are unsupported".into()));
+                if fits_apart(node)
+                    && !node
+                        .controller_capabilities
+                        .contains(&ControllerCapability::SupportsSampleWeights)
+                {
+                    return Err(takes_no_weights(node));
                 }
                 continue;
             }
@@ -522,10 +563,7 @@ impl ExecutionPlan {
                 .controller_capabilities
                 .contains(&ControllerCapability::SupportsSampleWeights)
             {
-                return Err(DagMlError::RuntimeValidation(format!(
-                    "model `{}` cannot honor independent-unit sample weights",
-                    node.node_id
-                )));
+                return Err(takes_no_weights(node));
             }
             if node.shape_plan.as_ref().is_some_and(|shape| {
                 shape.aggregation_policy.grouping_key.is_some()
