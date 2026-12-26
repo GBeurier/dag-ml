@@ -33,6 +33,7 @@ fn portable_artifact_bundle(plan: &ExecutionPlan) -> crate::bundle::ExecutionBun
             training_loss_fingerprint: model_plan.training_loss_fingerprint(Phase::Refit).unwrap(),
             data_requirement_keys: vec!["model:base.x".to_string()],
             prediction_requirement_keys: Vec::new(),
+            fold_id: None,
         }],
     )
     .unwrap()

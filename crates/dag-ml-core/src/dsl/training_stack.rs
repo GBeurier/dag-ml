@@ -14,6 +14,7 @@ use crate::runtime::{
     nested_campaigns, NESTED_STACKING_EXECUTION_METADATA_KEY as EXECUTION,
     NESTED_STACKING_EXECUTION_V1, STACKING_ORIGINAL_FEATURES_METADATA_KEY as FEATURES,
     STACKING_REFIT_OOF_METADATA_KEY as REFIT_RULE, STACKING_REFIT_OUTER_OR_INNER_V1,
+    TEST_AGGREGATION, TEST_METRIC,
 };
 use crate::ValidationOperand;
 
@@ -391,6 +392,14 @@ impl<'a> StackLowering<'a> {
             let projection = "binary_second_multiclass_first";
             rules.insert("stacking_column_projection".into(), projection.into());
         }
+        // Without this rule, the final model reads the final models for new rows.
+        if let Some(rule) = step.metadata.get(TEST_AGGREGATION) {
+            rules.insert(TEST_AGGREGATION.into(), rule.clone());
+            if rule != "mean" {
+                let metric = default_metric(self.data.task).name();
+                rules.insert(TEST_METRIC.into(), metric.into());
+            }
+        }
         // Each fold predicts the test rows too, with its own branch models.
         if self.data.envelope.predict_cohort.is_some() {
             rules.insert("stacking_fold_test_capture".into(), true.into());
@@ -501,10 +510,13 @@ fn read_features_beside(steps: &mut [PipelineDslStep], path: &str) -> Result<()>
             return refused("on_missing", "a missing prediction is always an error");
         }
         merge.merge_mode = "features".into();
+        let mut model = merge_model_of(model);
+        let rule = merge.metadata.remove_entry(TEST_AGGREGATION);
+        model.metadata.extend(rule);
         after[0] = PipelineDslStep::MergeModel(PipelineDslMergeModelStep {
             selectors: std::mem::take(&mut merge.selectors),
             include_original_data: true,
-            ..merge_model_of(model)
+            ..model
         });
     }
     Ok(())

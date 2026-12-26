@@ -459,6 +459,7 @@ pub(super) fn fit_influence_validation_task(fit_influence: FitInfluenceTask) -> 
         terminal_data_outputs: Vec::new(),
         terminal_procedures: Vec::new(),
         warm_start_fold: None,
+        keep_fold_model: false,
         seed: Some(7),
     }
 }
@@ -1660,6 +1661,7 @@ fn node_result_validation_rejects_external_conformance_mismatches() {
         terminal_data_outputs: Vec::new(),
         terminal_procedures: Vec::new(),
         warm_start_fold: None,
+        keep_fold_model: false,
     };
     let controller = MockController {
         id: node_plan.controller_id.clone(),
@@ -2135,6 +2137,7 @@ fn node_result_validation_checks_shape_fingerprints_and_feature_deltas() {
         terminal_data_outputs: Vec::new(),
         terminal_procedures: Vec::new(),
         warm_start_fold: None,
+        keep_fold_model: false,
     };
     let controller = MockController {
         id: node_plan.controller_id.clone(),
@@ -2234,6 +2237,7 @@ fn node_result_validation_rejects_bad_artifact_handles() {
         terminal_data_outputs: Vec::new(),
         terminal_procedures: Vec::new(),
         warm_start_fold: None,
+        keep_fold_model: false,
     };
     let controller = MockController {
         id: node_plan.controller_id.clone(),
@@ -2490,6 +2494,7 @@ fn node_result_validation_rejects_predictions_outside_validation_view() {
         terminal_data_outputs: Vec::new(),
         terminal_procedures: Vec::new(),
         warm_start_fold: None,
+        keep_fold_model: false,
     };
     let result = NodeResult {
         schema_version: None,
@@ -2625,6 +2630,7 @@ fn node_result_validation_rejects_aggregated_units_outside_validation_view() {
         terminal_data_outputs: Vec::new(),
         terminal_procedures: Vec::new(),
         warm_start_fold: None,
+        keep_fold_model: false,
     };
     let aggregated_block = |sample: &str| AggregatedPredictionBlock {
         prediction_id: Some("pred:agg".to_string()),
@@ -2778,6 +2784,7 @@ fn controller_emitted_aggregated_block_must_match_policy_level() {
         terminal_data_outputs: Vec::new(),
         terminal_procedures: Vec::new(),
         warm_start_fold: None,
+        keep_fold_model: false,
     };
     let controllers = RuntimeControllerRegistry::new();
     let resources = PhaseScopeResources {

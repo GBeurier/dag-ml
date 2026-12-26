@@ -86,7 +86,7 @@
     },
     {
       "path": "docs/contracts/node_task.schema.json",
-      "sha256": "5770d2dbb91327b938f113b0f4df86d550b99c87770c8f6cc1ee2d5c2e40ab87",
+      "sha256": "766a91209316434edf3b4b0d15448669950f17dd629e0adc6eca6895a7745965",
       "kind": "schema_dependency"
     },
     {
@@ -185,5 +185,5 @@
   "runtime_only_negative_cases": [
     "provider_result_non_finite"
   ],
-  "pack_checksum": "c81ad4086b4993008dd3d72e7a37f9d539f165cd4f196f7dfc509709347c6800"
+  "pack_checksum": "22a30c9b89aa9f215c66964ac8eb9e5cb38d8aa93903396d7f6f58fa6622c1e5"
 }

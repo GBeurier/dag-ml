@@ -28,7 +28,8 @@ pub struct PortableRefitExecutionBundleV3 {
     pub effective_plan_fingerprint: String,
     pub selected_variant_id: VariantId,
     pub refit_artifacts: Vec<RefitArtifactRecord>,
-    pub raw_artifact_payloads: BTreeMap<ArtifactId, Vec<u8>>,
+    #[serde(default, skip_serializing_if = "crate::state_bytes::leaves_out")]
+    pub raw_artifact_payloads: FittedStates,
     pub bundle_fingerprint: String,
 }
 
@@ -46,12 +47,19 @@ impl PortableRefitExecutionBundleV3 {
         recipe: &PortableRefitRecipe,
         effective_plan: &ExecutionPlan,
     ) -> Result<()> {
-        if self.schema_version != PORTABLE_REFIT_EXECUTION_BUNDLE_V3_SCHEMA_VERSION {
+        let readable = MIN_READABLE_PORTABLE_REFIT_EXECUTION_BUNDLE_V3_SCHEMA_VERSION
+            ..=PORTABLE_REFIT_EXECUTION_BUNDLE_V3_SCHEMA_VERSION;
+        if !readable.contains(&self.schema_version) {
             return contract_error(format!(
                 "portable refit execution bundle V3 has unsupported schema_version {}; expected {}",
                 self.schema_version, PORTABLE_REFIT_EXECUTION_BUNDLE_V3_SCHEMA_VERSION
             ));
         }
+        crate::state_bytes::check_form(
+            &self.raw_artifact_payloads,
+            self.schema_version < PORTABLE_REFIT_EXECUTION_BUNDLE_V3_SCHEMA_VERSION,
+            "portable refit execution bundle V3",
+        )?;
         BundleId::new(self.bundle_id.as_str().to_string()).map_err(|error| {
             DagMlError::RuntimeValidation(format!(
                 "portable refit execution bundle id is not portable: {error}"
@@ -169,21 +177,7 @@ impl PortableRefitExecutionBundleV3 {
                         record.artifact.id
                     ))
                 })?;
-            if payload.is_empty() {
-                return contract_error(format!(
-                    "portable refit artifact `{}` has an empty raw payload",
-                    record.artifact.id
-                ));
-            }
-            if record.artifact.size_bytes != Some(payload.len() as u64)
-                || record.artifact.content_fingerprint.as_deref()
-                    != Some(format!("{:x}", Sha256::digest(payload)).as_str())
-            {
-                return contract_error(format!(
-                    "portable refit artifact `{}` raw payload does not match its durable descriptor",
-                    record.artifact.id
-                ));
-            }
+            crate::state_bytes::check_state(&record.artifact, payload)?;
         }
         if self.bundle_fingerprint != self.compute_fingerprint()? {
             return contract_error(
@@ -213,7 +207,9 @@ impl PortableRefitExecutionBundleV3 {
             Vec::new(),
             Vec::new(),
         )?;
-        bundle.raw_artifact_payloads = self.raw_artifact_payloads.clone();
+        let states = self.raw_artifact_payloads.iter();
+        let states = states.map(|(id, state)| (id.clone(), state.in_base64()));
+        bundle.raw_artifact_payloads = states.collect();
         // Validate the concrete runtime projection against the V3 plan.  This
         // is an execution-only conversion; it cannot serialize the result.
         bundle.validate_against_plan(effective_plan)?;
@@ -441,19 +437,27 @@ impl PortableRefitPackageV3 {
     }
 
     pub fn from_json(json: &str) -> Result<Self> {
-        let raw_fingerprint = parse_typed_json(json)
-            .map_err(|error| {
-                DagMlError::RuntimeValidation(format!(
-                    "portable refit package V3 is not strict TCV1 JSON: {error}"
-                ))
-            })?
+        Self::from_json_beside(json, &StatesBeside::new())
+    }
+
+    /// [`Self::from_json`] of a text whose fitted states stand beside it.
+    pub fn from_json_beside(json: &str, states: &StatesBeside) -> Result<Self> {
+        let typed = parse_typed_json(json).map_err(|error| {
+            DagMlError::RuntimeValidation(format!(
+                "portable refit package V3 is not strict TCV1 JSON: {error}"
+            ))
+        })?;
+        let raw_fingerprint = signed_form(typed, &["outcome", "execution_bundle"])
             .fingerprint_without("package_fingerprint")
             .map_err(|error| {
                 DagMlError::RuntimeValidation(format!(
                     "portable refit package V3 fingerprint preimage is invalid: {error}"
                 ))
             })?;
-        let package: Self = serde_json::from_str(json)?;
+        let mut package: Self = serde_json::from_str(json)?;
+        let bundle = &mut package.outcome.execution_bundle;
+        let artifacts = bundle.refit_artifacts.iter().map(|record| &record.artifact);
+        crate::state_bytes::attach(&mut bundle.raw_artifact_payloads, artifacts, states);
         if package.package_fingerprint != raw_fingerprint {
             return contract_error(
                 "portable refit package V3 fingerprint does not match original TCV1 JSON"
@@ -630,7 +634,7 @@ pub struct PortableFullRefitExecution {
     /// after the refit phase.  A future Package/Archive V3 writer consumes
     /// this map atomically with `refit_artifacts`; it must never ask a source
     /// controller to re-export an artifact after the execution has ended.
-    pub raw_artifact_payloads: BTreeMap<ArtifactId, Vec<u8>>,
+    pub raw_artifact_payloads: FittedStates,
 }
 
 /// Derive the only execution plan a V3 full REFIT may use for a new cohort.
@@ -712,6 +716,7 @@ pub fn validate_portable_refit_target_plan(
 ) -> Result<()> {
     recipe.validate()?;
     plan.validate()?;
+    crate::runtime::refuse_fold_models(plan)?;
     let selected_variant = plan
         .variants
         .iter()

@@ -1133,7 +1133,10 @@ impl RuntimeController for JsRuntimeController {
         self.invoke_contract(task, "split controller result")
     }
 
-    fn export_artifact_payload(&self, artifact_id: &ArtifactId) -> CoreResult<Option<Vec<u8>>> {
+    fn export_artifact_payload(
+        &self,
+        artifact_id: &ArtifactId,
+    ) -> CoreResult<Option<dag_ml_core::StateBytes>> {
         let task = PortableArtifactBridgeTask::ExportArtifactPayload {
             schema_version: PORTABLE_ARTIFACT_BRIDGE_SCHEMA_VERSION,
             artifact_id: artifact_id.clone(),
@@ -1142,7 +1145,7 @@ impl RuntimeController for JsRuntimeController {
             PortableArtifactBridgeResult::ExportedArtifactPayload {
                 schema_version: 1,
                 payload,
-            } if !payload.is_empty() => Ok(Some(payload)),
+            } if !payload.is_empty() => Ok(Some(payload.into())),
             _ => Err(CoreDagMlError::RuntimeValidation(
                 "JS controller returned invalid portable artifact export response".into(),
             )),
@@ -1152,7 +1155,7 @@ impl RuntimeController for JsRuntimeController {
     fn hydrate_artifact_payload(
         &self,
         request: &ArtifactMaterializationRequest,
-        payload: &[u8],
+        payload: &dag_ml_core::StateBytes,
     ) -> CoreResult<HandleRef> {
         let task = PortableArtifactBridgeTask::HydrateArtifactPayload {
             schema_version: PORTABLE_ARTIFACT_BRIDGE_SCHEMA_VERSION,

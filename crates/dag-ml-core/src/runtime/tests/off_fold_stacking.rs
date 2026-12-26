@@ -223,7 +223,7 @@ fn stacking_best_fold_refit_reads_selected_cv_test_block() {
         .find(|node| node.id.as_str() == "model:meta")
         .unwrap();
     meta.metadata
-        .insert("stacking_test_aggregation".to_string(), json!("best"));
+        .insert("stacking_test_aggregation".to_string(), json!("best_fold"));
     meta.metadata
         .insert("stacking_test_metric".to_string(), json!("rmse"));
     let mut ctx = RunContext::new(RunId::new("run:stack.best.fold").unwrap(), Some(11));
@@ -285,7 +285,10 @@ fn stacking_best_fold_refit_reads_selected_cv_test_block() {
         .find(|node| node.id.as_str() == "model:meta")
         .unwrap()
         .metadata
-        .insert("stacking_test_aggregation".to_string(), json!("weighted"));
+        .insert(
+            "stacking_test_aggregation".to_string(),
+            json!("weighted_mean"),
+        );
     let weighted = collect_off_fold_prediction_input(
         &plan,
         &plan.graph_plan.graph.edges[0],
@@ -306,6 +309,28 @@ fn stacking_best_fold_refit_reads_selected_cv_test_block() {
         "weighted feature was {}",
         weighted.spec.values[0][0]
     );
+    let nodes = &mut plan.graph_plan.graph.nodes;
+    let meta = nodes
+        .iter_mut()
+        .find(|node| node.id.as_str() == "model:meta");
+    let meta = &mut meta.unwrap().metadata;
+    meta.insert("stacking_test_aggregation".to_string(), json!("mean"));
+    let mut scope = PhaseScope {
+        phase: Phase::Refit,
+        variant_id: None,
+        variant: None,
+        fold_id: None,
+        seed_root: None,
+    };
+    let edge = &plan.graph_plan.graph.edges[0];
+    let mean = collect_off_fold_prediction_input(&plan, edge, &ctx, &scope);
+    let mean = mean.unwrap().unwrap().spec.values[0][0];
+    assert!((mean - 0.3).abs() < 1e-12, "mean feature was {mean}");
+    // The final model never stands in for the models of the folds.
+    scope.phase = Phase::Predict;
+    let refused = collect_off_fold_prediction_input(&plan, edge, &ctx, &scope);
+    let refused = refused.err().unwrap().to_string();
+    assert!(refused.contains("has none of them"), "{refused}");
 }
 
 #[test]

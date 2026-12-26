@@ -24,6 +24,28 @@ scikit-learn, or the definitions of nirs4all 1.10 for `bias`, `sep`, `rpd`, `con
 - A step that holds only `_comment` or `name` is refused by this name.
 - A join of the views of one source before its model had an ID with refused characters.
 
+### Fitted states as bytes
+
+A fitted state stays bytes from the controller that exports it to the one that reads it:
+`StateBytes` shares one memory between the outcome, the package and the replay, and computes its
+SHA-256 once. `export_artifact_payload` returns it and `hydrate_artifact_payload` receives it. In
+JSON a state is base64 instead of a list of numbers, so the execution bundle is version 3, the
+initial refit package version 2 and the bundle of a target refit version 4. The signed content of
+these contracts leaves the bytes out, because the signed record of each state has its SHA-256
+and its size. `without_states` writes a contract without them, for a host that keeps the bytes
+beside its JSON, and `from_json_beside` reads it. The roots of the facets of an archive do not
+repeat the states, which are its binary members. Bundles of version 2 and their archives are
+still read, and keep their fingerprints.
+
+### New rows read by the models of the folds
+
+With `"test_aggregation"` in its merge, a stack reads new rows with the base models of the folds:
+`mean`, `weighted_mean` by their validation scores, or `best_fold`. Without the key, it reads them
+with the base models fitted on all the training rows, as before. The scores of the
+cross-validation do not change. The bundle has the models that the rule reads, and their records
+have a `fold_id`, which the list of the state members of an archive repeats. `NodeTask` has
+`keep_fold_model` in FIT_CV when the controller must return its fitted state. A fit without folds
+refuses the key.
 ### Missing values
 
 A cell of the features can be NaN, which is a missing value: numeric views, the rows of a
@@ -108,10 +130,12 @@ inside a choice or a branch.
 
 ### Charts of a recipe
 
-`DslTrainingRecipe::charts` lists the chart steps, such as `chart_2d`, `fold_chart` or
-`fold_<column>`: the chart, and the metadata column of its colours. They show the rows of the
-dataset, so a chart after a step that changes them is refused. `without_charts` gives the
-recipe to train. `recipe_keywords` lists these words.
+`DslTrainingRecipe::charts` lists the chart steps, such as `chart_2d`, `fold_chart`,
+`exclusion_chart` or `fold_<column>`: the chart, the metadata column of its colours, and whether it
+shows the rows that `exclude` removed. A chart can stand after any step.
+`compile_training_request_with_charts` gives, for each pipeline of the request, the nodes whose
+output each chart shows and the nodes before it. `without_charts` gives the recipe to train, whose
+request is the one without charts.
 
 ### Names and rows of a search
 

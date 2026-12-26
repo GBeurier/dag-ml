@@ -74,7 +74,7 @@ rep_to_sources | step | supported | Put the repetitions of a sample side by side
 rep_to_pp | step | supported | Put the repetitions of a sample side by side, each as a view of its source.
 auto_transfer_preproc | step | supported | Choose the steps that bring the test rows, of another instrument, close to the training rows. The host replaces it by these steps before the training.
 chart | step | supported | Draw, with a controller of the host.
-chart_2d | step | supported | Draw the spectra. Write the charts before the steps that change what they show.
+chart_2d | step | supported | Draw the spectra that the next step receives in the final fit.
 2d_chart | step | alias | Same as `chart_2d`.
 chart_3d | step | supported | Draw the spectra in three dimensions, by the target.
 3d_chart | step | alias | Same as `chart_3d`.
@@ -82,6 +82,15 @@ fold_chart | step | supported | Draw the folds. `fold_` and the name of a metada
 chart_fold | step | alias | Same as `fold_chart`.
 y_chart | step | supported | Draw the target.
 chart_y | step | alias | Same as `y_chart`.
+spectral_distribution | step | supported | Draw the range, the quartiles and the mean of the spectra of the training, validation and test rows.
+spectra_dist | step | alias | Same as `spectral_distribution`.
+spectra_envelope | step | alias | Same as `spectral_distribution`.
+augment_chart | step | supported | Draw the copies of the training rows over their originals.
+augmentation_chart | step | alias | Same as `augment_chart`.
+augment_details_chart | step | supported | Draw the copies of each operator apart.
+augmentation_details_chart | step | alias | Same as `augment_details_chart`.
+exclusion_chart | step | supported | Draw the rows that `exclude` removes among the others, on two principal components.
+chart_exclusion | step | alias | Same as `exclusion_chart`.
 step | step | supported | Hold a named step, with `name` beside it.
 kind | step | supported | The kind of a step in the canonical form.
 data_generation | step | plan | Create rows with a controller of the host.

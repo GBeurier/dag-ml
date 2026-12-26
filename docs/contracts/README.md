@@ -490,7 +490,9 @@ emitted producer must have lineage for the replay phase, and its outcome
 fingerprint uses the same omit-self TCV1 rule. `execution_bundle.schema.json`
 and `prediction_cache_payload_set.schema.json` publish the existing Rust wire
 shapes used inside these outcomes; Rust bundle/replay validation remains the
-runtime authority. The positive refit fixture embeds both branch-to-meta OOF
+runtime authority. `execution_bundle.v3.schema.json` is the bundle whose
+`raw_artifact_payloads` hold each state as base64; the fingerprints leave these
+texts out. The positive refit fixture embeds both branch-to-meta OOF
 requirements, their cache records and the matching portable payload set; the
 no-refit fixture preserves the same complete OOF cache because replaying `REFIT`
 must not discard the fold predictions that justified selection. Requirement,

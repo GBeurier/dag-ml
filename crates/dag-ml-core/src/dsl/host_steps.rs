@@ -221,7 +221,11 @@ impl DslTrainingRecipe {
         };
         let chosen = chosen.iter().map(TemplateValue::deserialize);
         let chosen = chosen.collect::<std::result::Result<Vec<_>, _>>()?;
+        let added = chosen.len();
         steps.splice(place..=place, chosen);
+        for chart in self.charts.iter_mut().filter(|chart| chart.before > place) {
+            chart.before = chart.before - 1 + added;
+        }
         Ok(self)
     }
 

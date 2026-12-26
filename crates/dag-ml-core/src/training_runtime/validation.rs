@@ -1,5 +1,5 @@
 fn tcv1_fingerprint<T: Serialize + ?Sized>(value: &T, label: &str) -> Result<String> {
-    let json = serde_json::to_string(value)?;
+    let json = without_states(|| serde_json::to_string(value))?;
     parse_typed_json(&json)
         .map_err(|error| {
             DagMlError::CampaignValidation(format!("{label} is not valid TCV1: {error}"))
@@ -11,7 +11,7 @@ fn tcv1_fingerprint<T: Serialize + ?Sized>(value: &T, label: &str) -> Result<Str
 }
 
 fn tcv1_fingerprint_without<T: Serialize>(value: &T, field: &str, label: &str) -> Result<String> {
-    let json = serde_json::to_string(value)?;
+    let json = without_states(|| serde_json::to_string(value))?;
     parse_typed_json(&json)
         .map_err(|error| {
             DagMlError::CampaignValidation(format!("{label} is not valid TCV1: {error}"))

@@ -216,10 +216,19 @@ pub struct NodeTask {
     /// variant have it: the first keeps its fitted state, the second starts from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warm_start_fold: Option<FoldId>,
+    /// A FIT_CV task whose fitted state the predictor keeps, because a stack reads the models of
+    /// the folds for new rows. The controller returns its artifacts as in REFIT.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_fold_model: bool,
     pub seed: Option<u64>,
 }
 
 impl NodeTask {
+    /// Whether the result of this task has the fitted state of the model.
+    pub fn stores_model(&self) -> bool {
+        self.phase == Phase::Refit || self.keep_fold_model
+    }
+
     /// Preserve the mock controllers' validation identity order. Their
     /// synthetic fallback is only for mock tasks without validation data.
     #[doc(hidden)]

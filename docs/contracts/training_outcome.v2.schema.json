@@ -121,7 +121,10 @@
       "$ref": "https://github.com/GBeurier/dag-ml/schemas/training_influence_manifest.v1.schema.json"
     },
     "execution_bundle": {
-      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json"
+      "oneOf": [
+        { "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json" },
+        { "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v3.schema.json" }
+      ]
     },
     "native_hpo_resume_state": {
       "anyOf": [

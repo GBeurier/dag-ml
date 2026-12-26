@@ -42,7 +42,7 @@ fn replace_proof(export: &mut ArtifactFacetExport, id: &str, proof: ValidatedOwn
     if let ArtifactFacetStorage::Embedded { root_member, .. } = &artifact.storage {
         export
             .members
-            .insert(root_member.clone(), proof.original_bytes().to_vec());
+            .insert(root_member.clone(), proof.original_bytes().to_vec().into());
     } else {
         artifact.storage = ArtifactFacetStorage::Reference {
             root_sha256: Some(proof.raw_sha256().into()),
@@ -572,14 +572,11 @@ fn initial_refit_builder_has_no_parent_or_scores_and_rejects_mutated_identity() 
 #[test]
 fn exact_member_map_refuses_mutated_or_extra_physical_bytes() {
     let mut export = export();
-    export
-        .members
-        .get_mut("dagml/result.json")
-        .unwrap()
-        .push(b' ');
+    let root = export.members.get_mut("dagml/result.json").unwrap();
+    *root = [&**root, b" "].concat().into();
     assert!(export.validate().is_err());
     let mut export = self::export();
-    export.members.insert("unowned.bin".into(), vec![1]);
+    export.members.insert("unowned.bin".into(), vec![1].into());
     assert!(export.validate().is_err());
 }
 

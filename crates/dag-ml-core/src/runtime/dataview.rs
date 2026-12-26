@@ -1346,7 +1346,7 @@ pub trait RuntimeController: Send + Sync {
     /// Export a raw, portable artifact payload after REFIT.  The scheduler
     /// immediately transfers this into the durable bundle; implementations
     /// must not rely on the returned handle surviving a process boundary.
-    fn export_artifact_payload(&self, _artifact_id: &ArtifactId) -> Result<Option<Vec<u8>>> {
+    fn export_artifact_payload(&self, _artifact_id: &ArtifactId) -> Result<Option<StateBytes>> {
         Ok(None)
     }
 
@@ -1368,7 +1368,7 @@ pub trait RuntimeController: Send + Sync {
     fn hydrate_artifact_payload(
         &self,
         _request: &ArtifactMaterializationRequest,
-        _payload: &[u8],
+        _payload: &StateBytes,
     ) -> Result<HandleRef> {
         Err(DagMlError::RuntimeValidation(format!(
             "runtime controller `{}` cannot hydrate a raw portable artifact payload",

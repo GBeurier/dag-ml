@@ -2406,6 +2406,7 @@ fn node_task_result_fixture() -> (NodeTask, NodeResult) {
         terminal_data_outputs: Vec::new(),
         terminal_procedures: Vec::new(),
         warm_start_fold: None,
+        keep_fold_model: false,
     };
     let result = NodeResult {
         schema_version: None,
@@ -2675,6 +2676,7 @@ fn write_dag_ml_data_provider_bundle(workspace: &Path, path: &Path) {
         training_loss_fingerprint: None,
         data_requirement_keys: vec!["model:base.x".to_string()],
         prediction_requirement_keys: Vec::new(),
+        fold_id: None,
     };
     let bundle = build_execution_bundle(
         BundleId::new("bundle:cli.demo").expect("valid bundle id"),

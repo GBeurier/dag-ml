@@ -104,6 +104,10 @@
       "type": "string",
       "minLength": 1
     },
+    "keep_fold_model": {
+      "description": "A FIT_CV task whose fitted state the predictor keeps, because `test_aggregation` of a stack reads the models of the folds for new rows. The controller returns its artifacts as in REFIT. Omitted when false.",
+      "type": "boolean"
+    },
     "terminal_procedures": {
       "description": "Terminal generic procedures a model or chart task must run once on the rows of their declared Data port and return in NodeResult.procedure_results. Present only in REFIT and PREDICT when an initial full-refit capture or replay selects them; omitted when empty.",
       "type": "array",
