@@ -947,9 +947,9 @@ fn admit_data(data: &TrainingDataFacts) -> Result<Vec<SampleId>> {
             "sample_classes must give the class of every training sample, and of no other",
         ));
     }
-    if seen.len() < 4 {
+    if seen.len() < 2 {
         return Err(invalid(format!(
-            "training needs at least four samples, got {}",
+            "training needs two samples, one to learn from and one to validate, got {}",
             seen.len()
         )));
     }
@@ -2201,7 +2201,7 @@ fn bind_split_controller(
         return Err(unsupported(
             "dsl",
             "split",
-            "one splitter makes the folds of all the models. A recipe can have another one before it, which chooses the test rows: write both before the models, and no third one",
+            "one splitter makes the folds of all the models. A recipe can have another one before it, which chooses the test rows: write both before the models, and no third one. To compare models on other folds, give one recipe for each splitter",
         ));
     }
     let node = NodeSpec {
@@ -2216,9 +2216,13 @@ fn bind_split_controller(
         metadata: BTreeMap::new(),
         seed_label: None,
     };
-    let manifest = registry
-        .resolve_for_node(&node)
-        .map_err(|error| refuse("dsl", "split", error.to_string()))?;
+    let manifest = registry.resolve_for_node(&node).map_err(|_| {
+        refuse(
+            "dsl",
+            "split",
+            format!("no registered splitter has the name `{reference}`"),
+        )
+    })?;
     if let Some(id) = registered_reference(registry, &reference) {
         split.params.remove(key);
         bind_method_id(&mut split.params, id, "dsl.split")?;
