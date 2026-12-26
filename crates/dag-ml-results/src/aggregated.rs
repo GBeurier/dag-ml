@@ -148,6 +148,8 @@ impl AggregationUnits {
                 validated.len()
             ));
         }
+        // The final model learns from the validation rows too.
+        trained.extend(validated);
         let tested = units(&mut tested.into_iter());
         let shared = tested.intersection(&trained).count();
         if shared > 0 {
@@ -405,6 +407,10 @@ mod tests {
         assert!(found[1]
             .starts_with("1 of 2 units of `leaf` have rows in the training and in the test"));
         assert_eq!(found.len(), 2);
+        // The validation rows of a holdout train the final model.
+        let found = told(["b0", "b1"], ["a0"], ["a1", "a2"]);
+        assert!(found[0].contains("in the training and in the test rows"));
+        assert_eq!(found.len(), 1);
     }
 
     #[test]
