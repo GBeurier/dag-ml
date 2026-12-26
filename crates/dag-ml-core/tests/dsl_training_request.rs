@@ -5792,14 +5792,16 @@ fn predictable(run: &Run) -> BTreeMap<SampleId, f64> {
 }
 
 /// Rows 0 and 4 are all those of `Lot é` and are held out together, so no fold can predict
-/// them. The other rows give the score, and the group has its final model.
+/// them.
+const LOST: [FoldRows; 2] = [
+    (&[1, 3, 5, 7], &[0, 2, 4, 6]),
+    (&[0, 2, 4, 6], &[1, 3, 5, 7]),
+];
+
+/// The other rows give the score, and the group has its final model.
 #[test]
 fn a_group_that_no_fold_can_predict_keeps_its_final_model() {
-    let folds: [FoldRows; 2] = [
-        (&[1, 3, 5, 7], &[0, 2, 4, 6]),
-        (&[0, 2, 4, 6], &[1, 3, 5, 7]),
-    ];
-    let facts = site_folds(&folds, SITES);
+    let facts = site_folds(&LOST, SITES);
     let run = train(compile_sites(&group_models(""), &facts).unwrap(), &facts);
     let expected = predictable(&run);
     assert_eq!(expected.len(), 6);
