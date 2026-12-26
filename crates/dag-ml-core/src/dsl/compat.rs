@@ -1822,7 +1822,6 @@ impl CompatDslLowerer {
                 }
             }
             if keyword == "model" {
-                refuse_refit_params(object, path)?;
                 for (key, value) in model_sibling_params(object, attachment.is_some()) {
                     // The model must not keep another value of the same parameter.
                     if let Some(own) = operator
@@ -1884,6 +1883,9 @@ impl CompatDslLowerer {
                 DSL_MINIMAL_OPERATOR_ALIAS.to_string(),
                 serde_json::Value::Bool(true),
             );
+        }
+        if let Some(object) = object.filter(|_| keyword == "model") {
+            read_refit_params(object, &mut step.metadata, path)?;
         }
         if let Some(policy) = object.and_then(|object| object.get("policy")) {
             step.metadata
@@ -2260,6 +2262,9 @@ fn warn_unread_operator_keys(
     consumed.extend(compat_wrapper_param_keys(keyword));
     if let Some(attachment) = attachment {
         consumed.extend(&attachment.consumed_keys);
+    }
+    if keyword == "model" {
+        consumed.push("refit_params");
     }
     if keyword == "model" && object.contains_key("model") {
         if object.contains_key("class") {

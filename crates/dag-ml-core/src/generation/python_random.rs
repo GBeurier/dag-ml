@@ -44,6 +44,27 @@ impl PythonRandom {
         }
     }
 
+    /// `numpy.random.RandomState(seed).permutation(n)`, which scikit-learn shuffles with.
+    pub(crate) fn numpy_permutation(seed: u32, n: usize) -> Vec<usize> {
+        let mut stream = Self {
+            state: state_from_word(seed),
+            position: STATE_WORDS,
+            cached_gauss: None,
+        };
+        let mut order = (0..n).collect::<Vec<_>>();
+        for last in (1..n).rev() {
+            let mask = u32::MAX >> (last as u32).leading_zeros();
+            let drawn = loop {
+                let drawn = (stream.next_word() & mask) as usize;
+                if drawn <= last {
+                    break drawn;
+                }
+            };
+            order.swap(last, drawn);
+        }
+        order
+    }
+
     /// `Random.random()`: a 53-bit value in `[0, 1)`.
     pub(crate) fn random(&mut self) -> f64 {
         let high = u64::from(self.next_word() >> 5);
@@ -340,6 +361,16 @@ mod tests {
             assert_eq!(rng.sample_indices(population, expected.len()), expected);
             assert_eq!(rng.random(), next, "draw after population {population}");
         }
+    }
+
+    #[test]
+    fn permutations_match_numpy() {
+        // `np.random.RandomState(seed).permutation(count)`.
+        let seven = [
+            1, 17, 2, 5, 11, 0, 18, 6, 13, 19, 10, 14, 8, 16, 9, 12, 7, 3, 4, 15,
+        ];
+        assert_eq!(PythonRandom::numpy_permutation(7, 20), seven);
+        assert_eq!(PythonRandom::numpy_permutation(42, 5), [1, 4, 2, 0, 3]);
     }
 
     #[test]

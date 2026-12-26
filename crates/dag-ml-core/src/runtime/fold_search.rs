@@ -1,9 +1,10 @@
 //! The search of `finetune_params`: one for the training rows of each outer fold
 //! and one for the final model. The host supplies one optimiser for each search.
 
-use super::structure_search::{run_trials, search_request};
+use super::grid_search::GridProposals;
+use super::structure_search::{run_trials, search_request, StepChoices};
 use super::*;
-use crate::dsl::MODEL_PATH_PREFIX;
+use crate::dsl::searched_name;
 use crate::dsl::{refusal_detail, refuse_finetune, DslFinetuneOptions, DslTuningOptions};
 use crate::generation::variant_from_choices;
 use crate::plan::RefitScope;
@@ -27,6 +28,9 @@ pub struct FoldSearch {
     pub params: BTreeMap<String, serde_json::Value>,
     /// Mean, or best, of the scores of the inner folds.
     pub score: f64,
+    /// Engine, sampler, pruner and seed of the search.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub optimizer: BTreeMap<String, serde_json::Value>,
     /// Empty for a final model that takes the parameters of its one holdout fold.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trials: Vec<VariantRecord>,
@@ -51,6 +55,8 @@ pub(crate) struct FoldSearches<'a, 'o> {
     provider: &'a dyn RuntimeDataProvider,
     /// The inner folds of each outer fold.
     inner: Vec<(FoldId, FoldSet)>,
+    /// The one fold of the search of the final model. Absent: the outer folds.
+    last: Option<FoldSet>,
     done: BTreeMap<VariantId, Vec<FoldSearch>>,
     pub(crate) warnings: Vec<String>,
 }
@@ -64,7 +70,7 @@ impl<'a, 'o> FoldSearches<'a, 'o> {
         provider: &'a dyn RuntimeDataProvider,
         optimizer: Option<&'a mut ScopeOptimizer<'o>>,
     ) -> Result<Option<Self>> {
-        let Some((node, _)) = DslFinetuneOptions::of_graph(&request.graph)? else {
+        let Some((node, options)) = DslFinetuneOptions::of_graph(&request.graph)? else {
             return Ok(None);
         };
         let refuse = |detail: String| refuse_finetune(node.as_str(), detail);
@@ -73,16 +79,29 @@ impl<'a, 'o> FoldSearches<'a, 'o> {
         let split = request.campaign.split_invocation.as_ref();
         let folds = split.and_then(|split| split.fold_set.as_ref());
         let outer = folds.map_or(&[][..], |folds| &folds.folds);
-        let inner = outer.iter().map(|outer| {
-            let folds = scope_folds(request, relations, outer, provider, controllers)
-                .map_err(|error| refuse(refusal_detail(error)))?;
-            Ok((outer.fold_id.clone(), folds))
+        let holdout = options.holdout();
+        let folds_of = |outer: &crate::FoldAssignment| {
+            scope_folds(request, relations, outer, holdout, provider, controllers)
+                .map_err(|error| refuse(refusal_detail(error)))
+        };
+        let inner = outer
+            .iter()
+            .map(|outer| Ok((outer.fold_id.clone(), folds_of(outer)?)));
+        let inner = inner.collect::<Result<_>>()?;
+        let last = folds.filter(|_| holdout.is_some()).map(|folds| {
+            folds_of(&crate::FoldAssignment {
+                fold_id: FoldId::new("refit")?,
+                train_sample_ids: folds.sample_ids.clone(),
+                validation_sample_ids: Vec::new(),
+                metadata: BTreeMap::new(),
+            })
         });
         Ok(Some(Self {
             optimizer,
             controllers,
             provider,
-            inner: inner.collect::<Result<_>>()?,
+            inner,
+            last: last.transpose()?,
             done: BTreeMap::new(),
             warnings: Vec::new(),
         }))
@@ -136,10 +155,17 @@ impl<'a, 'o> FoldSearches<'a, 'o> {
                 ..searches[0].clone()
             }
         } else {
-            let mut folds = plan.fold_set.clone().ok_or_else(|| {
-                DagMlError::RuntimeValidation("a search needs the folds of the recipe".into())
-            })?;
-            folds.name_inner_folds("refit")?;
+            let folds = match self.last.take() {
+                Some(folds) => folds,
+                None => {
+                    let mut folds = plan.fold_set.clone().ok_or_else(|| {
+                        let detail = "a search needs the folds of the recipe";
+                        DagMlError::RuntimeValidation(detail.into())
+                    })?;
+                    folds.name_inner_folds("refit")?;
+                    folds
+                }
+            };
             self.search(plan, selected, folds, None)
                 .map_err(DagMlError::outside_cross_validation)?
         };
@@ -164,52 +190,74 @@ impl<'a, 'o> FoldSearches<'a, 'o> {
         };
         let (node, options) = DslFinetuneOptions::of_graph(&plan.graph_plan.graph)?
             .ok_or_else(|| DagMlError::RuntimeValidation("the model has no search".into()))?;
-        let study = scope_plan(plan, variant, folds)?;
+        let study = scope_plan(plan, variant, folds, node, &options.trial_params)?;
         let metric = options.search.metric.as_deref();
         let metric = metric.and_then(RegressionMetricKind::from_name);
         let metric = metric
             .ok_or_else(|| DagMlError::RuntimeValidation("the search names no metric".into()))?;
-        let mut search = search_request(&options.search, metric, node.clone())?;
+        let paths = options.search.space.keys().collect();
+        let grid = options.search.is_grid();
+        let grid = grid.then(|| GridProposals::new(&options.search, [(None, paths)]));
+        let grid = grid.transpose()?;
+        let mut search = search_request(&options.search, metric, node.clone(), grid.as_ref())?;
         search.fold_score_reduction = Some(options.eval_mode);
         let paths = options.search.space.keys();
         search.parameter_bindings = paths
             .map(|path| {
                 let binding = HostHpoParameterBinding {
                     node_id: node.clone(),
-                    param_path: path[MODEL_PATH_PREFIX.len()..].into(),
+                    param_path: searched_name(path).into(),
                 };
                 (path.clone(), binding)
             })
             .collect();
-        let mut source = (self.optimizer)(&options.search, &study, node)?;
+        let mut source: Box<dyn HostHpoProposalSource> = match grid {
+            Some(grid) => Box::new(grid),
+            None => (self.optimizer)(&options.search, &study, node)?,
+        };
         let (controllers, provider) = (self.controllers, self.provider);
-        let done = run_trials(&study, controllers, provider, &search, source.as_mut())
+        let source = source.as_mut();
+        let named = StepChoices::new();
+        let mut done = run_trials(&study, controllers, provider, &search, source, &named, None)
             .map_err(|error| error_in(error, format_args!("{place}")))?;
         let warning = done.warning.map(|warning| format!("In {place}, {warning}"));
         self.warnings.extend(warning);
         let score = done.records[done.result.selected_trial_index as usize].score;
-        let params = done.result.selected_params.into_iter();
+        // The search is that of one step: its parameters need no `model.`.
+        let names = |params: BTreeMap<String, serde_json::Value>| {
+            let params = params.into_iter();
+            let params = params.map(|(path, value)| (searched_name(&path).to_string(), value));
+            params.collect::<BTreeMap<_, _>>()
+        };
+        for trial in &mut done.records {
+            trial.params = names(std::mem::take(&mut trial.params));
+        }
         Ok(FoldSearch {
             fold_id,
             node_id: node.clone(),
-            params: params
-                .map(|(path, value)| (path[MODEL_PATH_PREFIX.len()..].to_string(), value))
-                .collect(),
+            params: names(done.result.selected_params),
             score: score.expect("the winner has a score"),
+            optimizer: search.optimizer_descriptor,
             trials: done.records,
         })
     }
 }
 
 /// `plan` with one variant that has no choice left, on the inner folds of a scope.
+/// The trials fit `searched` with `trial_params`.
 fn scope_plan(
     plan: &ExecutionPlan,
     variant: &VariantPlan,
     folds: FoldSet,
+    searched: &NodeId,
+    trial_params: &BTreeMap<String, serde_json::Value>,
 ) -> Result<ExecutionPlan> {
     let mut study = plan.clone();
     for (id, node) in &mut study.node_plans {
         node.params = variant.effective_params_for_node(id, &node.params)?;
+        if id == searched {
+            node.params.extend(trial_params.clone());
+        }
         node.params_fingerprint = stable_json_fingerprint(&node.params)?;
     }
     let root_seed = study.campaign.root_seed;

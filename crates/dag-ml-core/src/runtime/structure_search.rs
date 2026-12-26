@@ -2,8 +2,9 @@
 //! their models. The host supplies the optimiser; the trials run through the
 //! host HPO, on the folds of the request.
 
+use super::grid_search::GridProposals;
 use super::*;
-use crate::dsl::{DslTuningOptions, PipelineDslSpec, MODEL_PATH_PREFIX};
+use crate::dsl::{searched_name, DslTuningOptions, PipelineDslSpec};
 use crate::realization_evidence::FailureStage;
 use crate::{ControllerRegistry, TrainingOutcome, TrainingRequest};
 
@@ -13,11 +14,23 @@ pub const STRUCTURE_PARAMETER: &str = "structure";
 /// A search that is ready to run.
 pub struct StructureSearch<'a> {
     request: &'a TrainingRequest,
+    tuning: DslTuningOptions,
     /// The request on the campaign that the catalogue of structures compiles.
     template: TrainingRequest,
     plan: ExecutionPlan,
     search: HostHpoSearchRequest,
     structures: Vec<HostHpoStructuralRecipe>,
+    named: StepChoices,
+    /// The points of `sampler: grid`, which needs no optimiser.
+    grid: Option<GridProposals>,
+}
+
+/// The finished trials of a search that another run continues, and their keeper.
+pub struct SearchCheckpoint<'a> {
+    /// The trials of the run before. The search does not fit them again.
+    pub finished: Option<HostHpoCheckpoint>,
+    /// Receives all the finished trials after each new one.
+    pub progress: &'a mut dyn HostHpoProgress,
 }
 
 /// The winner of a search and what the search did.
@@ -49,8 +62,10 @@ impl<'a> StructureSearch<'a> {
         source.inner_cv = campaign.inner_cv;
         source.campaign_metadata = campaign.metadata;
         source.data_bindings = campaign.data_bindings.into_values().flatten().collect();
+        let steps = tuning;
+        let tuning = steps.of_parameters();
         let paths = tuning.space.keys();
-        let paths = paths.map(|path| (path.clone(), path[MODEL_PATH_PREFIX.len()..].to_string()));
+        let paths = paths.map(|path| (path.clone(), searched_name(path).to_string()));
         let catalogue = prepare_host_hpo_structural_catalogue(
             &source,
             &registry,
@@ -72,16 +87,37 @@ impl<'a> StructureSearch<'a> {
         )?;
         let metric = crate::training_runtime::parse_selection_metric(request)?;
         let target = catalogue.entries[0].target_node.clone();
+        let named = catalogue.entries.iter().map(|one| {
+            let id = one.recipe_id.to_string();
+            (id, steps.step_choices(&one.graph))
+        });
+        let named = named.collect();
+        let structures = catalogue.entries.iter().map(|one| {
+            let paths = one.parameter_bindings.keys().collect();
+            (Some(one.recipe_id.as_str()), paths)
+        });
+        let grid = tuning.is_grid();
+        let grid = grid.then(|| GridProposals::new(&tuning, structures));
+        let grid = grid.transpose()?;
+        let search = search_request(&tuning, metric, target, grid.as_ref())?;
         Ok(Self {
             request,
+            tuning,
             template,
             plan,
             structures: catalogue.entries.clone(),
+            named,
             search: HostHpoSearchRequest {
                 structural_catalogue: Some(catalogue),
-                ..search_request(tuning, metric, target)?
+                ..search
             },
+            grid,
         })
+    }
+
+    /// The options, with the searched parameters of the steps only.
+    pub fn tuning(&self) -> &DslTuningOptions {
+        &self.tuning
     }
 
     /// Each structure, with the parameters that a proposal gives for it.
@@ -94,19 +130,42 @@ impl<'a> StructureSearch<'a> {
         &self.plan
     }
 
-    /// Try the proposals. A failed or pruned trial is never ranked, and a tie goes
-    /// to the first trial. Without a scored trial, the first error is the result.
+    /// Try the proposals of the optimiser that the host makes, or the points of the
+    /// grid. A failed or pruned trial is never ranked, and a tie goes to the first
+    /// trial. Without a scored trial, the first error is the result. With a checkpoint,
+    /// the search has the winner that it has without a stop.
     pub fn run(
-        self,
-        source: &mut dyn HostHpoProposalSource,
+        mut self,
+        optimizer: &mut dyn FnMut(&Self) -> Result<Box<dyn HostHpoProposalSource>>,
         controllers: &RuntimeControllerRegistry,
         provider: &dyn RuntimeDataProvider,
+        checkpoint: Option<SearchCheckpoint<'_>>,
     ) -> Result<StructureSearchOutcome> {
+        let mut source = match self.grid.take() {
+            Some(grid) => Box::new(grid),
+            None => optimizer(&self)?,
+        };
+        let data = stable_json_fingerprint(&self.request.data_identities)?;
+        let checkpoint = checkpoint.map(|SearchCheckpoint { finished, progress }| {
+            let options = HostHpoResumeOptions {
+                data_fingerprint: data,
+                checkpoint: finished,
+            };
+            (options, progress)
+        });
         let TrialRun {
             result,
             records,
             warning,
-        } = run_trials(&self.plan, controllers, provider, &self.search, source)?;
+        } = run_trials(
+            &self.plan,
+            controllers,
+            provider,
+            &self.search,
+            source.as_mut(),
+            &self.named,
+            checkpoint,
+        )?;
         let mut winner = resolve_host_hpo_structural_winner(&self.search, &result, &self.template)?;
         // The compiled source has no shape plan of the request.
         let mut shapes = self.request.campaign.shape_plans.clone();
@@ -116,7 +175,7 @@ impl<'a> StructureSearch<'a> {
         winner.validate()?;
 
         let mut best_params = result.selected_params;
-        best_params.remove(STRUCTURE_PARAMETER);
+        name_steps(&mut best_params, &self.named);
         let count = |status| {
             records
                 .iter()
@@ -124,8 +183,6 @@ impl<'a> StructureSearch<'a> {
                 .count()
         };
         let mut summary = serde_json::json!({
-            "metric": self.search.metric.name(),
-            "direction": self.search.direction,
             "n_scored": count(VariantStatus::Scored),
             "n_pruned": count(VariantStatus::Pruned),
             "n_failed": count(VariantStatus::Failed),
@@ -133,6 +190,7 @@ impl<'a> StructureSearch<'a> {
             "best_params": best_params,
             "best_value": records[result.selected_trial_index as usize].score,
             "fold_score_reduction": self.search.fold_score_reduction,
+            "n_trials": self.search.trial_budget,
             "note": "The search chose this model with its validation score, so that score is optimistic. Use test rows for an independent one.",
         });
         for (key, value) in self.search.optimizer_descriptor {
@@ -161,29 +219,53 @@ impl StructureSearchOutcome {
     }
 }
 
-/// The search of `tuning` options over the model `target`.
+/// The search of `tuning` options over the model `target`. A grid has no more
+/// trials than points.
 pub(super) fn search_request(
     tuning: &DslTuningOptions,
     metric: RegressionMetricKind,
     target: NodeId,
+    grid: Option<&GridProposals>,
 ) -> Result<HostHpoSearchRequest> {
-    let (sampler, pruner) = tuning.optimizer()?;
-    let optimizer = serde_json::json!({
-        "engine": tuning.engine, "sampler": sampler, "pruner": pruner,
-        "seed": tuning.seed.unwrap_or(0),
+    let pruner = tuning.pruner();
+    let mut optimizer = serde_json::json!({
+        "engine": tuning.engine, "sampler": tuning.sampler(), "pruner": pruner,
+        "seed": tuning.seed(), "metric": metric.name(), "direction": metric.objective(),
     });
+    if !tuning.phases.is_empty() {
+        optimizer["phases"] = serde_json::to_value(&tuning.phases)?;
+    }
+    let mut trials = tuning.trials();
+    if let Some(grid) = grid {
+        optimizer["grid_points"] = grid.size().into();
+        trials = tuning
+            .n_trials
+            .map_or(grid.size(), |_| trials.min(grid.size()));
+    }
+    let phases = tuning.phases.iter().map(|phase| phase.n_trials.get());
     Ok(HostHpoSearchRequest {
         target_node: target,
-        trial_budget: tuning.n_trials.get(),
+        trial_budget: trials,
         metric,
         direction: metric.objective(),
         optimizer_descriptor: serde_json::from_value(optimizer)?,
-        phase_trial_budgets: Vec::new(),
-        progressive_pruning: pruner != crate::hpo::HpoPruner::None,
+        phase_trial_budgets: phases.collect(),
+        progressive_pruning: pruner != "none",
         fold_score_reduction: Some(HostHpoFoldReduction::Mean),
         parameter_bindings: BTreeMap::new(),
         structural_catalogue: None,
     })
+}
+
+/// By structure, the choices of the steps that the search names.
+pub(super) type StepChoices = BTreeMap<String, BTreeMap<String, serde_json::Value>>;
+
+/// Write the choice of each named step in place of the structure of a proposal.
+fn name_steps(params: &mut BTreeMap<String, serde_json::Value>, named: &StepChoices) {
+    let structure = params.remove(STRUCTURE_PARAMETER);
+    let structure = structure.as_ref().and_then(serde_json::Value::as_str);
+    let steps = structure.and_then(|id| named.get(id));
+    params.extend(steps.cloned().unwrap_or_default());
 }
 
 /// The trials of one search. A failed trial is in the warning.
@@ -199,26 +281,63 @@ pub(super) fn run_trials(
     provider: &dyn RuntimeDataProvider,
     search: &HostHpoSearchRequest,
     source: &mut dyn HostHpoProposalSource,
+    named: &StepChoices,
+    checkpoint: Option<(HostHpoResumeOptions, &mut dyn HostHpoProgress)>,
 ) -> Result<TrialRun> {
     let mut trials = Trials {
         source,
+        named,
+        proposal: BTreeMap::new(),
         clock: CallClock::start(),
         records: Vec::new(),
         failures: Vec::new(),
     };
-    let result = SequentialScheduler.execute_host_hpo_search(
-        plan,
-        controllers,
-        provider,
-        search,
-        &mut trials,
-    )?;
+    let result = match checkpoint {
+        None => SequentialScheduler.execute_host_hpo_search(
+            plan,
+            controllers,
+            provider,
+            search,
+            &mut trials,
+        )?,
+        Some((options, progress)) => {
+            trials.replay(
+                plan,
+                search,
+                &prepare_host_hpo_checkpoint(plan, search, &options)?,
+            )?;
+            let outcome = SequentialScheduler.execute_resumable_host_hpo_search(
+                plan,
+                controllers,
+                provider,
+                search,
+                &mut trials,
+                &options,
+                progress,
+            )?;
+            outcome.result.ok_or_else(|| {
+                let message = "no trial of the search has a score";
+                DagMlError::RuntimeValidation(message.into())
+            })?
+        }
+    };
     let records = trials.records;
     let scored = records
         .iter()
         .filter(|trial| trial.status == VariantStatus::Scored);
+    let failed = failure_warning("trial", &trials.failures, records.len(), scored.count());
+    let grid = search.optimizer_descriptor.get("grid_points");
+    let left = grid.and_then(serde_json::Value::as_u64);
+    let left = left.filter(|points| *points > u64::from(search.trial_budget));
+    let left = left.map(|points| {
+        format!(
+            "the grid has {points} points and `n_trials` is {}: the other points were not tried",
+            search.trial_budget
+        )
+    });
+    let warnings = failed.into_iter().chain(left).collect::<Vec<_>>();
     Ok(TrialRun {
-        warning: failure_warning("trial", &trials.failures, records.len(), scored.count()),
+        warning: (!warnings.is_empty()).then(|| warnings.join("; ")),
         result,
         records,
     })
@@ -227,6 +346,9 @@ pub(super) fn run_trials(
 /// Records each trial between the optimiser and the scheduler.
 struct Trials<'a> {
     source: &'a mut dyn HostHpoProposalSource,
+    named: &'a StepChoices,
+    /// The parameters of the trial that starts.
+    proposal: BTreeMap<String, serde_json::Value>,
     clock: CallClock,
     records: Vec<VariantRecord>,
     failures: Vec<String>,
@@ -238,11 +360,78 @@ impl Trials<'_> {
         (trial.status, trial.score) = (status, score);
         trial.elapsed_ns = self.clock.elapsed().map(duration_ns);
     }
+
+    /// Give the finished trials to the optimiser again, without a fit. With the same
+    /// seed it makes the same proposals, so the checkpoint holds no state of it.
+    fn replay(
+        &mut self,
+        plan: &ExecutionPlan,
+        search: &HostHpoSearchRequest,
+        finished: &HostHpoCheckpoint,
+    ) -> Result<()> {
+        for trial in &finished.trials {
+            let index = trial.trial_index();
+            let folds = plan.fold_set.iter().flat_map(|set| &set.folds);
+            let (params, scores) = match trial {
+                HostHpoTerminalTrial::Complete { evidence } => {
+                    let scores = &evidence.objective_fold_scores;
+                    let scores = folds.clone().map(|fold| scores[fold.fold_id.as_str()]);
+                    (&evidence.params, scores.collect())
+                }
+                HostHpoTerminalTrial::Pruned { evidence } => {
+                    (&evidence.params, evidence.intermediate_scores.clone())
+                }
+                HostHpoTerminalTrial::Failed { params, .. } => (params, Vec::new()),
+            };
+            let proposal = self.ask_in_phase(index, search.phase_index(index))?;
+            if proposal.as_ref() != Some(params) {
+                return Err(DagMlError::RuntimeValidation(format!(
+                    "the optimiser proposes other parameters for trial {index} than the \
+                     checkpoint has: another version of the optimiser made it, or a sampler \
+                     that depends on `n_trials`. Search again without the checkpoint"
+                )));
+            }
+            self.candidate_planned(
+                index,
+                &host_hpo_candidate_plan(plan, search, index, params, None)?,
+            )?;
+            if search.progressive_pruning {
+                let mut seen = BTreeMap::new();
+                for (step, (fold, score)) in folds.zip(scores).enumerate() {
+                    seen.insert(fold.fold_id.to_string(), score);
+                    let reduction = search.fold_score_reduction;
+                    let reduction = reduction.unwrap_or(HostHpoFoldReduction::Best);
+                    let score = reduce_host_hpo_fold_scores(&seen, reduction, search.direction)?;
+                    self.report_intermediate(index, step as u32, score)?;
+                }
+            }
+            match trial {
+                HostHpoTerminalTrial::Complete { evidence } => self.tell(index, evidence.score)?,
+                HostHpoTerminalTrial::Pruned { .. } => self.pruned(index)?,
+                HostHpoTerminalTrial::Failed { error, .. } => {
+                    self.failures.push(error.clone());
+                    self.fail(index, error)?;
+                }
+            }
+            self.records.last_mut().expect("a planned trial").elapsed_ns = None;
+        }
+        Ok(())
+    }
 }
 
 impl HostHpoProposalSource for Trials<'_> {
     fn ask(&mut self, index: u32) -> Result<Option<BTreeMap<String, serde_json::Value>>> {
-        self.source.ask(index)
+        self.ask_in_phase(index, None)
+    }
+
+    fn ask_in_phase(
+        &mut self,
+        index: u32,
+        phase: Option<u32>,
+    ) -> Result<Option<BTreeMap<String, serde_json::Value>>> {
+        let proposal = self.source.ask_in_phase(index, phase)?;
+        self.proposal = proposal.clone().unwrap_or_default();
+        Ok(proposal)
     }
 
     fn candidate_planned(&mut self, _: u32, plan: &ExecutionPlan) -> Result<()> {
@@ -258,6 +447,10 @@ impl HostHpoProposalSource for Trials<'_> {
             variant_id: trial.variant_id.clone(),
             choices,
             status: VariantStatus::Failed,
+            params: {
+                name_steps(&mut self.proposal, self.named);
+                std::mem::take(&mut self.proposal)
+            },
             score: None,
             elapsed_ns: None,
         });

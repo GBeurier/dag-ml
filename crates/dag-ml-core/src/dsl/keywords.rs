@@ -87,6 +87,7 @@ metadata | step option | supported | Free data, kept with the node.
 params | step option | supported | The parameters of the operator of the step.
 finetune_params | step option | supported | Search the parameters of the model inside each training fold.
 train_params | step option | supported | The parameters of the training.
+refit_params | step option | supported | Parameters that only the final model has.
 inner_cv | step option | supported | The inner folds of a model that learns from predictions.
 seed_label | step option | supported | The name of the random stream of the step.
 representation | step option | supported | The representation that the step gives.
@@ -110,16 +111,20 @@ gate | residual option | supported | Whether the learner is used: `auto`, false 
 rli_threshold | residual option | supported | The limit of the gate `auto`.
 train_params | residual option | supported | The parameters of the training.
 name | residual option | supported | A label for the step.
-engine | finetune_params option | supported | The optimizer. `n4m` runs in every language.
-sampler | finetune_params option | supported | How the next trial is chosen. Default `tpe`.
+engine | finetune_params option | supported | The optimizer. Default `n4m`, in every language. `optuna` needs the Python SDK.
+sampler | finetune_params option | supported | How the next trial is chosen. Default `tpe`. `grid` tries every value.
 pruner | finetune_params option | supported | How a poor trial is stopped early.
 seed | finetune_params option | supported | The seed of the search. Default 0.
 metric | finetune_params option | supported | The score of a trial. Default: that of the task.
 direction | finetune_params option | supported | `minimize` or `maximize`.
-n_trials | finetune_params option | supported | The number of trials.
-approach | finetune_params option | supported | `grouped`: every trial uses all inner folds.
+n_trials | finetune_params option | supported | The number of trials. Default: every point of a `grid`, or 50.
+phases | finetune_params option | supported | Parts of the search, each with `n_trials` and `sampler`.
+force_params | finetune_params option | supported | The parameters of the first trial.
+approach | finetune_params option | supported | `grouped`: inner folds. `single` and `individual`: 20 % of the rows, held out once.
 eval_mode | finetune_params option | supported | Join the scores of the inner folds: `mean` or `best`.
-model_params | finetune_params option | supported | The searched parameters, each a list or a range.
+model_params | finetune_params option | supported | The searched parameters, each a list or a range. A number or a text is one value.
+train_params | finetune_params option | supported | As `model_params`. A number or a text serves the trials only.
+verbose | finetune_params option | supported | Text on the screen. It changes nothing.
 _or_ | generator | supported | One of several choices.
 _range_ | generator | supported | Numbers with a fixed step, end included: `[from, to, step]`.
 _log_range_ | generator | supported | Numbers with a fixed ratio: `[from, to, num]`.
@@ -169,7 +174,13 @@ mod tests {
         let mut component = set(&COMPAT_PLAIN_OPERATOR_KEYS);
         component.insert("params");
         assert_eq!(names("component"), component);
-        let options = [&COMPAT_OPERATOR_STEP_KEYS[..], &COMPAT_COMMENT_KEYS].concat();
+        let model_only = ["refit_params"];
+        let options = [
+            &COMPAT_OPERATOR_STEP_KEYS[..],
+            &COMPAT_COMMENT_KEYS,
+            &model_only,
+        ]
+        .concat();
         assert_eq!(names("step option"), set(&options));
         assert_eq!(names("residual option"), set(&RESIDUAL_KEYS));
         assert_eq!(names("generator"), set(&COMPAT_GENERATOR_KEYWORDS));

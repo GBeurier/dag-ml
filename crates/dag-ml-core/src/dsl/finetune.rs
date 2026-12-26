@@ -24,7 +24,33 @@ const KEY: &str = "finetune_params";
 pub struct DslFinetuneOptions {
     pub search: DslTuningOptions,
     pub eval_mode: HostHpoFoldReduction,
+    #[serde(default)]
+    pub approach: DslFinetuneApproach,
+    /// Parameters that the model has in the trials only, such as fewer epochs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub trial_params: BTreeMap<String, serde_json::Value>,
+    /// Parameters with one value. They are written in the step of the model.
+    #[serde(skip)]
+    fixed: BTreeMap<String, serde_json::Value>,
 }
+
+/// The folds that score the trials of a scope.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DslFinetuneApproach {
+    /// The inner folds of the scope.
+    #[default]
+    Grouped,
+    /// One fold, which holds out 20 % of the rows of the scope.
+    Single,
+    /// As `single`: each outer fold has its own search with each `approach`.
+    Individual,
+}
+
+/// The seed of the held out rows of a search without a seed.
+const HOLDOUT_SEED: u32 = 42;
+/// The keys of an object that describes values. Another object holds parameters.
+const VALUE_KEYS: [&str; 6] = ["type", "min", "low", "choices", "values", "options"];
 
 pub(crate) fn refuse_finetune(path: &str, detail: impl Into<String>) -> DagMlError {
     refuse(path, KEY, detail)
@@ -56,7 +82,40 @@ fn at_step(path: &str) -> impl Fn(DagMlError) -> DagMlError + '_ {
     }
 }
 
+/// Sort `params` into the searched ones and those with one value. The parameters
+/// inside another are written `<outer>__<inner>`.
+fn sort_params(
+    prefix: &str,
+    params: serde_json::Map<String, serde_json::Value>,
+    space: &mut serde_json::Map<String, serde_json::Value>,
+    fixed: &mut BTreeMap<String, serde_json::Value>,
+) {
+    for (name, value) in params {
+        let name = format!("{prefix}{name}");
+        match value {
+            serde_json::Value::Object(inner)
+                if !inner.is_empty() && !VALUE_KEYS.iter().any(|key| inner.contains_key(*key)) =>
+            {
+                sort_params(&format!("{name}__"), inner, space, fixed);
+            }
+            value if value.is_array() || value.is_object() => {
+                space.insert(format!("{MODEL_PATH_PREFIX}{name}"), value);
+            }
+            value => {
+                fixed.insert(name, value);
+            }
+        }
+    }
+}
+
 impl DslFinetuneOptions {
+    /// The seed of the held out rows, for one fold in place of the inner folds.
+    pub(crate) fn holdout(&self) -> Option<u32> {
+        // The stream of NumPy takes 32 bits.
+        let seed = self.search.seed.map_or(HOLDOUT_SEED, |seed| seed as u32);
+        (self.approach != DslFinetuneApproach::Grouped).then_some(seed)
+    }
+
     /// Take the search out of a raw pipeline, with the path of its step.
     pub(super) fn take(
         raw: &mut serde_json::Value,
@@ -83,56 +142,77 @@ impl DslFinetuneOptions {
     fn read(value: serde_json::Value, path: &str, task: TrainingTask) -> Result<Self> {
         let refuse = |detail: String| Err(refuse_finetune(path, detail));
         let serde_json::Value::Object(mut fields) = value else {
-            return refuse("write an object with `engine` and `model_params`".into());
+            return refuse("write an object with `model_params`".into());
         };
         fields.retain(|_, value| !value.is_null());
         let text = |key: &str| fields.get(key).and_then(serde_json::Value::as_str);
-        if !fields.contains_key("engine") {
-            return refuse("write `engine: n4m`; without it the Python SDK uses Optuna, which runs in Python only".into());
-        }
-        if text("sampler") == Some("grid") {
-            return refuse(
-                "Methods has no grid sampler; write `_grid_` to try every value on the outer folds"
-                    .into(),
-            );
-        }
-        if fields.contains_key("train_params") {
-            return refuse("searched training parameters would not reach the final model; write them in `model_params`".into());
-        }
-        if fields.contains_key("approach") && text("approach") != Some("grouped") {
-            return refuse("the search uses the folds of the recipe; write `grouped`".into());
-        }
         let eval_mode = match (fields.contains_key("eval_mode"), text("eval_mode")) {
             (false, _) | (_, Some("mean")) => HostHpoFoldReduction::Mean,
             (_, Some("best")) => HostHpoFoldReduction::Best,
             _ => return refuse("`eval_mode`: write `best` or `mean`".into()),
         };
-        fields.remove("approach");
         fields.remove("eval_mode");
-        let space = match fields.remove("model_params") {
-            Some(serde_json::Value::Object(space)) if !space.is_empty() => space,
-            _ => return refuse("write the searched parameters in `model_params`".into()),
+        let approach = match fields.remove("approach").map(serde_json::from_value) {
+            None => DslFinetuneApproach::default(),
+            Some(Ok(approach)) => approach,
+            Some(Err(_)) => {
+                return refuse("`approach`: write `grouped`, `single` or `individual`".into())
+            }
         };
-        let mut search = serde_json::Map::new();
-        for (key, value) in fields {
-            match key.as_str() {
-                "engine" | "sampler" | "pruner" | "seed" | "metric" | "direction" | "n_trials" => {
-                    search.insert(key, value);
-                }
-                key => return refuse(format!("`{key}` is not available here")),
+        let mut params = |key: &str| match fields.remove(key) {
+            None => Ok(serde_json::Map::new()),
+            Some(serde_json::Value::Object(params)) => Ok(params),
+            Some(_) => Err(refuse_finetune(path, format!("`{key}` takes an object"))),
+        };
+        let (model_params, train_params) = (params("model_params")?, params("train_params")?);
+        let (mut space, mut fixed) = (serde_json::Map::new(), BTreeMap::new());
+        sort_params("", model_params, &mut space, &mut fixed);
+        // The winner keeps the searched training parameters. The others serve the trials.
+        let (mut searched, mut trial_params) = (serde_json::Map::new(), BTreeMap::new());
+        sort_params("", train_params, &mut searched, &mut trial_params);
+        for (name, values) in searched {
+            if space.insert(name.clone(), values).is_some() {
+                let name = &name[MODEL_PATH_PREFIX.len()..];
+                return refuse(format!(
+                    "`{name}` is in `model_params` and in `train_params`"
+                ));
             }
         }
-        let space = space
-            .into_iter()
-            .map(|(name, values)| (format!("{MODEL_PATH_PREFIX}{name}"), values));
-        search.insert("space".into(), space.collect());
+        if space.is_empty() {
+            return refuse("write the searched parameters in `model_params`".into());
+        }
+        // Text on the screen changes no number.
+        fields.remove("verbose");
+        trial_params.remove("verbose");
+        if let Some(serde_json::Value::Object(forced)) = fields.get_mut("force_params") {
+            let forced_params = std::mem::take(forced).into_iter();
+            *forced = forced_params
+                .map(|(name, value)| (format!("{MODEL_PATH_PREFIX}{name}"), value))
+                .collect();
+        }
+        let known = [
+            "engine",
+            "sampler",
+            "pruner",
+            "seed",
+            "metric",
+            "direction",
+            "n_trials",
+            "phases",
+            "force_params",
+        ];
+        if let Some(key) = fields.keys().find(|key| !known.contains(&key.as_str())) {
+            return refuse(format!("`{key}` is not available here"));
+        }
+        let mut search = fields;
+        search.insert("space".into(), space.into());
         let search = serde_json::from_value::<DslTuningOptions>(search.into());
-        let mut search = search.map_err(|error| {
-            refuse_finetune(
-                path,
-                error.to_string().replace("tuning.space", "model_params"),
-            )
-        })?;
+        let mut search = search.map_err(|error| refuse_finetune(path, error.to_string()))?;
+        for values in search.space.values_mut() {
+            if let Some(when) = &mut values.when {
+                when.parameter.insert_str(0, MODEL_PATH_PREFIX);
+            }
+        }
         search.admit().map_err(at_step(path))?;
         let default = default_metric(task);
         let (name, direction) = (search.metric.as_ref(), search.direction);
@@ -146,10 +226,17 @@ impl DslFinetuneOptions {
             .map_err(|error| refuse_finetune(path, refusal_detail(error)))?;
         search.metric = Some(metric.name().into());
         search.direction = Some(metric.objective());
-        Ok(Self { search, eval_mode })
+        Ok(Self {
+            search,
+            eval_mode,
+            approach,
+            trial_params,
+            fixed,
+        })
     }
 
-    /// Write the search in the metadata of the one model, which ends the pipeline.
+    /// Check the place of the search, and write the parameters with one value in the one
+    /// model, which ends the pipeline.
     pub(super) fn attach(&self, spec: &mut PipelineDslSpec, path: &str) -> Result<()> {
         let mut models = 0;
         for_each_operator(&mut spec.steps, path, &mut |_, kind, _| {
@@ -163,13 +250,36 @@ impl DslFinetuneOptions {
             let detail = "the search uses the folds of the recipe; remove `inner_cv`";
             return Err(refuse_finetune(path, detail));
         }
-        let options = whole_numbers(serde_json::to_value(self)?);
-        model.metadata.insert(FINETUNE_METADATA_KEY.into(), options);
+        model.params.extend(self.fixed.clone());
         Ok(())
     }
 
-    /// The model has each searched parameter, with the default of its owner.
+    /// The options as the graph signs them. The owner of the operator has written the
+    /// values of its parameters; the other numbers have one form in every language.
+    fn signed_value(&self) -> Result<serde_json::Value> {
+        let mut options = whole_numbers(serde_json::to_value(self)?);
+        for (path, values) in &self.search.space {
+            if values.choices().is_some() {
+                options["search"]["space"][path] = serde_json::to_value(values)?;
+            }
+        }
+        if !self.trial_params.is_empty() {
+            options["trial_params"] = serde_json::to_value(&self.trial_params)?;
+        }
+        Ok(options)
+    }
+
+    /// The model has each searched parameter, with the default of its owner. Write the
+    /// search in the metadata of the model.
     pub(super) fn admit_parameters(&self, spec: &mut PipelineDslSpec, path: &str) -> Result<()> {
+        let model = last_model(&mut spec.steps).ok_or_else(|| refuse_position(path))?;
+        let mut names = self.trial_params.keys();
+        if let Some(name) = names.find(|name| !has_parameter(&model.params, name)) {
+            let detail = format!("`{name}`: the model has no parameter with this name");
+            return Err(refuse_finetune(path, detail));
+        }
+        let options = self.signed_value()?;
+        model.metadata.insert(FINETUNE_METADATA_KEY.into(), options);
         let structures = std::slice::from_mut(spec);
         let admitted = self.search.admit_structures(structures);
         admitted.map_err(at_step(path))
@@ -249,9 +359,12 @@ pub(super) fn refuse_unsearchable_folds(
     split: Option<&SplitInvocation>,
 ) -> Result<()> {
     let folds = split.and_then(|split| split.fold_set.as_ref());
-    let (Some((node, _)), Some(folds)) = (DslFinetuneOptions::of_graph(graph)?, folds) else {
+    let (Some((node, options)), Some(folds)) = (DslFinetuneOptions::of_graph(graph)?, folds) else {
         return Ok(());
     };
+    if options.holdout().is_some() {
+        return Ok(());
+    }
     folds.folds.iter().try_for_each(|outer| {
         given_scope_folds(folds, outer)
             .map(drop)

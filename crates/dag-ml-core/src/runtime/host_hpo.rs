@@ -250,7 +250,7 @@ impl HostHpoSearchRequest {
         self.validate_parallel_execution(workers)
     }
 
-    fn phase_index(&self, trial_index: u32) -> Option<u32> {
+    pub(super) fn phase_index(&self, trial_index: u32) -> Option<u32> {
         if self.phase_trial_budgets.is_empty() {
             return None;
         }

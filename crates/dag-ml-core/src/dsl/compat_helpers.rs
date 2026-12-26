@@ -353,31 +353,6 @@ pub(crate) fn model_sibling_params(
     })
 }
 
-/// Refuse `refit_params` that would change the final model: nothing applies them here.
-/// `verbose` and `use_all_partitions` do not change it.
-pub(crate) fn refuse_refit_params(
-    object: &serde_json::Map<String, serde_json::Value>,
-    path: &str,
-) -> Result<()> {
-    let changes = object
-        .get("refit_params")
-        .and_then(serde_json::Value::as_object)
-        .is_some_and(|params| {
-            params
-                .keys()
-                .any(|key| !matches!(key.as_str(), "verbose" | "use_all_partitions"))
-        });
-    if changes {
-        return Err(compat_refusal(
-            path,
-            "refit_params",
-            CompatDslRefusalReason::UnconsumedKey,
-            "the final model would be fitted without these parameters".to_string(),
-        ));
-    }
-    Ok(())
-}
-
 /// Refuse a generator inside a model or its parameters: the search would not run.
 pub(crate) fn refuse_nested_generators(value: &serde_json::Value, path: &str) -> Result<()> {
     match value {

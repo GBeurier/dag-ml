@@ -89,7 +89,7 @@ fn host_hpo_metric(
         })
 }
 
-fn reduce_host_hpo_fold_scores(
+pub(super) fn reduce_host_hpo_fold_scores(
     scores: &BTreeMap<String, f64>,
     reduction: HostHpoFoldReduction,
     direction: crate::selection::MetricObjective,

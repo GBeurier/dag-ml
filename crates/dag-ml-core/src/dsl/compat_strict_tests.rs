@@ -168,11 +168,6 @@ fn refuses_an_operator_or_a_refit_that_would_be_lost() {
         ),
         (json!({"sources": ["a", "b"], "model": "Ridge"}), "model"),
         (json!({"split": "KFold", "model": "Ridge"}), "model"),
-        // The final model would keep its own parameters.
-        (
-            json!({"model": "PLSRegression", "refit_params": {"n_components": 3}}),
-            "refit_params",
-        ),
     ] {
         assert_refused(
             json!([step, {"model": "Lasso"}]),

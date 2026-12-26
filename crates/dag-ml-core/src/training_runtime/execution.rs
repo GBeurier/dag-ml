@@ -373,6 +373,9 @@ fn execute_training_inner(
         }
         None => Vec::new(),
     };
+    if input.request.options.refit {
+        crate::dsl::apply_refit_params(&mut effective_plan)?;
+    }
     effective_plan.validate()?;
 
     let (mut selected_ctx, fit_cv_results) = if native_hpo_descriptor.is_none() {

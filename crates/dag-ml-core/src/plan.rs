@@ -1770,7 +1770,8 @@ fn validate_variant_identity(
                 .and_then(serde_json::Value::as_u64)
                 != Some(u64::from(trial_index))
             || choice.active_subsequence.is_some()
-            || choice.param_overrides.is_empty()
+            // A structure can have none of the searched parameters.
+            || (choice.param_overrides.is_empty() && choice.value.get("recipe_id").is_none())
         {
             return Err(invalid());
         }

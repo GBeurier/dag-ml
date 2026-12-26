@@ -1414,14 +1414,22 @@ impl TrainingOutcome {
                         )
                     })?)?
                 }
-                _ => match self.fold_searches.iter().find(|search| {
-                    record.phase == Phase::FitCv
-                        && record.fold_id == search.fold_id
-                        && record.node_id == search.node_id
-                }) {
-                    Some(search) => stable_json_fingerprint(&search.apply(&plan.params))?,
-                    None => plan.params_fingerprint.clone(),
-                },
+                _ if record.phase == Phase::FitCv => {
+                    let mut searches = self.fold_searches.iter();
+                    let search = searches.find(|search| {
+                        record.fold_id == search.fold_id && record.node_id == search.node_id
+                    });
+                    let written = crate::dsl::cross_validation_params(
+                        &self.effective_plan,
+                        &self.selected_variant_id,
+                        plan,
+                    )?;
+                    stable_json_fingerprint(&match search {
+                        Some(search) => search.apply(&written),
+                        None => written,
+                    })?
+                }
+                _ => plan.params_fingerprint.clone(),
             };
             if record.controller_id != plan.controller_id
                 || record.controller_version != plan.controller_version
