@@ -364,9 +364,11 @@ impl ExperimentalUnits {
                 .map(|position| self.sample_ids[*position].clone())
                 .collect(),
             independent_unit_ids: units.clone(),
-            target_names: is_model
-                .then(|| self.target_names.clone())
-                .unwrap_or_default(),
+            target_names: if is_model {
+                self.target_names.clone()
+            } else {
+                Vec::new()
+            },
             // Per-target regression fitting also needs this matrix when a
             // particular native fold/source intersection is fully observed.
             target_row_weights: (is_model && self.task_type == "regression").then(|| {

@@ -1772,7 +1772,10 @@ mod tests {
         check(view, "membership must cover");
         let mut view = unit_view(&fixture);
         view.score_set["reports"].as_array_mut().unwrap().pop();
-        check(view, "missing matching group report");
+        check(
+            view,
+            "the `val` row of fold `avg` of `model` has no group report",
+        );
         let mut view = unit_view(&fixture);
         view.manifest["independent_units"]["policy"]["method"] = json!("vote");
         check(view, "target axis or task");
