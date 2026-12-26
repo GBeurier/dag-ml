@@ -107,7 +107,6 @@ fn keep_models(
                     let read = joined.is_some_and(|names| names.as_ref().is_none_or(named));
                     let path = format!("{path}.{}", branch.id);
                     keep_models(&mut branch.steps, kept, read, &path, dropped);
-                    // The compiler refuses an empty branch that a merge reads.
                     read || !branch.steps.is_empty()
                 });
                 !step.branches.is_empty()

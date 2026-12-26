@@ -826,7 +826,9 @@ impl PipelineCompiler {
         let mut data_sources = Vec::new();
         for (index, branch) in step.branches.iter().enumerate() {
             validate_branch_id(&branch.id)?;
-            if branch.steps.is_empty() {
+            // A plain branch without steps gives the features that enter the branches.
+            let passes = branch.steps.is_empty();
+            if passes && step.mode != PipelineDslBranchMode::Duplication {
                 return Err(DagMlError::GraphValidation(format!(
                     "pipeline DSL branch `{}` has no step that a later step reads; leave this branch out",
                     branch.id
@@ -871,7 +873,8 @@ impl PipelineCompiler {
                 every.append(&mut branch_state.pending_predictions);
                 branch_state.pending_predictions = every;
             }
-            if branch_state.pending_predictions.is_empty()
+            if !passes
+                && branch_state.pending_predictions.is_empty()
                 && branch_state.pending_branch_data.is_empty()
                 && same_data_source(&branch_state.current_data, current_data)
             {

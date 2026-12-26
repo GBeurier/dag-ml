@@ -570,6 +570,7 @@ fn write_table(merge: &mut PipelineDslMergeStep, table: PipelineDslMergeModelSte
 
 /// A step after a stack that is not one more model reads the predictions too, as the residual
 /// part of a model does. The merge then gives them as features, and the model reads those.
+/// Without a branch before the merge, the later steps go on with the features.
 fn separate_tables(steps: &mut Vec<PipelineDslStep>) -> Result<()> {
     let mut index = 0;
     while index < steps.len() {
@@ -582,7 +583,10 @@ fn separate_tables(steps: &mut Vec<PipelineDslStep>) -> Result<()> {
             PipelineDslStep::Merge(_) => false,
             _ => after[next..].iter().any(holds_model),
         });
-        if reads && !is_residual(&steps[index]) {
+        let mut before = steps[..index].iter().rev();
+        let before = before.find(|step| !matches!(step, PipelineDslStep::MergeModel(_)));
+        let joins = matches!(before, Some(PipelineDslStep::Branch(_)));
+        if reads && joins && !is_residual(&steps[index]) {
             if let PipelineDslStep::MergeModel(stack) = &steps[index] {
                 let stack = stack.clone();
                 let merge = PipelineDslStep::Merge(PipelineDslMergeStep {

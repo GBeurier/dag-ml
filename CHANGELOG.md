@@ -50,6 +50,15 @@ there was refused. `exclude`, an augmentation and a search of the final model st
 
 `{"merge": {"branch": "auto"}}` is read as `{"merge": "auto"}`, as the reference of the SDK says.
 
+### Forms of a branch and parameters of a fit
+
+- The `train_params` of a residual model reach its learner, and those of the final model of a stack
+  reach this model. They were stored and not used, without a word.
+- `{"branch": {"_or_": [[a, b], [c]]}}` chooses between the steps `a, b` and the step `c` of one
+  branch. The training route read `a` and `b` as two branches.
+- A branch without steps gives the features that enter the branches. It was refused.
+- The steps of a branch by metadata can transform the target before the model of each group.
+
 ### A model after any branch without models
 
 A model after an open branch is copied into each branch when no branch has a model of its own. The

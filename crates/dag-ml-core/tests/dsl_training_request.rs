@@ -2359,6 +2359,32 @@ fn the_steps_after_a_prediction_merge_read_one_table() {
                 .all(|edge| edge.contract.kind == PortKind::Data));
         }
     }
+    // Without a branch before the merge, the residual model reads the features.
+    let steps = format!(r#"["toy:ridge", {{"merge": "predictions"}}, {last}, {residual}]"#);
+    let request = recipe(&steps, r#""seed":null"#);
+    let request = compile_training_request(&request, &manifests, &facts()).unwrap();
+    let is_table = |node: &NodeSpec| {
+        node.kind == NodeKind::PredictionJoin && node.metadata.contains_key("stacking_features")
+    };
+    assert!(!request.graph.nodes.iter().any(is_table));
+}
+
+/// A list among the choices of a branch holds the steps of one branch.
+#[test]
+fn a_generated_branch_keeps_its_steps_together() {
+    let long = r#"["toy:scale", "toy:scale", "toy:scale"]"#;
+    let steps =
+        format!(r#"[{{"branch": {{"_or_": [{long}, ["toy:scale"]]}}}}, {{"model": "toy:ridge"}}]"#);
+    let request = recipe(&steps, r#""seed":null"#);
+    let request = compile_training_request(&request, &residual_manifests(), &facts()).unwrap();
+    let of_kind = |kind| {
+        let nodes = request.graph.nodes.iter();
+        nodes.filter(|node| node.kind == kind).count()
+    };
+    assert_eq!(
+        (of_kind(NodeKind::Transform), of_kind(NodeKind::Model)),
+        (4, 2)
+    );
 }
 
 /// Branches with one line on `feature` each and a final line on the predictions of
@@ -2989,12 +3015,13 @@ fn a_merge_of_features_reads_the_branches_that_it_names() {
             &train(compiled(json!(["toy:scale", ridge(1)])), &facts()).oof(0),
         );
     }
-    // Only a model that nothing reads is in the first branch.
+    // The model of the first branch is not read: the branch gives the features that enter it.
     let branch = json!({"branch": [[ridge(0)], ["toy:scale", ridge(1)]]});
     let merge = json!({"merge": {"predictions": [{"branch": 1}], "features": "all"}});
-    let dsl = json!([branch, merge, last]).to_string();
-    let error = compile_sites(&dsl, &facts()).unwrap_err().to_string();
-    assert!(error.contains("no step that a later step reads"), "{error}");
+    let request = compiled(json!([branch, merge, last]));
+    let models = request.graph.nodes.iter();
+    let models = models.filter(|node| node.kind == NodeKind::Model).count();
+    assert_eq!((models, notices(&request).len()), (2, 1));
 }
 
 #[test]
@@ -5675,7 +5702,10 @@ fn group_models_that_cannot_run_are_refused() {
     let tuned =
         compile_training_request_with(&tuned, &residual_manifests(), &facts, &mut |_| Ok(()));
     let tuned = tuned.unwrap_err();
-    assert!(tuned.to_string().contains("have no common search"), "{tuned}");
+    assert!(
+        tuned.to_string().contains("have no common search"),
+        "{tuned}"
+    );
 }
 
 #[test]
@@ -6138,9 +6168,7 @@ fn a_residual_model_follows_a_feature_branch_and_sweeps_its_base() {
         .filter(|node| node.metadata.contains_key("residual_target_execution"))
         .collect::<Vec<_>>();
     assert_eq!(learners.len(), 3);
-    assert!(learners
-        .iter()
-        .all(|node| node.metadata["dsl_train_params"]["rounds"] == 5));
+    assert!(learners.iter().all(|node| node.params["rounds"] == 5));
     let alphas = of_kind(NodeKind::Model).into_iter().filter_map(|node| {
         let alpha = node.params.get("alpha")?;
         alpha.as_f64()

@@ -28,6 +28,7 @@ pub(super) fn choose_in_each_group(
                 let path = format!("{path}[{index}]");
                 if let TemplateValue::Object(fields) = &mut items[index] {
                     if let Some(branch) = fields.get_mut("branch") {
+                        keep_steps_together(branch);
                         let at = format!("{path}.branch");
                         found |= write_for_each_group(branch, data, &at, last)?;
                     }
@@ -119,6 +120,27 @@ fn write_for_each_group(
     let lists = TemplateValue::Object(lists.collect());
     fields.insert("steps".into(), lists);
     Ok(true)
+}
+
+/// `{"branch": {"_or_": [[a, b], [c]]}}` chooses the steps of one branch. The list of the steps
+/// would else become the list of the branches.
+fn keep_steps_together(branch: &mut TemplateValue) {
+    let TemplateValue::Object(fields) = branch else {
+        return;
+    };
+    let several = |key: &str| COMPAT_SELECTION_KEYS.contains(&key) && key != "count";
+    if fields.keys().any(|key| several(key)) {
+        return;
+    }
+    let Some(TemplateValue::Array(choices)) = fields.get_mut("_or_") else {
+        return;
+    };
+    let is_list = |value: &TemplateValue| matches!(value, TemplateValue::Array(_));
+    for steps in choices {
+        if matches!(&*steps, TemplateValue::Array(items) if !items.iter().any(is_list)) {
+            *steps = TemplateValue::Array(vec![steps.clone()]);
+        }
+    }
 }
 
 /// Whether the lists have names, and are not a choice themselves.
