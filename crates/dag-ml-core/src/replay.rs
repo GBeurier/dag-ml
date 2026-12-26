@@ -1846,6 +1846,12 @@ pub fn execute_loaded_predictor_replay(
         input.request,
         input.data_envelopes,
     )?;
+    validate_replay_training_authority(
+        &package.effective_plan,
+        &package.execution_bundle,
+        input.request,
+        input.data_envelopes,
+    )?;
     let mut predictor = OpenPredictor::open(
         input.predictor,
         input.controllers,
@@ -2396,14 +2402,9 @@ fn replay_plan_and_bundle_for_current_cohort(
     request: &TrainingReplayRequest,
     envelopes: &BTreeMap<String, ExternalDataPlanEnvelope>,
 ) -> Result<(ExecutionPlan, ExecutionBundle)> {
+    validate_replay_training_authority(plan, bundle, request, envelopes)?;
     let (mut replay_plan, mut replay_bundle) = replay_plan_and_bundle(plan, bundle);
-    bind_replay_cohort(
-        plan,
-        bundle,
-        (&mut replay_plan, &mut replay_bundle),
-        request,
-        envelopes,
-    )?;
+    bind_replay_cohort(&mut replay_plan, &mut replay_bundle, request, envelopes);
     seal_replay_plan(&mut replay_plan, &mut replay_bundle)?;
     Ok((replay_plan, replay_bundle))
 }
@@ -2438,21 +2439,15 @@ fn replay_plan_and_bundle(
     (replay_plan, replay_bundle)
 }
 
-/// Name the relations of the current rows in the data bindings of a replay plan and bundle.
-/// `plan` and `bundle` are those of the package, which name the training rows.
-fn bind_replay_cohort(
+/// The envelopes of an external test cohort name the training rows of `plan` and `bundle`.
+fn validate_replay_training_authority(
     plan: &ExecutionPlan,
     bundle: &ExecutionBundle,
-    (replay_plan, replay_bundle): (&mut ExecutionPlan, &mut ExecutionBundle),
     request: &TrainingReplayRequest,
     envelopes: &BTreeMap<String, ExternalDataPlanEnvelope>,
 ) -> Result<()> {
-    for (requirement, trained) in replay_bundle
-        .data_requirements
-        .iter_mut()
-        .zip(&bundle.data_requirements)
-    {
-        let key = trained.key();
+    for requirement in &bundle.data_requirements {
+        let key = requirement.key();
         if !request.data_envelope_keys.contains(&key) {
             continue;
         }
@@ -2462,10 +2457,27 @@ fn bind_replay_cohort(
             ))
         })?;
         envelope.validate_external_test_training_authority(
-            trained.relation_fingerprint.as_deref(),
+            requirement.relation_fingerprint.as_deref(),
             None,
             plan.fold_set.as_ref(),
         )?;
+    }
+    Ok(())
+}
+
+/// Name the relations of the current rows in the data bindings of a replay plan and bundle.
+fn bind_replay_cohort(
+    replay_plan: &mut ExecutionPlan,
+    replay_bundle: &mut ExecutionBundle,
+    request: &TrainingReplayRequest,
+    envelopes: &BTreeMap<String, ExternalDataPlanEnvelope>,
+) {
+    for requirement in &mut replay_bundle.data_requirements {
+        let key = requirement.key();
+        let envelope = envelopes.get(&key);
+        let Some(envelope) = envelope.filter(|_| request.data_envelope_keys.contains(&key)) else {
+            continue;
+        };
         requirement.relation_fingerprint = envelope.relation_fingerprint.clone();
         let nodes = replay_plan.node_plans.values_mut();
         let bindings = nodes.map(|node| &mut node.data_bindings);
@@ -2480,7 +2492,6 @@ fn bind_replay_cohort(
             }
         }
     }
-    Ok(())
 }
 
 fn seal_replay_plan(plan: &mut ExecutionPlan, bundle: &mut ExecutionBundle) -> Result<()> {

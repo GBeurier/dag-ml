@@ -95,13 +95,18 @@ where
         let request = batch.request;
         admit_replay_request(package, request, batch.data_envelopes)?;
         self.check_request(request)?;
-        bind_replay_cohort(
+        validate_replay_training_authority(
             &package.effective_plan,
             &package.execution_bundle,
-            (&mut self.plan, &mut self.bundle),
             request,
             batch.data_envelopes,
         )?;
+        bind_replay_cohort(
+            &mut self.plan,
+            &mut self.bundle,
+            request,
+            batch.data_envelopes,
+        );
         self.bundle
             .validate_requirement_envelopes(batch.data_envelopes)?;
         let mut ctx = RunContext::new(batch.run_id.clone(), self.plan.campaign.root_seed);
