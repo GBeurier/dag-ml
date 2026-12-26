@@ -473,3 +473,23 @@ def normalize_schema(schema: Any) -> Any:
     if isinstance(normalized, dict):
         normalized.pop("$id", None)
     return normalized
+
+
+# The metrics that select a model, with their direction. `bias` has none.
+SELECTION_METRICS = {
+    "regression_point": {
+        *((name, "minimize") for name in ("mse", "rmse", "mae", "mape", "median_ae", "max_error", "sep", "nrmse", "nmse", "nmae")),
+        *((name, "maximize") for name in ("r2", "explained_variance", "rpd", "pearson_r", "spearman_r", "consistency")),
+    },
+    "class_label": {
+        *(
+            (name, "maximize")
+            for name in (
+                "accuracy", "balanced_accuracy", "f1", "f1_micro", "f1_macro", "precision", "precision_micro", "precision_macro",
+                "recall", "recall_micro", "recall_macro", "specificity", "matthews_corrcoef", "cohen_kappa", "jaccard", "roc_auc",
+            )
+        ),
+        ("hamming_loss", "minimize"),
+        ("log_loss", "minimize"),
+    },
+}

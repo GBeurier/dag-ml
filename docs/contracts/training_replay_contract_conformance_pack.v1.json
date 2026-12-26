@@ -3,8 +3,8 @@
   "pack_id": "dag-ml.training-replay-contracts.v1",
   "mode": "current",
   "base_pack_id": "dag-ml.training-contracts.v1",
-  "base_pack_sha256": "843fcbe32c4e9fe14f21bf98e53ada306d58255e742134a023434efbed6fdabe",
-  "base_pack_checksum": "cf5f4c86943e74fdf337e94230d4351ddb56ae521223fe9fb87ffd13617d6443",
+  "base_pack_sha256": "cd05db9e63f44362e996372607cd4fb5cec3999519c9c7d418a0f3a453d34adb",
+  "base_pack_checksum": "1df02e816de7f608c367426317728ab4380115c4201477cbfd681712c6590c67",
   "base_pack_mode": "current",
   "hash_algorithm": "sha256-file-bytes",
   "canonical_profile": "DAG-ML TCV1",
@@ -121,7 +121,7 @@
     },
     {
       "path": "docs/contracts/host_hpo_search_request.schema.json",
-      "sha256": "112524b04237727c5887529442325db4eca6005fde63b43f4f7302a0c2ea24bd",
+      "sha256": "1acae9467b797fafe1521d1b61c5f959a7aec8bffde898a6a6e5e44e271e676a",
       "kind": "base_host_hpo_search_schema"
     },
     {
@@ -286,7 +286,7 @@
     },
     {
       "path": "docs/contracts/training_contract_conformance_pack.v1.json",
-      "sha256": "843fcbe32c4e9fe14f21bf98e53ada306d58255e742134a023434efbed6fdabe",
+      "sha256": "cd05db9e63f44362e996372607cd4fb5cec3999519c9c7d418a0f3a453d34adb",
       "kind": "base_conformance_pack"
     },
     {
@@ -511,7 +511,7 @@
     },
     {
       "path": "parity/training/generate_training_replay_fixtures.py",
-      "sha256": "26f2b4f4c432e305c29831d5a60aa5d35de00230a0e083c3d08e803cbccf7a2b",
+      "sha256": "c740891e103f90dc0fb12ecfb44fafe8fa9dca7d672c342b512f05bcd2b175d4",
       "kind": "generator"
     },
     {
@@ -526,7 +526,7 @@
     },
     {
       "path": "parity/training/tests/test_training_replay_contracts.py",
-      "sha256": "12dd75f7e4d5abe9a302c6855c07a1e33dd0bc88d3cdae1ee48b5c4563ad365e",
+      "sha256": "94f863f5c9fbb7c7cce5daab651dbb7a905a41f9f69e354a81905a7dcc0e446e",
       "kind": "test"
     },
     {
@@ -611,5 +611,5 @@
     "d4_replay_legacy_wrapper_rejects_explicit_port",
     "d4_score_set_v2_duplicate_port_aware_key"
   ],
-  "pack_checksum": "87b88f33d21bb2e5d9de043abb399ae0d1eaa46e14dd17b7dd3c530d13839971"
+  "pack_checksum": "6c527f03fab3e08f5a89b8069b8d326fbe61acaa5162489a4d76fcd59b888c06"
 }

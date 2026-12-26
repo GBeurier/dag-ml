@@ -12,6 +12,7 @@ from jsonschema import Draft202012Validator
 from referencing import Registry
 
 from .common import (
+    SELECTION_METRICS,
     ContractError,
     dagml_tcv1_sha256,
     require,
@@ -539,18 +540,6 @@ def validate_w10_training_request(request: Any, label: str) -> None:
         f"{label}.selection output does not match required_metric_level",
     )
     metric = options["selection"]["metric"]
-    supported_metric = {
-        "regression_point": {
-            ("mse", "minimize"),
-            ("rmse", "minimize"),
-            ("mae", "minimize"),
-            ("r2", "maximize"),
-        },
-        "class_label": {
-            ("accuracy", "maximize"),
-            ("balanced_accuracy", "maximize"),
-        },
-    }
     prediction_kind_label = {
         "regression_point": "RegressionPoint",
         "class_label": "ClassLabel",
@@ -559,7 +548,7 @@ def validate_w10_training_request(request: Any, label: str) -> None:
     }[selection_output["prediction_kind"]]
     require(
         (metric["name"], metric["objective"])
-        in supported_metric.get(selection_output["prediction_kind"], set()),
+        in SELECTION_METRICS.get(selection_output["prediction_kind"], set()),
         f"{label}.selection metric is not supported for {prediction_kind_label}",
     )
     closure = w10_predictor_closure(request["graph"], output_nodes)
