@@ -901,6 +901,12 @@ it uses the partitioned preparation above. The training entry writes this value,
 `inner_cv` with two folds and the ordered `sources` for a branch followed by
 `merge: predictions` and one model.
 
+With steps between this merge and its models, the merge is a `prediction_join` node with the same
+metadata and a Data output. It runs with every node after it, up to the models that read its data,
+in the scope of the outer fold. A residual learner that reads the same data takes it from the
+fold in which its base ran. This merge uses `partitioned_inner_v1` before a residual model, whose
+own final fit needs the same inner folds.
+
 Absent this opt-in, existing KFold plans, fingerprints and execution are
 unchanged; ordinary partial-OOF REFIT remains subject to the coverage policy
 above. Predict replay never prepares OOF or fits models.

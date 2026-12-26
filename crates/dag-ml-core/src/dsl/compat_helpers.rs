@@ -882,6 +882,16 @@ pub(crate) struct CompatMerge {
 }
 /// Read the merge declared by `object`. `before` are the steps before it in its list: it closes the
 /// last one when that is a branch. `followed` tells whether another step reads its output.
+/// `true`, `"auto"` or `{"branch": "auto"}`: what the branch gives chooses the merge.
+pub(crate) fn is_auto_merge(merge: &serde_json::Value) -> bool {
+    let auto = |merge: &serde_json::Value| *merge == true || merge == "auto";
+    let object = merge.as_object().filter(|object| object.len() == 1);
+    auto(merge)
+        || object
+            .and_then(|object| object.get("branch"))
+            .is_some_and(auto)
+}
+
 pub(crate) fn compat_merge(
     object: &serde_json::Map<String, serde_json::Value>,
     before: &[PipelineDslStep],
@@ -894,10 +904,7 @@ pub(crate) fn compat_merge(
     };
     let empty = serde_json::Map::new();
     let (declared, inner) = match object.get("merge") {
-        Some(serde_json::Value::Bool(true)) => (Some(auto_merge_mode(branch, path)?), &empty),
-        Some(serde_json::Value::String(mode)) if mode == "auto" => {
-            (Some(auto_merge_mode(branch, path)?), &empty)
-        }
+        Some(merge) if is_auto_merge(merge) => (Some(auto_merge_mode(branch, path)?), &empty),
         Some(serde_json::Value::String(mode)) => (Some(mode.clone()), &empty),
         Some(serde_json::Value::Object(inner)) => (
             compat_merge_field(&empty, inner, &["mode", "strategy"], path)?,

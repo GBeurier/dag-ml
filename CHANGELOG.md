@@ -39,6 +39,17 @@ fitted inside the training rows of each outer fold: each of these fits has its o
 own training rows. `FoldSearch::fold_id` can then name such an inner fold. The final model of a
 stack and a residual model have no search. Before, only one model at the end of a recipe had one.
 
+### Steps between a merge of predictions and the final model
+
+Steps after `merge: predictions` read the predictions as features: a scaler or a projection and
+then one or more models, or the base and the learner of a residual model. The merge becomes a
+`prediction_join` node with a data output. It has the inner folds of a stack, and the steps after it
+run in the outer fold, so they learn from predictions of rows that the branch models did not see.
+A controller of this node kind receives `stacking_features` and returns the table. Before, a step
+there was refused. `exclude`, an augmentation and a search of the final model stay refused after it.
+
+`{"merge": {"branch": "auto"}}` is read as `{"merge": "auto"}`, as the reference of the SDK says.
+
 ### A model after any branch without models
 
 A model after an open branch is copied into each branch when no branch has a model of its own. The

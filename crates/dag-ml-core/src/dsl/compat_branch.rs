@@ -396,8 +396,8 @@ fn source_branch(value: &serde_json::Value) -> Option<&Object> {
 fn joins_rows(step: &serde_json::Value) -> bool {
     step.as_object()
         .is_some_and(|step| refuse_unread_keys(step, &["merge"], "", "merge").is_ok())
-        && (step["merge"] == true
-            || matches!(step["merge"].as_str(), Some("features" | "concat" | "auto")))
+        && (is_auto_merge(&step["merge"])
+            || matches!(step["merge"].as_str(), Some("features" | "concat")))
 }
 
 fn is_split(value: &serde_json::Value) -> bool {

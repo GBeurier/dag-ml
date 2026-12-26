@@ -55,6 +55,24 @@ impl NestedStackingCampaignPlan {
         let outer = outer.map(|s| (s.outer_fold_id.as_str(), &s.inner.inner_fold_set));
         outer.chain(self.refit_fold_set.iter().map(|set| ("refit", set)))
     }
+
+    /// The gate of a residual model scores its learner on every inner fold, with base
+    /// predictions from one more level of folds: each inner fold with these folds.
+    pub(crate) fn gate_fold_sets(&self, plan: &ExecutionPlan) -> Result<Vec<(FoldId, FoldSet)>> {
+        let mut nodes = plan.graph_plan.graph.nodes.iter();
+        let node = nodes.find(|node| node.id == self.meta_node_id);
+        let gate = node.and_then(|node| node.metadata.get("residual_gate"));
+        if gate.is_none_or(|gate| gate != "auto") {
+            return Ok(Vec::new());
+        }
+        let sets = self.inner_fold_sets().map(|(_, set)| set);
+        let folds = sets.flat_map(|set| set.folds.iter().map(move |fold| (set, fold)));
+        let gates = folds.map(|(set, fold)| {
+            let base = set.nested_fold_set(&self.inner_cv, fold)?;
+            Ok((fold.fold_id.clone(), base.inner_fold_set))
+        });
+        gates.collect()
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -501,9 +519,14 @@ pub(crate) fn nested_campaigns(
         return Ok(campaigns);
     };
     campaign.refit_fold_set = campaign.refit_fold_set.filter(|_| refit);
+    let gate = campaign.gate_fold_sets(plan)?;
+    let inner = campaign.inner_fold_sets().map(|(_, folds)| folds);
+    let below = inner
+        .chain(gate.iter().map(|(_, folds)| folds))
+        .collect::<Vec<_>>();
     for base in &campaign.base_node_ids {
         if is_nested_stacking_meta_node(plan, base)? {
-            for (_, folds) in campaign.inner_fold_sets() {
+            for folds in &below {
                 let plan = plan_on_folds(plan, folds)?;
                 campaigns.extend(nested_campaigns(&plan, base, false)?);
             }
@@ -1133,7 +1156,10 @@ pub(crate) fn own_base_node_ids(
             dependent.insert(node_id.clone());
         }
     }
-    let dependent = dependency_closure(plan, &dependent);
+    let tails = dependent.iter().map(|node| StackTail::of(plan, node));
+    let tails = tails.collect::<Result<Vec<_>>>()?;
+    let mut dependent = dependency_closure(plan, &dependent);
+    dependent.extend(tails.into_iter().flat_map(|tail| tail.steps));
     let mut own = (nested.base_node_ids.difference(&dependent).cloned()).collect::<BTreeSet<_>>();
     let shared = dependency_closure(plan, &own);
     own.extend(shared.into_iter().filter(|node_id| {
@@ -1143,6 +1169,55 @@ pub(crate) fn own_base_node_ids(
         )
     }));
     Ok(own)
+}
+
+/// The steps and models that read the predictions of a stack as features. They run with it,
+/// in its outer scope. A stack that ends in its own model has none.
+pub(crate) struct StackTail {
+    /// Every node of the tail, with the steps on the target that only the tail reads.
+    pub(crate) steps: BTreeSet<NodeId>,
+    /// The nodes below the stack that the tail reads too.
+    pub(crate) reads: BTreeSet<NodeId>,
+    /// The models that give the predictions of the stack.
+    pub(crate) models: BTreeSet<NodeId>,
+}
+
+impl StackTail {
+    pub(crate) fn of(plan: &ExecutionPlan, stack: &NodeId) -> Result<Self> {
+        let edges = &plan.graph_plan.graph.edges;
+        let base = dependency_closure(plan, &BTreeSet::from([stack.clone()]));
+        let (mut steps, mut models) = (BTreeSet::new(), BTreeSet::new());
+        let mut open = vec![stack.clone()];
+        while let Some(node) = open.pop() {
+            for edge in edges.iter().filter(|edge| {
+                edge.source.node_id == node
+                    && edge.contract.kind == PortKind::Data
+                    && !edge.contract.requires_oof
+            }) {
+                let next = &edge.target.node_id;
+                if is_nested_stacking_meta_node(plan, next)? || !steps.insert(next.clone()) {
+                    continue;
+                }
+                if plan.node_plans[next].kind == NodeKind::Model {
+                    models.insert(next.clone());
+                } else {
+                    open.push(next.clone());
+                }
+            }
+        }
+        let inputs = dependency_closure(plan, &steps);
+        let reads = inputs.intersection(&base).filter(|node| *node != stack);
+        let reads = reads.cloned().collect();
+        steps = inputs.difference(&base).cloned().collect();
+        if models.is_empty() {
+            models.insert(stack.clone());
+        }
+        Ok(Self {
+            steps,
+            reads,
+            models,
+        })
+    }
 }
 
 pub(crate) fn dependency_closure(

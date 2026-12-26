@@ -1030,7 +1030,12 @@ fn a_merge_never_drops_a_branch_or_its_output() {
 
 #[test]
 fn an_automatic_merge_joins_branch_features() {
-    for merge in [json!(true), json!("auto")] {
+    for merge in [
+        json!(true),
+        json!("auto"),
+        json!({"branch": "auto"}),
+        json!({"branch": true}),
+    ] {
         let compiled = compile(json!([
             {"branch": [["SNV"], ["MSC"]]}, {"merge": merge}, {"model": "Ridge"}
         ]));

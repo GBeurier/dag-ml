@@ -69,6 +69,11 @@ fn ends_in_candidates(step: &TemplateValue) -> bool {
         Some(TemplateValue::String(name)) => {
             ["auto", "concat", "features", "sources"].contains(&name.as_str())
         }
+        Some(TemplateValue::Object(fields)) => {
+            let auto = TemplateValue::String("auto".into());
+            let branch = fields.get("branch").filter(|_| fields.len() == 1);
+            branch.is_some_and(|merge| *merge == TemplateValue::Bool(true) || *merge == auto)
+        }
         _ => false,
     }
 }

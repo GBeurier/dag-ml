@@ -364,21 +364,8 @@ fn validate_lineage_coordinates(
         // REFIT prepares full-training OOF features using its separately
         // signed inner fold set. These are genuine FIT_CV base runs too.
         let own = campaigns.iter().find(|own| own.meta_node_id == nested.meta_node_id);
-        let own = own.into_iter().flat_map(|own| own.inner_fold_sets());
-        let inner_sets = own.map(|(_, set)| set).collect::<Vec<_>>();
-        let nodes = &outcome.effective_plan.graph_plan.graph.nodes;
-        let meta = nodes.iter().find(|node| node.id == nested.meta_node_id);
-        if meta.is_some_and(|node| {
-            node.metadata.get("residual_gate") == Some(&serde_json::json!("auto"))
-        }) {
-            // The gate of a residual model scores its learner on every inner
-            // fold, with base predictions from one more level of folds.
-            for set in &inner_sets {
-                for fold in &set.folds {
-                    let base = set.nested_fold_set(&nested.inner_cv, fold)?;
-                    gate_scopes.push((fold.fold_id.clone(), base.inner_fold_set));
-                }
-            }
+        if let Some(own) = own {
+            gate_scopes = own.gate_fold_sets(plan)?;
         }
         for (fold, _) in &gate_scopes {
             let data = nested.meta_data_node_ids.difference(&nested.base_node_ids);

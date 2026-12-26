@@ -18,6 +18,8 @@ use crate::training::PredictionKind;
 /// The graph signs it. A pipeline that is lowered has the place of the search there.
 const FINETUNE_METADATA_KEY: &str = "dsl_finetune_params";
 const KEY: &str = "finetune_params";
+/// Why the model at the end of a stack has no search.
+pub(super) const READS_MODELS: &str = "the model reads the predictions of other models: search the parameters of these models, or write those of this one";
 const OWN_FOLDS: &str = "the search uses the folds of the recipe; remove `inner_cv`";
 
 /// The options of a search in each scope: those of `tuning`, with the rule that
@@ -315,8 +317,7 @@ pub(super) fn attach(found: &Finetunes, spec: &mut PipelineDslSpec, path: &str) 
         };
         let (path, options) = &found[place];
         let detail = if metadata.is_some_and(|marks| marks.contains_key(STACKING)) {
-            "the model reads the predictions of other models: search the parameters of these \
-             models, or write those of this one"
+            READS_MODELS
         } else if inner_cv {
             OWN_FOLDS
         } else {

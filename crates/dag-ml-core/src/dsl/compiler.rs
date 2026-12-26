@@ -625,6 +625,20 @@ impl PipelineCompiler {
                 )?;
                 Ok(())
             }
+            PipelineDslStep::Merge(step) if super::training_stack::is_table(step) => {
+                let step = super::training_stack::table_step(step);
+                let predictions = self.listed_sources(&step)?;
+                let data = &state.current_data;
+                let table =
+                    self.compile_merge_model_with_extra(&step, &predictions, data, extra_metadata)?;
+                state.current_data = DataSource {
+                    node_id: Some(table.node_id),
+                    port_name: "x_out".into(),
+                    representation: state.current_data.representation.clone(),
+                };
+                state.clear_pending();
+                Ok(())
+            }
             PipelineDslStep::Merge(step) => {
                 match self.compile_merge_with_extra(
                     step,
@@ -691,39 +705,7 @@ impl PipelineCompiler {
                         Ok(source)
                     }).collect::<Result<Vec<_>>>()?
                 } else {
-                    if step.sources.iter().collect::<BTreeSet<_>>().len() != step.sources.len() {
-                        return Err(DagMlError::GraphValidation(format!(
-                            "pipeline DSL merge_model `{}` sources must be distinct",
-                            step.id
-                        )));
-                    }
-                    step.sources.iter().enumerate().map(|(index, source_id)| {
-                        let source = self.nodes.iter().find(|node| node.id == *source_id)
-                            .ok_or_else(|| DagMlError::GraphValidation(format!(
-                                "pipeline DSL merge_model `{}` source `{source_id}` must precede it",
-                                step.id
-                            )))?;
-                        let requested_port = step.source_ports.get(source_id);
-                        let output = source.ports.outputs.iter().find(|port| {
-                            port.kind == PortKind::Prediction
-                                && requested_port.is_none_or(|requested| &port.name == requested)
-                        })
-                            .ok_or_else(|| DagMlError::GraphValidation(format!(
-                                "pipeline DSL merge_model `{}` source `{source_id}` has no prediction output{}",
-                                step.id,
-                                requested_port.map_or_else(String::new, |port| format!(" `{port}`")),
-                            )))?;
-                        Ok(PredictionSource {
-                            node_id: source_id.clone(),
-                            port_name: output.name.clone(),
-                            input_name: format!("source_{index}_oof"),
-                            branch_id: source
-                                .metadata
-                                .get("dsl_branch")
-                                .and_then(serde_json::Value::as_str)
-                                .map(str::to_string),
-                        })
-                    }).collect::<Result<Vec<_>>>()?
+                    self.listed_sources(step)?
                 };
                 let prediction =
                     self.compile_merge_model_with_extra(step, &predictions, data, extra_metadata)?;
@@ -742,6 +724,48 @@ impl PipelineCompiler {
                 Ok(())
             }
         }
+    }
+
+    /// The outputs of the models that a stack lists.
+    fn listed_sources(&self, step: &PipelineDslMergeModelStep) -> Result<Vec<PredictionSource>> {
+        if step.sources.iter().collect::<BTreeSet<_>>().len() != step.sources.len() {
+            return Err(DagMlError::GraphValidation(format!(
+                "pipeline DSL merge_model `{}` sources must be distinct",
+                step.id
+            )));
+        }
+        let sources = step.sources.iter().enumerate();
+        let sources = sources.map(|(index, source_id)| {
+            let source = self.nodes.iter().find(|node| node.id == *source_id);
+            let source = source.ok_or_else(|| {
+                DagMlError::GraphValidation(format!(
+                    "pipeline DSL merge_model `{}` source `{source_id}` must precede it",
+                    step.id
+                ))
+            })?;
+            let requested_port = step.source_ports.get(source_id);
+            let output = source.ports.outputs.iter().find(|port| {
+                port.kind == PortKind::Prediction
+                    && requested_port.is_none_or(|requested| &port.name == requested)
+            });
+            let output = output.ok_or_else(|| {
+                DagMlError::GraphValidation(format!(
+                    "pipeline DSL merge_model `{}` source `{source_id}` has no prediction output{}",
+                    step.id,
+                    requested_port.map_or_else(String::new, |port| format!(" `{port}`")),
+                ))
+            })?;
+            let branch = source.metadata.get("dsl_branch");
+            Ok(PredictionSource {
+                node_id: source_id.clone(),
+                port_name: output.name.clone(),
+                input_name: format!("source_{index}_oof"),
+                branch_id: branch
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string),
+            })
+        });
+        sources.collect()
     }
 
     fn compile_sequence_container(
@@ -1762,14 +1786,23 @@ impl PipelineCompiler {
                 serde_json::to_value(&step.prediction_output_ports).expect("string port list"),
             );
         }
+        // A merge without a model gives the predictions as features.
+        let table = step.operator.is_null();
+        let outputs = match table {
+            true => vec![data_port("x_out", external_data.representation.clone(), "")],
+            false => prediction_output_schema(&step.id, &step.prediction_output_ports)?,
+        };
         let node = NodeSpec {
             id: step.id.clone(),
-            kind: NodeKind::Model,
-            operator: Some(step.operator.clone()),
+            kind: match table {
+                true => NodeKind::PredictionJoin,
+                false => NodeKind::Model,
+            },
+            operator: (!table).then(|| step.operator.clone()),
             params: step.params.clone(),
             ports: PortSchema {
                 inputs: input_ports,
-                outputs: prediction_output_schema(&step.id, &step.prediction_output_ports)?,
+                outputs,
             },
             metadata,
             seed_label: step.seed_label.clone(),

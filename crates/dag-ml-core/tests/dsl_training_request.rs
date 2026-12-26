@@ -2303,6 +2303,64 @@ fn a_stack_reads_the_features_of_the_steps_before_it() {
     assert_same_oof(&run.oof(0), &stacked.collect());
 }
 
+/// Steps after a merge of predictions read one table, which each final model learns from.
+#[test]
+fn the_steps_after_a_prediction_merge_read_one_table() {
+    let mut manifests = residual_manifests();
+    let join = manifests.last_mut().unwrap();
+    let data = dag_ml_core::manifest_kind_template(&NodeKind::Transform);
+    let original = PortSpec {
+        name: "x_original".into(),
+        ..data.input_ports[0].clone()
+    };
+    join.input_ports.push(original);
+    join.output_ports.extend(data.output_ports);
+    let branch =
+        r#"{"branch": [["toy:ridge"], ["toy:scale", "toy:ridge"]]}, {"merge": "predictions"}"#;
+    let last = r#"{"model": "toy:ridge"}"#;
+    let residual = residual_step("");
+    for (steps, finals, rule) in [
+        (format!(r#""toy:scale", {last}"#), 1, "outer_or_inner"),
+        // The model before the step reads the table too.
+        (
+            format!(r#"{last}, "toy:scale", {last}"#),
+            2,
+            "outer_or_inner",
+        ),
+        (residual.clone(), 1, "partitioned_inner"),
+    ] {
+        let recipe = recipe(&format!("[{branch}, {steps}]"), r#""seed":null"#);
+        let request = compile_training_request(&recipe, &manifests, &facts()).unwrap();
+        let graph = &request.graph;
+        let kind = |id: &NodeId| {
+            let mut nodes = graph.nodes.iter();
+            nodes.find(|node| node.id == *id).unwrap().kind.clone()
+        };
+        let tables = graph.nodes.iter().filter(|node| {
+            node.kind == NodeKind::PredictionJoin && node.metadata.contains_key("stacking_features")
+        });
+        let tables = tables.collect::<Vec<_>>();
+        assert_eq!(tables.len(), finals, "{steps}");
+        for table in tables {
+            let refit = table.metadata["stacking_refit_oof"].as_str().unwrap();
+            assert!(refit.contains(rule), "{refit}");
+            let read = graph.edges.iter();
+            let read = read.filter(|edge| edge.target.node_id == table.id);
+            let read = read.map(|edge| (kind(&edge.source.node_id), edge.contract.requires_oof));
+            assert_eq!(
+                read.collect::<Vec<_>>(),
+                [(NodeKind::Model, true), (NodeKind::Model, true)]
+            );
+            let readers = graph.edges.iter();
+            let readers = readers.filter(|edge| edge.source.node_id == table.id);
+            assert!(readers.clone().count() > 0);
+            assert!(readers
+                .into_iter()
+                .all(|edge| edge.contract.kind == PortKind::Data));
+        }
+    }
+}
+
 /// Branches with one line on `feature` each and a final line on the predictions of
 /// one branch, by hand.
 struct StackByHand<'a> {
@@ -2580,9 +2638,9 @@ fn stacks_that_cannot_run_are_refused() {
             "a residual model cannot read the features and the predictions",
         ),
         (
-            format!(r#"{models}, {merge}, "toy:scale", {last}"#),
-            "steps[1]",
-            "the final model reads the predictions directly; put this step in the branches",
+            format!(r#"{models}, {merge}, {{"exclude": "toy:tall"}}, {last}"#),
+            "steps[2]",
+            "trains no model of a stack; put this step before the branch",
         ),
         (
             format!(r#""toy:ridge", "toy:scale", {merge}, {last}"#),
@@ -5596,15 +5654,6 @@ fn group_models_that_cannot_run_are_refused() {
             ),
             guide,
         ),
-        (
-            format!(
-                "{}, {merge}",
-                by_site(
-                    r#"[{"model": "toy:ridge", "finetune_params": {"engine": "n4m", "model_params": {"alpha": [0.1, 1.0]}}}]"#
-                )
-            ),
-            "has no search",
-        ),
         (format!("{ridge}, {one}, {merge}"), "no other model before"),
         (
             format!(
@@ -5626,7 +5675,7 @@ fn group_models_that_cannot_run_are_refused() {
     let tuned =
         compile_training_request_with(&tuned, &residual_manifests(), &facts, &mut |_| Ok(()));
     let tuned = tuned.unwrap_err();
-    assert!(tuned.to_string().contains("has no search"), "{tuned}");
+    assert!(tuned.to_string().contains("have no common search"), "{tuned}");
 }
 
 #[test]
@@ -6029,8 +6078,8 @@ fn a_residual_step_that_cannot_run_is_refused() {
         (residual_step(r#", "lambda": 2"#), "lambda"),
         // Only the preparation of X or of the target comes before.
         (
-            format!(r#"{predictions}, {{"merge": "predictions"}}, {step}"#),
-            "the final model reads the predictions directly",
+            format!(r#"{predictions}, {{"merge": "all"}}, {step}"#),
+            "a residual model cannot read the features and the predictions",
         ),
         (
             format!(
@@ -7310,6 +7359,12 @@ fn a_search_in_each_fold_that_cannot_run_is_refused_before_any_fit() {
         (
             format!(
                 r#"{{"branch": [["toy:ridge"], [{{"model": {ridge}}}]]}}, {{"merge": "predictions"}}, {{"model": "toy:stack_mean", {search}}}"#
+            ),
+            "the model reads the predictions of other models",
+        ),
+        (
+            format!(
+                r#"{{"branch": [["toy:ridge"], [{{"model": {ridge}}}]]}}, {{"merge": "predictions"}}, "toy:scale", {{"model": {ridge}, {search}}}"#
             ),
             "the model reads the predictions of other models",
         ),

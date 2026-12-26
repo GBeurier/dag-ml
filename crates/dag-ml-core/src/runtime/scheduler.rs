@@ -2170,18 +2170,18 @@ impl SequentialScheduler {
                 {
                     continue;
                 }
+                let models = StackTail::of(plan, &node_id)?.models;
+                let predicted = |model: &NodeId, fold: &FoldId| {
+                    let partition = Some(&PredictionPartition::Validation);
+                    let blocks = ctx
+                        .prediction_store
+                        .find(Some(model), partition, Some(fold));
+                    !blocks.is_empty()
+                };
                 let present = fold_set
                     .folds
                     .iter()
-                    .filter(|fold| {
-                        !ctx.prediction_store
-                            .find(
-                                Some(&node_id),
-                                Some(&PredictionPartition::Validation),
-                                Some(&fold.fold_id),
-                            )
-                            .is_empty()
-                    })
+                    .filter(|fold| models.iter().all(|model| predicted(model, &fold.fold_id)))
                     .count();
                 if present == fold_set.folds.len() {
                     continue;
@@ -2290,6 +2290,7 @@ impl SequentialScheduler {
         } else {
             None
         };
+        let tail = StackTail::of(plan, &nested.meta_node_id)?;
         let coverage_contract = if report_grade && nested.kind == NestedMetaKind::Stacking {
             let meta_node = plan
                 .graph_plan
@@ -2324,6 +2325,8 @@ impl SequentialScheduler {
             .intersection(&nested.base_node_ids)
             .cloned()
             .collect::<BTreeSet<_>>();
+        let tail_data_cached = meta_data_cached.union(&tail.reads).cloned();
+        let tail_data_cached = tail_data_cached.collect::<BTreeSet<_>>();
         let mut active_nested = nested.clone();
         active_nested.base_node_ids = base_node_ids.clone();
         let feature_join = prediction_feature_join_plan(plan, &active_nested)?;
@@ -2579,10 +2582,7 @@ impl SequentialScheduler {
                 }
 
                 let mut meta_only = BTreeSet::from([nested.meta_node_id.clone()]);
-                let meta_plan = &plan.node_plans[&nested.meta_node_id];
-                if meta_plan.kind == NodeKind::MixedJoin {
-                    meta_only.extend(meta_plan.output_nodes.iter().cloned());
-                }
+                meta_only.extend(tail.steps.iter().cloned());
                 meta_only.extend(meta_data_to_run.iter().cloned());
                 if nested.kind == NestedMetaKind::Residual {
                     let fusion = plan
@@ -2620,7 +2620,7 @@ impl SequentialScheduler {
                     PhaseScopeResources {
                         data_provider: Some(data_provider),
                         node_filter: Some(&meta_only),
-                        cached_data_node_ids: Some(&meta_data_cached),
+                        cached_data_node_ids: Some(&tail_data_cached),
                         suppress_inner_cv: true,
                         nested_stacking: Some(NestedStackingInput {
                             meta_node_id: &nested.meta_node_id,
@@ -2653,29 +2653,28 @@ impl SequentialScheduler {
             }
             if let Some(contract) = &coverage_contract {
                 let fold_set = plan.fold_set.as_ref().expect("validated outer folds");
-                let blocks = nested
-                    .outer_scopes
-                    .iter()
-                    .flat_map(|outer| {
-                        ctx.prediction_store.find(
-                            Some(&nested.meta_node_id),
-                            Some(&PredictionPartition::Validation),
-                            Some(&outer.outer_fold_id),
-                        )
-                    })
-                    .filter(|block| {
-                        block
-                            .producer_port
-                            .as_deref()
-                            .is_none_or(|port| port == "oof")
-                    })
-                    .collect::<Vec<_>>();
-                crate::oof::validate_stacking_oof_coverage_ratio(
-                    &nested.meta_node_id,
-                    &blocks,
-                    fold_set,
-                    contract,
-                )?;
+                for model in &tail.models {
+                    let blocks = nested
+                        .outer_scopes
+                        .iter()
+                        .flat_map(|outer| {
+                            ctx.prediction_store.find(
+                                Some(model),
+                                Some(&PredictionPartition::Validation),
+                                Some(&outer.outer_fold_id),
+                            )
+                        })
+                        .filter(|block| {
+                            block
+                                .producer_port
+                                .as_deref()
+                                .is_none_or(|port| port == "oof")
+                        })
+                        .collect::<Vec<_>>();
+                    crate::oof::validate_stacking_oof_coverage_ratio(
+                        model, &blocks, fold_set, contract,
+                    )?;
+                }
             }
         }
         Ok(results)

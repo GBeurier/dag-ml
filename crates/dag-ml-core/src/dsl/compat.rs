@@ -1353,6 +1353,7 @@ impl CompatDslLowerer {
             include_original_data: merge.include_original_data,
             on_missing: merge.on_missing,
             selectors: merge.selectors,
+            sources: Vec::new(),
             source_ports: BTreeMap::new(),
             metadata,
             seed_label: optional_object_field(object, "seed_label")?,

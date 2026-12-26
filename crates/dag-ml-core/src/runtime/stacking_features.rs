@@ -322,7 +322,7 @@ pub(crate) fn stacking_features_for_task(
             scope.phase.as_str()
         ))
     };
-    if node.kind != NodeKind::Model || profile != "ordered_v1" {
+    if !matches!(node.kind, NodeKind::Model | NodeKind::PredictionJoin) || profile != "ordered_v1" {
         return Err(invalid("unsupported stacking feature profile"));
     }
     let project = match node.metadata.get("stacking_column_projection") {
