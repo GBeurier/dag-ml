@@ -65,7 +65,8 @@ feature_augmentation | step | supported | Add transformed views of the features.
 augmentation | step | supported | Add copies with an operator that changes rows and features.
 concat_transform | step | supported | Join the features of several transforms.
 branch | step | supported | Run several lists of steps, on all rows or on groups of rows.
-merge | step | supported | Join the features, predictions or rows of the branches.
+merge | step | supported | Join the features, predictions or rows of the branches, or the data sources.
+merge_sources | step | alias | Same as `merge`.
 model | step | supported | Learn to predict the target.
 residual | step | supported | Learn what a first model misses.
 sources | step | supported | The names of the data sources, which must be those of the data.
@@ -103,7 +104,7 @@ description | step option | supported | A remark. It changes nothing.
 by_tag | branch option | supported | One list of steps for the marked rows, one for the others.
 by_filter | branch option | supported | One list of steps for the rows that a filter keeps, one for the others.
 by_metadata | branch option | supported | One list of steps for each group of a column.
-by_source | branch option | plan | One list of steps for each data source.
+by_source | branch option | supported | One list of steps for each data source.
 base | residual option | supported | The first model.
 learner | residual option | supported | The model of what the first one misses.
 lam | residual option | supported | The weight of the learner. Default 1.
@@ -167,7 +168,7 @@ mod tests {
     #[test]
     fn the_list_is_the_language_that_the_lowering_reads() {
         assert_eq!(names("recipe"), set(&COMPAT_ROOT_KEYS));
-        let reserved = set(&["merge_sources", "merge_predictions"]);
+        let reserved = set(&["merge_predictions"]);
         let mut steps = set(&COMPAT_STEP_KEYWORDS);
         steps.retain(|name| !reserved.contains(name));
         assert_eq!(names("step"), steps);

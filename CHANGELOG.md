@@ -25,6 +25,17 @@ A `_chain_` with `count` in a training recipe keeps its first choices under the
 seed of the run. That seed made it a random draw. A `_seed_` beside `_chain_` still
 does.
 
+### Several sources
+
+The data facts of a training recipe name the sources whose columns stand side by side
+in the one matrix of the request: `joined_sources`. A transform then reads each source
+alone, and learns from it alone, until a merge of sources, a merge of features or the
+model joins them. `{"branch": {"by_source": true, "steps": ...}}` gives one list of steps
+for every source, or one list for each source by its name. `merge` with `sources` and
+`merge_sources` join the sources before the next step. A node that reads some sources has
+their names in the metadata entry `dsl_sources`, one for each data input. With one source
+the graph is the one of the same steps without a branch.
+
 ### Names of samples
 
 **Breaking:** the name of a sample, observation, group, repetition or target is any

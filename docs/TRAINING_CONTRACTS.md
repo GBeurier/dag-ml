@@ -79,6 +79,11 @@ controller receives the rows in relation order. `input_sample_ids` gives the row
 order of the caller. It numbers the declared folds and the results, and does not
 change the other folds.
 
+Facts with `joined_sources` describe a matrix that holds the columns of several
+sources, in this order. Each transform reads one source, and the graph names it in the
+node metadata `dsl_sources`: one name for each data input. The controller takes the
+columns of that source.
+
 The data may declare one fold or more, and name them with `declared_fold_ids`. Folds that validate every sample once are
 a `partition`; other lists are `resampled`. The variants are ranked on the mean
 prediction of each validated row, with one fold on the rows that it validates.

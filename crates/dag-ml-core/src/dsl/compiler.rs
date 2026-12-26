@@ -962,15 +962,6 @@ impl PipelineCompiler {
         Ok(predictions)
     }
 
-    fn compile_data_operator(
-        &mut self,
-        kind: NodeKind,
-        step: &PipelineDslOperatorStep,
-        input: &DataSource,
-    ) -> Result<DataSource> {
-        self.compile_data_operator_with_extra(kind, step, input, BTreeMap::new())
-    }
-
     fn compile_filter_operator(
         &mut self,
         filter_kind: &str,
@@ -1162,13 +1153,20 @@ impl PipelineCompiler {
             .clone()
             .or_else(|| input.representation.clone())
             .or_else(|| self.input_representation.clone());
+        // In a branch that takes some of the rows, the first steps read these rows too.
+        let mut view = extra_metadata.clone();
+        view.retain(|_, _| extra_metadata.contains_key("dsl_branch_view_plan"));
         let mut branch_outputs = Vec::with_capacity(step.branches.len());
         for (index, branch) in step.branches.iter().enumerate() {
             validate_branch_id(&branch.id)?;
             let mut branch_data = input.clone();
             for branch_step in &branch.steps {
-                branch_data =
-                    self.compile_data_operator(NodeKind::Transform, branch_step, &branch_data)?;
+                branch_data = self.compile_data_operator_with_extra(
+                    NodeKind::Transform,
+                    branch_step,
+                    &branch_data,
+                    view.clone(),
+                )?;
             }
             let input_name = format!("{}_x", branch_input_prefix(&branch.id, index));
             branch_outputs.push((input_name, branch_data));

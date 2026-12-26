@@ -238,6 +238,12 @@ impl CompatDslLowerer {
             return Ok((steps, next - index + 1));
         }
         if let Some(object) = value.as_object() {
+            // `merge_sources` is `merge` with the one entry `sources`.
+            if let (Some(sources), 1) = (object.get("merge_sources"), object.len()) {
+                let merge = serde_json::json!({ "merge": { "sources": sources } });
+                let merge = merge.as_object().expect("a mapping");
+                return self.lower_merge_at(merge, values, index, path, previous);
+            }
             if object.contains_key("merge") && !object.contains_key("kind") {
                 return self.lower_merge_at(object, values, index, path, previous);
             }

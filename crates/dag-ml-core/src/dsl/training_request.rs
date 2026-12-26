@@ -6,6 +6,7 @@
 //! request. A construct that the route cannot carry into the request is refused.
 
 use super::finetune::refuse_unsearchable_folds;
+use super::source_chains::SourceChains;
 use super::training_stack::{StackLowering, SAMPLE_CLASSES};
 use super::*;
 
@@ -122,6 +123,10 @@ pub struct TrainingDataFacts {
     pub relations: SampleRelationSet,
     pub feature_set_id: String,
     pub source_ids: Vec<String>,
+    /// The sources whose columns stand side by side in the feature set, in their order.
+    /// Empty when the feature set is one source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joined_sources: Vec<String>,
     /// Predicted targets, in output order.
     pub targets: Vec<TrainingTargetFacts>,
     pub task: TrainingTask,
@@ -722,6 +727,14 @@ fn admit_data(data: &TrainingDataFacts) -> Result<Vec<SampleId>> {
             "training needs at least one feature source and one target",
         ));
     }
+    let joined = &data.joined_sources;
+    let names = joined.iter().filter(|name| !name.trim().is_empty());
+    let count = names.collect::<BTreeSet<_>>().len();
+    if joined.len() == 1 || count != joined.len() {
+        return Err(invalid(
+            "joined_sources must give two or more different names, or none",
+        ));
+    }
     if data.task == TrainingTask::Classification && data.targets.len() != 1 {
         return Err(invalid("classification needs exactly one target"));
     }
@@ -954,8 +967,12 @@ fn lower_survivor(
             "the training data facts bind the graph inputs",
         ));
     }
-    if let Some(sources) = spec.metadata.get("compat_sources") {
-        if sources != &serde_json::json!(data.source_ids) {
+    let sources = match data.joined_sources.is_empty() {
+        true => &data.source_ids[..1],
+        false => &data.joined_sources[..],
+    };
+    if let Some(declared) = spec.metadata.get("compat_sources") {
+        if declared != &serde_json::json!(sources) {
             return Err(refuse(
                 path,
                 "sources",
@@ -970,6 +987,7 @@ fn lower_survivor(
     // The groups of a branch by metadata are those of the training rows.
     let (envelope, mut nodes) = (&data.envelope, BTreeMap::new());
     spec.steps = fan_out_steps(&spec.steps, envelope, &mut Vec::new(), &mut nodes)?;
+    spec.steps = SourceChains::new(sources)?.lower(spec.steps, path)?;
     if let Some((learner, prefix_is_plain)) = residual_learner_mut(&mut spec.steps) {
         let refused = match data.task {
             TrainingTask::Classification => {

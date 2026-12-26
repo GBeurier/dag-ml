@@ -30,6 +30,10 @@ impl CompatDslLowerer {
                 .lower_metadata_branch(values, index, path, branch, column)
                 .map(Some);
         }
+        if let Some(branch) = source_branch(&values[index]) {
+            let branch = self.lower_source_branch(&values[index], branch, index, path)?;
+            return Ok(Some((vec![PipelineDslStep::Branch(branch)], 1)));
+        }
         let tag = values[index]
             .as_object()
             .filter(|step| step.contains_key("tag") && !step.contains_key("kind"));
@@ -171,6 +175,52 @@ impl CompatDslLowerer {
         Ok((steps.into(), merge - index + 1))
     }
 
+    /// One list of steps is a template for every source. An object gives one list to each
+    /// source by its name. The training request makes the chains: it knows the sources.
+    fn lower_source_branch(
+        &mut self,
+        step: &serde_json::Value,
+        branch: &Object,
+        index: usize,
+        path: &str,
+    ) -> Result<PipelineDslBranchStep> {
+        let at = format!("{path}[{index}]");
+        if let Some(step) = step.as_object() {
+            refuse_unread_keys(step, &["branch"], &at, "branch")?;
+        }
+        let at = format!("{at}.branch");
+        refuse_unread_keys(branch, &["by_source", "steps"], &at, "by_source")?;
+        if branch["by_source"] != true && branch["by_source"] != "auto" {
+            return Err(DagMlError::GraphValidation(format!(
+                "{at}.by_source must be true; `steps` names the sources"
+            )));
+        }
+        let mut branches = Vec::new();
+        if let Some(chains) = branch["steps"].as_object() {
+            for (index, (name, chain)) in chains.iter().enumerate() {
+                branches.push(PipelineDslBranch {
+                    id: sanitize_branch_id(name, index),
+                    selector: Some(serde_json::json!({ "source": name })),
+                    metadata: BTreeMap::new(),
+                    steps: self.lower_pipeline_fragment(chain, &format!("{at}.steps.{name}"))?,
+                });
+            }
+        } else {
+            branches.push(PipelineDslBranch {
+                id: "source".to_string(),
+                selector: None,
+                metadata: BTreeMap::new(),
+                steps: self.lower_pipeline_fragment(&branch["steps"], &format!("{at}.steps"))?,
+            });
+        }
+        Ok(PipelineDslBranchStep {
+            mode: PipelineDslBranchMode::BySource,
+            selector: None,
+            metadata: BTreeMap::new(),
+            branches,
+        })
+    }
+
     /// The branch, then the join that puts the features or the predictions of the rows
     /// of its chains together.
     fn join_chains(
@@ -286,7 +336,8 @@ fn joins_all_chains(step: Option<&PipelineDslStep>, joined: PipelineDslMergeOutp
 }
 
 fn is_transform_chain(steps: &[PipelineDslStep]) -> bool {
-    let is_transform = |step: &PipelineDslStep| matches!(step, PipelineDslStep::Transform(_));
+    use PipelineDslStep::{ConcatTransform, Transform};
+    let is_transform = |step: &PipelineDslStep| matches!(step, Transform(_) | ConcatTransform(_));
     !steps.is_empty() && steps.iter().all(is_transform)
 }
 
@@ -314,6 +365,15 @@ fn metadata_branch(value: &serde_json::Value) -> Option<(&Object, &str)> {
     let column = branch.get("by_metadata")?.as_str()?;
     (value.get("kind").is_none() && (steps.is_array() || steps.is_object()))
         .then_some((branch, column))
+}
+
+/// The options of a branch by source. Without `steps`, the keyword is refused as the other
+/// options are.
+fn source_branch(value: &serde_json::Value) -> Option<&Object> {
+    let branch = value.get("branch")?.as_object()?;
+    (value.get("kind").is_none() && branch.contains_key("by_source"))
+        .then_some(branch)
+        .filter(|branch| branch.contains_key("steps"))
 }
 
 /// `features` and `concat` both put the rows of the chains back together.

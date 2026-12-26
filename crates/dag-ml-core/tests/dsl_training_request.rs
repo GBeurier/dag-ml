@@ -4051,7 +4051,6 @@ fn a_row_branch_that_cannot_route_new_rows_is_refused() {
         (branch(&format!(r#""by_tag": "height", {steps}"#)), merge, "needs the step of its tag"),
         (tagged(&format!(r#""values": {{"passing": true, "failing": true}}, {steps}"#)), merge, "values must give"),
         (tagged(steps), merge, "the branches `False` and `True`"),
-        (branch(r#""by_source": true, "steps": ["toy:scale"]"#), merge, "`by_source` is an nirs4all branch option"),
     ] {
         let error = compile_rows(&row_recipe(&head, merge)).unwrap_err();
         assert!(error.to_string().contains(reason), "{head}: {error}");
