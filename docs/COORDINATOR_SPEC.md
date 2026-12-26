@@ -901,11 +901,19 @@ it uses the partitioned preparation above. The training entry writes this value,
 `inner_cv` with two folds and the ordered `sources` for a branch followed by
 `merge: predictions` and one model.
 
+With steps between this merge and its models, the merge is a `prediction_join` node with the same
+metadata and a Data output. It runs with every node after it, up to the models that read its data,
+in the scope of the outer fold. A residual learner that reads the same data takes it from the
+fold in which its base ran. This merge uses `partitioned_inner_v1` before a residual model, whose
+own final fit needs the same inner folds.
+
 `stacking_test_aggregation` says which base models give the features of rows outside the
 training: without it, those of REFIT. `mean`, `weighted_mean` and `best_fold` read the models of
 the outer folds, weighted or chosen by their validation `stacking_test_metric`. The FIT_CV tasks
 of these base models and of the nodes before them then have `keep_fold_model`, and the bundle
-has a refit artifact record with a `fold_id` for each fold that the rule reads. PREDICT first runs
+has a refit artifact record with a `fold_id` for each fold that the rule reads. `fold_model_params`
+in the metadata of the bundle has the parameters of these models that differ from those of the
+final ones, by fold and node: those that a search chose, or that `refit_params` replaces. PREDICT first runs
 these nodes once for each fold, and the meta-model reads the aggregate of their predictions. The
 final base models never stand in for a fold model that is absent.
 

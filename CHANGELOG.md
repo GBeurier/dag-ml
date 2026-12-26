@@ -2,6 +2,74 @@
 
 ## [0.13.0] - Unreleased
 
+### A model on each source
+
+A branch by source with a model at the end of each list, without a merge or with `merge: auto`,
+`true` or `concat` as the last step, gives one candidate for each source, which reads this source
+alone. It was refused. One model just after a branch by source without a merge is the model of
+each list. A choice in the list of a source gives candidates of this source only: the models of
+the other sources are not repeated.
+
+### A choice in each group
+
+A choice inside a branch by metadata was refused, and one inside a branch by source gave the same
+operator to every source. Each group now chooses for itself: the choices of the groups are
+combined, as those of two steps are, and the best combination is the final model. More than 100
+variants come with a notice that gives their number.
+
+### Grouped samples without folds
+
+A recipe without a splitter on samples that share a group, an independent unit or an origin was
+refused. Two folds now alternate over these groups, as they do over the samples without groups,
+and the final model learns from every training sample.
+`KFoldSpec::split_blocks_in_input_order` makes the folds.
+
+### Two splitters
+
+`DslHostNeeds::test_split` is the first of two splitters before the models. A host applies it with
+`DslTrainingRecipe::without_fold_split`: the rows that it holds out are the test rows, and the
+second splitter makes the folds of the others. Such a recipe was refused.
+`DslHostNeeds::compares` says whether a recipe has choices or a search.
+
+### `finetune_params` of any model
+
+A model with `finetune_params` can be in a branch, before another model, below a stack or a mean,
+or in a branch by metadata, and several models can have a search. A model below a stack is also
+fitted inside the training rows of each outer fold: each of these fits has its own search, on its
+own training rows. `FoldSearch::fold_id` can then name such an inner fold. The final model of a
+stack and a residual model have no search. Before, only one model at the end of a recipe had one.
+
+### Steps between a merge of predictions and the final model
+
+Steps after `merge: predictions` read the predictions as features: a scaler or a projection and
+then one or more models, or the base and the learner of a residual model. The merge becomes a
+`prediction_join` node with a data output. It has the inner folds of a stack, and the steps after it
+run in the outer fold, so they learn from predictions of rows that the branch models did not see.
+A controller of this node kind receives `stacking_features` and returns the table. Before, a step
+there was refused. `exclude`, an augmentation and a search of the final model stay refused after it.
+
+`{"merge": {"branch": "auto"}}` is read as `{"merge": "auto"}`, as the reference of the SDK says.
+
+### Forms of a branch and parameters of a fit
+
+- The `train_params` of a residual model reach its learner, and those of the final model of a stack
+  reach this model. They were stored and not used, without a word.
+- `{"branch": {"_or_": [[a, b], [c]]}}` chooses between the steps `a, b` and the step `c` of one
+  branch. The training route read `a` and `b` as two branches.
+- A branch without steps gives the features that enter the branches. It was refused.
+- The steps of a branch by metadata can transform the target before the model of each group.
+
+### A model after any branch without models
+
+A model after an open branch is copied into each branch when no branch has a model of its own. The
+steps can transform the target, exclude rows, or join a nested branch or several sources. Before,
+only transforms could precede it.
+
+### More means of models
+
+`merge: mean` counts every model of its branches once: a branch can have several models, and can
+`exclude` rows that its models do not learn from. A model before the branch is another final
+model.
 ### Metrics
 
 Every metric of nirs4all 1.10 is a metric of DAG-ML: it selects models, ranks the rows of a result
@@ -46,6 +114,10 @@ cross-validation do not change. The bundle has the models that the rule reads, a
 have a `fold_id`, which the list of the state members of an archive repeats. `NodeTask` has
 `keep_fold_model` in FIT_CV when the controller must return its fitted state. A fit without folds
 refuses the key.
+These models keep the parameters that their fold chose, or that `refit_params` replaces in the final
+model: `fold_model_params` in the metadata of the bundle has them. The steps and the residual model
+that follow the merge read the same predictions.
+
 ### Missing values
 
 A cell of the features can be NaN, which is a missing value: numeric views, the rows of a

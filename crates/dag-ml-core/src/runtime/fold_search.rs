@@ -1,5 +1,7 @@
-//! The search of `finetune_params`: one for the training rows of each outer fold
-//! and one for the final model. The host supplies one optimiser for each search.
+//! The search of `finetune_params`: one for each set of training rows that fits the model,
+//! and one for the final model. A model below a stack is also fitted inside the training rows
+//! of each outer fold, and has a search for each of these fits. The host supplies one
+//! optimiser for each search.
 
 use std::sync::Arc;
 
@@ -9,9 +11,9 @@ use super::*;
 use crate::dsl::searched_name;
 use crate::dsl::{refusal_detail, refuse_finetune, DslFinetuneOptions, DslTuningOptions};
 use crate::generation::variant_from_choices;
-use crate::plan::RefitScope;
+use crate::plan::{prune_plan_to_active, RefitScope};
 use crate::split::scope_folds;
-use crate::{SampleRelationSet, TrainingRequest};
+use crate::{FoldAssignment, SampleRelationSet, TrainingRequest};
 
 /// A new optimiser for one search over the model `NodeId` of the plan, whose folds
 /// are the inner folds. Each worker of a run calls it for the folds that it computes.
@@ -24,7 +26,7 @@ pub type ScopeOptimizer<'a> = dyn Fn(&DslTuningOptions, &ExecutionPlan, &NodeId)
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FoldSearch {
-    /// The outer fold. Absent: the final model.
+    /// The outer fold, or the inner fold of a stack. Absent: the final model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fold_id: Option<FoldId>,
     pub node_id: NodeId,
@@ -55,72 +57,79 @@ impl FoldSearch {
 pub(crate) struct FoldSearcher<'a> {
     optimizer: &'a ScopeOptimizer<'a>,
     controllers: &'a RuntimeControllerRegistry,
-    /// The inner folds of each outer fold.
-    inner: Vec<(FoldId, FoldSet)>,
+    request: &'a TrainingRequest,
+    relations: &'a SampleRelationSet,
+    /// The inner folds of each outer fold, for each searched model.
+    inner: BTreeMap<(NodeId, FoldId), FoldSet>,
 }
 
 /// The searches of one training.
 pub(crate) struct FoldSearches<'a> {
     pub(crate) searcher: Arc<FoldSearcher<'a>>,
     provider: &'a dyn RuntimeDataProvider,
-    /// The one fold of the search of the final model. Absent: the outer folds.
-    last: Option<FoldSet>,
+    /// The one fold of the search of a final model. Absent: the outer folds.
+    last: BTreeMap<NodeId, FoldSet>,
     done: BTreeMap<VariantId, Vec<FoldSearch>>,
     pub(crate) warnings: Vec<String>,
 }
 
 impl<'a> FoldSearches<'a> {
-    /// Make every inner fold before any fit. None without `finetune_params`.
+    /// Make the inner folds of the outer ones before any fit. None without `finetune_params`.
     pub(crate) fn new(
-        request: &TrainingRequest,
-        relations: &SampleRelationSet,
+        request: &'a TrainingRequest,
+        relations: &'a SampleRelationSet,
         controllers: &'a RuntimeControllerRegistry,
         provider: &'a dyn RuntimeDataProvider,
         optimizer: Option<&'a ScopeOptimizer<'a>>,
     ) -> Result<Option<Self>> {
-        let Some((node, options)) = DslFinetuneOptions::of_graph(&request.graph)? else {
+        let searched = DslFinetuneOptions::of_graph(&request.graph)?;
+        let Some((first, _)) = searched.first() else {
             return Ok(None);
         };
-        let refuse = |detail: String| refuse_finetune(node.as_str(), detail);
-        let optimizer =
-            optimizer.ok_or_else(|| refuse("the search needs a host with an optimiser".into()))?;
+        let optimizer = optimizer.ok_or_else(|| {
+            refuse_finetune(first.as_str(), "the search needs a host with an optimiser")
+        })?;
+        let mut searcher = FoldSearcher {
+            optimizer,
+            controllers,
+            request,
+            relations,
+            inner: BTreeMap::new(),
+        };
+        let mut last = BTreeMap::new();
         let split = request.campaign.split_invocation.as_ref();
         let folds = split.and_then(|split| split.fold_set.as_ref());
-        let outer = folds.map_or(&[][..], |folds| &folds.folds);
-        let holdout = options.holdout();
-        let folds_of = |outer: &crate::FoldAssignment| {
-            scope_folds(request, relations, outer, holdout, provider, controllers)
-                .map_err(|error| refuse(refusal_detail(error)))
-        };
-        let inner = outer
-            .iter()
-            .map(|outer| Ok((outer.fold_id.clone(), folds_of(outer)?)));
-        let inner = inner.collect::<Result<_>>()?;
-        let last = split.filter(|_| holdout.is_some());
-        let last = last.and_then(|split| split.refit_sample_ids()).map(|rows| {
-            folds_of(&crate::FoldAssignment {
-                fold_id: FoldId::new("refit")?,
-                train_sample_ids: rows,
-                validation_sample_ids: Vec::new(),
-                metadata: BTreeMap::new(),
-            })
-        });
+        for (node, options) in searched {
+            let Some(folds) = folds else { continue };
+            for outer in &folds.folds {
+                let inner = searcher.folds_of(node, &options, (folds, outer), provider)?;
+                let key = (node.clone(), outer.fold_id.clone());
+                searcher.inner.insert(key, inner);
+            }
+            let rows = split.filter(|_| options.holdout().is_some());
+            if let Some(rows) = rows.and_then(|split| split.refit_sample_ids()) {
+                let scope = FoldAssignment {
+                    fold_id: FoldId::new("refit")?,
+                    train_sample_ids: rows,
+                    validation_sample_ids: Vec::new(),
+                    metadata: BTreeMap::new(),
+                };
+                let one = searcher.folds_of(node, &options, (folds, &scope), provider)?;
+                last.insert(node.clone(), one);
+            }
+        }
         Ok(Some(Self {
-            searcher: Arc::new(FoldSearcher {
-                optimizer,
-                controllers,
-                inner,
-            }),
+            searcher: Arc::new(searcher),
             provider,
-            last: last.transpose()?,
+            last,
             done: BTreeMap::new(),
             warnings: Vec::new(),
         }))
     }
 
-    /// Whether the model of `plan` has a search: a choice can hold a model without one.
+    /// Whether a model of `plan` has a search: a choice can hold a model without one.
     pub(crate) fn applies(plan: &ExecutionPlan) -> Result<bool> {
-        Ok(DslFinetuneOptions::of_graph(&plan.graph_plan.graph)?.is_some())
+        Ok(!DslFinetuneOptions::of_graph(&plan.graph_plan.graph)?.is_empty())
     }
 
     /// FIT_CV of the one variant of `plan`: each fold with the winner of its search.
@@ -129,12 +138,10 @@ impl<'a> FoldSearches<'a> {
         plan: &ExecutionPlan,
         ctx: &mut RunContext,
     ) -> Result<Vec<NodeResult>> {
-        let searches = self.searcher.inner.iter();
-        let searches = searches.map(|(fold, _)| {
-            self.searcher
-                .search_fold(plan, only_variant(plan)?, fold, self.provider)
-        });
-        let searches = searches.collect::<Result<_>>()?;
+        let variant = only_variant(plan)?;
+        let searches = self
+            .searcher
+            .search_folds(plan, variant, None, self.provider)?;
         self.fit_searched(plan, searches, ctx)
     }
 
@@ -148,13 +155,13 @@ impl<'a> FoldSearches<'a> {
         let variant = only_variant(plan)?;
         let (searches, warnings): (Vec<_>, Vec<_>) = searches.into_iter().unzip();
         self.warnings.extend(warnings.into_iter().flatten());
-        let results = SequentialScheduler.execute_searched_fit_cv(
+        ctx.use_searches(&searches);
+        let results = SequentialScheduler.execute_campaign_phase_with_data_provider(
             plan,
-            variant,
-            &searches,
             self.searcher.controllers,
             self.provider,
             ctx,
+            Phase::FitCv,
         )?;
         self.done.insert(variant.variant_id.clone(), searches);
         Ok(results)
@@ -173,16 +180,21 @@ impl<'a> FoldSearches<'a> {
             return Ok(searches);
         }
         let split = plan.campaign.split_invocation.as_ref();
-        let last = if split.is_some_and(|split| split.refit_scope == RefitScope::HoldoutTrain) {
-            // The final model learns from the training rows of this one fold.
-            FoldSearch {
-                fold_id: None,
-                trials: Vec::new(),
-                ..searches[0].clone()
+        let holdout = split.is_some_and(|split| split.refit_scope == RefitScope::HoldoutTrain);
+        let mut finals = Vec::new();
+        for (node, options) in DslFinetuneOptions::of_graph(&plan.graph_plan.graph)? {
+            if holdout {
+                // The final model learns from the training rows of this one fold.
+                let own = searches.iter().find(|search| search.node_id == *node);
+                finals.push(FoldSearch {
+                    fold_id: None,
+                    trials: Vec::new(),
+                    ..own.expect("each model has its searches").clone()
+                });
+                continue;
             }
-        } else {
             // Each pipeline that `refit` keeps searches on the same folds.
-            let folds = match self.last.clone() {
+            let folds = match self.last.get(node).cloned() {
                 Some(folds) => folds,
                 None => {
                     let mut folds = plan.fold_set.clone().ok_or_else(|| {
@@ -193,18 +205,21 @@ impl<'a> FoldSearches<'a> {
                     folds
                 }
             };
+            let place = (node, &options, None);
             let search = self
                 .searcher
-                .search(plan, selected, folds, None, self.provider);
+                .search(plan, selected, folds, place, self.provider);
             let (search, warning) = search.map_err(DagMlError::outside_cross_validation)?;
             self.warnings.extend(warning);
-            search
-        };
-        let node = plan.node_plans.get_mut(&last.node_id).expect("searched");
-        node.params = last.apply(&node.params);
-        node.params_fingerprint = stable_json_fingerprint(&node.params)?;
+            finals.push(search);
+        }
+        for last in &finals {
+            let node = plan.node_plans.get_mut(&last.node_id).expect("searched");
+            node.params = last.apply(&node.params);
+            node.params_fingerprint = stable_json_fingerprint(&node.params)?;
+        }
         plan.validate()?;
-        searches.push(last);
+        searches.extend(finals);
         Ok(searches)
     }
 }
@@ -219,25 +234,84 @@ pub(crate) fn only_variant(plan: &ExecutionPlan) -> Result<&VariantPlan> {
 }
 
 impl FoldSearcher<'_> {
-    /// The search of the outer fold `fold_id`, with its warning.
-    pub(crate) fn search_fold(
+    /// The inner folds of the training rows of a fold.
+    fn folds_of(
+        &self,
+        node: &NodeId,
+        options: &DslFinetuneOptions,
+        fold: (&FoldSet, &FoldAssignment),
+        provider: &dyn RuntimeDataProvider,
+    ) -> Result<FoldSet> {
+        let (request, relations) = (self.request, self.relations);
+        let holdout = options.holdout();
+        scope_folds(
+            request,
+            relations,
+            fold,
+            holdout,
+            provider,
+            self.controllers,
+        )
+        .map_err(|error| refuse_finetune(node.as_str(), refusal_detail(error)))
+    }
+
+    /// The searches of the models of `plan` for each fold that fits them, or for `only` one
+    /// outer fold, each with its warning.
+    pub(crate) fn search_folds(
         &self,
         plan: &ExecutionPlan,
         variant: &VariantPlan,
-        fold_id: &FoldId,
+        only: Option<&FoldId>,
         provider: &dyn RuntimeDataProvider,
-    ) -> Result<(FoldSearch, Option<String>)> {
-        let inner = self.inner.iter().find(|(fold, _)| fold == fold_id);
-        let (_, folds) = inner.ok_or_else(|| {
-            DagMlError::RuntimeValidation(format!("fold `{fold_id}` has no inner folds"))
-        })?;
-        self.search(
-            plan,
-            variant,
-            folds.clone(),
-            Some(fold_id.clone()),
-            provider,
-        )
+    ) -> Result<Vec<(FoldSearch, Option<String>)>> {
+        let searched = DslFinetuneOptions::of_graph(&plan.graph_plan.graph)?;
+        // Make every inner fold before any fit.
+        let mut places = Vec::new();
+        for (node, options) in &searched {
+            for (folds, fold) in self.fits_of(plan, node)? {
+                if only.is_some_and(|only| *only != fold.fold_id) {
+                    continue;
+                }
+                let known = self.inner.get(&((*node).clone(), fold.fold_id.clone()));
+                let inner = match known {
+                    Some(inner) => inner.clone(),
+                    None => self.folds_of(node, options, (&folds, &fold), provider)?,
+                };
+                places.push((inner, (*node, options, Some(fold.fold_id))));
+            }
+        }
+        let places = places.into_iter();
+        places
+            .map(|(inner, place)| self.search(plan, variant, inner, place, provider))
+            .collect()
+    }
+
+    /// The folds that fit `node`, each with its set: the outer ones, and those that give the
+    /// training predictions of the stacks that read the node.
+    fn fits_of(
+        &self,
+        plan: &ExecutionPlan,
+        node: &NodeId,
+    ) -> Result<Vec<(FoldSet, FoldAssignment)>> {
+        let mut sets = Vec::from_iter(plan.fold_set.clone());
+        for reader in plan.node_plans.keys() {
+            let refit = self.request.options.refit;
+            for campaign in nested_campaigns(plan, reader, refit)? {
+                if campaign.base_node_ids.contains(node) {
+                    sets.extend(campaign.inner_fold_sets().map(|(_, set)| set.clone()));
+                }
+            }
+        }
+        let mut seen = BTreeSet::new();
+        let mut fits = Vec::new();
+        for set in sets {
+            for fold in &set.folds {
+                if seen.insert(fold.fold_id.clone()) {
+                    fits.push((set.clone(), fold.clone()));
+                }
+            }
+        }
+        Ok(fits)
     }
 
     fn search(
@@ -245,15 +319,13 @@ impl FoldSearcher<'_> {
         plan: &ExecutionPlan,
         variant: &VariantPlan,
         folds: FoldSet,
-        fold_id: Option<FoldId>,
+        (node, options, fold_id): (&NodeId, &DslFinetuneOptions, Option<FoldId>),
         provider: &dyn RuntimeDataProvider,
     ) -> Result<(FoldSearch, Option<String>)> {
         let place = match &fold_id {
             Some(fold) => format!("the search of fold `{fold}`"),
             None => "the search of the final model".into(),
         };
-        let (node, options) = DslFinetuneOptions::of_graph(&plan.graph_plan.graph)?
-            .ok_or_else(|| DagMlError::RuntimeValidation("the model has no search".into()))?;
         let study = scope_plan(plan, variant, folds, node, &options.trial_params)?;
         let metric = options.search.metric.as_deref();
         let metric = metric.and_then(RegressionMetricKind::from_name);
@@ -309,8 +381,8 @@ impl FoldSearcher<'_> {
     }
 }
 
-/// `plan` with one variant that has no choice left, on the inner folds of a scope.
-/// The trials fit `searched` with `trial_params`.
+/// The part of `plan` that gives `searched`, with one variant that has no choice left, on the
+/// inner folds of a scope. The trials fit `searched` with `trial_params`.
 fn scope_plan(
     plan: &ExecutionPlan,
     variant: &VariantPlan,
@@ -335,5 +407,6 @@ fn scope_plan(
     }
     study.fold_set = Some(folds);
     study.campaign_fingerprint = stable_json_fingerprint(&study.campaign)?;
-    Ok(study)
+    let node = BTreeSet::from([searched.clone()]);
+    prune_plan_to_active(&study, &node, &BTreeSet::new(), &study.variants[0])
 }

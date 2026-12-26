@@ -201,6 +201,22 @@ fn a_plain_branch_applies_its_steps_to_each_source() {
 }
 
 /// The rows of a group go through the steps of each source, with their view.
+/// Each branch transforms the two sources and joins them for its own copy of the model.
+#[test]
+fn a_model_after_a_plain_branch_reads_every_source() {
+    let branch = json!({"branch": {"a": [SCALE], "b": [SCALE, SCALE]}});
+    let written = json!([{"branch": {"a": [SCALE, ridge()], "b": [SCALE, SCALE, ridge()]}}]);
+    let nodes = |steps| {
+        let nodes = graph(steps).into_iter();
+        let nodes = nodes.map(|node| node.split_once('(').unwrap().1.to_string());
+        nodes.collect::<Vec<_>>()
+    };
+    let shared = nodes(json!([branch, ridge()]));
+    assert_eq!(shared.len(), nodes(written).len());
+    let joins = shared.iter().filter(|node| node.ends_with("[nir mir]"));
+    assert_eq!(joins.count(), 2, "{shared:?}");
+}
+
 #[test]
 fn a_branch_of_rows_applies_its_steps_to_each_source() {
     let branches = [
@@ -244,10 +260,6 @@ fn a_model_on_each_source_ends_in_a_mean_or_a_stack() {
         graph(json!([bare, {"merge": "mean"}]))[0],
         "model:0__nir(data)[nir]"
     );
-    for merge in [json!({"merge": "concat"}), json!(SCALE)] {
-        let detail = refusal(json!([branch, merge]), &["nir", "mir"]);
-        assert!(detail.contains("For one model on each source"), "{detail}");
-    }
 }
 
 /// The joined views: one entry for each chain of steps, in the order of the columns.
@@ -407,6 +419,70 @@ fn one_source_runs_the_plain_steps() {
     );
     let mean = json!({"branch": {"by_source": true, "steps": [SCALE, model]}});
     assert_eq!(compile(json!([mean, {"merge": "mean"}])), plain);
+}
+
+/// Each source with its model is one candidate, which reads this source alone. The choices of one
+/// source do not repeat the models of the other.
+#[test]
+fn a_model_on_each_source_is_a_candidate() {
+    let sources = &["nir", "mir"];
+    let same = json!({"branch": {"by_source": true, "steps": [SCALE, ridge()]}});
+    let candidates = |steps: Value| {
+        let request = compile_for(steps, sources).unwrap();
+        let count = &request.campaign.metadata[DSL_SURVIVORS_METADATA_KEY]["total_count"];
+        assert_eq!(count.as_u64().unwrap() as usize, {
+            let nodes = request.graph.nodes.iter();
+            nodes.filter(|node| node.kind == NodeKind::Model).count()
+        });
+        let nodes = request.graph.nodes.iter();
+        let read = nodes.map(|node| {
+            let read = node.metadata[DSL_SOURCES_METADATA_KEY][0].as_str().unwrap();
+            assert_eq!(node.metadata["dsl_branch"], json!(read));
+            (node.kind.clone(), read.to_owned())
+        });
+        read.collect::<Vec<_>>()
+    };
+    let (transform, model) = (NodeKind::Transform, NodeKind::Model);
+    let one = |name: &str| {
+        [
+            (transform.clone(), name.into()),
+            (model.clone(), name.into()),
+        ]
+    };
+    let both = [one("nir"), one("mir")].concat();
+    assert_eq!(candidates(json!([same])), both);
+    for merge in [json!("auto"), json!(true), json!({"sources": "concat"})] {
+        assert_eq!(candidates(json!([same, {"merge": merge}])), both);
+    }
+    // One model after the branch is the model of each source.
+    let steps = json!({"branch": {"by_source": true, "steps": [SCALE]}});
+    assert_eq!(candidates(json!([steps, ridge()])), both);
+    let steps = json!({"branch": {"by_source": true, "steps": {"mir": [SCALE], "nir": [SCALE]}}});
+    assert_eq!(candidates(json!([steps, ridge()])), both);
+
+    let model = |alpha: f64| json!({"model": {"class": "toy:ridge", "params": {"alpha": alpha}}});
+    let choice = json!({"_or_": [model(0.1), model(0.2), model(0.3)]});
+    let bare = json!({"_or_": [[SCALE, SCALE], SCALE]});
+    let steps = json!({"nir": [choice], "mir": [bare, choice]});
+    let found = candidates(json!([{"branch": {"by_source": true, "steps": steps}}]));
+    let count = |name: &str| {
+        let models = found.iter();
+        models
+            .filter(|(kind, read)| *kind == NodeKind::Model && read == name)
+            .count()
+    };
+    assert_eq!((count("nir"), count("mir")), (3, 6));
+
+    let first = json!({"branch": {"by_source": true, "steps": {"nir": [ridge()], "mir": [SCALE]}}});
+    let error = refusal(json!([first]), sources);
+    assert!(error.contains("a model in some of its lists"), "{error}");
+    let error = refusal(json!([same, {"merge": "concat"}, ridge()]), sources);
+    assert!(error.contains("each source has its model"), "{error}");
+    // With one source, its steps are those of the recipe.
+    let one = |steps: Value| compile_for(steps, &[]).unwrap().graph;
+    let plain = one(json!([SCALE, ridge()]));
+    assert_eq!(one(json!([same])), plain);
+    assert_eq!(one(json!([same, {"merge": "auto"}])), plain);
 }
 
 #[test]

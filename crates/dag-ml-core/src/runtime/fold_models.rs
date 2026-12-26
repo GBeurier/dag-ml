@@ -2,6 +2,7 @@
 //! new rows the predictions of the fold models of its base models, and not those of the final
 //! base models. The cross-validation then keeps these models, and the bundle has them.
 use super::*;
+use std::borrow::Cow;
 
 /// The key of the rule in the metadata of the model that reads the predictions.
 pub(crate) const TEST_AGGREGATION: &str = "stacking_test_aggregation";
@@ -153,24 +154,66 @@ pub(crate) fn folds_to_apply(
     Ok(found)
 }
 
+/// The key, in the metadata of a bundle, of the parameters of the fold models that differ from
+/// those of the final models: each search, and `refit_params`, give a fold its own.
+pub(crate) const FOLD_PARAMS: &str = "fold_model_params";
+pub(crate) type FoldParams =
+    BTreeMap<FoldId, BTreeMap<NodeId, BTreeMap<String, serde_json::Value>>>;
+
+pub(crate) fn fold_model_params(
+    plan: &ExecutionPlan,
+    reports: &[RegressionMetricReport],
+    variant: &VariantId,
+    searches: &[FoldSearch],
+) -> Result<FoldParams> {
+    let mut found = FoldParams::new();
+    for (fold, nodes) in folds_to_apply(plan, reports, Some(variant))? {
+        for id in nodes {
+            let node = &plan.node_plans[&id];
+            let params = crate::dsl::fold_params(plan, variant, node, Some(&fold), searches)?;
+            if params != node.params {
+                found.entry(fold.clone()).or_default().insert(id, params);
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// Predict with the models of the folds before the final models run. `run` predicts with the given
-/// nodes and models in its own context.
+/// plan, nodes and models in its own context.
 pub(crate) fn predict_folds(
     plan: &ExecutionPlan,
     bundle: &ExecutionBundle,
     models: &BTreeMap<FoldId, NodeArtifacts>,
     ctx: &mut RunContext,
-    run: impl Fn(&mut RunContext, &BTreeSet<NodeId>, &NodeArtifacts) -> Result<Vec<NodeResult>>,
+    run: impl Fn(
+        &mut RunContext,
+        &ExecutionPlan,
+        &BTreeSet<NodeId>,
+        &NodeArtifacts,
+    ) -> Result<Vec<NodeResult>>,
 ) -> Result<()> {
     if models.is_empty() {
         return Ok(());
     }
     let variant = bundle.selected_variant_id.as_ref();
     let folds = folds_to_apply(plan, &ctx.stacking_weight_scores, variant)?;
+    let params = bundle.metadata.get(FOLD_PARAMS).cloned();
+    let params: FoldParams = params
+        .map(serde_json::from_value)
+        .transpose()?
+        .unwrap_or_default();
     for (fold, nodes) in &folds {
         if let Some(models) = models.get(fold) {
+            let mut plan = Cow::Borrowed(plan);
+            for (id, params) in params.get(fold).into_iter().flatten() {
+                if let Some(node) = plan.to_mut().node_plans.get_mut(id) {
+                    node.params = params.clone();
+                    node.params_fingerprint = stable_json_fingerprint(params)?;
+                }
+            }
             let mut own = ctx.of_fold();
-            run(&mut own, nodes, models)?;
+            run(&mut own, &plan, nodes, models)?;
             ctx.take_fold(fold, own)?;
         }
     }

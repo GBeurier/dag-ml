@@ -1112,7 +1112,12 @@ fn a_merge_never_drops_a_branch_or_its_output() {
 
 #[test]
 fn an_automatic_merge_joins_branch_features() {
-    for merge in [json!(true), json!("auto")] {
+    for merge in [
+        json!(true),
+        json!("auto"),
+        json!({"branch": "auto"}),
+        json!({"branch": true}),
+    ] {
         let compiled = compile(json!([
             {"branch": [["SNV"], ["MSC"]]}, {"merge": merge}, {"model": "Ridge"}
         ]));
@@ -1577,6 +1582,34 @@ fn model_paths(recipe: serde_json::Value) -> Vec<String> {
         .collect::<Vec<_>>();
     paths.sort();
     paths
+}
+
+/// The model is copied into each branch, whatever the steps in it, unless one is a model.
+#[test]
+fn a_shared_model_follows_any_steps_without_a_model() {
+    let ridge = json!({"model": "Ridge"});
+    let target = json!({"y_processing": "Scale"});
+    for steps in [
+        json!(["SNV", target]),
+        json!([{"exclude": "Outliers"}, "SNV"]),
+        json!([{"concat_transform": ["PCA", "SG"]}]),
+        json!([{"branch": [["PCA"], ["SG"]]}, {"merge": "features"}]),
+    ] {
+        let mut own = steps.clone();
+        own.as_array_mut().unwrap().push(ridge.clone());
+        let shared = json!([{"branch": {"a": steps, "b": ["MSC"]}}, ridge]);
+        let written = json!([{"branch": {"a": own, "b": ["MSC", ridge]}}]);
+        let kinds = |recipe| {
+            let graph = compile(recipe).graph;
+            let nodes = graph.nodes.iter();
+            let nodes = nodes.map(|node| (operator(node), graph.edges.len()));
+            nodes.collect::<Vec<_>>()
+        };
+        assert_eq!(kinds(shared), kinds(written));
+    }
+    let error = parse(json!([{"branch": [["SNV", ridge], ["MSC"]]}, ridge]));
+    let error = error.unwrap_err().to_string();
+    assert!(error.contains("only feature transforms"), "{error}");
 }
 
 /// Version 0.12.1 ignored the first step: it fitted `Ridge` on the raw input. The expected fits

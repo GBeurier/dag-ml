@@ -2,7 +2,7 @@
 //! pipeline of its own, with the steps that lead to it, so each has its own scores and rank.
 
 use super::training_request::refuse;
-use super::training_stack::Reads;
+use super::training_stack::{is_table, Reads};
 use super::*;
 
 /// The pipeline of each final model, in written order. `trained` holds every model with the
@@ -71,7 +71,7 @@ fn keep_models(
     }
     // The branches whose features the next step reads.
     let joined = |steps: &[PipelineDslStep], index: usize| match steps.get(index + 1) {
-        Some(PipelineDslStep::Merge(merge)) => {
+        Some(PipelineDslStep::Merge(merge)) if !is_mean(merge) && !is_table(merge) => {
             let named = merge.metadata.get("feature_branches");
             Some(named.and_then(|named| named.as_array()).cloned())
         }
@@ -88,6 +88,9 @@ fn keep_models(
         match step {
             PipelineDslStep::Model(step) => kept.contains(&step.id),
             PipelineDslStep::MergeModel(step) => kept.contains(&step.id),
+            PipelineDslStep::Merge(step) if is_mean(step) || is_table(step) => {
+                kept.contains(&step.id)
+            }
             PipelineDslStep::Sequential(step) => {
                 keep_models(&mut step.steps, kept, true, &path, dropped);
                 !step.steps.is_empty()
@@ -104,7 +107,6 @@ fn keep_models(
                     let read = joined.is_some_and(|names| names.as_ref().is_none_or(named));
                     let path = format!("{path}.{}", branch.id);
                     keep_models(&mut branch.steps, kept, read, &path, dropped);
-                    // The compiler refuses an empty branch that a merge reads.
                     read || !branch.steps.is_empty()
                 });
                 !step.branches.is_empty()
@@ -114,11 +116,20 @@ fn keep_models(
     });
 }
 
+/// A mean of models ends a recipe, as a model does.
+pub(super) fn is_mean(step: &PipelineDslMergeStep) -> bool {
+    let modes = ["fusion", "fusion_proba_mean", FUSION_PROBA_MEAN_LABEL];
+    modes.contains(&step.merge_mode.as_str())
+}
+
 fn holds_model(step: &PipelineDslStep, kept: &BTreeSet<NodeId>) -> bool {
     let any = |steps: &[PipelineDslStep]| steps.iter().any(|step| holds_model(step, kept));
     match step {
         PipelineDslStep::Model(step) => kept.contains(&step.id),
         PipelineDslStep::MergeModel(step) => kept.contains(&step.id),
+        PipelineDslStep::Merge(step) => {
+            (is_mean(step) || is_table(step)) && kept.contains(&step.id)
+        }
         PipelineDslStep::Sequential(step) => any(&step.steps),
         PipelineDslStep::Branch(step) => step.branches.iter().any(|branch| any(&branch.steps)),
         _ => false,

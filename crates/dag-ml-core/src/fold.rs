@@ -569,7 +569,7 @@ impl KFoldSpec {
 
     pub fn split(&self, id: impl Into<String>, samples: &[SampleId]) -> Result<FoldSet> {
         let ordered = ordered_samples(samples, self.shuffle, self.seed.unwrap_or(0));
-        self.interleave(id.into(), ordered)
+        self.interleave(id.into(), ordered, &BTreeMap::new())
     }
 
     /// Assign successive samples to successive folds in the declared input
@@ -580,34 +580,64 @@ impl KFoldSpec {
         id: impl Into<String>,
         samples: &[SampleId],
     ) -> Result<FoldSet> {
+        self.split_blocks_in_input_order(id, samples, &BTreeMap::new())
+    }
+
+    /// [`Self::split_in_input_order`] where the samples of one block go to one fold: the
+    /// blocks alternate, in the order of their first samples. A sample without a block is
+    /// alone. The fold set keeps the blocks as its groups.
+    pub fn split_blocks_in_input_order(
+        &self,
+        id: impl Into<String>,
+        samples: &[SampleId],
+        blocks: &BTreeMap<SampleId, GroupId>,
+    ) -> Result<FoldSet> {
         if self.shuffle || self.seed.is_some() {
             return Err(DagMlError::OofValidation(
                 "input-order KFold accepts neither shuffle nor seed".into(),
             ));
         }
-        self.interleave(id.into(), samples.to_vec())
+        self.interleave(id.into(), samples.to_vec(), blocks)
     }
 
-    fn interleave(&self, id: String, mut ordered: Vec<SampleId>) -> Result<FoldSet> {
+    fn interleave(
+        &self,
+        id: String,
+        mut ordered: Vec<SampleId>,
+        blocks: &BTreeMap<SampleId, GroupId>,
+    ) -> Result<FoldSet> {
         if self.n_splits < 2 {
             return Err(DagMlError::OofValidation(
                 "KFold requires at least two splits".to_string(),
             ));
         }
-        let unique = unique_samples("KFold samples", &ordered)?;
-        if self.n_splits > unique.len() {
+        unique_samples("KFold samples", &ordered)?;
+        let (mut count, mut first) = (0, BTreeMap::new());
+        let mut next = || {
+            count += 1;
+            count - 1
+        };
+        let units = ordered.iter().map(|sample| match blocks.get(sample) {
+            Some(block) => *first.entry(block).or_insert_with(&mut next),
+            None => next(),
+        });
+        let units = units.collect::<Vec<_>>();
+        if self.n_splits > count {
+            let what = match blocks.is_empty() {
+                true => "sample count",
+                false => "the number of groups, whose samples stay together:",
+            };
             return Err(DagMlError::OofValidation(format!(
-                "KFold n_splits={} exceeds sample count {}",
+                "KFold n_splits={} exceeds {what} {count}",
                 self.n_splits,
-                unique.len()
             )));
         }
         let folds = (0..self.n_splits)
             .map(|fold_idx| {
                 let mut validation = Vec::with_capacity(ordered.len().div_ceil(self.n_splits));
                 let mut train = Vec::with_capacity(ordered.len() - ordered.len() / self.n_splits);
-                for (idx, sample_id) in ordered.iter().enumerate() {
-                    if idx % self.n_splits == fold_idx {
+                for (unit, sample_id) in units.iter().zip(&ordered) {
+                    if unit % self.n_splits == fold_idx {
                         validation.push(sample_id.clone());
                     } else {
                         train.push(sample_id.clone());
@@ -624,11 +654,13 @@ impl KFoldSpec {
         if self.shuffle {
             ordered.sort();
         }
+        let group = |sample: &SampleId| Some((sample.clone(), blocks.get(sample)?.clone()));
+        let sample_groups = ordered.iter().filter_map(group).collect();
         let fold_set = FoldSet {
             id,
             sample_ids: ordered,
             folds,
-            sample_groups: BTreeMap::new(),
+            sample_groups,
             partition_mode: FoldPartitionMode::Partition,
             train_exclusion: FoldTrainExclusion::Relations,
             target_missing_sample_ids: Vec::new(),

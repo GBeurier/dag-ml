@@ -53,7 +53,7 @@ impl CompatDslLowerer {
                 None => Object::from_iter([("model".to_string(), model.clone())]),
             };
             if key == "learner" {
-                let read = ["model", "params", "train_params", "name"];
+                let read = ["model", "params", "train_params", "name", "metadata"];
                 refuse_unread_keys(&step, &read, &path, "the learner of a residual model")?;
             }
             self.compat_operator_step(Some(&step), "model", &step["model"], None, None, &path)

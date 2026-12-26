@@ -138,8 +138,8 @@ pub(crate) type UnitKey = (VariantId, Option<FoldId>);
 #[derive(Debug, Default)]
 pub(crate) struct Unit {
     pub(crate) calls: Vec<UnitCall>,
-    /// The search of `finetune_params` for this fold, with its warning.
-    pub(crate) search: Option<(FoldSearch, Option<String>)>,
+    /// The searches of `finetune_params` for this fold, each with its warning.
+    pub(crate) searches: Vec<(FoldSearch, Option<String>)>,
     pub(crate) notes: Notes,
     pub(crate) error: Option<DagMlError>,
     /// Keeps the outputs of the controllers until the run takes the unit.
@@ -196,9 +196,8 @@ impl UnitMaker<'_> {
     /// The units of a candidate, in the order of the run.
     fn folds(&self, plan: &ExecutionPlan) -> Result<Vec<Option<FoldId>>> {
         let edges = &plan.graph_plan.graph.edges;
-        let linked = self.searcher(plan)?.is_none()
-            && (edges.iter().any(|edge| edge.contract.requires_oof)
-                || !nested_stacking_campaign_plans(plan)?.is_empty());
+        let linked = edges.iter().any(|edge| edge.contract.requires_oof)
+            || !nested_stacking_campaign_plans(plan)?.is_empty();
         Ok(match &plan.fold_set {
             Some(set) if !linked => {
                 let folds = set.folds.iter();
@@ -218,10 +217,14 @@ impl UnitMaker<'_> {
         let mut ctx = RunContext::new(self.run_id.clone(), Some(self.seed));
         self.prepare(&mut ctx);
         ctx.calls = Calls::Kept(calls.clone());
-        let mut search = None;
+        let mut searches = Vec::new();
         let mut fit = || {
             let variant = only_variant(plan)?;
             ctx.variant_id = Some(variant.variant_id.clone());
+            if let Some(searcher) = self.searcher(plan)? {
+                searches = searcher.search_folds(plan, variant, fold, provider)?;
+                ctx.use_searches(searches.iter().map(|(search, _)| search));
+            }
             let Some(fold) = fold else {
                 return SequentialScheduler.execute_campaign_phase_with_data_provider(
                     plan,
@@ -231,14 +234,9 @@ impl UnitMaker<'_> {
                     Phase::FitCv,
                 );
             };
-            if let Some(searcher) = self.searcher(plan)? {
-                search = Some(searcher.search_fold(plan, variant, fold, provider)?);
-            }
-            let search = search.as_ref().map(|(search, _)| search);
             SequentialScheduler.execute_fit_cv_fold(
                 plan,
                 fold,
-                search,
                 self.controllers,
                 provider,
                 &mut ctx,
@@ -252,7 +250,7 @@ impl UnitMaker<'_> {
         let calls = std::mem::take(&mut *lock(&calls));
         Unit {
             calls,
-            search,
+            searches,
             notes: notes.unwrap_or_default(),
             error,
             resources,
@@ -546,14 +544,14 @@ impl Units<'_> {
                     observer.finish_folds(folds.len() - index - 1);
                 }
                 // A search that failed has no fit after it.
-                if searches.is_some() && unit.search.is_none() {
+                if searches.is_some() && unit.searches.is_empty() {
                     return Err(error);
                 }
                 known.error = Some(error);
-                found.extend(unit.search);
+                found.extend(unit.searches);
                 break;
             }
-            found.extend(unit.search);
+            found.extend(unit.searches);
         }
         ctx.observer = None;
         ctx.calls = Calls::Known(Arc::new(Mutex::new(known)));

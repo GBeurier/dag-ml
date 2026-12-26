@@ -46,8 +46,8 @@ struct StoredUnit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fold_id: Option<FoldId>,
     calls: Vec<StoredCall>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    search: Option<(FoldSearch, Option<String>)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    searches: Vec<(FoldSearch, Option<String>)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     notes: Notes,
 }
@@ -349,7 +349,7 @@ impl CheckpointRun<'_> {
         });
         Some(Unit {
             calls: calls.collect(),
-            search: unit.search,
+            searches: unit.searches,
             notes: unit.notes,
             stored: true,
             ..Unit::default()
@@ -370,7 +370,7 @@ impl CheckpointRun<'_> {
             variant_id: key.0.clone(),
             fold_id: key.1.clone(),
             calls: calls.collect::<Result<_>>()?,
-            search: unit.search.clone(),
+            searches: unit.searches.clone(),
             notes: unit.notes.clone(),
         });
         let write = json_line(&line).and_then(|bytes| {

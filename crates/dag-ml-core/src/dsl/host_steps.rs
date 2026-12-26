@@ -16,8 +16,14 @@ const TRANSFER_STEP: &str = "auto_transfer_preproc";
 /// The parts of a recipe that a host reads before it describes its training data.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DslHostNeeds {
-    /// The first step with a `split`. Its text can be a file of folds.
+    /// The step with a `split` that makes the folds. Its text can be a file of folds.
     pub split: Option<serde_json::Value>,
+    /// The first of two splitters before the models. The rows that it holds out are the test
+    /// rows, and the second one makes the folds of the others. The host applies it with
+    /// [`without_fold_split`](DslTrainingRecipe::without_fold_split).
+    pub test_split: Option<serde_json::Value>,
+    /// The run compares the pipelines of a generator, or those of a search.
+    pub compares: bool,
     /// A step makes the folds, also one inside a choice or a branch.
     pub splits: bool,
     /// The first step on the target, with its operator. A step that learns nothing, such as
@@ -163,6 +169,13 @@ fn written<'a>(value: &'a serde_json::Value, key: &str) -> Vec<&'a serde_json::V
     }
 }
 
+/// The places of the steps with a `split`.
+fn splitters(steps: &[serde_json::Value]) -> Vec<usize> {
+    let places = steps.iter().enumerate();
+    let places = places.filter(|(_, step)| step.get("split").is_some());
+    places.map(|(place, _)| place).collect()
+}
+
 /// Whether a model learns from the predictions that this merge gives.
 fn reads_predictions(merge: &&serde_json::Value) -> bool {
     let mode = merge.get("mode").unwrap_or(merge);
@@ -186,15 +199,31 @@ impl DslTrainingRecipe {
                 alone.map_or(operator, |chain| &chain[0]).clone(),
             )
         });
-        let steps = recipe_steps(&dsl).iter();
-        let before_models = steps.take_while(|step| {
+        let modelless = |step: &serde_json::Value| {
             ["model", "residual"]
                 .iter()
                 .all(|key| written(step, key).is_empty())
-        });
+        };
+        let steps = recipe_steps(&dsl).iter();
+        let before_models = steps.take_while(|step| modelless(step));
+        let splitters = splitters(recipe_steps(&dsl));
+        let test_split = match splitters[..] {
+            [first, second] => {
+                let steps = &recipe_steps(&dsl)[..second];
+                steps
+                    .iter()
+                    .all(modelless)
+                    .then(|| recipe_steps(&dsl)[first].clone())
+            }
+            _ => None,
+        };
+        let folds = splitters.get(usize::from(test_split.is_some()));
         Ok(DslHostNeeds {
             excludes: before_models.filter_map(DslExcludeStep::read).collect(),
-            split: first("split").cloned(),
+            split: folds.map(|place| recipe_steps(&dsl)[*place].clone()),
+            test_split,
+            compares: self.tuning.is_some()
+                || (COMPAT_GENERATOR_KEYWORDS.iter()).any(|key| !written(&dsl, key).is_empty()),
             splits: ["split", "split_invocation"]
                 .iter()
                 .any(|key| !written(&dsl, key).is_empty()),
@@ -209,6 +238,16 @@ impl DslTrainingRecipe {
             stacks: written(&dsl, "merge").iter().any(reads_predictions),
             residual: !written(&dsl, "residual").is_empty(),
         })
+    }
+
+    /// The recipe with the first of its two splitters only, whose folds give the test rows.
+    pub fn without_fold_split(mut self) -> Result<Self> {
+        let dsl = serde_json::to_value(&self.dsl)?;
+        let steps = steps_mut(&mut self.dsl).map_or(&mut [][..], Vec::as_mut_slice);
+        if let Some(place) = splitters(recipe_steps(&dsl)).get(1) {
+            steps[*place] = TemplateValue::Null;
+        }
+        Ok(self)
     }
 
     /// The recipe with these steps in place of `auto_transfer_preproc`.
