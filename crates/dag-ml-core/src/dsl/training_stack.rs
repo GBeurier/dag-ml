@@ -3,7 +3,7 @@
 //! The final model of classifiers learns from class probabilities, never from class numbers.
 //! Also the average, which ends in `merge: mean` and fits nothing after the branches.
 
-use super::training_request::{refuse, two_inner_folds};
+use super::training_request::{refuse, two_inner_folds, unsupported};
 use super::*;
 
 use crate::fold::FoldAssignment;
@@ -62,7 +62,7 @@ impl<'a> StackLowering<'a> {
                 PipelineDslStep::Branch(step) => {
                     one_model_each = step.mode == PipelineDslBranchMode::Duplication;
                     if !one_model_each {
-                        let refused = || refuse(&path, "branch", ROW_BRANCH);
+                        let refused = || unsupported(&path, "branch", ROW_BRANCH);
                         self.refused.get_or_insert_with(refused);
                     }
                     one_model_each &= self.models.is_empty();
@@ -94,7 +94,7 @@ impl<'a> StackLowering<'a> {
                 }
                 PipelineDslStep::Merge(step) if step.merge_mode == "fusion" => {
                     let refused = if self.data.task == TrainingTask::Classification {
-                        MEAN_OF_CLASSES
+                        return Err(refuse(&path, "merge", MEAN_OF_CLASSES));
                     } else if in_branch || index != last {
                         MEAN_ENDS
                     } else if !averages || step.include_original_data {
@@ -105,7 +105,7 @@ impl<'a> StackLowering<'a> {
                         metadata.insert("refit_prediction_partition".into(), partition);
                         return Ok(());
                     };
-                    return Err(refuse(&path, "merge", refused));
+                    return Err(unsupported(&path, "merge", refused));
                 }
                 PipelineDslStep::Merge(step) if !step.metadata.contains_key(EXECUTION) => {
                     let detail = match (step.merge_mode.as_str(), index == last) {
@@ -118,7 +118,7 @@ impl<'a> StackLowering<'a> {
                         ("all" | "mixed", false) => ALL,
                         _ => continue,
                     };
-                    return Err(refuse(&path, "merge", detail));
+                    return Err(unsupported(&path, "merge", detail));
                 }
                 // A residual model declares its own folds.
                 PipelineDslStep::MergeModel(step)
@@ -136,7 +136,7 @@ impl<'a> StackLowering<'a> {
                 _ => None,
             };
             if let Some((key, detail)) = unstackable {
-                self.refused.get_or_insert(refuse(&path, key, detail));
+                self.refused.get_or_insert(unsupported(&path, key, detail));
             }
         }
         Ok(())
@@ -196,7 +196,7 @@ impl<'a> StackLowering<'a> {
             }
             return Ok(());
         };
-        Err(refuse(path, key, detail))
+        Err(unsupported(path, key, detail))
     }
 }
 

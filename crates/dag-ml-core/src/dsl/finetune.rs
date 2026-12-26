@@ -2,7 +2,7 @@
 //! inner folds of its training rows, and one for the final model.
 
 use super::training_request::{
-    default_metric, for_each_operator, read_metric, refuse, whole_numbers,
+    default_metric, for_each_operator, read_metric, refuse, unsupported, whole_numbers,
 };
 use super::*;
 
@@ -82,25 +82,25 @@ impl DslFinetuneOptions {
 
     fn read(value: serde_json::Value, path: &str, task: TrainingTask) -> Result<Self> {
         let refuse = |detail: String| Err(refuse_finetune(path, detail));
+        let unsupported = |detail: &str| Err(unsupported(path, KEY, detail));
         let serde_json::Value::Object(mut fields) = value else {
             return refuse("write an object with `engine` and `model_params`".into());
         };
         fields.retain(|_, value| !value.is_null());
         let text = |key: &str| fields.get(key).and_then(serde_json::Value::as_str);
         if !fields.contains_key("engine") {
-            return refuse("write `engine: n4m`; without it the Python SDK uses Optuna, which runs in Python only".into());
+            return unsupported("write `engine: n4m`; without it the Python SDK uses Optuna, which runs in Python only");
         }
         if text("sampler") == Some("grid") {
-            return refuse(
-                "Methods has no grid sampler; write `_grid_` to try every value on the outer folds"
-                    .into(),
+            return unsupported(
+                "Methods has no grid sampler; write `_grid_` to try every value on the outer folds",
             );
         }
         if fields.contains_key("train_params") {
-            return refuse("searched training parameters would not reach the final model; write them in `model_params`".into());
+            return unsupported("searched training parameters would not reach the final model; write them in `model_params`");
         }
         if fields.contains_key("approach") && text("approach") != Some("grouped") {
-            return refuse("the search uses the folds of the recipe; write `grouped`".into());
+            return unsupported("the search uses the folds of the recipe; write `grouped`");
         }
         let eval_mode = match (fields.contains_key("eval_mode"), text("eval_mode")) {
             (false, _) | (_, Some("mean")) => HostHpoFoldReduction::Mean,
@@ -119,7 +119,7 @@ impl DslFinetuneOptions {
                 "engine" | "sampler" | "pruner" | "seed" | "metric" | "direction" | "n_trials" => {
                     search.insert(key, value);
                 }
-                key => return refuse(format!("`{key}` is not available here")),
+                key => return unsupported(&format!("`{key}` is not available here")),
             }
         }
         let space = space
@@ -187,8 +187,9 @@ impl DslFinetuneOptions {
 }
 
 fn refuse_position(path: &str) -> DagMlError {
-    refuse_finetune(
+    unsupported(
         path,
+        KEY,
         "a search inside each fold needs one model at the end of the recipe",
     )
 }

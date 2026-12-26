@@ -11,6 +11,21 @@ variant. The stored and signed outcome is unchanged and does not hold them.
 With an external test cohort, a stack of the training DSL also predicts the test rows
 in each fold, each time with the branch models of that fold.
 
+### Refusal of a training recipe
+
+`DagMlError::is_unsupported` is true when the recipe is valid and this version does not
+run it, and false when the recipe is wrong. `TrainingRecipeRefusal` holds the same answer
+in `unsupported`. `DEFAULT_ROOT_SEED` is public: the one seed of a run without a seed.
+
+A training outcome checks each part once. A run of 2,000 rows spent most of its time in
+repeated checks of the same scores.
+
+### Place of the split
+
+A splitter that reads no feature can follow other steps of a training recipe, as in
+`[scaler, KFold, model]`: its folds are the same. The owner of the operators says so in
+`DslOperatorBinding::reads_features`. A splitter that reads the features is still refused there.
+
 ### Recipe generators
 
 `resolve_presets` replaces the `_preset_` names of a template, and

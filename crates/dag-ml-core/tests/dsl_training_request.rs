@@ -1726,6 +1726,32 @@ fn seeded_generators_keep_the_ordered_template_survivors_and_multiplicity() {
     assert!(draws.len() > 1, "the seed must change the draw");
 }
 
+/// The steps before a split do not change the folds of a splitter that reads no feature.
+#[test]
+fn a_splitter_without_features_can_follow_other_steps() {
+    let split = r#"{"split": "toy:blocks", "block": 2}"#;
+    let compile = |steps: [&str; 2], reads: bool| {
+        let dsl = format!(r#"[{}, {}, {{"model": "toy:ridge"}}]"#, steps[0], steps[1]);
+        let recipe = recipe(&dsl, r#""seed":null"#);
+        compile_training_request_with(&recipe, &manifests(), &facts(), &mut |step| {
+            assert_eq!(step.reads_features.is_some(), step.kind == NodeKind::Split);
+            if let Some(reads_features) = step.reads_features {
+                *reads_features = reads;
+            }
+            Ok(())
+        })
+    };
+    let after = compile([r#""toy:scale""#, split], false).unwrap();
+    let before = compile([split, r#""toy:scale""#], false).unwrap();
+    assert_eq!(
+        after.campaign.split_invocation,
+        before.campaign.split_invocation
+    );
+    assert_eq!(after.graph.nodes, before.graph.nodes);
+    let error = compile([r#""toy:scale""#, split], true).unwrap_err();
+    assert!(error.is_unsupported(), "{error}");
+}
+
 /// The owner of the operators sees each one once, with its kind, and decides
 /// how its numbers are written. Two spellings then sign the same request.
 #[test]
@@ -3083,6 +3109,29 @@ fn unrepresentable_recipes_are_refused_with_their_location() {
     )
     .unwrap_err();
     assert_eq!(error.category(), "validation");
+}
+
+/// A host may try another engine only for a recipe that is not supported yet.
+#[test]
+fn a_refusal_says_whether_the_recipe_is_wrong_or_not_supported_yet() {
+    let ridge = r#"{"model": "toy:ridge"}"#;
+    for (dsl, unsupported) in [
+        (format!("[{ridge}, {ridge}]"), true),
+        (format!(r#"[{{"branch": [[{ridge}], [{ridge}]]}}]"#), true),
+        (
+            r#"[{"model": "toy:ridge", "finetune_params": {"model_params": {"alpha": [1, 2]}}}]"#
+                .into(),
+            true,
+        ),
+        (r#"[{"model": "toy:no_such_model"}]"#.into(), false),
+        (
+            format!(r#"[{ridge}, {{"y_processing": "toy:scale"}}]"#),
+            false,
+        ),
+    ] {
+        let error = compile(&dsl).unwrap_err();
+        assert_eq!(error.is_unsupported(), unsupported, "{dsl}: {error}");
+    }
 }
 
 /// A canonical or a compatible recipe whose split gives its folds: two folds, or
