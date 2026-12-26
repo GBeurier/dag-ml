@@ -69,15 +69,20 @@ fn keep_models(
         let after = steps.drain(end..).zip(end..);
         dropped.extend(after.map(|(step, index)| (format!("{path}.steps[{index}]"), step)));
     }
-    let joined = |steps: &[PipelineDslStep], index: usize| {
-        matches!(steps.get(index + 1), Some(PipelineDslStep::Merge(_)))
+    // The branches whose features the next step reads.
+    let joined = |steps: &[PipelineDslStep], index: usize| match steps.get(index + 1) {
+        Some(PipelineDslStep::Merge(merge)) => {
+            let named = merge.metadata.get("feature_branches");
+            Some(named.and_then(|named| named.as_array()).cloned())
+        }
+        _ => None,
     };
     let joined = (0..steps.len())
         .map(|index| joined(steps, index))
         .collect::<Vec<_>>();
     let mut index = 0;
     steps.retain_mut(|step| {
-        let (at, joined) = (index, joined[index]);
+        let (at, joined) = (index, &joined[index]);
         index += 1;
         let path = format!("{path}.steps[{at}]");
         match step {
@@ -88,13 +93,20 @@ fn keep_models(
                 !step.steps.is_empty()
             }
             PipelineDslStep::Branch(step) => {
-                let holds = |branch: &PipelineDslBranch| {
-                    branch.steps.iter().any(|step| holds_model(step, kept))
-                };
-                step.branches.retain(|branch| joined || holds(branch));
-                for branch in &mut step.branches {
-                    keep_models(&mut branch.steps, kept, joined, &path, dropped);
-                }
+                step.branches.retain_mut(|branch| {
+                    if joined.is_none() && !branch.steps.iter().any(|step| holds_model(step, kept))
+                    {
+                        // The notice about its model says it.
+                        return false;
+                    }
+                    let named = |names: &Vec<_>| names.contains(&branch.id.clone().into());
+                    let joined = joined.as_ref();
+                    let read = joined.is_some_and(|names| names.as_ref().is_none_or(named));
+                    let path = format!("{path}.{}", branch.id);
+                    keep_models(&mut branch.steps, kept, read, &path, dropped);
+                    // The compiler refuses an empty branch that a merge reads.
+                    read || !branch.steps.is_empty()
+                });
                 !step.branches.is_empty()
             }
             _ => true,

@@ -1730,6 +1730,17 @@ fn terminal_model<'a>(graph: &'a GraphSpec, path: &str) -> Result<&'a NodeSpec> 
             ),
         ));
     }
+    let unread = (sinks.iter()).find(|node| !crate::training::is_terminal_kind(node));
+    if let Some(node) = unread.filter(|_| sinks.len() > 1) {
+        return Err(refuse(
+            path,
+            "steps",
+            format!(
+                "no later step reads `{}`; put it before the step that must read it, or leave it out",
+                node.id
+            ),
+        ));
+    }
     // A residual model feeds no other model.
     let inner_residual = graph.nodes.iter().any(|node| {
         crate::training::residual_fusion_learner(node).is_some() && sources.contains(&node.id)

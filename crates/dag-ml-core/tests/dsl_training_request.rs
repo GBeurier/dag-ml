@@ -2318,6 +2318,11 @@ fn stacks_that_cannot_run_are_refused() {
             "the final model reads the predictions directly; put this step in the branches",
         ),
         (
+            format!(r#""toy:ridge", "toy:scale", {merge}, {last}"#),
+            "steps",
+            "no later step reads `transform:",
+        ),
+        (
             format!(
                 r#"{models}, {{"merge": {{"predictions": [{{"branch": 0, "proba": true}}]}}}}, {last}"#
             ),
@@ -2615,6 +2620,39 @@ fn a_final_model_learns_from_features_beside_the_predictions() {
         });
         assert_same_oof(&run.oof(0), &expected);
     }
+}
+
+#[test]
+fn a_merge_of_features_reads_the_branches_that_it_names() {
+    let ridge = |feature: usize| json!({"model": {"class": "toy:ridge", "params": {"feature": feature, "alpha": 0.5}}});
+    let last = json!({"model": {"class": "toy:stack_mean", "params": {"column": 0}}});
+    let compiled = |dsl: Value| compile_sites(&dsl.to_string(), &facts()).unwrap();
+    let transforms = |request: &TrainingRequest| {
+        let nodes = request.graph.nodes.iter();
+        nodes
+            .filter(|node| node.kind == NodeKind::Transform)
+            .count()
+    };
+    let branch = json!({"branch": [["toy:scale"], ["toy:scale", "toy:scale"], ["toy:scale"]]});
+    for (named, kept) in [(json!([0, 1]), 3), (json!([2]), 1), (json!("all"), 4)] {
+        let merge = json!({"merge": {"features": named}});
+        let request = compiled(json!([branch, merge, ridge(1)]));
+        assert_eq!(
+            (transforms(&request), notices(&request).len()),
+            (kept, 4 - kept)
+        );
+        let run = train(request, &facts());
+        assert_same_oof(
+            &run.oof(0),
+            &train(compiled(json!(["toy:scale", ridge(1)])), &facts()).oof(0),
+        );
+    }
+    // Only a model that nothing reads is in the first branch.
+    let branch = json!({"branch": [[ridge(0)], ["toy:scale", ridge(1)]]});
+    let merge = json!({"merge": {"predictions": [{"branch": 1}], "features": "all"}});
+    let dsl = json!([branch, merge, last]).to_string();
+    let error = compile_sites(&dsl, &facts()).unwrap_err().to_string();
+    assert!(error.contains("no step that a later step reads"), "{error}");
 }
 
 #[test]
@@ -5065,7 +5103,10 @@ fn group_models_that_cannot_run_are_refused() {
             "With one model for each group",
         ),
         (format!("{one}, {merge}, {ridge}"), guide),
-        (format!("[{one}, {merge}], {ridge}"), "steps"),
+        (
+            format!("[{one}, {merge}], {ridge}"),
+            "no step that a later step reads",
+        ),
         (
             format!("{}, {merge}", by_site(&format!("[{ridge}, {ridge}]"))),
             guide,

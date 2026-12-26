@@ -166,6 +166,12 @@ predictions: the original features, those of the branches, then one column for e
 prediction. The node has `stacking_original_features: true` and reads them at its data port
 `x`; the port `x_original` of the other stacks only gives the rows and their targets.
 
+A branch that `merge: {"features": [0, 1]}` does not name does not run, and a notice says so.
+It stopped the recipe with "training needs exactly one terminal model".
+
+A second stack may read a base model that its first stack does not read, after a common step
+such as a scaler. The run stopped, because that model did not receive the output of the step.
+
 Each model that no later step reads is a final model, with its own scores and rank:
 `[PLS, Ridge]` gives two pipelines, and so do two models after one merge or a residual
 model after another model. The best one is refitted. A step after the last model changes

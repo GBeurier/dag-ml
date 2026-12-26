@@ -792,7 +792,7 @@ impl PipelineCompiler {
             validate_branch_id(&branch.id)?;
             if branch.steps.is_empty() {
                 return Err(DagMlError::GraphValidation(format!(
-                    "pipeline DSL branch `{}` has no steps",
+                    "pipeline DSL branch `{}` has no step that a later step reads; leave this branch out",
                     branch.id
                 )));
             }
