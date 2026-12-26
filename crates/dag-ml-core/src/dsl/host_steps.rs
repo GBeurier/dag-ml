@@ -134,7 +134,9 @@ impl DslTrainingRecipe {
         });
         Ok(DslHostNeeds {
             split: first("split").cloned(),
-            splits: !written(&dsl, "split").is_empty(),
+            splits: ["split", "split_invocation"]
+                .iter()
+                .any(|key| !written(&dsl, key).is_empty()),
             target,
             reads_target_source: !written(&dsl, "target_source").is_empty(),
             fills_missing_sources: written(&dsl, MISSING_SOURCES)

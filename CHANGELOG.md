@@ -2,6 +2,14 @@
 
 ## [0.13.0] - Unreleased
 
+### The validation that a dataset declares
+
+A recipe with a splitter runs on data that declare folds: the splitter wins, and a warning gives
+the number of folds. It was refused. `DslHostNeeds::validation` says what the rows are that a
+dataset keeps for the validation: one fixed fold without a splitter, and otherwise test rows, or
+unused rows when the dataset has its own test rows. `refit_scope` of `TrainingDataFacts` keeps the
+validation rows of the only declared fold out of the final model.
+
 ### A predictor that is opened once
 
 `OpenPredictor` checks the plan of a loaded predictor and gives its fitted states to their
