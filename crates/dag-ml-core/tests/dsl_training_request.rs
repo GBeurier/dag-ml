@@ -2817,6 +2817,12 @@ fn a_stack_reads_the_models_that_its_merge_chooses() {
     // More models than the branch has.
     let request = compile(&dsl(json!([{"branch": "b", "select": {"top_k": 9}}]), 0)).unwrap();
     assert!(notices(&request)[0].contains("the branch has fewer models: all are read"));
+
+    // Folds that would separate the rows of one sample.
+    let split = r#"[{"split": "toy:blocks", "params": {"block": 2}, "ignore_repetition": true}, {"model": "toy:ridge"}]"#;
+    let notice = notices(&compile(split).unwrap());
+    assert!(notice[0].contains("`ignore_repetition`: the option has no effect"));
+    assert_eq!(notice.len(), 1);
 }
 
 #[test]
@@ -7045,7 +7051,7 @@ fn a_search_in_each_fold_that_cannot_run_is_refused_before_any_fit() {
         ),
         (
             format!(r#""engine": "n4m", "n_jobs": 2, {space}"#),
-            "`n_jobs` is not available here",
+            "`n_jobs`: write `n_jobs` in the options of the run",
         ),
         (
             format!(r#""engine": "n4m", "direction": "maximize", {space}"#),
@@ -7766,4 +7772,22 @@ fn a_split_names_the_columns_of_its_groups() {
         let error = recipe_of(options).split_groups().unwrap_err().to_string();
         assert!(error.contains(message), "{error}");
     }
+}
+
+/// The view of a fit then has the copies of its rows. The other views never have them.
+#[test]
+fn the_views_of_the_training_take_the_copies_that_a_dataset_has() {
+    let dsl = recipe(r#"[{"model": "toy:ridge"}]"#, r#""seed":null"#);
+    let text = |copied_rows| {
+        let facts = TrainingDataFacts {
+            copied_rows,
+            ..facts()
+        };
+        let request = compile_training_request(&dsl, &manifests(), &facts).unwrap();
+        serde_json::to_string(&request).unwrap()
+    };
+    let (without, with) = (text(false), text(true));
+    assert!(!without.contains(r#""include_augmented_train":true"#));
+    assert!(with.contains(r#""include_augmented_train":true"#));
+    assert!(!with.contains(r#""include_augmented_validation":true"#));
 }

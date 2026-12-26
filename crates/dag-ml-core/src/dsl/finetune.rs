@@ -205,11 +205,13 @@ impl DslFinetuneOptions {
             "force_params",
         ];
         if let Some(key) = fields.keys().find(|key| !known.contains(&key.as_str())) {
-            return Err(unsupported(
-                path,
-                KEY,
-                format!("`{key}` is not available here"),
-            ));
+            let detail = match key.as_str() {
+                "sample" => "write `sampler`",
+                "n_jobs" => "write `n_jobs` in the options of the run; its workers share the folds, and the trials of a search follow each other",
+                "storage" | "study_name" => "remove it; the result and the workspace keep the trials of each search",
+                _ => "is not available here",
+            };
+            return Err(unsupported(path, KEY, format!("`{key}`: {detail}")));
         }
         let mut search = fields;
         search.insert("space".into(), space.into());

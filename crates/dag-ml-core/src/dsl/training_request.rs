@@ -8,7 +8,7 @@
 use super::declared_validation::folds_under_a_splitter;
 use super::finetune::refuse_unsearchable_folds;
 use super::source_chains::{own_source, SourceChains};
-use super::split_groups::GROUP_KEYS;
+use super::split_groups::{GROUP_KEYS, IGNORE_REPETITION};
 use super::split_steps::{steps_before, write_split_steps};
 use super::training_finals::split_finals;
 use super::training_params::apply_train_params;
@@ -140,6 +140,10 @@ pub struct TrainingDataFacts {
     /// for the others, whose cells are 0. See [`DslHostNeeds::fills_missing_sources`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub presence_columns: bool,
+    /// The dataset has copies of some training rows. They are not in `relations`: the data
+    /// provider adds them to a fit with the row that they copy, and to nothing else.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub copied_rows: bool,
     /// The step of the recipe that the host applied to the repetitions, as `{keyword: options}`.
     /// Every row is then one sample. See [`crate::repetition_step`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1018,8 +1022,9 @@ fn lower_survivor(
         collect_compat_dsl_warnings(|| parse_pipeline_dsl_json_in_written_order(&bytes));
     let mut spec = parsed?;
     for [at, key, effect] in &warnings {
-        // To ask for more models than the branch has is odd and clear: the user is told.
-        if key != "select" {
+        // These settings are odd and clear: more models than the branch has, or folds that
+        // separate the rows of one sample. The user is told.
+        if key != "select" && key != IGNORE_REPETITION {
             return Err(unsupported(&format!("{path}.{at}"), key, effect.as_str()));
         }
         notices.push(format!("{path}.{at}: `{key}`: {effect}"));
@@ -2206,7 +2211,7 @@ fn raw_binding(
         "view_policy": {
             "fit_partition": "fold_train",
             "predict_partition": "fold_validation",
-            "include_augmented_train": false,
+            "include_augmented_train": data.copied_rows,
             "include_augmented_validation": false,
             "include_excluded": false,
             "require_sample_ids": true,
