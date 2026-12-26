@@ -2,6 +2,31 @@
 
 ## [0.13.0] - Unreleased
 
+### Stacks over sources that lack samples
+
+`TrainingDataFacts::absent_samples` names the training samples that each joined source lacks. The
+models of one source below a stack then get the `prediction_availability` contract of the graph, and
+`RuntimeDataProvider::source_presence` gives the samples that a source has when the run predicts new
+ones. A stack that also reads a model of other columns is refused.
+
+### Copies after an augmentation
+
+A plan with a sample filter after an augmenter that appends rows was refused. The filter now removes
+the copies of the rows that it removes, and names them in `removed_sample_ids`.
+
+### Steps after `merge: all`
+
+A residual model, or a step before the final model, can follow `merge: all`: it reads the features and
+the predictions of the branches. Before, only one model just after the merge could.
+
+### Options and scores
+
+- `group_features` and `group_target` of a split: `GroupValues` in the parameter `group_values_v1`.
+- `by_source` reads `target_policy: complete`, the rule of every model.
+- A merge names a branch also when a model that reads the branches stands between them.
+- A training of two or three samples is accepted. Four were needed.
+- The models below a stack of regressors have the metrics of a regression. They also had those of classes.
+
 ### A model on each source
 
 A branch by source with a model at the end of each list, without a merge or with `merge: auto`,
