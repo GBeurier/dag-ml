@@ -310,8 +310,7 @@ selects among the options. The typed `validation/compat_dsl_refused`
 error names the JSON path, the key and the reason of a construct whose loss
 would change the scores: a generator keyword beside an operator that has no
 sweep of its own there or inside a model, a selection or a constraint that would
-not run, a second operator in one step, `refit_params` that change the final
-model, and the `by_*` options inside a `branch` mapping. A generator keyword
+not run, a second operator in one step, and the `by_*` options inside a `branch` mapping. A generator keyword
 inside another operator or a split value
 reaches the controller as it is. `count` keeps the first choices, and
 `_sample_` is an even grid that includes both ends; the ordered template
