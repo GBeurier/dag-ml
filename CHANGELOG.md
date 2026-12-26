@@ -24,6 +24,13 @@ refused. Two folds now alternate over these groups, as they do over the samples 
 and the final model learns from every training sample.
 `KFoldSpec::split_blocks_in_input_order` makes the folds.
 
+### Two splitters
+
+`DslHostNeeds::test_split` is the first of two splitters before the models. A host applies it with
+`DslTrainingRecipe::without_fold_split`: the rows that it holds out are the test rows, and the
+second splitter makes the folds of the others. Such a recipe was refused.
+`DslHostNeeds::compares` says whether a recipe has choices or a search.
+
 ### More means of models
 
 `merge: mean` counts every model of its branches once: a branch can have several models, and can

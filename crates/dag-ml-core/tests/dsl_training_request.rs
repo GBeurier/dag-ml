@@ -3680,6 +3680,32 @@ fn a_stacked_survivor_competes_with_a_single_model() {
     assert_eq!(run.selected_ordinal(), 1);
 }
 
+/// Two splitters before the models have one role each.
+#[test]
+fn the_first_of_two_splitters_is_for_the_test_rows() {
+    let [one, two] = ["toy:holdout", "toy:blocks"].map(|class| json!({"split": class}));
+    let (scale, ridge) = (json!("toy:scale"), json!({"model": "toy:ridge"}));
+    let read = |dsl: serde_json::Value| recipe(&dsl.to_string(), r#""seed":null"#);
+    let both = read(json!([scale, one, scale, two, ridge]));
+    let needs = both.host_needs().unwrap();
+    assert_eq!(needs.test_split, Some(one.clone()));
+    assert_eq!(needs.split, Some(two.clone()));
+    assert!(!needs.compares);
+    let alone = both.without_fold_split().unwrap().host_needs().unwrap();
+    assert_eq!((alone.test_split, alone.split), (None, Some(one.clone())));
+    // A splitter for each model gives other folds to the second one.
+    for dsl in [
+        json!([one, ridge]),
+        json!([one, ridge, two, ridge]),
+        json!([one, one, two, ridge]),
+    ] {
+        let needs = read(dsl).host_needs().unwrap();
+        assert_eq!((needs.test_split, needs.split), (None, Some(one.clone())));
+    }
+    let choice = json!([one, {"_or_": [scale, null]}, ridge]);
+    assert!(read(choice).host_needs().unwrap().compares);
+}
+
 #[test]
 fn grouped_samples_need_folds_that_keep_the_groups_together() {
     let model = r#"[{"model": "toy:ridge"}]"#;

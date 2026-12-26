@@ -2121,7 +2121,7 @@ fn bind_split_controller(
         return Err(unsupported(
             "dsl",
             "split",
-            "a recipe with two splitters does not run yet; keep one splitter",
+            "one splitter makes the folds of all the models. A recipe can have another one before it, which chooses the test rows: write both before the models, and no third one",
         ));
     }
     let node = NodeSpec {
