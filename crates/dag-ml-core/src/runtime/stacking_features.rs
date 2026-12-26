@@ -365,10 +365,11 @@ pub(crate) fn stacking_features_for_task(
             &fold.validation_sample_ids,
         )?;
     } else if scope.phase == Phase::Refit {
+        let refit = plan.refit_sample_ids();
         let expected = resources
             .fold_set_override
             .map(|f| f.sample_ids.as_slice())
-            .or_else(|| plan.refit_sample_ids())
+            .or(refit.as_deref())
             .or_else(|| plan.fold_set.as_ref().map(|f| f.sample_ids.as_slice()))
             .ok_or_else(|| invalid("missing refit universe"))?;
         check_cohort(&node.id, Oof, primary_ids, expected)?;

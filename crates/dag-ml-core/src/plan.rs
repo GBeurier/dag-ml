@@ -62,6 +62,9 @@ pub enum RefitScope {
     /// Only the training rows of the single resampled holdout fold: the
     /// delivered model is the one whose holdout rows were never fitted.
     HoldoutTrain,
+    /// The samples that some fold trains on or validates. A split controller can leave
+    /// samples out of every fold: the run then has no model with them.
+    FoldRows,
 }
 
 impl RefitScope {
@@ -72,11 +75,16 @@ impl RefitScope {
 
 impl SplitInvocation {
     /// Ordered REFIT training universe of the materialized fold set.
-    pub fn refit_sample_ids(&self) -> Option<&[SampleId]> {
+    pub fn refit_sample_ids(&self) -> Option<Vec<SampleId>> {
         let fold_set = self.fold_set.as_ref()?;
         Some(match self.refit_scope {
-            RefitScope::FullTrain => &fold_set.sample_ids,
-            RefitScope::HoldoutTrain => &fold_set.folds.first()?.train_sample_ids,
+            RefitScope::FullTrain => fold_set.sample_ids.clone(),
+            RefitScope::HoldoutTrain => fold_set.folds.first()?.train_sample_ids.clone(),
+            RefitScope::FoldRows => {
+                let used = fold_set.used_sample_ids();
+                let rows = fold_set.sample_ids.iter().filter(|id| used.contains(id));
+                rows.cloned().collect()
+            }
         })
     }
 
@@ -440,7 +448,7 @@ impl ExecutionPlan {
     }
 
     /// Ordered REFIT training universe of the campaign split (see [`RefitScope`]).
-    pub fn refit_sample_ids(&self) -> Option<&[SampleId]> {
+    pub fn refit_sample_ids(&self) -> Option<Vec<SampleId>> {
         self.campaign
             .split_invocation
             .as_ref()
@@ -846,7 +854,7 @@ impl ExecutionPlan {
                 .campaign
                 .split_invocation
                 .as_ref()
-                .is_some_and(|split| split.refit_scope == RefitScope::HoldoutTrain);
+                .is_some_and(|split| split.refit_scope != RefitScope::FullTrain);
             if !fold_set.target_missing_sample_ids.is_empty() || holdout {
                 if let Some(binding) = self
                     .node_plans

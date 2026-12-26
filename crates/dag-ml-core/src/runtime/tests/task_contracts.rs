@@ -1000,6 +1000,7 @@ fn node_result_consumption_binds_a_successful_read_to_its_native_receipt() {
         regression_targets: Vec::new(),
         procedure_results: Vec::new(),
         operator_elapsed_ns: None,
+        rows_without_prediction: Default::default(),
         lineage: LineageRecord {
             record_id: LineageId::new("lineage:consumed.view").unwrap(),
             run_id: task.run_id.clone(),
@@ -2518,6 +2519,7 @@ fn node_result_validation_rejects_predictions_outside_validation_view() {
         regression_targets: Vec::new(),
         procedure_results: Vec::new(),
         operator_elapsed_ns: None,
+        rows_without_prediction: Default::default(),
         lineage: LineageRecord {
             record_id: LineageId::new("lineage:bad.sample").unwrap(),
             run_id: task.run_id.clone(),
@@ -2653,6 +2655,7 @@ fn node_result_validation_rejects_aggregated_units_outside_validation_view() {
         regression_targets: Vec::new(),
         procedure_results: Vec::new(),
         operator_elapsed_ns: None,
+        rows_without_prediction: Default::default(),
         lineage: LineageRecord {
             record_id: LineageId::new("lineage:agg.scope").unwrap(),
             run_id: task.run_id.clone(),
@@ -2847,6 +2850,7 @@ fn controller_emitted_aggregated_block_must_match_policy_level() {
         regression_targets: Vec::new(),
         procedure_results: Vec::new(),
         operator_elapsed_ns: None,
+        rows_without_prediction: Default::default(),
         lineage: lineage.clone(),
     };
 

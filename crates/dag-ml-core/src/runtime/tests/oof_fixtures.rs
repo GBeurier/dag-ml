@@ -129,6 +129,7 @@ impl RuntimeController for OofEdgeController {
             regression_targets: Vec::new(),
             procedure_results: Vec::new(),
             operator_elapsed_ns: None,
+            rows_without_prediction: Default::default(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:oof:{}:{}",
@@ -254,6 +255,7 @@ impl RuntimeController for CaptureOofValuesController {
             regression_targets: Vec::new(),
             procedure_results: Vec::new(),
             operator_elapsed_ns: None,
+            rows_without_prediction: Default::default(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:oof.values:{}:{}",
@@ -369,6 +371,7 @@ impl RuntimeController for ExpectedRefitOofController {
             regression_targets: Vec::new(),
             procedure_results: Vec::new(),
             operator_elapsed_ns: None,
+            rows_without_prediction: Default::default(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:grouped-oof:{}:{:?}",
@@ -485,6 +488,7 @@ impl RuntimeController for GroupAggregatedOofController {
             regression_targets: Vec::new(),
             procedure_results: Vec::new(),
             operator_elapsed_ns: None,
+            rows_without_prediction: Default::default(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:group-oof:{}:{}:{:?}",
@@ -787,6 +791,7 @@ impl RuntimeController for ObservationPredictionRuntimeController {
             regression_targets: Vec::new(),
             procedure_results: Vec::new(),
             operator_elapsed_ns: None,
+            rows_without_prediction: Default::default(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:obs-runtime:{}:{}",

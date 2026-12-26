@@ -1270,6 +1270,11 @@ pub struct NodeResult {
     /// excluding marshalling. Diagnostic only: never fingerprinted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator_elapsed_ns: Option<u64>,
+    /// Test rows of a FIT_CV or REFIT task that the node cannot compute, with the reason. The
+    /// node gives them any value: a training leaves them out of every test prediction and score,
+    /// and lists them in `test_rows_without_prediction` of its outcome.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rows_without_prediction: BTreeMap<SampleId, String>,
     pub lineage: LineageRecord,
 }
 
@@ -1645,6 +1650,14 @@ impl NodeResult {
             return Err(DagMlError::RuntimeValidation(format!(
                 "lineage for node `{}` has phase {:?}, expected {:?}",
                 task.node_plan.node_id, self.lineage.phase, task.phase
+            )));
+        }
+        if !self.rows_without_prediction.is_empty()
+            && !matches!(task.phase, Phase::FitCv | Phase::Refit)
+        {
+            return Err(DagMlError::RuntimeValidation(format!(
+                "node `{}` lists rows without a prediction in phase {:?}; only a training leaves test rows out",
+                self.node_id, task.phase
             )));
         }
         if self.lineage.run_id != task.run_id {

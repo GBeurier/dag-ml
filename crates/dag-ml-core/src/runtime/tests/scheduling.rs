@@ -98,6 +98,7 @@ fn parallel_scheduler_invokes_independent_level_concurrently() {
                 regression_targets: Vec::new(),
                 procedure_results: Vec::new(),
                 operator_elapsed_ns: None,
+                rows_without_prediction: Default::default(),
                 lineage: LineageRecord {
                     record_id: LineageId::new(format!(
                         "lineage:parallel:{}",
@@ -258,6 +259,7 @@ fn parallel_campaign_scheduler_stress_matches_sequential_across_variants_and_fol
                 regression_targets: Vec::new(),
                 procedure_results: Vec::new(),
                 operator_elapsed_ns: None,
+                rows_without_prediction: Default::default(),
                 lineage: LineageRecord {
                     record_id: LineageId::new(format!(
                         "lineage:stress:{}:{}:{}",

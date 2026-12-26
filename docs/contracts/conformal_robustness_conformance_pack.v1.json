@@ -20,7 +20,7 @@
   "artifacts": [
     {
       "path": "docs/contracts/campaign_spec.schema.json",
-      "sha256": "04789d935275e3b13b2b83a5a6c7aa390358811e812564fa4810e293ba98413c",
+      "sha256": "5d5ef5d09b4e796a74704ca3a880811f8665cc19647c282ff89e8b6de54e5486",
       "kind": "schema_dependency"
     },
     {
@@ -120,7 +120,7 @@
     },
     {
       "path": "docs/contracts/node_result.schema.json",
-      "sha256": "ed847b332e732ed30810f0ba03221b56e22ba51dd0537695b983b5493a9af9c0",
+      "sha256": "a87ea7351b155ca6212bb3bde78445adbd418b1568df2f2cbce68852920a48d6",
       "kind": "schema_dependency"
     },
     {
@@ -190,7 +190,7 @@
     },
     {
       "path": "docs/contracts/training_outcome.schema.json",
-      "sha256": "a16fb20fb88066561cb63a49dfd10787d84e1c3c20dccb2b9f2e1e964334e43e",
+      "sha256": "c1c2d0048719025de03bac8fd102347d57826e6d1717fb7ad0b46c6b5b3f200e",
       "kind": "schema"
     },
     {
@@ -473,5 +473,5 @@
       ]
     }
   ],
-  "pack_checksum": "9223e547aa1dbef4a57ea149037bf9456c6b206e3a16588d2f43c11428093b2a"
+  "pack_checksum": "53e512197c2594f222132123a9bc592ba84d43c0650d9e5d6e2b1430c6f01d20"
 }

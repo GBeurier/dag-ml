@@ -221,11 +221,15 @@ pub(crate) fn auxiliary_prediction_ports_for_node(
     Ok(ports.into_iter().collect())
 }
 
-fn collect_result_scores(
+pub(crate) fn collect_result_scores(
     ctx: &mut RunContext,
     plan: &ExecutionPlan,
     result: &NodeResult,
 ) -> Result<()> {
+    for (row, reason) in &result.rows_without_prediction {
+        let known = ctx.rows_without_prediction.entry(row.clone());
+        known.or_insert_with(|| format!("`{}`: {reason}", result.node_id));
+    }
     let ports = auxiliary_prediction_ports_for_node(plan, &result.node_id)?;
     let signed = crate::class_vocabulary::classification_for_node(plan, &result.node_id)?.is_some();
     let class_units = ctx
@@ -4376,6 +4380,7 @@ mod hpo_scheduler_tests {
                 }],
                 procedure_results: Vec::new(),
                 operator_elapsed_ns: None,
+                rows_without_prediction: Default::default(),
                 lineage: LineageRecord {
                     record_id: LineageId::new(format!(
                         "lineage:hpo-model:{}",
@@ -5996,8 +6001,8 @@ pub(crate) fn collect_input_handles(
                 branch_view_for_node.as_ref(),
                 &excluded_samples,
             )?;
-            // A holdout REFIT scope narrows the training universe to the
-            // holdout fold's training rows, in that fold's order (as FIT_CV
+            // The other REFIT scopes narrow the training universe, a holdout to
+            // the training rows of its fold, in that fold's order (as FIT_CV
             // and the REFIT OOF readers see them).
             if view.partition == DataRequestPartition::FullTrain
                 && resources.fold_set_override.is_none()
@@ -6005,7 +6010,7 @@ pub(crate) fn collect_input_handles(
                     .campaign
                     .split_invocation
                     .as_ref()
-                    .is_some_and(|split| split.refit_scope == crate::plan::RefitScope::HoldoutTrain)
+                    .is_some_and(|split| split.refit_scope != crate::plan::RefitScope::FullTrain)
             {
                 if let (Some(refit), Some(ids)) =
                     (plan.refit_sample_ids(), view.sample_ids.as_mut())

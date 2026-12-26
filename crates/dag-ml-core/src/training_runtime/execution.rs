@@ -534,7 +534,7 @@ fn complete_rank(
     }
     effective_plan.validate()?;
 
-    let (mut selected_ctx, fit_cv_results) = if native_hpo_descriptor.is_none() {
+    let (mut selected_ctx, mut fit_cv_results) = if native_hpo_descriptor.is_none() {
         retained.take(&selected_variant_id)?
     } else {
         let mut ctx = RunContext::new(input.run_id.clone(), Some(input.request.options.seed));
@@ -612,7 +612,7 @@ fn complete_rank(
     };
 
     let mut staged_artifact_store = InMemoryArtifactStore::new();
-    let refit_results = if input.request.options.refit {
+    let mut refit_results = if input.request.options.refit {
         SequentialScheduler.execute_campaign_phase_with_data_provider_and_artifact_store(
             &effective_plan,
             input.controllers,
@@ -624,6 +624,8 @@ fn complete_rank(
     } else {
         Vec::new()
     };
+    let results = fit_cv_results.iter_mut().chain(&mut refit_results);
+    let tested = selected_ctx.leave_out_failed_rows(&effective_plan, results)?;
     // SELECT owns the validation reports across all candidates. The selected
     // run owns the actual REFIT final/test reports; attach those only after
     // REFIT has executed so the outcome retains the same scored partitions as
@@ -657,8 +659,6 @@ fn complete_rank(
     };
     score_set.validate()?;
     warnings.extend(selection.selection.failed.warning);
-    warnings.sort();
-    warnings.dedup();
 
     let mut execution_bundle = crate::bundle::stage_execution_bundle(
         input.bundle_id.clone(),
@@ -827,6 +827,24 @@ fn complete_rank(
             })
         })
         .collect();
+    let split = effective_plan.campaign.split_invocation.as_ref();
+    let split = split.filter(|split| split.refit_scope == crate::plan::RefitScope::FoldRows);
+    if let Some(folds) = split.and_then(|split| split.fold_set.as_ref()) {
+        let declared = folds.sample_ids.len();
+        let left_out = declared - folds.used_sample_ids().len();
+        warnings.push(format!("{left_out} of {declared} training rows are in no fold, so the final model does not learn from them either"));
+    }
+    let failed = &selected_ctx.rows_without_prediction;
+    if !failed.is_empty() {
+        let shown = failed.iter().take(FAILED_ROWS_SHOWN);
+        let mut shown = Vec::from_iter(shown.map(|(row, why)| format!("{row} ({why})")));
+        if failed.len() > shown.len() {
+            shown.push(format!("and {} more", failed.len() - shown.len()));
+        }
+        warnings.push(format!("{} of {tested} test rows have no prediction and are left out of the test scores, because a step cannot compute them: {}", failed.len(), shown.join(", ")));
+    }
+    warnings.sort();
+    warnings.dedup();
     // A search before this training chose its one variant on the folds.
     let searched = effective_plan
         .campaign
@@ -899,6 +917,7 @@ fn complete_rank(
         native_fold_hpo_state,
         replayable_phases,
         warnings,
+        test_rows_without_prediction: selected_ctx.rows_without_prediction.clone(),
         diagnostics: input.diagnostics,
         node_timings: NodeTimings(selected_ctx.node_timings.clone()),
         variant_records: selection.selection.variant_records,

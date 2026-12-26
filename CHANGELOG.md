@@ -33,6 +33,33 @@ variant. The stored and signed outcome is unchanged and does not hold them.
 With an external test cohort, a stack of the training DSL also predicts the test rows
 in each fold, each time with the branch models of that fold.
 
+`FoldPredictions` compares its values with `==`: an outcome in memory differs from the
+same outcome read from its JSON, which has none.
+
+### What a recipe needs from its host
+
+`DslTrainingRecipe::host_needs` names the parts of a recipe that need something from
+outside: the step with the splitter or a file of folds, the first step on the target, a
+search, a stack, a residual model. A host that applied a step itself, such as the folds of
+a file or a cut of the target into classes, gives it back in `applied_steps` of the data
+facts: it has no node, and the signed recipe keeps it. `DslTrainingRecipe::trained_pipeline`
+gives the number of the pipeline that a trained graph comes from.
+
+When a splitter gives rows to no fold, the final model does not learn from them either. The
+split has `refit_scope: fold_rows`, and a warning gives their number.
+
+A node that cannot compute a test row lists it in `rows_without_prediction` of its result,
+with the reason, and gives any value for it. The run goes on with the same data. At the end
+these rows leave the test predictions and scores of the outcome, which lists them in
+`test_rows_without_prediction`, with a warning.
+
+When the test rows have no value for one target, they still have the scores of the other
+targets, and the mean is over these. Before, the scorer refused such a report.
+
+**Breaking:** `refit` has no list form and no `ranking`, which was always `rmsecv`, and
+`approach: individual` of a search is `single`. `SplitInvocation::refit_sample_ids` and
+`ExecutionPlan::refit_sample_ids` give a `Vec`.
+
 ### Repetitions
 
 - A training recipe accepts `rep_to_sources` and `rep_to_pp` as its first step, or just after
@@ -41,7 +68,8 @@ in each fold, each time with the branch models of that fold.
 - `NativeResultsView::aggregate` adds one row beside each scored row, with one prediction and
   one target for each sample of repeated rows: `mean`, `median` or `vote`, with or without
   the outliers. The new rows have `aggregation`, with their level, and a fold name that ends
-  in `_agg`. Summaries and selections do not read them.
+  in `_agg`. Summaries and selections do not read them. `source_fold` gives the fold of the
+  row that such a row aggregates.
 - A branch by a metadata column that the data does not have names the columns that exist.
 
 ### Refusal of a training recipe
@@ -152,8 +180,8 @@ sampler and the seed. `sampler: grid` tries each point once and needs no optimis
 options `phases` and `force_params`, choices of any type, the short forms
 `["int", 1, 20]` and `["float_log", 0.001, 10]`, `sorted_tuple`, `when` and `when_not`
 are those of the Python SDK. `tuning` can change the parameters of any named step, or
-the step itself. `finetune_params` takes `train_params`, and `approach: single` or
-`individual` for one fold drawn as `ShuffleSplit` of scikit-learn. `refit_params` in a
+the step itself. `finetune_params` takes `train_params`, and `approach: single` for one
+fold drawn as `ShuffleSplit` of scikit-learn. `refit_params` in a
 model step are the parameters of the final model only.
 
 **Breaking:** `DslOperatorBinding` has a new field `searched`: each parameter of the
@@ -282,7 +310,7 @@ row; `BalanceRows` holds it. **Breaking:** `SampleAugmentation::runs` takes a
 ### Refit of a recipe
 
 **Breaking:** `refit` of a training recipe is a `DslRefit`: `true`, `false`, or
-`{"top_k": 3, "ranking": "rmsecv"}`, which refits the three best pipelines after one
+`{"top_k": 3}`, which refits the three best pipelines after one
 cross-validation. `execute_ranked_training` gives the outcome of the winner and one for each
 other rank, with its own bundle. When fewer pipelines have a score, all of them are
 refitted, and a warning gives the two numbers.

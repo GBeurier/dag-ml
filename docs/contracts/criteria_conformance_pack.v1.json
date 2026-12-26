@@ -16,7 +16,7 @@
     },
     {
       "path": "docs/contracts/campaign_spec.schema.json",
-      "sha256": "04789d935275e3b13b2b83a5a6c7aa390358811e812564fa4810e293ba98413c",
+      "sha256": "5d5ef5d09b4e796a74704ca3a880811f8665cc19647c282ff89e8b6de54e5486",
       "kind": "schema_dependency"
     },
     {
@@ -81,7 +81,7 @@
     },
     {
       "path": "docs/contracts/node_result.schema.json",
-      "sha256": "ed847b332e732ed30810f0ba03221b56e22ba51dd0537695b983b5493a9af9c0",
+      "sha256": "a87ea7351b155ca6212bb3bde78445adbd418b1568df2f2cbce68852920a48d6",
       "kind": "schema"
     },
     {
@@ -185,5 +185,5 @@
   "runtime_only_negative_cases": [
     "provider_result_non_finite"
   ],
-  "pack_checksum": "1925fb5b8579a0d78346ab84cdfa5172d6bde9586f0c48886511e08709f736dc"
+  "pack_checksum": "c81ad4086b4993008dd3d72e7a37f9d539f165cd4f196f7dfc509709347c6800"
 }

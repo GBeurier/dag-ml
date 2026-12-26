@@ -341,7 +341,10 @@ impl DslTuningOptions {
     }
 
     /// Check each structure, then that a step has each searched parameter.
-    pub(super) fn admit_structures(&self, structures: &mut [PipelineDslSpec]) -> Result<()> {
+    pub(super) fn admit_structures<'a>(
+        &self,
+        structures: impl IntoIterator<Item = &'a mut PipelineDslSpec>,
+    ) -> Result<()> {
         let mut unread = self.space.keys().collect::<BTreeSet<_>>();
         for structure in structures {
             let mut models = 0;

@@ -15,8 +15,6 @@ use super::{
 
 /// Confidence level of the modified z-score that leaves a prediction out.
 const OUTLIER_LEVEL: f64 = 0.95;
-/// Ending of the fold name of an aggregated row.
-const SUFFIX: &str = "_agg";
 
 /// How the rows of a unit become one.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
@@ -37,6 +35,8 @@ pub enum RowReduction {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RowAggregation {
+    /// The fold of the row that it aggregates.
+    pub fold_id: String,
     pub level: PredictionLevel,
     /// The column that names the unit of each row.
     pub by: String,
@@ -64,7 +64,7 @@ pub(super) fn scored_rows(rows: &[NativePredictionRow]) -> Result<&[NativePredic
     for row in aggregated {
         let sizes = row.aggregation.as_ref().map(|by| by.unit_sizes.len());
         let source = |other: &&NativePredictionRow| {
-            row.fold_id.strip_suffix(SUFFIX) == Some(other.fold_id.as_str())
+            row.source_fold() == other.fold_id
                 && row.partition == other.partition
                 && row.variant_id == other.variant_id
                 && row.score_links == other.score_links
@@ -78,6 +78,14 @@ pub(super) fn scored_rows(rows: &[NativePredictionRow]) -> Result<&[NativePredic
         }
     }
     Ok(scored)
+}
+
+impl NativePredictionRow {
+    /// The fold of the row, or of the row that it aggregates.
+    pub fn source_fold(&self) -> &str {
+        let aggregated = self.aggregation.as_ref();
+        aggregated.map_or(&self.fold_id, |by| &by.fold_id)
+    }
 }
 
 impl NativeResultsView {
@@ -234,7 +242,7 @@ impl AggregationUnits {
         };
         let outliers = columns.iter().flat_map(|column| &column.outliers_excluded);
         Ok(NativePredictionRow {
-            fold_id: format!("{}{SUFFIX}", row.fold_id),
+            fold_id: format!("{}_agg", row.fold_id),
             sample_indices: first,
             sample_ids: Some(names.into_iter().cloned().collect()),
             y_true: truth.concat(),
@@ -252,6 +260,7 @@ impl AggregationUnits {
                 .collect(),
             independent_units: None,
             aggregation: Some(RowAggregation {
+                fold_id: row.fold_id.clone(),
                 level: PredictionLevel::Group,
                 by: self.by.clone(),
                 method: self.method,
@@ -433,6 +442,10 @@ mod tests {
             assert_eq!(
                 (row.fold_id.as_str(), row.partition.as_str()),
                 ("fold0_agg", "val")
+            );
+            assert_eq!(
+                (row.source_fold(), scans.predictions[0].source_fold()),
+                ("fold0", "fold0")
             );
             assert_eq!(row.sample_ids.as_deref().unwrap(), ["a", "b"]);
             assert_eq!(row.sample_indices, [0, 1]);

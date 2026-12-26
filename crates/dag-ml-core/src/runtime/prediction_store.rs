@@ -3,7 +3,7 @@ use super::*;
 
 #[derive(Clone, Debug, Default)]
 pub struct InMemoryPredictionStore {
-    blocks: Vec<PredictionBlock>,
+    pub(super) blocks: Vec<PredictionBlock>,
 }
 
 impl InMemoryPredictionStore {

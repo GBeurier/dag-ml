@@ -532,6 +532,7 @@ pub(crate) fn reassemble_branch_merge_off_fold(
         regression_targets,
         procedure_results: Vec::new(),
         operator_elapsed_ns: None,
+        rows_without_prediction: Default::default(),
         lineage,
     }))
 }
@@ -1185,6 +1186,7 @@ pub(crate) fn reassemble_separation_merge(
         regression_targets,
         procedure_results: Vec::new(),
         operator_elapsed_ns: None,
+        rows_without_prediction: Default::default(),
         lineage,
     }))
 }
@@ -1484,6 +1486,7 @@ pub(crate) fn reassemble_fusion_merge(
         regression_targets,
         procedure_results: Vec::new(),
         operator_elapsed_ns: None,
+        rows_without_prediction: Default::default(),
         lineage,
     }))
 }

@@ -341,8 +341,8 @@
           }
         },
         "refit_scope": {
-          "description": "REFIT training universe. holdout_train (exactly one resampled fold, declared or materialized by a split controller) refits on that fold's training rows only, in that fold's order; omitted for full_train.",
-          "enum": ["full_train", "holdout_train"]
+          "description": "REFIT training universe. holdout_train (exactly one resampled fold, declared or materialized by a split controller) refits on that fold's training rows only, in that fold's order; fold_rows refits on the samples that some fold uses; omitted for full_train.",
+          "enum": ["full_train", "holdout_train", "fold_rows"]
         }
       }
     },

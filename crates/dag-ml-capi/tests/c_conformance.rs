@@ -2430,6 +2430,7 @@ fn node_task_result_fixture() -> (NodeTask, NodeResult) {
         regression_targets: Vec::new(),
         procedure_results: Vec::new(),
         operator_elapsed_ns: None,
+        rows_without_prediction: Default::default(),
         lineage: LineageRecord {
             record_id: LineageId::new("lineage:c.conformance.node-result").unwrap(),
             run_id: task.run_id.clone(),

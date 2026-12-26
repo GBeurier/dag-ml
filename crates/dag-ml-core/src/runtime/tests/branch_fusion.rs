@@ -142,6 +142,7 @@ impl RuntimeController for FusionBranchController {
             regression_targets,
             procedure_results: Vec::new(),
             operator_elapsed_ns: None,
+            rows_without_prediction: Default::default(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!("lineage:{node_id}:{fold_label}")).unwrap(),
                 run_id: task.run_id.clone(),
@@ -607,6 +608,7 @@ impl RuntimeController for ProbaBranchController {
             regression_targets: Vec::new(),
             procedure_results: Vec::new(),
             operator_elapsed_ns: None,
+            rows_without_prediction: Default::default(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!("lineage:{node_id}:{fold_label}")).unwrap(),
                 run_id: task.run_id.clone(),
@@ -740,6 +742,7 @@ impl RuntimeController for LabelProbaBranchController {
             regression_targets,
             procedure_results: Vec::new(),
             operator_elapsed_ns: None,
+            rows_without_prediction: Default::default(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{node_id}:{}",
