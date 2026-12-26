@@ -138,7 +138,7 @@ top_k | auto_transfer_preproc option | supported | The chains given to the recip
 merge | auto_transfer_preproc option | supported | Give these chains side by side to one model.
 n_components | auto_transfer_preproc option | supported | The principal components of the measures. Default 10.
 weights | auto_transfer_preproc option | supported | The part of each measure in the rank: `centroid`, `covariance`, `spread` and `evr`.
-action | feature_augmentation option | supported | `add` (default) gives new views of every view, `extend` of the first one; `replace` gives new views of every view, and the next steps leave the earlier ones as they are.
+action | feature_augmentation option | supported | `add` (default) gives new views of every view, `extend` of the first one; `replace` gives new views of every view and drops the earlier ones. A view that is `null` keeps them.
 transformers | sample_augmentation option | supported | The augmenters.
 count | sample_augmentation option | supported | The copies of each row. Default 1.
 selection | sample_augmentation option | supported | `random` draws the augmenter of each copy, `all` takes them in turn.

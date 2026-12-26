@@ -329,7 +329,7 @@ fn columns(graph: &GraphSpec, target: &NodeId) -> Vec<String> {
 }
 
 /// The next steps change each view alone, with a state for each. `add` applies each operator
-/// to every view, `extend` to the first one, and `replace` leaves the earlier views as they are.
+/// to every view, `extend` to the first one, and `replace` drops the earlier views.
 #[test]
 fn the_steps_after_new_views_read_each_view_alone() {
     let step = |k: u64| json!({"class": SCALE, "params": {"k": k}});
@@ -362,11 +362,11 @@ fn the_steps_after_new_views_read_each_view_alone() {
     assert_eq!(first, once);
     assert_eq!(second, [">3>5", ">1>3>5", ">2>3>5", ">3>4>5", ">3>1>5"]);
     let [first, second] = of(json!("replace"));
-    assert_eq!(first, [">0", ">0>1>3", ">0>2>3"]);
-    assert_eq!(
-        second,
-        ["", ">1>3", ">2>3", ">1>3>4>5", ">2>3>4>5", ">1>3>1>5", ">2>3>1>5"]
-    );
+    assert_eq!(first, [">0>1>3", ">0>2>3"]);
+    assert_eq!(second, [">1>3>4>5", ">2>3>4>5", ">1>3>1>5", ">2>3>1>5"]);
+    // A view without an operator keeps them.
+    let kept = json!([{"feature_augmentation": [null, step(1)], "action": "replace"}, ridge()]);
+    assert_eq!(views(kept, &[]), ["", ">1"]);
     // `extend` adds no view twice.
     let again = json!([{"feature_augmentation": [step(1)], "action": "extend"},
         {"feature_augmentation": [step(1), step(2), step(2)], "action": "extend"}, ridge()]);

@@ -21,6 +21,7 @@ the predictions of the branches. Before, only one model just after the merge cou
 
 ### Options and scores
 
+- `action: replace` of `feature_augmentation` drops the earlier views. They stayed in the input of the model.
 - `group_features` and `group_target` of a split: `GroupValues` in the parameter `group_values_v1`.
 - `by_source` reads `target_policy: complete`, the rule of every model.
 - A merge names a branch also when a model that reads the branches stands between them.
