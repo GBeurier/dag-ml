@@ -318,15 +318,19 @@ impl ExperimentalUnits {
                     "experimental-unit FIT has no authoritative training row scope".into(),
                 )
             })?;
+        // The controller weighs the copies of a row with their unit when it has them: see
+        // `equal_unit_weights`.
+        let originals = scope.iter().filter(|id| !is_generated_sample_id(id));
+        let scope = originals.cloned().collect::<Vec<_>>();
         let availability = prediction_availability(plan)?;
         let source = availability_source(plan, &node.node_id)?;
         let rows = ExperimentalUnitRows::new(positions, availability.as_ref());
         // A step before the model reads no target: it learns from every row that it has.
         let positions = if is_model {
-            self.selected_positions(&rows, node, source, scope)?
+            self.selected_positions(&rows, node, source, &scope)?
         } else {
             let mut present = Vec::new();
-            for id in scope {
+            for id in &scope {
                 if rows.present(source, id)? {
                     present.push(rows.position(id)?);
                 }
