@@ -88,9 +88,7 @@ impl DslTrainingRecipe {
             let known = CHARTS.iter().find(|(word, _)| *word == keyword);
             let column = keyword.strip_prefix(BY_COLUMN).filter(|_| known.is_none());
             let chart = known.map(|(_, chart)| *chart).or(column.map(|_| FOLDS));
-            let plain = !options
-                .as_object()
-                .is_some_and(|options| !options.is_empty());
+            let plain = options.as_object().is_none_or(serde_json::Map::is_empty);
             let chart = chart.filter(|_| plain).ok_or_else(|| {
                 refuse("there is no chart of this name with these options; remove the step, or its options")
             })?;

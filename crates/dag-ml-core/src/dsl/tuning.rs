@@ -72,9 +72,9 @@ pub struct DslTuningOptions {
     /// folds of the recipe.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub score_sample_ids: Vec<SampleId>,
-    /// The name of the recipe for each path that differs from it.
+    /// The name of the recipe for each path that differs from it. The compiler fills it.
     #[serde(skip)]
-    pub(super) written: BTreeMap<String, String>,
+    pub written: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
