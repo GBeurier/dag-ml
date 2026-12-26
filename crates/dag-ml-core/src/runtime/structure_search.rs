@@ -5,7 +5,8 @@
 use super::grid_search::GridProposals;
 use super::*;
 use crate::dsl::{
-    searched_name, DslTuningOptions, PipelineDslSpec, DSL_TRAINING_RECIPE_METADATA_KEY,
+    searched_name, DslTrainingRecipe, DslTuningOptions, PipelineDslSpec,
+    DSL_TRAINING_RECIPE_METADATA_KEY,
 };
 use crate::realization_evidence::FailureStage;
 use crate::{ControllerRegistry, TrainingOutcome, TrainingRequest};
@@ -45,8 +46,11 @@ pub struct StructureSearchOutcome {
 }
 
 impl<'a> StructureSearch<'a> {
-    /// `request` is compiled from the recipe that holds `tuning`, and has its folds.
-    pub fn new(request: &'a TrainingRequest, tuning: &DslTuningOptions) -> Result<Self> {
+    /// `request` is compiled from `recipe`, which holds `tuning`, and has its folds.
+    pub fn new(request: &'a TrainingRequest, recipe: &DslTrainingRecipe) -> Result<Self> {
+        let steps = recipe.clone().with_tuning_paths()?.tuning.ok_or_else(|| {
+            DagMlError::RuntimeValidation("the recipe has no `tuning` search".into())
+        })?;
         let mut registry = ControllerRegistry::new();
         for manifest in &request.controller_manifests {
             registry.register(manifest.clone())?;
@@ -67,7 +71,6 @@ impl<'a> StructureSearch<'a> {
         source.inner_cv = campaign.inner_cv;
         source.campaign_metadata = campaign.metadata;
         source.data_bindings = campaign.data_bindings.into_values().flatten().collect();
-        let steps = tuning;
         let tuning = steps.of_parameters();
         let paths = tuning.space.keys();
         let paths = paths.map(|path| (path.clone(), searched_name(path).to_string()));
@@ -160,7 +163,7 @@ impl<'a> StructureSearch<'a> {
         });
         let TrialRun {
             result,
-            records,
+            mut records,
             warning,
         } = run_trials(
             &self.plan,
@@ -188,6 +191,12 @@ impl<'a> StructureSearch<'a> {
 
         let mut best_params = result.selected_params;
         name_steps(&mut best_params, &self.named);
+        let best_params = self.tuning.in_written_names(best_params);
+        for trial in &mut records {
+            trial.params = self
+                .tuning
+                .in_written_names(std::mem::take(&mut trial.params));
+        }
         let count = |status| {
             records
                 .iter()

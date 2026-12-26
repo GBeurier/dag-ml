@@ -56,6 +56,7 @@ mod training_refit;
 mod training_request;
 mod training_stack;
 mod tuning;
+mod tuning_names;
 mod tuning_steps;
 mod tuning_values;
 mod types;
@@ -78,6 +79,7 @@ pub use training_refit::{DslRankedRefit, DslRefit};
 pub use training_request::*;
 pub(crate) use training_stack::refuse_unstackable_folds;
 pub use tuning::*;
+pub use tuning_names::DslStepNames;
 pub use types::*;
 
 // The operator-variant content-fingerprint contract (Phase 5) is part of the PUBLIC surface so the

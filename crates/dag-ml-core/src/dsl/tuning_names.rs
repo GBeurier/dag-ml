@@ -1,0 +1,192 @@
+//! The names that a user writes in `tuning`, and the rows that score its trials.
+//!
+//! `ridge__alpha`, `ridge.alpha` and `alpha` can name one parameter. The search has one
+//! path for it, `model.alpha`, and its results show the name of the recipe.
+
+use super::training_request::{refuse, DslTrainingRecipe, TrainingDataFacts};
+use super::tuning::MODEL_PATH_PREFIX;
+use super::*;
+
+use crate::ids::{FoldId, SampleId};
+use crate::split::SplitFoldIndices;
+
+/// The fold of the rows of `score_sample_ids`.
+const SCORE_FOLD: &str = "score_data";
+/// The head of the paths of the model.
+const MODEL: &str = "model";
+
+/// The objects that can be a step, wherever a branch or a generator put them.
+fn for_each_step<'a>(
+    value: &'a serde_json::Value,
+    visit: &mut impl FnMut(&'a serde_json::Map<String, serde_json::Value>),
+) {
+    match value {
+        serde_json::Value::Array(items) => {
+            items.iter().for_each(|item| for_each_step(item, visit));
+        }
+        serde_json::Value::Object(fields) => {
+            visit(fields);
+            let inner = fields.iter().filter(|(key, _)| {
+                !["params", "metadata", "train_params", "finetune_params"].contains(&key.as_str())
+            });
+            inner.for_each(|(_, value)| for_each_step(value, visit));
+        }
+        _ => {}
+    }
+}
+
+/// The names of the steps of a recipe, which `tuning` can write before a parameter.
+pub struct DslStepNames<'a> {
+    names: BTreeSet<&'a str>,
+    /// The name of the only model: its parameters have the path `model.<parameter>`.
+    model: Option<&'a str>,
+}
+
+impl<'a> DslStepNames<'a> {
+    /// `dsl` is the pipeline of a recipe, as a list of steps or as an object.
+    pub fn of(dsl: &'a serde_json::Value) -> Self {
+        let steps = recipe_steps(dsl);
+        let mut names = BTreeSet::from([MODEL]);
+        for step in steps {
+            for_each_step(step, &mut |fields| {
+                names.extend(fields.get("name").and_then(serde_json::Value::as_str));
+            });
+        }
+        let mut models = steps.iter().filter(|step| step.get(MODEL).is_some());
+        let model = models.next().filter(|_| models.next().is_none());
+        let model = model.and_then(|step| step.get("name")?.as_str());
+        Self { names, model }
+    }
+
+    /// The path of a written name: `<step>.<parameter>`, or the name of a step alone. `.`
+    /// and `__` have one meaning, and a name without a step is a parameter of the model.
+    pub fn path(&self, written: &str) -> String {
+        let name = written.replace("__", ".");
+        let (step, parameter) = match name.split_once('.') {
+            Some((step, parameter)) => (step, Some(parameter.replace('.', "__"))),
+            None => (name.as_str(), None),
+        };
+        if !self.names.contains(step) {
+            return format!("{MODEL_PATH_PREFIX}{}", written.replace('.', "__"));
+        }
+        let step = if self.model == Some(step) {
+            MODEL
+        } else {
+            step
+        };
+        match parameter {
+            Some(parameter) => format!("{step}.{parameter}"),
+            None => step.to_string(),
+        }
+    }
+
+    /// Whether a key of `tuning.space` is the name of a step: its values are operators.
+    pub fn is_step(&self, written: &str) -> bool {
+        !self.path(written).contains('.')
+    }
+}
+
+impl DslTuningOptions {
+    /// These options with one path for each parameter.
+    fn with_paths(&self, steps: &DslStepNames<'_>) -> Result<Self> {
+        let mut tuning = self.clone();
+        tuning.space.clear();
+        for (name, values) in &self.space {
+            let (path, mut values) = (steps.path(name), values.clone());
+            if let Some(when) = &mut values.when {
+                when.parameter = steps.path(&when.parameter);
+            }
+            if tuning.space.insert(path.clone(), values).is_some() {
+                let other = tuning.written_name(&path);
+                let detail = format!("`{other}` names the same parameter; write one of them");
+                return Err(refuse("tuning.space", name, detail));
+            }
+            if path != *name {
+                tuning.written.insert(path, name.clone());
+            }
+        }
+        tuning.force_params.clear();
+        for (name, value) in &self.force_params {
+            let path = steps.path(name);
+            if path != *name && !tuning.space.contains_key(&path) {
+                tuning.written.insert(path.clone(), name.clone());
+            }
+            tuning.force_params.insert(path, value.clone());
+        }
+        Ok(tuning)
+    }
+
+    /// The name that the recipe gives to the parameter `path`.
+    pub fn written_name<'a>(&'a self, path: &'a str) -> &'a str {
+        self.written.get(path).map_or(path, String::as_str)
+    }
+
+    /// `params` under the names of the recipe.
+    pub(crate) fn in_written_names(
+        &self,
+        params: BTreeMap<String, serde_json::Value>,
+    ) -> BTreeMap<String, serde_json::Value> {
+        let params = params.into_iter();
+        let params = params.map(|(path, value)| (self.written_name(&path).to_string(), value));
+        params.collect()
+    }
+}
+
+impl DslTrainingRecipe {
+    /// The recipe with one path for each searched parameter. Paths stay as they are.
+    pub(crate) fn with_tuning_paths(mut self) -> Result<Self> {
+        if let Some(tuning) = &self.tuning {
+            let dsl = serde_json::to_value(&self.dsl)?;
+            self.tuning = Some(tuning.with_paths(&DslStepNames::of(&dsl))?);
+        }
+        Ok(self)
+    }
+
+    /// The recipe for other rows than those that it names, with the count of the rows that
+    /// scored its trials. Its search then needs the folds of the new rows.
+    pub fn for_other_rows(mut self) -> (Self, usize) {
+        let rows = self
+            .tuning
+            .as_mut()
+            .map(|tuning| &mut tuning.score_sample_ids);
+        let count = rows.map_or(0, |rows| std::mem::take(rows).len());
+        (self, count)
+    }
+}
+
+/// `data` with the rows of `score_sample_ids` as the validation rows of its only fold. None
+/// when the recipe names no such row.
+pub(super) fn with_score_rows(
+    recipe: &DslTrainingRecipe,
+    data: &TrainingDataFacts,
+    sample_ids: &[SampleId],
+) -> Result<Option<TrainingDataFacts>> {
+    let scored = recipe.tuning.iter().flat_map(|one| &one.score_sample_ids);
+    let mut scored = scored.collect::<BTreeSet<_>>();
+    if scored.is_empty() {
+        return Ok(None);
+    }
+    let refuse = |detail: String| refuse("tuning", "score_sample_ids", detail);
+    if !data.declared_folds.is_empty() {
+        let detail = "the folds of the data score the trials; remove one of the two";
+        return Err(refuse(detail.into()));
+    }
+    let rows = sample_ids.iter().enumerate();
+    let (validation, train): (Vec<_>, Vec<_>) = rows.partition(|(_, id)| scored.remove(id));
+    if let Some(id) = scored.first() {
+        let detail = format!("`{id}` is not a training row of the dataset");
+        return Err(refuse(detail));
+    }
+    if train.is_empty() {
+        let detail = "these are all the training rows, and the model needs others";
+        return Err(refuse(detail.into()));
+    }
+    let places = |rows: Vec<(usize, &SampleId)>| rows.into_iter().map(|(place, _)| place).collect();
+    let mut data = data.clone();
+    data.declared_fold_ids = vec![FoldId::new(SCORE_FOLD)?];
+    data.declared_folds = vec![SplitFoldIndices {
+        train: places(train),
+        validation: places(validation),
+    }];
+    Ok(Some(data))
+}

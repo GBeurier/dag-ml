@@ -2,6 +2,19 @@
 
 ## [0.13.0] - Unreleased
 
+### Names and rows of a search
+
+`tuning.space`, `tuning.force_params` and `when` take the names that a user writes: `alpha`,
+`ridge__alpha` and `ridge.alpha` are one parameter of a pipeline whose model is `ridge`. The
+trials, the best parameters and the refusals show the written name. Two names of one
+parameter are refused. `DslStepNames` gives the path of a name. `StructureSearch::new` takes
+the recipe in place of its `tuning`.
+
+`tuning.score_sample_ids` names the training rows that score the trials. No trial and no
+final model learns from them. They take the place of the folds, so a splitter or declared
+folds beside them are refused. `DslTrainingRecipe::for_other_rows` removes them from a recipe
+that is trained on other data.
+
 ### Workers, stop and resume of a training
 
 `execute_ranked_training` takes a `TrainingSupport`. Its `workers` compute the folds of the
