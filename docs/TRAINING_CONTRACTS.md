@@ -84,6 +84,11 @@ sources, in this order. Each transform reads one source, and the graph names it 
 node metadata `dsl_sources`: one name for each data input. The controller takes the
 columns of that source.
 
+A recipe with `rep_to_sources` or `rep_to_pp` trains on rows that the host has prepared:
+one row for each sample, with its repetitions as sources. `dsl::repetition_step` gives the
+step before the training, and the facts repeat it in `repetition_step`. Without it, the
+recipe is refused, so rows that were not prepared are never trained.
+
 The data may declare one fold or more, and name them with `declared_fold_ids`. Folds that validate every sample once are
 a `partition`; other lists are `resampled`. The variants are ranked on the mean
 prediction of each validated row, with one fold on the rows that it validates.
