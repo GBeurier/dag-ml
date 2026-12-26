@@ -157,6 +157,7 @@ pub(crate) struct UnitMaker<'a> {
     pub(crate) limits: &'a TrainingResourceLimits,
     pub(crate) kinds: TrainingScoreKinds,
     pub(crate) warm_start_folds: BTreeMap<NodeId, FoldId>,
+    pub(crate) fold_models: FoldModels,
 }
 
 impl UnitMaker<'_> {
@@ -164,6 +165,7 @@ impl UnitMaker<'_> {
         ctx.resource_limits = Some(self.limits.clone());
         ctx.training_score_kinds = self.kinds.clone();
         ctx.warm_start_folds = self.warm_start_folds.clone();
+        ctx.fold_models = self.fold_models;
     }
 
     /// Write a unit without an error in the checkpoint. A resumed run computes again a fold that
@@ -175,7 +177,8 @@ impl UnitMaker<'_> {
         unit: &mut Unit,
     ) -> Result<()> {
         let mut sources = self.warm_start_folds.values();
-        let gives_model = sources.any(|fold| key.1.as_ref().is_none_or(|own| own == fold));
+        let gives_model = self.fold_models == FoldModels::Kept
+            || sources.any(|fold| key.1.as_ref().is_none_or(|own| own == fold));
         match (stored, &unit.error) {
             (Some(run), None) if !gives_model => run.keep(key, unit),
             _ => Ok(()),

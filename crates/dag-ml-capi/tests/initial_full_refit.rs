@@ -294,13 +294,13 @@ fn run_multi_output_replay(portable: bool, real_dmd: bool) {
     );
     if portable {
         let mut forged = package.clone();
-        *forged.raw_artifact_payloads.values_mut().next().unwrap() = vec![9, 9, 9];
+        *forged.raw_artifact_payloads.values_mut().next().unwrap() = vec![9, 9, 9].into();
         forged.package_fingerprint = forged.compute_fingerprint().unwrap();
         assert!(forged
             .validate()
             .unwrap_err()
             .to_string()
-            .contains("payload does not match"));
+            .contains("does not match its reference"));
     }
 
     let heldout: SampleRelationSet = serde_json::from_value(json!({"records": [{

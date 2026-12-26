@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use sha2::Digest;
 
 use crate::aggregation::{AggregatedPredictionBlock, PredictionUnitId};
 use crate::campaign::stable_json_fingerprint;
@@ -12,7 +11,7 @@ use crate::data::{
     RepresentationReplayManifest,
 };
 use crate::error::{DagMlError, Result};
-use crate::ids::{ArtifactId, BundleId, ControllerId, FoldId, NodeId, SampleId, VariantId};
+use crate::ids::{BundleId, ControllerId, FoldId, NodeId, SampleId, VariantId};
 use crate::metrics::{RegressionMetricReport, RegressionTargetBlock, ScoreSet};
 use crate::oof::{PredictionBlock, PredictionPartition};
 use crate::phase::Phase;
@@ -20,6 +19,7 @@ use crate::plan::ExecutionPlan;
 use crate::policy::PredictionLevel;
 use crate::runtime::{ArtifactBackend, ArtifactRef};
 use crate::selection::SelectionDecision;
+use crate::state_bytes::{FittedStates, StatesBeside};
 
 /// Schema version for the durable, self-contained native HPO resume state.
 pub const NATIVE_HPO_RESUME_STATE_SCHEMA_VERSION: u32 = 1;
@@ -754,7 +754,9 @@ fn validate_resume_candidate(
     Ok(())
 }
 
-pub const EXECUTION_BUNDLE_SCHEMA_VERSION: u32 = 2;
+/// Version 3 has its raw artifact payloads in base64 or beside its JSON, and signs their
+/// SHA-256 and size alone. Versions 1 and 2 have lists of numbers, which they sign.
+pub const EXECUTION_BUNDLE_SCHEMA_VERSION: u32 = 3;
 pub const PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION: u32 = 2;
 pub const LEGACY_EXECUTION_BUNDLE_SCHEMA_VERSION: u32 = 1;
 pub const LEGACY_PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION: u32 = 1;
@@ -762,12 +764,20 @@ pub const LEGACY_BUNDLE_PREDICTION_CACHE_FORMAT: &str = "dag-ml-json-prediction-
 pub const BUNDLE_PREDICTION_CACHE_FORMAT: &str = "dag-ml-json-prediction-blocks-v2";
 
 pub const MIN_READABLE_EXECUTION_BUNDLE_SCHEMA_VERSION: u32 = 1;
-pub const MIN_WRITABLE_EXECUTION_BUNDLE_SCHEMA_VERSION: u32 = 2;
+pub const MIN_WRITABLE_EXECUTION_BUNDLE_SCHEMA_VERSION: u32 = 3;
 pub const MIN_READABLE_PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION: u32 = 1;
 pub const MIN_WRITABLE_PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION: u32 = 2;
 
 fn default_execution_bundle_schema_version() -> u32 {
     LEGACY_EXECUTION_BUNDLE_SCHEMA_VERSION
+}
+
+/// The version of the scores and of the prediction caches that a bundle of this version has.
+pub(crate) fn bundle_family(bundle_schema_version: u32) -> u32 {
+    match bundle_schema_version {
+        LEGACY_EXECUTION_BUNDLE_SCHEMA_VERSION => LEGACY_PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION,
+        _ => PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION,
+    }
 }
 
 fn default_prediction_cache_payload_schema_version() -> u32 {
@@ -800,8 +810,8 @@ fn expected_prediction_cache_format_for_schema_version(
     owner: &str,
 ) -> Result<&'static str> {
     match schema_version {
-        LEGACY_EXECUTION_BUNDLE_SCHEMA_VERSION => Ok(LEGACY_BUNDLE_PREDICTION_CACHE_FORMAT),
-        EXECUTION_BUNDLE_SCHEMA_VERSION => Ok(BUNDLE_PREDICTION_CACHE_FORMAT),
+        LEGACY_PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION => Ok(LEGACY_BUNDLE_PREDICTION_CACHE_FORMAT),
+        PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION => Ok(BUNDLE_PREDICTION_CACHE_FORMAT),
         _ => Err(DagMlError::RuntimeValidation(format!(
             "{owner} uses unsupported cache family schema_version {schema_version}"
         ))),
@@ -957,10 +967,13 @@ pub fn execution_bundle_schema_migration_policy() -> SchemaMigrationPolicy {
         current_version: EXECUTION_BUNDLE_SCHEMA_VERSION,
         min_readable_version: MIN_READABLE_EXECUTION_BUNDLE_SCHEMA_VERSION,
         min_writable_version: MIN_WRITABLE_EXECUTION_BUNDLE_SCHEMA_VERSION,
-        automatic_migrations: BTreeMap::from([(
-            LEGACY_EXECUTION_BUNDLE_SCHEMA_VERSION,
-            EXECUTION_BUNDLE_SCHEMA_VERSION,
-        )]),
+        automatic_migrations: BTreeMap::from([
+            (
+                LEGACY_EXECUTION_BUNDLE_SCHEMA_VERSION,
+                EXECUTION_BUNDLE_SCHEMA_VERSION,
+            ),
+            (2, EXECUTION_BUNDLE_SCHEMA_VERSION),
+        ]),
     }
 }
 
@@ -1685,7 +1698,7 @@ impl BundlePredictionCachePayloadSet {
                 self.bundle_id, bundle.bundle_id
             )));
         }
-        if self.schema_version != bundle.schema_version {
+        if self.schema_version != bundle_family(bundle.schema_version) {
             return Err(DagMlError::RuntimeValidation(format!(
                 "prediction cache payload set for bundle `{}` uses schema_version {} but bundle uses schema_version {}",
                 self.bundle_id, self.schema_version, bundle.schema_version
@@ -1748,6 +1761,10 @@ pub struct RefitArtifactRecord {
     pub data_requirement_keys: Vec<String>,
     #[serde(default)]
     pub prediction_requirement_keys: Vec<String>,
+    /// The fold of a model of the cross-validation, which a stack reads for new rows. None for a
+    /// model that learned from all the training rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fold_id: Option<FoldId>,
 }
 
 impl RefitArtifactRecord {
@@ -1837,8 +1854,8 @@ pub struct ExecutionBundle {
     /// reference here prevents stale duplicate quantiles in a replay package.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conformal_calibration: Option<ConformalCalibrationRef>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub raw_artifact_payloads: BTreeMap<ArtifactId, Vec<u8>>,
+    #[serde(default, skip_serializing_if = "crate::state_bytes::leaves_out")]
+    pub raw_artifact_payloads: FittedStates,
     /// Native, cross-language score record for this run (per (node, partition, fold, level)).
     /// Scores are scalars derived from `y_true`, safe for every partition — distinct from the
     /// Validation-only `prediction_caches`. Optional + additive (legacy bundles have `None`).
@@ -1855,6 +1872,26 @@ pub struct ExecutionBundle {
 impl ExecutionBundle {
     /// Parse the published object-only bundle JSON representation and validate it.
     pub fn from_json(json: &str) -> Result<Self> {
+        Self::from_json_beside(json, &StatesBeside::new())
+    }
+
+    /// Give the bundle the states that its JSON text did not hold.
+    pub fn attach_states(&mut self, states: &StatesBeside) {
+        let artifacts = self.refit_artifacts.iter().map(|record| &record.artifact);
+        crate::state_bytes::attach(&mut self.raw_artifact_payloads, artifacts, states);
+    }
+
+    /// The states that [`crate::without_states`] leaves out of the JSON, by their SHA-256.
+    pub fn states(&self) -> StatesBeside {
+        let states = self.raw_artifact_payloads.values();
+        let states = states.filter(|state| !state.is_numbers());
+        states
+            .map(|state| (state.sha256().to_string(), state.clone()))
+            .collect()
+    }
+
+    /// [`Self::from_json`] of a text whose states stand beside it.
+    pub fn from_json_beside(json: &str, states: &StatesBeside) -> Result<Self> {
         crate::canonical::parse_typed_json(json).map_err(|error| {
             DagMlError::RuntimeValidation(format!(
                 "execution bundle is not strict TCV1 JSON: {error}"
@@ -1874,8 +1911,9 @@ impl ExecutionBundle {
                     .to_string(),
             ));
         }
-        let bundle: Self =
+        let mut bundle: Self =
             deserialize_external_contract(json, "execution bundle", DagMlError::RuntimeValidation)?;
+        bundle.attach_states(states);
         bundle.validate()?;
         Ok(bundle)
     }
@@ -1885,7 +1923,7 @@ impl ExecutionBundle {
         execution_bundle_schema_migration_policy()
             .validate_read_version(self.schema_version, &format!("bundle `{}`", self.bundle_id))?;
         if let Some(state) = &self.native_fold_hpo_state {
-            if self.schema_version != EXECUTION_BUNDLE_SCHEMA_VERSION
+            if self.schema_version == LEGACY_EXECUTION_BUNDLE_SCHEMA_VERSION
                 || self.native_hpo_resume_state.is_some()
             {
                 return Err(DagMlError::RuntimeValidation(
@@ -1912,7 +1950,7 @@ impl ExecutionBundle {
             .metadata
             .get("native_hpo_resumed_from_package_fingerprint")
         {
-            if self.schema_version != EXECUTION_BUNDLE_SCHEMA_VERSION
+            if self.schema_version == LEGACY_EXECUTION_BUNDLE_SCHEMA_VERSION
                 || (self.native_hpo_resume_state.is_none() && self.native_fold_hpo_state.is_none())
             {
                 return Err(DagMlError::RuntimeValidation(
@@ -1961,26 +1999,14 @@ impl ExecutionBundle {
                     .raw_artifact_payloads
                     .get(&record.artifact.id)
                     .expect("exact raw payload coverage was checked");
-                let expected = record
-                    .artifact
-                    .content_fingerprint
-                    .as_deref()
-                    .ok_or_else(|| {
-                        DagMlError::RuntimeValidation(format!(
-                            "raw artifact `{}` has no content fingerprint",
-                            record.artifact.id
-                        ))
-                    })?;
-                if format!("{:x}", sha2::Sha256::digest(payload)) != expected
-                    || record.artifact.size_bytes != Some(payload.len() as u64)
-                {
-                    return Err(DagMlError::RuntimeValidation(format!(
-                        "raw artifact payload `{}` does not match its bundle reference",
-                        record.artifact.id
-                    )));
-                }
+                crate::state_bytes::check_state(&record.artifact, payload)?;
             }
         }
+        crate::state_bytes::check_form(
+            &self.raw_artifact_payloads,
+            self.schema_version < EXECUTION_BUNDLE_SCHEMA_VERSION,
+            &format!("bundle `{}`", self.bundle_id),
+        )?;
         if let Some(scores) = &self.scores {
             scores.validate()?;
             let mut failed = scores.failed_variants.iter();
@@ -1991,7 +2017,7 @@ impl ExecutionBundle {
                     self.bundle_id
                 )));
             }
-            if scores.schema_version != self.schema_version {
+            if scores.schema_version != bundle_family(self.schema_version) {
                 return Err(DagMlError::RuntimeValidation(format!(
                     "bundle `{}` uses schema_version {} but embedded scores use schema_version {}",
                     self.bundle_id, self.schema_version, scores.schema_version
@@ -2047,7 +2073,7 @@ impl ExecutionBundle {
             }
             validate_prediction_cache_format_for_schema_version(
                 &cache.format,
-                self.schema_version,
+                bundle_family(self.schema_version),
                 &format!(
                     "prediction cache `{}` in bundle `{}`",
                     cache.cache_id, self.bundle_id
@@ -2227,7 +2253,17 @@ impl ExecutionBundle {
                 )));
             }
         }
+        let by_fold = crate::runtime::nodes_kept_by_fold(plan)?;
         for artifact in &self.refit_artifacts {
+            if let Some(fold) = &artifact.fold_id {
+                let mut folds = plan.fold_set.iter().flat_map(|set| &set.folds);
+                if !by_fold.contains(&artifact.node_id) || !folds.any(|own| own.fold_id == *fold) {
+                    return Err(DagMlError::RuntimeValidation(format!(
+                        "bundle `{}` has a model of `{}` for fold `{fold}`, which its plan does not read",
+                        self.bundle_id, artifact.node_id
+                    )));
+                }
+            }
             let node_plan = plan.node_plans.get(&artifact.node_id).ok_or_else(|| {
                 DagMlError::RuntimeValidation(format!(
                     "bundle `{}` artifact references unknown node `{}`",
@@ -3784,7 +3820,7 @@ mod tests {
                     optimizer_fingerprint: "b".repeat(64),
                 },
                 backend_abi: "example:1".to_string(),
-                payload_sha256: format!("{:x}", sha2::Sha256::digest(&payload)),
+                payload_sha256: format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&payload)),
                 opaque_payload: payload,
             },
             provenance: NativeHpoResumeProvenance {
@@ -4091,6 +4127,7 @@ mod tests {
             training_loss_fingerprint: node_plan.training_loss_fingerprint(Phase::Refit).unwrap(),
             data_requirement_keys,
             prediction_requirement_keys,
+            fold_id: None,
         }
     }
 
@@ -4346,6 +4383,7 @@ mod tests {
             training_loss_fingerprint: model_plan.training_loss_fingerprint(Phase::Refit).unwrap(),
             data_requirement_keys: vec!["model:base.x".to_string()],
             prediction_requirement_keys: Vec::new(),
+            fold_id: None,
         }
     }
 
@@ -4692,6 +4730,7 @@ mod tests {
             training_loss_fingerprint: node_plan.training_loss_fingerprint(Phase::Refit).unwrap(),
             data_requirement_keys: vec!["branch:b0.model:ridge.x".to_string()],
             prediction_requirement_keys: Vec::new(),
+            fold_id: None,
         };
 
         build_execution_bundle(
@@ -5310,6 +5349,7 @@ mod tests {
                 "merge:stack.pred_plus_original.meta:ridge.x_original".to_string()
             ],
             prediction_requirement_keys: vec![prediction_key],
+            fold_id: None,
         };
 
         assert!(build_execution_bundle_with_prediction_contracts(

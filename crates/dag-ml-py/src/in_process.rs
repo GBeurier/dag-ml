@@ -43,26 +43,27 @@ use pyo3::prelude::*;
 use pyo3::types::PyAnyMethods;
 use pythonize::{depythonize, pythonize};
 
-#[cfg(test)]
-use dag_ml_core::{cv_refit::resolve_refit_variant, plan_oof_partition_mode};
-use dag_ml_core::cv_refit::{compile_cv_refit_campaign, execute_cv_refit, prepare_refit_with_scheduler, PreparedRefit};
+use dag_ml_core::cv_refit::{
+    compile_cv_refit_campaign, execute_cv_refit, prepare_refit_with_scheduler, PreparedRefit,
+};
 #[cfg(test)]
 use dag_ml_core::cv_refit::{pruned_plan_for_operator_variant, surface_loser_validation_frames};
 use dag_ml_core::{
     build_execution_bundle, build_execution_plan, build_explicit_phase_plan,
     compile_operator_variant_models, compile_pipeline_dsl_with_generation_and_controller_registry,
     execute_terminal_prediction, fan_out_data_aware_branches, parse_pipeline_dsl_json,
-    validate_terminal_prediction_preflight, AggregationControllerResult,
-    AggregationControllerTask, ArtifactMaterializationRequest, AttestedDataView, BundleId,
-    ControllerId, ControllerRegistry, DagMlError as CoreDagMlError, DataBinding,
-    DataMaterializationRequest, DataProviderViewSpec, DataViewReceipt, DataViewRequest,
-    ExecutionPlan, ExplicitPhaseDataProvider, ExternalDataPlanEnvelope, HandleKind, HandleRef,
-    InMemoryArtifactStore, InMemoryDataProvider, NodeResult, NodeTask, Phase, PredictCohort,
-    RegressionMetricKind, RunContext, RunId, RuntimeController, RuntimeControllerRegistry,
-    RuntimeDataProvider, SampleId, SampleRelationSet, SequentialScheduler,
-    TerminalPredictionReplay, TerminalPredictionSelector, TrainingDataIdentity,
-    TrainingLossRoleReference, TrainingResourceLimits,
+    validate_terminal_prediction_preflight, AggregationControllerResult, AggregationControllerTask,
+    ArtifactMaterializationRequest, AttestedDataView, BundleId, ControllerId, ControllerRegistry,
+    DagMlError as CoreDagMlError, DataBinding, DataMaterializationRequest, DataProviderViewSpec,
+    DataViewReceipt, DataViewRequest, ExecutionPlan, ExplicitPhaseDataProvider,
+    ExternalDataPlanEnvelope, HandleKind, HandleRef, InMemoryArtifactStore, InMemoryDataProvider,
+    NodeResult, NodeTask, Phase, PredictCohort, RegressionMetricKind, RunContext, RunId,
+    RuntimeController, RuntimeControllerRegistry, RuntimeDataProvider, SampleId, SampleRelationSet,
+    SequentialScheduler, TerminalPredictionReplay, TerminalPredictionSelector,
+    TrainingDataIdentity, TrainingLossRoleReference, TrainingResourceLimits,
 };
+#[cfg(test)]
+use dag_ml_core::{cv_refit::resolve_refit_variant, plan_oof_partition_mode};
 
 use crate::{py_core_error, py_serde_error};
 
@@ -1832,14 +1833,14 @@ impl RuntimeController for PyOperatorController {
     fn export_artifact_payload(
         &self,
         artifact_id: &dag_ml_core::ArtifactId,
-    ) -> Result<Option<Vec<u8>>, CoreDagMlError> {
+    ) -> Result<Option<dag_ml_core::StateBytes>, CoreDagMlError> {
         let callback = self.artifact_callback.as_ref().ok_or_else(|| {
             CoreDagMlError::RuntimeValidation(format!(
                 "Python runtime controller `{}` cannot export a raw portable artifact without artifact_callback",
                 self.controller_id
             ))
         })?;
-        let payload: Vec<u8> = call_python("artifact export", |py| {
+        let payload: pyo3::pybacked::PyBackedBytes = call_python("artifact export", |py| {
             let request = to_py_object(
                 py,
                 &PyArtifactExportRequest {
@@ -1852,20 +1853,20 @@ impl RuntimeController for PyOperatorController {
                 .call1((request,))
                 .map_err(core_error_from_py)?
                 .extract()
-                .map_err(core_error_from_py)
+                .map_err(|error| core_error_from_py(PyErr::from(error)))
         })?;
         if payload.is_empty() {
             return Err(CoreDagMlError::RuntimeValidation(
                 "Python artifact_callback returned an empty raw payload".into(),
             ));
         }
-        Ok(Some(payload))
+        Ok(Some(dag_ml_core::StateBytes::from_owner(payload)))
     }
 
     fn hydrate_artifact_payload(
         &self,
         request: &ArtifactMaterializationRequest,
-        payload: &[u8],
+        payload: &dag_ml_core::StateBytes,
     ) -> Result<HandleRef, CoreDagMlError> {
         let callback = self.artifact_callback.as_ref().ok_or_else(|| {
             CoreDagMlError::RuntimeValidation(format!(
@@ -2160,11 +2161,29 @@ pub fn run_cv_refit_predict_in_process(
         RunId::new(format!("run:{}:in-process-terminal", dsl_spec.id)).map_err(py_core_error)?;
     let root_seed = plan.campaign.root_seed.unwrap_or(0);
 
-    let PreparedRefit { mut resolved, context: mut ctx, .. } = prepare_refit_with_scheduler(
-        &plan, &operator_variant_models, &run_id, root_seed, metric, None, 1,
-        |candidate, ctx| SequentialScheduler.execute_campaign_phase_with_data_provider(
-            candidate, &runtime_controllers, &data_provider, ctx, Phase::FitCv),
-    ).map_err(py_core_error)?;
+    let PreparedRefit {
+        mut resolved,
+        context: mut ctx,
+        ..
+    } = prepare_refit_with_scheduler(
+        &plan,
+        &operator_variant_models,
+        &run_id,
+        root_seed,
+        metric,
+        None,
+        1,
+        |candidate, ctx| {
+            SequentialScheduler.execute_campaign_phase_with_data_provider(
+                candidate,
+                &runtime_controllers,
+                &data_provider,
+                ctx,
+                Phase::FitCv,
+            )
+        },
+    )
+    .map_err(py_core_error)?;
     let selected_variant_id = resolved.variant_id;
     let loser_validation_reports = resolved.loser_validation_reports;
     let winner_variant_label = resolved.winner_variant_label;
@@ -2185,8 +2204,7 @@ pub fn run_cv_refit_predict_in_process(
     // The bundle captures exactly the winner's REFIT artifacts.  Scores are
     // computed before PREDICT so this terminal external cohort can never alter
     // CV selection evidence.
-    ctx.collect_refit_scores(metric)
-        .map_err(py_core_error)?;
+    ctx.collect_refit_scores(metric).map_err(py_core_error)?;
     let mut scores = ctx.build_score_set(refit_plan.id.clone(), None);
     dag_ml_core::finalize_variant_scores(
         &mut scores,
@@ -2241,7 +2259,8 @@ pub fn run_cv_refit_predict_in_process(
         payload["warnings"] = serde_json::json!([warning]);
     }
     if !resolved.variant_records.is_empty() {
-        payload["variant_records"] = serde_json::to_value(resolved.variant_records).map_err(py_serde_error)?;
+        payload["variant_records"] =
+            serde_json::to_value(resolved.variant_records).map_err(py_serde_error)?;
     }
     serde_json::to_string(&payload).map_err(py_serde_error)
 }
@@ -2525,10 +2544,10 @@ mod tests {
                 controller
                     .export_artifact_payload(&ArtifactId::new("artifact:python.native").unwrap())
                     .unwrap(),
-                Some(vec![1, 2, 3])
+                Some(vec![1, 2, 3].into())
             );
             let handle = controller
-                .hydrate_artifact_payload(&request, &[1, 2, 3])
+                .hydrate_artifact_payload(&request, &vec![1, 2, 3].into())
                 .unwrap();
             assert_eq!(handle.handle, 41);
             controller
@@ -3161,8 +3180,11 @@ mod tests {
                 Phase::Refit,
             )
             .unwrap();
-        ctx.collect_cv_refit_scores(plan_oof_partition_mode(refit_plan), RegressionMetricKind::Rmse)
-            .unwrap();
+        ctx.collect_cv_refit_scores(
+            plan_oof_partition_mode(refit_plan),
+            RegressionMetricKind::Rmse,
+        )
+        .unwrap();
         let mut scores = ctx.build_score_set(refit_plan.id.clone(), None);
         dag_ml_core::finalize_variant_scores(
             &mut scores,
@@ -4418,7 +4440,7 @@ mod tests {
             assert_eq!(package["artifacts"][0]["load_mode"], "native_portable");
             assert_eq!(
                 package["raw_artifact_payloads"]["artifact:model:terminal:refit"],
-                serde_json::json!([1, 2, 3])
+                "AQID"
             );
             let predict_callback = Py::new(py, TerminalPredictCallback::default()).unwrap();
             let replay_artifacts = Py::new(py, ArtifactCallback::default()).unwrap();
@@ -4725,7 +4747,9 @@ mod tests {
         // The errors of the two others are 4 and 2.
         let selected = &payload["selected_refit_variant_ids"][0];
         let catalog = payload["variant_catalog"].as_array().unwrap();
-        let selected = catalog.iter().find(|variant| variant["variant_id"] == *selected);
+        let selected = catalog
+            .iter()
+            .find(|variant| variant["variant_id"] == *selected);
         assert_eq!(selected.unwrap()["choices"]["offset"]["label"], "last");
 
         let payload = search_with_a_failing_callback("not finite").unwrap();
@@ -4737,8 +4761,13 @@ mod tests {
 
     #[test]
     fn another_python_error_still_stops_the_search() {
-        let error = search_with_a_failing_callback("not marked").unwrap_err().to_string();
-        assert!(error.contains("python callback raised ValueError"), "{error}");
+        let error = search_with_a_failing_callback("not marked")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("python callback raised ValueError"),
+            "{error}"
+        );
         assert!(error.contains("35 components"), "{error}");
     }
 

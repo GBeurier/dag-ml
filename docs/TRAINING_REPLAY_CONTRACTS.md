@@ -183,6 +183,7 @@ The port is required at every wire boundary that can carry a prediction or expla
 | prediction-cache payload set V2 | cached blocks | Uses `dag-ml-json-prediction-blocks-v2`. |
 | `score_set.v2` | each metric report | Uniqueness includes the port. |
 | `execution_bundle.v2` | V2 caches and scores | All other bundle constraints remain V1-equivalent. |
+| `execution_bundle.v3` | V2 caches and scores | Fitted states are base64, outside the signed content. |
 | `training_outcome.v2` | V2 outputs/cache/bundle/scores | Migration creates a new signed outcome identity. |
 
 V1 writers never emit `producer_port`. A V1 reader must reject a V2 document. A legacy

@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+#[path = "dsl_training_request/fold_models.rs"]
+mod fold_models;
 #[path = "dsl_training_request/run_units.rs"]
 mod run_units;
 #[path = "dsl_training_request/unit_weights.rs"]
@@ -414,7 +416,7 @@ impl RuntimeController for Operator {
             marks.insert(handle.handle, flagged);
             result.outputs.insert("x_out".into(), handle);
             if task.phase == Phase::Refit {
-                self.store(node, &mut result)?;
+                self.store(task, &mut result)?;
             }
             return Ok(result);
         }
@@ -670,8 +672,9 @@ impl RuntimeController for Operator {
                 values: predicted_ids.iter().map(|id| vec![y[id]]).collect(),
                 target_names: vec!["protein".into()],
             });
-        } else {
-            self.store(node, &mut result)?;
+        }
+        if task.stores_model() {
+            self.store(task, &mut result)?;
         }
         Ok(result)
     }
@@ -719,10 +722,12 @@ impl RuntimeController for Operator {
 }
 
 impl Operator {
-    /// Report the state that the node fitted in REFIT.
-    fn store(&self, node: &NodePlan, result: &mut NodeResult) -> Result<()> {
+    /// Report the state that the node fitted, of a final model or of a fold.
+    fn store(&self, task: &NodeTask, result: &mut NodeResult) -> Result<()> {
+        let fold = task.fold_id.iter().map(|fold| format!(":{fold}"));
+        let fold = fold.collect::<String>();
         let artifact = ArtifactRef {
-            id: ArtifactId::new(format!("artifact:{}", node.node_id))?,
+            id: ArtifactId::new(format!("artifact:{}{fold}", task.node_plan.node_id))?,
             kind: "line".into(),
             controller_id: self.id.clone(),
             backend: None,
@@ -1498,7 +1503,7 @@ fn a_declared_partition_keeps_its_request() {
     let run = train(request, &facts);
     assert_eq!(
         run.outcome.outcome_fingerprint,
-        "10d62395bab93a4ffe2480f671461c3028c81af52dcbd41e1fca56c7c79b5f12"
+        "35aae628414f7de8556b5a8e9b8b30127131bae57f91c5defb07dd59bf884acc"
     );
 }
 

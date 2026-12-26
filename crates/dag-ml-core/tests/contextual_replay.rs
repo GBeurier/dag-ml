@@ -109,7 +109,7 @@ impl RuntimeController for Controller {
     fn hydrate_artifact_payload(
         &self,
         r: &ArtifactMaterializationRequest,
-        p: &[u8],
+        p: &dag_ml_core::StateBytes,
     ) -> Result<HandleRef> {
         self.base
             .get(&self.id)

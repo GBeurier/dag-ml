@@ -538,8 +538,8 @@ impl RuntimeController for OperatorScoringCliController {
     fn export_artifact_payload(
         &self,
         _artifact_id: &ArtifactId,
-    ) -> dag_ml_core::Result<Option<Vec<u8>>> {
-        Ok(self.raw_payload.then(|| b"portable-raw".to_vec()))
+    ) -> dag_ml_core::Result<Option<dag_ml_core::StateBytes>> {
+        Ok(self.raw_payload.then(|| b"portable-raw".to_vec().into()))
     }
 
     fn invoke(&self, task: &NodeTask) -> dag_ml_core::Result<NodeResult> {
@@ -1671,11 +1671,12 @@ fn cv_and_refit_capture_detach_raw_artifact_bytes() {
         let id = &captured.bundle.refit_artifacts[0].artifact.id;
         assert_eq!(
             captured.bundle.raw_artifact_payloads.get(id),
-            Some(&b"portable-raw".to_vec())
+            Some(&b"portable-raw".to_vec().into())
         );
         captured.bundle.validate_against_plan(&plan).unwrap();
         let mut tampered = captured.bundle.clone();
-        tampered.raw_artifact_payloads.get_mut(id).unwrap().push(0);
+        let changed = b"portable-raw\0".to_vec().into();
+        tampered.raw_artifact_payloads.insert(id.clone(), changed);
         assert!(tampered.validate_against_plan(&plan).is_err());
     }
 }
