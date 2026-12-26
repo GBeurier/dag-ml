@@ -11,6 +11,40 @@ targets and the names of the rows that come back. `close` releases the states.
 `execute_loaded_predictor_replay` opens, replays one batch and closes. A controller must keep
 a state until it is released, because several batches read it.
 
+### Rows that watch a training
+
+`watching_share` reads `validation_split` and `patience` of a model, and `watching_rows` draws
+the training rows that watch its fit: with a seed, by class for a classifier, and with the
+rows of one sample, origin or group on the same side.
+
+### Step of a transfer
+
+`DslHostNeeds::transfer` holds the options of `auto_transfer_preproc` and the steps before
+it. The host chooses the steps, and `DslTrainingRecipe::with_transfer_steps` writes them in
+its place. `DslHostNeeds::splits` says whether a step of the recipe makes the folds, also one
+inside a choice or a branch.
+
+### Charts of a recipe
+
+`DslTrainingRecipe::charts` lists the chart steps, such as `chart_2d`, `fold_chart` or
+`fold_<column>`: the chart, and the metadata column of its colours. They show the rows of the
+dataset, so a chart after a step that changes them is refused. `without_charts` gives the
+recipe to train. `recipe_keywords` lists these words.
+
+### Names and rows of a search
+
+`tuning.space`, `tuning.force_params` and `when` take the names that a user writes: `alpha`,
+`ridge__alpha` and `ridge.alpha` are one parameter of a pipeline whose model is `ridge`. The
+trials, the best parameters and the refusals show the written name. Two names of one
+parameter are refused. When the model has a parameter `model`, as a fusion that ends with a
+ridge, `model__alpha` is in this one. `DslStepNames` gives the path of a name. `StructureSearch::new` takes
+the recipe in place of its `tuning`.
+
+`tuning.score_sample_ids` names the training rows that score the trials. No trial and no
+final model learns from them. They take the place of the folds, so a splitter or declared
+folds beside them are refused. `DslTrainingRecipe::for_other_rows` removes them from a recipe
+that is trained on other data.
+
 ### Workers, stop and resume of a training
 
 `execute_ranked_training` takes a `TrainingSupport`. Its `workers` compute the folds of the

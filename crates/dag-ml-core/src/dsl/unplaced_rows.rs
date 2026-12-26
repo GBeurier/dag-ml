@@ -36,8 +36,7 @@ impl MetadataBranch {
 impl DslTrainingRecipe {
     /// The branches by metadata of every pipeline of the expansion.
     pub fn metadata_branches(&self) -> Result<BTreeSet<MetadataBranch>> {
-        let with_steps = self.with_searched_steps()?;
-        let recipe = with_steps.as_ref().unwrap_or(self);
+        let recipe = &self.clone().with_searched_steps()?;
         let mut found = BTreeSet::new();
         for variant in training_request::expand(recipe)?.variants {
             let bytes = serde_json::to_vec(&variant.value)?;

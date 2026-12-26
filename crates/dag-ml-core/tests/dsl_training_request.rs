@@ -1277,7 +1277,17 @@ fn the_steps_that_the_host_applied_have_no_node() {
     let needs = written.host_needs().unwrap();
     assert_eq!(needs.split, Some(split.clone()));
     assert_eq!(needs.target, Some((cut.clone(), json!("toy:cut"))));
-    assert!(!needs.searches && !needs.seeded && !needs.stacks);
+    assert!(needs.splits && !needs.searches && !needs.seeded && !needs.stacks);
+    let chosen = json!([{"_or_": [split, {"split": "other.csv"}]}, ridge]);
+    let chosen = recipe(&chosen.to_string(), r#""seed":null"#);
+    let needs = chosen.host_needs().unwrap();
+    assert!(needs.splits && needs.split.is_none());
+    assert!(
+        !recipe(&json!([ridge]).to_string(), r#""seed":null"#)
+            .host_needs()
+            .unwrap()
+            .splits
+    );
     let mut facts = declaring(&[
         (&[0, 1, 2, 3], &[4, 5, 6, 7]),
         (&[4, 5, 6, 7], &[0, 1, 2, 3]),
@@ -1312,6 +1322,84 @@ fn the_steps_that_the_host_applied_have_no_node() {
         let error = declared(&steps.to_string(), &facts)
             .unwrap_err()
             .to_string();
+        assert!(error.contains(message), "{error}");
+    }
+}
+
+#[test]
+fn the_charts_of_a_recipe_leave_its_training() {
+    let steps = json!([
+        "chart_2d", {"fold_site": null}, {"split": {"class": "toy:folds"}}, "fold_chart",
+        "toy:scale", {"y_chart": {}}, {"model": "toy:ridge"}
+    ]);
+    let written = recipe(&steps.to_string(), r#""seed":null"#);
+    let charts = written.charts().unwrap();
+    let shown = charts.iter().map(|chart| {
+        let column = chart.column.as_deref();
+        (chart.keyword.as_str(), chart.chart, column)
+    });
+    assert_eq!(
+        shown.collect::<Vec<_>>(),
+        [
+            ("chart_2d", "spectra", None),
+            ("fold_site", "folds", Some("site")),
+            ("fold_chart", "folds", None),
+            ("y_chart", "targets", None),
+        ]
+    );
+    let left = json!(written.without_charts().dsl);
+    let plain = json!([{"split": {"class": "toy:folds"}}, "toy:scale", {"model": "toy:ridge"}]);
+    assert_eq!(left, plain);
+    for (steps, message) in [
+        (json!(["toy:scale", "chart_2d"]), "write the chart first"),
+        (
+            json!([{"exclude": "toy:outliers"}, "y_chart"]),
+            "write the chart first",
+        ),
+        (json!(["spectra_dist"]), "there is no chart of this name"),
+        (
+            json!([{"chart_2d": {"max_rows": 3}}]),
+            "remove the step, or its options",
+        ),
+    ] {
+        let error = recipe(&steps.to_string(), r#""seed":null"#).charts();
+        let error = error.unwrap_err();
+        assert!(error.is_unsupported(), "{error}");
+        assert!(error.to_string().contains(message), "{error}");
+    }
+}
+
+#[test]
+fn the_host_replaces_the_step_of_a_transfer() {
+    let (split, ridge) = (json!({"split": "folds.csv"}), json!({"model": "toy:ridge"}));
+    let step = json!({"auto_transfer_preproc": {"top_k": 2}});
+    let read = |steps: serde_json::Value| recipe(&steps.to_string(), r#""seed":null"#);
+    let written = read(json!([split, "toy:scale", {"y_processing": "toy:cut"}, step, ridge]));
+    let found = written.host_needs().unwrap().transfer.unwrap();
+    assert_eq!(found.options, json!({"top_k": 2}));
+    assert_eq!(found.before, [json!("toy:scale")]);
+    let chosen = [json!({"_or_": [["toy:scale"], []]})];
+    let left = json!(written.with_transfer_steps(&chosen).unwrap().dsl);
+    let expected = json!([split, "toy:scale", {"y_processing": "toy:cut"}, chosen[0], ridge]);
+    assert_eq!(left, expected);
+    let none = read(json!([ridge]));
+    assert_eq!(none.host_needs().unwrap().transfer, None);
+    assert!(none.with_transfer_steps(&chosen).is_err());
+    for (steps, message) in [
+        (
+            json!([{"_or_": [step, "toy:scale"]}, ridge]),
+            "of a generator",
+        ),
+        (
+            json!([step, step, ridge]),
+            "one step of the pipeline itself",
+        ),
+        (
+            json!([{"exclude": "toy:outliers"}, step, ridge]),
+            "after plain steps only",
+        ),
+    ] {
+        let error = read(steps).host_needs().unwrap_err().to_string();
         assert!(error.contains(message), "{error}");
     }
 }
@@ -5906,11 +5994,11 @@ fn a_tuning_that_cannot_run_is_refused_at_the_recipe() {
     for (tuning, words) in [
         (
             r#""space":{"scale.ddof":[0,1]}"#,
-            "key `scale.ddof`: no step of the recipe has this name and this parameter",
+            "key `scale.ddof`: no step of the recipe has this name, and its model has no such parameter; write `<name of the step>.<parameter>`",
         ),
         (
-            r#""space":{"alpha":[0,1]}"#,
-            "key `alpha`: no step of the recipe has this name; write `<name of the step>.<parameter>`",
+            r#""space":{"alpha":[1],"model__alpha":[0,1]}"#,
+            "key `model__alpha`: `alpha` names the same parameter; write one of them",
         ),
         (
             r#""space":{"model.gamma":[1.0]}"#,
@@ -6127,7 +6215,7 @@ fn search_with(
     let mut request = compile_search(&recipe, facts)?;
     request.options.artifacts.fitted_artifacts = FittedArtifactMode::AllowHostSidecar;
     request.request_fingerprint = request.compute_fingerprint()?;
-    let search = StructureSearch::new(&request, recipe.tuning.as_ref().unwrap())?;
+    let search = StructureSearch::new(&request, &recipe)?;
     let told = Rc::new(RefCell::new(Vec::new()));
     let mut script = |search: &StructureSearch| {
         Ok(Box::new(Script {
@@ -7049,7 +7137,7 @@ fn a_grid_with_fewer_trials_than_points_says_so() {
     let mut request = compile_search(&recipe, &facts()).unwrap();
     request.options.artifacts.fitted_artifacts = FittedArtifactMode::AllowHostSidecar;
     request.request_fingerprint = request.compute_fingerprint().unwrap();
-    let search = StructureSearch::new(&request, recipe.tuning.as_ref().unwrap()).unwrap();
+    let search = StructureSearch::new(&request, &recipe).unwrap();
     let (_, controllers, provider) = bench(&request, &facts());
     let mut optimizer = |_: &StructureSearch| panic!("a grid needs no optimiser");
     let found = search
@@ -7106,6 +7194,116 @@ fn a_search_changes_a_step_that_it_names() {
         error.contains("a search needs one parameter at least"),
         "{error}"
     );
+}
+
+/// The steps of this pipeline have names, and its model has the name `line`.
+const NAMED: &str = r#"[{"name": "scaler", "class": "toy:scale", "params": {"power": 1}},
+    {"name": "line", "model": {"class": "toy:ridge", "params": {"feature": 1, "alpha": 1.0}}}]"#;
+
+#[test]
+fn each_spelling_of_a_parameter_gives_one_search_and_its_results_keep_it() {
+    let run = |alpha: &str, power: &str| {
+        let space = format!(
+            r#""sampler":"grid","space":{{"{alpha}":[0.1,2.0],"{power}":{{"options":{{"no":0,"yes":1}}}}}}"#
+        );
+        search_grid(NAMED, &space, &facts()).outcome
+    };
+    let first = run("model.alpha", "scaler.power");
+    for (alpha, power) in [
+        ("alpha", "scaler__power"),
+        ("line__alpha", "scaler.power"),
+        ("line.alpha", "scaler__power"),
+        ("model__alpha", "scaler.power"),
+    ] {
+        let other = run(alpha, power);
+        for (one, other) in first.variant_records.iter().zip(&other.variant_records) {
+            assert_eq!(one.score, other.score);
+            let written =
+                json!({alpha: one.params["model.alpha"], power: one.params["scaler.power"]});
+            assert_eq!(json!(other.params), written);
+        }
+        let best = other.diagnostics["tuning"]["best_params"].as_object();
+        assert_eq!(Vec::from_iter(best.unwrap().keys()), {
+            let mut names = [alpha, power];
+            names.sort_unstable();
+            names
+        });
+        let recipe = &other.effective_plan.campaign.metadata["dsl_training_recipe"];
+        assert!(recipe["tuning"]["space"].get(alpha).is_some());
+    }
+
+    // The first trial and the condition of a parameter have the same names.
+    let forced = r#""force_params":{"line__alpha":7},"space":{"alpha":[0.1,2.0]}"#;
+    let error = compile_search(&searching(NAMED, forced), &facts()).unwrap_err();
+    let words = "key `alpha`: 7 is not one of the choices";
+    assert!(error.to_string().contains(words), "{error}");
+    let when = r#""space":{"line__alpha":{"type":"float","low":0.1,"high":1.0,"when":{"scaler__power":7}},"scaler.power":[0,1]}"#;
+    let error = compile_search(&searching(NAMED, when), &facts()).unwrap_err();
+    let words = "key `line__alpha`: `scaler.power` has no choice 7";
+    assert!(error.to_string().contains(words), "{error}");
+}
+
+#[test]
+fn the_score_rows_choose_the_parameters_and_no_model_learns_from_them() {
+    let rows = |rows: &[usize]| rows.iter().copied().map(sample).collect::<Vec<_>>();
+    let (train, scored) = (rows(&[0, 1, 3, 4, 6]), rows(&[2, 5, 7]));
+    let folds = vec![(train.clone(), scored.clone())];
+    let tuning = format!(r#""score_sample_ids":{},{ALPHA}"#, json!(scored));
+    let trials = [(0, 40.0), (0, 0.1), (0, 2.0)];
+    let (run, _) = search(NAMED, &tuning, &trials, f64::INFINITY, &facts()).unwrap();
+    let scores = trials.map(|(_, alpha)| expected_trial(&config(true, 1, alpha), &folds));
+    for (record, score) in run.outcome.variant_records.iter().zip(scores) {
+        assert_close(record.score.unwrap(), score);
+    }
+    let fits = run.lab.fits.lock().unwrap();
+    assert!(!fits.is_empty());
+    for (.., learned) in fits.iter() {
+        assert_eq!(*learned, train);
+    }
+    let split = run.request.campaign.split_invocation.as_ref().unwrap();
+    let folds = &split.fold_set.as_ref().unwrap().folds;
+    assert_eq!(folds.len(), 1);
+    assert_eq!(folds[0].fold_id.as_str(), "score_data");
+    assert!(!run.outcome.holdout.as_ref().unwrap().independent_test);
+
+    let refused = |dsl: &str, ids: Value, facts: &TrainingDataFacts| {
+        let tuning = format!(r#""score_sample_ids":{ids},{ALPHA}"#);
+        let error = compile_search(&searching(dsl, &tuning), facts).unwrap_err();
+        assert_eq!(error.category(), "validation");
+        error.to_string()
+    };
+    for (dsl, ids, facts, words) in [
+        (
+            NAMED,
+            json!(["other"]),
+            facts(),
+            "`other` is not a training row of the dataset",
+        ),
+        (
+            NAMED,
+            json!(rows(&[0, 1, 2, 3, 4, 5, 6, 7])),
+            facts(),
+            "these are all the training rows",
+        ),
+        (
+            NAMED,
+            json!(scored),
+            declaring(&[(&[0, 2, 3, 5, 6], &[1, 4, 7])]),
+            "the folds of the data score the trials",
+        ),
+        (
+            r#"[{"split": "toy:blocks", "params": {"block": 2}}, {"model": {"class": "toy:ridge", "params": {"alpha": 1.0}}}]"#,
+            json!(scored),
+            facts(),
+            "remove the splitter of the recipe",
+        ),
+    ] {
+        let error = refused(dsl, ids, &facts);
+        assert!(error.contains(words), "{error}");
+    }
+    let (recipe, count) = searching(NAMED, &tuning).for_other_rows();
+    assert_eq!(count, 3);
+    assert_eq!(recipe, searching(NAMED, ALPHA));
 }
 
 /// The options that a recipe gives to the optimiser, after the forms of its values.

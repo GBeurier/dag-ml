@@ -35,6 +35,7 @@ pub(crate) use crate::policy::{
 pub(crate) use crate::relation::EntityUnitLevel;
 
 mod alias;
+mod chart_steps;
 mod compat;
 mod compat_augmentation;
 mod compat_branch;
@@ -58,6 +59,7 @@ mod training_request;
 mod training_stack;
 mod training_task;
 mod tuning;
+mod tuning_names;
 mod tuning_steps;
 mod tuning_values;
 mod types;
@@ -67,6 +69,7 @@ mod unplaced_rows;
 // `PipelineDsl*` types, the `compile_*`/`parse_*`/`lower_*`/`resolve_*` entry
 // points, `fan_out_data_aware_branches`, and the schema/metadata constants) and
 // are re-exported publicly so `pub use dsl::*` in `lib.rs` resolves identically.
+pub use chart_steps::DslChartStep;
 pub use compat_augmentation::*;
 pub use compat_branch::{ROW_MARK_FLAGGED, ROW_MARK_KEPT};
 pub use compat_exclude::*;
@@ -74,7 +77,7 @@ pub use compat_helpers::repetition_step;
 pub use compiler::*;
 pub use fanout::*;
 pub use finetune::DslFinetuneOptions;
-pub use host_steps::DslHostNeeds;
+pub use host_steps::{DslHostNeeds, DslTransferStep};
 pub use keywords::{recipe_keywords, RecipeKeyword};
 pub use source_chains::{DSL_SOURCES_METADATA_KEY, DSL_VIEWS_METADATA_KEY};
 pub use split_steps::SPLIT_STEPS_PARAM;
@@ -83,6 +86,7 @@ pub use training_request::*;
 pub(crate) use training_stack::refuse_unstackable_folds;
 pub use training_task::{RecipeTask, TargetReading};
 pub use tuning::*;
+pub use tuning_names::DslStepNames;
 pub use types::*;
 pub use unplaced_rows::MetadataBranch;
 
