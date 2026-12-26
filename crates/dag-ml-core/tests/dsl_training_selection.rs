@@ -99,8 +99,8 @@ fn an_opposite_direction_or_an_unknown_metric_is_refused() {
             "objective",
         ),
         (json!({"metric": "unknown_metric"}), "metric"),
-        // A score that DAG-ML describes and does not compute cannot rank candidates.
-        (json!({"metric": "rpd"}), "metric"),
+        // A mean error has no best direction.
+        (json!({"metric": "bias"}), "metric"),
     ] {
         match regression(selection.clone()) {
             Err(DagMlError::TrainingRecipeRefused(refusal)) => assert_eq!(

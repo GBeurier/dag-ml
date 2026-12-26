@@ -614,6 +614,10 @@ pub struct PipelineDslMergeStep {
     pub on_missing: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub selectors: Vec<PipelineDslMergeSelector>,
+    /// The models whose predictions are the features of the next steps, in the order of
+    /// their columns. Empty for every other merge.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<NodeId>,
     /// Optional prediction-port override per pending prediction source, as for
     /// `merge_model`. Missing entries keep each source's primary `oof` output.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

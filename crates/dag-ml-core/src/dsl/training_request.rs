@@ -6,8 +6,9 @@
 //! request. A construct that the route cannot carry into the request is refused.
 
 use super::declared_validation::folds_under_a_splitter;
-use super::finetune::refuse_unsearchable_folds;
-use super::source_chains::{own_source, SourceChains};
+use super::finetune::{admit_searches, attach, refuse_unsearchable_folds, search_of};
+use super::group_choices::{choose_in_each_group, many_variants};
+use super::source_chains::{own_source, steps_of_one_source, SourceChains};
 use super::split_groups::{GROUP_KEYS, IGNORE_REPETITION};
 use super::split_steps::{steps_before, write_split_steps};
 use super::training_finals::split_finals;
@@ -541,7 +542,7 @@ pub fn compile_training_request(
         Ok(())
     };
     let request = compile_training_request_with(recipe, manifests, data, admit)?;
-    if let Some((node, _)) = DslFinetuneOptions::of_graph(&request.graph)? {
+    if let Some((node, _)) = DslFinetuneOptions::of_graph(&request.graph)?.first() {
         return Err(refuse_finetune(
             node.as_str(),
             "the search needs a host with an optimiser",
@@ -582,12 +583,12 @@ pub fn compile_training_request_with_charts(
     }
     let written = recipe;
     let left = written.clone().without_steps(&data.applied_steps)?;
-    let recipe = &left.with_searched_steps()?;
+    let mut recipe = left.with_searched_steps()?;
     if let Some(tuning) = &recipe.tuning {
         tuning.admit()?;
     }
     let sample_ids = admit_data(data)?;
-    let scored = with_score_rows(recipe, data, &sample_ids)?;
+    let scored = with_score_rows(&recipe, data, &sample_ids)?;
     let data = scored.as_ref().unwrap_or(data);
     let mut manifests = manifests.to_vec();
     manifests.sort_by(|left, right| left.controller_id.cmp(&right.controller_id));
@@ -596,11 +597,13 @@ pub fn compile_training_request_with_charts(
         registry.register(manifest.clone())?;
     }
 
-    refuse_choice_in_metadata_branch(&serde_json::to_value(&recipe.dsl)?, "dsl")?;
+    let in_groups = choose_in_each_group(&mut recipe.dsl, data, "dsl")?;
+    let recipe = &recipe;
     let page = expand(recipe)?;
     let mut survivors = Vec::with_capacity(page.variants.len());
     let mut choices = Vec::with_capacity(page.variants.len());
     let mut notices = Vec::new();
+    let mut of_one_source = BTreeSet::new();
     for variant in &page.variants {
         let path = if page.total_count == 1 {
             "dsl".to_string()
@@ -626,8 +629,15 @@ pub fn compile_training_request_with_charts(
         }
         // The final models of one variant share its choices.
         let choice = whole_numbers(serde_json::to_value(&variant.choices)?);
-        choices.extend(finals.iter().map(|_| choice.clone()));
-        survivors.extend(finals.into_iter().map(|spec| (variant.index, spec)));
+        for spec in finals {
+            // The choices of a source leave the models of the other sources as they are.
+            let known = steps_of_one_source(&spec.steps)?;
+            if known.is_some_and(|steps| !of_one_source.insert(steps)) {
+                continue;
+            }
+            choices.push(choice.clone());
+            survivors.push((variant.index, spec));
+        }
     }
     if let Some(tuning) = &recipe.tuning {
         tuning.admit_structures(survivors.iter_mut().map(|(_, spec)| spec))?;
@@ -638,6 +648,7 @@ pub fn compile_training_request_with_charts(
         return Err(refuse("dsl", "generation", detail));
     }
     let count = survivors.len();
+    notices.extend(many_variants(count).filter(|_| in_groups));
     // A search reads its structures from the source of a sweep, even one alone.
     let sweep = survivors.len() > 1 || recipe.tuning.is_some();
     let drawn = (!recipe.charts.is_empty()).then(|| survivors.clone());
@@ -953,39 +964,6 @@ pub(super) fn whole_numbers(value: serde_json::Value) -> serde_json::Value {
     }
 }
 
-/// The expansion comes before the groups are known: it would give one choice to
-/// all of them, and not one choice to each.
-fn refuse_choice_in_metadata_branch(value: &serde_json::Value, path: &str) -> Result<()> {
-    fn generator(value: &serde_json::Value) -> Option<&str> {
-        match value {
-            serde_json::Value::Array(items) => items.iter().find_map(generator),
-            serde_json::Value::Object(fields) => fields.iter().find_map(|(key, value)| {
-                let is_choice = COMPAT_GENERATOR_KEYWORDS.contains(&key.as_str());
-                is_choice
-                    .then_some(key.as_str())
-                    .or_else(|| generator(value))
-            }),
-            _ => None,
-        }
-    }
-    match value {
-        serde_json::Value::Array(items) => items.iter().enumerate().try_for_each(|(i, item)| {
-            refuse_choice_in_metadata_branch(item, &format!("{path}[{i}]"))
-        }),
-        serde_json::Value::Object(fields) => {
-            if fields.contains_key("by_metadata") || value["mode"] == "by_metadata" {
-                if let Some(key) = generator(value) {
-                    return Err(unsupported(path, key, "a branch by metadata holds no choice; put it after the merge, or choose between complete branches"));
-                }
-            }
-            fields.iter().try_for_each(|(key, item)| {
-                refuse_choice_in_metadata_branch(item, &format!("{path}.{key}"))
-            })
-        }
-        _ => Ok(()),
-    }
-}
-
 pub(super) fn expand(recipe: &DslTrainingRecipe) -> Result<TemplatePage> {
     let template = recipe.template()?;
     if template.is_empty() {
@@ -1031,7 +1009,7 @@ fn lower_survivor(
 ) -> Result<Vec<PipelineDslSpec>> {
     let mut raw = serde_json::to_value(value)?;
     let mut finetune = DslFinetuneOptions::take(&mut raw, path, data.task)?;
-    if let Some((path, _)) = finetune.as_ref().filter(|_| tuning.is_some()) {
+    if let Some((path, _)) = finetune.first().filter(|_| tuning.is_some()) {
         let detail = "write one search: `tuning` or `finetune_params`";
         return Err(refuse_finetune(path, detail));
     }
@@ -1163,6 +1141,11 @@ fn lower_survivor(
             return Err(refusal(path, "residual", detail));
         }
         let partition = serde_json::json!("final_and_test");
+        if let Some((path, _)) = finetune.first() {
+            let detail = "a recipe with a residual model has no search; write the parameters of \
+                          the model";
+            return Err(unsupported(path, "finetune_params", detail));
+        }
         let metadata = &mut learner.metadata;
         metadata.insert("refit_prediction_partition".into(), partition);
         if !has_inner_cv && learner.inner_cv.is_none() {
@@ -1175,8 +1158,8 @@ fn lower_survivor(
         has_group_models = true;
         let refusals = [
             (
-                tuning.is_some() || finetune.is_some(),
-                "one model for each group has no search; write the parameters of the model",
+                tuning.is_some(),
+                "the models of the groups have no common search; write `finetune_params` in the model",
             ),
             (
                 !prefix_is_plain,
@@ -1198,9 +1181,7 @@ fn lower_survivor(
     let finals = stack.finals().filter(|_| !has_group_models);
     refuse_unsupported_steps(&spec.steps, path)?;
     refuse_other_groups(&spec.steps, data, path)?;
-    if let Some((path, finetune)) = &finetune {
-        finetune.attach(&mut spec, path)?;
-    }
+    attach(&finetune, &mut spec, path)?;
     if let Some(split) = &mut spec.split_invocation {
         let grouped = GROUP_KEYS.map(|key| split.params.remove(key));
         let grouped = grouped.iter().flatten().any(|column| !column.is_null());
@@ -1246,12 +1227,13 @@ fn lower_survivor(
     };
     for spec in &mut specs {
         let mut tuning = tuning.cloned();
-        let (mut search, mut trial_params) = match &mut finetune {
-            Some((_, finetune)) => (Some(&mut finetune.search), Some(&mut finetune.trial_params)),
-            None => (tuning.as_mut(), None),
-        };
         for_each_operator(&mut spec.steps, path, &mut |path, kind, mut step| {
             let mut searched = Vec::new();
+            let own = search_of(&kind, step.metadata.as_deref());
+            let (mut search, mut trial_params) = match own.map(|place| &mut finetune[place].1) {
+                Some(own) => (Some(&mut own.search), Some(&mut own.trial_params)),
+                None => (tuning.as_mut(), None),
+            };
             let space = search.iter_mut().flat_map(|search| &mut search.space);
             for (path, values) in space {
                 let metadata = step.metadata.as_deref();
@@ -1285,11 +1267,9 @@ fn lower_survivor(
                 source,
             })
         })?;
-        if let Some((path, finetune)) = &finetune {
-            finetune.admit_parameters(spec, path)?;
-        }
+        admit_searches(&finetune, spec, path)?;
         for_each_operator(&mut spec.steps, path, &mut |path, _, step| {
-            if finetune.is_some() && step.metadata.as_deref().is_some_and(has_warm_start) {
+            if !finetune.is_empty() && step.metadata.as_deref().is_some_and(has_warm_start) {
                 let detail = "`finetune_params` chooses other parameters in each fold, so the \
                     weights of a fold are not those of the final model: write `tuning`, which \
                     chooses once, or remove `warm_start`";
@@ -2010,7 +1990,8 @@ fn keep_blocks_together(policy: &mut LeakageUnitPolicy, relations: &SampleRelati
 }
 
 /// The campaign split: the DSL split, else the declared folds, else two folds that
-/// alternate over the relations, the order that a split controller receives.
+/// alternate over the relations, the order that a split controller receives. The samples of one
+/// group, unit or origin stay in one fold.
 fn split_invocation(
     declared: Option<&SplitInvocation>,
     policy: &LeakageUnitPolicy,
@@ -2032,18 +2013,17 @@ fn split_invocation(
             "split:declared",
             declared_fold_set(sample_ids, dependent, data)?,
         )
-    } else if dependent {
-        return Err(refuse(
-            "dsl",
-            "split",
-            "grouped or derived samples need declared folds or a split that keeps them together",
-        ));
     } else {
         let records = data.relations.records.iter();
         let relation_order = records
             .map(|record| record.sample_id.clone())
             .collect::<Vec<_>>();
-        (ALTERNATING_SPLIT_ID, alternating_folds(&relation_order)?)
+        let blocks = match dependent {
+            true => data.relations.split_blocks()?,
+            false => BTreeMap::new(),
+        };
+        let folds = alternating_folds(&relation_order, &blocks);
+        (ALTERNATING_SPLIT_ID, folds?)
     };
     Ok(SplitInvocation {
         id: id.to_string(),
@@ -2180,7 +2160,7 @@ fn bind_split_controller(
         return Err(unsupported(
             "dsl",
             "split",
-            "a recipe with two splitters does not run yet; keep one splitter",
+            "one splitter makes the folds of all the models. A recipe can have another one before it, which chooses the test rows: write both before the models, and no third one",
         ));
     }
     let node = NodeSpec {

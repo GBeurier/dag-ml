@@ -2413,6 +2413,90 @@ fn a_stack_reads_the_features_of_the_steps_before_it() {
     assert_same_oof(&run.oof(0), &stacked.collect());
 }
 
+/// Steps after a merge of predictions read one table, which each final model learns from.
+#[test]
+fn the_steps_after_a_prediction_merge_read_one_table() {
+    let mut manifests = residual_manifests();
+    let join = manifests.last_mut().unwrap();
+    let data = dag_ml_core::manifest_kind_template(&NodeKind::Transform);
+    let original = PortSpec {
+        name: "x_original".into(),
+        ..data.input_ports[0].clone()
+    };
+    join.input_ports.push(original);
+    join.output_ports.extend(data.output_ports);
+    let branch =
+        r#"{"branch": [["toy:ridge"], ["toy:scale", "toy:ridge"]]}, {"merge": "predictions"}"#;
+    let last = r#"{"model": "toy:ridge"}"#;
+    let residual = residual_step("");
+    for (steps, finals, rule) in [
+        (format!(r#""toy:scale", {last}"#), 1, "outer_or_inner"),
+        // The model before the step reads the table too.
+        (
+            format!(r#"{last}, "toy:scale", {last}"#),
+            2,
+            "outer_or_inner",
+        ),
+        (residual.clone(), 1, "partitioned_inner"),
+    ] {
+        let recipe = recipe(&format!("[{branch}, {steps}]"), r#""seed":null"#);
+        let request = compile_training_request(&recipe, &manifests, &facts()).unwrap();
+        let graph = &request.graph;
+        let kind = |id: &NodeId| {
+            let mut nodes = graph.nodes.iter();
+            nodes.find(|node| node.id == *id).unwrap().kind.clone()
+        };
+        let tables = graph.nodes.iter().filter(|node| {
+            node.kind == NodeKind::PredictionJoin && node.metadata.contains_key("stacking_features")
+        });
+        let tables = tables.collect::<Vec<_>>();
+        assert_eq!(tables.len(), finals, "{steps}");
+        for table in tables {
+            let refit = table.metadata["stacking_refit_oof"].as_str().unwrap();
+            assert!(refit.contains(rule), "{refit}");
+            let read = graph.edges.iter();
+            let read = read.filter(|edge| edge.target.node_id == table.id);
+            let read = read.map(|edge| (kind(&edge.source.node_id), edge.contract.requires_oof));
+            assert_eq!(
+                read.collect::<Vec<_>>(),
+                [(NodeKind::Model, true), (NodeKind::Model, true)]
+            );
+            let readers = graph.edges.iter();
+            let readers = readers.filter(|edge| edge.source.node_id == table.id);
+            assert!(readers.clone().count() > 0);
+            assert!(readers
+                .into_iter()
+                .all(|edge| edge.contract.kind == PortKind::Data));
+        }
+    }
+    // Without a branch before the merge, the residual model reads the features.
+    let steps = format!(r#"["toy:ridge", {{"merge": "predictions"}}, {last}, {residual}]"#);
+    let request = recipe(&steps, r#""seed":null"#);
+    let request = compile_training_request(&request, &manifests, &facts()).unwrap();
+    let is_table = |node: &NodeSpec| {
+        node.kind == NodeKind::PredictionJoin && node.metadata.contains_key("stacking_features")
+    };
+    assert!(!request.graph.nodes.iter().any(is_table));
+}
+
+/// A list among the choices of a branch holds the steps of one branch.
+#[test]
+fn a_generated_branch_keeps_its_steps_together() {
+    let long = r#"["toy:scale", "toy:scale", "toy:scale"]"#;
+    let steps =
+        format!(r#"[{{"branch": {{"_or_": [{long}, ["toy:scale"]]}}}}, {{"model": "toy:ridge"}}]"#);
+    let request = recipe(&steps, r#""seed":null"#);
+    let request = compile_training_request(&request, &residual_manifests(), &facts()).unwrap();
+    let of_kind = |kind| {
+        let nodes = request.graph.nodes.iter();
+        nodes.filter(|node| node.kind == kind).count()
+    };
+    assert_eq!(
+        (of_kind(NodeKind::Transform), of_kind(NodeKind::Model)),
+        (4, 2)
+    );
+}
+
 /// Branches with one line on `feature` each and a final line on the predictions of
 /// one branch, by hand.
 struct StackByHand<'a> {
@@ -2690,9 +2774,9 @@ fn stacks_that_cannot_run_are_refused() {
             "a residual model cannot read the features and the predictions",
         ),
         (
-            format!(r#"{models}, {merge}, "toy:scale", {last}"#),
-            "steps[1]",
-            "the final model reads the predictions directly; put this step in the branches",
+            format!(r#"{models}, {merge}, {{"exclude": "toy:tall"}}, {last}"#),
+            "steps[2]",
+            "trains no model of a stack; put this step before the branch",
         ),
         (
             format!(r#""toy:ridge", "toy:scale", {merge}, {last}"#),
@@ -3047,12 +3131,13 @@ fn a_merge_of_features_reads_the_branches_that_it_names() {
             &train(compiled(json!(["toy:scale", ridge(1)])), &facts()).oof(0),
         );
     }
-    // Only a model that nothing reads is in the first branch.
+    // The model of the first branch is not read: the branch gives the features that enter it.
     let branch = json!({"branch": [[ridge(0)], ["toy:scale", ridge(1)]]});
     let merge = json!({"merge": {"predictions": [{"branch": 1}], "features": "all"}});
-    let dsl = json!([branch, merge, last]).to_string();
-    let error = compile_sites(&dsl, &facts()).unwrap_err().to_string();
-    assert!(error.contains("no step that a later step reads"), "{error}");
+    let request = compiled(json!([branch, merge, last]));
+    let models = request.graph.nodes.iter();
+    let models = models.filter(|node| node.kind == NodeKind::Model).count();
+    assert_eq!((models, notices(&request).len()), (2, 1));
 }
 
 #[test]
@@ -3566,7 +3651,7 @@ fn a_stack_in_a_branch_never_shows_a_model_the_rows_that_it_predicts() {
     let error = compile_sites(&mean.to_string(), &pairs).unwrap_err();
     let error = error.to_string();
     assert!(
-        error.contains("a mean reads one model in each branch"),
+        error.contains("a mean reads one or more models in each branch"),
         "{error}"
     );
 
@@ -3629,6 +3714,38 @@ fn an_average_gives_the_mean_of_the_models_of_its_branches() {
     }
 }
 
+/// A branch can have several models. A model before the branch is another final model.
+#[test]
+fn an_average_counts_each_model_of_its_branches_once() {
+    let ridge = |feature: usize, alpha: f64| {
+        json!({"model": {"class": "toy:ridge",
+        "params": {"feature": feature, "alpha": alpha}}})
+    };
+    let oof = |dsl: serde_json::Value, ordinal: usize| {
+        let request = compile_sites(&dsl.to_string(), &facts()).unwrap();
+        train(request, &facts()).oof(ordinal)
+    };
+    let mean = |models: &[serde_json::Value]| {
+        let models = models.iter().map(|steps| oof(steps.clone(), 0));
+        let models = models.collect::<Vec<_>>();
+        let ids = models[0].keys();
+        let of = |id: &SampleId| models.iter().map(|oof| oof[id]).sum::<f64>();
+        ids.map(|id| (id.clone(), of(id) / models.len() as f64))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let (first, second, third) = (ridge(0, 0.0), ridge(1, 1.0), ridge(1, 0.0));
+    let three = json!([{"branch": [[first, "toy:scale", second], [third]]}, {"merge": "mean"}]);
+    let alone = [json!([first]), json!(["toy:scale", second]), json!([third])];
+    assert_same_oof(&oof(three.clone(), 0), &mean(&alone));
+
+    let nested = json!([{"branch": [[[first, "toy:scale", second]], [third]]}, {"merge": "mean"}]);
+    assert_same_oof(&oof(nested, 0), &mean(&alone));
+
+    let both = json!([ridge(0, 1.0), three[0], three[1]]);
+    assert_same_oof(&oof(both.clone(), 0), &oof(json!([ridge(0, 1.0)]), 0));
+    assert_same_oof(&oof(both, 1), &mean(&alone));
+}
+
 #[test]
 fn an_average_competes_with_a_single_model() {
     let mean = mean_of_two(json!("mean"));
@@ -3656,7 +3773,7 @@ fn averages_that_cannot_run_are_refused() {
     let mean = || json!({"merge": "mean"});
     let two = || json!({"branch": [[ridge()], ["toy:scale", ridge()]]});
     let ends = "the mean of the branches ends a recipe";
-    let reads = "a mean reads one model in each branch";
+    let reads = "a mean reads one or more models in each branch";
     let write = "write `mean`, or a model after `merge: predictions`";
     let last = json!({"model": "toy:stack_mean"});
     let by_site: serde_json::Value = serde_json::from_str(&by_site(r#"["toy:ridge"]"#)).unwrap();
@@ -3671,15 +3788,6 @@ fn averages_that_cannot_run_are_refused() {
             json!([{"branch": [["toy:scale"], [ridge()]]}, mean()]),
             reads,
         ),
-        (
-            json!([{"branch": [[ridge(), ridge()], [ridge()]]}, mean()]),
-            reads,
-        ),
-        (
-            json!([{"branch": [[{"exclude": "toy:tall"}, ridge()], [ridge()]]}, mean()]),
-            "put `exclude` before the branch",
-        ),
-        (json!([ridge(), two(), mean()]), reads),
         (json!([ridge(), mean()]), reads),
         (
             json!([by_site, mean()]),
@@ -3773,6 +3881,32 @@ fn a_stacked_survivor_competes_with_a_single_model() {
     assert_eq!(run.selected_ordinal(), 1);
 }
 
+/// Two splitters before the models have one role each.
+#[test]
+fn the_first_of_two_splitters_is_for_the_test_rows() {
+    let [one, two] = ["toy:holdout", "toy:blocks"].map(|class| json!({"split": class}));
+    let (scale, ridge) = (json!("toy:scale"), json!({"model": "toy:ridge"}));
+    let read = |dsl: serde_json::Value| recipe(&dsl.to_string(), r#""seed":null"#);
+    let both = read(json!([scale, one, scale, two, ridge]));
+    let needs = both.host_needs().unwrap();
+    assert_eq!(needs.test_split, Some(one.clone()));
+    assert_eq!(needs.split, Some(two.clone()));
+    assert!(!needs.compares);
+    let alone = both.without_fold_split().unwrap().host_needs().unwrap();
+    assert_eq!((alone.test_split, alone.split), (None, Some(one.clone())));
+    // A splitter for each model gives other folds to the second one.
+    for dsl in [
+        json!([one, ridge]),
+        json!([one, ridge, two, ridge]),
+        json!([one, one, two, ridge]),
+    ] {
+        let needs = read(dsl).host_needs().unwrap();
+        assert_eq!((needs.test_split, needs.split), (None, Some(one.clone())));
+    }
+    let choice = json!([one, {"_or_": [scale, null]}, ridge]);
+    assert!(read(choice).host_needs().unwrap().compares);
+}
+
 #[test]
 fn grouped_samples_need_folds_that_keep_the_groups_together() {
     let model = r#"[{"model": "toy:ridge"}]"#;
@@ -3783,8 +3917,28 @@ fn grouped_samples_need_folds_that_keep_the_groups_together() {
     let build = |facts: &TrainingDataFacts| {
         compile_training_request(&recipe(model, r#""seed":null"#), &manifests(), facts)
     };
-    let error = build(&facts).unwrap_err().to_string();
-    assert!(error.contains("keeps them together"), "{error}");
+    // Without folds, the groups alternate as the samples do.
+    let request = build(&facts).unwrap();
+    assert_eq!(request.campaign.leakage_policy.split_unit, SplitUnit::Group);
+    let folds = materialized_folds(&request);
+    let ids = |rows: [usize; 4]| rows.map(|row| sample(row).to_string()).to_vec();
+    let validation = folds.iter().map(|(_, validation)| {
+        let ids = validation.iter().map(ToString::to_string);
+        ids.collect::<Vec<_>>()
+    });
+    assert_eq!(
+        validation.collect::<Vec<_>>(),
+        [ids([0, 1, 4, 5]), ids([2, 3, 6, 7])]
+    );
+    let run = train(request, &facts);
+    assert_run_is_sound(&run, &[config(false, 1, 0.0)], &folds);
+    // One group cannot be on both sides.
+    let mut one = facts.clone();
+    set_relations(&mut one, |_, record| {
+        record.group_id = Some(GroupId::new("g").unwrap());
+    });
+    let error = build(&one).unwrap_err().to_string();
+    assert!(error.contains("whose samples stay together: 1"), "{error}");
     let fold = |train: [usize; 4], validation: [usize; 4]| SplitFoldIndices {
         train: train.to_vec(),
         validation: validation.to_vec(),
@@ -3825,8 +3979,12 @@ fn repeated_units_stay_together_with_or_without_groups() {
                 facts,
             )
         };
-        let error = build(&facts).unwrap_err().to_string();
-        assert!(error.contains("keeps them together"), "{error}");
+        let request = build(&facts).unwrap();
+        let folds = materialized_folds(&request);
+        let together = |rows: &[SampleId]| rows.contains(&sample(0)) == rows.contains(&sample(1));
+        assert!(folds.iter().all(|(train, _)| together(train)));
+        let run = train(request, &facts);
+        assert_run_is_sound(&run, &[config(false, 1, 0.0)], &folds);
         let split = |validation: [usize; 4]| SplitFoldIndices {
             train: (0..8).filter(|row| !validation.contains(row)).collect(),
             validation: validation.to_vec(),
@@ -5215,6 +5373,47 @@ fn a_branch_by_metadata_is_one_chain_for_each_training_group_and_a_join() {
     assert_eq!(named[0].graph, named[1].graph);
 }
 
+/// Each group chooses for itself: its choices are combined with those of the other groups.
+#[test]
+fn the_choices_of_the_groups_are_combined() {
+    let choice = r#"[{"_or_": ["toy:scale", {"class": "toy:scale", "params": {"x": 2}}]}]"#;
+    let run = |steps: &str| {
+        let dsl = row_recipe(&by_site(steps), r#""features""#);
+        let request = compile_sites(&dsl, &sites(SITES)).unwrap();
+        let mut chosen = BTreeMap::<String, Vec<(String, bool)>>::new();
+        for node in &request.graph.nodes {
+            let Some(view) = node.metadata.get("dsl_branch_view_plan") else {
+                continue;
+            };
+            let variant = node.metadata["dsl_generator_choice"].as_str().unwrap();
+            let group = view["selector"]["metadata"]["site"].as_str().unwrap();
+            let own = (group.to_string(), node.params.contains_key("x"));
+            chosen.entry(variant.into()).or_default().push(own);
+        }
+        chosen.into_values().collect::<BTreeSet<_>>()
+    };
+    let expected = (0..8).map(|index| {
+        let own = |(at, group): (usize, &str)| (group.to_string(), index >> at & 1 == 1);
+        ["A 1", "B", "Lot é"]
+            .into_iter()
+            .enumerate()
+            .map(own)
+            .collect()
+    });
+    let expected = expected.collect::<BTreeSet<Vec<_>>>();
+    assert_eq!(run(choice), expected);
+    // The same with one list for each group, or a choice between lists.
+    let named = format!(r#"{{"B": {choice}, "A 1": {choice}, "Lot é": {choice}}}"#);
+    assert_eq!(run(&named), expected);
+    let lists = r#"{"_or_": [["toy:scale"], [{"class": "toy:scale", "params": {"x": 2}}]]}"#;
+    assert_eq!(run(lists), expected);
+    // 6 choices in 3 groups.
+    let many = by_site(r#"[{"class": "toy:scale", "params": {"x": {"_range_": [1, 6]}}}]"#);
+    let many = compile_sites(&row_recipe(&many, r#""features""#), &sites(SITES)).unwrap();
+    let notices = many.campaign.metadata["dsl_survivors"]["warnings"].to_string();
+    assert!(notices.contains("216 variants"), "{notices}");
+}
+
 /// Names that give the same letters get a short hash; the others keep their form.
 #[test]
 fn groups_with_close_names_keep_separate_branches() {
@@ -5320,7 +5519,6 @@ fn a_branch_by_metadata_that_cannot_place_every_row_is_refused() {
     let list = by_site(r#"["toy:scale"]"#);
     let with = |options: &str| list.replace(r#""steps""#, &format!(r#"{options}, "steps""#));
     let ridge = r#"{"model": "toy:ridge"}"#;
-    let hold = "holds no choice";
     for (head, merge, reason) in [
         (
             by_site(r#"{"A 1": ["toy:scale"], "B": ["toy:scale"]}"#),
@@ -5365,19 +5563,15 @@ fn a_branch_by_metadata_that_cannot_place_every_row_is_refused() {
             "With one model for each group",
         ),
         (
-            by_site(r#"[{"_or_": ["toy:scale", "toy:scale"]}]"#),
-            merge,
-            hold,
-        ),
-        (
-            by_site(r#"[{"class": "toy:scale", "params": {"x": {"_range_": [1, 3]}}}]"#),
-            merge,
-            hold,
-        ),
-        (
             list.replace(r#""site""#, r#"{"_or_": ["site", "batch"]}"#),
             merge,
-            hold,
+            "the training rows have no metadata column `batch`",
+        ),
+        (
+            by_site(r#"[{"_or_": ["toy:scale", null]}]"#)
+                .replace(r#""site""#, r#"{"_or_": ["site", "batch"]}"#),
+            merge,
+            "the column of the branch is a choice too",
         ),
         (
             by_site(r#"[{"class": "toy:scale", "finetune_params": {"n_trials": 2}}]"#),
@@ -5611,22 +5805,6 @@ fn group_models_that_cannot_run_are_refused() {
             ),
             guide,
         ),
-        (
-            format!(
-                "{}, {merge}",
-                by_site(&format!(r#"[{{"_or_": [{ridge}, {ridge}]}}]"#))
-            ),
-            "holds no choice",
-        ),
-        (
-            format!(
-                "{}, {merge}",
-                by_site(
-                    r#"[{"model": "toy:ridge", "finetune_params": {"engine": "n4m", "model_params": {"alpha": [0.1, 1.0]}}}]"#
-                )
-            ),
-            "has no search",
-        ),
         (format!("{ridge}, {one}, {merge}"), "no other model before"),
         (
             format!(
@@ -5648,7 +5826,10 @@ fn group_models_that_cannot_run_are_refused() {
     let tuned =
         compile_training_request_with(&tuned, &residual_manifests(), &facts, &mut |_| Ok(()));
     let tuned = tuned.unwrap_err();
-    assert!(tuned.to_string().contains("has no search"), "{tuned}");
+    assert!(
+        tuned.to_string().contains("have no common search"),
+        "{tuned}"
+    );
 }
 
 #[test]
@@ -6067,8 +6248,8 @@ fn a_residual_step_that_cannot_run_is_refused() {
         (residual_step(r#", "lambda": 2"#), "lambda"),
         // Only the preparation of X or of the target comes before.
         (
-            format!(r#"{predictions}, {{"merge": "predictions"}}, {step}"#),
-            "the final model reads the predictions directly",
+            format!(r#"{predictions}, {{"merge": "all"}}, {step}"#),
+            "a residual model cannot read the features and the predictions",
         ),
         (
             format!(
@@ -6930,6 +7111,100 @@ fn each_fold_and_the_final_model_have_the_winner_of_their_own_search() {
     assert!(other.validate().is_err());
 }
 
+/// The base of a stack is fitted inside the training rows of each outer fold too. Each of
+/// these fits has the winner of a search on its own training rows.
+#[test]
+fn each_fit_of_a_model_below_a_stack_has_its_own_search() {
+    let tuned = format!(
+        r#"{{"model": {{"class": "toy:ridge", "params": {{"feature": 1, "alpha": 1.0}}}}, {}}}"#,
+        finetune(&ALPHAS, "")
+    );
+    let facts = facts();
+    for (split, fits) in [
+        (r#"{"split": "toy:blocks", "params": {"block": 2}},"#, 8),
+        ("", 6),
+    ] {
+        let dsl = format!(
+            r#"[{split} {{"branch": [["toy:scale", {tuned}], ["toy:ridge"]]}}, {{"merge": "predictions"}}, {{"model": {{"class": "toy:stack_mean", "params": {{"column": 1}}}}}}]"#
+        );
+        let run = try_finetune(&dsl, &facts, &ALPHAS, f64::INFINITY, &[], |_| {}).unwrap();
+        let searches = &run.outcome.fold_searches;
+        let calls = run.lab.fits.lock().unwrap();
+        // The rows of each fit of the model, outside the trials.
+        let found = searches.iter().map(|search| (&search.fold_id, search));
+        let found = found.collect::<BTreeMap<_, _>>();
+        assert_eq!(found.len(), searches.len());
+        assert!(found.len() >= fits, "{} searches", found.len());
+        let rows_of = |fold: &Option<FoldId>| {
+            let mut own = calls.iter().filter(|call| call.2 == *fold);
+            own.next()
+                .map(|call| call.3.iter().collect::<BTreeSet<_>>())
+        };
+        for (fold, search) in &found {
+            let rows = rows_of(fold).expect("the scope of a search fits the model");
+            let name = fold.as_ref().map_or("refit", |fold| fold.as_str());
+            let mut trials = 0;
+            for (_, _, trial, inside) in calls.iter() {
+                let scope = trial
+                    .as_ref()
+                    .and_then(|trial| trial.as_str().rsplit_once(".inner."));
+                if scope.is_some_and(|(scope, _)| scope == name) && fold != &trial {
+                    trials += 1;
+                    assert!(inside.iter().all(|row| rows.contains(row)), "{name}");
+                }
+            }
+            assert!(trials >= ALPHAS.len(), "{name}: {trials}");
+            let scores = search.trials.iter().map(|trial| trial.score.unwrap());
+            let best = scores.clone().fold(f64::INFINITY, f64::min);
+            let winner = ALPHAS[scores.clone().position(|score| score == best).unwrap()];
+            assert_eq!(search.params["alpha"], json!(winner));
+        }
+        let scores = searches
+            .iter()
+            .map(|search| search.trials[0].score.unwrap().to_bits());
+        assert!(scores.collect::<BTreeSet<_>>().len() > searches.len() / 2);
+    }
+}
+
+/// A model with a search beside another one is a candidate like the others.
+#[test]
+fn a_search_need_not_be_that_of_the_last_model() {
+    let ridge = |alpha: f64| {
+        format!(r#"{{"class": "toy:ridge", "params": {{"feature": 1, "alpha": {alpha:?}}}}}"#)
+    };
+    let search = finetune(&ALPHAS, "");
+    let facts = three_folds();
+    let train = |steps: String| {
+        let run = try_finetune(&steps, &facts, &ALPHAS, f64::INFINITY, &[], |_| {});
+        run.unwrap()
+    };
+    let alone = train(format!(r#"[{{"model": {}, {search}}}]"#, ridge(1.0)));
+    let fixed = train(format!(r#"[{{"model": {}}}]"#, ridge(100.0)));
+    let steps = [
+        format!(
+            r#"[{{"model": {}, {search}}}, {{"model": {}}}]"#,
+            ridge(1.0),
+            ridge(100.0)
+        ),
+        format!(
+            r#"[{{"branch": [[{{"model": {}, {search}}}], [{{"model": {}}}]]}}]"#,
+            ridge(1.0),
+            ridge(100.0)
+        ),
+    ];
+    for steps in steps {
+        let both = train(steps);
+        assert_eq!(both.oof(0), alone.oof(0));
+        assert_eq!(both.oof(1), fixed.oof(0));
+        let searches = |run: &Run| {
+            let searches = run.outcome.fold_searches.iter();
+            let searches = searches.map(|one| (one.fold_id.clone(), one.params.clone(), one.score));
+            searches.collect::<Vec<_>>()
+        };
+        assert_eq!(searches(&both), searches(&alone));
+    }
+}
+
 #[test]
 fn a_choice_holds_a_model_with_a_search_and_a_model_without_one() {
     let dsl = format!(
@@ -7242,21 +7517,38 @@ fn a_search_in_each_fold_that_cannot_run_is_refused_before_any_fit() {
         "write the settings of another step as choices of `_or_`",
     );
     let ridge = r#"{"class": "toy:ridge", "params": {"alpha": 1.0}}"#;
-    let position = "a search inside each fold needs one model at the end of the recipe";
-    for steps in [
-        format!(
-            r#"{{"branch": [["toy:ridge"], [{{"model": {ridge}, {search}}}]]}}, {{"merge": "predictions"}}, {{"model": "toy:stack_mean"}}"#
+    for (steps, reason) in [
+        // The base also fits inside each fold, where one other fold is left.
+        (
+            format!(
+                r#"{{"branch": [["toy:ridge"], [{{"model": {ridge}, {search}}}]]}}, {{"merge": "predictions"}}, {{"model": "toy:stack_mean"}}"#
+            ),
+            "leaves one declared fold to search on",
         ),
-        format!(
-            r#"{{"branch": [["toy:ridge"], [{{"model": {ridge}}}]]}}, {{"merge": "predictions"}}, {{"model": "toy:stack_mean", {search}}}"#
+        (
+            format!(
+                r#"{{"branch": [["toy:ridge"], [{{"model": {ridge}}}]]}}, {{"merge": "predictions"}}, {{"model": "toy:stack_mean", {search}}}"#
+            ),
+            "the model reads the predictions of other models",
         ),
-        format!(r#"{{"model": {ridge}, {search}}}, {{"model": {ridge}, {search}}}"#),
-        format!(r#"{{"residual": {{"base": {ridge}, "learner": {ridge}}}, {search}}}"#),
-        format!(
-            r#"{{"residual": {{"base": {ridge}, "learner": {{"model": {ridge}, {search}}}}}}}"#
+        (
+            format!(
+                r#"{{"branch": [["toy:ridge"], [{{"model": {ridge}}}]]}}, {{"merge": "predictions"}}, "toy:scale", {{"model": {ridge}, {search}}}"#
+            ),
+            "the model reads the predictions of other models",
+        ),
+        (
+            format!(r#"{{"residual": {{"base": {ridge}, "learner": {ridge}}}, {search}}}"#),
+            "a residual model, or a model that reads the predictions of other models",
+        ),
+        (
+            format!(
+                r#"{{"residual": {{"base": {ridge}, "learner": {{"model": {ridge}, {search}}}}}}}"#
+            ),
+            "a recipe with a residual model has no search",
         ),
     ] {
-        refused(&format!("[{steps}]"), &three_folds(), position);
+        refused(&format!("[{steps}]"), &three_folds(), reason);
     }
     let nested = r#""inner_cv": {"kind": "kfold", "n_splits": 2, "shuffle": false, "seed": null}"#;
     refused(

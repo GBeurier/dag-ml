@@ -1426,20 +1426,13 @@ impl TrainingOutcome {
                     })?)?
                 }
                 _ if record.phase == Phase::FitCv => {
-                    let mut searches = self.fold_searches.iter();
-                    let search = searches.find(|search| {
-                        record.fold_id == search.fold_id && record.node_id == search.node_id
-                    });
-                    let written = crate::dsl::cross_validation_params(
+                    stable_json_fingerprint(&crate::dsl::fold_params(
                         &self.effective_plan,
                         &self.selected_variant_id,
                         plan,
-                        search.is_some(),
-                    )?;
-                    stable_json_fingerprint(&match search {
-                        Some(search) => search.apply(&written),
-                        None => written,
-                    })?
+                        record.fold_id.as_ref(),
+                        &self.fold_searches,
+                    )?)?
                 }
                 _ => plan.params_fingerprint.clone(),
             };

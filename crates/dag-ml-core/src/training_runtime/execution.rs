@@ -711,6 +711,15 @@ fn complete_rank(
         }
     }
     execution_bundle.native_fold_hpo_state = native_fold_hpo_state.clone();
+    if fold_models == FoldModels::Kept {
+        let reports = &score_set.reports;
+        let params =
+            fold_model_params(&effective_plan, reports, &selected_variant_id, &fold_searches)?;
+        if !params.is_empty() {
+            let params = serde_json::to_value(params)?;
+            execution_bundle.metadata.insert(FOLD_PARAMS.into(), params);
+        }
+    }
     let residual_gates = selected_ctx.residual_gate_records();
     if !residual_gates.is_empty() {
         execution_bundle.metadata.insert(
