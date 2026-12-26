@@ -20,10 +20,14 @@ pub(crate) struct PredictionAvailability {
 pub(crate) fn prediction_availability(
     plan: &ExecutionPlan,
 ) -> Result<Option<PredictionAvailability>> {
-    plan.graph_plan
-        .graph
+    let graph = &plan.graph_plan.graph;
+    // The plan of one candidate can have no such stack, beside others that have one.
+    let mut nodes = graph.nodes.iter();
+    let marked = nodes.any(|node| node.metadata.contains_key("prediction_availability_source"));
+    graph
         .metadata
         .get("prediction_availability")
+        .filter(|_| marked)
         .map(|value| {
             serde_json::from_value(value.clone()).map_err(|error| {
                 DagMlError::RuntimeValidation(format!(
@@ -244,7 +248,11 @@ impl ExecutionPlan {
                 ));
             }
         }
-        let nested = nested_stacking_campaign_plans(self)?;
+        // A splitter makes its folds later: the plan that holds them comes here again.
+        let nested = match self.fold_set {
+            Some(_) => nested_stacking_campaign_plans(self)?,
+            None => Vec::new(),
+        };
         let mut seen = BTreeSet::new();
         let mut meta_count = 0;
         for node in &self.graph_plan.graph.nodes {
@@ -311,6 +319,15 @@ impl ExecutionPlan {
     }
 }
 
+/// The column of a class has its number as a name, which can be written `1` or `1.0`.
+fn same_columns(left: &[String], right: &[String]) -> bool {
+    let number = |name: &String| name.parse::<f64>().ok();
+    let same = |(left, right): (&String, &String)| {
+        left == right || number(left).is_some_and(|left| Some(left) == number(right))
+    };
+    left.len() == right.len() && left.iter().zip(right).all(same)
+}
+
 /// Expand authentic sparse producer predictions into explicitly masked feature
 /// rows. The original PredictionBlocks are never padded or mutated.
 pub(crate) fn expand_available_prediction_input(
@@ -346,7 +363,7 @@ pub(crate) fn expand_available_prediction_input(
             .values
             .iter()
             .any(|row| row.len() != width || row.iter().any(|value| !value.is_finite()))
-        || !input.target_names.is_empty() && input.target_names != names
+        || !input.target_names.is_empty() && !same_columns(&input.target_names, &names)
     {
         return Err(DagMlError::OofValidation(format!("authentic OOF rows for source `{source}` do not exactly match signed presence, width or columns")));
     }
@@ -491,6 +508,81 @@ fn availability_refit_folds(plan: &ExecutionPlan, edge: &EdgeSpec) -> Result<Fol
     Ok(required_fold_set_for_oof(plan, edge)?.clone())
 }
 
+/// `folds` with the samples that the source of `node` has. None for a node that reads them all.
+pub(crate) fn folds_of_source(
+    plan: &ExecutionPlan,
+    node: &NodeId,
+    folds: &FoldSet,
+) -> Result<Option<FoldSet>> {
+    let Some(signed) = prediction_availability(plan)? else {
+        return Ok(None);
+    };
+    let Some(source) = availability_source(plan, node)? else {
+        return Ok(None);
+    };
+    let presence = signed.source_mask(source)?.iter();
+    let present = signed.sample_ids.iter().zip(presence);
+    let present = present.filter(|(_, present)| **present);
+    let present = present.map(|(id, _)| id).collect::<BTreeSet<_>>();
+    let mut folds = folds.clone();
+    folds.sample_ids.retain(|id| present.contains(id));
+    for fold in &mut folds.folds {
+        fold.train_sample_ids.retain(|id| present.contains(id));
+        fold.validation_sample_ids.retain(|id| present.contains(id));
+    }
+    // A fold that validates none of them has no prediction.
+    folds
+        .folds
+        .retain(|fold| !fold.validation_sample_ids.is_empty());
+    Ok(Some(folds))
+}
+
+/// The data that a node reads, by itself or through the steps before it.
+fn data_binding_before<'a>(
+    plan: &'a ExecutionPlan,
+    node: &'a NodeId,
+) -> Option<&'a crate::data::DataBinding> {
+    if let Some(binding) = plan.node_plans.get(node)?.data_bindings.first() {
+        return Some(binding);
+    }
+    let edges = plan.graph_plan.graph.edges.iter();
+    let mut before =
+        edges.filter(|edge| edge.target.node_id == *node && edge.contract.kind == PortKind::Data);
+    before.find_map(|edge| data_binding_before(plan, &edge.source.node_id))
+}
+
+/// The rows of a cohort, and whether `source` has each one, from the relations.
+pub(crate) fn cohort_source_presence(
+    cohort: &crate::data::PredictCohort,
+    source: &str,
+) -> Result<Vec<(SampleId, bool)>> {
+    cohort.validate()?;
+    let mut by_sample = BTreeMap::new();
+    for record in &cohort.relations.records {
+        let masks = record.metadata.get("prediction_source_presence");
+        let present = masks
+            .and_then(|masks| masks.get(source)?.as_bool())
+            .ok_or_else(|| {
+                DagMlError::OofValidation(format!(
+                    "the relations do not say which rows have the source `{source}`"
+                ))
+            })?;
+        let before = by_sample.insert(record.sample_id.clone(), present);
+        if before.is_some_and(|before| before != present) {
+            return Err(DagMlError::OofValidation(
+                "availability cohort has conflicting source presence".into(),
+            ));
+        }
+    }
+    let rows = cohort.physical_sample_ids.iter().map(|sample| {
+        let present = by_sample.get(sample).copied().ok_or_else(|| {
+            DagMlError::OofValidation("availability cohort has an undeclared sample".into())
+        })?;
+        Ok((sample.clone(), present))
+    });
+    rows.collect()
+}
+
 pub(crate) fn collect_available_off_fold_prediction_input(
     plan: &ExecutionPlan,
     edge: &EdgeSpec,
@@ -512,7 +604,7 @@ pub(crate) fn collect_available_off_fold_prediction_input(
         DagMlError::OofValidation("availability off-fold producer lacks a source".into())
     })?;
     let source_plan = &plan.node_plans[&edge.source.node_id];
-    let binding = source_plan.data_bindings.first().ok_or_else(|| {
+    let binding = data_binding_before(plan, &edge.source.node_id).ok_or_else(|| {
         DagMlError::OofValidation(
             "availability off-fold producer has no attested data binding".into(),
         )
@@ -522,12 +614,7 @@ pub(crate) fn collect_available_off_fold_prediction_input(
             "availability off-fold input needs its attested cohort provider".into(),
         )
     })?;
-    let cohort = if scope.phase == Phase::Predict {
-        provider.predict_cohort(binding, scope.phase)?
-    } else {
-        provider.cv_test_cohort(binding)?
-    };
-    let Some(cohort) = cohort else {
+    let Some(rows) = provider.source_presence(binding, scope.phase, source)? else {
         if collect_authentic()?.is_some() {
             return Err(DagMlError::OofValidation(
                 "availability predictions have no independently attested cohort".into(),
@@ -535,47 +622,7 @@ pub(crate) fn collect_available_off_fold_prediction_input(
         }
         return Ok(None);
     };
-    cohort.validate()?;
-    let mut by_sample = BTreeMap::new();
-    for record in &cohort.relations.records {
-        let masks = record
-            .metadata
-            .get("prediction_source_presence")
-            .and_then(serde_json::Value::as_object)
-            .ok_or_else(|| {
-                DagMlError::OofValidation("availability cohort lacks signed source presence".into())
-            })?;
-        if masks.keys().collect::<BTreeSet<_>>()
-            != signed.source_presence.keys().collect::<BTreeSet<_>>()
-        {
-            return Err(DagMlError::OofValidation(
-                "availability cohort source names disagree with training".into(),
-            ));
-        }
-        let present = masks
-            .get(source)
-            .and_then(serde_json::Value::as_bool)
-            .ok_or_else(|| {
-                DagMlError::OofValidation("availability cohort presence must be boolean".into())
-            })?;
-        if by_sample
-            .insert(record.sample_id.clone(), present)
-            .is_some_and(|previous| previous != present)
-        {
-            return Err(DagMlError::OofValidation(
-                "availability cohort has conflicting source presence".into(),
-            ));
-        }
-    }
-    let requested = &cohort.physical_sample_ids;
-    let presence = requested
-        .iter()
-        .map(|sample| {
-            by_sample.get(sample).copied().ok_or_else(|| {
-                DagMlError::OofValidation("availability cohort has an undeclared sample".into())
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let (requested, presence) = rows.into_iter().unzip::<_, _, Vec<_>, Vec<_>>();
     let input = collect_authentic()?;
     let (handle, spec) = match input {
         Some(input) => (input.handle, input.spec),
@@ -609,7 +656,7 @@ pub(crate) fn collect_available_off_fold_prediction_input(
     };
     Ok(Some(CollectedPredictionInput {
         handle,
-        spec: expand_available_prediction_input(&signed, source, spec, requested, &presence)?,
+        spec: expand_available_prediction_input(&signed, source, spec, &requested, &presence)?,
     }))
 }
 

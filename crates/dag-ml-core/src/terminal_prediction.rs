@@ -664,6 +664,15 @@ impl RuntimeDataProvider for BorrowedRuntimeDataProvider<'_> {
         self.0.predict_cohort(binding, phase)
     }
 
+    fn source_presence(
+        &self,
+        binding: &crate::data::DataBinding,
+        phase: Phase,
+        source: &str,
+    ) -> Result<Option<Vec<(crate::ids::SampleId, bool)>>> {
+        self.0.source_presence(binding, phase, source)
+    }
+
     fn numeric_view_capability(&self) -> Result<()> {
         self.0.numeric_view_capability()
     }
@@ -779,6 +788,15 @@ impl<P: RuntimeDataProvider> RuntimeDataProvider
             )));
         }
         Ok(attested)
+    }
+
+    fn source_presence(
+        &self,
+        binding: &crate::data::DataBinding,
+        phase: Phase,
+        source: &str,
+    ) -> Result<Option<Vec<(crate::ids::SampleId, bool)>>> {
+        self.inner.source_presence(binding, phase, source)
     }
 
     fn numeric_view_capability(&self) -> Result<()> {

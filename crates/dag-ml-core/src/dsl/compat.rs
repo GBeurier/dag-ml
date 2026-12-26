@@ -1219,7 +1219,7 @@ impl CompatDslLowerer {
         path: &str,
     ) -> Result<PipelineDslConcatTransformStep> {
         let action = object.get("action").filter(|action| !action.is_null());
-        let action = action.cloned().unwrap_or_else(|| "add".into());
+        let mut action = action.cloned().unwrap_or_else(|| "add".into());
         if !["extend", "add", "replace"].iter().any(|a| action == *a) {
             return Err(DagMlError::GraphValidation(format!(
                 "{path}.action must be \"extend\", \"add\" or \"replace\""
@@ -1246,6 +1246,13 @@ impl CompatDslLowerer {
             return Err(DagMlError::GraphValidation(format!(
                 "{path}.feature_augmentation has no operator"
             )));
+        }
+        // A view without an operator is the earlier views themselves.
+        let mut written = branches.iter().skip(1);
+        let keeps = views.iter().any(serde_json::Value::is_null)
+            || written.any(|view| view.steps.is_empty());
+        if action == "replace" && keeps {
+            action = "add".into();
         }
         let mut step = self.concat_step(object, branches)?;
         step.metadata

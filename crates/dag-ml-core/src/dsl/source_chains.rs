@@ -66,8 +66,6 @@ struct Stream {
     name: String,
     /// The end of the node IDs of its steps.
     label: String,
-    /// False for the views that `replace` leaves to the model as they are.
-    active: bool,
     /// The operators that made it, to add no view twice.
     made: Vec<serde_json::Value>,
 }
@@ -111,7 +109,6 @@ impl<'a> SourceChains<'a> {
             source,
             name: self.names[source].clone(),
             label: self.suffixes[source].clone(),
-            active: true,
             made: Vec::new(),
         }
     }
@@ -247,7 +244,6 @@ impl<'a> SourceChains<'a> {
                 source: 0,
                 name: self.names.join("+"),
                 label: "raw".into(),
-                active: true,
                 made: Vec::new(),
             },
             steps: Vec::new(),
@@ -263,10 +259,10 @@ impl<'a> SourceChains<'a> {
         streams.iter().map(chain).collect()
     }
 
-    /// Follow the columns through X steps. A step changes each active view. With
-    /// `feature_augmentation`, `add` and `replace` apply each operator to every active view
-    /// and `extend` to the first one. The views of a source stay together: those that were
-    /// there, then those of each operator.
+    /// Follow the columns through X steps. A step changes each view. With
+    /// `feature_augmentation`, `add` and `replace` apply each operator to every view and
+    /// `extend` to the first one. The views of a source stay together: those that were there,
+    /// which `replace` drops, then those of each operator.
     fn expand(&self, mut chains: Vec<Chain>, run: Vec<PipelineDslStep>) -> Vec<Chain> {
         for step in flat(run) {
             let views = match &step {
@@ -277,8 +273,7 @@ impl<'a> SourceChains<'a> {
                 _ => None,
             };
             let Some((views, action)) = views else {
-                let active = chains.iter_mut().filter(|chain| chain.stream.active);
-                active.for_each(|chain| chain.push(step.clone()));
+                chains.iter_mut().for_each(|chain| chain.push(step.clone()));
                 continue;
             };
             let mut next: Vec<Chain> = Vec::new();
@@ -291,12 +286,11 @@ impl<'a> SourceChains<'a> {
                 }
                 let mut made: Vec<Chain> = Vec::new();
                 for view in views.branches.iter().filter(|view| !view.steps.is_empty()) {
-                    let active = own.iter().filter(|chain| chain.stream.active);
                     let count = match action == "extend" {
                         true => 1,
                         false => usize::MAX,
                     };
-                    for parent in active.take(count) {
+                    for parent in own.iter().take(count) {
                         let mut chain = Chain {
                             input: parent.input.clone(),
                             stream: parent.stream.clone(),
@@ -326,10 +320,9 @@ impl<'a> SourceChains<'a> {
                         made.push(chain);
                     }
                 }
-                if action == "replace" {
-                    own.iter_mut().for_each(|chain| chain.stream.active = false);
+                if action != "replace" {
+                    next.extend(own);
                 }
-                next.extend(own);
                 next.extend(made);
             }
             chains = next;
