@@ -43,6 +43,17 @@ is a unit with two target values. The averages `avg` and `w_avg` over the folds 
 scores by unit too, for the validation, training and test rows. `NativeResultsView` reads
 them with `attach_independent_units` and `show_unit_scores`.
 
+### Parameters of the models of a stack and of a search
+
+- `train_params` of the model above a stack, and of the learner of a residual model, now reach
+  it in the folds, in the inner folds and in the search. Before, only the final fit had them, so
+  the validation scores were those of another model.
+- A search with a condition (`when`) can choose other parameters in a fold than for the final
+  model. Such a run was refused with `training outcome lineage does not match node plan`.
+- Groups whose names are decimal numbers are ordered as numbers, as whole numbers are: `2.5`
+  comes before `10.0`. The folds of a splitter by groups are then those of scikit-learn.
+- `failure_warning` is public: a host that runs several recipes uses the same sentence.
+
 ### The validation that a dataset declares
 
 A recipe with a splitter runs on data that declare folds: the splitter wins, and a warning gives

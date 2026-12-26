@@ -1431,6 +1431,7 @@ impl TrainingOutcome {
                         &self.effective_plan,
                         &self.selected_variant_id,
                         plan,
+                        search.is_some(),
                     )?;
                     stable_json_fingerprint(&match search {
                         Some(search) => search.apply(&written),

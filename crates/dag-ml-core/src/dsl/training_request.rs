@@ -1390,7 +1390,7 @@ pub(super) fn for_each_operator(
                     params: &mut step.params,
                     metadata: Some(&mut step.metadata),
                     shape: step.shape.as_ref(),
-                    train: None,
+                    train: Some(&mut step.train_params),
                     inferred: false,
                 },
             )?,

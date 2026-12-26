@@ -50,8 +50,8 @@ pub struct SplitControllerTask {
     pub task_fingerprint: String,
 }
 
-/// The rank of each distinct group. Names that are all whole numbers sort as numbers, so
-/// that `2` comes before `10`; other names sort as text. A splitter such as `GroupKFold`
+/// The rank of each distinct group. Names that are all numbers sort as numbers, so that `2`
+/// comes before `10`, and `2.5` before `10.0`; other names sort as text. A splitter such as `GroupKFold`
 /// reads this order when two groups have the same size.
 pub fn group_ranks<'a>(names: impl IntoIterator<Item = &'a str>) -> BTreeMap<&'a str, i64> {
     let names = names.into_iter().collect::<BTreeSet<_>>();
@@ -59,6 +59,14 @@ pub fn group_ranks<'a>(names: impl IntoIterator<Item = &'a str>) -> BTreeMap<&'a
     let numbers = sorted.iter().map(|name| name.parse::<i64>());
     if numbers.collect::<std::result::Result<Vec<_>, _>>().is_ok() {
         sorted.sort_by_key(|name| name.parse::<i64>().ok());
+    } else {
+        let numbers = sorted.iter().map(|name| name.parse::<f64>().ok());
+        let numbers = numbers.map(|number| number.filter(|number| number.is_finite()));
+        if let Some(numbers) = numbers.collect::<Option<Vec<_>>>() {
+            let mut numbered = numbers.into_iter().zip(sorted).collect::<Vec<_>>();
+            numbered.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+            sorted = numbered.into_iter().map(|(_, name)| name).collect();
+        }
     }
     sorted.into_iter().zip(0..).collect()
 }
@@ -550,12 +558,14 @@ mod tests {
     }
 
     #[test]
-    fn groups_named_by_whole_numbers_sort_as_numbers() {
+    fn groups_named_by_numbers_sort_as_numbers() {
         // NumPy: np.unique([10, 2, 1, 2]) gives [1, 2, 10], and as text ["1", "10", "2"].
         let ranks = |names: [&'static str; 4]| names.map(|name| group_ranks(names)[name]);
         assert_eq!(ranks(["10", "2", "1", "2"]), [2, 1, 0, 1]);
         assert_eq!(ranks(["-3", "2", "-10", "0"]), [1, 3, 0, 2]);
         assert_eq!(ranks(["10", "2", "1", "b"]), [1, 2, 0, 3]);
+        assert_eq!(ranks(["10.0", "2.5", "-1.5", "2.5"]), [2, 1, 0, 1]);
+        assert_eq!(ranks(["10.0", "2.5", "nan", "b"]), [0, 1, 3, 2]);
     }
 
     /// The published split task/result fixture is this Rust contract: a
