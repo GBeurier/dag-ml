@@ -1761,6 +1761,10 @@ pub struct RefitArtifactRecord {
     pub data_requirement_keys: Vec<String>,
     #[serde(default)]
     pub prediction_requirement_keys: Vec<String>,
+    /// The fold of a model of the cross-validation, which a stack reads for new rows. None for a
+    /// model that learned from all the training rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fold_id: Option<FoldId>,
 }
 
 impl RefitArtifactRecord {
@@ -2249,7 +2253,17 @@ impl ExecutionBundle {
                 )));
             }
         }
+        let by_fold = crate::runtime::nodes_kept_by_fold(plan)?;
         for artifact in &self.refit_artifacts {
+            if let Some(fold) = &artifact.fold_id {
+                let mut folds = plan.fold_set.iter().flat_map(|set| &set.folds);
+                if !by_fold.contains(&artifact.node_id) || !folds.any(|own| own.fold_id == *fold) {
+                    return Err(DagMlError::RuntimeValidation(format!(
+                        "bundle `{}` has a model of `{}` for fold `{fold}`, which its plan does not read",
+                        self.bundle_id, artifact.node_id
+                    )));
+                }
+            }
             let node_plan = plan.node_plans.get(&artifact.node_id).ok_or_else(|| {
                 DagMlError::RuntimeValidation(format!(
                     "bundle `{}` artifact references unknown node `{}`",
@@ -4113,6 +4127,7 @@ mod tests {
             training_loss_fingerprint: node_plan.training_loss_fingerprint(Phase::Refit).unwrap(),
             data_requirement_keys,
             prediction_requirement_keys,
+            fold_id: None,
         }
     }
 
@@ -4368,6 +4383,7 @@ mod tests {
             training_loss_fingerprint: model_plan.training_loss_fingerprint(Phase::Refit).unwrap(),
             data_requirement_keys: vec!["model:base.x".to_string()],
             prediction_requirement_keys: Vec::new(),
+            fold_id: None,
         }
     }
 
@@ -4714,6 +4730,7 @@ mod tests {
             training_loss_fingerprint: node_plan.training_loss_fingerprint(Phase::Refit).unwrap(),
             data_requirement_keys: vec!["branch:b0.model:ridge.x".to_string()],
             prediction_requirement_keys: Vec::new(),
+            fold_id: None,
         };
 
         build_execution_bundle(
@@ -5332,6 +5349,7 @@ mod tests {
                 "merge:stack.pred_plus_original.meta:ridge.x_original".to_string()
             ],
             prediction_requirement_keys: vec![prediction_key],
+            fold_id: None,
         };
 
         assert!(build_execution_bundle_with_prediction_contracts(

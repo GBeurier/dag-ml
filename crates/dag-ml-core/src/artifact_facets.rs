@@ -1532,6 +1532,9 @@ pub struct FacetStateMember {
     pub member_path: String,
     pub sha256: String,
     pub byte_length: u64,
+    /// The fold of a model that a stack reads for new rows. None for a final model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fold_id: Option<crate::FoldId>,
 }
 
 fn raw_state_path(facet_id: &str, state: &StateBytes) -> String {
@@ -1564,14 +1567,17 @@ pub fn expected_facet_state_members(
     proof: &ValidatedOwnerArtifact,
 ) -> FacetResult<Vec<FacetStateMember>> {
     validate_facet_identifier(facet_id)?;
+    let records = model_closure(&proof.payload).map_or(&[][..], |(_, records, _)| records);
     raw_model_payloads(proof)?
         .iter()
         .map(|(id, bytes)| {
+            let record = records.iter().find(|record| record.artifact.id == *id);
             Ok(FacetStateMember {
                 artifact_id: id.clone(),
                 member_path: raw_state_path(facet_id, bytes),
                 sha256: bytes.sha256().to_string(),
                 byte_length: bytes.len() as u64,
+                fold_id: record.and_then(|record| record.fold_id.clone()),
             })
         })
         .collect()

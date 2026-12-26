@@ -1602,6 +1602,7 @@ pub fn execute_initial_full_refit_with_procedure_references(
             "initial full refit requires one concrete no-splitter plan",
         ));
     }
+    crate::runtime::refuse_fold_models(input.plan)?;
     let expected_relations = training_envelope
         .coordinator_relations
         .as_ref()

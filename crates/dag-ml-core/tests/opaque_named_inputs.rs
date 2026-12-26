@@ -667,6 +667,7 @@ fn opaque_named_bundle_replay_checks_schema_before_target_free_callback() {
             training_loss_fingerprint: model.training_loss_fingerprint(Phase::Refit).unwrap(),
             data_requirement_keys: keys.clone(),
             prediction_requirement_keys: Vec::new(),
+            fold_id: None,
         }],
     )
     .unwrap();

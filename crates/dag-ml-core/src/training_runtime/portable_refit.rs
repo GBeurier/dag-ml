@@ -716,6 +716,7 @@ pub fn validate_portable_refit_target_plan(
 ) -> Result<()> {
     recipe.validate()?;
     plan.validate()?;
+    crate::runtime::refuse_fold_models(plan)?;
     let selected_variant = plan
         .variants
         .iter()

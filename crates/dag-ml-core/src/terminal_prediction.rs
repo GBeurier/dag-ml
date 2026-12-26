@@ -1040,6 +1040,7 @@ mod tests {
             training_loss_fingerprint: None,
             data_requirement_keys: vec!["model:terminal.x".to_string()],
             prediction_requirement_keys: Vec::new(),
+            fold_id: None,
         };
         let bundle = build_execution_bundle(
             BundleId::new("bundle:terminal.predict").unwrap(),

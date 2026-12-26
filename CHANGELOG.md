@@ -15,6 +15,16 @@ beside its JSON, and `from_json_beside` reads it. The roots of the facets of an 
 repeat the states, which are its binary members. Bundles of version 2 and their archives are
 still read, and keep their fingerprints.
 
+### New rows read by the models of the folds
+
+With `"test_aggregation"` in its merge, a stack reads new rows with the base models of the folds:
+`mean`, `weighted_mean` by their validation scores, or `best_fold`. Without the key, it reads them
+with the base models fitted on all the training rows, as before. The scores of the
+cross-validation do not change. The bundle has the models that the rule reads, and their records
+have a `fold_id`, which the list of the state members of an archive repeats. `NodeTask` has
+`keep_fold_model` in FIT_CV when the controller must return its fitted state. A fit without folds
+refuses the key.
+
 ### Independent units that count once
 
 `TrainingRequest::count_units_once` takes the `independent_unit_id` of the sample relations

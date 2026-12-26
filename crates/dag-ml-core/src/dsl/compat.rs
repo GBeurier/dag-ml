@@ -4,6 +4,7 @@
 use super::training_params::read_fit_options;
 use super::*;
 use crate::observability::emit_compat_dsl_warning;
+use crate::runtime::TEST_AGGREGATION;
 
 /// The action of a `feature_augmentation`, in the metadata of its step.
 pub(super) const FEATURE_AUGMENTATION_ACTION: &str = "dsl_feature_augmentation";
@@ -1351,6 +1352,9 @@ impl CompatDslLowerer {
                 merge.feature_branches.into(),
             );
         }
+        if let Some(rule) = merge.test_aggregation {
+            metadata.insert(TEST_AGGREGATION.into(), rule);
+        }
         Ok(PipelineDslMergeStep {
             id: explicit_or_generated_node_id(object, "id", || self.next_node_id("merge"))?,
             merge_mode: merge.mode,
@@ -2258,11 +2262,15 @@ fn fuse_merge_with_model(
             "named model_input cannot consume a prediction merge".to_string(),
         ));
     }
+    let mut model = merge_model_of(model);
+    if let Some(rule) = merge.test_aggregation {
+        model.metadata.insert(TEST_AGGREGATION.into(), rule);
+    }
     Ok(PipelineDslMergeModelStep {
         selectors: merge.selectors,
         include_original_data: merge.include_original_data,
         merge_mode: merge.mode,
-        ..merge_model_of(model)
+        ..model
     })
 }
 

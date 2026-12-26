@@ -98,6 +98,7 @@ struct RankedVariants<'a> {
     native_hpo_parent_package_fingerprint: Option<String>,
     native_hpo_resume_state: Option<NativeHpoResumeState>,
     native_fold_hpo_state: Option<crate::NativeFoldHpoState>,
+    fold_models: FoldModels,
 }
 
 fn execute_ranks(
@@ -134,6 +135,8 @@ fn execute_ranks(
     projection.validate()?;
     validate_native_training_options(input.request)?;
     let warm_start_folds = crate::dsl::warm_start_folds(&projection.plan)?;
+    let keeps = input.request.options.refit && !nodes_kept_by_fold(&projection.plan)?.is_empty();
+    let fold_models = if keeps { FoldModels::Kept } else { FoldModels::Dropped };
     crate::python_torch_profile::validate_torch_outputs(&projection.plan, input.request)?;
     if crate::python_torch_profile::has_torch_profile(&projection.plan)
         && (input.request.options.resources.cpu_threads != 1
@@ -281,6 +284,7 @@ fn execute_ranks(
             true => warm_start_folds,
             false => BTreeMap::new(),
         },
+        fold_models,
     };
     let mut select = |fit: &mut CandidateFit<'_>| {
         select_training_variants(&projection.plan, &input.run_id, input.request.options.seed,
@@ -409,6 +413,7 @@ fn execute_ranks(
         native_hpo_parent_package_fingerprint,
         native_hpo_resume_state,
         native_fold_hpo_state,
+        fold_models,
     };
     let mut others = Vec::new();
     for rank in 2..=top_k.min(ranked) {
@@ -458,6 +463,7 @@ fn complete_rank(
         native_hpo_parent_package_fingerprint,
         native_hpo_resume_state,
         native_fold_hpo_state,
+        fold_models,
     } = shared;
     projection.request_fingerprint = input.request.request_fingerprint.clone();
     let requested_rank = input.request.options.selection.requested_rank;
@@ -552,6 +558,7 @@ fn complete_rank(
             crate::runtime::training_score_kinds(&input.request.graph, &projection.outputs);
         ctx.variant_id = Some(selected_variant_id.clone());
         ctx.warm_start_folds = crate::dsl::warm_start_folds(&effective_plan)?;
+        ctx.fold_models = fold_models;
         let results = if let Some(state) = &native_fold_hpo_state {
             SequentialScheduler.execute_fold_hpo_fit_cv(
                 &effective_plan,
@@ -670,12 +677,22 @@ fn complete_rank(
     score_set.validate()?;
     warnings.extend(selection.selection.failed.warning);
 
+    let mut artifacts = staged_artifact_store.refit_artifacts();
+    if fold_models == FoldModels::Kept {
+        artifacts.extend(fold_artifact_records(
+            &effective_plan,
+            &score_set.reports,
+            &selected_variant_id,
+            &fit_cv_results,
+            &artifacts,
+        )?);
+    }
     let mut execution_bundle = crate::bundle::stage_execution_bundle(
         input.bundle_id.clone(),
         &effective_plan,
         Some(selected_variant_id.clone()),
         BTreeMap::from([(input.request.options.selection.id.clone(), decision)]),
-        staged_artifact_store.refit_artifacts(),
+        artifacts,
         prediction_requirements,
         prediction_caches,
     )?;
@@ -754,6 +771,13 @@ fn complete_rank(
         .collect::<Vec<_>>();
     for record in &mut lineage {
         record.input_lineage.sort();
+        if record.phase == Phase::FitCv {
+            let states = &execution_bundle.refit_artifacts;
+            // The bundle has the models of the folds that a stack reads, and no other one.
+            record
+                .artifact_refs
+                .retain(|artifact| states.iter().any(|state| state.artifact == *artifact));
+        }
         record
             .artifact_refs
             .sort_by(|left, right| left.id.cmp(&right.id));

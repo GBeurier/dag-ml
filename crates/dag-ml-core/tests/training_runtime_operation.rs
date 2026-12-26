@@ -5195,6 +5195,7 @@ fn identifiers_controllers_diagnostics_and_store_are_prevalidated() {
         training_loss_fingerprint: None,
         data_requirement_keys: Vec::new(),
         prediction_requirement_keys: Vec::new(),
+        fold_id: None,
     };
     store
         .register(

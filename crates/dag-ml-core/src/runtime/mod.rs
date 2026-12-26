@@ -41,7 +41,7 @@ pub(crate) use crate::generation::{
     enumerate_variants, GenerationChoice, GenerationConstraints, GenerationSpec,
     GenerationStrategy, OperatorVariantModel, VariantPlan,
 };
-pub(crate) use crate::graph::{EdgeSpec, NodeKind, PortKind};
+pub(crate) use crate::graph::{EdgeSpec, NodeKind, NodeSpec, PortKind};
 pub(crate) use crate::ids::{
     ArtifactId, BranchId, BundleId, ControllerId, FoldId, LineageId, NodeId, RunId, SampleId,
     VariantId,
@@ -76,6 +76,7 @@ mod artifact;
 mod data_provider_bootstrap;
 mod dataview;
 mod experimental_units;
+mod fold_models;
 mod fold_search;
 mod grid_search;
 mod host_hpo;
@@ -100,6 +101,7 @@ pub use data_provider_bootstrap::*;
 pub use dataview::*;
 pub use experimental_units::equal_unit_weights;
 pub(crate) use experimental_units::*;
+pub(crate) use fold_models::*;
 pub(crate) use fold_search::{only_variant, FoldSearcher, FoldSearches};
 pub use fold_search::{FoldSearch, ScopeOptimizer};
 pub use host_hpo::*;
@@ -290,6 +292,8 @@ pub struct RunContext {
     pub(crate) training_score_kinds: TrainingScoreKinds,
     /// The fold that gives its fitted model to the final fit of each such node.
     pub(crate) warm_start_folds: BTreeMap<NodeId, FoldId>,
+    /// What becomes of the models of the folds that a stack reads for new rows.
+    pub(crate) fold_models: FoldModels,
     pub(crate) target_domain_policy: Option<crate::target_domain::TargetDomainPolicy>,
     pub(crate) target_domain_folds: BTreeSet<FoldId>,
     executed_variants: BTreeSet<VariantId>,
@@ -557,6 +561,7 @@ impl RunContext {
         Self {
             training_score_kinds: TrainingScoreKinds::default(),
             warm_start_folds: BTreeMap::new(),
+            fold_models: FoldModels::Dropped,
             executed_variants: BTreeSet::new(),
             target_domain_policy: None,
             target_domain_folds: BTreeSet::new(),

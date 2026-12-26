@@ -1253,6 +1253,7 @@ impl TrainingOutcome {
                     .iter()
                     .filter(|record| {
                         record.node_id == *node_id
+                            && record.fold_id.is_none()
                             && record.controller_id == *owner
                             && record.artifact.controller_id == *owner
                     })
