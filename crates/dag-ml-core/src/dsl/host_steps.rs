@@ -5,6 +5,7 @@ use super::training_request::refuse;
 use super::tuning_steps::steps_mut;
 use super::*;
 
+use crate::observability::collect_compat_dsl_warnings;
 use crate::template::TemplateValue;
 
 /// The key of a step on the target.
@@ -22,6 +23,9 @@ pub struct DslHostNeeds {
     /// The first step on the target, with its operator. A step that learns nothing, such as
     /// a cut at written points, can change the target before the run.
     pub target: Option<(serde_json::Value, serde_json::Value)>,
+    /// The `exclude` steps before any model. A filter that reads neither the features nor
+    /// the target can remove its rows from the run, before the folds.
+    pub excludes: Vec<DslExcludeStep>,
     /// A step learns from the target of a second source.
     pub reads_target_source: bool,
     /// The recipe, or a model of the host, writes `missing_source_policy: zero_with_indicator`.
@@ -38,6 +42,56 @@ pub struct DslHostNeeds {
     pub stacks: bool,
     /// A model learns the residuals of another one.
     pub residual: bool,
+}
+
+/// An `exclude` step, as its host can apply it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DslExcludeStep {
+    /// The step as the recipe writes it, for `applied_steps`.
+    pub step: serde_json::Value,
+    pub mode: FilterMode,
+    /// The reference and the parameters of each filter.
+    pub filters: Vec<(String, BTreeMap<String, serde_json::Value>)>,
+}
+
+impl DslExcludeStep {
+    /// None for a step that the compiler refuses, and for one whose rows stay in the run.
+    fn read(step: &serde_json::Value) -> Option<Self> {
+        let mut fields = step
+            .as_object()
+            .filter(|step| step.contains_key("exclude"))?
+            .clone();
+        match fields.get("keep_in_oof").map(serde_json::Value::as_bool) {
+            Some(Some(true)) => return None,
+            Some(Some(false)) => fields.shift_remove("keep_in_oof"),
+            _ => None,
+        };
+        let (lowered, warnings) = collect_compat_dsl_warnings(|| {
+            CompatDslLowerer::default().lower_exclude_step(&fields, "dsl")
+        });
+        let mut first = lowered.ok().filter(|_| warnings.is_empty())?;
+        let others = CombinedFilters::of(&first.params).ok()?;
+        first.params.remove(COMBINED_FILTERS_PARAM);
+        let (mode, others) = others.map_or_else(Default::default, |all| (all.mode, all.filters));
+        let first = OtherOperator {
+            operator: first.operator,
+            params: first.params,
+        };
+        let filters = std::iter::once(first).chain(others).map(|mut filter| {
+            let class = filter.operator.get("class").unwrap_or(&filter.operator);
+            let class = class.as_str()?.to_owned();
+            let own = filter.operator.get("params");
+            filter
+                .params
+                .extend(object_value_as_map(own).unwrap_or_default());
+            Some((class, filter.params))
+        });
+        Some(Self {
+            step: step.clone(),
+            mode,
+            filters: filters.collect::<Option<_>>()?,
+        })
+    }
 }
 
 /// The step `auto_transfer_preproc`.
@@ -132,9 +186,18 @@ impl DslTrainingRecipe {
                 alone.map_or(operator, |chain| &chain[0]).clone(),
             )
         });
+        let steps = recipe_steps(&dsl).iter();
+        let before_models = steps.take_while(|step| {
+            ["model", "residual"]
+                .iter()
+                .all(|key| written(step, key).is_empty())
+        });
         Ok(DslHostNeeds {
+            excludes: before_models.filter_map(DslExcludeStep::read).collect(),
             split: first("split").cloned(),
-            splits: !written(&dsl, "split").is_empty(),
+            splits: ["split", "split_invocation"]
+                .iter()
+                .any(|key| !written(&dsl, key).is_empty()),
             target,
             reads_target_source: !written(&dsl, "target_source").is_empty(),
             fills_missing_sources: written(&dsl, MISSING_SOURCES)

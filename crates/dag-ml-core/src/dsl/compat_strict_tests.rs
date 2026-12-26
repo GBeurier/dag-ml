@@ -1661,3 +1661,40 @@ fn a_list_under_preprocessing_is_a_chain_of_steps() {
     let named = parse(json!([{"preprocessing": ["SNV", "MSC"]}, ridge])).unwrap();
     assert_eq!(named, parse(json!([["SNV", "MSC"], ridge])).unwrap());
 }
+
+#[test]
+fn each_filter_of_a_tag_is_a_step() {
+    let filter = |name: &str| json!({"class": "lib.F", "params": {"level": name}});
+    let tags = |tag: serde_json::Value| {
+        let spec = parse(json!([{"tag": tag}, {"model": "Ridge"}])).unwrap();
+        let tags = spec.steps.iter().filter_map(|step| match step {
+            PipelineDslStep::Tag(step) => {
+                let level = step.operator["params"]["level"].clone();
+                Some((level, step.metadata.get("dsl_name").cloned()))
+            }
+            _ => None,
+        });
+        tags.collect::<Vec<_>>()
+    };
+    let (low, high) = (filter("low"), filter("high"));
+    assert_eq!(tags(low.clone()), [(json!("low"), None)]);
+    let listed = [(json!("low"), None), (json!("high"), None)];
+    assert_eq!(tags(json!([low, high])), listed);
+    let named = [
+        (json!("low"), Some(json!("a"))),
+        (json!("high"), Some(json!("b"))),
+    ];
+    assert_eq!(tags(json!({"a": low, "b": high})), named);
+    assert_eq!(tags(json!({"a": low})), named[..1]);
+
+    for (step, detail) in [
+        (json!({"tag": []}), "`tag` needs at least one filter"),
+        (
+            json!({"tag": [low, high], "params": {"level": "x"}}),
+            "`params` is for one filter, and `tag` has 2: write one step for each filter",
+        ),
+    ] {
+        let refused = parse(json!([step, {"model": "Ridge"}])).unwrap_err();
+        assert!(refused.to_string().contains(detail), "{refused}");
+    }
+}

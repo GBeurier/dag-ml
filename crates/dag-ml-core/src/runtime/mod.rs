@@ -287,6 +287,8 @@ pub struct RunContext {
     /// Bound output kinds for fold reduction and report retention. Class
     /// decisions never enter a numerical scoring family.
     pub(crate) training_score_kinds: TrainingScoreKinds,
+    /// The fold that gives its fitted model to the final fit of each such node.
+    pub(crate) warm_start_folds: BTreeMap<NodeId, FoldId>,
     pub(crate) target_domain_policy: Option<crate::target_domain::TargetDomainPolicy>,
     pub(crate) target_domain_folds: BTreeSet<FoldId>,
     executed_variants: BTreeSet<VariantId>,
@@ -534,9 +536,26 @@ impl RunContext {
         Ok(())
     }
 
+    /// [`NodeTask::warm_start_fold`] of the task of `node` in this phase and fold.
+    pub(crate) fn warm_start_fold(
+        &self,
+        node: &NodeId,
+        phase: Phase,
+        fold: Option<&FoldId>,
+    ) -> Option<FoldId> {
+        let source = self.warm_start_folds.get(node)?;
+        let concerned = match phase {
+            Phase::FitCv => fold == Some(source),
+            Phase::Refit => fold.is_none(),
+            _ => false,
+        };
+        concerned.then(|| source.clone())
+    }
+
     pub fn new(run_id: RunId, root_seed: Option<u64>) -> Self {
         Self {
             training_score_kinds: TrainingScoreKinds::default(),
+            warm_start_folds: BTreeMap::new(),
             executed_variants: BTreeSet::new(),
             target_domain_policy: None,
             target_domain_folds: BTreeSet::new(),

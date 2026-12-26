@@ -5,8 +5,9 @@
 //! the attested data, applies the default policies of the task and signs the
 //! request. A construct that the route cannot carry into the request is refused.
 
+use super::declared_validation::folds_under_a_splitter;
 use super::finetune::refuse_unsearchable_folds;
-use super::source_chains::SourceChains;
+use super::source_chains::{own_source, SourceChains};
 use super::split_groups::GROUP_KEYS;
 use super::split_steps::{steps_before, write_split_steps};
 use super::training_finals::split_finals;
@@ -29,6 +30,7 @@ use crate::ids::{FoldId, GroupId, SampleId};
 use crate::metrics::RegressionMetricKind;
 use crate::observability::collect_compat_dsl_warnings;
 use crate::phase::Phase;
+use crate::plan::RefitScope;
 use crate::policy::{AugmentationPolicy, SplitUnit};
 use crate::relation::{SampleRelation, SampleRelationSet};
 use crate::selection::{MetricObjective, TRAINING_TIE_BREAK_KEY, TRAINING_TIE_BREAK_ORDINAL};
@@ -155,15 +157,24 @@ pub struct TrainingDataFacts {
     /// its training rows; no other fold depends on it. Absent: relation order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_sample_ids: Option<Vec<SampleId>>,
+    /// The folds of a recipe without a splitter. A splitter wins over them, with a warning.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declared_folds: Vec<SplitFoldIndices>,
     /// The name of each declared fold. Absent: `fold:declared:<index>`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declared_fold_ids: Vec<FoldId>,
+    /// What the final model learns from, beside `declared_folds`. `holdout_train`: not from
+    /// the rows that the only fold validates.
+    #[serde(default, skip_serializing_if = "is_full_train")]
+    pub refit_scope: RefitScope,
     /// The class of each training sample. A stack of classifiers needs it: each inner
     /// fold has training rows of every class.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sample_classes: BTreeMap<SampleId, String>,
+}
+
+fn is_full_train(scope: &RefitScope) -> bool {
+    *scope == RefitScope::FullTrain
 }
 
 /// One operator of an expanded pipeline, with its reference and kind resolved.
@@ -182,6 +193,12 @@ pub struct DslOperatorBinding<'a> {
     /// The steps before this split are no single chain, so [`SPLIT_STEPS_PARAM`] does not hold
     /// them. The owner refuses an operator that reads the features.
     pub split_after_steps: bool,
+    /// The final model starts from the weights of a fold (`warm_start` in `refit_params`):
+    /// refuse an operator that cannot.
+    pub warm_start: bool,
+    /// The source that the step reads alone, with the number of sources, for a parameter that
+    /// has one value for each source. None: the step reads all the sources joined.
+    pub source: Option<(usize, usize)>,
 }
 
 /// What a search gives to one parameter.
@@ -669,6 +686,9 @@ pub fn compile_training_request_with(
         let detail = "these rows score the trials; remove the splitter of the recipe";
         return Err(refuse("tuning", "score_sample_ids", detail));
     }
+    if spec.split_invocation.is_some() {
+        notices.extend(folds_under_a_splitter(data.declared_folds.len()));
+    }
     campaign.split_invocation = Some(split_invocation(
         spec.split_invocation.as_ref(),
         &campaign.leakage_policy,
@@ -821,6 +841,9 @@ fn admit_data(data: &TrainingDataFacts) -> Result<Vec<SampleId>> {
         return Err(invalid(
             "joined_sources must give two or more different names, or none",
         ));
+    }
+    if data.declared_folds.is_empty() && !is_full_train(&data.refit_scope) {
+        return Err(invalid("`refit_scope` belongs beside declared folds"));
     }
     if ![0, data.declared_folds.len()].contains(&data.declared_fold_ids.len()) {
         return Err(invalid(format!(
@@ -1168,14 +1191,18 @@ fn lower_survivor(
                 true => Some(Vec::new()),
                 false => steps_before(&raw),
             };
-            let split_after_steps = before.is_none();
-            write_split_steps(
-                before.unwrap_or_default(),
-                &mut split.params,
-                path,
-                registry,
-                admit,
-            )?;
+            let before = before.map(|chain| {
+                write_split_steps(chain, &mut split.params, path, sources, registry, admit)
+            });
+            let split_after_steps = match before {
+                None => true,
+                // Such a step can need its source alone. Its own binding says what is wrong.
+                Some(Err(_)) if sources.len() > 1 => true,
+                Some(written) => {
+                    written?;
+                    false
+                }
+            };
             admit(DslOperatorBinding {
                 path: &format!("{path}.split"),
                 kind: NodeKind::Split,
@@ -1184,6 +1211,8 @@ fn lower_survivor(
                 augmentation_policy: None,
                 searched: Vec::new(),
                 split_after_steps,
+                warm_start: false,
+                source: own_source(sources, None),
             })?;
         }
     }
@@ -1206,6 +1235,8 @@ fn lower_survivor(
                     searched.push((name, DslSearchedParameter::Values(values)));
                 }
             }
+            let warm_start = step.metadata.as_deref().is_some_and(has_warm_start);
+            let source = own_source(sources, step.metadata.as_deref());
             if kind == NodeKind::Model {
                 let trial = trial_params.iter_mut().flat_map(|params| params.iter_mut());
                 let refit = step.metadata.take().and_then(refit_params_mut);
@@ -1226,12 +1257,20 @@ fn lower_survivor(
                     .and_then(|shape| shape.augmentation_policy.as_ref()),
                 searched,
                 split_after_steps: false,
+                warm_start,
+                source,
             })
         })?;
         if let Some((path, finetune)) = &finetune {
             finetune.admit_parameters(spec, path)?;
         }
         for_each_operator(&mut spec.steps, path, &mut |path, _, step| {
+            if finetune.is_some() && step.metadata.as_deref().is_some_and(has_warm_start) {
+                let detail = "`finetune_params` chooses other parameters in each fold, so the \
+                    weights of a fold are not those of the final model: write `tuning`, which \
+                    chooses once, or remove `warm_start`";
+                return Err(refuse(path, "refit_params", detail));
+            }
             let params = step.metadata.as_deref().and_then(refit_params);
             let mut names = params.into_iter().flatten();
             match names.find(|(name, _)| !has_parameter(step.params, name)) {
@@ -1933,7 +1972,7 @@ fn keep_blocks_together(policy: &mut LeakageUnitPolicy, relations: &SampleRelati
     policy.require_group_ids = true;
 }
 
-/// The campaign split: the DSL split, the declared folds or two folds that
+/// The campaign split: the DSL split, else the declared folds, else two folds that
 /// alternate over the relations, the order that a split controller receives.
 fn split_invocation(
     declared: Option<&SplitInvocation>,
@@ -1943,13 +1982,6 @@ fn split_invocation(
     data: &TrainingDataFacts,
 ) -> Result<SplitInvocation> {
     if let Some(split) = declared {
-        if !data.declared_folds.is_empty() {
-            return Err(refuse(
-                "dsl",
-                "split",
-                "the data declares its folds; remove the split",
-            ));
-        }
         let mut split = split.clone();
         if split.leakage_policy == LeakageUnitPolicy::default() {
             split.leakage_policy = policy.clone();
@@ -1983,7 +2015,7 @@ fn split_invocation(
         params: BTreeMap::from([("kind".to_string(), serde_json::json!("precomputed"))]),
         fold_set: Some(fold_set),
         split_record: None,
-        refit_scope: Default::default(),
+        refit_scope: data.refit_scope,
     })
 }
 
