@@ -119,7 +119,7 @@ group | split option | alias | Same as `group_by`.
 preprocessing_spec | auto_transfer_preproc option | supported | The steps to compare, as a list or as generators.
 depth | auto_transfer_preproc option | supported | The largest number of candidates in a chain. Default 1.
 keep | auto_transfer_preproc option | supported | The best candidates that make the longer chains. Default 5.
-top_k | auto_transfer_preproc option | supported | The chains given to the recipe, whose folds compare them. Default 1.
+top_k | auto_transfer_preproc option | supported | The chains given to the recipe, whose folds compare them. Default 3.
 merge | auto_transfer_preproc option | supported | Give these chains side by side to one model.
 n_components | auto_transfer_preproc option | supported | The principal components of the measures. Default 10.
 weights | auto_transfer_preproc option | supported | The part of each measure in the rank: `centroid`, `covariance`, `spread` and `evr`.
