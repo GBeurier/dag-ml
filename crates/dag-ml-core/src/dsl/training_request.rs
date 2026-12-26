@@ -1951,7 +1951,8 @@ fn keep_blocks_together(policy: &mut LeakageUnitPolicy, relations: &SampleRelati
 }
 
 /// The campaign split: the DSL split, else the declared folds, else two folds that
-/// alternate over the relations, the order that a split controller receives.
+/// alternate over the relations, the order that a split controller receives. The samples of one
+/// group, unit or origin stay in one fold.
 fn split_invocation(
     declared: Option<&SplitInvocation>,
     policy: &LeakageUnitPolicy,
@@ -1973,18 +1974,17 @@ fn split_invocation(
             "split:declared",
             declared_fold_set(sample_ids, dependent, data)?,
         )
-    } else if dependent {
-        return Err(refuse(
-            "dsl",
-            "split",
-            "grouped or derived samples need declared folds or a split that keeps them together",
-        ));
     } else {
         let records = data.relations.records.iter();
         let relation_order = records
             .map(|record| record.sample_id.clone())
             .collect::<Vec<_>>();
-        (ALTERNATING_SPLIT_ID, alternating_folds(&relation_order)?)
+        let blocks = match dependent {
+            true => data.relations.split_blocks()?,
+            false => BTreeMap::new(),
+        };
+        let folds = alternating_folds(&relation_order, &blocks);
+        (ALTERNATING_SPLIT_ID, folds?)
     };
     Ok(SplitInvocation {
         id: id.to_string(),

@@ -17,7 +17,7 @@ use crate::plan::RefitScope;
 use crate::{
     data_binding_requirement_key, fold_set_fingerprint, tcv1_fingerprint_without,
     validate_inner_fold_set_within_outer, ControllerId, DagMlError, DataBinding, FoldAssignment,
-    FoldId, FoldPartitionMode, FoldSet, KFoldSpec, LeakageUnitPolicy, Result,
+    FoldId, FoldPartitionMode, FoldSet, GroupId, KFoldSpec, LeakageUnitPolicy, Result,
     RuntimeControllerRegistry, RuntimeDataProvider, SampleId, SampleRelationSet, SplitInvocation,
     TrainingDataIdentity, TrainingRequest,
 };
@@ -349,14 +349,18 @@ fn controller_folds(
     Ok((task, fold_set))
 }
 
-/// Two folds that alternate over `samples`.
-pub(crate) fn alternating_folds(samples: &[SampleId]) -> Result<FoldSet> {
+/// Two folds that alternate over `samples`. The samples of one block stay together, and then
+/// the blocks alternate.
+pub(crate) fn alternating_folds(
+    samples: &[SampleId],
+    blocks: &BTreeMap<SampleId, GroupId>,
+) -> Result<FoldSet> {
     let spec = KFoldSpec {
         n_splits: 2,
         shuffle: false,
         seed: None,
     };
-    spec.split_in_input_order(ALTERNATING_SPLIT_ID, samples)
+    spec.split_blocks_in_input_order(ALTERNATING_SPLIT_ID, samples, blocks)
 }
 
 /// The inner folds of `outer` when no controller makes the folds: two alternating
@@ -364,7 +368,7 @@ pub(crate) fn alternating_folds(samples: &[SampleId]) -> Result<FoldSet> {
 pub(crate) fn given_scope_folds(folds: &FoldSet, outer: &FoldAssignment) -> Result<FoldSet> {
     let rows = &outer.train_sample_ids;
     if folds.id == ALTERNATING_SPLIT_ID {
-        return alternating_folds(rows);
+        return alternating_folds(rows, &folds.sample_groups);
     }
     let scope = rows.iter().collect::<BTreeSet<_>>();
     let mut inner = folds.clone();
@@ -473,7 +477,7 @@ pub(crate) fn scope_folds(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{GroupId, ObservationId, SampleRelation};
+    use crate::{ObservationId, SampleRelation};
 
     fn relations(groups: &[&str]) -> SampleRelationSet {
         SampleRelationSet {

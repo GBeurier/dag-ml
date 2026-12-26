@@ -120,8 +120,9 @@ path and the key, when the request cannot represent the recipe:
   `param_generators` or generation dimensions;
 - a split that changes between survivors, comes after another step, or is
   declared together with data folds;
-- samples that share a group, an independent unit or an origin, without folds or
-  a split that keep them together;
+- a declared fold that separates samples which share a group, an independent unit or
+  an origin. Without folds and without a splitter, two folds alternate over the
+  samples, or over these groups of samples;
 - a namespaced reference that no manifest declares;
 - a key that the compiler does not read. A key beside `model` is a parameter of
   the model: the owner of the operator, or its controller, refuses an unknown one.
