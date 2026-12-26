@@ -1683,6 +1683,44 @@ fn generic_raw_training_exports_and_validates_payloads_without_native_controller
 }
 
 #[test]
+fn an_outcome_holds_the_scored_predictions_of_every_variant_and_fold_in_memory() {
+    let fixture = fixture(true, false);
+    let mut store = InMemoryArtifactStore::new();
+    let state = Arc::new(CallState::default());
+    let outcome = run(&fixture, state, &provider(&fixture), &mut store).unwrap();
+    let mut folds = BTreeSet::new();
+    for variant in &outcome.fold_predictions.0 {
+        assert_eq!(variant.predictions.len(), variant.regression_targets.len());
+        for (block, truth) in variant.predictions.iter().zip(&variant.regression_targets) {
+            let report = outcome.score_set.reports.iter().find(|report| {
+                report.producer_node == block.producer_node
+                    && report.partition == block.partition
+                    && report.fold_id == block.fold_id
+                    && report.level == PredictionLevel::Sample
+                    && report.variant_id.as_ref() == Some(&variant.variant_id)
+            });
+            let pairs = block
+                .values
+                .iter()
+                .flatten()
+                .zip(truth.values.iter().flatten());
+            let squares = pairs.map(|(predicted, truth)| (predicted - truth).powi(2));
+            let rmse = (squares.sum::<f64>() / block.values.len() as f64).sqrt();
+            assert!((report.unwrap().metrics["rmse"] - rmse).abs() < 1e-12);
+            if block.partition == PredictionPartition::Validation {
+                folds.insert((variant.variant_id.clone(), block.fold_id.clone()));
+            }
+        }
+    }
+    let variants = fixture.request.project().unwrap().plan.variants.len();
+    assert!(variants > 1);
+    assert_eq!(folds.len(), variants * 2);
+    // The stored and signed outcome does not change.
+    let stored = serde_json::to_value(&outcome).unwrap();
+    assert!(stored.get("fold_predictions").is_none());
+}
+
+#[test]
 fn singleton_training_retains_one_cv_execution_per_fold_and_exports_complete_state() {
     for refit in [false, true] {
         for scheduler_kind in [

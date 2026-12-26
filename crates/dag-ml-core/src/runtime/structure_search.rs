@@ -154,7 +154,10 @@ impl StructureSearchOutcome {
         outcome.warnings.extend(self.warning);
         outcome.warnings.sort();
         outcome.diagnostics.insert("tuning".into(), self.summary);
-        crate::training_runtime::stabilize_training_outcome_for_tcv1(outcome)
+        let fold_predictions = std::mem::take(&mut outcome.fold_predictions);
+        outcome = crate::training_runtime::stabilize_training_outcome_for_tcv1(outcome)?;
+        outcome.fold_predictions = fold_predictions;
+        Ok(outcome)
     }
 }
 

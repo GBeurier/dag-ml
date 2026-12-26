@@ -41,11 +41,12 @@ use crate::policy::PredictionLevel;
 use crate::replay::native_hpo_resume_state_from_package_json;
 use crate::replay::{replay_request_from_outcome, TrainingReplayOutcome};
 use crate::runtime::{
-    is_nested_stacking_meta_node, nested_campaigns, nested_stacking_campaign_plan,
-    plan_oof_partition_mode, select_best_variant_outcome_by_cv_for_target, FoldSearches,
-    InMemoryArtifactStore, LineageRecord, NodeResult, ParallelScheduler, RunContext,
-    RuntimeControllerRegistry, RuntimeDataProvider, ScopeOptimizer, SequentialScheduler,
-    VariantExecutionSpec, VariantSelection, VariantSelectionOutcome, SCORE_METRICS,
+    capture_scored_predictions, is_nested_stacking_meta_node, nested_campaigns,
+    nested_stacking_campaign_plan, plan_oof_partition_mode,
+    select_best_variant_outcome_by_cv_for_target, FoldSearches, InMemoryArtifactStore,
+    LineageRecord, NodeResult, ParallelScheduler, RunContext, RuntimeControllerRegistry,
+    RuntimeDataProvider, ScopeOptimizer, SequentialScheduler, VariantExecutionSpec,
+    VariantSelection, VariantSelectionOutcome, SCORE_METRICS,
 };
 use crate::runtime::{RuntimeHpoExecutionContext, RuntimeHpoProvenance, RuntimeHpoSelectionTarget};
 use crate::selection::{
@@ -183,6 +184,10 @@ pub struct TrainingOutcome {
     /// outer fold, then one for the final model. Excluded from `outcome_fingerprint`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fold_searches: Vec<crate::runtime::FoldSearch>,
+    /// The scored predictions of each variant and fold. In memory only: a stored
+    /// outcome has none.
+    #[serde(skip)]
+    pub fold_predictions: FoldPredictions,
     /// Present for a `holdout_train` REFIT scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holdout: Option<HoldoutEvaluation>,
@@ -227,6 +232,17 @@ impl std::ops::Deref for NodeTimings {
     type Target = [crate::runtime::NodeTiming];
     fn deref(&self) -> &Self::Target {
         &self.0
+    }
+}
+
+/// The scored predictions behind the reports of an outcome: every partition of the
+/// selected variant, validation only for the others. Never part of its identity.
+#[derive(Clone, Debug, Default)]
+pub struct FoldPredictions(pub Vec<crate::runtime::VariantValidationPredictions>);
+
+impl PartialEq for FoldPredictions {
+    fn eq(&self, _other: &Self) -> bool {
+        true
     }
 }
 

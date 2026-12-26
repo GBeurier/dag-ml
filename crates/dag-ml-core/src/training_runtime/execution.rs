@@ -743,10 +743,21 @@ fn execute_training_inner(
         node_timings: NodeTimings(selected_ctx.node_timings.clone()),
         variant_records: selection.selection.variant_records,
         fold_searches,
+        fold_predictions: FoldPredictions::default(),
         holdout,
         outcome_fingerprint: zero_fingerprint(),
     };
     outcome = stabilize_training_outcome_for_tcv1(outcome)?;
+    let selected = &outcome.selected_variant_id;
+    let mut fold_predictions = selection.selection.variant_validation_predictions;
+    fold_predictions.retain(|variant| variant.variant_id != *selected);
+    fold_predictions.push(capture_scored_predictions(
+        selected,
+        None,
+        &selected_ctx,
+        |_| true,
+    ));
+    outcome.fold_predictions = FoldPredictions(fold_predictions);
     outcome.validate()?;
     *input.artifact_store = staged_artifact_store;
     Ok(outcome)

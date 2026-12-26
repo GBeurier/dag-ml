@@ -2,6 +2,15 @@
 
 ## [0.13.0] - Unreleased
 
+### Rows of a training outcome
+
+A `TrainingOutcome` in memory has `fold_predictions`: the scored predictions, targets
+and class probabilities of each variant and fold, with every partition of the selected
+variant. The stored and signed outcome is unchanged and does not hold them.
+
+With an external test cohort, a stack of the training DSL also predicts the test rows
+in each fold, each time with the branch models of that fold.
+
 ### Names of samples
 
 **Breaking:** the name of a sample, observation, group, repetition or target is any

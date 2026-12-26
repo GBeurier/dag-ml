@@ -1883,16 +1883,28 @@ pub(crate) fn capture_variant_validation_predictions(
     variant_label: Option<String>,
     ctx: &RunContext,
 ) -> VariantValidationPredictions {
+    capture_scored_predictions(variant_id, variant_label, ctx, |partition| {
+        *partition == PredictionPartition::Validation
+    })
+}
+
+/// [`capture_variant_validation_predictions`] for the partitions that `keep` accepts.
+pub(crate) fn capture_scored_predictions(
+    variant_id: &VariantId,
+    variant_label: Option<String>,
+    ctx: &RunContext,
+    keep: impl Fn(&PredictionPartition) -> bool,
+) -> VariantValidationPredictions {
     let mut predictions = Vec::new();
     let mut regression_targets = Vec::new();
     for block in ctx.prediction_store.blocks() {
-        if block.partition != PredictionPartition::Validation {
+        if !keep(&block.partition) {
             continue;
         }
         let Some(record) = ctx.regression_target_records.iter().find(|record| {
             record.producer_node == block.producer_node
                 && record.producer_port == block.producer_port
-                && record.partition == PredictionPartition::Validation
+                && record.partition == block.partition
                 && record.fold_id == block.fold_id
         }) else {
             continue;
@@ -1911,7 +1923,7 @@ pub(crate) fn capture_variant_validation_predictions(
         classification_probabilities: ctx
             .classification_probability_blocks
             .iter()
-            .filter(|block| block.partition == PredictionPartition::Validation)
+            .filter(|block| keep(&block.partition))
             .cloned()
             .collect(),
         // A target/group global OOF aggregate is appended after its source sample average.  Prefer

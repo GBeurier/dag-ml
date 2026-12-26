@@ -189,6 +189,11 @@ impl<'a> StackLowering<'a> {
             for (key, value) in rules.into_iter().chain(second) {
                 let _ = (step.metadata.entry(key.into())).or_insert_with(|| value.into());
             }
+            // Each fold predicts the test rows too, with its own branch models.
+            if self.data.envelope.predict_cohort.is_some() {
+                let capture = "stacking_fold_test_capture";
+                step.metadata.insert(capture.into(), true.into());
+            }
             return Ok(());
         };
         Err(refuse(path, key, detail))
