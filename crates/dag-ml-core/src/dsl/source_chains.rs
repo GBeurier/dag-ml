@@ -231,7 +231,17 @@ impl<'a> SourceChains<'a> {
             true => self.expand(self.whole(), run),
             false => self.expand(self.read(alone), run),
         };
-        *alone = chains.iter().map(|chain| chain.stream.clone()).collect();
+        *alone = match chains.as_slice() {
+            // The steps of one view are plain ones: its columns keep the name that they read.
+            [chain] => {
+                let named = chain.input.iter().map(|input| Stream {
+                    name: input.clone(),
+                    ..chain.stream.clone()
+                });
+                named.collect()
+            }
+            chains => chains.iter().map(|chain| chain.stream.clone()).collect(),
+        };
         out.extend(self.join(chains, head)?);
         Ok(())
     }

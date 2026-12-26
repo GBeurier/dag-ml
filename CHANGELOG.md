@@ -21,6 +21,7 @@ the predictions of the branches. Before, only one model just after the merge cou
 
 ### Options and scores
 
+- The branches of a list are named `branch_0`, `branch_1`, as in nirs4all 1.10. They were `choice0`, `choice1`.
 - `action: replace` of `feature_augmentation` drops the earlier views. They stayed in the input of the model.
 - `group_features` and `group_target` of a split: `GroupValues` in the parameter `group_values_v1`.
 - `by_source` reads `target_policy: complete`, the rule of every model.

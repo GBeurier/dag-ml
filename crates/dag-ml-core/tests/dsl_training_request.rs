@@ -2827,7 +2827,7 @@ fn stacks_that_cannot_run_are_refused() {
         (
             format!(r#"{{"branch": [["toy:scale"], ["toy:ridge"]]}}, {merge}, {last}"#),
             "steps[1]",
-            "the branch `choice0` has no model",
+            "the branch `branch_0` has no model",
         ),
         (
             format!(

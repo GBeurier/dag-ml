@@ -1002,7 +1002,7 @@ fn a_prediction_merge_keeps_its_selection() {
     let selectors = |merge: serde_json::Value| {
         node_named(&compile(stack(merge)).graph, "Lasso").metadata["selectors"].clone()
     };
-    let best = json!([{"branch": "choice0", "select": "best", "metric": "rmse"}]);
+    let best = json!([{"branch": "branch_0", "select": "best", "metric": "rmse"}]);
     assert_eq!(
         selectors(
             json!({"merge": {"predictions": [{"branch": 0, "select": "best", "metric": "rmse"}]}})
@@ -1019,7 +1019,7 @@ fn a_prediction_merge_keeps_its_selection() {
         selectors(json!({"merge": {"predictions": [
             {"branch": 1, "select": {"top_k": 1}, "metric": "r2", "aggregate": "weighted_mean"}
         ]}})),
-        json!([{"branch": "choice1", "select": {"top_k": 1}, "metric": "r2", "aggregate": "weighted_mean"}])
+        json!([{"branch": "branch_1", "select": {"top_k": 1}, "metric": "r2", "aggregate": "weighted_mean"}])
     );
     // The best two models of a branch with one model are that model.
     assert_eq!(
@@ -1027,8 +1027,8 @@ fn a_prediction_merge_keeps_its_selection() {
             {"branch": 0, "select": {"top_k": 2}, "metric": "rmse"}, {"branch": 1}
         ]}})),
         json!([
-            {"branch": "choice0", "select": "all", "metric": "rmse"},
-            {"branch": "choice1", "select": "all"}
+            {"branch": "branch_0", "select": "all", "metric": "rmse"},
+            {"branch": "branch_1", "select": "all"}
         ])
     );
     // A branch may hold a choice of models. The selection counts them all.

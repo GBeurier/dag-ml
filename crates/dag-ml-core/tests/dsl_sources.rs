@@ -367,6 +367,16 @@ fn the_steps_after_new_views_read_each_view_alone() {
     // A view without an operator keeps them.
     let kept = json!([{"feature_augmentation": [null, step(1)], "action": "replace"}, ridge()]);
     assert_eq!(views(kept, &[]), ["", ">1"]);
+    // One view is the input of the next steps, of another list of views, and of a source list.
+    let only = json!({"feature_augmentation": [step(1)], "action": "replace"});
+    let twice = json!([only, step(2), {"feature_augmentation": [step(3)]}, step(4), ridge()]);
+    assert_eq!(views(twice, &[]), [">1>2>4", ">1>2>3>4"]);
+    let list =
+        json!({"branch": {"by_source": true, "steps": {"nir": [only, step(2)], "mir": [step(3)]}}});
+    assert_eq!(
+        views(json!([list, {"merge": "concat"}, ridge()]), &["nir", "mir"]),
+        [">1>2", ">3"]
+    );
     // `extend` adds no view twice.
     let again = json!([{"feature_augmentation": [step(1)], "action": "extend"},
         {"feature_augmentation": [step(1), step(2), step(2)], "action": "extend"}, ridge()]);
