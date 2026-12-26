@@ -2,6 +2,12 @@
 
 ## [0.13.0] - Unreleased
 
+### Rows that watch a training
+
+`watching_share` reads `validation_split` and `patience` of a model, and `watching_rows` draws
+the training rows that watch its fit: with a seed, by class for a classifier, and with the
+rows of one sample, origin or group on the same side.
+
 ### Step of a transfer
 
 `DslHostNeeds::transfer` holds the options of `auto_transfer_preproc` and the steps before

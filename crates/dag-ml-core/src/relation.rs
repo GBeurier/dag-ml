@@ -414,13 +414,6 @@ impl SampleRelationSet {
     /// takes the smallest of them. Empty when there are no groups and every
     /// sample stands alone.
     pub fn split_blocks(&self) -> Result<BTreeMap<SampleId, GroupId>> {
-        fn root(parents: &mut [usize], mut index: usize) -> usize {
-            while parents[index] != index {
-                parents[index] = parents[parents[index]];
-                index = parents[index];
-            }
-            index
-        }
         let samples = self
             .records
             .iter()
@@ -429,22 +422,12 @@ impl SampleRelationSet {
             .into_iter()
             .collect::<Vec<_>>();
         let positions = samples.iter().copied().zip(0..).collect::<BTreeMap<_, _>>();
-        let mut parents = (0..samples.len()).collect::<Vec<usize>>();
-        let mut first = BTreeMap::<(&str, &str), usize>::new();
+        let mut labels = vec![Vec::new(); samples.len()];
         for record in &self.records {
-            for (kind, label) in block_relations(record) {
-                let mut other = positions[&record.sample_id];
-                if let Some(previous) = first.insert((kind, label), other) {
-                    let previous = root(&mut parents, previous);
-                    other = root(&mut parents, other);
-                    parents[other.max(previous)] = other.min(previous);
-                }
-            }
+            labels[positions[&record.sample_id]].extend(block_relations(record));
         }
+        let blocks = joined_blocks(labels.into_iter());
         let groups = self.sample_groups();
-        let blocks = (0..samples.len())
-            .map(|index| root(&mut parents, index))
-            .collect::<Vec<_>>();
         if groups.is_empty()
             && blocks
                 .iter()
@@ -473,6 +456,32 @@ impl SampleRelationSet {
             .map(|(sample, block)| Ok(((*sample).clone(), GroupId::new(labels[block])?)))
             .collect()
     }
+}
+
+/// The block of each item: the first of the items that share a label with it, directly or
+/// through others.
+pub(crate) fn joined_blocks<'a>(
+    items: impl ExactSizeIterator<Item = impl IntoIterator<Item = (&'a str, &'a str)>>,
+) -> Vec<usize> {
+    fn root(parents: &mut [usize], mut index: usize) -> usize {
+        while parents[index] != index {
+            parents[index] = parents[parents[index]];
+            index = parents[index];
+        }
+        index
+    }
+    let mut parents = (0..items.len()).collect::<Vec<usize>>();
+    let mut first = BTreeMap::<(&str, &str), usize>::new();
+    for (item, labels) in items.enumerate() {
+        for label in labels {
+            let previous = *first.entry(label).or_insert(item);
+            let (previous, own) = (root(&mut parents, previous), root(&mut parents, item));
+            parents[own.max(previous)] = own.min(previous);
+        }
+    }
+    (0..parents.len())
+        .map(|index| root(&mut parents, index))
+        .collect()
 }
 
 /// Relation metadata naming the experimental unit a sample was measured on.
