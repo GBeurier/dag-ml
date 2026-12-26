@@ -312,12 +312,17 @@ impl ExperimentalUnits {
                         )
                     })
                     .map(|input| &input.sample_ids)
-            })
-            .ok_or_else(|| {
-                DagMlError::RuntimeValidation(
+            });
+        let scope = match scope {
+            Some(scope) => scope,
+            // A step on the target reads no rows here: the model fits it, with its own weights.
+            None if !is_model => return Ok(FitInfluenceTask::default()),
+            None => {
+                return Err(DagMlError::RuntimeValidation(
                     "experimental-unit FIT has no authoritative training row scope".into(),
-                )
-            })?;
+                ))
+            }
+        };
         // The controller weighs the copies of a row with their unit when it has them: see
         // `equal_unit_weights`.
         let originals = scope.iter().filter(|id| !is_generated_sample_id(id));
@@ -515,13 +520,7 @@ impl ExecutionPlan {
             ));
         }
         if let Some(folds) = &self.fold_set {
-            if folds.sample_ids.iter().collect::<BTreeSet<_>>()
-                != units.sample_ids.iter().collect::<BTreeSet<_>>()
-            {
-                return Err(DagMlError::RuntimeValidation(
-                    "experimental-unit universe differs from FoldSet".into(),
-                ));
-            }
+            // The search of one fold has the rows of this fold only.
             units.validate_fold_set(&rows, folds)?;
         }
         let nested = nested_stacking_campaign_plans(self)?;

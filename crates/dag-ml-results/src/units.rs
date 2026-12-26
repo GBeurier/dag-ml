@@ -96,10 +96,13 @@ impl UnitEvidence {
     fn report(&self, row: &NativePredictionRow) -> Result<&RegressionMetricReport> {
         let mut key = primary_link(row)?.report.clone();
         key.level = PredictionLevel::Group;
-        let report = self
-            .reports
-            .get(&key)
-            .ok_or_else(|| invalid("missing matching group report"))?;
+        let report = self.reports.get(&key).ok_or_else(|| {
+            let (partition, fold) = (&row.partition, &row.fold_id);
+            invalid(format!(
+                "the `{partition}` row of fold `{fold}` of `{}` has no group report",
+                row.model_name
+            ))
+        })?;
         if report.target_names != row.target_names
             || report.target_width != row.target_names.len()
             || !matches!(

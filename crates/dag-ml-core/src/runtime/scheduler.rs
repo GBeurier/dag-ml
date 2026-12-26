@@ -3271,23 +3271,9 @@ impl SequentialScheduler {
         }
 
         if plan.campaign.aggregation_policy.grouping_key.is_some() {
-            let blocks = results
-                .iter()
-                .flat_map(|result| result.predictions.iter())
-                .filter(|block| {
-                    block.partition != PredictionPartition::Validation
-                        || ctx
-                            .validation_scoring_fold_ids
-                            .as_ref()
-                            .is_none_or(|allowed| {
-                                block
-                                    .fold_id
-                                    .as_ref()
-                                    .is_some_and(|fold| allowed.contains(fold))
-                            })
-                })
-                .cloned()
-                .collect::<Vec<_>>();
+            // As the scores of the rows, those of the units include the folds inside a stack.
+            let blocks = results.iter().flat_map(|result| &result.predictions);
+            let blocks = blocks.cloned().collect::<Vec<_>>();
             let grouped = apply_independent_unit_scope_reports(
                 Default::default(),
                 &ctx.global_oof_aggregation,
@@ -4093,23 +4079,9 @@ impl ParallelScheduler {
         }
 
         if plan.campaign.aggregation_policy.grouping_key.is_some() {
-            let blocks = results
-                .iter()
-                .flat_map(|result| result.predictions.iter())
-                .filter(|block| {
-                    block.partition != PredictionPartition::Validation
-                        || ctx
-                            .validation_scoring_fold_ids
-                            .as_ref()
-                            .is_none_or(|allowed| {
-                                block
-                                    .fold_id
-                                    .as_ref()
-                                    .is_some_and(|fold| allowed.contains(fold))
-                            })
-                })
-                .cloned()
-                .collect::<Vec<_>>();
+            // As the scores of the rows, those of the units include the folds inside a stack.
+            let blocks = results.iter().flat_map(|result| &result.predictions);
+            let blocks = blocks.cloned().collect::<Vec<_>>();
             let grouped = apply_independent_unit_scope_reports(
                 Default::default(),
                 &ctx.global_oof_aggregation,
