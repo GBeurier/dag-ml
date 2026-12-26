@@ -4,7 +4,7 @@
 //! With `merge: all` or `include_original` it reads features beside the predictions.
 //! Also the average, which ends in `merge: mean` and fits nothing after the branches.
 
-use super::training_request::{default_metric, read_metric, refuse, two_inner_folds};
+use super::training_request::{default_metric, read_metric, refuse, two_inner_folds, unsupported};
 use super::*;
 
 use crate::fold::FoldAssignment;
@@ -140,7 +140,7 @@ impl<'a> StackLowering<'a> {
                     before_branch = self.models.len();
                     one_model_each = step.mode == PipelineDslBranchMode::Duplication;
                     if !one_model_each {
-                        let refused = || refuse(&path, "branch", ROW_BRANCH);
+                        let refused = || unsupported(&path, "branch", ROW_BRANCH);
                         self.refused.get_or_insert_with(refused);
                     }
                     one_model_each &= self.unread().next().is_none();
@@ -211,7 +211,7 @@ impl<'a> StackLowering<'a> {
                         self.closed = true;
                         return Ok(());
                     };
-                    return Err(refuse(&path, "merge", refused));
+                    return Err(unsupported(&path, "merge", refused));
                 }
                 PipelineDslStep::Merge(step) if !step.metadata.contains_key(EXECUTION) => {
                     closes_branch = after_branch;
@@ -220,7 +220,7 @@ impl<'a> StackLowering<'a> {
                         ("predictions" | "predictions_plus_original", false) => DIRECT,
                         _ => continue,
                     };
-                    return Err(refuse(&path, "merge", detail));
+                    return Err(unsupported(&path, "merge", detail));
                 }
                 PipelineDslStep::MergeModel(step) => {
                     let residual = step.metadata.contains_key("residual_target_execution");
@@ -264,7 +264,7 @@ impl<'a> StackLowering<'a> {
                 _ => None,
             };
             if let Some((key, detail)) = unstackable {
-                self.refused.get_or_insert(refuse(&path, key, detail));
+                self.refused.get_or_insert(unsupported(&path, key, detail));
             }
         }
         Ok(())

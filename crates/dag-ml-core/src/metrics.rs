@@ -29,8 +29,8 @@ use crate::error::{DagMlError, Result};
 use crate::fold::{FoldPartitionMode, FoldSet};
 use crate::ids::{FoldId, NodeId, SampleId, VariantId};
 use crate::metric_provider::{
-    builtin_metric_reference, builtin_metric_registry, MetricEvaluationScope, MetricEvaluationTask,
-    MetricUnitId,
+    builtin_metric_reference, evaluate_builtin_metric, MetricEvaluationScope, MetricEvaluationTask,
+    MetricUnitId, METRIC_EVALUATION_TASK_SCHEMA_VERSION,
 };
 use crate::oof::{validate_producer_oof_coverage, PredictionBlock, PredictionPartition};
 use crate::policy::PredictionLevel;
@@ -1080,7 +1080,6 @@ fn score_regression_rows(
         fold_id: predictions.origin.fold_id.clone(),
         level: predictions.level,
     };
-    let registry = builtin_metric_registry()?;
     let mut values = BTreeMap::new();
     for metric in metrics {
         let (task_kind, prediction_kind) = match metric {
@@ -1098,27 +1097,29 @@ fn score_regression_rows(
                 PredictionKind::ClassLabel,
             ),
         };
-        let task = MetricEvaluationTask::new(
-            format!(
+        let task = MetricEvaluationTask {
+            schema_version: METRIC_EVALUATION_TASK_SCHEMA_VERSION,
+            request_id: format!(
                 "metric:{}:{}",
                 predictions.origin.producer_node,
                 metric.name()
             ),
-            builtin_metric_reference(*metric)?,
+            metric: builtin_metric_reference(*metric)?,
             task_kind,
             prediction_kind,
-            scope.clone(),
-            metric_units.clone(),
-            prediction_values.clone(),
-            target_values.clone(),
-            provider_output_ids.clone(),
-            None,
-            None,
-            None,
-        )?;
-        let evaluation = registry.evaluate(&task)?;
-        values.insert(metric.name().to_string(), evaluation.aggregate);
-        for (component, suffix) in evaluation.result.values.into_iter().zip(&metric_suffixes) {
+            scope: scope.clone(),
+            unit_ids: metric_units.clone(),
+            predictions: prediction_values.clone(),
+            targets: target_values.clone(),
+            output_ids: provider_output_ids.clone(),
+            sample_weights: None,
+            missing_mask: None,
+            group_ids: None,
+            task_fingerprint: String::new(),
+        };
+        let (aggregate, components) = evaluate_builtin_metric(*metric, &task)?;
+        values.insert(metric.name().to_string(), aggregate);
+        for (component, suffix) in components.into_iter().zip(&metric_suffixes) {
             values.insert(format!("{}:{suffix}", metric.name()), component.value);
         }
     }

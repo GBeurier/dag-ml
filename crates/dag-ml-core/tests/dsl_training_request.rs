@@ -3597,6 +3597,35 @@ fn unrepresentable_recipes_are_refused_with_their_location() {
     assert_eq!(error.category(), "validation");
 }
 
+/// A host may try another engine only for a recipe that is not supported yet.
+#[test]
+fn a_refusal_says_whether_the_recipe_is_wrong_or_not_supported_yet() {
+    let ridge = r#"{"model": "toy:ridge"}"#;
+    for (dsl, unsupported) in [
+        (
+            r#"[{"model": "toy:ridge", "finetune_params": {"model_params": {"l2": [1, 2]}, "timeout": 60}}]"#
+                .into(),
+            true,
+        ),
+        (
+            format!(r#"[{{"split": "toy:folds"}}, {{"split": "toy:folds"}}, {ridge}]"#),
+            true,
+        ),
+        (
+            format!(r#"[{{"split": "toy:folds", "group_by": "site"}}, {ridge}]"#),
+            false,
+        ),
+        (r#"[{"model": "toy:no_such_model"}]"#.into(), false),
+        (
+            format!(r#"[{ridge}, {{"y_processing": "toy:scale"}}]"#),
+            false,
+        ),
+    ] {
+        let error = compile(&dsl).unwrap_err();
+        assert_eq!(error.is_unsupported(), unsupported, "{dsl}: {error}");
+    }
+}
+
 /// A canonical or a compatible recipe whose split gives its folds: two folds, or
 /// one that holds out the samples 6 and 7.
 fn given_folds(canonical: bool, holdout: bool) -> Value {

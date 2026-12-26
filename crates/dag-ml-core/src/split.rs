@@ -27,7 +27,7 @@ pub const SPLIT_CONTROLLER_TASK_SCHEMA: &str = "dagml.split_task.v1";
 pub const SPLIT_CONTROLLER_RESULT_SCHEMA: &str = "dagml.split_result.v1";
 
 /// The split of a recipe and of data without folds.
-pub(crate) const ALTERNATING_SPLIT_ID: &str = "split:alternating-two-fold";
+pub const ALTERNATING_SPLIT_ID: &str = "split:alternating-two-fold";
 
 /// One split request. `sample_ids` is the split universe in attested relation
 /// order; every returned index refers to it. `group_codes`, present exactly

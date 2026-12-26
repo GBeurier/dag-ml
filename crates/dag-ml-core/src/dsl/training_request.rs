@@ -43,7 +43,7 @@ pub const DSL_SURVIVORS_METADATA_KEY: &str = "dsl_survivors";
 pub const DSL_TRAINING_RECIPE_METADATA_KEY: &str = "dsl_training_recipe";
 
 /// Seed of a recipe whose DSL declares no `root_seed`.
-pub(super) const DEFAULT_ROOT_SEED: u64 = 91;
+pub const DEFAULT_ROOT_SEED: u64 = 91;
 /// The variant enumeration refuses larger search spaces.
 const MAX_SURVIVORS: usize = 10_000;
 /// Short: controllers build other identifiers from the generated node ids.
@@ -244,7 +244,17 @@ pub(crate) fn refuse(path: &str, key: &str, detail: impl Into<String>) -> DagMlE
         path: path.to_string(),
         key: key.to_string(),
         detail: detail.into(),
+        unsupported: false,
     }))
+}
+
+/// Refuse a well formed recipe that this version does not run yet.
+pub(super) fn unsupported(path: &str, key: &str, detail: impl Into<String>) -> DagMlError {
+    let mut error = refuse(path, key, detail);
+    if let DagMlError::TrainingRecipeRefused(refusal) = &mut error {
+        refusal.unsupported = true;
+    }
+    error
 }
 
 /// Fields of an object with an operator that the canonical types do not write when
@@ -727,7 +737,7 @@ pub fn compile_training_request_with(
             .values()
             .find(|node| !node.supported_phases.contains(&Phase::Refit))
         {
-            return Err(refuse(
+            return Err(unsupported(
                 node.node_id.as_str(),
                 "refit",
                 format!("controller `{}` does not support REFIT", node.controller_id),
@@ -881,7 +891,7 @@ fn refuse_choice_in_metadata_branch(value: &serde_json::Value, path: &str) -> Re
         serde_json::Value::Object(fields) => {
             if fields.contains_key("by_metadata") || value["mode"] == "by_metadata" {
                 if let Some(key) = generator(value) {
-                    return Err(refuse(path, key, "a branch by metadata holds no choice; put it after the merge, or choose between complete branches"));
+                    return Err(unsupported(path, key, "a branch by metadata holds no choice; put it after the merge, or choose between complete branches"));
                 }
             }
             fields.iter().try_for_each(|(key, item)| {
@@ -902,7 +912,7 @@ fn expand(recipe: &DslTrainingRecipe) -> Result<TemplatePage> {
         ));
     }
     if template.len() > MAX_SURVIVORS {
-        return Err(refuse(
+        return Err(unsupported(
             "dsl",
             "generation",
             format!(
@@ -948,7 +958,7 @@ fn lower_survivor(
     for [at, key, effect] in &warnings {
         // To ask for more models than the branch has is odd and clear: the user is told.
         if key != "select" {
-            return Err(refuse(&format!("{path}.{at}"), key, effect.as_str()));
+            return Err(unsupported(&format!("{path}.{at}"), key, effect.as_str()));
         }
         notices.push(format!("{path}.{at}: `{key}`: {effect}"));
     }
@@ -1049,8 +1059,12 @@ fn lower_survivor(
             _ => "",
         };
         if !refused.is_empty() {
+            let refusal = match data.task {
+                TrainingTask::Classification => refuse,
+                TrainingTask::Regression => unsupported,
+            };
             let detail = format!("a residual model {refused}");
-            return Err(refuse(path, "residual", detail));
+            return Err(refusal(path, "residual", detail));
         }
         let partition = serde_json::json!("final_and_test");
         let metadata = &mut learner.metadata;
@@ -1074,7 +1088,7 @@ fn lower_survivor(
             ),
         ];
         if let Some((_, detail)) = refusals.into_iter().find(|(refused, _)| *refused) {
-            return Err(refuse(path, &column, detail));
+            return Err(unsupported(path, &column, detail));
         }
         let key = crate::training::GROUP_MODELS_METADATA_KEY;
         let partition = serde_json::json!("final_and_test");
@@ -1469,7 +1483,7 @@ fn refuse_unsupported_steps(steps: &[PipelineDslStep], path: &str) -> Result<()>
             }),
         };
         if let Some((key, detail)) = refused {
-            return Err(refuse(&path, key, detail));
+            return Err(unsupported(&path, key, detail));
         }
     }
     Ok(())
@@ -1747,7 +1761,7 @@ fn terminal_model<'a>(graph: &'a GraphSpec, path: &str) -> Result<&'a NodeSpec> 
     });
     match sinks.as_slice() {
         [node] if crate::training::is_terminal_kind(node) && !inner_residual => Ok(node),
-        _ => Err(refuse(
+        _ => Err(unsupported(
             path,
             "steps",
             format!(
@@ -2007,6 +2021,13 @@ fn bind_split_controller(
             "the split names no controller reference",
         ));
     };
+    if reference == "compat_split_chain" {
+        return Err(unsupported(
+            "dsl",
+            "split",
+            "a recipe with two splitters does not run yet; keep one splitter",
+        ));
+    }
     let node = NodeSpec {
         id: NodeId::new("split:campaign")?,
         kind: NodeKind::Split,

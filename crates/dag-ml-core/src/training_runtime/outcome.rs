@@ -393,6 +393,10 @@ impl TrainingOutcome {
     /// Build the compact cross-link embedded by a portable predictor package.
     pub fn to_reference(&self) -> Result<TrainingOutcomeRef> {
         self.validate()?;
+        self.validated_reference()
+    }
+
+    pub(crate) fn validated_reference(&self) -> Result<TrainingOutcomeRef> {
         validate_sha256(
             "training outcome request",
             &self.training_request_fingerprint,
@@ -466,7 +470,7 @@ impl TrainingOutcome {
             package_id: package_id.into(),
             template,
             training_request_fingerprint: self.training_request_fingerprint.clone(),
-            training_outcome: self.to_reference()?,
+            training_outcome: self.validated_reference()?,
             effective_plan: self.effective_plan.clone(),
             execution_bundle: self.execution_bundle.clone(),
             conformal_calibration: self.conformal_calibration.clone(),

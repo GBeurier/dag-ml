@@ -181,6 +181,9 @@ pub struct TrainingRecipeRefusal {
     /// The refused key or construct.
     pub key: String,
     pub detail: String,
+    /// The recipe is well formed, and this version does not run it yet.
+    #[serde(default)]
+    pub unsupported: bool,
 }
 
 #[derive(Debug, Error)]
@@ -413,9 +416,20 @@ impl DagMlError {
                 context.insert("path".to_string(), json!(refusal.path));
                 context.insert("key".to_string(), json!(refusal.key));
                 context.insert("detail".to_string(), json!(refusal.detail));
+                context.insert("unsupported".to_string(), json!(refusal.unsupported));
             }
         }
         context
+    }
+
+    /// Whether the refused recipe is one that this version does not run yet. Any other error
+    /// of a recipe is a mistake in it, such as an unknown name, a bad value or a leak.
+    pub fn is_unsupported(&self) -> bool {
+        match self {
+            Self::CompatDslRefused(_) => true,
+            Self::TrainingRecipeRefused(refusal) => refusal.unsupported,
+            _ => false,
+        }
     }
 
     /// Build the serializable ADR-11 descriptor for this error.

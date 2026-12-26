@@ -1536,7 +1536,7 @@ impl DataBinding {
     }
 
     /// [`Self::validate_envelope`] for an envelope that its owner validated once and never changes.
-    fn validate_against(&self, envelope: &ExternalDataPlanEnvelope) -> Result<()> {
+    pub fn validate_against(&self, envelope: &ExternalDataPlanEnvelope) -> Result<()> {
         self.validate()?;
         if self.schema_fingerprint != envelope.schema_fingerprint {
             return Err(DagMlError::CampaignValidation(format!(

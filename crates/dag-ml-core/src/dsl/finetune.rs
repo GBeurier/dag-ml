@@ -2,7 +2,7 @@
 //! inner folds of its training rows, and one for the final model.
 
 use super::training_request::{
-    default_metric, for_each_operator, read_metric, refuse, whole_numbers,
+    default_metric, for_each_operator, read_metric, refuse, unsupported, whole_numbers,
 };
 use super::*;
 
@@ -202,7 +202,11 @@ impl DslFinetuneOptions {
             "force_params",
         ];
         if let Some(key) = fields.keys().find(|key| !known.contains(&key.as_str())) {
-            return refuse(format!("`{key}` is not available here"));
+            return Err(unsupported(
+                path,
+                KEY,
+                format!("`{key}` is not available here"),
+            ));
         }
         let mut search = fields;
         search.insert("space".into(), space.into());
@@ -297,8 +301,9 @@ impl DslFinetuneOptions {
 }
 
 fn refuse_position(path: &str) -> DagMlError {
-    refuse_finetune(
+    unsupported(
         path,
+        KEY,
         "a search inside each fold needs one model at the end of the recipe",
     )
 }
