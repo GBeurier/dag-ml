@@ -276,7 +276,8 @@ fn execute_ranks(
         run_id: &input.run_id,
         seed: input.request.options.seed,
         limits: &input.request.options.resources,
-        kinds: crate::runtime::training_score_kinds(&input.request.graph, &projection.outputs),
+        kinds: crate::runtime::training_score_kinds(&input.request.graph, &projection.outputs)
+                    .selecting(parse_selection_metric(input.request).ok()),
         warm_start_folds: match input.request.options.refit {
             true => warm_start_folds,
             false => BTreeMap::new(),
@@ -338,7 +339,8 @@ fn execute_ranks(
                 RunContext::new(input.run_id.clone(), Some(input.request.options.seed));
             campaign_context.resource_limits = Some(input.request.options.resources.clone());
             campaign_context.training_score_kinds =
-                crate::runtime::training_score_kinds(&input.request.graph, &projection.outputs);
+                crate::runtime::training_score_kinds(&input.request.graph, &projection.outputs)
+                    .selecting(parse_selection_metric(input.request).ok());
             let campaign = SequentialScheduler.execute_hpo_campaign(
                 &projection.plan,
                 input.controllers,
@@ -549,7 +551,8 @@ fn complete_rank(
         let mut ctx = RunContext::new(input.run_id.clone(), Some(input.request.options.seed));
         ctx.resource_limits = Some(input.request.options.resources.clone());
         ctx.training_score_kinds =
-            crate::runtime::training_score_kinds(&input.request.graph, &projection.outputs);
+            crate::runtime::training_score_kinds(&input.request.graph, &projection.outputs)
+                    .selecting(parse_selection_metric(input.request).ok());
         ctx.variant_id = Some(selected_variant_id.clone());
         ctx.warm_start_folds = crate::dsl::warm_start_folds(&effective_plan)?;
         let results = if let Some(state) = &native_fold_hpo_state {

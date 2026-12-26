@@ -528,7 +528,8 @@ impl HpoExecutionContext<'_> {
                 ctx.training_score_kinds = crate::runtime::training_score_kinds(
                     &self.request.graph,
                     &self.projection.outputs,
-                );
+                )
+                .selecting(Some(metric));
                 SequentialScheduler
                     .execute_fold_hpo_fit_cv(
                         candidate,
@@ -615,7 +616,8 @@ impl HpoExecutionContext<'_> {
         let mut ctx = RunContext::new(run_id.clone(), Some(self.request.options.seed));
         ctx.resource_limits = Some(self.request.options.resources.clone());
         ctx.training_score_kinds =
-            crate::runtime::training_score_kinds(&self.request.graph, &self.projection.outputs);
+            crate::runtime::training_score_kinds(&self.request.graph, &self.projection.outputs)
+                .selecting(parse_selection_metric(self.request).ok());
         let campaign = SequentialScheduler.execute_hpo_campaign(
             &projection.plan,
             self.controllers,

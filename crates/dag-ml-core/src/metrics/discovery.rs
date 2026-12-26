@@ -51,72 +51,47 @@ pub fn score_metric_descriptors() -> impl Iterator<Item = ScoreMetricDescriptor>
     use MetricObjective::{Maximize, Minimize};
     use RegressionMetricKind::*;
 
-    const NATIVE: &[(RegressionMetricKind, &[&str])] = &[
-        (Mse, &["mean_squared_error"]),
-        (Rmse, &["root_mean_squared_error"]),
-        (Mae, &["mean_absolute_error"]),
-        (R2, &["r2_score"]),
-        (Accuracy, &["accuracy_score"]),
-        (BalancedAccuracy, &["balanced_accuracy_score"]),
-        (F1, &["f1_weighted", "f1_score"]),
+    let native = RegressionMetricKind::ALL.into_iter().map(|kind| {
+        let aliases: &[&str] = match kind {
+            Mse => &["mean_squared_error"],
+            Rmse => &["root_mean_squared_error"],
+            Mae => &["mean_absolute_error"],
+            R2 => &["r2_score"],
+            Accuracy => &["accuracy_score"],
+            BalancedAccuracy => &["balanced_accuracy_score"],
+            F1 => &["f1_weighted", "f1_score"],
+            Mape => &["mean_absolute_percentage_error"],
+            MedianAe => &["median_absolute_error"],
+            ExplainedVariance => &["explained_variance_score"],
+            PrecisionMacro => &["balanced_precision"],
+            RecallMacro => &["balanced_recall"],
+            MatthewsCorrcoef => &["mcc"],
+            CohenKappa => &["kappa"],
+            Jaccard => &["jaccard_score"],
+            RocAuc => &["roc_auc_score", "auc"],
+            _ => &[],
+        };
+        (kind.name(), aliases, Some(kind.objective()), Some(kind))
+    });
+    let reported = [
+        ("rmsecv", Some(Minimize)),
+        ("rmsep", Some(Minimize)),
+        ("rpiq", Some(Maximize)),
+        ("bias", None),
     ];
-    const REPORTED: &[(&str, &[&str], Option<MetricObjective>)] = &[
-        ("mape", &["mean_absolute_percentage_error"], Some(Minimize)),
-        ("median_ae", &["median_absolute_error"], Some(Minimize)),
-        ("nrmse", &[], Some(Minimize)),
-        ("nmse", &[], Some(Minimize)),
-        ("nmae", &[], Some(Minimize)),
-        ("max_error", &[], Some(Minimize)),
-        ("hamming_loss", &[], Some(Minimize)),
-        ("log_loss", &[], Some(Minimize)),
-        ("sep", &[], Some(Minimize)),
-        ("rmsecv", &[], Some(Minimize)),
-        ("rmsep", &[], Some(Minimize)),
-        ("roc_auc", &["roc_auc_score", "auc"], Some(Maximize)),
-        ("precision", &[], Some(Maximize)),
-        ("precision_micro", &[], Some(Maximize)),
-        ("precision_macro", &["balanced_precision"], Some(Maximize)),
-        ("recall", &[], Some(Maximize)),
-        ("recall_micro", &[], Some(Maximize)),
-        ("recall_macro", &["balanced_recall"], Some(Maximize)),
-        ("f1_micro", &[], Some(Maximize)),
-        ("f1_macro", &[], Some(Maximize)),
-        ("specificity", &[], Some(Maximize)),
-        ("matthews_corrcoef", &["mcc"], Some(Maximize)),
-        ("cohen_kappa", &["kappa"], Some(Maximize)),
-        ("jaccard", &["jaccard_score"], Some(Maximize)),
-        ("rpd", &[], Some(Maximize)),
-        ("rpiq", &[], Some(Maximize)),
-        ("pearson_r", &[], Some(Maximize)),
-        ("spearman_r", &[], Some(Maximize)),
-        ("consistency", &[], Some(Maximize)),
-        (
-            "explained_variance",
-            &["explained_variance_score"],
-            Some(Maximize),
-        ),
-        ("bias", &[], None),
-    ];
-    NATIVE
-        .iter()
-        .map(|&(kind, aliases)| ScoreMetricDescriptor {
-            canonical_name: kind.name(),
-            aliases,
-            objective: Some(kind.objective()),
-            native_selection: Some(kind),
-            descriptive_regression: descriptive_output(kind.name()),
-            diagnostic_operand: diagnostic_operand(kind.name()),
-        })
-        .chain(REPORTED.iter().map(
-            |&(canonical_name, aliases, objective)| ScoreMetricDescriptor {
+    let reported = reported.map(|(name, objective)| (name, &[] as &[&str], objective, None));
+    native
+        .chain(reported)
+        .map(
+            |(canonical_name, aliases, objective, native_selection)| ScoreMetricDescriptor {
                 canonical_name,
                 aliases,
                 objective,
-                native_selection: None,
+                native_selection,
                 descriptive_regression: descriptive_output(canonical_name),
                 diagnostic_operand: diagnostic_operand(canonical_name),
             },
-        ))
+        )
 }
 
 /// Look up a stored metric name or alias using ASCII case-insensitive matching.
@@ -148,7 +123,8 @@ mod tests {
                 assert!(keys.insert(name));
                 assert_eq!(describe_score_metric(name), Some(descriptor));
             }
-            if let Some(kind) = descriptor.native_selection {
+            let kind = descriptor.native_selection;
+            if let Some(kind) = kind.filter(|kind| !kind.needs_probabilities()) {
                 let spec = &executable[&format!("dagml.metric.{}@1", kind.name())];
                 assert_eq!(descriptor.objective, Some(spec.objective));
                 native += 1;

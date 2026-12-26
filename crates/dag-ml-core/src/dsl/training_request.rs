@@ -2269,8 +2269,22 @@ pub(super) fn read_metric(
 ) -> Result<RegressionMetricKind> {
     let metric = match name {
         None => default,
-        Some(name) => RegressionMetricKind::from_name(name)
-            .ok_or_else(|| refuse(path, "metric", "unknown selection metric"))?,
+        Some(name) => {
+            let known = crate::metrics::describe_score_metric(name);
+            known.and_then(|known| known.native_selection).ok_or_else(|| {
+                let detail = match known {
+                    Some(known) if known.objective.is_none() => {
+                        format!("`{name}` has no best direction, so it cannot select a model")
+                    }
+                    Some(_) => format!("`{name}` is a score of a report; write `rmse`"),
+                    None => {
+                        let names = RegressionMetricKind::ALL.map(RegressionMetricKind::name);
+                        format!("unknown metric `{name}`; the metrics are {}", names.join(", "))
+                    }
+                };
+                refuse(path, "metric", detail)
+            })?
+        }
     };
     if objective.is_some_and(|objective| objective != metric.objective()) {
         let detail = format!("`{}` has the opposite objective", metric.name());

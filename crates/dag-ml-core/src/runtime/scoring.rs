@@ -47,12 +47,23 @@ const CLASS_METRICS: &[RegressionMetricKind] = &[
     RegressionMetricKind::F1,
 ];
 
-fn unit_score_metrics(spec: &GlobalOofAggregationSpec) -> &'static [RegressionMetricKind] {
+fn unit_score_metrics(spec: &GlobalOofAggregationSpec) -> Vec<RegressionMetricKind> {
     if spec.class_labels.is_some() {
-        CLASS_METRICS
+        with_further(CLASS_METRICS, &spec.further_metrics)
     } else {
-        SCORE_METRICS
+        with_further(SCORE_METRICS, &spec.further_metrics)
     }
+}
+
+/// The metrics of a report, with those that select and that every run does not store.
+fn with_further(
+    stored: &[RegressionMetricKind],
+    further: &BTreeSet<RegressionMetricKind>,
+) -> Vec<RegressionMetricKind> {
+    let classes = !stored[0].is_regression();
+    let further = further.iter().copied();
+    let further = further.filter(|metric| !(classes && metric.is_regression()));
+    stored.iter().copied().chain(further).collect()
 }
 
 /// Operation-local output kinds. None is admitted only for a sole declared prediction port.
@@ -64,9 +75,18 @@ pub(crate) struct TrainingScoreKinds {
     pub(crate) ranking: BTreeSet<(NodeId, String)>,
     /// The graph declares a regression: an output without its own kind is a quantity.
     pub(crate) regression: bool,
+    /// The metric of the selection or of a search, when every run does not store its score.
+    pub(crate) further: BTreeSet<RegressionMetricKind>,
 }
 
 impl TrainingScoreKinds {
+    /// Score each report by this metric too.
+    pub(crate) fn selecting(mut self, metric: Option<RegressionMetricKind>) -> Self {
+        let further = metric.filter(|metric| !metric.is_always_scored());
+        self.further.extend(further);
+        self
+    }
+
     /// Binary targets are an explicit statement about the meaning of the
     /// cells. A matrix width alone cannot distinguish it from regression.
     pub(crate) fn bind_classification_report(
@@ -117,6 +137,13 @@ impl TrainingScoreKinds {
                     .into(),
             ));
         }
+        if let Some(metric) = self.further.first() {
+            return Err(DagMlError::RuntimeValidation(format!(
+                "a classification with several targets is ranked by `balanced_accuracy`, \
+                 `accuracy` or `f1`, and not by `{}`",
+                metric.name()
+            )));
+        }
         self.binary_targets = Some(node.id.clone());
         Ok(())
     }
@@ -159,12 +186,12 @@ impl<'a> ScoreMetrics<'a> {
         node: &NodeId,
         port: &Option<String>,
     ) -> (
-        &'a [RegressionMetricKind],
+        Vec<RegressionMetricKind>,
         Option<crate::training::PredictionKind>,
     ) {
         use crate::training::PredictionKind;
         match self {
-            Self::Requested(metrics) => (metrics, None),
+            Self::Requested(metrics) => (metrics.to_vec(), None),
             Self::Typed(kinds) => {
                 let kind = if self.binary_targets(node) {
                     Some(PredictionKind::ClassLabel)
@@ -172,10 +199,10 @@ impl<'a> ScoreMetrics<'a> {
                     kinds.outputs.get(&(node.clone(), port.clone())).copied()
                 };
                 let metrics = match kind {
-                    Some(PredictionKind::ClassLabel) => CLASS_METRICS,
+                    Some(PredictionKind::ClassLabel) => with_further(CLASS_METRICS, &kinds.further),
                     // Numerical calculation reports stay generic until retention.
                     // Class IDs are nominal and cannot be scored as magnitudes.
-                    _ => SCORE_METRICS,
+                    _ => with_further(SCORE_METRICS, &kinds.further),
                 };
                 (metrics, kind)
             }
@@ -382,6 +409,7 @@ pub(crate) fn global_oof_aggregation_specs(
             node_id.clone(),
             GlobalOofAggregationSpec {
                 class_labels: experimental_units(plan)?.and_then(|units| units.class_labels()),
+                further_metrics: BTreeSet::new(),
                 policy: policy.clone(),
                 relations,
             },
@@ -470,11 +498,15 @@ pub(crate) fn apply_global_oof_aggregation(
             crate::metrics::score_independent_unit_block(
                 &scored.predictions,
                 &scored.y_true,
-                unit_score_metrics(spec),
+                &unit_score_metrics(spec),
                 key,
             )?
         } else {
-            score_regression_aggregated_block(&scored.predictions, &scored.y_true, SCORE_METRICS)?
+            score_regression_aggregated_block(
+                &scored.predictions,
+                &scored.y_true,
+                &with_further(SCORE_METRICS, &spec.further_metrics),
+            )?
         };
         outcome.reports.push(report);
         if spec.policy.grouping_key.is_none() {
@@ -767,11 +799,11 @@ pub(crate) fn apply_result_scoring(
                 if !probability_blocks.is_empty() || result.lineage.target_domain.is_some() {
                     return Err(DagMlError::RuntimeValidation("binary indicators require hard decisions without a probability or learned label axis".into()));
                 }
-                crate::metrics::score_sample_block(block, targets, metrics, true)?
+                crate::metrics::score_sample_block(block, targets, &metrics, true)?
             } else if let Some(probabilities) = probability_blocks.first() {
-                score_prediction_with_class_probabilities(block, probabilities, targets, metrics)?
+                score_prediction_with_class_probabilities(block, probabilities, targets, &metrics)?
             } else {
-                score_regression_prediction_block(block, targets, metrics)?
+                score_regression_prediction_block(block, targets, &metrics)?
             };
             report.variant_id = result.lineage.variant_id.clone();
             report.target_domain = result.lineage.target_domain.clone();
@@ -830,7 +862,7 @@ pub(crate) fn apply_result_scoring(
                     "binary indicator scoring requires sample-level observations".into(),
                 ));
             }
-            let mut report = score_regression_aggregated_block(block, targets, metrics)?;
+            let mut report = score_regression_aggregated_block(block, targets, &metrics)?;
             report.variant_id = result.lineage.variant_id.clone();
             report.target_domain = result.lineage.target_domain.clone();
             if report.target_domain.is_some() {
@@ -1394,6 +1426,7 @@ mod global_oof_tests {
             NodeId::new("model:classifier").unwrap(),
             GlobalOofAggregationSpec {
                 class_labels: None,
+                further_metrics: BTreeSet::new(),
                 policy: AggregationPolicy {
                     aggregation_level: PredictionLevel::Target,
                     method: AggregationMethod::Vote,
@@ -1428,6 +1461,7 @@ mod global_oof_tests {
             NodeId::new("model:classifier").unwrap(),
             GlobalOofAggregationSpec {
                 class_labels: None,
+                further_metrics: BTreeSet::new(),
                 policy: AggregationPolicy {
                     aggregation_level: PredictionLevel::Target,
                     method: AggregationMethod::Vote,
@@ -1496,7 +1530,7 @@ pub(crate) fn apply_independent_unit_scope_reports(
         let mut report = crate::metrics::score_independent_unit_block(
             &scored.predictions,
             &scored.y_true,
-            unit_score_metrics(spec),
+            &unit_score_metrics(spec),
             key,
         )?;
         report.variant_id = record.variant_id.clone();
@@ -1590,6 +1624,7 @@ mod independent_unit_score_tests {
                 node,
                 GlobalOofAggregationSpec {
                     class_labels: classification.then_some(vec![0.0, 1.0]),
+                    further_metrics: BTreeSet::new(),
                     policy,
                     relations,
                 },

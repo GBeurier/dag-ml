@@ -241,7 +241,7 @@ impl AggregationUnits {
             None => Default::default(),
         };
         let outliers = columns.iter().flat_map(|column| &column.outliers_excluded);
-        Ok(NativePredictionRow {
+        let mut made = NativePredictionRow {
             fold_id: format!("{}_agg", row.fold_id),
             sample_indices: first,
             sample_ids: Some(names.into_iter().cloned().collect()),
@@ -269,7 +269,18 @@ impl AggregationUnits {
                 outliers_excluded: outliers.sum(),
             }),
             ..row.clone()
-        })
+        };
+        // The metric that selected, when every run does not store its score.
+        let given = row.scores[&row.partition].as_object();
+        let further = crate::further::further_scores(&made, None);
+        if let Some(shown) = made.scores[&row.partition].as_object_mut() {
+            for (name, score) in further {
+                if given.is_some_and(|given| given.contains_key(&name)) {
+                    shown.insert(name, json!(score));
+                }
+            }
+        }
+        Ok(made)
     }
 
     /// The metrics of the aggregated row, over the units.
@@ -288,8 +299,7 @@ impl AggregationUnits {
         let metrics = given.filter_map(|name| RegressionMetricKind::from_name(name));
         // Class numbers have no distance.
         let metrics = metrics.filter(|metric| {
-            use RegressionMetricKind::*;
-            !classes || matches!(metric, Accuracy | BalancedAccuracy | F1)
+            metric.is_always_scored() && !(classes && metric.is_regression())
         });
         let metrics = metrics
             .collect::<BTreeSet<_>>()
@@ -397,6 +407,46 @@ mod tests {
             method,
             exclude_outliers,
         }
+    }
+
+    #[test]
+    fn a_reader_gets_every_score_that_the_predictions_give() {
+        let mut numbers = view(
+            "regression",
+            [1.0, 5.0, 1.0, 1.0, 5.0],
+            [1.0, 4.0, 2.0, 6.0, 5.0],
+            None,
+        );
+        numbers.aggregate(&units(RowReduction::Mean, false)).unwrap();
+        // The test row of a model shows the validation score that selected it.
+        let kept = numbers.predictions[1].scores["val"]["rmse"].clone();
+        numbers.add_further_scores();
+        let [_, test, by_leaf, _] = numbers.predictions.as_slice() else {
+            panic!("two scored rows and their aggregates")
+        };
+        // Errors 0, -1, 1, 5, 0 by row, and 2 and -0.5 by leaf.
+        for role in ["val", "test"] {
+            assert_eq!(test.scores[role]["bias"], json!(1.0));
+            assert_eq!(test.scores[role]["max_error"], json!(5.0));
+            assert_eq!(by_leaf.scores[role]["bias"], json!(0.75));
+        }
+        assert_eq!(test.scores["val"]["rmse"], kept);
+        let proba = [0.2, 0.8, 0.9, 0.1, 0.6, 0.4, 0.7, 0.3, 0.4, 0.6];
+        let mut classes = view(
+            "classification",
+            [0.0, 1.0, 0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0, 0.0, 1.0],
+            Some(proba),
+        );
+        classes.predictions[0].y_proba = Vec::new();
+        classes.predictions[0].y_proba_shape = Vec::new();
+        classes.add_further_scores();
+        let scores = |row: usize, role: &str| classes.predictions[row].scores[role].clone();
+        // Of the six pairs of a wet and a dry row, 0.1 wins none and 0.6 wins two.
+        assert_eq!(scores(1, "test")["roc_auc"], json!(2.0 / 6.0));
+        assert_eq!(scores(1, "test")["specificity"], json!(2.0 / 3.0));
+        assert!(scores(0, "val")["roc_auc"].is_null());
+        assert_eq!(scores(0, "val")["specificity"], json!(2.0 / 3.0));
     }
 
     #[test]

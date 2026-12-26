@@ -14,6 +14,7 @@ use crate::canonical::{
 };
 use crate::error::{DagMlError, Result};
 use crate::ids::{FoldId, NodeId};
+use crate::metrics::RegressionMetricKind;
 use crate::oof::PredictionPartition;
 use crate::phase::Phase;
 use crate::policy::PredictionLevel;
@@ -1165,35 +1166,18 @@ pub fn builtin_loss_catalog() -> Result<BTreeMap<String, LossSpec>> {
 }
 
 pub fn builtin_metric_catalog() -> Result<BTreeMap<String, MetricSpec>> {
-    [
-        "mse",
-        "rmse",
-        "mae",
-        "r2",
-        "accuracy",
-        "balanced_accuracy",
-        "f1",
-    ]
-    .into_iter()
-    .map(|name| {
-        let spec = builtin_metric_spec(name)?;
-        Ok((spec.metric_id.clone(), spec))
-    })
-    .collect()
+    let metrics = RegressionMetricKind::ALL.into_iter();
+    metrics
+        .filter(|metric| !metric.needs_probabilities())
+        .map(|metric| {
+            let spec = builtin_metric_spec(metric.name())?;
+            Ok((spec.metric_id.clone(), spec))
+        })
+        .collect()
 }
 
 pub(crate) fn builtin_metric_spec(name: &str) -> Result<MetricSpec> {
     let (task_kinds, prediction_kind, objective) = match name {
-        "mse" | "rmse" | "mae" => (
-            BTreeSet::from([LearningTaskKind::Regression]),
-            PredictionKind::RegressionPoint,
-            MetricObjective::Minimize,
-        ),
-        "r2" => (
-            BTreeSet::from([LearningTaskKind::Regression]),
-            PredictionKind::RegressionPoint,
-            MetricObjective::Maximize,
-        ),
         "accuracy" => (
             BTreeSet::from([
                 LearningTaskKind::BinaryClassification,
@@ -1203,15 +1187,22 @@ pub(crate) fn builtin_metric_spec(name: &str) -> Result<MetricSpec> {
             PredictionKind::ClassLabel,
             MetricObjective::Maximize,
         ),
-        "balanced_accuracy" | "f1" => (
-            BTreeSet::from([
-                LearningTaskKind::BinaryClassification,
-                LearningTaskKind::MulticlassClassification,
-            ]),
-            PredictionKind::ClassLabel,
-            MetricObjective::Maximize,
-        ),
-        _ => return contract_error(format!("missing `dagml.metric.{name}@1` catalog entry")),
+        _ => match RegressionMetricKind::from_name(name) {
+            Some(metric) if metric.is_regression() => (
+                BTreeSet::from([LearningTaskKind::Regression]),
+                PredictionKind::RegressionPoint,
+                metric.objective(),
+            ),
+            Some(metric) if !metric.needs_probabilities() => (
+                BTreeSet::from([
+                    LearningTaskKind::BinaryClassification,
+                    LearningTaskKind::MulticlassClassification,
+                ]),
+                PredictionKind::ClassLabel,
+                metric.objective(),
+            ),
+            _ => return contract_error(format!("missing `dagml.metric.{name}@1` catalog entry")),
+        },
     };
     MetricSpec::new(
         format!("dagml.metric.{name}@1"),
@@ -1470,7 +1461,7 @@ mod tests {
         assert!(losses.values().all(|spec| spec.validate().is_ok()));
 
         let metrics = builtin_metric_catalog().unwrap();
-        assert_eq!(metrics.len(), 7);
+        assert_eq!(metrics.len(), 32);
         assert_eq!(
             metrics["dagml.metric.rmse@1"].objective,
             MetricObjective::Minimize
@@ -1517,7 +1508,6 @@ mod tests {
             ),
         ];
         let catalog = builtin_metric_catalog().unwrap();
-        assert_eq!(catalog.len(), expected.len());
         for (name, fingerprint) in expected {
             let spec = builtin_metric_spec(name).unwrap();
             assert_eq!(spec.spec_fingerprint, fingerprint, "{name}");

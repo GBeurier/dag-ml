@@ -373,6 +373,8 @@ pub(crate) struct CachedDataOutput {
 #[derive(Clone, Debug)]
 pub(crate) struct GlobalOofAggregationSpec {
     pub(crate) class_labels: Option<Vec<f64>>,
+    /// See [`TrainingScoreKinds::further`].
+    pub(crate) further_metrics: BTreeSet<RegressionMetricKind>,
     pub(crate) policy: AggregationPolicy,
     pub(crate) relations: SampleRelationSet,
 }
@@ -610,6 +612,9 @@ impl RunContext {
             .map(|set| set.folds.iter().map(|fold| fold.fold_id.clone()).collect())
             .unwrap_or_default();
         self.global_oof_aggregation = global_oof_aggregation_specs(plan, data_provider)?;
+        for spec in self.global_oof_aggregation.values_mut() {
+            spec.further_metrics = self.training_score_kinds.further.clone();
+        }
         self.holdout_scoring = plan
             .campaign
             .split_invocation
@@ -665,12 +670,7 @@ impl RunContext {
         metric: RegressionMetricKind,
         producer: Option<&NodeId>,
     ) -> Result<()> {
-        let classification = matches!(
-            metric,
-            RegressionMetricKind::Accuracy
-                | RegressionMetricKind::BalancedAccuracy
-                | RegressionMetricKind::F1
-        );
+        let classification = !metric.is_regression();
         let nodes = if classification {
             match producer {
                 Some(node) => BTreeSet::from([node.clone()]),
@@ -1642,6 +1642,30 @@ fn failure_warning(kind: &str, failures: &[String], total: usize, scored: usize)
 /// Score each variant on its own plan. Selection-only callers discard the live
 /// contexts. Execution retains at most the requested refit quota while scoring.
 #[allow(clippy::too_many_arguments)]
+fn refuse_undefined_score(
+    report: &RegressionMetricReport,
+    metric: RegressionMetricKind,
+    variant: &VariantPlan,
+) -> Result<()> {
+    if metric.is_always_scored() || report.metrics.contains_key(metric.name()) {
+        return Ok(());
+    }
+    let reason = if report.level != PredictionLevel::Sample && metric.needs_probabilities() {
+        "the scores of the independent units read classes, and no probabilities"
+    } else if metric.needs_probabilities() {
+        "it reads the probabilities of the classes, which the model does not give in every fold, \
+         and the rows of two classes or more"
+    } else {
+        "its value divides by the spread of the values or of the errors, which is zero here"
+    };
+    Err(DagMlError::RuntimeValidation(format!(
+        "`{}` cannot select: variant `{}` has no such score, because {reason}. Select by another \
+         metric",
+        metric.name(),
+        variant.variant_id
+    )))
+}
+
 pub(crate) fn rank_cv_plans<F>(
     plan: &ExecutionPlan,
     models: &[OperatorVariantModel],
@@ -1767,6 +1791,9 @@ where
                     })
             })
             .collect::<Vec<_>>();
+        if let [report] = avg_reports.as_slice() {
+            refuse_undefined_score(report, selection_metric, variant)?;
+        }
         let candidate = match avg_reports.as_slice() {
             [] => None,
             _ if models.len() > 1 => Some(pooled_operator_candidate_score(
