@@ -108,10 +108,12 @@ inside a choice or a branch.
 
 ### Charts of a recipe
 
-`DslTrainingRecipe::charts` lists the chart steps, such as `chart_2d`, `fold_chart` or
-`fold_<column>`: the chart, and the metadata column of its colours. They show the rows of the
-dataset, so a chart after a step that changes them is refused. `without_charts` gives the
-recipe to train. `recipe_keywords` lists these words.
+`DslTrainingRecipe::charts` lists the chart steps, such as `chart_2d`, `fold_chart`,
+`exclusion_chart` or `fold_<column>`: the chart, the metadata column of its colours, and whether it
+shows the rows that `exclude` removed. A chart can stand after any step.
+`compile_training_request_with_charts` gives, for each pipeline of the request, the nodes whose
+output each chart shows and the nodes before it. `without_charts` gives the recipe to train, whose
+request is the one without charts.
 
 ### Names and rows of a search
 
