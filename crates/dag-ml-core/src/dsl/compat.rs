@@ -662,13 +662,15 @@ impl CompatDslLowerer {
                 if object.contains_key("branch") {
                     warn_unread_keys(
                         object,
-                        &["branch", "mode", "selector", "metadata"],
+                        &["branch", "mode", "selector", "metadata", "name"],
                         path,
                         "branch",
                     )?;
-                    return Ok(vec![PipelineDslStep::Branch(
-                        self.lower_branch_step(object, path)?,
-                    )]);
+                    let mut step = PipelineDslStep::Branch(self.lower_branch_step(object, path)?);
+                    if let Some(name) = optional_object_field::<String>(object, "name")? {
+                        annotate_named_step(&mut step, &name);
+                    }
+                    return Ok(vec![step]);
                 }
                 if object.contains_key("concat_transform") {
                     warn_unread_keys(

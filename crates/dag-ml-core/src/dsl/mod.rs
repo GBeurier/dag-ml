@@ -83,7 +83,7 @@ pub use finetune::DslFinetuneOptions;
 pub use host_steps::{DslExcludeStep, DslHostNeeds, DslTransferStep};
 pub use keywords::{recipe_keywords, RecipeKeyword};
 pub use missing_values::{missing_value_fill, FILL_MISSING_PARAM};
-pub use source_chains::{DSL_SOURCES_METADATA_KEY, DSL_VIEWS_METADATA_KEY};
+pub use source_chains::{DSL_SOURCES_METADATA_KEY, DSL_STACK_METADATA_KEY, DSL_VIEWS_METADATA_KEY};
 pub use split_steps::SPLIT_STEPS_PARAM;
 pub use training_refit::{DslRankedRefit, DslRefit};
 pub use training_request::*;

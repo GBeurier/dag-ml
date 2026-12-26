@@ -21,7 +21,9 @@ impl NativeResultsView {
         for row in &self.predictions {
             let measured = row.arrays_present && !row.is_unscored_test();
             let axis = self.classification_axis(row);
-            let scores = measured.then(|| further_scores(row, axis)).unwrap_or_default();
+            let scores = measured
+                .then(|| further_scores(row, axis))
+                .unwrap_or_default();
             if let (true, Some(link)) = (measured, row.primary_score_link()) {
                 by_report.insert((link.report.clone(), by(row)), scores.clone());
             }
@@ -30,8 +32,14 @@ impl NativeResultsView {
         for (row, own) in self.predictions.iter_mut().zip(&own) {
             let (by, links) = (by(row), row.score_links.clone());
             let links = links.iter().flat_map(|links| {
-                let links = [("train", &links.train), ("val", &links.val), ("test", &links.test)];
-                links.into_iter().filter_map(|(role, link)| Some((role, link.as_ref()?)))
+                let links = [
+                    ("train", &links.train),
+                    ("val", &links.val),
+                    ("test", &links.test),
+                ];
+                links
+                    .into_iter()
+                    .filter_map(|(role, link)| Some((role, link.as_ref()?)))
             });
             let linked = links.filter_map(|(role, link)| {
                 Some((role, by_report.get(&(link.report.clone(), by.clone()))?))
@@ -50,13 +58,18 @@ impl NativeResultsView {
 
 /// The units of a row with one prediction for each of them.
 fn by(row: &NativePredictionRow) -> Option<String> {
-    row.aggregation.as_ref().map(|aggregation| aggregation.by.clone())
+    row.aggregation
+        .as_ref()
+        .map(|aggregation| aggregation.by.clone())
 }
 
 /// The scores of the predictions of one row beside those that every run stores. `axis` has the
 /// classes of its model.
 pub(super) fn further_scores(row: &NativePredictionRow, axis: Option<&Value>) -> Scores {
-    let columns = row.y_proba_shape.last().map_or(0, |columns| *columns as usize);
+    let columns = row
+        .y_proba_shape
+        .last()
+        .map_or(0, |columns| *columns as usize);
     let classes = row.task_type.contains("class").then(|| {
         let named = axis.and_then(|axis| axis["label_names"].as_array());
         let seen = row.y_true.iter().chain(&row.y_pred);
@@ -93,7 +106,12 @@ fn unit_cells(units: &OofAverageBlock) -> (Vec<f64>, Vec<bool>, Vec<f64>) {
     let rows = units.y_true.unit_ids.iter().enumerate();
     let place: BTreeMap<_, _> = rows.map(|(row, unit)| (unit, row)).collect();
     let (mut truth, mut mask, mut predicted) = (Vec::new(), Vec::new(), Vec::new());
-    for (unit, values) in units.predictions.unit_ids.iter().zip(&units.predictions.values) {
+    for (unit, values) in units
+        .predictions
+        .unit_ids
+        .iter()
+        .zip(&units.predictions.values)
+    {
         let Some(row) = place.get(unit) else { continue };
         let masks = units.y_true.validity_masks.as_ref();
         truth.extend(&units.y_true.values[*row]);

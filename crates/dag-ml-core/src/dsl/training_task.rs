@@ -79,7 +79,7 @@ impl DslTrainingRecipe {
     }
 
     /// The operators of the models of every pipeline of the expansion.
-    fn model_references(&self, manifests: &[ControllerManifest]) -> Result<BTreeSet<String>> {
+    pub fn model_references(&self, manifests: &[ControllerManifest]) -> Result<BTreeSet<String>> {
         let mut registry = ControllerRegistry::new();
         for manifest in manifests {
             registry.register(manifest.clone())?;

@@ -44,9 +44,17 @@ pub struct DslTuningOptions {
     #[serde(default)]
     pub engine: DslTuningEngine,
     /// Absent or `auto`: `tpe`. Optuna takes `grid` when each parameter is a list.
-    #[serde(default, deserialize_with = "name", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "name",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub sampler: Option<String>,
-    #[serde(default, deserialize_with = "name", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "name",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub pruner: Option<String>,
     /// Absent: 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -82,7 +90,11 @@ pub struct DslTuningOptions {
 pub struct DslTuningPhase {
     pub n_trials: NonZeroU32,
     /// Absent: `tpe`.
-    #[serde(default, deserialize_with = "name", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "name",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub sampler: Option<String>,
 }
 
@@ -119,7 +131,13 @@ fn name<'de, D: serde::Deserializer<'de>>(
 const N4M_SAMPLERS: [&str; 11] = [
     "auto", "grid", "binary", "tpe", "random", "sobol", "lhs", "ga", "pso", "cmaes", "gp_ei",
 ];
-const N4M_PRUNERS: [&str; 5] = ["none", "median", "successive_halving", "hyperband", "racing"];
+const N4M_PRUNERS: [&str; 5] = [
+    "none",
+    "median",
+    "successive_halving",
+    "hyperband",
+    "racing",
+];
 const OPTUNA_SAMPLERS: [&str; 5] = ["auto", "grid", "tpe", "random", "cmaes"];
 const OPTUNA_PRUNERS: [&str; 4] = ["none", "median", "successive_halving", "hyperband"];
 

@@ -1122,6 +1122,7 @@ fn lower_survivor(
         bind_operator(step.operator, step.params, step.inferred, registry, path)
     })?;
     let mut spec = resolve_pipeline_dsl_minimal_aliases(&spec, registry)?;
+    drop_small_groups(&mut spec.steps, &data.relations, path)?;
     // The groups of a branch by metadata are those of the training rows.
     let (envelope, mut nodes) = (&data.envelope, BTreeMap::new());
     spec.steps = fan_out_steps(&spec.steps, envelope, &mut Vec::new(), &mut nodes)?;
@@ -1602,12 +1603,18 @@ fn refuse_other_groups(
             .branches
             .iter()
             .filter_map(|branch| metadata_group(step, branch));
-        let (columns, named): (Vec<_>, BTreeSet<_>) = groups.unzip();
+        let (columns, groups): (Vec<_>, Vec<_>) = groups.unzip();
+        let named = groups.iter().flatten().cloned().collect::<BTreeSet<_>>();
         let present = metadata_groups(&columns[0], &data.relations)?;
-        refuse_unplaced_rows(&columns[0], &present, &data.envelope)?;
+        // The values that share a branch with a value of the training rows have a model too.
+        let mut covered = present.clone();
         let present = present.iter().filter_map(CellText::cell_text);
         let present = present.collect::<BTreeSet<_>>();
-        if named != present {
+        let trained = |group: &&Vec<String>| group.iter().any(|value| present.contains(value));
+        let named_cells = groups.iter().filter(trained).flatten();
+        covered.extend(named_cells.map(|value| value.as_str().into()));
+        refuse_unplaced_rows(&columns[0], &covered, &data.envelope)?;
+        if !present.is_subset(&named) || !groups.iter().all(|group| trained(&group)) {
             let list = |a: &BTreeSet<String>, b| a.difference(b).cloned().collect::<Vec<_>>();
             return Err(refuse(
                 &path,
@@ -1641,10 +1648,17 @@ pub(crate) fn refuse_unfitted_groups(
         for model in crate::training::terminal_learners(graph, merge) {
             let node = graph.nodes.iter().find(|node| node.id.as_str() == model);
             let view = node.and_then(|node| node.metadata.get("dsl_branch_view_plan"));
-            let group = view.and_then(|view| view["selector"]["metadata"][column].cell_text());
+            let selector = view.map(|view| &view["selector"]["metadata"][column]);
+            let values = match selector {
+                Some(serde_json::Value::Array(values)) => values.as_slice(),
+                Some(value) => std::slice::from_ref(value),
+                None => &[],
+            };
+            let group = values.iter().filter_map(CellText::cell_text);
+            let group = group.collect::<Vec<_>>();
             let records = relations.records.iter();
             let value = |record: &SampleRelation| record.metadata.get(column)?.cell_text();
-            let of_group = |record| group.is_some() && value(record) == group;
+            let of_group = |record| value(record).is_some_and(|value| group.contains(&value));
             let records = records.filter(|record| of_group(record));
             let rows: BTreeSet<_> = records.map(|record| &record.sample_id).collect();
             let count = |ids: &[SampleId]| ids.iter().filter(|id| rows.contains(id)).count();
@@ -1665,7 +1679,7 @@ pub(crate) fn refuse_unfitted_groups(
             unfitted.push(format!(
                 "{} {verb} no training row for '{}' ({})",
                 absent.len(),
-                group.unwrap_or_default(),
+                group.join(", "),
                 absent.join(", ")
             ));
         }
@@ -2271,19 +2285,24 @@ pub(super) fn read_metric(
         None => default,
         Some(name) => {
             let known = crate::metrics::describe_score_metric(name);
-            known.and_then(|known| known.native_selection).ok_or_else(|| {
-                let detail = match known {
-                    Some(known) if known.objective.is_none() => {
-                        format!("`{name}` has no best direction, so it cannot select a model")
-                    }
-                    Some(_) => format!("`{name}` is a score of a report; write `rmse`"),
-                    None => {
-                        let names = RegressionMetricKind::ALL.map(RegressionMetricKind::name);
-                        format!("unknown metric `{name}`; the metrics are {}", names.join(", "))
-                    }
-                };
-                refuse(path, "metric", detail)
-            })?
+            known
+                .and_then(|known| known.native_selection)
+                .ok_or_else(|| {
+                    let detail = match known {
+                        Some(known) if known.objective.is_none() => {
+                            format!("`{name}` has no best direction, so it cannot select a model")
+                        }
+                        Some(_) => format!("`{name}` is a score of a report; write `rmse`"),
+                        None => {
+                            let names = RegressionMetricKind::ALL.map(RegressionMetricKind::name);
+                            format!(
+                                "unknown metric `{name}`; the metrics are {}",
+                                names.join(", ")
+                            )
+                        }
+                    };
+                    refuse(path, "metric", detail)
+                })?
         }
     };
     if objective.is_some_and(|objective| objective != metric.objective()) {

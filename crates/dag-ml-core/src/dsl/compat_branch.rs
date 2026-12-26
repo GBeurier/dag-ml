@@ -4,6 +4,9 @@
 
 use super::*;
 
+/// The option of a branch by metadata: the training rows that a group needs to have a branch.
+pub(super) const MIN_SAMPLES: &str = "min_samples";
+
 /// Tag that a branch view selects for the rows that the filter keeps. It does
 /// not depend on the names of the branches.
 pub const ROW_MARK_KEPT: &str = "kept";
@@ -57,9 +60,7 @@ impl CompatDslLowerer {
         };
         let at = format!("{path}[{position}]");
         let invalid = |detail: &str| DagMlError::GraphValidation(format!("{at}.branch: {detail}"));
-        if let Some(step) = values[position].as_object() {
-            refuse_unread_keys(step, &["branch"], &at, "branch")?;
-        }
+        let label = branch_label(&values[position], &at)?;
         let (by, option) = match branch.contains_key("by_filter") {
             true => ("by_filter", "names"),
             false => ("by_tag", "values"),
@@ -74,7 +75,7 @@ impl CompatDslLowerer {
             (None, None) => None,
         };
         let tag = tag.ok_or_else(|| {
-            invalid("by_tag needs the step of its tag before the branch, with one named filter: {\"tag\": {\"<name>\": <filter>}}. Only the split can stand between them")
+            invalid("by_tag needs the step of its tag before the branch, with its name: {\"tag\": {\"<name>\": <filter>}}. Only the split can stand between them")
         })?;
         for at in splits {
             self.consume_side_effect_step(&values[at], &format!("{path}[{at}]"), false)?;
@@ -83,9 +84,17 @@ impl CompatDslLowerer {
             .filter(|next| joins_rows(&values[*next]))
             .ok_or_else(|| invalid("a branch by filter or by tag needs {\"merge\": \"features\"} or {\"merge\": \"concat\"} just after it"))?;
         let tag_path = format!("{path}[{index}]");
+        // The other tags of the step only annotate the rows.
+        let mut steps = match branch
+            .get("by_tag")
+            .and_then(|name| other_tags(&values[index], name))
+        {
+            Some(others) => self.lower_tag_steps(&others, &tag_path)?,
+            None => Vec::new(),
+        };
         let filter = &tag["tag"];
         let tag = self.compat_operator_step(Some(&tag), "tag", filter, None, None, &tag_path)?;
-        let mut steps = vec![PipelineDslStep::Tag(tag)];
+        steps.push(PipelineDslStep::Tag(tag));
         let consumed = merge - index + 1;
         let Some(chains) = branch["steps"].as_object() else {
             // One chain for every row: the tag only annotates them.
@@ -115,7 +124,7 @@ impl CompatDslLowerer {
         let branch = PipelineDslBranchStep {
             mode: PipelineDslBranchMode::ByTag,
             selector: None,
-            metadata: BTreeMap::new(),
+            metadata: label,
             branches,
         };
         steps.extend(self.join_chains(branch, &format!("{path}[{merge}]"))?);
@@ -135,11 +144,26 @@ impl CompatDslLowerer {
         column: &str,
     ) -> Result<(Vec<PipelineDslStep>, usize)> {
         let at = format!("{path}[{index}]");
-        if let Some(step) = values[index].as_object() {
-            refuse_unread_keys(step, &["branch"], &at, "branch")?;
-        }
+        let label = branch_label(&values[index], &at)?;
         let at = format!("{at}.branch");
-        refuse_unread_keys(branch, &["by_metadata", "steps"], &at, "by_metadata")?;
+        let read = ["by_metadata", "steps", "values", MIN_SAMPLES];
+        refuse_unread_keys(branch, &read, &at, "by_metadata")?;
+        let refuse = |detail: String| DagMlError::GraphValidation(format!("{at}: {detail}"));
+        let given = |key: &str| branch.get(key).filter(|value| !value.is_null());
+        let least = match given(MIN_SAMPLES).map(serde_json::Value::as_u64) {
+            None => None,
+            Some(Some(count)) => Some(count),
+            Some(None) => return Err(refuse(format!("`{MIN_SAMPLES}` is a number of rows"))),
+        };
+        let grouped = given("values").map(|values| {
+            let groups = values.as_object().filter(|groups| !groups.is_empty());
+            groups.ok_or_else(|| {
+                refuse(
+                    "`values` gives the values of each group: {\"north\": [\"A\", \"B\"]}".into(),
+                )
+            })
+        });
+        let grouped = grouped.transpose()?;
         let next = next_step_index(values, index);
         let merge = next.unwrap_or(index);
         if next.is_some_and(|next| !joins_rows(&values[next])) {
@@ -158,10 +182,64 @@ impl CompatDslLowerer {
         let mut step = PipelineDslBranchStep {
             mode: PipelineDslBranchMode::ByMetadata,
             selector: None,
-            metadata: BTreeMap::new(),
+            metadata: label,
             branches: Vec::new(),
         };
-        if let Some(chains) = branch["steps"].as_object() {
+        if let Some(count) = least {
+            step.metadata.insert(MIN_SAMPLES.into(), count.into());
+        }
+        if let Some(grouped) = grouped {
+            let chains = branch["steps"].as_object();
+            let other = |names: &Object, others: &Object| {
+                names
+                    .keys()
+                    .find(|name| !others.contains_key(*name))
+                    .cloned()
+            };
+            if let Some(chains) = chains {
+                if let Some(name) = other(grouped, chains).or_else(|| other(chains, grouped)) {
+                    let detail = "is in one of `values` and `steps` only: both name each group";
+                    return Err(refuse(format!("`{name}` {detail}")));
+                }
+            }
+            let names = grouped.keys().cloned().map(serde_json::Value::from);
+            let names = names.collect::<Vec<_>>();
+            let mut placed = BTreeMap::new();
+            for (name, suffix) in names.iter().zip(fanout_value_suffixes(&names)?) {
+                let name = name.as_str().unwrap_or_default();
+                let taken = match &grouped[name] {
+                    serde_json::Value::Array(values) => values.clone(),
+                    value => vec![value.clone()],
+                };
+                for value in &taken {
+                    let text = value
+                        .cell_text()
+                        .filter(|_| !value.is_object() && !value.is_array());
+                    let text = text.ok_or_else(|| {
+                        refuse(format!(
+                            "the group `{name}` has {value}, which is no value of a cell"
+                        ))
+                    })?;
+                    if let Some(other) = placed.insert(text.clone(), name) {
+                        return Err(refuse(format!(
+                            "the value `{text}` is in `{other}` and `{name}`"
+                        )));
+                    }
+                }
+                let (steps, at) = match chains {
+                    Some(chains) => (&chains[name], format!("{at}.steps.{name}")),
+                    None => (&branch["steps"], format!("{at}.steps")),
+                };
+                let steps = self.lower_row_chain(steps, &at, Some(ends))?;
+                let selector = branch_selector_for_value(
+                    BranchViewMode::ByMetadata,
+                    Some(column),
+                    &taken.into(),
+                );
+                let id = format!("{id}__{suffix}");
+                step.branches.push(chain(id, Some(selector), steps));
+            }
+        } else if let Some(chains) = branch["steps"].as_object() {
             let mut names = chains
                 .keys()
                 .cloned()
@@ -199,9 +277,7 @@ impl CompatDslLowerer {
         path: &str,
     ) -> Result<PipelineDslBranchStep> {
         let at = format!("{path}[{index}]");
-        if let Some(step) = step.as_object() {
-            refuse_unread_keys(step, &["branch"], &at, "branch")?;
-        }
+        let label = branch_label(step, &at)?;
         let at = format!("{at}.branch");
         let read = ["by_source", "steps", MISSING_SOURCES];
         refuse_unread_keys(branch, &read, &at, "by_source")?;
@@ -232,7 +308,7 @@ impl CompatDslLowerer {
         Ok(PipelineDslBranchStep {
             mode: PipelineDslBranchMode::BySource,
             selector: None,
-            metadata: BTreeMap::new(),
+            metadata: label,
             branches,
         })
     }
@@ -327,16 +403,90 @@ fn grouping_column(
     .then_some(column)
 }
 
-/// The metadata column and the value, as text, that one explicit branch selects.
+/// The label of a step that holds a branch and nothing else.
+fn branch_label(
+    step: &serde_json::Value,
+    path: &str,
+) -> Result<BTreeMap<String, serde_json::Value>> {
+    let Some(step) = step.as_object() else {
+        return Ok(BTreeMap::new());
+    };
+    refuse_unread_keys(step, &["branch", "name"], path, "branch")?;
+    let name = optional_object_field::<String>(step, "name")?;
+    let name = name.map(|name| ("dsl_name".to_string(), name.into()));
+    Ok(name.into_iter().collect())
+}
+
+/// Remove the branches of the groups with fewer training rows than their `min_samples`.
+pub(super) fn drop_small_groups(
+    steps: &mut [PipelineDslStep],
+    relations: &crate::relation::SampleRelationSet,
+    path: &str,
+) -> Result<()> {
+    for step in steps {
+        let step = match step {
+            PipelineDslStep::Sequential(step) => {
+                drop_small_groups(&mut step.steps, relations, path)?;
+                continue;
+            }
+            PipelineDslStep::Branch(step) => step,
+            _ => continue,
+        };
+        for branch in &mut step.branches {
+            drop_small_groups(&mut branch.steps, relations, path)?;
+        }
+        let Some(least) = step.metadata.remove(MIN_SAMPLES) else {
+            continue;
+        };
+        let least = least.as_u64().unwrap_or_default();
+        if is_auto_separation_branch(step) {
+            // The host left the rows of the small groups out of the run.
+            let column = step.selector.as_ref().and_then(selector_metadata_key);
+            let cells = |row: &crate::relation::SampleRelation| {
+                row.metadata.get(column.as_deref()?)?.cell_text()
+            };
+            let mut counts = BTreeMap::new();
+            for cell in relations.records.iter().filter_map(cells) {
+                *counts.entry(cell).or_insert(0_u64) += 1;
+            }
+            if let Some((group, rows)) = counts.iter().find(|(_, rows)| **rows < least) {
+                let detail = format!("the group `{group}` has {rows} training rows, and `{MIN_SAMPLES}` asks for {least}");
+                return Err(DagMlError::GraphValidation(format!("{path}: {detail}")));
+            }
+            continue;
+        }
+        let kept = step.branches.iter().map(|branch| {
+            let Some((column, values)) = metadata_group(step, branch) else {
+                return true;
+            };
+            let cells = relations.records.iter();
+            let cells = cells.filter_map(|row| row.metadata.get(&column)?.cell_text());
+            cells.filter(|cell| values.contains(cell)).count() as u64 >= least
+        });
+        let mut kept = kept.collect::<Vec<_>>().into_iter();
+        step.branches.retain(|_| kept.next() == Some(true));
+        if step.branches.is_empty() {
+            let detail = format!("no group of the branch has {least} training rows");
+            return Err(DagMlError::GraphValidation(format!("{path}: {detail}")));
+        }
+    }
+    Ok(())
+}
+
+/// The metadata column and the values, as text, that one explicit branch selects.
 pub(crate) fn metadata_group(
     step: &PipelineDslBranchStep,
     branch: &PipelineDslBranch,
-) -> Option<(String, String)> {
+) -> Option<(String, Vec<String>)> {
     let selector = branch_view_selector_by_metadata(step.selector.as_ref(), branch).ok()?;
     let mut metadata = selector.metadata.into_iter();
     match (metadata.next()?, metadata.next()) {
-        ((column, value), None) if !value.is_array() && !value.is_object() => {
-            value.cell_text().map(|text| (column, text))
+        ((column, serde_json::Value::Array(values)), None) => {
+            let texts = values.iter().map(CellText::cell_text);
+            Some((column, texts.collect::<Option<_>>()?))
+        }
+        ((column, value), None) if !value.is_object() => {
+            value.cell_text().map(|text| (column, vec![text]))
         }
         _ => None,
     }
@@ -405,7 +555,15 @@ fn is_split(value: &serde_json::Value) -> bool {
         || compat_plain_operator_kind(value) == CompatPlainOperatorKind::Split
 }
 
-/// The tag step with its filter alone, when it holds the one filter of tag `name`.
+/// The tag step without the filter `name`, when it names others.
+fn other_tags(step: &serde_json::Value, name: &serde_json::Value) -> Option<Object> {
+    let mut step = step.as_object()?.clone();
+    let filters = step.get_mut("tag")?.as_object_mut()?;
+    filters.shift_remove(name.as_str()?)?;
+    (!filters.is_empty()).then_some(step)
+}
+
+/// The tag step with the filter `name` alone.
 fn named_tag(step: &Object, name: &serde_json::Value) -> Option<Object> {
     let mut step = step.clone();
     if let Some(declared) = step.shift_remove("tag_name") {
@@ -415,9 +573,7 @@ fn named_tag(step: &Object, name: &serde_json::Value) -> Option<Object> {
     if let Some(declared) = step["tag"].pointer("/params/tag_name") {
         return (declared == name).then_some(step);
     }
-    let filters = step["tag"]
-        .as_object()
-        .filter(|filters| filters.len() == 1)?;
+    let filters = step["tag"].as_object()?;
     let filter = filters.get(name.as_str()?)?.clone();
     step.insert("tag".to_string(), filter);
     Some(step)

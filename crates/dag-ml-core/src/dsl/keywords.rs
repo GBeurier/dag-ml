@@ -143,9 +143,11 @@ bin_balancing | sample_augmentation option | supported | `sample` or `value`: ho
 by_tag | branch option | supported | One list of steps for the marked rows, one for the others.
 by_filter | branch option | supported | One list of steps for the rows that a filter keeps, one for the others.
 by_metadata | branch option | supported | One list of steps for each group of a column.
+values | by_metadata option | supported | The name of each group, and the values of the column that it joins. The rows with another value take no part.
+min_samples | by_metadata option | supported | The training rows that a group needs. The rows of a smaller group take no part.
 by_source | branch option | supported | One list of steps for each data source.
 missing_source_policy | branch option | supported | With `by_source`: what a source gives for the samples that it lacks, as in a merge.
-sources | merge option | supported | Join every data source before the next step. `concat`, or an object with the options.
+sources | merge option | supported | Join the data sources before the next step. `concat` puts their columns side by side, `stack` makes an array of sources x columns for a network or another operator that reads it, `dict` keeps each source under its name for an operator that reads them apart. A list chooses the sources. An object has `strategy`, `sources` and `output_name`.
 missing_source_policy | sources option | supported | What a source gives for the samples that it lacks: `error` (default) refuses them, `zero_with_indicator` gives 0 and adds one column for each source, which says the samples that it has.
 base | residual option | supported | The first model.
 learner | residual option | supported | The model of what the first one misses.
@@ -231,7 +233,7 @@ mod tests {
         .concat();
         assert_eq!(names("step option"), set(&options));
         assert_eq!(names("residual option"), set(&RESIDUAL_KEYS));
-        let split = [&GROUP_KEYS[..], &[IGNORE_REPETITION]].concat();
+        let split = [&GROUP_KEYS[..], &[IGNORE_REPETITION, "split_params"]].concat();
         assert_eq!(names("split option"), set(&split));
         let augmentation = augmentation_option_names();
         assert_eq!(names("sample_augmentation option"), set(&augmentation));

@@ -298,9 +298,8 @@ impl AggregationUnits {
         let given = given.into_iter().flat_map(|scores| scores.keys());
         let metrics = given.filter_map(|name| RegressionMetricKind::from_name(name));
         // Class numbers have no distance.
-        let metrics = metrics.filter(|metric| {
-            metric.is_always_scored() && !(classes && metric.is_regression())
-        });
+        let metrics = metrics
+            .filter(|metric| metric.is_always_scored() && !(classes && metric.is_regression()));
         let metrics = metrics
             .collect::<BTreeSet<_>>()
             .into_iter()
@@ -417,7 +416,9 @@ mod tests {
             [1.0, 4.0, 2.0, 6.0, 5.0],
             None,
         );
-        numbers.aggregate(&units(RowReduction::Mean, false)).unwrap();
+        numbers
+            .aggregate(&units(RowReduction::Mean, false))
+            .unwrap();
         // The test row of a model shows the validation score that selected it.
         let kept = numbers.predictions[1].scores["val"]["rmse"].clone();
         numbers.add_further_scores();

@@ -187,8 +187,14 @@ impl RegressionMetricKind {
     pub fn is_regression(self) -> bool {
         use RegressionMetricKind::*;
         matches!(self, Mse | Rmse | Mae | R2)
-            || matches!(self, Mape | MedianAe | MaxError | ExplainedVariance | Sep | Rpd)
-            || matches!(self, PearsonR | SpearmanR | Nrmse | Nmse | Nmae | Consistency)
+            || matches!(
+                self,
+                Mape | MedianAe | MaxError | ExplainedVariance | Sep | Rpd
+            )
+            || matches!(
+                self,
+                PearsonR | SpearmanR | Nrmse | Nmse | Nmae | Consistency
+            )
     }
 
     pub fn objective(self) -> MetricObjective {
@@ -1909,8 +1915,7 @@ pub(crate) fn cross_fold_validation_reports_min_folds(
         let classification = kind.map_or_else(
             || {
                 classification_producers.contains(producer)
-                    || (!metrics.is_empty()
-                        && metrics.iter().all(|metric| !metric.is_regression()))
+                    || (!metrics.is_empty() && metrics.iter().all(|metric| !metric.is_regression()))
                     || probability_blocks.iter().any(|candidate| {
                         candidate.producer_node == *producer
                             && candidate.producer_port == *producer_port

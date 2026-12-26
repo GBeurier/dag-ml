@@ -527,7 +527,10 @@ fn an_option_beside_split_is_no_parameter_of_the_splitter() {
     };
     let expected = split(json!({})).unwrap();
     let shuffled = split(json!({"shuffle": true})).unwrap();
-    assert_eq!(split(json!({"split_params": {"shuffle": true}})).unwrap(), shuffled);
+    assert_eq!(
+        split(json!({"split_params": {"shuffle": true}})).unwrap(),
+        shuffled
+    );
     for value in [json!(true), json!(false), json!(null)] {
         assert_eq!(
             split(json!({"ignore_repetition": value})).unwrap(),
@@ -1088,10 +1091,7 @@ fn a_merge_never_drops_a_branch_or_its_output() {
     // A plain model name or a transform after the merge still read its output.
     let models = json!({"branch": [[{"model": "PLSRegression"}], [{"model": "Ridge"}]]});
     let stacked = ["prediction PLSRegression", "prediction Ridge"];
-    for tail in [
-        vec![json!({"model": "Lasso"})],
-        vec![json!("Lasso")],
-    ] {
+    for tail in [vec![json!({"model": "Lasso"})], vec![json!("Lasso")]] {
         let mut recipe = vec![models.clone(), json!({"merge": "predictions"})];
         recipe.extend(tail);
         let compiled = compile(json!(recipe));
@@ -1324,6 +1324,60 @@ fn grids_and_zips_expand_their_inner_generators() {
         .map(|node| node.params["alpha"].clone())
         .collect::<Vec<_>>();
     assert_eq!(alphas, [json!(1), json!(2)]);
+}
+
+#[test]
+fn a_branch_by_metadata_joins_the_values_of_a_column() {
+    let lower = |branch: serde_json::Value| {
+        parse(
+            json!([{"branch": branch, "name": "sites"}, {"merge": "features"}, {"model": "Ridge"}]),
+        )
+    };
+    let values = json!({"north": ["A", 3], "south": "C"});
+    let steps =
+        lower(json!({"by_metadata": "site", "values": values, "steps": ["SNV"], "min_samples": 4}));
+    let PipelineDslStep::Branch(step) = &steps.unwrap().steps[0] else {
+        panic!("the first step is the branch");
+    };
+    assert_eq!(step.metadata["dsl_name"], "sites");
+    assert_eq!(step.metadata["min_samples"], 4);
+    let selectors = step
+        .branches
+        .iter()
+        .map(|branch| branch.selector.clone().unwrap());
+    assert_eq!(
+        selectors.collect::<Vec<_>>(),
+        [
+            json!({"metadata": {"site": ["A", 3]}}),
+            json!({"metadata": {"site": ["C"]}})
+        ]
+    );
+    for (branch, reason) in [
+        (
+            json!({"values": {"a": ["A"], "b": ["A"]}}),
+            "the value `A` is in `a` and `b`",
+        ),
+        (json!({"values": {"a": [null]}}), "the group `a` has null"),
+        (
+            json!({"values": ["A"]}),
+            "`values` gives the values of each group",
+        ),
+        (
+            json!({"values": {"a": "A"}, "steps": {"b": ["SNV"]}}),
+            "`a` is in one of `values` and `steps` only",
+        ),
+        (
+            json!({"min_samples": "many"}),
+            "`min_samples` is a number of rows",
+        ),
+    ] {
+        let mut whole = json!({"by_metadata": "site", "steps": ["SNV"]});
+        for (key, value) in branch.as_object().unwrap() {
+            whole[key] = value.clone();
+        }
+        let refused = lower(whole).unwrap_err().to_string();
+        assert!(refused.contains(reason), "{refused}");
+    }
 }
 
 #[test]
@@ -1707,6 +1761,14 @@ fn a_split_can_stand_between_a_tag_and_its_branch() {
     assert!(spec.split_invocation.is_some());
     assert!(matches!(spec.steps[0], PipelineDslStep::Tag(_)));
     assert!(matches!(spec.steps[1], PipelineDslStep::Branch(_)));
+    // The other names of the step annotate the rows. The branch reads the one that it names.
+    let named = recipe(json!({"flag": "lib.F", "far": "lib.G"})).unwrap();
+    let operators = named.steps[..2].iter().map(|step| match step {
+        PipelineDslStep::Tag(step) => step.operator.clone(),
+        other => panic!("{other:?}"),
+    });
+    let operators = operators.collect::<Vec<_>>();
+    assert_eq!(json!(operators), json!(["lib.G", "lib.F"]));
     let refused = recipe(filter("other")).unwrap_err().to_string();
     assert!(
         refused.contains("by_tag needs the step of its tag"),

@@ -5233,7 +5233,12 @@ fn a_branch_by_metadata_that_cannot_place_every_row_is_refused() {
         ),
         (with(r#""values": ["B"]"#), merge, "`values`"),
         (with(r#""names": ["B"]"#), merge, "`names`"),
-        (with(r#""min_samples": 3"#), merge, "`min_samples`"),
+        (with(r#""min_samples": "x""#), merge, "is a number of rows"),
+        (
+            with(r#""min_samples": 30"#),
+            merge,
+            "`min_samples` asks for 30",
+        ),
         (by_site("[]"), merge, "one or more X transforms"),
         (by_site("{}"), merge, "only duplication branches"),
         (
@@ -5513,7 +5518,7 @@ fn group_models_that_cannot_run_are_refused() {
         (
             format!(
                 "{}, {merge}",
-                one.replace(r#""steps""#, r#""min_samples": 3, "steps""#)
+                one.replace(r#""steps""#, r#""min_samples": 30, "steps""#)
             ),
             "`min_samples`",
         ),

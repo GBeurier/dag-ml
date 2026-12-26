@@ -58,17 +58,23 @@ impl ScoredRows<'_> {
             return Scores::new();
         }
         let columns = self.probabilities.len() / rows;
-        let full = self.probabilities.chunks(columns.max(1)).map(|row| match row {
-            [second] if labels.len() == 2 => vec![1.0 - second, *second],
-            _ => row.to_vec(),
-        });
+        let full = self
+            .probabilities
+            .chunks(columns.max(1))
+            .map(|row| match row {
+                [second] if labels.len() == 2 => vec![1.0 - second, *second],
+                _ => row.to_vec(),
+            });
         let full = full.collect::<Vec<_>>();
         let known = |row: &usize| self.mask.is_none_or(|mask| mask[*row]);
         let paired = (0..rows.min(full.len())).filter(known);
         let paired = paired.map(|row| (full[row].as_slice(), self.truth[row]));
         let paired = paired.collect::<Vec<_>>();
         let score = |name| Some((name, probability_score(name, labels, &paired)?));
-        ["roc_auc", "log_loss"].into_iter().filter_map(score).collect()
+        ["roc_auc", "log_loss"]
+            .into_iter()
+            .filter_map(score)
+            .collect()
     }
 }
 
@@ -90,7 +96,10 @@ pub(super) fn regression_scores(truth: &[f64], predicted: &[f64]) -> Scores {
         - truth.iter().copied().fold(f64::INFINITY, f64::min);
     Scores::from([
         ("mape", mape),
-        ("median_ae", (middle(sizes.len().saturating_sub(1) / 2) + middle(sizes.len() / 2)) / 2.0),
+        (
+            "median_ae",
+            (middle(sizes.len().saturating_sub(1) / 2) + middle(sizes.len() / 2)) / 2.0,
+        ),
         ("max_error", middle(sizes.len().saturating_sub(1))),
         (
             "explained_variance",
@@ -177,7 +186,10 @@ pub(super) fn class_scores(truth: &[f64], predicted: &[f64], multiclass: bool) -
     let hits: f64 = classes.values().map(|class| class.hits).sum();
     let accuracy = hits / count;
     let products = |left: fn(&ClassCount) -> f64, right: fn(&ClassCount) -> f64| {
-        classes.values().map(|class| left(class) * right(class)).sum::<f64>()
+        classes
+            .values()
+            .map(|class| left(class) * right(class))
+            .sum::<f64>()
     };
     let chance = products(|class| class.support, |class| class.predicted);
     let spread = |of: fn(&ClassCount) -> f64| count * count - products(of, of);
@@ -199,7 +211,10 @@ pub(super) fn class_scores(truth: &[f64], predicted: &[f64], multiclass: bool) -
         ("f1_macro", mean(&f1)),
         ("specificity", specificity),
         ("matthews_corrcoef", ratio(hits * count - chance, spread)),
-        ("cohen_kappa", (hits * count - chance) / (count * count - chance)),
+        (
+            "cohen_kappa",
+            (hits * count - chance) / (count * count - chance),
+        ),
         ("jaccard", weighted(&jaccard)),
         ("hamming_loss", 1.0 - accuracy),
     ])
