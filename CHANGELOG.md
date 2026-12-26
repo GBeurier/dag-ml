@@ -2,6 +2,13 @@
 
 ## [0.13.0] - Unreleased
 
+### Charts of a recipe
+
+`DslTrainingRecipe::charts` lists the chart steps, such as `chart_2d`, `fold_chart` or
+`fold_<column>`: the chart, and the metadata column of its colours. They show the rows of the
+dataset, so a chart after a step that changes them is refused. `without_charts` gives the
+recipe to train. `recipe_keywords` lists these words.
+
 ### Names and rows of a search
 
 `tuning.space`, `tuning.force_params` and `when` take the names that a user writes: `alpha`,

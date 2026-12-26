@@ -1317,6 +1317,49 @@ fn the_steps_that_the_host_applied_have_no_node() {
 }
 
 #[test]
+fn the_charts_of_a_recipe_leave_its_training() {
+    let steps = json!([
+        "chart_2d", {"fold_site": null}, {"split": {"class": "toy:folds"}}, "fold_chart",
+        "toy:scale", {"y_chart": {}}, {"model": "toy:ridge"}
+    ]);
+    let written = recipe(&steps.to_string(), r#""seed":null"#);
+    let charts = written.charts().unwrap();
+    let shown = charts.iter().map(|chart| {
+        let column = chart.column.as_deref();
+        (chart.keyword.as_str(), chart.chart, column)
+    });
+    assert_eq!(
+        shown.collect::<Vec<_>>(),
+        [
+            ("chart_2d", "spectra", None),
+            ("fold_site", "folds", Some("site")),
+            ("fold_chart", "folds", None),
+            ("y_chart", "targets", None),
+        ]
+    );
+    let left = json!(written.without_charts().dsl);
+    let plain = json!([{"split": {"class": "toy:folds"}}, "toy:scale", {"model": "toy:ridge"}]);
+    assert_eq!(left, plain);
+    for (steps, message) in [
+        (json!(["toy:scale", "chart_2d"]), "write the chart first"),
+        (
+            json!([{"exclude": "toy:outliers"}, "y_chart"]),
+            "write the chart first",
+        ),
+        (json!(["spectra_dist"]), "there is no chart of this name"),
+        (
+            json!([{"chart_2d": {"max_rows": 3}}]),
+            "remove the step, or its options",
+        ),
+    ] {
+        let error = recipe(&steps.to_string(), r#""seed":null"#).charts();
+        let error = error.unwrap_err();
+        assert!(error.is_unsupported(), "{error}");
+        assert!(error.to_string().contains(message), "{error}");
+    }
+}
+
+#[test]
 fn a_declared_partition_keeps_its_request() {
     let facts = declaring(&[
         (&[4, 5, 6, 7], &[0, 1, 2, 3]),

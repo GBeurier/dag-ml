@@ -74,6 +74,14 @@ rep_to_sources | step | supported | Put the repetitions of a sample side by side
 rep_to_pp | step | supported | Put the repetitions of a sample side by side, each as a view of its source.
 auto_transfer_preproc | step | supported | Choose the steps that bring the test rows, of another instrument, close to the training rows. The host replaces it by these steps before the training.
 chart | step | supported | Draw, with a controller of the host.
+chart_2d | step | supported | Draw the spectra. Write the charts before the steps that change what they show.
+2d_chart | step | alias | Same as `chart_2d`.
+chart_3d | step | supported | Draw the spectra in three dimensions, by the target.
+3d_chart | step | alias | Same as `chart_3d`.
+fold_chart | step | supported | Draw the folds. `fold_` and the name of a metadata column gives its colours to the rows.
+chart_fold | step | alias | Same as `fold_chart`.
+y_chart | step | supported | Draw the target.
+chart_y | step | alias | Same as `y_chart`.
 step | step | supported | Hold a named step, with `name` beside it.
 kind | step | supported | The kind of a step in the canonical form.
 data_generation | step | plan | Create rows with a controller of the host.
@@ -201,6 +209,7 @@ mod tests {
         steps.retain(|name| !reserved.contains(name));
         // The host reads this one, as Core does with the numbers of Methods.
         steps.insert("auto_transfer_preproc");
+        steps.extend(super::super::chart_steps::CHARTS.map(|(word, _)| word));
         assert_eq!(names("step"), steps);
         let mut component = set(&COMPAT_PLAIN_OPERATOR_KEYS);
         component.insert("params");
