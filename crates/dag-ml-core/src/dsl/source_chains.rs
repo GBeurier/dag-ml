@@ -670,7 +670,7 @@ impl<'a> SourceChains<'a> {
                 let keys = Vec::from_iter(keys.into_iter().chain(labels));
                 refuse_unread_keys(options, &keys, path, "merge")?;
                 if options.contains_key("weights") {
-                    return refused("weights", "a merge of sources has no weights: write a step that multiplies the columns in the list of a source of the branch, or `source_weights` of a multimodal model");
+                    return refused("weights", "a merge of sources has no weights, and nirs4all 1.10 did not read them: remove `weights`, or write a step that multiplies the columns in the list of a source of the branch, or `source_weights` of a multimodal model");
                 }
                 if options.get(labels[1]).is_some_and(|keeps| keeps != true) {
                     return refused(labels[1], "the joined sources always keep their names");
