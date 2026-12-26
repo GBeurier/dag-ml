@@ -516,6 +516,18 @@ pub fn builtin_metric_registry() -> Result<MetricProviderRegistry> {
     Ok(registry)
 }
 
+/// Score with a built-in metric. The task and its result end here: no signature.
+pub(crate) fn evaluate_builtin_metric(
+    metric: RegressionMetricKind,
+    task: &MetricEvaluationTask,
+) -> Result<(f64, Vec<MetricEvaluationValue>)> {
+    task.validate_fields()?;
+    let values = BuiltinMetricProvider { metric }.evaluate_values(task)?;
+    let result = MetricEvaluationResult::unvalidated_for_task(task, values);
+    validate_result_coverage(&result, task)?;
+    Ok((result.reduce(task)?, result.values))
+}
+
 struct BuiltinMetricProvider {
     metric: RegressionMetricKind,
 }

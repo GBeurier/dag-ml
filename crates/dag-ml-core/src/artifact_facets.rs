@@ -1284,11 +1284,8 @@ fn predictor_matches_outcome(
     outcome: &TrainingOutcome,
     package: &PortablePredictorPackage,
 ) -> FacetResult<bool> {
-    // Both validators are always called, including when invoked independently
-    // of the public builder. No old archive builder/reader is used.
-    outcome.validate()?;
-    package.validate()?;
-    Ok(package.training_outcome == outcome.to_reference()?
+    // Both come from owner proofs: already validated, and immutable.
+    Ok(package.training_outcome == outcome.validated_reference()?
         && package.execution_bundle == outcome.execution_bundle
         && package.effective_plan == outcome.effective_plan
         && package.template.graph == outcome.effective_plan.graph_plan.graph)
@@ -1582,11 +1579,6 @@ pub fn build_training_artifact_facets(
     outcome: &TrainingOutcome,
     package: &PortablePredictorPackage,
 ) -> FacetResult<ArtifactFacetExport> {
-    if !predictor_matches_outcome(outcome, package)? {
-        return Err(mismatch(
-            "package does not exactly cross-link current TrainingOutcome",
-        ));
-    }
     let outcome_proof = owner_object(FACET_TRAINING_OUTCOME, outcome.schema_version, outcome)?;
     let package_proof = owner_object(FACET_PREDICTOR_PACKAGE, package.schema_version, package)?;
     build_training_proofs(outcome_proof, package_proof)
