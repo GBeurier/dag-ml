@@ -158,6 +158,10 @@ once for the final model. `tuning` beside `dsl` searches once, on the outer fold
   order. With declared folds, the inner folds are the other declared folds without the
   rows outside the scope, so at least three folds are needed. Without a split, two
   inner folds alternate.
+- Any model that reads features can have a search, also in a branch. A model below a stack is
+  fitted inside the training rows of each outer fold too, and each of these fits has its own
+  search, on its own training rows. Two declared folds are left there, so a stack needs four
+  declared folds, a splitter, or `approach: single`.
 - The search of the final model uses all the training rows and the outer folds. A final
   model that learns from the training rows of one holdout fold takes the parameters of
   this fold.

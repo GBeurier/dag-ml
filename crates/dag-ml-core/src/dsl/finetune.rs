@@ -3,19 +3,22 @@
 
 use super::training_request::{
     default_metric, for_each_operator, read_metric, refuse, unsupported, whole_numbers,
+    OperatorParts,
 };
 use super::*;
 
 use crate::error::TrainingRecipeRefusal;
+use crate::estimator_role::ESTIMATOR_METHOD_PARAM;
 use crate::metrics::RegressionMetricKind;
-use crate::runtime::HostHpoFoldReduction;
+use crate::runtime::{HostHpoFoldReduction, NESTED_STACKING_EXECUTION_METADATA_KEY as STACKING};
 use crate::split::given_scope_folds;
 use crate::training::PredictionKind;
 
 /// Node metadata key of a model whose parameters are searched in each scope.
-/// The graph signs it.
+/// The graph signs it. A pipeline that is lowered has the place of the search there.
 const FINETUNE_METADATA_KEY: &str = "dsl_finetune_params";
 const KEY: &str = "finetune_params";
+const OWN_FOLDS: &str = "the search uses the folds of the recipe; remove `inner_cv`";
 
 /// The options of a search in each scope: those of `tuning`, with the rule that
 /// joins the scores of the inner folds.
@@ -118,27 +121,24 @@ impl DslFinetuneOptions {
         (self.approach == DslFinetuneApproach::Single).then_some(seed)
     }
 
-    /// Take the search out of a raw pipeline, with the path of its step.
+    /// Take the searches out of a raw pipeline, each with the path of its step. The step keeps
+    /// the place of its search, so a copy of the step has the same search.
     pub(super) fn take(
         raw: &mut serde_json::Value,
         path: &str,
         task: TrainingTask,
-    ) -> Result<Option<(String, Self)>> {
+    ) -> Result<Vec<(String, Self)>> {
         let mut found = Vec::new();
         let root = match raw.is_array() {
             true => format!("{path}.pipeline"),
             false => path.to_string(),
         };
         take_options(raw, &root, &mut found)?;
-        match found.len() {
-            0 => Ok(None),
-            1 => {
-                let (path, value) = found.remove(0);
-                let options = Self::read(value, &path, task)?;
-                Ok(Some((path, options)))
-            }
-            _ => Err(refuse_position(&found[0].0)),
-        }
+        let read = |(path, value): (String, _)| {
+            let options = Self::read(value, &path, task)?;
+            Ok((path, options))
+        };
+        found.into_iter().map(read).collect()
     }
 
     fn read(value: serde_json::Value, path: &str, task: TrainingTask) -> Result<Self> {
@@ -242,25 +242,6 @@ impl DslFinetuneOptions {
         })
     }
 
-    /// Check the place of the search, and write the parameters with one value in the one
-    /// model, which ends the pipeline.
-    pub(super) fn attach(&self, spec: &mut PipelineDslSpec, path: &str) -> Result<()> {
-        let mut models = 0;
-        for_each_operator(&mut spec.steps, path, &mut |_, kind, _| {
-            models += usize::from(kind == NodeKind::Model);
-            Ok(())
-        })?;
-        let inner_cv = spec.inner_cv.is_some();
-        let model = last_model(&mut spec.steps).filter(|_| models == 1);
-        let model = model.ok_or_else(|| refuse_position(path))?;
-        if inner_cv || model.inner_cv.is_some() {
-            let detail = "the search uses the folds of the recipe; remove `inner_cv`";
-            return Err(refuse_finetune(path, detail));
-        }
-        model.params.extend(self.fixed.clone());
-        Ok(())
-    }
-
     /// The options as the graph signs them. The owner of the operator has written the
     /// values of its parameters; the other numbers have one form in every language.
     fn signed_value(&self) -> Result<serde_json::Value> {
@@ -276,38 +257,93 @@ impl DslFinetuneOptions {
         Ok(options)
     }
 
-    /// The model has each searched parameter, with the default of its owner. Write the
+    /// The model of `step` has each searched parameter, with the default of its owner. Write the
     /// search in the metadata of the model.
-    pub(super) fn admit_parameters(&self, spec: &mut PipelineDslSpec, path: &str) -> Result<()> {
-        let model = last_model(&mut spec.steps).ok_or_else(|| refuse_position(path))?;
+    fn admit_parameters(&self, step: OperatorParts<'_>, path: &str) -> Result<()> {
         let mut names = self.trial_params.keys();
-        if let Some(name) = names.find(|name| !has_parameter(&model.params, name)) {
+        if let Some(name) = names.find(|name| !has_parameter(step.params, name)) {
             let detail = format!("`{name}`: the model has no parameter with this name");
             return Err(refuse_finetune(path, detail));
         }
-        let options = self.signed_value()?;
-        model.metadata.insert(FINETUNE_METADATA_KEY.into(), options);
-        let admitted = self.search.admit_structures([spec]);
-        admitted.map_err(at_step(path))
+        let mut searched = self.search.space.keys().map(|path| searched_name(path));
+        let unread =
+            |name: &&str| *name != ESTIMATOR_METHOD_PARAM && !has_parameter(step.params, name);
+        if let Some(name) = searched.find(unread) {
+            let detail = format!("`{name}`: no model of the recipe has this parameter");
+            return Err(refuse_finetune(path, detail));
+        }
+        if let Some(metadata) = step.metadata {
+            metadata.insert(FINETUNE_METADATA_KEY.into(), self.signed_value()?);
+        }
+        Ok(())
     }
 
-    /// The first model of `graph` with a search, and its options.
-    pub(crate) fn of_graph(graph: &GraphSpec) -> Result<Option<(&NodeId, Self)>> {
-        let mut nodes = graph.nodes.iter();
-        let found =
-            nodes.find_map(|node| Some((&node.id, node.metadata.get(FINETUNE_METADATA_KEY)?)));
+    /// The models of `graph` with a search, and the options of each.
+    pub(crate) fn of_graph(graph: &GraphSpec) -> Result<Vec<(&NodeId, Self)>> {
+        let found = graph.nodes.iter().filter_map(|node| {
+            let options = node.metadata.get(FINETUNE_METADATA_KEY)?;
+            Some((&node.id, options))
+        });
         found
             .map(|(node, options)| Ok((node, serde_json::from_value(options.clone())?)))
-            .transpose()
+            .collect()
     }
 }
 
-fn refuse_position(path: &str) -> DagMlError {
-    unsupported(
-        path,
-        KEY,
-        "a search inside each fold needs one model at the end of the recipe",
-    )
+/// The searches of one pipeline, each with the path of its step.
+pub(super) type Finetunes = [(String, DslFinetuneOptions)];
+
+/// The place in [`Finetunes`] of the search of a step.
+pub(super) fn search_of(
+    kind: &NodeKind,
+    metadata: Option<&BTreeMap<String, serde_json::Value>>,
+) -> Option<usize> {
+    let place = metadata.filter(|_| *kind == NodeKind::Model)?;
+    Some(place.get(FINETUNE_METADATA_KEY)?.as_u64()? as usize)
+}
+
+/// Check the place of each search, and write the parameters with one value in its models.
+pub(super) fn attach(found: &Finetunes, spec: &mut PipelineDslSpec, path: &str) -> Result<()> {
+    if found.is_empty() {
+        return Ok(());
+    }
+    let inner_cv = spec.inner_cv.is_some();
+    for_each_operator(&mut spec.steps, path, &mut |_, kind, step| {
+        let metadata = step.metadata.as_deref();
+        let Some(place) = search_of(&kind, metadata) else {
+            return Ok(());
+        };
+        let (path, options) = &found[place];
+        let detail = if metadata.is_some_and(|marks| marks.contains_key(STACKING)) {
+            "the model reads the predictions of other models: search the parameters of these \
+             models, or write those of this one"
+        } else if inner_cv {
+            OWN_FOLDS
+        } else {
+            step.params.extend(options.fixed.clone());
+            return Ok(());
+        };
+        Err(refuse_finetune(path, detail))
+    })
+}
+
+/// Write each search in the metadata of its models, once the host has admitted their
+/// parameters.
+pub(super) fn admit_searches(
+    found: &Finetunes,
+    spec: &mut PipelineDslSpec,
+    path: &str,
+) -> Result<()> {
+    for_each_operator(&mut spec.steps, path, &mut |_, kind, step| match search_of(
+        &kind,
+        step.metadata.as_deref(),
+    ) {
+        None => Ok(()),
+        Some(place) => {
+            let (path, options) = &found[place];
+            options.admit_parameters(step, path)
+        }
+    })
 }
 
 /// Move each `finetune_params` of a model step into `found`.
@@ -327,11 +363,22 @@ fn take_options(
                 fields.remove(KEY);
             } else if fields.contains_key(KEY) {
                 let kind = fields.get("kind").and_then(serde_json::Value::as_str);
-                let model = fields.contains_key("model")
-                    || fields.contains_key("residual")
-                    || kind.is_some_and(|kind| kind.ends_with("model"));
-                if !model {
+                if fields.contains_key("residual") || kind == Some("merge_model") {
+                    let detail = "a residual model, or a model that reads the predictions of \
+                                  other models, has no search: write its parameters";
+                    return Err(refuse_finetune(path, detail));
+                }
+                if !(fields.contains_key("model") || kind == Some("model")) {
                     return Err(refuse_finetune(path, "a search changes parameters of the model; write the settings of another step as choices of `_or_`"));
+                }
+                if fields.get("inner_cv").is_some_and(|folds| !folds.is_null()) {
+                    return Err(refuse_finetune(path, OWN_FOLDS));
+                }
+                let metadata = fields
+                    .entry("metadata")
+                    .or_insert_with(|| serde_json::json!({}));
+                if let serde_json::Value::Object(metadata) = metadata {
+                    metadata.insert(FINETUNE_METADATA_KEY.into(), found.len().into());
                 }
                 found.extend(
                     fields
@@ -351,30 +398,24 @@ fn take_options(
     Ok(())
 }
 
-fn last_model(steps: &mut [PipelineDslStep]) -> Option<&mut PipelineDslOperatorStep> {
-    match steps.last_mut()? {
-        PipelineDslStep::Model(step) => Some(step),
-        PipelineDslStep::Sequential(step) => last_model(&mut step.steps),
-        _ => None,
-    }
-}
-
 /// Refuse given folds that leave no inner folds to a search, before any fit. The
 /// folds of a splitter are checked when it has made them.
 pub(super) fn refuse_unsearchable_folds(
     graph: &GraphSpec,
     split: Option<&SplitInvocation>,
 ) -> Result<()> {
-    let folds = split.and_then(|split| split.fold_set.as_ref());
-    let (Some((node, options)), Some(folds)) = (DslFinetuneOptions::of_graph(graph)?, folds) else {
+    let Some(folds) = split.and_then(|split| split.fold_set.as_ref()) else {
         return Ok(());
     };
-    if options.holdout().is_some() {
-        return Ok(());
+    for (node, options) in DslFinetuneOptions::of_graph(graph)? {
+        if options.holdout().is_some() {
+            continue;
+        }
+        folds.folds.iter().try_for_each(|outer| {
+            given_scope_folds(folds, outer)
+                .map(drop)
+                .map_err(|error| refuse_finetune(node.as_str(), refusal_detail(error)))
+        })?;
     }
-    folds.folds.iter().try_for_each(|outer| {
-        given_scope_folds(folds, outer)
-            .map(drop)
-            .map_err(|error| refuse_finetune(node.as_str(), refusal_detail(error)))
-    })
+    Ok(())
 }

@@ -289,6 +289,8 @@ pub struct RunContext {
     pub(crate) training_score_kinds: TrainingScoreKinds,
     /// The fold that gives its fitted model to the final fit of each such node.
     pub(crate) warm_start_folds: BTreeMap<NodeId, FoldId>,
+    /// The parameters that the search of a model chose for each fold that fits it.
+    searched: BTreeMap<(NodeId, FoldId), BTreeMap<String, serde_json::Value>>,
     pub(crate) target_domain_policy: Option<crate::target_domain::TargetDomainPolicy>,
     pub(crate) target_domain_folds: BTreeSet<FoldId>,
     executed_variants: BTreeSet<VariantId>,
@@ -552,10 +554,47 @@ impl RunContext {
         concerned.then(|| source.clone())
     }
 
+    /// Fit the folds with the winners of these searches.
+    pub(crate) fn use_searches<'a>(&mut self, searches: impl IntoIterator<Item = &'a FoldSearch>) {
+        let of_folds = searches.into_iter().filter_map(|search| {
+            let fold = search.fold_id.clone()?;
+            Some(((search.node_id.clone(), fold), search.params.clone()))
+        });
+        self.searched.extend(of_folds);
+    }
+
+    /// `plan` with the searched parameters of this fold, for the nodes that `runs` accepts.
+    /// None without a search.
+    fn plan_of_fold(
+        &self,
+        plan: &ExecutionPlan,
+        fold: &FoldId,
+        runs: impl Fn(&NodeId) -> bool,
+    ) -> Result<Option<ExecutionPlan>> {
+        let nodes = self.searched.keys().map(|(node, _)| node);
+        let nodes = nodes.filter(|node| plan.node_plans.contains_key(node) && runs(node));
+        let nodes = nodes.collect::<BTreeSet<_>>();
+        if nodes.is_empty() {
+            return Ok(None);
+        }
+        let mut plan = plan.clone();
+        for id in nodes {
+            let params = self.searched.get(&(id.clone(), fold.clone()));
+            let params = params.ok_or_else(|| {
+                DagMlError::RuntimeValidation(format!("`{id}` has no search for fold `{fold}`"))
+            })?;
+            let node = plan.node_plans.get_mut(id).expect("filtered above");
+            node.params.extend(params.clone());
+            node.params_fingerprint = stable_json_fingerprint(&node.params)?;
+        }
+        Ok(Some(plan))
+    }
+
     pub fn new(run_id: RunId, root_seed: Option<u64>) -> Self {
         Self {
             training_score_kinds: TrainingScoreKinds::default(),
             warm_start_folds: BTreeMap::new(),
+            searched: BTreeMap::new(),
             executed_variants: BTreeSet::new(),
             target_domain_policy: None,
             target_domain_folds: BTreeSet::new(),

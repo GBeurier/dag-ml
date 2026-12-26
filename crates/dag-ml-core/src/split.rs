@@ -435,21 +435,19 @@ fn holdout_folds(relations: &SampleRelationSet, rows: &[SampleId], seed: u32) ->
     })
 }
 
-/// The inner folds of the training rows of `outer`. No other row is in them, and
-/// groups, units and origins stay together. With `holdout`, one fold drawn with this
-/// seed.
+/// The inner folds of the training rows of `outer`, a fold of `folds`. No other row is in
+/// them, and groups, units and origins stay together. With `holdout`, one fold drawn with
+/// this seed.
 pub(crate) fn scope_folds(
     request: &TrainingRequest,
     relations: &SampleRelationSet,
-    outer: &FoldAssignment,
+    (folds, outer): (&FoldSet, &FoldAssignment),
     holdout: Option<u32>,
     data_provider: &dyn RuntimeDataProvider,
     controllers: &RuntimeControllerRegistry,
 ) -> Result<FoldSet> {
     let split = request.campaign.split_invocation.as_ref();
     let split = split.ok_or_else(|| invalid("the campaign has no split"))?;
-    let folds = split.fold_set.as_ref();
-    let folds = folds.ok_or_else(|| invalid("the campaign split has no folds"))?;
     let mut inner = if let Some(seed) = holdout {
         holdout_folds(relations, &outer.train_sample_ids, seed)?
     } else if split.split_record.is_some() {
@@ -464,6 +462,12 @@ pub(crate) fn scope_folds(
             ))
         })?
         .1
+    } else if split
+        .fold_set
+        .as_ref()
+        .is_some_and(|set| set.id == ALTERNATING_SPLIT_ID)
+    {
+        alternating_folds(&outer.train_sample_ids, &folds.sample_groups)?
     } else {
         given_scope_folds(folds, outer)?
     };

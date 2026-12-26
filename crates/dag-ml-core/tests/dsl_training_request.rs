@@ -6893,6 +6893,100 @@ fn each_fold_and_the_final_model_have_the_winner_of_their_own_search() {
     assert!(other.validate().is_err());
 }
 
+/// The base of a stack is fitted inside the training rows of each outer fold too. Each of
+/// these fits has the winner of a search on its own training rows.
+#[test]
+fn each_fit_of_a_model_below_a_stack_has_its_own_search() {
+    let tuned = format!(
+        r#"{{"model": {{"class": "toy:ridge", "params": {{"feature": 1, "alpha": 1.0}}}}, {}}}"#,
+        finetune(&ALPHAS, "")
+    );
+    let facts = facts();
+    for (split, fits) in [
+        (r#"{"split": "toy:blocks", "params": {"block": 2}},"#, 8),
+        ("", 6),
+    ] {
+        let dsl = format!(
+            r#"[{split} {{"branch": [["toy:scale", {tuned}], ["toy:ridge"]]}}, {{"merge": "predictions"}}, {{"model": {{"class": "toy:stack_mean", "params": {{"column": 1}}}}}}]"#
+        );
+        let run = try_finetune(&dsl, &facts, &ALPHAS, f64::INFINITY, &[], |_| {}).unwrap();
+        let searches = &run.outcome.fold_searches;
+        let calls = run.lab.fits.lock().unwrap();
+        // The rows of each fit of the model, outside the trials.
+        let found = searches.iter().map(|search| (&search.fold_id, search));
+        let found = found.collect::<BTreeMap<_, _>>();
+        assert_eq!(found.len(), searches.len());
+        assert!(found.len() >= fits, "{} searches", found.len());
+        let rows_of = |fold: &Option<FoldId>| {
+            let mut own = calls.iter().filter(|call| call.2 == *fold);
+            own.next()
+                .map(|call| call.3.iter().collect::<BTreeSet<_>>())
+        };
+        for (fold, search) in &found {
+            let rows = rows_of(fold).expect("the scope of a search fits the model");
+            let name = fold.as_ref().map_or("refit", |fold| fold.as_str());
+            let mut trials = 0;
+            for (_, _, trial, inside) in calls.iter() {
+                let scope = trial
+                    .as_ref()
+                    .and_then(|trial| trial.as_str().rsplit_once(".inner."));
+                if scope.is_some_and(|(scope, _)| scope == name) && fold != &trial {
+                    trials += 1;
+                    assert!(inside.iter().all(|row| rows.contains(row)), "{name}");
+                }
+            }
+            assert!(trials >= ALPHAS.len(), "{name}: {trials}");
+            let scores = search.trials.iter().map(|trial| trial.score.unwrap());
+            let best = scores.clone().fold(f64::INFINITY, f64::min);
+            let winner = ALPHAS[scores.clone().position(|score| score == best).unwrap()];
+            assert_eq!(search.params["alpha"], json!(winner));
+        }
+        let scores = searches
+            .iter()
+            .map(|search| search.trials[0].score.unwrap().to_bits());
+        assert!(scores.collect::<BTreeSet<_>>().len() > searches.len() / 2);
+    }
+}
+
+/// A model with a search beside another one is a candidate like the others.
+#[test]
+fn a_search_need_not_be_that_of_the_last_model() {
+    let ridge = |alpha: f64| {
+        format!(r#"{{"class": "toy:ridge", "params": {{"feature": 1, "alpha": {alpha:?}}}}}"#)
+    };
+    let search = finetune(&ALPHAS, "");
+    let facts = three_folds();
+    let train = |steps: String| {
+        let run = try_finetune(&steps, &facts, &ALPHAS, f64::INFINITY, &[], |_| {});
+        run.unwrap()
+    };
+    let alone = train(format!(r#"[{{"model": {}, {search}}}]"#, ridge(1.0)));
+    let fixed = train(format!(r#"[{{"model": {}}}]"#, ridge(100.0)));
+    let steps = [
+        format!(
+            r#"[{{"model": {}, {search}}}, {{"model": {}}}]"#,
+            ridge(1.0),
+            ridge(100.0)
+        ),
+        format!(
+            r#"[{{"branch": [[{{"model": {}, {search}}}], [{{"model": {}}}]]}}]"#,
+            ridge(1.0),
+            ridge(100.0)
+        ),
+    ];
+    for steps in steps {
+        let both = train(steps);
+        assert_eq!(both.oof(0), alone.oof(0));
+        assert_eq!(both.oof(1), fixed.oof(0));
+        let searches = |run: &Run| {
+            let searches = run.outcome.fold_searches.iter();
+            let searches = searches.map(|one| (one.fold_id.clone(), one.params.clone(), one.score));
+            searches.collect::<Vec<_>>()
+        };
+        assert_eq!(searches(&both), searches(&alone));
+    }
+}
+
 #[test]
 fn a_choice_holds_a_model_with_a_search_and_a_model_without_one() {
     let dsl = format!(
@@ -7205,21 +7299,32 @@ fn a_search_in_each_fold_that_cannot_run_is_refused_before_any_fit() {
         "write the settings of another step as choices of `_or_`",
     );
     let ridge = r#"{"class": "toy:ridge", "params": {"alpha": 1.0}}"#;
-    let position = "a search inside each fold needs one model at the end of the recipe";
-    for steps in [
-        format!(
-            r#"{{"branch": [["toy:ridge"], [{{"model": {ridge}, {search}}}]]}}, {{"merge": "predictions"}}, {{"model": "toy:stack_mean"}}"#
+    for (steps, reason) in [
+        // The base also fits inside each fold, where one other fold is left.
+        (
+            format!(
+                r#"{{"branch": [["toy:ridge"], [{{"model": {ridge}, {search}}}]]}}, {{"merge": "predictions"}}, {{"model": "toy:stack_mean"}}"#
+            ),
+            "leaves one declared fold to search on",
         ),
-        format!(
-            r#"{{"branch": [["toy:ridge"], [{{"model": {ridge}}}]]}}, {{"merge": "predictions"}}, {{"model": "toy:stack_mean", {search}}}"#
+        (
+            format!(
+                r#"{{"branch": [["toy:ridge"], [{{"model": {ridge}}}]]}}, {{"merge": "predictions"}}, {{"model": "toy:stack_mean", {search}}}"#
+            ),
+            "the model reads the predictions of other models",
         ),
-        format!(r#"{{"model": {ridge}, {search}}}, {{"model": {ridge}, {search}}}"#),
-        format!(r#"{{"residual": {{"base": {ridge}, "learner": {ridge}}}, {search}}}"#),
-        format!(
-            r#"{{"residual": {{"base": {ridge}, "learner": {{"model": {ridge}, {search}}}}}}}"#
+        (
+            format!(r#"{{"residual": {{"base": {ridge}, "learner": {ridge}}}, {search}}}"#),
+            "a residual model, or a model that reads the predictions of other models",
+        ),
+        (
+            format!(
+                r#"{{"residual": {{"base": {ridge}, "learner": {{"model": {ridge}, {search}}}}}}}"#
+            ),
+            "a recipe with a residual model has no search",
         ),
     ] {
-        refused(&format!("[{steps}]"), &three_folds(), position);
+        refused(&format!("[{steps}]"), &three_folds(), reason);
     }
     let nested = r#""inner_cv": {"kind": "kfold", "n_splits": 2, "shuffle": false, "seed": null}"#;
     refused(

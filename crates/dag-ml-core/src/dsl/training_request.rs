@@ -6,7 +6,7 @@
 //! request. A construct that the route cannot carry into the request is refused.
 
 use super::declared_validation::folds_under_a_splitter;
-use super::finetune::refuse_unsearchable_folds;
+use super::finetune::{admit_searches, attach, refuse_unsearchable_folds, search_of};
 use super::group_choices::{choose_in_each_group, many_variants};
 use super::source_chains::{own_source, steps_of_one_source, SourceChains};
 use super::split_groups::GROUP_KEYS;
@@ -534,7 +534,7 @@ pub fn compile_training_request(
         Ok(())
     };
     let request = compile_training_request_with(recipe, manifests, data, admit)?;
-    if let Some((node, _)) = DslFinetuneOptions::of_graph(&request.graph)? {
+    if let Some((node, _)) = DslFinetuneOptions::of_graph(&request.graph)?.first() {
         return Err(refuse_finetune(
             node.as_str(),
             "the search needs a host with an optimiser",
@@ -987,7 +987,7 @@ fn lower_survivor(
 ) -> Result<Vec<PipelineDslSpec>> {
     let mut raw = serde_json::to_value(value)?;
     let mut finetune = DslFinetuneOptions::take(&mut raw, path, data.task)?;
-    if let Some((path, _)) = finetune.as_ref().filter(|_| tuning.is_some()) {
+    if let Some((path, _)) = finetune.first().filter(|_| tuning.is_some()) {
         let detail = "write one search: `tuning` or `finetune_params`";
         return Err(refuse_finetune(path, detail));
     }
@@ -1117,6 +1117,11 @@ fn lower_survivor(
             return Err(refusal(path, "residual", detail));
         }
         let partition = serde_json::json!("final_and_test");
+        if let Some((path, _)) = finetune.first() {
+            let detail = "a recipe with a residual model has no search; write the parameters of \
+                          the model";
+            return Err(unsupported(path, "finetune_params", detail));
+        }
         let metadata = &mut learner.metadata;
         metadata.insert("refit_prediction_partition".into(), partition);
         if !has_inner_cv && learner.inner_cv.is_none() {
@@ -1129,8 +1134,8 @@ fn lower_survivor(
         has_group_models = true;
         let refusals = [
             (
-                tuning.is_some() || finetune.is_some(),
-                "one model for each group has no search; write the parameters of the model",
+                tuning.is_some(),
+                "the models of the groups have no common search; write `finetune_params` in the model",
             ),
             (
                 !prefix_is_plain,
@@ -1152,9 +1157,7 @@ fn lower_survivor(
     let finals = stack.finals().filter(|_| !has_group_models);
     refuse_unsupported_steps(&spec.steps, path)?;
     refuse_other_groups(&spec.steps, data, path)?;
-    if let Some((path, finetune)) = &finetune {
-        finetune.attach(&mut spec, path)?;
-    }
+    attach(&finetune, &mut spec, path)?;
     if let Some(split) = &mut spec.split_invocation {
         let grouped = GROUP_KEYS.map(|key| split.params.remove(key));
         let grouped = grouped.iter().flatten().any(|column| !column.is_null());
@@ -1200,12 +1203,13 @@ fn lower_survivor(
     };
     for spec in &mut specs {
         let mut tuning = tuning.cloned();
-        let (mut search, mut trial_params) = match &mut finetune {
-            Some((_, finetune)) => (Some(&mut finetune.search), Some(&mut finetune.trial_params)),
-            None => (tuning.as_mut(), None),
-        };
         for_each_operator(&mut spec.steps, path, &mut |path, kind, mut step| {
             let mut searched = Vec::new();
+            let own = search_of(&kind, step.metadata.as_deref());
+            let (mut search, mut trial_params) = match own.map(|place| &mut finetune[place].1) {
+                Some(own) => (Some(&mut own.search), Some(&mut own.trial_params)),
+                None => (tuning.as_mut(), None),
+            };
             let space = search.iter_mut().flat_map(|search| &mut search.space);
             for (path, values) in space {
                 let metadata = step.metadata.as_deref();
@@ -1239,11 +1243,9 @@ fn lower_survivor(
                 source,
             })
         })?;
-        if let Some((path, finetune)) = &finetune {
-            finetune.admit_parameters(spec, path)?;
-        }
+        admit_searches(&finetune, spec, path)?;
         for_each_operator(&mut spec.steps, path, &mut |path, _, step| {
-            if finetune.is_some() && step.metadata.as_deref().is_some_and(has_warm_start) {
+            if !finetune.is_empty() && step.metadata.as_deref().is_some_and(has_warm_start) {
                 let detail = "`finetune_params` chooses other parameters in each fold, so the \
                     weights of a fold are not those of the final model: write `tuning`, which \
                     chooses once, or remove `warm_start`";

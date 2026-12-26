@@ -31,6 +31,14 @@ and the final model learns from every training sample.
 second splitter makes the folds of the others. Such a recipe was refused.
 `DslHostNeeds::compares` says whether a recipe has choices or a search.
 
+### `finetune_params` of any model
+
+A model with `finetune_params` can be in a branch, before another model, below a stack or a mean,
+or in a branch by metadata, and several models can have a search. A model below a stack is also
+fitted inside the training rows of each outer fold: each of these fits has its own search, on its
+own training rows. `FoldSearch::fold_id` can then name such an inner fold. The final model of a
+stack and a residual model have no search. Before, only one model at the end of a recipe had one.
+
 ### A model after any branch without models
 
 A model after an open branch is copied into each branch when no branch has a model of its own. The

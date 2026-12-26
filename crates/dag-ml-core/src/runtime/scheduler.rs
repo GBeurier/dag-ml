@@ -1461,61 +1461,17 @@ impl SequentialScheduler {
         }
         Ok(results)
     }
-
-    /// FIT_CV of one variant whose folds have the parameters of their own search.
-    pub(crate) fn execute_searched_fit_cv(
-        &self,
-        plan: &ExecutionPlan,
-        variant: &crate::generation::VariantPlan,
-        searches: &[FoldSearch],
-        controllers: &RuntimeControllerRegistry,
-        data_provider: &dyn RuntimeDataProvider,
-        ctx: &mut RunContext,
-    ) -> Result<Vec<NodeResult>> {
-        plan.validate()?;
-        admit_plan_fold_set(plan, data_provider)?;
-        ctx.configure_global_oof_aggregation(plan, data_provider)?;
-        let mut results = Vec::new();
-        for search in searches {
-            let node = plan.node_plans.get(&search.node_id).ok_or_else(|| {
-                DagMlError::RuntimeValidation("the searched model is absent from the plan".into())
-            })?;
-            results.extend(self.fit_fold_with_params(
-                plan,
-                (variant, VariantExecutionSpec::from_plan(variant)),
-                search.fold_id.clone(),
-                (&search.node_id, search.apply(&node.params)),
-                controllers,
-                data_provider,
-                ctx,
-            )?);
-        }
-        Ok(results)
-    }
-
     /// FIT_CV of one fold of the one variant of `plan`, whose folds do not depend on
-    /// each other. `search` has parameters of this fold only.
+    /// each other.
     pub(crate) fn execute_fit_cv_fold(
         &self,
         plan: &ExecutionPlan,
         fold_id: &FoldId,
-        search: Option<&FoldSearch>,
         controllers: &RuntimeControllerRegistry,
         data_provider: &dyn RuntimeDataProvider,
         ctx: &mut RunContext,
     ) -> Result<Vec<NodeResult>> {
         let variant = only_variant(plan)?;
-        if let Some(search) = search {
-            let searches = std::slice::from_ref(search);
-            return self.execute_searched_fit_cv(
-                plan,
-                variant,
-                searches,
-                controllers,
-                data_provider,
-                ctx,
-            );
-        }
         plan.validate()?;
         admit_plan_fold_set(plan, data_provider)?;
         ctx.configure_global_oof_aggregation(plan, data_provider)?;
@@ -2879,6 +2835,12 @@ impl SequentialScheduler {
         scope: PhaseScope,
         mut resources: PhaseScopeResources<'_>,
     ) -> Result<Vec<NodeResult>> {
+        let runs = |node: &NodeId| resources.node_filter.is_none_or(|some| some.contains(node));
+        let searched = match &scope.fold_id {
+            Some(fold) if scope.phase == Phase::FitCv => ctx.plan_of_fold(plan, fold, runs)?,
+            _ => None,
+        };
+        let plan = searched.as_ref().unwrap_or(plan);
         ctx.retain_controller_resources(controllers, scope.variant_id.as_ref())?;
         ctx.record_variant_scope(scope.variant_id.as_ref());
         if plan.campaign.aggregation_policy.grouping_key.is_some()
