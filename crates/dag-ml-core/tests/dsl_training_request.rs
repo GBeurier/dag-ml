@@ -116,6 +116,8 @@ struct Lab {
     tables: Mutex<Vec<Rows>>,
     fits: Mutex<Vec<FitCall>>,
     lines: Mutex<BTreeMap<String, Line>>,
+    /// The lines that wait for the final fit that starts from them.
+    starts: Mutex<BTreeMap<(NodeId, Option<VariantId>), Line>>,
     /// Flagged rows of the table that a tag node published, by handle.
     flagged: Mutex<BTreeMap<u64, BTreeSet<SampleId>>>,
     /// The mark that each node of a row branch takes, read from the graph.
@@ -543,7 +545,7 @@ impl RuntimeController for Operator {
                 let error = "ValueError: alpha is negative";
                 return Err(DagMlError::operator_failure("the model failed", error));
             }
-            let line = Line::fit_target(
+            let mut line = Line::fit_target(
                 &rows,
                 &fit,
                 &y,
@@ -552,6 +554,18 @@ impl RuntimeController for Operator {
                     .map_or(1, |value| value.as_u64().unwrap() as usize),
                 alpha,
             );
+            if let Some(source) = &task.warm_start_fold {
+                let key = (node.node_id.clone(), task.variant_id.clone());
+                let mut starts = self.lab.starts.lock().unwrap();
+                if task.phase == Phase::FitCv {
+                    assert_eq!(task.fold_id.as_ref(), Some(source));
+                    starts.insert(key, line);
+                } else {
+                    // Half of the way from the slope of the fold to its own slope.
+                    let start = starts.remove(&key).expect("the fold ran before");
+                    line.slope = (start.slope + line.slope) / 2.0;
+                }
+            }
             if task.phase == Phase::Refit {
                 self.lab
                     .lines
@@ -3184,6 +3198,29 @@ fn a_merge_of_classifiers_ranks_them_by_a_metric_of_their_probabilities() {
         let text = serde_json::to_string(&request.graph).unwrap();
         assert!(text.contains(&format!(r#""metric":"{metric}""#)), "{text}");
     }
+}
+
+#[test]
+fn a_weighted_mean_of_classifiers_counts_the_models_equally() {
+    let facts = classified(&THREE_PAIRS, THREE_CLASSES);
+    let request = |aggregate: &str| {
+        let dsl = json!([
+            {"branch": [["toy:ridge"], ["toy:scale", "toy:ridge"]]},
+            {"merge": {"predictions": [
+                {"branch": 0, "aggregate": aggregate},
+                {"branch": 1, "aggregate": aggregate}
+            ]}},
+            {"model": {"class": "toy:stack_mean", "params": {"column": 0}}}
+        ]);
+        declared(&dsl.to_string(), &facts).unwrap()
+    };
+    let (weighted, mean) = (request("weighted_mean"), request("mean"));
+    assert_eq!(weighted.graph, mean.graph);
+    assert!(notices(&mean).is_empty());
+    let [told] = &notices(&weighted)[..] else {
+        panic!("{:?}", notices(&weighted));
+    };
+    assert!(told.contains("counts the models equally"), "{told}");
 }
 
 #[test]
@@ -7341,6 +7378,73 @@ fn the_trials_and_the_final_model_can_have_their_own_parameters() {
         error.contains("the model has no parameter `gamma`"),
         "{error}"
     );
+}
+
+/// `warm_start_fold` names the fold whose fitted model gives its start to the final fit, also
+/// with workers and in a run that goes on from its checkpoint.
+#[test]
+fn the_final_model_starts_from_the_weights_of_the_named_fold() {
+    let ridge = |alpha: f64, refit: &str| {
+        format!(
+            r#"{{"model": {{"class": "toy:ridge", "params": {{"alpha": {alpha:?}, "feature": 1}}}},
+            "refit_params": {{{refit}}}}}"#
+        )
+    };
+    let start = r#""warm_start": true, "warm_start_fold": "fold1", "alpha": 3.0"#;
+    let run = |model: &str| {
+        let request = compile(&format!(
+            r#"[{{"split": "toy:blocks", "params": {{"block": 2}}}}, {model}]"#
+        ));
+        try_train(request.unwrap(), &facts())
+    };
+    let choices = [ridge(1.0, start), ridge(9.0, start)].join(", ");
+    let trained = run(&format!(r#"{{"_or_": [{choices}]}}"#)).unwrap();
+    let folds = materialized_folds(&trained.request);
+    let line = |rows: &[SampleId], alpha| Line::fit(&features(), rows, 1, alpha);
+    // The winner starts from its own model of the second fold.
+    let alpha = [1.0, 9.0][trained.selected_ordinal()];
+    let everyone = features().into_keys().collect::<Vec<_>>();
+    let mut expected = line(&everyone, 3.0);
+    expected.slope = (expected.slope + line(&folds[1].0, alpha).slope) / 2.0;
+    let lines = trained.lab.lines.lock().unwrap();
+    let last = lines.values().next().unwrap();
+    for row in features().values() {
+        assert_close(last.predict(row), expected.predict(row));
+    }
+    // The cross-validation is that of the model without the start.
+    let oof = expected_oof(&config(false, 1, alpha), &folds);
+    assert_same_oof(&trained.oof(trained.selected_ordinal()), &oof);
+
+    for name in ["best", "last", "fold_1", "fold9"] {
+        let error = run(&ridge(1.0, &start.replace("fold1", name)))
+            .err()
+            .unwrap();
+        let expected =
+            format!("there is no fold `{name}`; the folds are fold0, fold1, fold2, fold3");
+        assert!(error.to_string().contains(&expected), "{error}");
+    }
+    let stack = format!(
+        r#"[{{"branch": [[{}], ["toy:ridge"]]}}, {{"merge": "predictions"}}, {{"model": "toy:stack_mean"}}]"#,
+        ridge(1.0, start)
+    );
+    let error = try_train(compile(&stack).unwrap(), &facts()).err().unwrap();
+    let expected = "another model learns from the predictions of this model";
+    assert!(error.to_string().contains(expected), "{error}");
+    let search = ridge(1.0, start).replace(
+        r#""refit_params""#,
+        r#""finetune_params": {"sampler": "grid", "model_params": {"alpha": [1.0, 2.0]}}, "refit_params""#,
+    );
+    for (model, expected) in [
+        (ridge(1.0, r#""warm_start": true"#), "name it, as in"),
+        (
+            ridge(1.0, r#""warm_start_fold": "fold0""#),
+            "`warm_start_fold` needs `\"warm_start\": true`",
+        ),
+        (search, "write `tuning`, which chooses once"),
+    ] {
+        let error = compile(&format!("[{model}]")).unwrap_err().to_string();
+        assert!(error.contains(expected), "{error}");
+    }
 }
 
 #[test]

@@ -548,15 +548,8 @@ impl CompatDslLowerer {
                 {
                     return self.lower_target_steps(object, operator, path);
                 }
-                if let Some(operator) = object.get("tag") {
-                    return Ok(vec![PipelineDslStep::Tag(self.compat_operator_step(
-                        Some(object),
-                        "tag",
-                        operator,
-                        None,
-                        None,
-                        path,
-                    )?)]);
+                if object.contains_key("tag") {
+                    return self.lower_tag_steps(object, path);
                 }
                 if object.contains_key("exclude") {
                     return Ok(vec![PipelineDslStep::Exclude(

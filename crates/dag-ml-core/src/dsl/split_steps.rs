@@ -63,6 +63,8 @@ pub(super) fn write_split_steps(
             augmentation_policy: None,
             searched: Vec::new(),
             split_after_steps: false,
+            warm_start: false,
+            source: None,
         })?;
         steps.push(OtherOperator {
             operator: step.operator.clone(),

@@ -31,7 +31,8 @@ const CLASSES: &str =
 const LABELS: &str = "a stack of classifiers reads class probabilities, because class numbers have no order; leave `proba: false` out";
 const NO_CLASSES: &str =
     "a regression has no class probabilities; leave `proba` out, and write `mean` for `proba_mean`";
-const WEIGHTED_CLASSES: &str = "a weighted mean of class probabilities does not run; write `mean`";
+const WEIGHTED_CLASSES: &str = "the weighted mean counts the models equally, because class \
+    probabilities have no validation score; write `mean` for the same result";
 const RESIDUAL: &str = "a stack cannot read a residual model";
 const MEAN_ENDS: &str = "the mean of the branches ends a recipe; for a model on the predictions, write `merge: predictions` before it";
 const MEAN_READS: &str = "a mean reads one model in each branch of a plain `branch`, without another model before it, and no other data; put `exclude` before the branch";
@@ -71,6 +72,8 @@ pub(super) struct StackLowering<'a> {
     /// The models of a branch that its merge does not choose, with what the user must know
     /// about each one. They train nothing.
     left_out: BTreeMap<NodeId, String>,
+    /// What the user must know about the choices of the merges.
+    told: Vec<String>,
 }
 
 impl<'a> StackLowering<'a> {
@@ -83,6 +86,7 @@ impl<'a> StackLowering<'a> {
             closed: false,
             sources: BTreeMap::new(),
             left_out: BTreeMap::new(),
+            told: Vec::new(),
         }
     }
 
@@ -290,7 +294,7 @@ impl<'a> StackLowering<'a> {
 
     /// What the user must know about an unusual but valid choice.
     pub(super) fn notices(&self) -> impl Iterator<Item = String> + '_ {
-        self.left_out.values().cloned()
+        self.left_out.values().chain(&self.told).cloned()
     }
 
     fn unread(&self) -> impl Iterator<Item = &StackModel<'a>> {
@@ -328,6 +332,10 @@ impl<'a> StackLowering<'a> {
         let offered = offered.collect::<Vec<_>>();
         let mut chosen = BTreeSet::new();
         for selector in &mut step.selectors {
+            if classifies && selector.aggregate.as_deref() == Some("weighted_mean") {
+                selector.aggregate = Some("mean".into());
+                self.told.push(format!("{path}: {WEIGHTED_CLASSES}"));
+            }
             complete_selector(selector, classifies, path)?;
             let models = self.selected(selector, &offered);
             if models.is_empty() {
@@ -430,7 +438,6 @@ fn complete_selector(
     let output = output.as_ref().and_then(|output| output.as_str());
     match (classifies, output, selector.aggregate.as_deref()) {
         (true, Some("label"), _) => return refused("proba", LABELS),
-        (true, _, Some("weighted_mean")) => return refused("aggregate", WEIGHTED_CLASSES),
         (true, _, Some("mean")) => selector.aggregate = Some("proba_mean".into()),
         (false, Some("proba"), _) | (false, _, Some("proba_mean")) => {
             return refused("proba", NO_CLASSES);

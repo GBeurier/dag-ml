@@ -393,7 +393,8 @@ A training recipe reads these keys beside an operator. It refused them, or ignor
 `train_params`.
 
 - `train_params`: parameters of every fit of the model, over those of the operator.
-- `refit_params`: parameters of its final fit only.
+- `refit_params`: parameters of its final fit only. `"warm_start": true` with
+  `"warm_start_fold": "fold1"` starts this fit from the model that the fold learned.
 - `fit_inputs`: the same as `fit_inputs` in `params`.
 - `force_layout`: `2d` only, the table that every operator receives.
 - `group_by`, or `group`, beside `split`: the metadata columns of the groups that a fold
@@ -406,6 +407,30 @@ A training recipe reads these keys beside an operator. It refused them, or ignor
 The owner of a splitter now decides if it can come after other steps, with
 `DslOperatorBinding::split_after_steps`: a splitter that reads no features gives the same
 folds there.
+
+### Final model from the weights of a fold
+
+`"refit_params": {"warm_start": true, "warm_start_fold": "fold1"}` names one fold.
+`NodeTask::warm_start_fold` gives it to the FIT_CV task of this fold and to the REFIT task of
+the same model, and the controller carries the fitted state from one to the other.
+`DslOperatorBinding::warm_start` asks the owner to refuse an operator that cannot continue a fit.
+A fold that does not exist, a recipe without folds, a model of a stack that reads out-of-fold
+predictions, and `finetune_params` in each fold are refused, with what to write.
+
+### Values for each source
+
+`DslOperatorBinding::source` gives the position of the source that a step reads and the number of
+sources, so that its owner can read one value for each source.
+
+### Several tags in one step
+
+`{"tag": [filter, filter]}` and `{"tag": {"name": filter, "other": filter}}` are one step for each
+filter. Each one learns from the same rows, because a tag removes none.
+
+### Weighted mean of class probabilities
+
+`aggregate: weighted_mean` over classifiers counts the models equally, because class probabilities
+have no validation score, and a warning says it. It was refused.
 
 ### Test rows without a score
 

@@ -133,6 +133,7 @@ fn execute_ranks(
     projection.plan = materialize_request_parameter_patches(projection.plan, input.request, input.controllers)?;
     projection.validate()?;
     validate_native_training_options(input.request)?;
+    let warm_start_folds = crate::dsl::warm_start_folds(&projection.plan)?;
     crate::python_torch_profile::validate_torch_outputs(&projection.plan, input.request)?;
     if crate::python_torch_profile::has_torch_profile(&projection.plan)
         && (input.request.options.resources.cpu_threads != 1
@@ -276,6 +277,10 @@ fn execute_ranks(
         seed: input.request.options.seed,
         limits: &input.request.options.resources,
         kinds: crate::runtime::training_score_kinds(&input.request.graph, &projection.outputs),
+        warm_start_folds: match input.request.options.refit {
+            true => warm_start_folds,
+            false => BTreeMap::new(),
+        },
     };
     let mut select = |fit: &mut CandidateFit<'_>| {
         select_training_variants(&projection.plan, &input.run_id, input.request.options.seed,
@@ -546,6 +551,7 @@ fn complete_rank(
         ctx.training_score_kinds =
             crate::runtime::training_score_kinds(&input.request.graph, &projection.outputs);
         ctx.variant_id = Some(selected_variant_id.clone());
+        ctx.warm_start_folds = crate::dsl::warm_start_folds(&effective_plan)?;
         let results = if let Some(state) = &native_fold_hpo_state {
             SequentialScheduler.execute_fold_hpo_fit_cv(
                 &effective_plan,

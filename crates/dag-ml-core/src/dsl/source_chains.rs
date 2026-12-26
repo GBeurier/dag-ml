@@ -579,6 +579,28 @@ impl<'a> SourceChains<'a> {
     }
 }
 
+/// The position in `sources` of the one that a node with this metadata reads, with their number.
+pub(super) fn own_source(
+    sources: &[String],
+    metadata: Option<&BTreeMap<String, serde_json::Value>>,
+) -> Option<(usize, usize)> {
+    if sources.len() == 1 {
+        return Some((0, 1));
+    }
+    let read = metadata?.get(DSL_SOURCES_METADATA_KEY)?.as_array()?;
+    let [serde_json::Value::String(read)] = read.as_slice() else {
+        return None;
+    };
+    // A view has the name of its source before a slash.
+    let own = |name: &String| {
+        let rest = read.strip_prefix(name.as_str());
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    let found = sources.iter().enumerate().filter(|(_, name)| own(name));
+    let (index, _) = found.max_by_key(|(_, name)| name.len())?;
+    Some((index, sources.len()))
+}
+
 impl Chain {
     fn push(&mut self, step: PipelineDslStep) {
         let made = match &step {
