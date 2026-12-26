@@ -504,7 +504,17 @@ pub struct NumericMatrix {
 }
 
 impl NumericMatrix {
+    /// Check the dimensions and that every cell is a finite number.
     pub fn validate(&self, label: &str) -> Result<()> {
+        self.check(label, f64::is_finite, "a non-finite value")
+    }
+
+    /// Check a matrix of features, where NaN is a missing value.
+    pub fn validate_features(&self, label: &str) -> Result<()> {
+        self.check(label, |value| !value.is_infinite(), "an infinite value")
+    }
+
+    fn check(&self, label: &str, valid: impl Fn(f64) -> bool, found: &str) -> Result<()> {
         if self.rows == 0
             || self.cols == 0
             || self.rows.checked_mul(self.cols) != Some(self.values.len())
@@ -513,9 +523,9 @@ impl NumericMatrix {
                 "numeric view {label} matrix has invalid row-major dimensions"
             )));
         }
-        if self.values.iter().any(|value| !value.is_finite()) {
+        if self.values.iter().any(|value| !valid(*value)) {
             return Err(DagMlError::RuntimeValidation(format!(
-                "numeric view {label} matrix contains a non-finite value"
+                "numeric view {label} matrix contains {found}"
             )));
         }
         Ok(())
@@ -528,6 +538,7 @@ pub struct NumericView {
     /// Sample-major observed-target validity, absent means all cells observed.
     pub y_validity_masks: Option<Vec<Vec<bool>>>,
     pub sample_ids: Vec<SampleId>,
+    /// The features. NaN is a missing value.
     pub x: NumericMatrix,
     /// Targets are required for fitting/CV scoring, but deliberately absent
     /// for production PREDICT.  A predictor must never require labels merely
@@ -538,7 +549,7 @@ pub struct NumericView {
 
 impl NumericView {
     pub fn validate(&self, label: &str, require_targets: bool) -> Result<()> {
-        self.x.validate(&format!("{label}.x"))?;
+        self.x.validate_features(&format!("{label}.x"))?;
         if self.sample_ids.len() != self.x.rows {
             return Err(DagMlError::RuntimeValidation(format!(
                 "numeric view {label} rows do not match sample identities"
@@ -695,11 +706,12 @@ pub const NUMERIC_PREDICT_CONTENT_PROFILE: &str = "n4a-matrix-f64-le.v1";
 /// Compute the published X-only content identity for a numeric cohort.
 ///
 /// The preimage is the ASCII profile plus NUL, two little-endian `u64`
-/// dimensions and each finite IEEE-754 `f64` bit-pattern in row-major order.
+/// dimensions and each IEEE-754 `f64` bit-pattern in row-major order. A missing
+/// value is the quiet NaN `0x7ff8000000000000`.
 /// It deliberately does not include sample identities or targets: those have
 /// their own signed envelope/relation proofs.
 pub fn numeric_predict_feature_content_fingerprint(matrix: &NumericMatrix) -> Result<String> {
-    matrix.validate("PREDICT feature fingerprint")?;
+    matrix.validate_features("PREDICT feature fingerprint")?;
     let rows = u64::try_from(matrix.rows).map_err(|_| {
         DagMlError::RuntimeValidation(
             "portable numeric PREDICT matrix row count does not fit the content identity profile"
@@ -718,6 +730,7 @@ pub fn numeric_predict_feature_content_fingerprint(matrix: &NumericMatrix) -> Re
     hasher.update(rows.to_le_bytes());
     hasher.update(cols.to_le_bytes());
     for value in &matrix.values {
+        let value = if value.is_nan() { f64::NAN } else { *value };
         hasher.update(value.to_bits().to_le_bytes());
     }
     Ok(format!("{:x}", hasher.finalize()))
@@ -2983,6 +2996,33 @@ mod envelope_attested_provider_tests {
             fingerprint,
             "ca93722602866b81462d63044d1857ea9acb31ee9532e1a891dcb69a2fd41981"
         );
+    }
+
+    /// The expected text was computed with Python: `struct.pack("<QQ2d", 1, 2, 1.0, nan)`.
+    #[test]
+    fn a_missing_value_has_one_fingerprint_and_an_infinite_one_is_refused() {
+        let matrix = |cell| NumericMatrix {
+            values: vec![1.0, cell],
+            rows: 1,
+            cols: 2,
+        };
+        let expected = "75e333902ebe327dc2efc844d7daa4d528a870826d835fd95caee1f3c0440c47";
+        for nan in [f64::NAN, -f64::NAN] {
+            let found = numeric_predict_feature_content_fingerprint(&matrix(nan)).unwrap();
+            assert_eq!(found, expected);
+        }
+        let error = numeric_predict_feature_content_fingerprint(&matrix(f64::INFINITY));
+        assert!(error.unwrap_err().to_string().contains("infinite"));
+        let mut view = NumericView {
+            y_validity_masks: None,
+            sample_ids: vec![SampleId::new("sample:1").unwrap()],
+            x: matrix(f64::NAN),
+            y: Some(matrix(2.0)),
+            target_names: vec!["a".into(), "b".into()],
+        };
+        view.validate("rows", true).unwrap();
+        view.y = Some(matrix(f64::NAN));
+        assert!(view.validate("rows", true).is_err());
     }
 
     fn complete_envelope_with_target_free_fingerprint(

@@ -171,6 +171,13 @@ fn vocabulary_trigger_is_the_classification_member() {
         label_names: vec![json!(""), json!("named")],
     };
     valid.validate().unwrap();
+    // A classifier that saw one class predicts it.
+    let one = ClassVocabulary {
+        schema_version: 1,
+        class_labels: vec![0],
+        label_names: vec![json!(3)],
+    };
+    one.validate().unwrap();
     let mut malformed = valid;
     malformed.label_names[1] = json!(true);
     assert!(malformed.validate().is_err());

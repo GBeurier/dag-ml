@@ -116,7 +116,7 @@ pub(crate) const COMPAT_SELECTION_KEYS: [&str; 7] = [
 const COMPAT_STOCHASTIC_KEYS: [&str; 4] = ["_sample_", "count", "_seed_", "_weights_"];
 pub(crate) const COMPAT_COMMENT_KEYS: [&str; 3] = ["_comment", "comment", "description"];
 /// Wrapper keys read by every operator step besides its keyword and parameter aliases.
-pub(crate) const COMPAT_OPERATOR_STEP_KEYS: [&str; 18] = [
+pub(crate) const COMPAT_OPERATOR_STEP_KEYS: [&str; 20] = [
     "id",
     "params",
     "shape",
@@ -135,6 +135,8 @@ pub(crate) const COMPAT_OPERATOR_STEP_KEYS: [&str; 18] = [
     "fit_inputs",
     "refit_params",
     "force_layout",
+    MISSING_VALUE_KEYS[0],
+    MISSING_VALUE_KEYS[1],
 ];
 /// Keywords that each declare a step of their own.
 pub(crate) const COMPAT_STEP_KEYWORDS: [&str; 30] = [
@@ -399,11 +401,7 @@ pub(crate) fn model_sibling_params(
             // Options of a nirs4all model step.
             || matches!(
                 key,
-                "class"
-                    | "steps"
-                    | "fit_on_all"
-                    | "na_policy"
-                    | "fill_value"
+                "class" | "steps" | "fit_on_all"
             );
         has_model && !reserved
     })

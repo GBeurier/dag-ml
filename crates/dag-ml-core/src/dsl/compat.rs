@@ -2074,6 +2074,7 @@ impl CompatDslLowerer {
             }
             params.entry(key).or_insert(value);
         }
+        super::split_groups::take_split_options(&mut params, path)?;
         Ok(SplitInvocation {
             split_record: None,
             refit_scope: Default::default(),

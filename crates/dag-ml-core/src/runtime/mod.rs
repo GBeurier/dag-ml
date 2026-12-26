@@ -1634,7 +1634,12 @@ impl Comparison {
 }
 
 /// The sentence for the user when a `kind` of candidate failed.
-fn failure_warning(kind: &str, failures: &[String], total: usize, scored: usize) -> Option<String> {
+pub fn failure_warning(
+    kind: &str,
+    failures: &[String],
+    total: usize,
+    scored: usize,
+) -> Option<String> {
     (!failures.is_empty()).then(|| {
         format!(
             "{} of {total} {kind}s failed and {} not in the comparison: {}. The best {kind} is chosen among the {scored} that worked.",

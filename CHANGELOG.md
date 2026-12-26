@@ -24,6 +24,35 @@ cross-validation do not change. The bundle has the models that the rule reads, a
 have a `fold_id`, which the list of the state members of an archive repeats. `NodeTask` has
 `keep_fold_model` in FIT_CV when the controller must return its fitted state. A fit without folds
 refuses the key.
+### Missing values
+
+A cell of the features can be NaN, which is a missing value: numeric views, the rows of a
+prediction and their fingerprint accept it. An infinite value and a missing target stay refused.
+`na_policy: replace`, beside a `preprocessing` or a `model`, puts `fill_value` (default 0) in the
+place of each missing value that the step reads, in its fits and in its predictions. The node has
+it as `FILL_MISSING_PARAM`. It had no effect.
+
+### Options of a step
+
+`ignore_repetition`, beside `split`, is an option of the step and no parameter of its splitter. It
+has no effect, and a warning says so: the rows of one sample stay in one part of each fold.
+`variation_scope` of `sample_augmentation` is the one of each augmenter that does not write it.
+Both were refused. `force_layout: 2d` of a model is in the parameters of its node, for a network
+that would get its rows in another shape. `finetune_params` says what to write in the place of
+`sample`, `n_jobs`, `study_name` and `storage`. `class_vocabulary::valid_probability_row` is
+public: a host reads the probabilities of a classifier with the rule of the scores.
+
+### Copies in the dataset
+
+`TrainingDataFacts::copied_rows` says that the dataset has copies of some training rows. They are
+in no relation and in no fold, and the data provider adds them to each fit of the row that they
+copy.
+
+### One class in the training rows
+
+A classifier runs when its training rows have one class. It then predicts this class. It was
+refused, as a vocabulary needed two classes. The results read its only probability as the one of
+this class, and not as the one of the second class of two.
 
 ### Independent units that count once
 
@@ -35,6 +64,17 @@ that learns from the rows and has no `supports_sample_weights` is refused by its
 is a unit with two target values. The averages `avg` and `w_avg` over the folds have their
 scores by unit too, for the validation, training and test rows. `NativeResultsView` reads
 them with `attach_independent_units` and `show_unit_scores`.
+
+### Parameters of the models of a stack and of a search
+
+- `train_params` of the model above a stack, and of the learner of a residual model, now reach
+  it in the folds, in the inner folds and in the search. Before, only the final fit had them, so
+  the validation scores were those of another model.
+- A search with a condition (`when`) can choose other parameters in a fold than for the final
+  model. Such a run was refused with `training outcome lineage does not match node plan`.
+- Groups whose names are decimal numbers are ordered as numbers, as whole numbers are: `2.5`
+  comes before `10.0`. The folds of a splitter by groups are then those of scikit-learn.
+- `failure_warning` is public: a host that runs several recipes uses the same sentence.
 
 ### The validation that a dataset declares
 

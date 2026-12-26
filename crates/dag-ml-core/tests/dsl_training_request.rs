@@ -2822,6 +2822,12 @@ fn a_stack_reads_the_models_that_its_merge_chooses() {
     // More models than the branch has.
     let request = compile(&dsl(json!([{"branch": "b", "select": {"top_k": 9}}]), 0)).unwrap();
     assert!(notices(&request)[0].contains("the branch has fewer models: all are read"));
+
+    // Folds that would separate the rows of one sample.
+    let split = r#"[{"split": "toy:blocks", "params": {"block": 2}, "ignore_repetition": true}, {"model": "toy:ridge"}]"#;
+    let notice = notices(&compile(split).unwrap());
+    assert!(notice[0].contains("`ignore_repetition`: the option has no effect"));
+    assert_eq!(notice.len(), 1);
 }
 
 #[test]
@@ -5992,9 +5998,7 @@ fn a_residual_model_follows_a_feature_branch_and_sweeps_its_base() {
         .filter(|node| node.metadata.contains_key("residual_target_execution"))
         .collect::<Vec<_>>();
     assert_eq!(learners.len(), 3);
-    assert!(learners
-        .iter()
-        .all(|node| node.metadata["dsl_train_params"]["rounds"] == 5));
+    assert!(learners.iter().all(|node| node.params["rounds"] == 5));
     let alphas = of_kind(NodeKind::Model).into_iter().filter_map(|node| {
         let alpha = node.params.get("alpha")?;
         alpha.as_f64()
@@ -7050,7 +7054,7 @@ fn a_search_in_each_fold_that_cannot_run_is_refused_before_any_fit() {
         ),
         (
             format!(r#""engine": "n4m", "n_jobs": 2, {space}"#),
-            "`n_jobs` is not available here",
+            "`n_jobs`: write `n_jobs` in the options of the run",
         ),
         (
             format!(r#""engine": "n4m", "direction": "maximize", {space}"#),
@@ -7733,6 +7737,25 @@ fn the_parameters_beside_a_model_reach_its_fits() {
     );
 }
 
+/// The final model of a stack learns with them in the folds too.
+#[test]
+fn the_training_parameters_of_a_stack_reach_each_of_its_models() {
+    let dsl = r#"[
+        {"branch": [
+            [{"model": {"class": "toy:ridge", "params": {"alpha": 11}}, "train_params": {"alpha": 1}}],
+            [{"model": {"class": "toy:ridge", "params": {"alpha": 22}}, "train_params": {"alpha": 2}}]
+        ]},
+        {"merge": "predictions"},
+        {"model": {"class": "toy:ridge", "params": {"alpha": 33}}, "train_params": {"alpha": 3}}
+    ]"#;
+    let recipe = recipe(dsl, r#""seed":null"#);
+    let request = compile_training_request(&recipe, &manifests(), &facts()).unwrap();
+    let nodes = request.graph.nodes.iter();
+    let models = nodes.filter(|node| node.kind == NodeKind::Model);
+    let alphas = models.map(|node| node.params["alpha"].as_f64().unwrap());
+    assert_eq!(alphas.collect::<Vec<_>>(), [1.0, 2.0, 3.0]);
+}
+
 #[test]
 fn a_split_names_the_columns_of_its_groups() {
     let recipe_of = |options: &str| {
@@ -7771,4 +7794,22 @@ fn a_split_names_the_columns_of_its_groups() {
         let error = recipe_of(options).split_groups().unwrap_err().to_string();
         assert!(error.contains(message), "{error}");
     }
+}
+
+/// The view of a fit then has the copies of its rows. The other views never have them.
+#[test]
+fn the_views_of_the_training_take_the_copies_that_a_dataset_has() {
+    let dsl = recipe(r#"[{"model": "toy:ridge"}]"#, r#""seed":null"#);
+    let text = |copied_rows| {
+        let facts = TrainingDataFacts {
+            copied_rows,
+            ..facts()
+        };
+        let request = compile_training_request(&dsl, &manifests(), &facts).unwrap();
+        serde_json::to_string(&request).unwrap()
+    };
+    let (without, with) = (text(false), text(true));
+    assert!(!without.contains(r#""include_augmented_train":true"#));
+    assert!(with.contains(r#""include_augmented_train":true"#));
+    assert!(!with.contains(r#""include_augmented_validation":true"#));
 }
