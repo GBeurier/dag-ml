@@ -281,6 +281,11 @@ radius of the `coverage` (0.9), measures the intervals on `score_sample_ids`, an
 calibrator. The calibration rows are in no score of the results. `HostHpoSearchRequest::intervals`
 carries the objective.
 
+### Weights of the folds
+
+`diagnostics.fold_weights` of a training outcome (`FoldWeights`) gives the part of each fold in the
+`w_avg` predictions of the train and test rows. They sum to 1.
+
 ### Workers, stop and resume of a training
 
 `execute_ranked_training` takes a `TrainingSupport`. Its `workers` compute the folds of the

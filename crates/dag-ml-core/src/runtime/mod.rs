@@ -326,6 +326,8 @@ pub struct RunContext {
     pub oof_average_blocks: Vec<OofAverageBlock>,
     /// Fold-estimator held-out test averages, kept distinct from OOF validation averages.
     pub test_ensemble_blocks: Vec<OofAverageBlock>,
+    /// The part of each fold in the `w_avg` predictions of the blocks above.
+    pub fold_weights: Vec<crate::metrics::FoldWeights>,
     /// Descriptive in-sample CV fold ensembles; never selection evidence.
     pub train_ensemble_blocks: Vec<OofAverageBlock>,
     /// Declarative per-producer aggregation contracts that are applied only after every
@@ -624,6 +626,7 @@ impl RunContext {
             classification_probability_blocks: Vec::new(),
             oof_average_blocks: Vec::new(),
             test_ensemble_blocks: Vec::new(),
+            fold_weights: Vec::new(),
             train_ensemble_blocks: Vec::new(),
             global_oof_aggregation: BTreeMap::new(),
             validation_scoring_fold_ids: None,
@@ -981,6 +984,7 @@ impl RunContext {
         let outcome = self.with_unit_scores(outcome)?;
         self.score_collector.extend(outcome.reports);
         self.test_ensemble_blocks.extend(outcome.oof_averages);
+        self.fold_weights.extend(outcome.fold_weights);
         Ok(())
     }
 
@@ -1018,6 +1022,7 @@ impl RunContext {
         let outcome = self.with_unit_scores(outcome)?;
         self.score_collector.extend(outcome.reports);
         self.train_ensemble_blocks.extend(outcome.oof_averages);
+        self.fold_weights.extend(outcome.fold_weights);
         Ok(())
     }
 
