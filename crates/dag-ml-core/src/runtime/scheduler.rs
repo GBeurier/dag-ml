@@ -5948,8 +5948,8 @@ pub(crate) fn collect_input_handles(
                 branch_view_for_node.as_ref(),
                 &excluded_samples,
             )?;
-            // A holdout REFIT scope narrows the training universe to the
-            // holdout fold's training rows, in that fold's order (as FIT_CV
+            // The other REFIT scopes narrow the training universe, a holdout to
+            // the training rows of its fold, in that fold's order (as FIT_CV
             // and the REFIT OOF readers see them).
             if view.partition == DataRequestPartition::FullTrain
                 && resources.fold_set_override.is_none()
@@ -5957,7 +5957,7 @@ pub(crate) fn collect_input_handles(
                     .campaign
                     .split_invocation
                     .as_ref()
-                    .is_some_and(|split| split.refit_scope == crate::plan::RefitScope::HoldoutTrain)
+                    .is_some_and(|split| split.refit_scope != crate::plan::RefitScope::FullTrain)
             {
                 if let (Some(refit), Some(ids)) =
                     (plan.refit_sample_ids(), view.sample_ids.as_mut())

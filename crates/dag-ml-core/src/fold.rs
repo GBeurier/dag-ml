@@ -366,6 +366,13 @@ impl FoldSet {
         )
     }
 
+    /// The samples that some fold trains on or validates.
+    pub fn used_sample_ids(&self) -> BTreeSet<&SampleId> {
+        let folds = self.folds.iter();
+        let used = folds.flat_map(|fold| [&fold.train_sample_ids, &fold.validation_sample_ids]);
+        used.flatten().collect()
+    }
+
     fn validate_group_boundary(
         &self,
         fold: &FoldAssignment,

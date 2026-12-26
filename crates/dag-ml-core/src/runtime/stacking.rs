@@ -640,6 +640,8 @@ pub(crate) fn nested_stacking_campaign_plan_for_node(
                     "nested stacking meta node `{meta_node_id}` has no inner_cv policy"
                 ))
             })?;
+    let refit_rows = plan.refit_sample_ids();
+    let refit_rows = refit_rows.unwrap_or_else(|| fold_set.sample_ids.clone());
     let inner_spec = match requested_inner_cv {
         crate::fold::NestedCvSpec::CapacityKFold(requested) => {
             if kind != NestedMetaKind::Residual {
@@ -693,7 +695,7 @@ pub(crate) fn nested_stacking_campaign_plan_for_node(
             resolve_capacity_kfold(
                 requested,
                 fold_set,
-                plan.refit_sample_ids().unwrap_or(&fold_set.sample_ids),
+                &refit_rows,
                 &requirements,
             )?
         }
@@ -722,7 +724,6 @@ pub(crate) fn nested_stacking_campaign_plan_for_node(
         .find(|node| node.id == meta_node_id)
         .expect("validated meta node");
     let outer_or_inner = |rule: &serde_json::Value| rule == STACKING_REFIT_OUTER_OR_INNER_V1;
-    let refit_rows = plan.refit_sample_ids().unwrap_or(&fold_set.sample_ids);
     let held_out = || (fold_set.folds.iter()).flat_map(|fold| &fold.validation_sample_ids);
     let held_out_once = held_out().count() == refit_rows.len()
         && held_out().collect::<BTreeSet<_>>() == refit_rows.iter().collect();

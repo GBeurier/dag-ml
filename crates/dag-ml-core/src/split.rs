@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::generation::python_random::PythonRandom;
+use crate::plan::RefitScope;
 use crate::{
     data_binding_requirement_key, fold_set_fingerprint, tcv1_fingerprint_without,
     validate_inner_fold_set_within_outer, ControllerId, DagMlError, DataBinding, FoldAssignment,
@@ -189,7 +190,8 @@ fn split_binding(request: &TrainingRequest) -> Result<&DataBinding> {
 /// Run the campaign's split controller once and return the request with the
 /// materialized fold set and its receipt, re-fingerprinted. A request whose
 /// invocation names no controller, or already carries a fold set (declared or
-/// materialized), is returned unchanged.
+/// materialized), is returned unchanged. When the folds leave samples out, the final model
+/// does not learn from them either.
 ///
 /// The split universe is every attested training sample, in relation order. Many
 /// splitters depend on it: another order draws other folds from the same seed.
@@ -226,6 +228,11 @@ pub fn materialize_training_split(
         task_fingerprint: task.task_fingerprint,
         fold_set_fingerprint: fold_set_fingerprint(&fold_set)?,
     });
+    if split.refit_scope == RefitScope::FullTrain
+        && fold_set.used_sample_ids().len() < fold_set.sample_ids.len()
+    {
+        split.refit_scope = RefitScope::FoldRows;
+    }
     split.fold_set = Some(fold_set);
     materialized.request_fingerprint = materialized.compute_fingerprint()?;
     materialized.validate()?;
@@ -569,7 +576,7 @@ mod tests {
         let stored_result: SplitControllerResult =
             serde_json::from_value(stored["result"].clone()).unwrap();
         let mut holdout = invocation();
-        holdout.refit_scope = crate::plan::RefitScope::HoldoutTrain;
+        holdout.refit_scope = RefitScope::HoldoutTrain;
         let fold_set = fold_set_from_split_result(
             &stored_task,
             &stored_result,

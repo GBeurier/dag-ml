@@ -88,10 +88,11 @@ impl<'a, 'o> FoldSearches<'a, 'o> {
             .iter()
             .map(|outer| Ok((outer.fold_id.clone(), folds_of(outer)?)));
         let inner = inner.collect::<Result<_>>()?;
-        let last = folds.filter(|_| holdout.is_some()).map(|folds| {
+        let last = split.filter(|_| holdout.is_some());
+        let last = last.and_then(|split| split.refit_sample_ids()).map(|rows| {
             folds_of(&crate::FoldAssignment {
                 fold_id: FoldId::new("refit")?,
-                train_sample_ids: folds.sample_ids.clone(),
+                train_sample_ids: rows,
                 validation_sample_ids: Vec::new(),
                 metadata: BTreeMap::new(),
             })

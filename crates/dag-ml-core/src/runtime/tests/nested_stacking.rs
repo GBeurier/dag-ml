@@ -1173,7 +1173,7 @@ fn holdout_refit_readers_keep_holdout_rows_out_of_every_refit_fit() {
     }))
     .unwrap();
     let plan = residual_feature_plan(outer, true);
-    assert_eq!(plan.refit_sample_ids(), Some(train));
+    assert_eq!(plan.refit_sample_ids().as_deref(), Some(train));
 
     // Stacking reader: the partitioned REFIT folds cover the training rows only.
     let nested = nested_stacking_campaign_plan(&plan).unwrap().unwrap();

@@ -790,6 +790,13 @@ fn complete_rank(
             })
         })
         .collect();
+    let split = effective_plan.campaign.split_invocation.as_ref();
+    let split = split.filter(|split| split.refit_scope == crate::plan::RefitScope::FoldRows);
+    if let Some(folds) = split.and_then(|split| split.fold_set.as_ref()) {
+        let declared = folds.sample_ids.len();
+        let left_out = declared - folds.used_sample_ids().len();
+        warnings.push(format!("{left_out} of {declared} training rows are in no fold, so the final model does not learn from them either"));
+    }
     // A search before this training chose its one variant on the folds.
     let searched = effective_plan
         .campaign
