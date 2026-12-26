@@ -36,7 +36,10 @@ use crate::policy::{AugmentationPolicy, SplitUnit};
 use crate::relation::SampleRelationSet;
 use crate::selection::{MetricObjective, TRAINING_TIE_BREAK_KEY, TRAINING_TIE_BREAK_ORDINAL};
 use crate::split::{alternating_folds, SplitFoldIndices, ALTERNATING_SPLIT_ID};
-use crate::training::{TrainingDataIdentity, TrainingRequest, TRAINING_REQUEST_SCHEMA_VERSION};
+use crate::training::{
+    TrainingDataIdentity, TrainingRequest, GROUP_MODELS_METADATA_KEY,
+    TRAINING_REQUEST_SCHEMA_VERSION,
+};
 
 /// Schema tag of a [`DslTrainingRecipe`].
 pub const DSL_TRAINING_RECIPE_SCHEMA: &str = "dag-ml.pipeline-dsl.v1";
@@ -729,6 +732,7 @@ pub fn compile_training_request_with_charts(
         notices.extend(folds_under_a_splitter(data.declared_folds.len()));
     }
     campaign.split_invocation = Some(split_invocation(
+        &compiled.graph,
         spec.split_invocation.as_ref(),
         &campaign.leakage_policy,
         dependent,
@@ -1175,7 +1179,7 @@ fn lower_survivor(
         if let Some((_, detail)) = refusals.into_iter().find(|(refused, _)| *refused) {
             return Err(unsupported(path, &column, detail));
         }
-        let key = crate::training::GROUP_MODELS_METADATA_KEY;
+        let key = GROUP_MODELS_METADATA_KEY;
         let partition = serde_json::json!("final_and_test");
         let partition = ("refit_prediction_partition".into(), partition);
         let marks = [partition, (key.into(), column.into())];
@@ -1938,8 +1942,10 @@ fn keep_blocks_together(policy: &mut LeakageUnitPolicy, relations: &SampleRelati
 
 /// The campaign split: the DSL split, else the declared folds, else two folds that
 /// alternate over the relations, the order that a split controller receives. The samples of one
-/// group, unit or origin stay in one fold.
+/// group, unit or origin stay in one fold. With one model for each group of a branch, the two
+/// folds alternate inside each of these groups, which so has training rows in both.
 fn split_invocation(
+    graph: &GraphSpec,
     declared: Option<&SplitInvocation>,
     policy: &LeakageUnitPolicy,
     dependent: bool,
@@ -1961,8 +1967,20 @@ fn split_invocation(
             declared_fold_set(sample_ids, dependent, data)?,
         )
     } else {
-        let records = data.relations.records.iter();
+        let mut records = data.relations.records.iter().collect::<Vec<_>>();
+        let columns = graph.nodes.iter().filter_map(|node| {
+            let column = node.metadata.get(GROUP_MODELS_METADATA_KEY)?;
+            column.as_str()
+        });
+        let columns = columns.collect::<BTreeSet<_>>();
+        if !columns.is_empty() {
+            records.sort_by_cached_key(|record| {
+                let cell = |column: &&str| record.metadata.get(*column)?.cell_text();
+                columns.iter().map(cell).collect::<Vec<_>>()
+            });
+        }
         let relation_order = records
+            .iter()
             .map(|record| record.sample_id.clone())
             .collect::<Vec<_>>();
         let blocks = match dependent {

@@ -40,6 +40,7 @@ A recipe without a splitter on samples that share a group, an independent unit o
 refused. Two folds now alternate over these groups, as they do over the samples without groups,
 and the final model learns from every training sample.
 `KFoldSpec::split_blocks_in_input_order` makes the folds.
+With one model for each group of a branch, they alternate inside each of these groups.
 
 ### The order of the rules on a dataset
 
