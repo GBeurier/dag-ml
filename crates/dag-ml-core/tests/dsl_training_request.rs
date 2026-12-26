@@ -5847,7 +5847,7 @@ fn a_group_absent_from_one_fold_is_predicted_by_the_others() {
 /// Its score reads fewer rows, so it does not compare with the one of a model for all the rows.
 #[test]
 fn a_pipeline_scored_on_fewer_rows_is_not_ranked() {
-    let facts = sites(SITES);
+    let facts = site_folds(&LOST, SITES);
     // This model predicts one mean, so its score is the worse one.
     let ridge = r#"{"model": {"class": "toy:ridge", "params": {"alpha": 1e9}}}"#;
     for order in [[0, 1], [1, 0]] {
