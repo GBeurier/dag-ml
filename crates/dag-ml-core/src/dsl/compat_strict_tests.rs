@@ -555,12 +555,12 @@ fn a_step_gives_its_variation_scope_to_its_augmenters() {
             panic!("an augmentation")
         };
         let others = &step.params["sample_augmentation_v1"]["augmenters"][0]["params"];
-        Ok::<_, DagMlError>((step.params["variation_scope"].clone(), others.clone()))
+        Ok::<_, DagMlError>((step.params.get("variation_scope").cloned(), others.clone()))
     };
     let (first, second) = node(json!({"variation_scope": "batch"})).unwrap();
     assert_eq!(
         (first, second),
-        (json!("sample"), json!({"variation_scope": "batch"}))
+        (Some(json!("sample")), json!({"variation_scope": "batch"}))
     );
     assert_eq!(node(json!({})).unwrap().1, json!({}));
     let error = node(json!({"variation_scope": "fold"})).unwrap_err();
