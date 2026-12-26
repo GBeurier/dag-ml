@@ -61,7 +61,7 @@ impl NativeResultsView {
             return Err(validation("score summaries require manifest.score_links"));
         }
         let mut groups = BTreeMap::<_, Vec<_>>::new();
-        for row in &self.predictions {
+        for row in super::aggregated::scored_rows(&self.predictions)? {
             let link = primary_link(row)?;
             let key = (
                 row.variant_id.as_str(),

@@ -1,0 +1,443 @@
+//! Rows with one prediction for each sample of repeated measurements, or for each unit of
+//! another column. They stand after the scored rows and take no part in a selection.
+use std::collections::{BTreeMap, BTreeSet};
+
+use dag_ml_core::{
+    aggregate_prediction_groups, score_regression_prediction_block, PredictionBlock,
+    PredictionLevel, PredictionUnitId, RegressionMetricKind, RegressionTargetBlock, SampleId,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::{
+    summaries::primary_link, validation, NativePredictionRow, NativeResultsView, Result, ScoreLink,
+};
+
+/// Confidence level of the modified z-score that leaves a prediction out.
+const OUTLIER_LEVEL: f64 = 0.95;
+/// Ending of the fold name of an aggregated row.
+const SUFFIX: &str = "_agg";
+
+/// How the rows of a unit become one.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RowReduction {
+    /// The mean. For classes, the class with the largest mean probability, or the vote of a
+    /// model without probabilities.
+    #[default]
+    Mean,
+    /// The median, for a regression.
+    Median,
+    /// The most frequent decision; the lowest class of a tie.
+    Vote,
+}
+
+/// What an aggregated row stands for. Its `sample_ids` name the units, and its `score_links`
+/// are those of the row that it aggregates.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RowAggregation {
+    pub level: PredictionLevel,
+    /// The column that names the unit of each row.
+    pub by: String,
+    pub method: RowReduction,
+    pub exclude_outliers: bool,
+    /// The number of rows of each unit.
+    pub unit_sizes: Vec<usize>,
+    /// The predictions left out as outliers.
+    pub outliers_excluded: usize,
+}
+
+/// The units of the rows of a run.
+#[derive(Clone, Debug)]
+pub struct AggregationUnits {
+    pub by: String,
+    pub unit_by_sample: BTreeMap<String, String>,
+    pub method: RowReduction,
+    pub exclude_outliers: bool,
+}
+
+/// The scored rows, before the aggregated ones.
+pub(super) fn scored_rows(rows: &[NativePredictionRow]) -> Result<&[NativePredictionRow]> {
+    let first = rows.iter().position(|row| row.aggregation.is_some());
+    let (scored, aggregated) = rows.split_at(first.unwrap_or(rows.len()));
+    for row in aggregated {
+        let sizes = row.aggregation.as_ref().map(|by| by.unit_sizes.len());
+        let source = |other: &&NativePredictionRow| {
+            row.fold_id.strip_suffix(SUFFIX) == Some(other.fold_id.as_str())
+                && row.partition == other.partition
+                && row.variant_id == other.variant_id
+                && row.score_links == other.score_links
+        };
+        if sizes != Some(row.sample_ids.iter().flatten().count())
+            || !scored.iter().any(|other| source(&other))
+        {
+            return Err(validation(
+                "an aggregated row must follow the scored rows, name its units and link to the row that it aggregates",
+            ));
+        }
+    }
+    Ok(scored)
+}
+
+impl NativeResultsView {
+    /// Add one row beside each scored row that has its predictions, with one prediction and one
+    /// target for each unit, and their scores.
+    pub fn aggregate(&mut self, units: &AggregationUnits) -> Result<()> {
+        let mut added: Vec<NativePredictionRow> = Vec::new();
+        for row in scored_rows(&self.predictions)? {
+            if row.arrays_present && !row.y_true.is_empty() {
+                added.push(units.row(row)?);
+            }
+        }
+        // Beside its own score, a row shows those that the scored row links to, at the same level.
+        let own = added.iter().map(|row| {
+            let report = primary_link(row)?.report.clone();
+            Ok((report, row.scores[&row.partition].clone()))
+        });
+        let own = own.collect::<Result<BTreeMap<_, _>>>()?;
+        for row in &mut added {
+            let links = row.score_links.clone();
+            let [train, val, test] = links.map_or([None, None, None], |links| {
+                [links.train, links.val, links.test]
+            });
+            let linked = |link: Option<ScoreLink>| link.and_then(|link| own.get(&link.report));
+            for (role, scores, shown) in [
+                ("train", linked(train), &mut row.train_score),
+                ("val", linked(val), &mut row.val_score),
+                ("test", linked(test), &mut row.test_score),
+            ] {
+                if let Some(scores) = scores {
+                    *shown = scores[&row.metric].as_f64();
+                    row.scores.insert(role.into(), scores.clone());
+                }
+            }
+        }
+        self.predictions.extend(added);
+        Ok(())
+    }
+}
+
+impl AggregationUnits {
+    fn row(&self, row: &NativePredictionRow) -> Result<NativePredictionRow> {
+        let invalid = |error| validation(format!("aggregation by `{}`: {error}", self.by));
+        if row.y_true_mask.is_some() {
+            return Err(invalid("a target value is missing".to_string()));
+        }
+        let mut names: Vec<&String> = Vec::new();
+        let mut place = BTreeMap::new();
+        let mut groups = Vec::with_capacity(row.sample_indices.len());
+        let mut first = Vec::new();
+        for (sample, index) in row.sample_ids.iter().flatten().zip(&row.sample_indices) {
+            let unit = self.unit_by_sample.get(sample);
+            let unit = unit.ok_or_else(|| invalid(format!("the row `{sample}` has no unit")))?;
+            let at = *place.entry(unit).or_insert(names.len());
+            if at == names.len() {
+                names.push(unit);
+                first.push(*index);
+            }
+            groups.push(at);
+        }
+        let width = row.target_width as usize;
+        let classes = row.task_type.contains("class");
+        let decided = self.method == RowReduction::Vote;
+        let probabilities = (!row.y_proba.is_empty() && !decided).then(|| {
+            let columns = row
+                .y_proba_shape
+                .last()
+                .map_or(1, |columns| *columns as usize);
+            (row.y_proba.as_slice(), columns)
+        });
+        let method = json!(self.method);
+        let mut columns = Vec::with_capacity(width);
+        for target in 0..width {
+            let column = |values: &[f64]| -> Vec<f64> {
+                values.iter().skip(target).step_by(width).copied().collect()
+            };
+            let reduced = aggregate_prediction_groups(
+                &column(&row.y_pred),
+                &groups,
+                Some(&column(&row.y_true)),
+                probabilities,
+                method.as_str().unwrap_or_default(),
+                Some(classes),
+                self.exclude_outliers.then_some(OUTLIER_LEVEL),
+                None,
+            );
+            columns.push(reduced.map_err(|error| invalid(error.to_string()))?);
+        }
+        let rows = |cell: &dyn Fn(usize, usize) -> f64| -> Vec<Vec<f64>> {
+            let units = 0..names.len();
+            units
+                .map(|unit| (0..width).map(|target| cell(target, unit)).collect())
+                .collect()
+        };
+        let predicted = rows(&|target, unit| columns[target].predictions[unit]);
+        let truth = columns
+            .iter()
+            .map(|column| column.truth.as_deref().unwrap_or_default());
+        let truth = truth.collect::<Vec<_>>();
+        let truth = rows(&|target, unit| truth[target][unit]);
+        let scores = self.scores(row, classes, &predicted, &truth);
+        let scores = scores.map_err(|error| invalid(error.to_string()))?;
+        let mut sizes = vec![0; names.len()];
+        groups.iter().for_each(|unit| sizes[*unit] += 1);
+        let shape = vec![names.len() as i64, row.target_width];
+        let (y_proba, y_proba_shape) = match columns[0].probabilities.take() {
+            Some(means) => (
+                means.concat(),
+                vec![shape[0], probabilities.map_or(1, |p| p.1 as i64)],
+            ),
+            None => Default::default(),
+        };
+        let outliers = columns.iter().flat_map(|column| &column.outliers_excluded);
+        Ok(NativePredictionRow {
+            fold_id: format!("{}{SUFFIX}", row.fold_id),
+            sample_indices: first,
+            sample_ids: Some(names.into_iter().cloned().collect()),
+            y_true: truth.concat(),
+            y_pred: predicted.concat(),
+            y_proba,
+            y_true_shape: shape.clone(),
+            y_pred_shape: shape,
+            y_proba_shape,
+            weights: Vec::new(),
+            val_score: None,
+            test_score: None,
+            train_score: None,
+            scores: [(row.partition.clone(), json!(scores))]
+                .into_iter()
+                .collect(),
+            independent_units: None,
+            aggregation: Some(RowAggregation {
+                level: PredictionLevel::Group,
+                by: self.by.clone(),
+                method: self.method,
+                exclude_outliers: self.exclude_outliers,
+                unit_sizes: sizes,
+                outliers_excluded: outliers.sum(),
+            }),
+            ..row.clone()
+        })
+    }
+
+    /// The metrics of the aggregated row, over the units.
+    fn scores(
+        &self,
+        row: &NativePredictionRow,
+        classes: bool,
+        predicted: &[Vec<f64>],
+        truth: &[Vec<f64>],
+    ) -> dag_ml_core::Result<BTreeMap<String, f64>> {
+        let given = row
+            .scores
+            .get(&row.partition)
+            .and_then(|scores| scores.as_object());
+        let given = given.into_iter().flat_map(|scores| scores.keys());
+        let metrics = given.filter_map(|name| RegressionMetricKind::from_name(name));
+        // Class numbers have no distance.
+        let metrics = metrics.filter(|metric| {
+            use RegressionMetricKind::*;
+            !classes || matches!(metric, Accuracy | BalancedAccuracy | F1)
+        });
+        let metrics = metrics
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let link = primary_link(row).map(|link| &link.report);
+        let link =
+            link.map_err(|error| dag_ml_core::DagMlError::OofValidation(error.to_string()))?;
+        let ids = (0..predicted.len()).map(|unit| SampleId::new(format!("unit:{unit}")));
+        let sample_ids = ids.collect::<dag_ml_core::Result<Vec<_>>>()?;
+        let units = sample_ids.iter().cloned().map(PredictionUnitId::Sample);
+        let truth = RegressionTargetBlock {
+            level: PredictionLevel::Sample,
+            unit_ids: units.collect(),
+            values: truth.to_vec(),
+            validity_masks: None,
+            target_names: row.target_names.clone(),
+        };
+        let block = PredictionBlock {
+            prediction_id: None,
+            producer_node: link.producer_node.clone(),
+            producer_port: link.producer_port.clone(),
+            partition: link.partition.clone(),
+            fold_id: link.fold_id.clone(),
+            sample_ids,
+            values: predicted.to_vec(),
+            target_names: row.target_names.clone(),
+        };
+        Ok(score_regression_prediction_block(&block, &truth, &metrics)?.metrics)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{read_native_results, score_set_hash, write_native_results, SCORE_LINKS_SCHEMA};
+    use serde_json::Value;
+
+    /// One scored row for each partition, all with the scans `a0 b0 a1 a2 b1`.
+    fn view(
+        task: &str,
+        y: [f64; 5],
+        predicted: [f64; 5],
+        proba: Option<[f64; 10]>,
+    ) -> NativeResultsView {
+        let ids = ["a0", "b0", "a1", "a2", "b1"];
+        let (metric, metrics) = match task {
+            "regression" => ("rmse", json!({"mae": 0.5, "rmse": 0.5, "rmse:y": 0.5})),
+            _ => ("accuracy", json!({"accuracy": 0.5, "rmse": 0.5})),
+        };
+        let key = |partition: &str| {
+            json!({"producer_node": "model", "producer_port": "oof", "partition": partition,
+                   "variant_id": "v", "fold_id": "fold0", "level": "sample"})
+        };
+        let scopes = [("val", "validation"), ("test", "test")];
+        let link = |partition: &str| json!({"report": key(partition), "purpose": "measurement"});
+        let rows = scopes.map(|(role, _)| {
+            json!({
+                "dataset": "d", "config_name": "v", "variant_id": "v", "model_name": "m",
+                "partition": role, "fold_id": "fold0", "refit_context": "",
+                "sample_indices": [0, 1, 2, 3, 4], "sample_ids": ids, "arrays_present": true,
+                "y_true": y, "y_true_shape": [5, 1], "y_pred": predicted, "y_pred_shape": [5, 1],
+                "y_proba": proba.map_or(json!([]), |p| json!(p)),
+                "y_proba_shape": proba.map_or(json!([]), |_| json!([5, 2])),
+                "weights": [], "val_score": 0.5,
+                "test_score": 0.5, "train_score": null,
+                "scores": {"val": metrics, "test": metrics},
+                "score_links": {"val": link("validation"), "test": link("test")},
+                "metric": metric, "task_type": task, "target_width": 1, "target_names": ["y"],
+            })
+        });
+        let reports = scopes.map(|(_, partition)| {
+            let mut report = key(partition);
+            report["row_count"] = json!(5);
+            report["target_width"] = json!(1);
+            report["target_names"] = json!(["y"]);
+            report["metrics"] = metrics.clone();
+            report
+        });
+        let score_set = json!({"plan_id": "p", "schema_version": 2, "reports": reports});
+        let mut manifest = json!({
+            "schema_version": 2, "engine": "dag-ml", "run_id": "r", "selected_variant_id": "v",
+            "score_set_hash": score_set_hash(&score_set), "score_links": SCORE_LINKS_SCHEMA,
+            "files": {"score_set": "score_set.json", "predictions": "predictions.parquet"},
+        });
+        if proba.is_some() {
+            manifest["classification_axes"] = json!([{
+                "schema_version": 1, "producer_node": "model", "producer_port": "oof",
+                "variant_id": "v", "label_type": "str", "class_labels": [0, 1],
+                "label_names": ["dry", "wet"], "ensemble": "mean_probability",
+            }]);
+        }
+        NativeResultsView {
+            manifest,
+            score_set,
+            predictions: serde_json::from_value(Value::from(rows.to_vec())).unwrap(),
+        }
+    }
+
+    fn units(method: RowReduction, exclude_outliers: bool) -> AggregationUnits {
+        let unit = |sample: &str| (sample.to_string(), sample[..1].to_string());
+        AggregationUnits {
+            by: "leaf".into(),
+            unit_by_sample: ["a0", "b0", "a1", "a2", "b1"].map(unit).into(),
+            method,
+            exclude_outliers,
+        }
+    }
+
+    #[test]
+    fn the_scans_of_a_sample_give_one_prediction() {
+        let scans = view(
+            "regression",
+            [1.0, 5.0, 1.0, 1.0, 5.0],
+            [1.0, 4.0, 2.0, 6.0, 5.0],
+            None,
+        );
+        for (method, exclude, a) in [
+            (RowReduction::Mean, false, 3.0),
+            (RowReduction::Median, false, 2.0),
+        ] {
+            let mut view = scans.clone();
+            view.aggregate(&units(method, exclude)).unwrap();
+            assert_eq!(view.predictions.len(), 4);
+            assert_eq!(view.predictions[..2], scans.predictions);
+            let row = &view.predictions[2];
+            assert_eq!(
+                (row.fold_id.as_str(), row.partition.as_str()),
+                ("fold0_agg", "val")
+            );
+            assert_eq!(row.sample_ids.as_deref().unwrap(), ["a", "b"]);
+            assert_eq!(row.sample_indices, [0, 1]);
+            assert_eq!((&row.y_pred, &row.y_true), (&vec![a, 4.5], &vec![1.0, 5.0]));
+            let rmse = (((a - 1.0).powi(2) + 0.25) / 2.0).sqrt();
+            assert!((row.val_score.unwrap() - rmse).abs() < 1e-12);
+            assert_eq!(row.val_score, row.test_score);
+            assert_eq!(row.scores["val"]["mae"], json!((a - 1.0 + 0.5) / 2.0));
+            assert_eq!(row.aggregation.as_ref().unwrap().unit_sizes, [3, 2]);
+            // The scored rows alone give the summaries, and the files keep the new rows.
+            let summaries = scans.linked_score_summaries().unwrap();
+            assert_eq!(view.linked_score_summaries().unwrap(), summaries);
+            let dir = std::env::temp_dir().join(format!("aggregated-{}-{a}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            let NativeResultsView {
+                manifest,
+                score_set,
+                predictions,
+            } = view.clone();
+            write_native_results(&dir, manifest, score_set, predictions).unwrap();
+            assert_eq!(read_native_results(&dir).unwrap(), view);
+            std::fs::remove_dir_all(&dir).unwrap();
+            view.predictions.swap(1, 2);
+            assert!(scored_rows(&view.predictions).is_err());
+        }
+        let mut far = view("regression", [1.0; 5], [1.0, 1.2, 1.1, 90.0, 0.9], None);
+        for row in &mut far.predictions {
+            row.sample_ids = Some(["a0", "a1", "a2", "a3", "a4"].map(String::from).into());
+        }
+        let mut one = units(RowReduction::Mean, true);
+        one.unit_by_sample = (0..5).map(|i| (format!("a{i}"), "a".into())).collect();
+        far.aggregate(&one).unwrap();
+        assert!((far.predictions[2].y_pred[0] - 1.05).abs() < 1e-12);
+        assert_eq!(
+            far.predictions[2]
+                .aggregation
+                .as_ref()
+                .unwrap()
+                .outliers_excluded,
+            1
+        );
+        one.unit_by_sample.remove("a3");
+        let error = far.aggregate(&one).unwrap_err().to_string();
+        assert!(error.contains("the row `a3` has no unit"), "{error}");
+    }
+
+    #[test]
+    fn classes_give_a_mean_probability_or_a_vote() {
+        // Two scans of `a` are nearly undecided for class 0, and one is sure of class 1.
+        let proba = [0.51, 0.49, 0.2, 0.8, 0.51, 0.49, 0.03, 0.97, 0.4, 0.6];
+        let scans = view(
+            "classification",
+            [1.0; 5],
+            [0.0, 1.0, 0.0, 1.0, 1.0],
+            Some(proba),
+        );
+        let aggregated = |method| {
+            let mut view = scans.clone();
+            view.aggregate(&units(method, true)).unwrap();
+            view.predictions.swap_remove(2)
+        };
+        let mean = aggregated(RowReduction::Mean);
+        assert_eq!(mean.y_pred, [1.0, 1.0]);
+        assert!((mean.y_proba[0] - 0.35).abs() < 1e-12);
+        assert_eq!(
+            mean.scores["val"],
+            json!({"accuracy": 1.0, "accuracy:y": 1.0})
+        );
+        let vote = aggregated(RowReduction::Vote);
+        assert_eq!((vote.y_pred, vote.y_proba), (vec![0.0, 1.0], vec![]));
+        assert_eq!(vote.val_score, Some(0.5));
+    }
+}

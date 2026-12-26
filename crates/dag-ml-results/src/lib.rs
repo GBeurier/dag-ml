@@ -31,9 +31,11 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+mod aggregated;
 mod classification;
 mod score_links;
 mod units;
+pub use aggregated::{AggregationUnits, RowAggregation, RowReduction};
 pub use score_links::{
     ScoreLink, ScoreLinks, ScorePurpose, SCORE_LINKS_SCHEMA, SCORE_LINKS_V2_SCHEMA,
     SCORE_LINKS_V3_SCHEMA,
@@ -127,6 +129,9 @@ pub struct NativePredictionRow {
     /// Points on the declared independent-unit axis, beside the physical sample rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub independent_units: Option<dag_ml_core::OofAverageBlock>,
+    /// For a row with one prediction for each unit: how it comes from a scored row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aggregation: Option<RowAggregation>,
     /// Metric name for this row.
     pub metric: String,
     /// Task type for this row.
@@ -196,8 +201,9 @@ pub fn read_native_results_bytes(
     for row in &predictions {
         validate_prediction_row(row)?;
     }
-    if let Some(units) = score_links::validate(&manifest, &score_set, &predictions)? {
-        units.check_rows(&predictions)?;
+    let scored = aggregated::scored_rows(&predictions)?;
+    if let Some(units) = score_links::validate(&manifest, &score_set, scored)? {
+        units.check_rows(scored)?;
     }
     Ok(NativeResultsView {
         manifest,
@@ -248,8 +254,10 @@ pub fn write_native_results(
         validate_prediction_row(row)?;
     }
 
-    if let Some(units) = score_links::validate(&manifest, &score_set, &predictions)? {
-        units.attach(&mut predictions)?;
+    let scored = aggregated::scored_rows(&predictions)?;
+    let count = scored.len();
+    if let Some(units) = score_links::validate(&manifest, &score_set, scored)? {
+        units.attach(&mut predictions[..count])?;
     }
     let reservation = run_dir.join(WRITER_RESERVATION_FILENAME);
     let mut reservation_file = OpenOptions::new()
@@ -476,6 +484,15 @@ fn write_prediction_rows(path: &Path, rows: &[NativePredictionRow], masked: bool
                 serde_json::to_string(&row.independent_units).expect("unit blocks must serialize")
             },
         ))));
+    }
+
+    if rows.iter().any(|row| row.aggregation.is_some()) {
+        fields.push(Field::new("aggregation", DataType::Utf8, false));
+        let json = |row: &NativePredictionRow| {
+            serde_json::to_string(&row.aggregation).expect("an aggregation must serialize")
+        };
+        let values = StringArray::from_iter_values(rows.iter().map(json));
+        columns.push(Arc::new(values));
     }
 
     let schema = Arc::new(Schema::new(fields));
@@ -771,6 +788,12 @@ fn read_prediction_row(
         independent_units: if units {
             serde_json::from_str(&required_string_column(batch, "independent_units", row)?)
                 .map_err(|error| validation(format!("invalid independent-unit block: {error}")))?
+        } else {
+            None
+        },
+        aggregation: if batch.column_by_name("aggregation").is_some() {
+            serde_json::from_str(&required_string_column(batch, "aggregation", row)?)
+                .map_err(|error| validation(format!("invalid row aggregation: {error}")))?
         } else {
             None
         },
