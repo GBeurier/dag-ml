@@ -107,6 +107,8 @@ dataset can also keep rows for the validation. `DslHostNeeds::validation` says w
 makes of them before it describes the data: with a splitter they are test rows, or unused
 with a warning when the data has test rows, and without one they are one declared fold with
 `refit_scope: holdout_train`, which wins over other declared folds.
+`DslHostNeeds::dataset_rules` lists all the rules that change the data before its
+description, in the order that a host applies them.
 
 The function refuses with `validation/training_recipe_refused`, which gives the
 path and the key, when the request cannot represent the recipe:

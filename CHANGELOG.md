@@ -24,6 +24,12 @@ refused. Two folds now alternate over these groups, as they do over the samples 
 and the final model learns from every training sample.
 `KFoldSpec::split_blocks_in_input_order` makes the folds.
 
+### The order of the rules on a dataset
+
+`DslHostNeeds::dataset_rules` lists the rules of a recipe that change its dataset before the
+training, in the order that every host applies: validation rows, test rows, transfer, groups,
+folds, task, repetitions, `exclude` and the cut of the target.
+
 ### Two splitters
 
 `DslHostNeeds::test_split` is the first of two splitters before the models. A host applies it with
