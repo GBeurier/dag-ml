@@ -110,7 +110,7 @@ model_input | step option | plan | The named inputs of a model.
 variants | step option | plan | Alternatives in the canonical form. A training recipe uses generators.
 generators | step option | plan | Parameter lists in the canonical form. A training recipe uses generators.
 fit_inputs | step option | supported | The columns that a fit reads beside the features and the target.
-force_layout | step option | supported | The table that the operator receives. Only `2d`: one row for each sample.
+force_layout | step option | supported | The table that the operator receives. Only `2d`: one row for each sample. A model without a parameter `force_layout` receives it already.
 na_policy | step option | supported | Of a `preprocessing` or a `model`: `replace` puts `fill_value` in the place of each missing value that the step reads.
 fill_value | step option | supported | The number of `na_policy: replace`. Default 0.
 _comment | step option | supported | A remark. It changes nothing.

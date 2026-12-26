@@ -125,7 +125,10 @@ fn a_key_beside_a_model_is_a_parameter_of_the_model() {
             json!({"model": "Ridge", "name": "r", "na_policy": null, "_comment": "x"}),
             json!({}),
         ),
-        (json!({"model": "Ridge", "force_layout": "2d"}), json!({})),
+        (
+            json!({"model": "Ridge", "force_layout": "2d"}),
+            json!({"force_layout": "2d"}),
+        ),
         // The number that takes the place of a missing value. It is no parameter of the model.
         (
             json!({"model": "Ridge", "na_policy": "replace", "fill_value": 7}),

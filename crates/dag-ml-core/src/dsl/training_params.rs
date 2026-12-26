@@ -42,6 +42,10 @@ pub(super) fn read_fit_options(
         );
         return refuse("force_layout", detail);
     }
+    // A network that would get its rows in another shape reads the option.
+    if let Some(layout) = given("force_layout").filter(|_| keyword == "model") {
+        params.insert("force_layout".into(), layout.clone());
+    }
     if let Some(inputs) = given("fit_inputs") {
         params.insert("fit_inputs".into(), inputs.clone());
     }

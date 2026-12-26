@@ -8,7 +8,7 @@
 use super::declared_validation::folds_under_a_splitter;
 use super::finetune::refuse_unsearchable_folds;
 use super::source_chains::{own_source, SourceChains};
-use super::split_groups::GROUP_KEYS;
+use super::split_groups::{GROUP_KEYS, IGNORE_REPETITION};
 use super::split_steps::{steps_before, write_split_steps};
 use super::training_finals::split_finals;
 use super::training_params::apply_train_params;
@@ -1022,8 +1022,9 @@ fn lower_survivor(
         collect_compat_dsl_warnings(|| parse_pipeline_dsl_json_in_written_order(&bytes));
     let mut spec = parsed?;
     for [at, key, effect] in &warnings {
-        // To ask for more models than the branch has is odd and clear: the user is told.
-        if key != "select" {
+        // These settings are odd and clear: more models than the branch has, or folds that
+        // separate the rows of one sample. The user is told.
+        if key != "select" && key != IGNORE_REPETITION {
             return Err(unsupported(&format!("{path}.{at}"), key, effect.as_str()));
         }
         notices.push(format!("{path}.{at}: `{key}`: {effect}"));
