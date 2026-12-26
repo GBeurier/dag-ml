@@ -158,6 +158,7 @@ pub(crate) struct UnitMaker<'a> {
     pub(crate) kinds: TrainingScoreKinds,
     pub(crate) warm_start_folds: BTreeMap<NodeId, FoldId>,
     pub(crate) fold_models: FoldModels,
+    pub(crate) unpredicted: Arc<crate::dsl::UnpredictedRows>,
 }
 
 impl UnitMaker<'_> {
@@ -166,6 +167,7 @@ impl UnitMaker<'_> {
         ctx.training_score_kinds = self.kinds.clone();
         ctx.warm_start_folds = self.warm_start_folds.clone();
         ctx.fold_models = self.fold_models;
+        ctx.unpredicted = self.unpredicted.clone();
     }
 
     /// Write a unit without an error in the checkpoint. A resumed run computes again a fold that

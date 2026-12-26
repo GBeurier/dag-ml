@@ -67,6 +67,7 @@ mod tuning_steps;
 mod tuning_values;
 mod types;
 mod unplaced_rows;
+mod unpredicted_rows;
 
 // `types`, `compiler`, and `fanout` carry the public DSL surface (the
 // `PipelineDsl*` types, the `compile_*`/`parse_*`/`lower_*`/`resolve_*` entry
@@ -117,6 +118,8 @@ pub(crate) use generation::*;
 pub(crate) use missing_values::*;
 pub(crate) use refit_params::*;
 pub(crate) use training_request::refuse;
+pub(crate) use unpredicted_rows::UnpredictedRows;
+pub use unpredicted_rows::UNPREDICTED_ROWS;
 
 #[cfg(test)]
 mod compat_strict_tests;

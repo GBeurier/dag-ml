@@ -400,7 +400,18 @@ fn validate_lineage_coordinates(
         .filter(|(phase, _, _)| *phase == Phase::FitCv)
         .cloned()
         .collect::<BTreeSet<_>>();
-    if actual_fit != expected_fit {
+    // A fold does not fit the model of a group without a training row in it.
+    let graph = &outcome.effective_plan.graph_plan.graph;
+    let of_groups = |id: &NodeId| {
+        let mut nodes = graph.nodes.iter();
+        let node = nodes.find(|node| node.id == *id);
+        node.is_some_and(|node| node.metadata.contains_key("dsl_branch_view_plan"))
+            || crate::training::merges_group_models(plan, id)
+    };
+    let groups = closure.iter().any(|id| crate::training::merges_group_models(plan, id));
+    let unfitted = expected_fit.difference(&actual_fit).collect::<BTreeSet<_>>();
+    let admitted = unfitted.iter().all(|(_, _, id)| groups && of_groups(id));
+    if !actual_fit.is_subset(&expected_fit) || !admitted {
         return contract_error(
             "training outcome FIT_CV lineage does not exactly cover closure folds",
         );
@@ -497,6 +508,7 @@ fn validate_lineage_coordinates(
                     .supported_phases
                     .contains(phase)
             })
+            .filter(|input| !unfitted.contains(&(*phase, fold.clone(), (*input).clone())))
             .map(|input| {
                 coordinates
                     .get(&(*phase, fold.clone(), input.clone()))

@@ -2693,6 +2693,9 @@ fn validate_concat_merge_branch_input_requirement(
 /// When per-fold caches are present, the same disjoint+complete property is also
 /// enforced per fold against each fold's validation set, so a partition that is
 /// missing samples in some fold (a real OOF gap) still errors clearly.
+///
+/// The models of the groups of a column can miss rows: those of a group without a training
+/// row in the fold. The run checked these rows, and its warning has their number.
 fn validate_concat_merge_requirement_group(
     bundle: &ExecutionBundle,
     plan: &ExecutionPlan,
@@ -2738,7 +2741,13 @@ fn validate_concat_merge_requirement_group(
         .iter()
         .map(|req| req.key())
         .collect::<BTreeSet<_>>();
-    if supplied_keys != expected_keys {
+    let of_groups = crate::training::merges_group_models(plan, consumer_node);
+    let complete = |covered: &BTreeSet<SampleId>, expected: &BTreeSet<SampleId>| {
+        covered == expected || of_groups && covered.is_subset(expected)
+    };
+    let supplied =
+        supplied_keys == expected_keys || of_groups && supplied_keys.is_subset(&expected_keys);
+    if !supplied {
         let missing: Vec<&str> = expected_keys
             .difference(&supplied_keys)
             .map(String::as_str)
@@ -2768,7 +2777,7 @@ fn validate_concat_merge_requirement_group(
             }
         }
     }
-    if covered_universe != expected_universe {
+    if !complete(&covered_universe, &expected_universe) {
         return Err(DagMlError::RuntimeValidation(format!(
             "bundle `{}` concat-merge node `{consumer_node}` branch inputs do not cover the full fold set sample universe (each sample exactly once)",
             bundle.bundle_id
@@ -2822,7 +2831,7 @@ fn validate_concat_merge_requirement_group(
                 .cloned()
                 .collect::<BTreeSet<_>>();
             let covered = covered_by_fold.remove(&fold.fold_id).unwrap_or_default();
-            if covered != expected {
+            if !complete(&covered, &expected) {
                 return Err(DagMlError::RuntimeValidation(format!(
                     "bundle `{}` concat-merge node `{consumer_node}` branch inputs do not cover fold `{}` validation set (each sample exactly once)",
                     bundle.bundle_id, fold.fold_id
