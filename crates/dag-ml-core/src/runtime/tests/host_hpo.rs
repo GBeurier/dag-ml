@@ -26,6 +26,7 @@ fn browser_hpo_worker_window_is_phase_bounded_and_checkpoint_keyed() {
     let mut request = HostHpoSearchRequest {
         parameter_bindings: BTreeMap::new(),
         structural_catalogue: None,
+        intervals: None,
         phase_trial_budgets: vec![1, 2],
         progressive_pruning: false,
         fold_score_reduction: None,
@@ -95,6 +96,7 @@ fn browser_hpo_worker_fold_stops_before_next_fold() {
     let request = HostHpoSearchRequest {
         parameter_bindings: BTreeMap::new(),
         structural_catalogue: None,
+        intervals: None,
         phase_trial_budgets: Vec::new(),
         progressive_pruning: false,
         fold_score_reduction: None,
@@ -176,6 +178,7 @@ fn browser_hpo_worker_window_terminalizes_real_pruned_prefix() {
     let request = HostHpoSearchRequest {
         parameter_bindings: BTreeMap::new(),
         structural_catalogue: None,
+        intervals: None,
         phase_trial_budgets: Vec::new(),
         progressive_pruning: true,
         fold_score_reduction: None,
@@ -347,6 +350,7 @@ fn host_hpo_owns_budget_native_scores_and_selection_without_refit() {
     let mut request = HostHpoSearchRequest {
         parameter_bindings: BTreeMap::new(),
         structural_catalogue: None,
+        intervals: None,
         phase_trial_budgets: vec![1, 2],
         progressive_pruning: false,
         fold_score_reduction: None,
@@ -578,6 +582,7 @@ fn failing_host_fixture(
     let request = HostHpoSearchRequest {
         parameter_bindings: BTreeMap::new(),
         structural_catalogue: None,
+        intervals: None,
         phase_trial_budgets: Vec::new(),
         progressive_pruning: false,
         target_node: NodeId::new("model:pls").unwrap(),

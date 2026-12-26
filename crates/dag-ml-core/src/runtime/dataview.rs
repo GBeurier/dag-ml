@@ -451,6 +451,24 @@ pub trait RuntimeDataProvider: Sync {
         Ok(None)
     }
 
+    /// The rows to predict, in the order of their cohort, and whether `source` has each one:
+    /// those of `predict_cohort` in PREDICT, else those of `cv_test_cohort`. None without such
+    /// a cohort. This default reads `prediction_source_presence` of the relations. A provider
+    /// that holds the presence beside the values reads it there.
+    fn source_presence(
+        &self,
+        binding: &DataBinding,
+        phase: Phase,
+        source: &str,
+    ) -> Result<Option<Vec<(SampleId, bool)>>> {
+        let cohort = match phase {
+            Phase::Predict => self.predict_cohort(binding, phase)?,
+            _ => self.cv_test_cohort(binding)?,
+        };
+        let presence = cohort.map(|cohort| super::cohort_source_presence(&cohort, source));
+        presence.transpose()
+    }
+
     /// Confirm that this provider can supply a numeric view to a numerical
     /// controller. The default refuses access to provider buffers.
     fn numeric_view_capability(&self) -> Result<()> {
@@ -909,6 +927,15 @@ impl RuntimeDataProvider for NumericPredictDataProvider {
         self.inner.cv_test_cohort(binding)
     }
 
+    fn source_presence(
+        &self,
+        binding: &DataBinding,
+        phase: Phase,
+        source: &str,
+    ) -> Result<Option<Vec<(SampleId, bool)>>> {
+        self.inner.source_presence(binding, phase, source)
+    }
+
     fn numeric_view_capability(&self) -> Result<()> {
         Ok(())
     }
@@ -1275,6 +1302,15 @@ impl<P: RuntimeDataProvider> RuntimeDataProvider for EnvelopeAttestedRuntimeData
             }
             _ => Ok(None),
         }
+    }
+
+    fn source_presence(
+        &self,
+        binding: &DataBinding,
+        phase: Phase,
+        source: &str,
+    ) -> Result<Option<Vec<(SampleId, bool)>>> {
+        self.inner.source_presence(binding, phase, source)
     }
 
     fn numeric_view_capability(&self) -> Result<()> {

@@ -5336,8 +5336,8 @@ fn compat_shared_terminal_uses_each_branch_output() {
     use serde_json::json;
 
     for (branch, expected) in [
-        (json!([["SNV"]]), vec!["choice0"]),
-        (json!([["SNV"], ["MSC"]]), vec!["choice0", "choice1"]),
+        (json!([["SNV"]]), vec!["branch_0"]),
+        (json!([["SNV"], ["MSC"]]), vec!["branch_0", "branch_1"]),
     ] {
         let recipe = json!([
             {"split":{"type":"KFold", "n_splits":3}},
@@ -5592,7 +5592,7 @@ fn compat_branch_object_refuses_misplaced_options_and_mixed_forms() {
     // The established forms are unchanged.
     assert_eq!(
         compat_branch_ids(serde_json::json!({"branches": [["SNV"], ["MSC"]]})).unwrap(),
-        ["choice0", "choice1"]
+        ["branch_0", "branch_1"]
     );
     assert_eq!(
         compat_branch_ids(serde_json::json!({"branches": [{"id": "mode", "steps": ["SNV"]}]}))

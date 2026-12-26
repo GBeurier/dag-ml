@@ -2808,18 +2808,6 @@ fn stacks_that_cannot_run_are_refused() {
         (format!("{models}, {merge}"), "steps[1]", open),
         (format!(r#"{models}, {{"merge": "all"}}"#), "steps[1]", open),
         (
-            format!(r#"{models}, {{"merge": "all"}}, "toy:scale", {last}"#),
-            "steps[1]",
-            "put this step in the branches",
-        ),
-        (
-            format!(
-                r#"{models}, {{"merge": "all"}}, {{"residual": {{"base": "toy:ridge", "learner": "toy:ridge"}}}}"#
-            ),
-            "steps[1]",
-            "a residual model cannot read the features and the predictions",
-        ),
-        (
             format!(r#"{models}, {merge}, {{"exclude": "toy:tall"}}, {last}"#),
             "steps[2]",
             "trains no model of a stack; put this step before the branch",
@@ -2839,7 +2827,7 @@ fn stacks_that_cannot_run_are_refused() {
         (
             format!(r#"{{"branch": [["toy:scale"], ["toy:ridge"]]}}, {merge}, {last}"#),
             "steps[1]",
-            "the branch `choice0` has no model",
+            "the branch `branch_0` has no model",
         ),
         (
             format!(
@@ -5792,14 +5780,16 @@ fn predictable(run: &Run) -> BTreeMap<SampleId, f64> {
 }
 
 /// Rows 0 and 4 are all those of `Lot é` and are held out together, so no fold can predict
-/// them. The other rows give the score, and the group has its final model.
+/// them.
+const LOST: [FoldRows; 2] = [
+    (&[1, 3, 5, 7], &[0, 2, 4, 6]),
+    (&[0, 2, 4, 6], &[1, 3, 5, 7]),
+];
+
+/// The other rows give the score, and the group has its final model.
 #[test]
 fn a_group_that_no_fold_can_predict_keeps_its_final_model() {
-    let folds: [FoldRows; 2] = [
-        (&[1, 3, 5, 7], &[0, 2, 4, 6]),
-        (&[0, 2, 4, 6], &[1, 3, 5, 7]),
-    ];
-    let facts = site_folds(&folds, SITES);
+    let facts = site_folds(&LOST, SITES);
     let run = train(compile_sites(&group_models(""), &facts).unwrap(), &facts);
     let expected = predictable(&run);
     assert_eq!(expected.len(), 6);
@@ -5847,7 +5837,7 @@ fn a_group_absent_from_one_fold_is_predicted_by_the_others() {
 /// Its score reads fewer rows, so it does not compare with the one of a model for all the rows.
 #[test]
 fn a_pipeline_scored_on_fewer_rows_is_not_ranked() {
-    let facts = sites(SITES);
+    let facts = site_folds(&LOST, SITES);
     // This model predicts one mean, so its score is the worse one.
     let ridge = r#"{"model": {"class": "toy:ridge", "params": {"alpha": 1e9}}}"#;
     for order in [[0, 1], [1, 0]] {
@@ -5870,6 +5860,11 @@ fn a_pipeline_scored_on_fewer_rows_is_not_ranked() {
                 && text.contains("no prediction for 2 training rows in cross-validation")
         };
         assert_eq!(warnings.iter().filter(said).count(), 1, "{warnings:?}");
+        // The model of the three groups comes once, with their names.
+        let said = warnings.iter().find(said).unwrap();
+        assert_eq!(said.matches("toy:ridge").count(), 1, "{said}");
+        assert!(said.contains(" in the branches `"), "{said}");
+        assert!(said.contains("`Lot é`"), "{said}");
         assert!(!warnings
             .iter()
             .any(|text| text.contains("cannot be predicted")));
@@ -6379,8 +6374,8 @@ fn a_residual_step_that_cannot_run_is_refused() {
         (residual_step(r#", "lambda": 2"#), "lambda"),
         // Only the preparation of X or of the target comes before.
         (
-            format!(r#"{predictions}, {{"merge": "all"}}, {step}"#),
-            "a residual model cannot read the features and the predictions",
+            format!(r#"{predictions}, {{"merge": "all"}}"#),
+            "write one model after this merge",
         ),
         (
             format!(
@@ -7660,17 +7655,11 @@ fn a_search_in_each_fold_that_cannot_run_is_refused_before_any_fit() {
             format!(
                 r#"{{"branch": [["toy:ridge"], [{{"model": {ridge}}}]]}}, {{"merge": "predictions"}}, {{"model": "toy:stack_mean", {search}}}"#
             ),
-            "the model reads the predictions of other models",
-        ),
-        (
-            format!(
-                r#"{{"branch": [["toy:ridge"], [{{"model": {ridge}}}]]}}, {{"merge": "predictions"}}, "toy:scale", {{"model": {ridge}, {search}}}"#
-            ),
-            "the model reads the predictions of other models",
+            "`alpha`: no model of the recipe has this parameter",
         ),
         (
             format!(r#"{{"residual": {{"base": {ridge}, "learner": {ridge}}}, {search}}}"#),
-            "a residual model, or a model that reads the predictions of other models",
+            "a residual model has no search: write its parameters",
         ),
         (
             format!(
@@ -7993,6 +7982,125 @@ fn the_score_rows_choose_the_parameters_and_no_model_learns_from_them() {
     let (recipe, count) = searching(NAMED, &tuning).for_other_rows();
     assert_eq!(count, 3);
     assert_eq!(recipe, searching(NAMED, ALPHA));
+}
+
+#[test]
+fn the_intervals_of_a_temporary_calibrator_choose_the_parameters() {
+    let rows = |rows: &[usize]| rows.iter().copied().map(sample).collect::<Vec<_>>();
+    let (train, calibration, scored) = (rows(&[0, 3, 6]), rows(&[1, 4, 7]), rows(&[2, 5]));
+    let trials = [(0, 40.0), (0, 0.1), (0, 2.0)];
+    // The residuals of the plain model, which learns from the training rows only.
+    let residuals = |alpha: f64, rows: &[SampleId]| {
+        let folds = vec![(train.clone(), rows.to_vec())];
+        let held = expected_oof(&config(true, 1, alpha), &folds);
+        let residuals = held.iter().map(|(id, value)| (value - targets()[id]).abs());
+        residuals.collect::<Vec<_>>()
+    };
+    let tuning = |metric: &str| {
+        format!(
+            r#""metric":"{metric}","coverage":0.5,"calibration_sample_ids":{},"score_sample_ids":{},{ALPHA}"#,
+            json!(calibration),
+            json!(scored)
+        )
+    };
+    type Measure = fn(f64, &[f64]) -> f64;
+    let measures: [(&str, Measure); 7] = [
+        ("conformal_mean_width", |radius, _| 2.0 * radius),
+        ("conformal_median_width", |radius, _| 2.0 * radius),
+        ("conformal_interval_score", interval_score),
+        ("conformal_mean_interval_score", interval_score),
+        ("conformal_abs_coverage_gap", |radius, held| {
+            (covered(radius, held) - 0.5).abs()
+        }),
+        ("conformal_missed_rate", |radius, held| {
+            1.0 - covered(radius, held)
+        }),
+        ("conformal_observed_coverage", covered),
+    ];
+    /// Penalty 2 / (1 - 0.5) of the distance of a missed row to its interval.
+    fn interval_score(radius: f64, held: &[f64]) -> f64 {
+        let missed = held.iter().map(|one| 4.0 * (one - radius).max(0.0));
+        2.0 * radius + missed.sum::<f64>() / held.len() as f64
+    }
+    fn covered(radius: f64, held: &[f64]) -> f64 {
+        held.iter().filter(|one| **one <= radius).count() as f64 / held.len() as f64
+    }
+    for (metric, measure) in measures {
+        let (run, _) = search(NAMED, &tuning(metric), &trials, f64::INFINITY, &facts()).unwrap();
+        let expected = trials.map(|(_, alpha)| {
+            let mut order = residuals(alpha, &calibration);
+            order.sort_by(f64::total_cmp);
+            // Rank ceil((3 + 1) * 0.5) of three residuals.
+            measure(order[1], &residuals(alpha, &scored))
+        });
+        for (record, score) in run.outcome.variant_records.iter().zip(expected) {
+            assert_close(record.score.unwrap(), score);
+        }
+        let highest = metric == "conformal_observed_coverage";
+        let sign = if highest { -1.0 } else { 1.0 };
+        let best = expected.map(|score| sign * score);
+        let best = best.into_iter().fold(f64::INFINITY, f64::min) * sign;
+        let summary = &run.outcome.diagnostics["tuning"];
+        assert_close(summary["best_value"].as_f64().unwrap(), best);
+
+        // No model learns from the calibration rows, and no result has them.
+        let fits = run.lab.fits.lock().unwrap();
+        assert!(!fits.is_empty());
+        for (.., learned) in fits.iter() {
+            assert_eq!(*learned, train);
+        }
+        let scores = &run.outcome.score_set;
+        assert_eq!(scores.selection_metric.as_deref(), Some("rmse"));
+        for report in &scores.reports {
+            assert!(report.row_count <= train.len(), "{report:?}");
+            if report.partition == PredictionPartition::Validation {
+                assert_eq!(report.row_count, scored.len());
+                assert!(report.metrics.contains_key("rmse"), "{report:?}");
+            }
+        }
+        let folds = run.outcome.effective_plan.fold_set.as_ref().unwrap();
+        assert_eq!(folds.folds[0].validation_sample_ids, scored);
+    }
+
+    let refused = |tuning: String, facts: &TrainingDataFacts, words: &str| {
+        let error = compile_search(&searching(NAMED, &tuning), facts).unwrap_err();
+        assert_eq!(error.category(), "validation");
+        assert!(error.to_string().contains(words), "{error}");
+    };
+    let parts = |metric: &str, coverage: f64, calibration: &[usize]| {
+        format!(
+            r#""metric":"{metric}","coverage":{coverage},"calibration_sample_ids":{},"score_sample_ids":{},{ALPHA}"#,
+            json!(rows(calibration)),
+            json!(scored)
+        )
+    };
+    let width = "conformal_mean_width";
+    for (tuning, words) in [
+        (parts("rmse", 0.5, &[1]), "only a metric of the intervals"),
+        (parts(width, 0.9, &[1, 4, 7]), "needs 9 independent"),
+        (parts(width, 1.5, &[1, 4, 7]), "key `coverage`"),
+        (parts(width, 0.5, &[1, 2, 7]), "also scores the trials"),
+        (parts(width, 0.5, &[]), "needs rows that calibrate"),
+        (
+            format!(r#""metric":"{width}",{ALPHA}"#),
+            "needs rows that calibrate",
+        ),
+        (
+            tuning(width).replace("\"coverage\"", "\"direction\":\"maximize\",\"coverage\""),
+            "the opposite objective",
+        ),
+        (
+            tuning(width).replace("\"coverage\"", "\"pruner\":\"median\",\"coverage\""),
+            "remove `pruner`",
+        ),
+    ] {
+        refused(tuning, &facts(), words);
+    }
+    let mut groups = facts();
+    set_relations(&mut groups, |index, record| {
+        record.group_id = Some(GroupId::new(format!("g{}", index / 2)).unwrap());
+    });
+    refused(tuning(width), &groups, "Move all rows of a sample or group");
 }
 
 /// The options that a recipe gives to the optimiser, after the forms of its values.
@@ -8340,6 +8448,24 @@ fn a_split_names_the_columns_of_its_groups() {
         let split = compile(options, &data).unwrap().campaign.split_invocation;
         let names = split.unwrap().params.into_keys().collect::<Vec<_>>();
         assert_eq!(names, ["block", "method_id"], "{options}");
+    }
+    let one_row = r#", "group_by": "batch", "group_features": "median", "group_target": "first""#;
+    let split = compile(one_row, &data).unwrap().campaign.split_invocation;
+    let values = json!({"features": "median", "target": "first"});
+    assert_eq!(split.unwrap().params["group_values_v1"], values);
+    for (options, message) in [
+        (r#", "group_target": "mode""#, "write `group_by` too"),
+        (
+            r#", "group_by": "batch", "group_features": "mode""#,
+            r#"write "mean", "median", "first""#,
+        ),
+        (
+            r#", "group_by": "batch", "group_target": "median""#,
+            r#"write "mean", "mode", "first""#,
+        ),
+    ] {
+        let error = compile(options, &data).unwrap_err().to_string();
+        assert!(error.contains(message), "{error}");
     }
     for (options, message) in [
         (r#", "group_by": 3"#, "write the name of a metadata column"),

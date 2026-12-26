@@ -87,6 +87,17 @@ impl TrainingScoreKinds {
         self
     }
 
+    /// What the output of a report predicts, when the graph says it.
+    pub(crate) fn of(
+        &self,
+        report: &RegressionMetricReport,
+    ) -> Option<crate::training::PredictionKind> {
+        let port = (report.producer_node.clone(), report.producer_port.clone());
+        let quantity = crate::training::PredictionKind::RegressionPoint;
+        let own = self.outputs.get(&port).copied();
+        own.or(self.regression.then_some(quantity))
+    }
+
     /// The scores of a search by `metric`.
     pub(crate) fn searching(metric: RegressionMetricKind) -> Self {
         Self::default().selecting(Some(metric))
@@ -269,6 +280,10 @@ pub(crate) fn training_score_kinds(
     }
     TrainingScoreKinds {
         outputs: kinds,
+        regression: graph
+            .metadata
+            .get("prediction_task")
+            .is_some_and(|task| task == "regression"),
         ..Default::default()
     }
 }
@@ -283,13 +298,7 @@ pub(crate) fn retain_metric_families(
         if report.target_domain.is_some() {
             continue;
         }
-        let Some(kind) = kinds
-            .outputs
-            .get(&(report.producer_node.clone(), report.producer_port.clone()))
-            .or(kinds
-                .regression
-                .then_some(&crate::training::PredictionKind::RegressionPoint))
-        else {
+        let Some(kind) = kinds.of(report) else {
             continue;
         };
         if !matches!(
@@ -309,7 +318,7 @@ pub(crate) fn retain_metric_families(
                     RegressionMetricKind::resolve_for_prediction_kind(
                         base,
                         metric.objective(),
-                        *kind,
+                        kind,
                     )
                     .is_ok()
                 })
@@ -1445,6 +1454,7 @@ mod global_oof_tests {
             CrossFoldValidation {
                 reports: Vec::new(),
                 oof_averages: vec![average(&[("sample:1", 1.0, 1.0), ("sample:2", 1.0, 1.0)])],
+                fold_weights: Vec::new(),
             },
             &specs,
         )
@@ -1479,6 +1489,7 @@ mod global_oof_tests {
             CrossFoldValidation {
                 reports: Vec::new(),
                 oof_averages: vec![average(&[("sample:1", 1.0, 1.0), ("sample:2", 1.0, 2.0)])],
+                fold_weights: Vec::new(),
             },
             &specs,
         )
@@ -1646,6 +1657,7 @@ mod independent_unit_score_tests {
             crate::metrics::CrossFoldValidation {
                 reports: Vec::new(),
                 oof_averages: vec![average],
+                fold_weights: Vec::new(),
             },
             &specs,
         )
@@ -1697,6 +1709,7 @@ mod independent_unit_score_tests {
             crate::metrics::CrossFoldValidation {
                 reports: Vec::new(),
                 oof_averages: originals.clone(),
+                fold_weights: Vec::new(),
             },
             &specs,
         )
@@ -1727,6 +1740,7 @@ mod independent_unit_score_tests {
             crate::metrics::CrossFoldValidation {
                 reports: Vec::new(),
                 oof_averages: vec![fractional_label],
+                fold_weights: Vec::new(),
             },
             &specs,
         )
@@ -1762,6 +1776,7 @@ mod independent_unit_score_tests {
             crate::metrics::CrossFoldValidation {
                 reports: Vec::new(),
                 oof_averages: vec![average.clone()],
+                fold_weights: Vec::new(),
             },
             &specs,
         )
@@ -1773,7 +1788,8 @@ mod independent_unit_score_tests {
         assert!(apply_global_oof_aggregation(
             crate::metrics::CrossFoldValidation {
                 reports: Vec::new(),
-                oof_averages: vec![average]
+                oof_averages: vec![average],
+                fold_weights: Vec::new(),
             },
             &specs
         )
@@ -1840,6 +1856,7 @@ mod independent_unit_score_tests {
         let input = crate::metrics::CrossFoldValidation {
             reports: Vec::new(),
             oof_averages: vec![average],
+            fold_weights: Vec::new(),
         };
         let expected = apply_global_oof_aggregation(input.clone(), &specs).unwrap();
         specs
@@ -1888,6 +1905,7 @@ mod independent_unit_score_tests {
                 crate::metrics::CrossFoldValidation {
                     reports: Vec::new(),
                     oof_averages: vec![average],
+                    fold_weights: Vec::new(),
                 },
                 &specs,
             )

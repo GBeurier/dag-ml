@@ -383,7 +383,7 @@ pub fn validate_host_hpo_worker_fold_result(
             "worker fold lacks exactly one native target score".into(),
         ));
     };
-    if host_hpo_metric(report, request.metric)? != result.score {
+    if host_hpo_metric(report, request.objective_name())? != result.score {
         return Err(DagMlError::RuntimeValidation(
             "worker fold score differs from native target report".into(),
         ));
@@ -603,7 +603,7 @@ pub fn complete_host_hpo_worker_window(
                                 "completed worker lacks a feedback fold report".into(),
                             ));
                         };
-                        if host_hpo_metric(report, request.metric)? != fold.score {
+                        if host_hpo_metric(report, request.objective_name())? != fold.score {
                             return Err(DagMlError::RuntimeValidation(
                                 "completed worker changed a reported fold score".into(),
                             ));
@@ -672,7 +672,7 @@ pub fn complete_host_hpo_worker_window(
                             "pruned worker lacks a native fold report".into(),
                         ));
                     };
-                    if host_hpo_metric(report, request.metric)? != *score {
+                    if host_hpo_metric(report, request.objective_name())? != *score {
                         return Err(DagMlError::RuntimeValidation(
                             "pruned worker fold feedback differs from native score".into(),
                         ));
@@ -791,7 +791,7 @@ pub fn complete_host_hpo_worker_window(
             requested_rank: None,
             id: "select:host_hpo".into(),
             metric: SelectionMetric {
-                name: request.metric.name().into(),
+                name: request.objective_name().into(),
                 objective: request.direction,
             },
             required_metric_level: None,

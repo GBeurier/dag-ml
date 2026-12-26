@@ -10,7 +10,7 @@ use super::*;
 use crate::error::TrainingRecipeRefusal;
 use crate::estimator_role::ESTIMATOR_METHOD_PARAM;
 use crate::metrics::RegressionMetricKind;
-use crate::runtime::{HostHpoFoldReduction, NESTED_STACKING_EXECUTION_METADATA_KEY as STACKING};
+use crate::runtime::HostHpoFoldReduction;
 use crate::split::given_scope_folds;
 use crate::training::PredictionKind;
 
@@ -18,8 +18,6 @@ use crate::training::PredictionKind;
 /// The graph signs it. A pipeline that is lowered has the place of the search there.
 pub(super) const FINETUNE_METADATA_KEY: &str = "dsl_finetune_params";
 const KEY: &str = "finetune_params";
-/// Why the model at the end of a stack has no search.
-pub(super) const READS_MODELS: &str = "the model reads the predictions of other models: search the parameters of these models, or write those of this one";
 const OWN_FOLDS: &str = "the search uses the folds of the recipe; remove `inner_cv`";
 
 /// The options of a search in each scope: those of `tuning`, with the rule that
@@ -319,20 +317,15 @@ pub(super) fn attach(found: &Finetunes, spec: &mut PipelineDslSpec, path: &str) 
     }
     let inner_cv = spec.inner_cv.is_some();
     for_each_operator(&mut spec.steps, path, &mut |_, kind, step| {
-        let metadata = step.metadata.as_deref();
-        let Some(place) = search_of(&kind, metadata) else {
+        let Some(place) = search_of(&kind, step.metadata.as_deref()) else {
             return Ok(());
         };
         let (path, options) = &found[place];
-        let detail = if metadata.is_some_and(|marks| marks.contains_key(STACKING)) {
-            READS_MODELS
-        } else if inner_cv {
-            OWN_FOLDS
-        } else {
-            step.params.extend(options.fixed.clone());
-            return Ok(());
-        };
-        Err(refuse_finetune(path, detail))
+        if inner_cv {
+            return Err(refuse_finetune(path, OWN_FOLDS));
+        }
+        step.params.extend(options.fixed.clone());
+        Ok(())
     })
 }
 
@@ -372,12 +365,14 @@ fn take_options(
                 fields.remove(KEY);
             } else if fields.contains_key(KEY) {
                 let kind = fields.get("kind").and_then(serde_json::Value::as_str);
-                if fields.contains_key("residual") || kind == Some("merge_model") {
-                    let detail = "a residual model, or a model that reads the predictions of \
-                                  other models, has no search: write its parameters";
+                let residual = fields.get("metadata");
+                let residual = residual.and_then(|marks| marks.get("residual_target_execution"));
+                if fields.contains_key("residual") || residual.is_some() {
+                    let detail = "a residual model has no search: write its parameters";
                     return Err(refuse_finetune(path, detail));
                 }
-                if !(fields.contains_key("model") || kind == Some("model")) {
+                if !(fields.contains_key("model") || matches!(kind, Some("model" | "merge_model")))
+                {
                     return Err(refuse_finetune(path, "a search changes parameters of the model; write the settings of another step as choices of `_or_`"));
                 }
                 if fields.get("inner_cv").is_some_and(|folds| !folds.is_null()) {

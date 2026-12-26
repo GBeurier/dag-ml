@@ -164,6 +164,9 @@ once for the final model. `tuning` beside `dsl` searches once, on the outer fold
   fitted inside the training rows of each outer fold too, and each of these fits has its own
   search, on its own training rows. Two declared folds are left there, so a stack needs four
   declared folds, a splitter, or `approach: single`.
+- The last model of a stack can have a search. Its trials read the predictions that the models
+  below it make out of fold inside the training rows of the outer fold, so no trial reads a
+  validation row of this fold. A residual model has no search.
 - The search of the final model uses all the training rows and the outer folds. A final
   model that learns from the training rows of one holdout fold takes the parameters of
   this fold.

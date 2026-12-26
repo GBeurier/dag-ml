@@ -9,7 +9,10 @@ use super::declared_validation::folds_under_a_splitter;
 use super::finetune::{admit_searches, attach, refuse_unsearchable_folds, search_of};
 use super::group_choices::{choose_in_each_group, many_variants};
 use super::source_chains::{own_source, steps_of_one_source, SourceChains};
-use super::split_groups::{GROUP_KEYS, IGNORE_REPETITION};
+use super::source_presence::{mark_models_of_sources, sign_presence};
+use super::split_groups::{
+    GroupValues, GROUP_KEYS, GROUP_VALUES_PARAM, GROUP_VALUE_KEYS, IGNORE_REPETITION,
+};
 use super::split_steps::{steps_before, write_split_steps};
 use super::training_finals::split_finals;
 use super::training_params::apply_train_params;
@@ -34,6 +37,7 @@ use crate::phase::Phase;
 use crate::plan::RefitScope;
 use crate::policy::{AugmentationPolicy, SplitUnit};
 use crate::relation::SampleRelationSet;
+use crate::runtime::IntervalMetric;
 use crate::selection::{MetricObjective, TRAINING_TIE_BREAK_KEY, TRAINING_TIE_BREAK_ORDINAL};
 use crate::split::{alternating_folds, SplitFoldIndices, ALTERNATING_SPLIT_ID};
 use crate::training::{
@@ -152,6 +156,10 @@ pub struct TrainingDataFacts {
     /// for the others, whose cells are 0. See [`DslHostNeeds::fills_missing_sources`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub presence_columns: bool,
+    /// With `presence_columns`, the training samples that each joined source lacks. A source
+    /// that has them all can be left out.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub absent_samples: BTreeMap<String, BTreeSet<SampleId>>,
     /// The dataset has copies of some training rows. They are not in `relations`: the data
     /// provider adds them to a fit with the row that they copy, and to nothing else.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -518,7 +526,7 @@ fn refuse_unread_step_fields(raw: &serde_json::Value, path: &str) -> Result<()> 
     Ok(())
 }
 
-fn invalid(detail: impl Into<String>) -> DagMlError {
+pub(super) fn invalid(detail: impl Into<String>) -> DagMlError {
     DagMlError::CampaignValidation(detail.into())
 }
 
@@ -658,15 +666,31 @@ pub fn compile_training_request_with_charts(
     }
     let count = survivors.len();
     notices.extend(many_variants(count).filter(|_| in_groups));
+    let mut read_alone = BTreeSet::new();
+    for (index, (_, spec)) in survivors.iter_mut().enumerate() {
+        let path = format!("survivor[{index}]");
+        read_alone.extend(mark_models_of_sources(spec, &registry, data, &path)?);
+    }
     // A search reads its structures from the source of a sweep, even one alone.
     let sweep = survivors.len() > 1 || recipe.tuning.is_some();
     let drawn = (!recipe.charts.is_empty()).then(|| survivors.clone());
-    let spec = join_survivors(survivors, &written_models, sweep, &registry, data)?;
+    let mut spec = join_survivors(survivors, &written_models, sweep, &registry, data)?;
+    sign_presence(&mut spec, &read_alone, data)?;
     let places = drawn.map(|drawn| recipe.chart_places(&page, &drawn, &spec, &registry));
     let places = places.transpose()?.unwrap_or_default();
 
-    let mut compiled =
-        compile_pipeline_dsl_with_generation_and_controller_registry(&spec, &registry)?;
+    let compile = |spec: &PipelineDslSpec| {
+        compile_pipeline_dsl_with_generation_and_controller_registry(spec, &registry)
+    };
+    let mut compiled = compile(&spec)?;
+    // The outputs of the request say what they predict. The models that others read are no
+    // outputs, and no class metric scores their quantities.
+    let mut edges = compiled.graph.edges.iter();
+    if data.task == TrainingTask::Regression && edges.any(|edge| edge.contract.requires_oof) {
+        let task = ("prediction_task".to_string(), "regression".into());
+        spec.metadata.extend([task]);
+        compiled = compile(&spec)?;
+    }
     refuse_unroutable_filters(&compiled.graph, &registry)?;
     let output = if sweep {
         let source = PipelineDslSpec {
@@ -919,14 +943,24 @@ fn admit_data(data: &TrainingDataFacts) -> Result<Vec<SampleId>> {
             )));
         }
     }
+    let absent = data.absent_samples.iter();
+    let known = |source: &String| data.presence_columns && joined.contains(source);
+    if !absent
+        .into_iter()
+        .all(|(source, rows)| known(source) && rows.is_subset(&seen))
+    {
+        return Err(invalid(
+            "absent_samples must give training samples that a joined source lacks, with `presence_columns`",
+        ));
+    }
     if !data.sample_classes.is_empty() && !data.sample_classes.keys().eq(&seen) {
         return Err(invalid(
             "sample_classes must give the class of every training sample, and of no other",
         ));
     }
-    if seen.len() < 4 {
+    if seen.len() < 2 {
         return Err(invalid(format!(
-            "training needs at least four samples, got {}",
+            "training needs two samples, one to learn from and one to validate, got {}",
             seen.len()
         )));
     }
@@ -1200,6 +1234,11 @@ fn lower_survivor(
             let detail = "the training data has no groups from this column";
             return Err(refuse(path, GROUP_KEYS[0], detail));
         }
+        let values = GroupValues::take(&mut split.params, path)?;
+        if values.is_some() && !grouped {
+            let detail = "the option says what one row for each group is: write `group_by` too";
+            return Err(refuse(path, GROUP_VALUE_KEYS[0], detail));
+        }
         if split.fold_set.is_none() {
             let operator = bind_split_controller(split, registry)?;
             let before = match canonical {
@@ -1229,6 +1268,9 @@ fn lower_survivor(
                 warm_start: false,
                 source: own_source(sources, None),
             })?;
+            let values =
+                values.map(|values| (GROUP_VALUES_PARAM.into(), serde_json::json!(values)));
+            split.params.extend(values);
         }
     }
     let mut specs = match finals {
@@ -1902,7 +1944,7 @@ fn join_survivors(
     Ok(spec)
 }
 
-fn step_metadata_mut<'a>(
+pub(super) fn step_metadata_mut<'a>(
     steps: &'a mut [PipelineDslStep],
     id: &NodeId,
 ) -> Option<&'a mut BTreeMap<String, serde_json::Value>> {
@@ -2125,7 +2167,7 @@ fn bind_split_controller(
         return Err(unsupported(
             "dsl",
             "split",
-            "one splitter makes the folds of all the models. A recipe can have another one before it, which chooses the test rows: write both before the models, and no third one",
+            "one splitter makes the folds of all the models. A recipe can have another one before it, which chooses the test rows: write both before the models, and no third one. To compare models on other folds, give one recipe for each splitter",
         ));
     }
     let node = NodeSpec {
@@ -2140,9 +2182,13 @@ fn bind_split_controller(
         metadata: BTreeMap::new(),
         seed_label: None,
     };
-    let manifest = registry
-        .resolve_for_node(&node)
-        .map_err(|error| refuse("dsl", "split", error.to_string()))?;
+    let manifest = registry.resolve_for_node(&node).map_err(|_| {
+        refuse(
+            "dsl",
+            "split",
+            format!("no registered splitter has the name `{reference}`"),
+        )
+    })?;
     if let Some(id) = registered_reference(registry, &reference) {
         split.params.remove(key);
         bind_method_id(&mut split.params, id, "dsl.split")?;
@@ -2256,6 +2302,9 @@ pub(super) fn read_metric(
                             format!("`{name}` has no best direction, so it cannot select a model")
                         }
                         Some(_) => format!("`{name}` is a score of a report; write `rmse`"),
+                        None if IntervalMetric::named(name).is_some() => format!(
+                            "`{name}` measures intervals, which only the trials of `tuning` have, with rows that calibrate them"
+                        ),
                         None => {
                             let names = RegressionMetricKind::ALL.map(RegressionMetricKind::name);
                             format!(
@@ -2292,6 +2341,10 @@ fn ranking_metric(
     if recipe.refit.top_k() > 1 {
         let detail = "`tuning` gives one pipeline, its winner; write `refit: true`";
         return Err(refuse("refit", "top_k", detail));
+    }
+    if tuning.intervals().is_some() {
+        // The intervals choose the trial. The rows of the results have the metric of the task.
+        return Ok(default);
     }
     let name = tuning.metric.as_ref();
     let metric = read_metric("tuning", "direction", name, tuning.direction, default)?;

@@ -381,11 +381,6 @@ pub(crate) fn stacking_features_for_task(
         let permutations = prediction_row_indices(&node.id, &sources, ids, delivery.partition())?;
         let mut refs = Vec::with_capacity(keys.len());
         for ((key, source), row_indices) in keys.iter().zip(sources).zip(permutations) {
-            if project && source.source_presence.is_some() {
-                return Err(invalid(
-                    "masked inputs cannot be projected as class probabilities",
-                ));
-            }
             let column = (project && source.prediction_width > 1)
                 .then_some(usize::from(source.prediction_width == 2));
             refs.push(StackingSource {
