@@ -71,6 +71,15 @@ pub struct StackingReduction {
     pub weights: Option<Vec<f64>>,
 }
 
+/// What the selectors of a stack keep of its prediction inputs.
+#[derive(Default)]
+pub(crate) struct StackingSelection {
+    /// The means within a branch, by unsuffixed input key.
+    pub(crate) reductions: BTreeMap<String, StackingReduction>,
+    /// The unsuffixed input keys in column order, when the selectors decide it.
+    pub(crate) order: Option<Vec<String>>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StackingSource {
     /// Exact key in NodeTask.prediction_inputs.
@@ -206,6 +215,7 @@ fn ordered_keys<'a>(
     node: &NodeSpec,
     nodes: &[NodeSpec],
     inputs: &DeliveryInputs<'a>,
+    selected: Option<&[String]>,
 ) -> Result<Vec<&'a str>> {
     let invalid = || {
         DagMlError::OofValidation(format!(
@@ -213,6 +223,10 @@ fn ordered_keys<'a>(
             node.id
         ))
     };
+    if let Some(order) = selected.filter(|order| order.len() == inputs.len()) {
+        let key = |key: &String| inputs.get_key_value(key.as_str()).map(|(&key, _)| key);
+        return order.iter().map(|k| key(k).ok_or_else(invalid)).collect();
+    }
     let Some(order) = node.metadata.get("prediction_source_order") else {
         if node.metadata.contains_key("stacking_branch_order") {
             return Err(invalid());
@@ -290,7 +304,7 @@ pub(crate) fn stacking_features_for_task(
     inputs: &BTreeMap<String, PredictionInputSpec>,
     scope: &PhaseScope,
     resources: &PhaseScopeResources<'_>,
-    reductions: BTreeMap<String, StackingReduction>,
+    selection: StackingSelection,
 ) -> Result<BTreeMap<StackingDelivery, Vec<StackingSource>>> {
     use StackingDelivery::*;
     let nodes = &plan.graph_plan.graph.nodes;
@@ -325,7 +339,7 @@ pub(crate) fn stacking_features_for_task(
     } else {
         Oof
     }];
-    let keys = ordered_keys(node, nodes, first)?;
+    let keys = ordered_keys(node, nodes, first, selection.order.as_deref())?;
     let primary_ids = &first[keys[0]].sample_ids;
     if scope.phase == Phase::FitCv {
         let nested = resources
@@ -377,7 +391,7 @@ pub(crate) fn stacking_features_for_task(
                 key: format!("{key}{}", delivery.suffix()),
                 row_indices,
                 column,
-                reduction: reductions.get(*key).cloned(),
+                reduction: selection.reductions.get(*key).cloned(),
             });
         }
         features.insert(delivery, refs);

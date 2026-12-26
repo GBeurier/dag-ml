@@ -1947,7 +1947,7 @@ fn stacking_coordinates_align_every_delivery_without_repeating_values() {
             inputs,
             &scope,
             &resources,
-            BTreeMap::new(),
+            Default::default(),
         )
     };
     let deliver = |inputs: &mut BTreeMap<String, PredictionInputSpec>,

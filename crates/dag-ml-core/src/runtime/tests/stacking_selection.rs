@@ -72,7 +72,8 @@ fn stacking_probability_selector_reduces_inner_and_outer_inputs_by_identity() {
     }
     let receipts =
         apply_stacking_prediction_aggregations(&plan, &meta_plan, &mut inputs, &[], None, None)
-            .unwrap();
+            .unwrap()
+            .reductions;
     assert_eq!(receipts.len(), 1);
     let branch = &receipts["model:meta.branch.branch_0.oof"];
     assert_eq!(branch.aggregate, "proba_mean");

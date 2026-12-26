@@ -1198,7 +1198,8 @@ pub(crate) fn prediction_feature_off_fold_matrix_for_task(
 /// Reduce per-branch model probabilities before they reach a stacking controller.
 /// The selector contract is compiled by the DSL and interpreted here, on both
 /// the nested OOF and off-fold paths, so every host language sees the same
-/// identity-keyed meta-feature matrix.
+/// identity-keyed meta-feature matrix. With a declared source order, the columns follow the
+/// selectors, and the models of one selector its ranking or else the source order.
 pub(crate) fn apply_stacking_prediction_aggregations(
     plan: &ExecutionPlan,
     node_plan: &NodePlan,
@@ -1206,8 +1207,8 @@ pub(crate) fn apply_stacking_prediction_aggregations(
     scores: &[RegressionMetricReport],
     candidate_score_folds: Option<&BTreeSet<FoldId>>,
     candidate_variant: Option<&VariantId>,
-) -> Result<BTreeMap<String, StackingReduction>> {
-    let mut reductions = BTreeMap::new();
+) -> Result<StackingSelection> {
+    let mut selection = StackingSelection::default();
     let node = plan
         .graph_plan
         .graph
@@ -1219,10 +1220,10 @@ pub(crate) fn apply_stacking_prediction_aggregations(
     // contract is interpreted by their own controller. This reduction belongs
     // only to a compiled merge_model stacking node.
     if node.kind != crate::graph::NodeKind::Model || !node.metadata.contains_key("merge_mode") {
-        return Ok(reductions);
+        return Ok(selection);
     }
     let Some(value) = node.metadata.get("selectors") else {
-        return Ok(reductions);
+        return Ok(selection);
     };
     let selectors: Vec<crate::dsl::PipelineDslMergeSelector> =
         serde_json::from_value(value.clone()).map_err(|error| {
@@ -1232,8 +1233,13 @@ pub(crate) fn apply_stacking_prediction_aggregations(
             ))
         })?;
     if selectors.is_empty() {
-        return Ok(reductions);
+        return Ok(selection);
     }
+    let sources = node.metadata.get("prediction_source_order");
+    let sources = sources.filter(|_| !node.metadata.contains_key("stacking_branch_order"));
+    let sources = sources.map(|sources| serde_json::from_value::<Vec<NodeId>>(sources.clone()));
+    let sources = sources.transpose()?;
+    let mut order = Vec::new();
     let mut reduced = BTreeMap::new();
     for selector in &selectors {
         let branch = selector.branch.as_deref();
@@ -1279,7 +1285,11 @@ pub(crate) fn apply_stacking_prediction_aggregations(
         let branch = branch.unwrap_or("selected");
         let expected_models = by_suffix.values().map(Vec::len).max().unwrap_or(0);
         let virtual_producer = NodeId::new(format!("{}.branch.{}", node_plan.node_id, branch))?;
-        for (suffix, inputs) in by_suffix {
+        for (suffix, mut inputs) in by_suffix {
+            if let Some(sources) = &sources {
+                let position = |id| sources.iter().position(|source| source == id);
+                inputs.sort_by_key(|(_, spec)| position(&spec.producer_node));
+            }
             if inputs.len() != expected_models {
                 return Err(DagMlError::OofValidation(format!(
                     "stacking branch `{branch}` has incomplete `{suffix}` prediction coverage across models"
@@ -1304,6 +1314,10 @@ pub(crate) fn apply_stacking_prediction_aggregations(
             )?;
             if selector.aggregate.is_none() {
                 for (key, spec) in inputs {
+                    let key_of_every_delivery = &key[..key.len() - suffix.len()];
+                    if !order.iter().any(|key| key == key_of_every_delivery) {
+                        order.push(key_of_every_delivery.to_string());
+                    }
                     if reduced.insert(key.clone(), spec.clone()).is_some() {
                         return Err(DagMlError::RuntimeValidation(format!(
                             "stacking selector duplicates input `{key}`"
@@ -1369,7 +1383,11 @@ pub(crate) fn apply_stacking_prediction_aggregations(
                         .collect(),
                     weights,
                 };
-                if reductions
+                if !order.contains(&key) {
+                    order.push(key.clone());
+                }
+                if selection
+                    .reductions
                     .get(&key)
                     .is_some_and(|prior| prior != &reduction)
                 {
@@ -1377,7 +1395,7 @@ pub(crate) fn apply_stacking_prediction_aggregations(
                         "stacking branch `{branch}` reduction changed across deliveries"
                     )));
                 }
-                reductions.insert(key, reduction);
+                selection.reductions.insert(key, reduction);
             }
             let mut spec = first.clone();
             spec.producer_node = virtual_producer.clone();
@@ -1402,7 +1420,8 @@ pub(crate) fn apply_stacking_prediction_aggregations(
         }
     }
     *prediction_inputs = reduced;
-    Ok(reductions)
+    selection.order = sources.map(|_| order);
+    Ok(selection)
 }
 
 /// A closed producer selection request shared by native stacking and archive

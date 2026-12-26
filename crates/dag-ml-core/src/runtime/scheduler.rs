@@ -501,6 +501,15 @@ pub(crate) struct PhaseScopeResources<'a> {
     pub(crate) artifact_store: Option<&'a mut InMemoryArtifactStore>,
 }
 
+impl<'a> PhaseScopeResources<'a> {
+    /// The nested inputs of the final model of a stack. The data steps that run in its scope
+    /// have their ordinary inputs.
+    fn nested_scope_of(&self, task: &NodeTask) -> Option<&NestedStackingInput<'a>> {
+        let nested = self.nested_stacking.as_ref();
+        nested.filter(|nested| *nested.meta_node_id == task.node_plan.node_id)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum HpoCandidateFitCvOutcome {
     Completed,
@@ -2969,7 +2978,7 @@ impl SequentialScheduler {
                             .map(|fold| fold.fold_id.clone())
                             .collect::<BTreeSet<_>>()
                     });
-                let reductions = apply_stacking_prediction_aggregations(
+                let selection = apply_stacking_prediction_aggregations(
                     plan,
                     node_plan,
                     &mut prediction_inputs,
@@ -2987,7 +2996,7 @@ impl SequentialScheduler {
                     &prediction_inputs,
                     &scope,
                     &resources,
-                    reductions,
+                    selection,
                 )?;
                 let order = mixed_column_order(plan, node_plan, ctx, &scope, &resources)?;
                 let prediction_feature_matrix = prediction_feature_matrix_for_task(
@@ -3149,7 +3158,7 @@ impl SequentialScheduler {
                         &resources,
                     )?;
                 }
-                if let Some(nested) = resources.nested_stacking.as_ref() {
+                if let Some(nested) = resources.nested_scope_of(&task) {
                     attach_nested_stacking_input_lineage(&mut result, plan, &task, ctx, nested)?;
                 } else {
                     attach_coordinator_input_lineage(
@@ -3697,7 +3706,7 @@ impl ParallelScheduler {
                         .map(|fold| fold.fold_id.clone())
                         .collect::<BTreeSet<_>>()
                 });
-                let reductions = apply_stacking_prediction_aggregations(
+                let selection = apply_stacking_prediction_aggregations(
                     plan,
                     node_plan,
                     &mut prediction_inputs,
@@ -3715,7 +3724,7 @@ impl ParallelScheduler {
                     &prediction_inputs,
                     &scope,
                     &resources,
-                    reductions,
+                    selection,
                 )?;
                 let order = mixed_column_order(plan, node_plan, ctx, &scope, &resources)?;
                 let prediction_feature_matrix = prediction_feature_matrix_for_task(
@@ -3905,7 +3914,7 @@ impl ParallelScheduler {
                         &mut result,
                         &resources,
                     )?;
-                    if let Some(nested) = resources.nested_stacking.as_ref() {
+                    if let Some(nested) = resources.nested_scope_of(&prepared_task.task) {
                         attach_nested_stacking_input_lineage(
                             &mut result,
                             plan,

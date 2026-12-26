@@ -13,6 +13,8 @@ pub(crate) const STACKING_REFIT_PARTITIONED_INNER_V1: &str = "partitioned_inner_
 /// The outer folds, if they predict every refit row once, else the inner folds of
 /// [`STACKING_REFIT_PARTITIONED_INNER_V1`].
 pub(crate) const STACKING_REFIT_OUTER_OR_INNER_V1: &str = "outer_or_inner_v1";
+/// The final model of a stack learns from the features at its port `x`, then the predictions.
+pub(crate) const STACKING_ORIGINAL_FEATURES_METADATA_KEY: &str = "stacking_original_features";
 pub(crate) const RESIDUAL_TARGET_EXECUTION_METADATA_KEY: &str = "residual_target_execution";
 pub(crate) const RESIDUAL_TARGET_EXECUTION_V1: &str = "nested_oof_v1";
 
@@ -586,11 +588,16 @@ pub(crate) fn nested_stacking_campaign_plan_for_node(
             "nested mixed join requires one downstream model".into(),
         ));
     }
+    let nodes = &plan.graph_plan.graph.nodes;
+    let reads_data = nodes.iter().any(|node| {
+        let features = STACKING_ORIGINAL_FEATURES_METADATA_KEY;
+        node.id == meta_node_id && node.metadata.contains_key(features)
+    }) || kind == NestedMetaKind::Residual
+        || mixed;
     if plan.graph_plan.graph.edges.iter().any(|edge| {
         edge.target.node_id == meta_node_id
             && !edge.contract.requires_oof
-            && ((kind == NestedMetaKind::Stacking && !mixed)
-                || edge.contract.kind != PortKind::Data)
+            && !(reads_data && edge.contract.kind == PortKind::Data)
     }) {
         return Err(DagMlError::RuntimeValidation(format!(
             "nested {kind:?} meta node `{meta_node_id}` has an unsupported non-OOF graph input"
@@ -614,14 +621,10 @@ pub(crate) fn nested_stacking_campaign_plan_for_node(
         })
         .map(|edge| edge.source.node_id.clone())
         .collect::<BTreeSet<_>>();
-    let meta_data_node_ids = if kind == NestedMetaKind::Residual || mixed {
-        dependency_closure(plan, &data_sources)
-    } else {
-        BTreeSet::new()
-    };
+    let meta_data_node_ids = dependency_closure(plan, &data_sources);
     if meta_data_node_ids.contains(&meta_node_id) {
         return Err(DagMlError::RuntimeValidation(format!(
-            "residual learner `{meta_node_id}` is in its own data dependency closure"
+            "nested meta node `{meta_node_id}` is in its own data dependency closure"
         )));
     }
 

@@ -316,7 +316,10 @@ pub(crate) fn reassemble_branch_merge_off_fold(
         Some(Some("final_and_test"))
             if matches!(
                 reduction,
-                MergeReduction::Concat | MergeReduction::Fusion | MergeReduction::ResidualFusion
+                MergeReduction::Concat
+                    | MergeReduction::Fusion
+                    | MergeReduction::FusionProbaMeanLabel
+                    | MergeReduction::ResidualFusion
             ) && node_plan.output_nodes.is_empty() =>
         {
             (true, true)
@@ -649,7 +652,8 @@ fn merge_off_fold_partition(
     // predict the same rows: like one model, it keeps their order.
     let mut sample_ids: Vec<SampleId> = branch_blocks[0].sample_ids.clone();
     let mut nodes = plan.graph_plan.graph.nodes.iter();
-    let ends_recipe = reduction == MergeReduction::Fusion
+    let averages = [MergeReduction::Fusion, MergeReduction::FusionProbaMeanLabel];
+    let ends_recipe = averages.contains(&reduction)
         && nodes
             .any(|node| node.id == node_plan.node_id && crate::training::is_terminal_kind(node))
         && sample_ids.len() == reassembled.sample_ids.len();
