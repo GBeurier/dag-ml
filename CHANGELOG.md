@@ -136,8 +136,8 @@ reads the predictions of the outer folds when they hold out every row once
 (`stacking_refit_oof: outer_or_inner_v1`), else those of two inner folds. The columns
 follow the written order of the branches. **Breaking:** the request of such a recipe
 changes, and before the final model learned from the rows that it was scored on.
-`merge: all`, a stack after a branch by filter, tag or metadata, and an augmentation
-before a stack are refused.
+A stack after a branch by filter, tag or metadata, and an augmentation before a stack
+are refused.
 After a splitter, a stack or a residual model whose samples each have their own group
 stopped with "grouped samples require a group-aware inner CV policy"; it now runs.
 
@@ -155,12 +155,33 @@ and one model: each fit makes two inner folds of its own training rows, at every
 Rows that are too few for that are refused before any fit. `merge: mean` over a branch
 that is a stack is refused.
 
+The entries of `merge: {"predictions": [...]}` choose models: `branch` with `select` as
+`best`, `{"top_k": 2}` or a list of model names, and `aggregate`. An entry without `branch`
+names models anywhere before the merge, so a stack needs no branch. A choice by score uses
+the inner folds of the training rows. A model of the branch that no entry reads is not
+trained, and a notice says so.
+
+`merge: all`, or `include_original: true`, gives the final model the features beside the
+predictions: the original features, those of the branches, then one column for each
+prediction. The node has `stacking_original_features: true` and reads them at its data port
+`x`; the port `x_original` of the other stacks only gives the rows and their targets.
+
+Each model that no later step reads is a final model, with its own scores and rank:
+`[PLS, Ridge]` gives two pipelines, and so do two models after one merge or a residual
+model after another model. The best one is refitted. A step after the last model changes
+nothing: a notice says so, and `y_processing` or `exclude` there is refused.
+
 `merge: mean`, or `average`, ends a training recipe: the output is the mean of the
-models of the branches, one regressor each, and nothing is fitted after them.
+models of the branches, one each, and nothing is fitted after them. For classifiers it is
+the class with the highest mean probability, also written `proba_mean`.
 `{"predictions": "all", "aggregate": "mean"}` is the same merge. An `aggregate` that a
-merge does not read is now refused; it was ignored with a warning. A mean of classes,
-`weighted_mean` and `proba_mean` over all branches, and a step after the mean are
-refused.
+merge does not read is now refused; it was ignored with a warning. `weighted_mean` over all
+branches, and a step after the mean are refused.
+
+`fit_on_all: true`, `keep_in_oof: false` and `cascade_to_augmented: false` are refused with
+the reason of each: a step learns from training rows only, a score counts every validation
+row, and an excluded row never trains by a copy. The opposite values say what runs anyway
+and are accepted.
 
 With one fold, a training whose structure was chosen by a search on that fold no longer
 has `holdout.independent_test: true`. The searches of the Python SDK change too.
@@ -465,13 +486,12 @@ selector `{"metadata": {"site": "<text>"}}`; the host reads it to route the rows
 
 `compile_training_request` accepts these branches, also before a residual model. It
 refuses a column that the training rows do not have, a row without a value, a held-out
-row of another group, a choice inside the branch, and a branch without its merge.
+row of another group, and a choice inside the branch.
 
-With a model at the end of the one list and `merge: "concat"` as the last step, each
-group has its own model, and the joined predictions, each row once, give the scores and
+With a model at the end of each list and the branch as the last step, or `merge: "concat"`
+after it, each group has its own model, a regressor or a classifier, and the joined predictions, each row once, give the scores and
 the output. `execute_training` refuses, before any fit, folds where a group has no
-training row. Classification, a search and an object with one model for each name are
-refused.
+training row. A search is refused.
 
 Two values that give the same identifier, such as `Site A` and `Site-A`, are now two
 branches with a short hash in their names. They used to stop the fan-out. The other
@@ -568,7 +588,7 @@ gives the graph that the Python SDK builds: the learner fits `y` minus the out-o
 predictions of the base, and the output is `base + lam * gate * learner`. The training
 request adds two inner folds when the recipe declares none, group folds when rows
 depend on each other. The bundle keeps the calibrated gate for predictions from the
-stored model. Only the preparation of X or of the target may come before. A
+stored model. The preparation of X or of the target and other final models may come before. A
 classification, a search inside the step (`finetune_space`), a residual model inside
 another one or a step after it is refused. It needs a stateless `prediction_join`
 controller, and `consumes_oof_predictions` on the controller of the learner.
