@@ -155,7 +155,8 @@ impl<'a, 'o> FoldSearches<'a, 'o> {
                 ..searches[0].clone()
             }
         } else {
-            let folds = match self.last.take() {
+            // Each pipeline that `refit` keeps searches on the same folds.
+            let folds = match self.last.clone() {
                 Some(folds) => folds,
                 None => {
                     let mut folds = plan.fold_set.clone().ok_or_else(|| {
