@@ -48,7 +48,8 @@ pub(super) fn watched<T>(limit: usize, train: impl FnOnce() -> T) -> (T, Vec<Tas
     let listener = RunListener {
         on_task: Arc::new(move |event| {
             assert!(event.folds_done <= event.folds_total);
-            count.fetch_add(1, Ordering::SeqCst);
+            // The host hears nothing more after it asked for the stop.
+            assert!(count.fetch_add(1, Ordering::SeqCst) < limit);
             seen.lock().unwrap().push(event.clone());
         }),
         stop: Arc::new(move || asked.load(Ordering::SeqCst) >= limit),
