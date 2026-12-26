@@ -96,10 +96,13 @@ impl UnitEvidence {
     fn report(&self, row: &NativePredictionRow) -> Result<&RegressionMetricReport> {
         let mut key = primary_link(row)?.report.clone();
         key.level = PredictionLevel::Group;
-        let report = self
-            .reports
-            .get(&key)
-            .ok_or_else(|| invalid("missing matching group report"))?;
+        let report = self.reports.get(&key).ok_or_else(|| {
+            let (partition, fold) = (&row.partition, &row.fold_id);
+            invalid(format!(
+                "the `{partition}` row of fold `{fold}` of `{}` has no group report",
+                row.model_name
+            ))
+        })?;
         if report.target_names != row.target_names
             || report.target_width != row.target_names.len()
             || !matches!(
@@ -138,7 +141,9 @@ impl UnitEvidence {
             );
             relations.records.push(relation);
         }
-        for row in rows.iter_mut().filter(|row| row.arrays_present) {
+        let measured =
+            |row: &&mut NativePredictionRow| row.arrays_present && !row.is_unscored_test();
+        for row in rows.iter_mut().filter(measured) {
             if self.physical_only(row)? {
                 continue;
             }
@@ -212,8 +217,17 @@ impl UnitEvidence {
         let mut held_out = BTreeMap::new();
         let mut partitions = BTreeMap::new();
         for row in rows {
-            let scope = &primary_link(row)?.report;
-            let test = scope.partition == PredictionPartition::Test;
+            // Test rows without a target have predictions, and no score of rows or units.
+            let unscored = row.is_unscored_test();
+            let link = row.primary_score_link();
+            let scope = &link
+                .ok_or_else(|| invalid("missing primary score link"))?
+                .report;
+            let partition = match unscored {
+                true => &PredictionPartition::Test,
+                false => &scope.partition,
+            };
+            let test = *partition == PredictionPartition::Test;
             // Training and validation ensembles cover the same population,
             // whereas a concrete fold must keep both sets disjoint.
             let concrete = scope
@@ -237,14 +251,14 @@ impl UnitEvidence {
                     .is_some_and(|previous| previous != test)
                     || (concrete
                         && partitions
-                            .insert((&row.variant_id, &scope.fold_id, unit), &scope.partition)
-                            .is_some_and(|previous| previous != &scope.partition))
+                            .insert((&row.variant_id, &scope.fold_id, unit), partition)
+                            .is_some_and(|previous| previous != partition))
                 {
                     return Err(invalid("independent unit crosses partition boundaries"));
                 }
                 ordered.push(unit);
             }
-            if !row.arrays_present || self.physical_only(row)? {
+            if unscored || !row.arrays_present || self.physical_only(row)? {
                 if row.independent_units.is_some() {
                     return Err(invalid("no group measurement for these points"));
                 }

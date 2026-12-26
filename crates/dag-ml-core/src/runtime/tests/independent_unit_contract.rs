@@ -401,11 +401,11 @@ fn unit_truth_missing_class_and_weight_capability_are_preflight_contracts() {
         .validate_experimental_units()
         .unwrap_err()
         .to_string()
-        .contains("cannot honor"));
+        .contains("takes no sample weights"));
 }
 
 #[test]
-fn independent_units_refuse_separate_fitting_owners_by_actual_fit_scope() {
+fn independent_units_refuse_a_step_that_learns_without_weights() {
     let base = base();
     for fit_scope in [
         crate::controller::ControllerFitScope::FoldTrain,
@@ -421,11 +421,12 @@ fn independent_units_refuse_separate_fitting_owners_by_actual_fit_scope() {
             .unwrap()
             .kind = NodeKind::Transform;
         plan.node_plans.get_mut(&id).unwrap().fit_scope = fit_scope;
-        assert!(plan
-            .validate_experimental_units()
-            .unwrap_err()
-            .to_string()
-            .contains("separate fitting nodes"));
+        plan.validate_experimental_units().unwrap();
+        let node = plan.node_plans.get_mut(&id).unwrap();
+        node.controller_capabilities
+            .remove(&ControllerCapability::SupportsSampleWeights);
+        let error = plan.validate_experimental_units().unwrap_err().to_string();
+        assert!(error.contains("`model:base.a` learns"), "{error}");
     }
 }
 

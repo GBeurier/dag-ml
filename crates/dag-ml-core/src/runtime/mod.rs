@@ -97,6 +97,7 @@ mod task;
 pub use artifact::*;
 pub use data_provider_bootstrap::*;
 pub use dataview::*;
+pub use experimental_units::equal_unit_weights;
 pub(crate) use experimental_units::*;
 pub(crate) use fold_search::{only_variant, FoldSearcher, FoldSearches};
 pub use fold_search::{FoldSearch, ScopeOptimizer};
@@ -926,6 +927,7 @@ impl RunContext {
                 "only a training outcome leaves out test rows without a prediction".into(),
             ));
         }
+        let outcome = self.with_unit_scores(outcome)?;
         self.score_collector.extend(outcome.reports);
         self.test_ensemble_blocks.extend(outcome.oof_averages);
         Ok(())
@@ -961,9 +963,22 @@ impl RunContext {
             selection_metric,
             ScoreMetrics::Typed(&self.training_score_kinds),
         )?;
+        let outcome = self.with_unit_scores(outcome)?;
         self.score_collector.extend(outcome.reports);
         self.train_ensemble_blocks.extend(outcome.oof_averages);
         Ok(())
+    }
+
+    /// The scores by independent unit beside those of the rows.
+    fn with_unit_scores(
+        &self,
+        outcome: crate::metrics::CrossFoldValidation,
+    ) -> Result<crate::metrics::CrossFoldValidation> {
+        let mut specs = self.global_oof_aggregation.values();
+        if specs.any(|spec| spec.policy.grouping_key.is_some()) {
+            return apply_global_oof_aggregation(outcome, &self.global_oof_aggregation);
+        }
+        Ok(outcome)
     }
 
     /// Build a [`ScoreSet`] from the collected reports (or `None` if scoring was off / produced
