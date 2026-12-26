@@ -134,7 +134,7 @@ pub(crate) const COMPAT_OPERATOR_STEP_KEYS: [&str; 15] = [
     "name",
 ];
 /// Keywords that each declare a step of their own.
-pub(crate) const COMPAT_STEP_KEYWORDS: [&str; 28] = [
+pub(crate) const COMPAT_STEP_KEYWORDS: [&str; 30] = [
     "kind",
     "preprocessing",
     "processing",
@@ -163,7 +163,27 @@ pub(crate) const COMPAT_STEP_KEYWORDS: [&str; 28] = [
     "step",
     "split",
     "sources",
+    REPETITION_STEPS[0],
+    REPETITION_STEPS[1],
 ];
+/// The steps that put the repetitions of a sample side by side.
+const REPETITION_STEPS: [&str; 2] = ["rep_to_sources", "rep_to_pp"];
+/// The repetition step of the recipe, in the metadata of the graph.
+pub(crate) const REPETITION_METADATA_KEY: &str = "dsl_repetition_step";
+/// The step of a recipe that puts the repetitions of a sample side by side, with its options.
+/// The host applies it to its data before it gives the facts of the training, which name it in
+/// `repetition_step`. The compiler checks its place.
+pub fn repetition_step(recipe: &serde_json::Value) -> Option<(&'static str, &serde_json::Value)> {
+    let steps = recipe.get("pipeline").or_else(|| recipe.get("steps"));
+    let steps = steps.unwrap_or(recipe).as_array()?;
+    steps.iter().find_map(repetition_options)
+}
+pub(crate) fn repetition_options(
+    step: &serde_json::Value,
+) -> Option<(&'static str, &serde_json::Value)> {
+    let mut keys = REPETITION_STEPS.iter();
+    keys.find_map(|key| Some((*key, step.get(key)?)))
+}
 /// Names that nirs4all reads as options of a `branch` mapping.
 pub(crate) fn is_reserved_branch_name(name: &str) -> bool {
     name.starts_with('_')

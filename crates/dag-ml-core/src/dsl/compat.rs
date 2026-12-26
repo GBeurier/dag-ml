@@ -436,6 +436,23 @@ impl CompatDslLowerer {
             )?;
             return Ok(true);
         }
+        if let Some((key, options)) = repetition_options(value) {
+            warn_unread_keys(object, &[key], path, key)?;
+            let detail = match self.metadata.get(REPETITION_METADATA_KEY) {
+                Some(_) => "a recipe puts the repetitions side by side once",
+                None if !raw_input => {
+                    "it must be the first step, or stand just after the split; the steps after it still read each repetition alone"
+                }
+                None => {
+                    let step = serde_json::json!({ key: options });
+                    self.metadata.insert(REPETITION_METADATA_KEY.into(), step);
+                    return Ok(true);
+                }
+            };
+            return Err(DagMlError::GraphValidation(format!(
+                "`{key}` at {path}: {detail}"
+            )));
+        }
         if let Some(sources) = object.get("sources") {
             warn_unread_keys(object, &["sources"], path, "sources")?;
             self.metadata

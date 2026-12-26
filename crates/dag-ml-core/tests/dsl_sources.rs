@@ -280,3 +280,50 @@ fn a_branch_by_source_refuses_what_it_cannot_join() {
     let detail = compile_training_request(&recipe, &manifests(), &one).unwrap_err();
     assert!(detail.to_string().contains("two or more different names"));
 }
+
+#[test]
+fn the_host_applies_the_repetition_step() {
+    let step = json!({"rep_to_sources": {"column": "leaf", "on_unequal": "drop"}});
+    let split = json!({"split": "toy:kfold", "params": {"n_splits": 3}});
+    let compile = |steps: Value, applied: Option<&Value>| {
+        let mut facts = facts(&["rep_0", "rep_1"]);
+        facts.repetition_step = applied.cloned();
+        let recipe = json!({"schema": "dag-ml.pipeline-dsl.v1", "dsl": {"pipeline": steps}});
+        let recipe = DslTrainingRecipe::from_json(&recipe.to_string())?;
+        compile_training_request(&recipe, &manifests(), &facts)
+    };
+    let refused = |steps: Value, applied: Option<&Value>, text: &str| {
+        let error = compile(steps, applied).unwrap_err().to_string();
+        assert!(error.contains(text), "{error}");
+    };
+    // The step is not a node. The next ones read each repetition alone.
+    let with = compile(json!([step, SCALE, ridge()]), Some(&step)).unwrap();
+    let without = compile(json!([SCALE, ridge()]), None).unwrap();
+    let nodes = |request: &TrainingRequest| {
+        let nodes = request.graph.nodes.iter();
+        nodes.map(|node| node.ports.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(nodes(&with), nodes(&without));
+    if let Err(error) = compile(json!([split, step, ridge()]), Some(&step)) {
+        assert!(!error.to_string().contains("rep_to_sources"), "{error}");
+    }
+
+    let applied = "the data facts must name it, and a generator cannot hold it";
+    refused(json!([step, ridge()]), None, applied);
+    refused(json!([ridge()]), Some(&step), applied);
+    let first = "must be the first step, or stand just after the split";
+    refused(json!([SCALE, step, ridge()]), Some(&step), first);
+    refused(json!([{"_or_": [step, SCALE]}, ridge()]), None, applied);
+    let twice = json!([step, {"rep_to_pp": "leaf"}, ridge()]);
+    refused(
+        twice,
+        Some(&step),
+        "a recipe puts the repetitions side by side once",
+    );
+
+    let found =
+        |recipe: Value| repetition_step(&recipe).map(|(key, options)| (key, options.clone()));
+    let pp = Some(("rep_to_pp", json!(true)));
+    assert_eq!(found(json!({"steps": [split, {"rep_to_pp": true}]})), pp);
+    assert_eq!(found(json!([ridge()])), None);
+}

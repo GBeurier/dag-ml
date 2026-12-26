@@ -62,6 +62,7 @@ mod types;
 pub use compat_augmentation::*;
 pub use compat_branch::{ROW_MARK_FLAGGED, ROW_MARK_KEPT};
 pub use compat_exclude::*;
+pub use compat_helpers::repetition_step;
 pub use compiler::*;
 pub use fanout::*;
 pub use finetune::DslFinetuneOptions;

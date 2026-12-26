@@ -11,6 +11,17 @@ variant. The stored and signed outcome is unchanged and does not hold them.
 With an external test cohort, a stack of the training DSL also predicts the test rows
 in each fold, each time with the branch models of that fold.
 
+### Repetitions
+
+- A training recipe accepts `rep_to_sources` and `rep_to_pp` as its first step, or just after
+  the split. `repetition_step` gives the step to the host, which puts the repetitions of each
+  sample side by side and names the step in `repetition_step` of the data facts.
+- `NativeResultsView::aggregate` adds one row beside each scored row, with one prediction and
+  one target for each sample of repeated rows: `mean`, `median` or `vote`, with or without
+  the outliers. The new rows have `aggregation`, with their level, and a fold name that ends
+  in `_agg`. Summaries and selections do not read them.
+- A branch by a metadata column that the data does not have names the columns that exist.
+
 ### Recipe generators
 
 `resolve_presets` replaces the `_preset_` names of a template, and

@@ -127,6 +127,10 @@ pub struct TrainingDataFacts {
     /// Empty when the feature set is one source.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub joined_sources: Vec<String>,
+    /// The step of the recipe that the host applied to the repetitions, as `{keyword: options}`.
+    /// Every row is then one sample. See [`crate::repetition_step`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repetition_step: Option<serde_json::Value>,
     /// Predicted targets, in output order.
     pub targets: Vec<TrainingTargetFacts>,
     pub task: TrainingTask,
@@ -971,6 +975,13 @@ fn lower_survivor(
         true => &data.source_ids[..1],
         false => &data.joined_sources[..],
     };
+    if spec.metadata.get(REPETITION_METADATA_KEY) != data.repetition_step.as_ref() {
+        return Err(refuse(
+            path,
+            "repetition_step",
+            "`rep_to_sources` or `rep_to_pp` prepares the rows of every pipeline: the data facts must name it, and a generator cannot hold it",
+        ));
+    }
     if let Some(declared) = spec.metadata.get("compat_sources") {
         if declared != &serde_json::json!(sources) {
             return Err(refuse(

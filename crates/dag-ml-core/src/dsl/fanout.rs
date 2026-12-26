@@ -359,8 +359,10 @@ pub(crate) fn refuse_unplaced_rows(
         let value = record.metadata.get(key);
         if !value.is_some_and(|value| groups.contains(value)) {
             return Err(DagMlError::GraphValidation(format!(
-                "no training partition for prediction sample `{}` on metadata key `{key}`",
-                record.sample_id
+                "no training partition for prediction sample `{}` on metadata key `{key}`: its value is {}, the training rows have {}",
+                record.sample_id,
+                value.unwrap_or(&serde_json::Value::Null),
+                serde_json::Value::from(groups)
             )));
         }
     }
@@ -381,8 +383,18 @@ pub(crate) fn metadata_groups(
     }
     let has_key = |record: &crate::relation::SampleRelation| record.metadata.contains_key(key);
     if !relations.records.iter().any(has_key) {
+        let records = relations.records.iter();
+        let columns = records
+            .flat_map(|record| record.metadata.keys())
+            .filter(|column| !column.starts_with("io."))
+            .collect::<std::collections::BTreeSet<_>>();
+        let columns = columns.into_iter().map(|column| format!("`{column}`"));
+        let has = match columns.collect::<Vec<_>>().join(", ") {
+            none if none.is_empty() => "they have none".to_string(),
+            columns => format!("they have {columns}"),
+        };
         return Err(DagMlError::GraphValidation(format!(
-            "discovered no partition values: the training rows have no metadata column `{key}`"
+            "discovered no partition values: the training rows have no metadata column `{key}`; {has}"
         )));
     }
     if !missing.is_empty() {

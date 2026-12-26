@@ -70,6 +70,8 @@ merge_sources | step | alias | Same as `merge`.
 model | step | supported | Learn to predict the target.
 residual | step | supported | Learn what a first model misses.
 sources | step | supported | The names of the data sources, which must be those of the data.
+rep_to_sources | step | supported | Put the repetitions of a sample side by side, each as a data source.
+rep_to_pp | step | supported | Put the repetitions of a sample side by side, each as a view of its source.
 chart | step | supported | Draw, with a controller of the host.
 step | step | supported | Hold a named step, with `name` beside it.
 kind | step | supported | The kind of a step in the canonical form.
