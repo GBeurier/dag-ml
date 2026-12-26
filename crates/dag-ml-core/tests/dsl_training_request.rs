@@ -1944,6 +1944,52 @@ fn one_cross_validation_refits_the_best_pipelines() {
     assert_eq!(cv_fits(&run), cv_fits(&one));
 }
 
+/// The best variant of each model that the recipe writes gets its refit, whatever its rank.
+#[test]
+fn each_written_model_has_a_refit_of_its_best_variant() {
+    let ridge = |feature: usize, alpha: f64| json!({"model": {"class": "toy:ridge", "params": {"feature": feature, "alpha": alpha}}});
+    let refitted = |dsl: Value, top_k: usize| {
+        let request = compile(&dsl.to_string()).unwrap();
+        let (run, others) = try_train_ranks(request, &facts(), &[], None, top_k).unwrap();
+        let ordinal = |chosen: &VariantId| {
+            let variants = run.variants();
+            variants.iter().position(|one| one == chosen).unwrap()
+        };
+        let chosen = others.iter().map(|member| &member.outcome);
+        let chosen = std::iter::once(&run.outcome).chain(chosen);
+        let chosen = chosen.map(|one| ordinal(&one.selected_variant_id));
+        let chosen = chosen.collect::<BTreeSet<_>>();
+        let scores = run.scores();
+        let scores = run
+            .variants()
+            .iter()
+            .map(|one| scores[one.as_str()])
+            .collect::<Vec<_>>();
+        (chosen, scores)
+    };
+    let best = |scores: &[f64], ordinals: &[usize]| {
+        let best = ordinals.iter().copied();
+        best.min_by(|left, right| scores[*left].total_cmp(&scores[*right]))
+            .unwrap()
+    };
+    let alphas = |feature: usize| json!({"_or_": [ridge(feature, 0.5), ridge(feature, 30.0), ridge(feature, 90.0)]});
+    // Two models with three choices of the first one: variants 0, 2, 4 and 1, 3, 5.
+    let (chosen, scores) = refitted(json!([alphas(0), ridge(1, 0.5)]), 1);
+    let expected = [best(&scores, &[0, 2, 4]), best(&scores, &[1, 3, 5])];
+    assert_eq!(chosen, BTreeSet::from(expected));
+    // `top_k` adds the best pipelines of the recipe to them.
+    let (chosen, scores) = refitted(json!([alphas(1), ridge(0, 90.0)]), 3);
+    let mut order = Vec::from_iter(0..6);
+    order.sort_by(|left, right| scores[*left].total_cmp(&scores[*right]));
+    let mut expected = BTreeSet::from_iter(order[..3].iter().copied());
+    expected.extend([best(&scores, &[0, 2, 4]), best(&scores, &[1, 3, 5])]);
+    assert_eq!(chosen, expected);
+    // A model in each branch, and one model with choices.
+    let branch = json!([{"branch": [["toy:scale", ridge(1, 0.5)], [ridge(0, 0.5)]]}]);
+    assert_eq!(refitted(branch, 1).0, BTreeSet::from([0, 1]));
+    assert_eq!(refitted(json!([alphas(0)]), 1).0.len(), 1);
+}
+
 #[test]
 fn a_refit_of_more_pipelines_than_the_recipe_has_takes_them_all() {
     let (run, others) = try_train_ranks(compile(SWEEP).unwrap(), &facts(), &[], None, 9).unwrap();
@@ -5722,9 +5768,106 @@ fn group_models_compete_with_a_single_model() {
     assert_same_oof(&run.oof(0), &plain);
 }
 
-/// A model of another group would invent the predictions, so nothing is fitted.
+/// The out-of-fold predictions of the rows whose group is in the training part of their fold.
+fn predictable(run: &Run) -> BTreeMap<SampleId, f64> {
+    let site = |id: &SampleId| SITES[id.as_str()[1..].parse::<usize>().unwrap()];
+    let folds = materialized_folds(&run.request).into_iter();
+    let folds = folds.flat_map(|(train, mut held)| {
+        held.retain(|id| train.iter().any(|row| site(row) == site(id)));
+        by_group(&train, &held, false)
+    });
+    folds.collect()
+}
+
+/// Rows 0 and 4 are all those of `Lot é` and are held out together, so no fold can predict
+/// them.
+const LOST: [FoldRows; 2] = [
+    (&[1, 3, 5, 7], &[0, 2, 4, 6]),
+    (&[0, 2, 4, 6], &[1, 3, 5, 7]),
+];
+
+/// The other rows give the score, and the group has its final model.
 #[test]
-fn a_group_without_a_training_row_in_a_fold_is_refused_before_the_fits() {
+fn a_group_that_no_fold_can_predict_keeps_its_final_model() {
+    let facts = site_folds(&LOST, SITES);
+    let run = train(compile_sites(&group_models(""), &facts).unwrap(), &facts);
+    let expected = predictable(&run);
+    assert_eq!(expected.len(), 6);
+    assert_same_oof(&run.oof(0), &expected);
+    assert_close(run.scores()[run.variants()[0].as_str()], rmse(&expected));
+    let warnings = run.outcome.warnings.iter();
+    let warnings = warnings.filter(|text| text.contains("cannot be predicted"));
+    let [warning] = warnings.collect::<Vec<_>>().try_into().unwrap();
+    assert!(
+        warning.starts_with(
+            "2 training rows cannot be predicted in cross-validation, of the `site` `Lot é`: "
+        ),
+        "{warning}"
+    );
+    let rows = features().into_keys().collect::<Vec<_>>();
+    let block = &run.outcome.outputs[0].predictions[0];
+    let values = block.values.iter().map(|row| row[0]);
+    let last = block.sample_ids.iter().cloned().zip(values);
+    assert_same_oof(&last.collect(), &by_group(&rows, &rows, false));
+    assert_eq!(run.outcome.execution_bundle.refit_artifacts.len(), 3);
+}
+
+/// A row that another fold predicts has its score, and the group no warning.
+#[test]
+fn a_group_absent_from_one_fold_is_predicted_by_the_others() {
+    // Rows 0 and 4 are those of `Lot é`. The second fold trains on neither, and the third
+    // one predicts row 4 from row 0.
+    let folds: [FoldRows; 3] = [
+        (&[0, 2, 3, 4, 5, 6, 7], &[1]),
+        (&[1, 2, 3, 5, 6, 7], &[0, 4]),
+        (&[0, 1, 2, 3, 5, 6, 7], &[4]),
+    ];
+    let facts = site_folds(&folds, SITES);
+    let run = train(compile_sites(&group_models(""), &facts).unwrap(), &facts);
+    let warnings = &run.outcome.warnings;
+    assert!(
+        warnings
+            .iter()
+            .any(|text| text.starts_with("1 training row cannot be predicted")),
+        "{warnings:?}"
+    );
+    assert_same_oof(&run.oof(0), &predictable(&run));
+}
+
+/// Its score reads fewer rows, so it does not compare with the one of a model for all the rows.
+#[test]
+fn a_pipeline_scored_on_fewer_rows_is_not_ranked() {
+    let facts = site_folds(&LOST, SITES);
+    // This model predicts one mean, so its score is the worse one.
+    let ridge = r#"{"model": {"class": "toy:ridge", "params": {"alpha": 1e9}}}"#;
+    for order in [[0, 1], [1, 0]] {
+        let choices = [group_models(""), format!("[{ridge}]")];
+        let [first, second] = order.map(|index| choices[index].clone());
+        let dsl = format!(r#"[{{"_or_": [{first}, {second}]}}]"#);
+        let run = train(compile_sites(&dsl, &facts).unwrap(), &facts);
+        let groups = order.iter().position(|index| *index == 0).unwrap();
+        let scores = run.scores();
+        let variants = run.variants();
+        assert_eq!(run.selected_ordinal(), 1 - groups);
+        assert!(rmse(&run.oof(groups)) < scores[variants[1 - groups].as_str()]);
+        let [left_out] = run.outcome.score_set.failed_variants.as_slice() else {
+            panic!("one variant is not ranked");
+        };
+        assert_eq!(left_out.variant_id, variants[groups]);
+        let warnings = &run.outcome.warnings;
+        let said = |text: &&String| {
+            text.starts_with("Not ranked: ")
+                && text.contains("no prediction for 2 training rows in cross-validation")
+        };
+        assert_eq!(warnings.iter().filter(said).count(), 1, "{warnings:?}");
+        assert!(!warnings
+            .iter()
+            .any(|text| text.contains("cannot be predicted")));
+    }
+}
+
+#[test]
+fn folds_that_predict_no_group_are_refused_before_the_fits() {
     let refused = |dsl: &str, facts: &TrainingDataFacts, expected: &str| {
         let request = compile_sites(dsl, facts).unwrap();
         match try_train(request, facts).map(|run| run.outcome.outcome_id) {
@@ -5735,32 +5878,22 @@ fn a_group_without_a_training_row_in_a_fold_is_refused_before_the_fits() {
             other => panic!("{dsl}: {other:?}"),
         }
     };
-    let text = |folds: &str| {
-        format!("the branch by 'site' fits one model for each group, and {folds}. Use folds that keep each group in training, or put one model after the merge.")
-    };
-    let models = group_models("");
-    // The default folds alternate: rows 0 and 4 are all those of `Lot é`.
-    let one = "1 fold has no training row for 'Lot é' (fold0: 2 validation rows)";
-    refused(&models, &sites(SITES), &text(one));
-    // Declared folds; row 5 is in no validation, and `C` in no training row of two folds.
-    let values = ["A", "A", "B", "B", "A", "B", "C", "A"];
-    let folds: [FoldRows; 3] = [
-        (&[0, 1, 2, 5], &[3, 6]),
-        (&[3, 4, 7, 5], &[0, 1, 2]),
-        (&[0, 1, 4, 6], &[2, 3, 7]),
-    ];
-    refused(&models, &site_folds(&folds, values), &text("1 fold has no training row for 'B' (fold:declared:2: 2 validation rows), 2 folds have no training row for 'C' (fold:declared:0: 1 validation row, fold:declared:1: 0 validation rows)"));
-    // The folds of a splitter.
-    let split = models.replacen(
-        '[',
-        r#"[{"split": {"class": "toy:blocks", "params": {"block": 2}}}, "#,
-        1,
-    );
-    refused(
-        &split,
-        &sites(["A", "A", "B", "C", "B", "C", "B", "C"]),
-        &text("1 fold has no training row for 'A' (fold:split:campaign:0: 2 validation rows)"),
-    );
+    let folds: [FoldRows; 2] = [(&[0, 1, 2, 3], &[4, 5, 6]), (&[4, 5, 6, 7], &[0, 1, 2, 3])];
+    let facts = site_folds(&folds, ["A", "A", "A", "A", "B", "B", "B", "B"]);
+    refused(&group_models(""), &facts, "the branch by 'site' fits one model for each group, and 1 fold has no training row for 'A' (fold:declared:1: 4 validation rows), 1 fold has no training row for 'B' (fold:declared:0: 3 validation rows): no row can be predicted in cross-validation. Use folds that keep each group in training, or put one model after the merge.");
+}
+
+/// The rows of the two groups alternate, as two folds without a splitter do.
+#[test]
+fn folds_without_a_splitter_keep_each_group_in_training() {
+    let facts = sites(["A", "B", "A", "B", "A", "B", "A", "B"]);
+    let run = train(compile_sites(&group_models(""), &facts).unwrap(), &facts);
+    let folds = materialized_folds(&run.request);
+    let held = folds.iter().map(|(_, held)| BTreeSet::from_iter(held));
+    let first = [0, 1, 4, 5].map(|row| facts.relations.records[row].sample_id.clone());
+    let second = [2, 3, 6, 7].map(|row| facts.relations.records[row].sample_id.clone());
+    let expected = [BTreeSet::from_iter(&first), BTreeSet::from_iter(&second)];
+    assert_eq!(held.collect::<Vec<_>>(), expected);
 }
 
 #[test]
@@ -8242,4 +8375,31 @@ fn the_views_of_the_training_take_the_copies_that_a_dataset_has() {
     assert!(!without.contains(r#""include_augmented_train":true"#));
     assert!(with.contains(r#""include_augmented_train":true"#));
     assert!(!with.contains(r#""include_augmented_validation":true"#));
+}
+
+/// The order of the rules is the meaning of a recipe: a host that changes it trains another one.
+#[test]
+fn the_rules_on_a_dataset_have_one_order() {
+    let rules = |steps: serde_json::Value| {
+        let recipe = json!({"schema": "dag-ml.pipeline-dsl.v1", "dsl": steps});
+        let recipe: DslTrainingRecipe = serde_json::from_value(recipe).unwrap();
+        let rules = recipe.host_needs().unwrap().dataset_rules();
+        rules
+            .iter()
+            .map(|rule| format!("{rule:?}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert_eq!(
+        rules(json!([{"model": "m"}])),
+        "ValidationRows Groups ListedFolds SplitterGroups Task Repetitions"
+    );
+    assert_eq!(
+        rules(
+            json!([{"y_processing": "cut"}, {"auto_transfer_preproc": {}}, {"exclude": "filter"},
+            {"split": "first"}, {"split": "second"}, {"model": "m"}])
+        ),
+        "ValidationRows TestSplit Transfer Groups ListedFolds SplitterGroups Task Repetitions \
+         Excludes CutTarget"
+    );
 }

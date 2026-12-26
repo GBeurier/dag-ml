@@ -325,6 +325,7 @@ fn select_training_variants<F>(
     port: &str,
     level: PredictionLevel,
     retained: &mut crate::cv_refit::RetainedCv,
+    unpredicted: &crate::dsl::UnpredictedRows,
     mut fit: F,
 ) -> Result<Option<VariantSelectionOutcome>>
 where
@@ -362,9 +363,20 @@ where
     let mut reports = Vec::new();
     let mut predictions = Vec::new();
     let mut comparison = crate::runtime::Comparison::new(union.variants.len());
+    let populations = unpredicted.populations();
+    // The place of the scored rows of each candidate in `populations`.
+    let mut places = Vec::new();
     for variant in &union.variants {
         let candidate = crate::runtime::pruned_plan_for_operator_models(&union, &models, variant)?;
         let target = source_output_node(&candidate, source_index)?;
+        let written = target.metadata.get(crate::dsl::WRITTEN_MODEL_METADATA_KEY);
+        let missing = unpredicted.rows(&target.id);
+        let place = populations.iter().position(|rows| *rows == missing);
+        let place = place.expect("the population of each merge");
+        retained.next_group(crate::cv_refit::CandidateGroup {
+            written_model: written.and_then(serde_json::Value::as_u64),
+            scored_rows: place,
+        });
         let clock = crate::runtime::CallClock::start();
         let result = crate::runtime::rank_cv_plans(
             &candidate,
@@ -390,6 +402,7 @@ where
         let Some(result) = comparison.record(result, clock, variant, &candidate, &models)? else {
             continue;
         };
+        places.push((place, variant));
         candidates.push(crate::selection::CandidateScore {
             candidate_id: variant.variant_id.to_string(),
             metrics: BTreeMap::from([(metric.name().to_string(), result.decision.selected_score)]),
@@ -398,6 +411,22 @@ where
         reports.extend(result.selection.validation_reports);
         predictions.extend(result.selection.variant_validation_predictions);
     }
+    // Scores over other rows do not compare: the candidates with the most rows are ranked.
+    let best = places.iter().map(|(place, _)| *place).min();
+    let mut ranked = Vec::with_capacity(candidates.len());
+    for (candidate, (place, variant)) in candidates.into_iter().zip(places) {
+        if Some(place) == best {
+            ranked.push(candidate);
+            continue;
+        }
+        let count = populations[place].len();
+        let s = if count == 1 { "" } else { "s" };
+        let reason = format!(
+            "no prediction for {count} training row{s} in cross-validation: its score does not compare with those of the ranked variants"
+        );
+        comparison.leave_out(variant, reason);
+    }
+    let candidates = ranked;
     let (failed, variant_records) = comparison.close(candidates.len())?;
     let decision = crate::selection::rank_candidates(
         &SelectionPolicy {

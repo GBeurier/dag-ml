@@ -16,7 +16,7 @@ use crate::training::PredictionKind;
 
 /// Node metadata key of a model whose parameters are searched in each scope.
 /// The graph signs it. A pipeline that is lowered has the place of the search there.
-const FINETUNE_METADATA_KEY: &str = "dsl_finetune_params";
+pub(super) const FINETUNE_METADATA_KEY: &str = "dsl_finetune_params";
 const KEY: &str = "finetune_params";
 /// Why the model at the end of a stack has no search.
 pub(super) const READS_MODELS: &str = "the model reads the predictions of other models: search the parameters of these models, or write those of this one";

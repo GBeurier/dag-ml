@@ -32,7 +32,7 @@ fn consume_native_hpo_resume_transport(plan: &mut ExecutionPlan) -> Result<()> {
 ///
 /// A recipe with `finetune_params` needs [`execute_training_with_search`].
 pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOutcome> {
-    execute_ranks(input, None, 1, TrainingSupport::default()).map(|run| run.0)
+    execute_ranks(input, None, 1, false, TrainingSupport::default()).map(|run| run.0)
 }
 
 /// [`execute_training`] of a host that has an optimiser for `finetune_params`. Each
@@ -41,7 +41,7 @@ pub fn execute_training_with_search(
     input: TrainingExecutionInput<'_>,
     optimizer: &ScopeOptimizer<'_>,
 ) -> Result<TrainingOutcome> {
-    execute_ranks(input, Some(optimizer), 1, TrainingSupport::default()).map(|run| run.0)
+    execute_ranks(input, Some(optimizer), 1, false, TrainingSupport::default()).map(|run| run.0)
 }
 
 /// A pipeline that a run refitted beside its winner. It is what [`execute_training`]
@@ -53,7 +53,9 @@ pub struct RankedTraining {
 }
 
 /// [`execute_training`], then the refit of the pipelines that the same
-/// cross-validation ranked second to `top_k`-th. Each gets its own outcome.
+/// cross-validation ranked second to `top_k`-th, and of the best variant of each final model
+/// that the recipe writes: one after the other, in the branches of a branch without a merge,
+/// or in each source. Each gets its own outcome.
 ///
 /// `support` has the workers of the cross-validation and its checkpoint. They change
 /// no score, no selection and no lineage.
@@ -70,7 +72,8 @@ pub fn execute_ranked_training(
                 .into(),
         ));
     }
-    execute_ranks(input, optimizer, top_k.max(1), support).map_err(|error| match error {
+    let each_model = options.refit && options.selection.requested_rank.is_none();
+    execute_ranks(input, optimizer, top_k.max(1), each_model, support).map_err(|error| match error {
         DagMlError::RunStopped(message) => DagMlError::RunStopped(match support.checkpoint {
             Some(checkpoint) => format!("{message}; {}", checkpoint.advice()),
             None => message,
@@ -99,12 +102,14 @@ struct RankedVariants<'a> {
     native_hpo_resume_state: Option<NativeHpoResumeState>,
     native_fold_hpo_state: Option<crate::NativeFoldHpoState>,
     fold_models: FoldModels,
+    unpredicted: std::sync::Arc<crate::dsl::UnpredictedRows>,
 }
 
 fn execute_ranks(
     input: TrainingExecutionInput<'_>,
     optimizer: Option<&ScopeOptimizer<'_>>,
     top_k: usize,
+    each_model: bool,
     support: TrainingSupport<'_>,
 ) -> Result<(TrainingOutcome, Vec<RankedTraining>)> {
     if !input.artifact_store.is_empty() {
@@ -128,7 +133,8 @@ fn execute_ranks(
     }
 
     input.request.campaign.require_materialized_split()?;
-    crate::dsl::refuse_unfitted_groups(input.request, input.relations)?;
+    let unpredicted = crate::dsl::UnpredictedRows::of(input.request, input.relations)?;
+    let unpredicted = std::sync::Arc::new(unpredicted);
     let mut projection = input.request.project()?;
     crate::dsl::refuse_unstackable_folds(&projection.plan)?;
     projection.plan = materialize_request_parameter_patches(projection.plan, input.request, input.controllers)?;
@@ -266,6 +272,9 @@ fn execute_ranks(
     let singleton = native_hpo_descriptor.is_none() && projection.plan.variants.len() == 1;
     let rank = input.request.options.selection.requested_rank.unwrap_or(1);
     let mut retained = crate::cv_refit::RetainedCv::for_rank(rank.max(top_k));
+    if each_model {
+        retained.keep_each_written_model();
+    }
     let mut fold_searches = FoldSearches::new(
         input.request,
         input.relations,
@@ -286,11 +295,12 @@ fn execute_ranks(
             false => BTreeMap::new(),
         },
         fold_models,
+        unpredicted: unpredicted.clone(),
     };
     let mut select = |fit: &mut CandidateFit<'_>| {
         select_training_variants(&projection.plan, &input.run_id, input.request.options.seed,
             selection_metric, &selection_producer, selection_producer_port.as_str(), metric_level,
-            &mut retained, |plan, ctx| {
+            &mut retained, &unpredicted, |plan, ctx| {
                 maker.prepare(ctx);
                 let searches = match FoldSearches::applies(plan)? {
                     true => fold_searches.as_mut(),
@@ -416,9 +426,17 @@ fn execute_ranks(
         native_hpo_resume_state,
         native_fold_hpo_state,
         fold_models,
+        unpredicted,
     };
     let mut others = Vec::new();
-    for rank in 2..=top_k.min(ranked) {
+    let mut ranks = Vec::new();
+    if top_k > 1 || each_model {
+        let candidates = shared.selection.decision.ranked_candidates.iter();
+        let refitted = (1..).zip(candidates).skip(1);
+        let refitted = refitted.filter(|(_, one)| retained.holds(&one.candidate_id));
+        ranks.extend(refitted.map(|(rank, _)| rank));
+    }
+    for rank in ranks {
         let mut request = input.request.clone();
         request.options.selection.requested_rank = Some(rank);
         request.request_fingerprint = request.compute_fingerprint()?;
@@ -466,6 +484,7 @@ fn complete_rank(
         native_hpo_resume_state,
         native_fold_hpo_state,
         fold_models,
+        unpredicted,
     } = shared;
     projection.request_fingerprint = input.request.request_fingerprint.clone();
     let requested_rank = input.request.options.selection.requested_rank;
@@ -537,6 +556,16 @@ fn complete_rank(
             )
         })?;
     let mut warnings = input.warnings;
+    let nodes = effective_plan.node_plans.keys();
+    warnings.extend(nodes.filter_map(|node| unpredicted.warning(node)));
+    let mut diagnostics = input.diagnostics;
+    let nodes = effective_plan.node_plans.keys();
+    let missing = nodes.flat_map(|node| unpredicted.rows(node));
+    let missing = missing.collect::<BTreeSet<_>>().len();
+    if missing > 0 {
+        let key = crate::dsl::UNPREDICTED_ROWS.to_string();
+        diagnostics.insert(key, serde_json::json!(missing));
+    }
     let fold_searches = match fold_searches {
         Some(searches) => {
             let refit = input.request.options.refit;
@@ -964,7 +993,7 @@ fn complete_rank(
         replayable_phases,
         warnings,
         test_rows_without_prediction: selected_ctx.rows_without_prediction.clone(),
-        diagnostics: input.diagnostics,
+        diagnostics,
         node_timings: NodeTimings(selected_ctx.node_timings.clone()),
         variant_records: selection.selection.variant_records,
         fold_searches,

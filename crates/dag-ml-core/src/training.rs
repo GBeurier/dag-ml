@@ -1174,6 +1174,13 @@ pub(crate) fn residual_fusion_learner(node: &NodeSpec) -> Option<&str> {
 /// group: the merge joins their predictions and fits nothing.
 pub const GROUP_MODELS_METADATA_KEY: &str = "group_models";
 
+/// Whether `node` joins the predictions of one model for each group of a column.
+pub(crate) fn merges_group_models(plan: &ExecutionPlan, node: &NodeId) -> bool {
+    let mut nodes = plan.graph_plan.graph.nodes.iter();
+    let node = nodes.find(|found| found.id == *node);
+    node.is_some_and(|node| node.metadata.contains_key(GROUP_MODELS_METADATA_KEY))
+}
+
 /// A merge that ends a recipe: the models of the groups, or the average of the
 /// models of the branches. It fits nothing.
 pub fn joins_models(node: &NodeSpec) -> bool {

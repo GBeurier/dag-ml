@@ -1880,7 +1880,11 @@ impl PipelineCompiler {
             }
             // The fusion, not its learner, is the output of the residual model.
             let learner = self.nodes.last_mut().expect("the learner was just added");
-            for key in ["source_index", "refit_prediction_partition"] {
+            for key in [
+                "source_index",
+                "refit_prediction_partition",
+                WRITTEN_MODEL_METADATA_KEY,
+            ] {
                 if let Some(value) = learner.metadata.remove(key) {
                     fusion_metadata.insert(key.to_string(), value);
                 }

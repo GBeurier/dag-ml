@@ -36,10 +36,13 @@ use crate::observability::collect_compat_dsl_warnings;
 use crate::phase::Phase;
 use crate::plan::RefitScope;
 use crate::policy::{AugmentationPolicy, SplitUnit};
-use crate::relation::{SampleRelation, SampleRelationSet};
+use crate::relation::SampleRelationSet;
 use crate::selection::{MetricObjective, TRAINING_TIE_BREAK_KEY, TRAINING_TIE_BREAK_ORDINAL};
 use crate::split::{alternating_folds, SplitFoldIndices, ALTERNATING_SPLIT_ID};
-use crate::training::{TrainingDataIdentity, TrainingRequest, TRAINING_REQUEST_SCHEMA_VERSION};
+use crate::training::{
+    TrainingDataIdentity, TrainingRequest, GROUP_MODELS_METADATA_KEY,
+    TRAINING_REQUEST_SCHEMA_VERSION,
+};
 
 /// Schema tag of a [`DslTrainingRecipe`].
 pub const DSL_TRAINING_RECIPE_SCHEMA: &str = "dag-ml.pipeline-dsl.v1";
@@ -59,6 +62,10 @@ pub(super) const SURVIVOR_GENERATOR_ID: &str = "sweep";
 const CONTROLLER_SPLIT_ID: &str = "split:campaign";
 /// Choice metadata with the index of the pipeline in the expansion of the recipe.
 const PIPELINE_MARK: &str = "survivor";
+/// The metadata key of a final model with its place among the final models that the recipe
+/// writes: one after the other, in the branches of a branch without a merge, or in each source.
+/// Every variant has the same places. A recipe with one final model does not have the key.
+pub(crate) const WRITTEN_MODEL_METADATA_KEY: &str = "written_model";
 
 /// A pipeline DSL with the choices that turn it into a training request.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -609,6 +616,7 @@ pub fn compile_training_request_with_charts(
     let page = expand(recipe)?;
     let mut survivors = Vec::with_capacity(page.variants.len());
     let mut choices = Vec::with_capacity(page.variants.len());
+    let mut written_models = Vec::with_capacity(page.variants.len());
     let mut notices = Vec::new();
     let mut of_one_source = BTreeSet::new();
     for variant in &page.variants {
@@ -636,13 +644,14 @@ pub fn compile_training_request_with_charts(
         }
         // The final models of one variant share its choices.
         let choice = whole_numbers(serde_json::to_value(&variant.choices)?);
-        for spec in finals {
+        for (written_model, spec) in finals.into_iter().enumerate() {
             // The choices of a source leave the models of the other sources as they are.
             let known = steps_of_one_source(&spec.steps)?;
             if known.is_some_and(|steps| !of_one_source.insert(steps)) {
                 continue;
             }
             choices.push(choice.clone());
+            written_models.push(written_model);
             survivors.push((variant.index, spec));
         }
     }
@@ -664,7 +673,7 @@ pub fn compile_training_request_with_charts(
     // A search reads its structures from the source of a sweep, even one alone.
     let sweep = survivors.len() > 1 || recipe.tuning.is_some();
     let drawn = (!recipe.charts.is_empty()).then(|| survivors.clone());
-    let mut spec = join_survivors(survivors, sweep, &registry, data)?;
+    let mut spec = join_survivors(survivors, &written_models, sweep, &registry, data)?;
     sign_presence(&mut spec, &read_alone, data)?;
     let places = drawn.map(|drawn| recipe.chart_places(&page, &drawn, &spec, &registry));
     let places = places.transpose()?.unwrap_or_default();
@@ -746,6 +755,7 @@ pub fn compile_training_request_with_charts(
         notices.extend(folds_under_a_splitter(data.declared_folds.len()));
     }
     campaign.split_invocation = Some(split_invocation(
+        &compiled.graph,
         spec.split_invocation.as_ref(),
         &campaign.leakage_policy,
         dependent,
@@ -1202,7 +1212,7 @@ fn lower_survivor(
         if let Some((_, detail)) = refusals.into_iter().find(|(refused, _)| *refused) {
             return Err(unsupported(path, &column, detail));
         }
-        let key = crate::training::GROUP_MODELS_METADATA_KEY;
+        let key = GROUP_MODELS_METADATA_KEY;
         let partition = serde_json::json!("final_and_test");
         let partition = ("refit_prediction_partition".into(), partition);
         let marks = [partition, (key.into(), column.into())];
@@ -1669,70 +1679,6 @@ fn refuse_other_groups(
     Ok(())
 }
 
-/// Before any fit: a group without a training row in a fold has no model there, and
-/// a model of another group would invent its predictions.
-pub(crate) fn refuse_unfitted_groups(
-    request: &TrainingRequest,
-    relations: &SampleRelationSet,
-) -> Result<()> {
-    let split = request.campaign.split_invocation.as_ref();
-    let folds = split.and_then(|split| split.fold_set.as_ref());
-    let folds = folds.map_or(&[][..], |set| &set.folds);
-    let (graph, key) = (&request.graph, crate::training::GROUP_MODELS_METADATA_KEY);
-    for merge in &graph.nodes {
-        let Some(column) = merge.metadata.get(key).and_then(|column| column.as_str()) else {
-            continue;
-        };
-        let mut unfitted = Vec::new();
-        for model in crate::training::terminal_learners(graph, merge) {
-            let node = graph.nodes.iter().find(|node| node.id.as_str() == model);
-            let view = node.and_then(|node| node.metadata.get("dsl_branch_view_plan"));
-            let selector = view.map(|view| &view["selector"]["metadata"][column]);
-            let values = match selector {
-                Some(serde_json::Value::Array(values)) => values.as_slice(),
-                Some(value) => std::slice::from_ref(value),
-                None => &[],
-            };
-            let group = values.iter().filter_map(CellText::cell_text);
-            let group = group.collect::<Vec<_>>();
-            let records = relations.records.iter();
-            let value = |record: &SampleRelation| record.metadata.get(column)?.cell_text();
-            let of_group = |record| value(record).is_some_and(|value| group.contains(&value));
-            let records = records.filter(|record| of_group(record));
-            let rows: BTreeSet<_> = records.map(|record| &record.sample_id).collect();
-            let count = |ids: &[SampleId]| ids.iter().filter(|id| rows.contains(id)).count();
-            let absent = folds
-                .iter()
-                .filter(|fold| count(&fold.train_sample_ids) == 0);
-            let absent = absent.map(|fold| {
-                let rows = count(&fold.validation_sample_ids);
-                let s = if rows == 1 { "" } else { "s" };
-                format!("{}: {rows} validation row{s}", fold.fold_id)
-            });
-            let absent = absent.collect::<Vec<_>>();
-            let verb = match absent.len() {
-                0 => continue,
-                1 => "fold has",
-                _ => "folds have",
-            };
-            unfitted.push(format!(
-                "{} {verb} no training row for '{}' ({})",
-                absent.len(),
-                group.join(", "),
-                absent.join(", ")
-            ));
-        }
-        if !unfitted.is_empty() {
-            let detail = format!(
-                "the branch by '{column}' fits one model for each group, and {}. Use folds that keep each group in training, or put one model after the merge.",
-                unfitted.join(", ")
-            );
-            return Err(refuse(merge.id.as_str(), column, detail));
-        }
-    }
-    Ok(())
-}
-
 /// A filter that chooses the branch of a row must do it again for new rows: from
 /// X alone, with a stored state.
 fn refuse_unroutable_filters(graph: &GraphSpec, registry: &ControllerRegistry) -> Result<()> {
@@ -1922,6 +1868,7 @@ fn terminal_model<'a>(graph: &'a GraphSpec, path: &str) -> Result<&'a NodeSpec> 
 /// terminal models are alternatives of the single logical output source.
 fn join_survivors(
     survivors: Vec<(usize, PipelineDslSpec)>,
+    written_models: &[usize],
     sweep: bool,
     registry: &ControllerRegistry,
     data: &TrainingDataFacts,
@@ -1938,9 +1885,13 @@ fn join_survivors(
         // The fusion of a residual model comes from the step of its learner.
         let step = crate::training::residual_fusion_learner(terminal);
         let step = NodeId::new(step.unwrap_or(terminal.id.as_str()))?;
-        step_metadata_mut(&mut survivor.steps, &step)
-            .ok_or_else(|| refuse(&path, "steps", "the terminal model is not a declared step"))?
-            .insert("source_index".into(), serde_json::json!(0));
+        let metadata = step_metadata_mut(&mut survivor.steps, &step)
+            .ok_or_else(|| refuse(&path, "steps", "the terminal model is not a declared step"))?;
+        metadata.insert("source_index".into(), serde_json::json!(0));
+        if written_models.iter().any(|model| *model > 0) {
+            let model = serde_json::json!(written_models[index]);
+            metadata.insert(WRITTEN_MODEL_METADATA_KEY.into(), model);
+        }
         branches.push(PipelineDslBranch {
             id: format!("survivor{index}"),
             selector: None,
@@ -2032,8 +1983,10 @@ fn keep_blocks_together(policy: &mut LeakageUnitPolicy, relations: &SampleRelati
 
 /// The campaign split: the DSL split, else the declared folds, else two folds that
 /// alternate over the relations, the order that a split controller receives. The samples of one
-/// group, unit or origin stay in one fold.
+/// group, unit or origin stay in one fold. With one model for each group of a branch, the two
+/// folds alternate inside each of these groups, which so has training rows in both.
 fn split_invocation(
+    graph: &GraphSpec,
     declared: Option<&SplitInvocation>,
     policy: &LeakageUnitPolicy,
     dependent: bool,
@@ -2055,8 +2008,20 @@ fn split_invocation(
             declared_fold_set(sample_ids, dependent, data)?,
         )
     } else {
-        let records = data.relations.records.iter();
+        let mut records = data.relations.records.iter().collect::<Vec<_>>();
+        let columns = graph.nodes.iter().filter_map(|node| {
+            let column = node.metadata.get(GROUP_MODELS_METADATA_KEY)?;
+            column.as_str()
+        });
+        let columns = columns.collect::<BTreeSet<_>>();
+        if !columns.is_empty() {
+            records.sort_by_cached_key(|record| {
+                let cell = |column: &&str| record.metadata.get(*column)?.cell_text();
+                columns.iter().map(cell).collect::<Vec<_>>()
+            });
+        }
         let relation_order = records
+            .iter()
             .map(|record| record.sample_id.clone())
             .collect::<Vec<_>>();
         let blocks = match dependent {
