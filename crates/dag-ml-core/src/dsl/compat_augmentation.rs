@@ -103,7 +103,15 @@ pub struct AugmenterRun {
     pub origins: Vec<usize>,
 }
 
-const OPTIONS: [&str; 4] = ["transformers", "count", "selection", "random_state"];
+const OPTIONS: [&str; 5] = [
+    "transformers",
+    "count",
+    "selection",
+    "random_state",
+    VARIATION_SCOPE,
+];
+/// The parameter of an augmenter that the step gives to each one that does not write it.
+const VARIATION_SCOPE: &str = "variation_scope";
 const BALANCE: [&str; 4] = ["balance", "target_size", "max_factor", "ref_percentage"];
 const INTERVALS: [&str; 3] = ["bins", "binning_strategy", "bin_balancing"];
 
@@ -345,7 +353,12 @@ impl CompatDslLowerer {
             Ok(intervals)
         });
         let balance = given("balance").map(String::deserialize).transpose();
-        let options = SampleAugmentation {
+        let scope = given(VARIATION_SCOPE).cloned();
+        if let Some(value) = scope.as_ref().filter(|v| **v != "sample" && **v != "batch") {
+            let detail = format!(": `{VARIATION_SCOPE}` must be `sample` or `batch`, got {value}");
+            return Err(invalid(&detail));
+        }
+        let mut options = SampleAugmentation {
             step: self.augmentation_counter,
             seed: number("random_state")?.unwrap_or(self.root_seed),
             selection: selection.unwrap_or_default(),
@@ -364,6 +377,17 @@ impl CompatDslLowerer {
             Some(compat_augmentation_shape("sample", object)?),
             path,
         )?;
+        if let Some(scope) = scope {
+            // The parameters of the first one are still in its reference.
+            let own = first["params"].get(VARIATION_SCOPE).cloned();
+            let own = own.map(|own| (VARIATION_SCOPE.to_string(), own));
+            step.params.extend(own);
+            let others = options.augmenters.iter_mut().map(|other| &mut other.params);
+            for params in std::iter::once(&mut step.params).chain(others) {
+                let own = params.entry(VARIATION_SCOPE.into());
+                own.or_insert_with(|| scope.clone());
+            }
+        }
         step.params
             .insert(SAMPLE_AUGMENTATION_PARAM.into(), serde_json::json!(options));
         Ok(step)

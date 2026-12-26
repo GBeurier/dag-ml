@@ -901,6 +901,14 @@ it uses the partitioned preparation above. The training entry writes this value,
 `inner_cv` with two folds and the ordered `sources` for a branch followed by
 `merge: predictions` and one model.
 
+`stacking_test_aggregation` says which base models give the features of rows outside the
+training: without it, those of REFIT. `mean`, `weighted_mean` and `best_fold` read the models of
+the outer folds, weighted or chosen by their validation `stacking_test_metric`. The FIT_CV tasks
+of these base models and of the nodes before them then have `keep_fold_model`, and the bundle
+has a refit artifact record with a `fold_id` for each fold that the rule reads. PREDICT first runs
+these nodes once for each fold, and the meta-model reads the aggregate of their predictions. The
+final base models never stand in for a fold model that is absent.
+
 Absent this opt-in, existing KFold plans, fingerprints and execution are
 unchanged; ordinary partial-OOF REFIT remains subject to the coverage policy
 above. Predict replay never prepares OOF or fits models.

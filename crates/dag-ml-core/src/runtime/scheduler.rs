@@ -73,7 +73,17 @@ pub(crate) struct ReplayPredictionCacheContract {
     pub(crate) cache: BundlePredictionCacheRecord,
 }
 
+#[derive(Default)]
 pub(crate) struct MaterializedReplayArtifacts {
+    /// The final models.
+    pub(crate) refitted: NodeArtifacts,
+    /// The models of the folds that a stack reads.
+    pub(crate) folds: BTreeMap<FoldId, NodeArtifacts>,
+}
+
+/// The fitted models of the nodes, and what each one was fitted on.
+#[derive(Default)]
+pub(crate) struct NodeArtifacts {
     pub(crate) handles: BTreeMap<NodeId, BTreeMap<String, HandleRef>>,
     pub(crate) inputs: BTreeMap<NodeId, BTreeMap<String, ArtifactInputSpec>>,
 }
@@ -2846,6 +2856,39 @@ impl SequentialScheduler {
             .and_then(|variant| variant.seed)
             .or(ctx.root_seed);
 
+        if replay.phase == Phase::Predict {
+            let folds = &replay.artifacts.folds;
+            predict_folds(
+                replay.plan,
+                replay.bundle,
+                folds,
+                ctx,
+                |ctx, nodes, artifacts| {
+                    self.execute_phase_scope(
+                        replay.plan,
+                        replay.controllers,
+                        ctx,
+                        PhaseScope {
+                            phase: Phase::Predict,
+                            variant_id: replay.bundle.selected_variant_id.clone(),
+                            variant: selected_variant.clone(),
+                            fold_id: None,
+                            seed_root,
+                        },
+                        PhaseScopeResources {
+                            data_provider: Some(replay.data_provider),
+                            node_filter: Some(nodes),
+                            replay_artifact_handles: Some(&artifacts.handles),
+                            replay_artifact_inputs: Some(&artifacts.inputs),
+                            replay_bundle_id: Some(&replay.bundle.bundle_id),
+                            data_envelopes: Some(replay.data_envelopes),
+                            ..Default::default()
+                        },
+                    )
+                },
+            )?;
+        }
+
         self.execute_phase_scope(
             replay.plan,
             replay.controllers,
@@ -2859,8 +2902,8 @@ impl SequentialScheduler {
             },
             PhaseScopeResources {
                 data_provider: Some(replay.data_provider),
-                replay_artifact_handles: Some(&replay.artifacts.handles),
-                replay_artifact_inputs: Some(&replay.artifacts.inputs),
+                replay_artifact_handles: Some(&replay.artifacts.refitted.handles),
+                replay_artifact_inputs: Some(&replay.artifacts.refitted.inputs),
                 replay_bundle_id: Some(&replay.bundle.bundle_id),
                 data_envelopes: Some(replay.data_envelopes),
                 prediction_cache_store: replay.prediction_cache_store,
@@ -2983,6 +3026,7 @@ impl SequentialScheduler {
                             terminal_data_outputs: Vec::new(),
                             terminal_procedures: Vec::new(),
                             warm_start_fold: None,
+                            keep_fold_model: false,
                             seed: None,
                         };
                         normalize_result_prediction_ports(plan, &task, &mut result)?;
@@ -3166,6 +3210,7 @@ impl SequentialScheduler {
                         scope.phase,
                         scope.fold_id.as_ref(),
                     ),
+                    keep_fold_model: ctx.keeps_fold_model(plan, node_id, &scope)?,
                     seed: derive_task_seed(
                         scope.seed_root,
                         scope.variant_id.as_ref(),
@@ -3662,6 +3707,39 @@ impl ParallelScheduler {
             .and_then(|variant| variant.seed)
             .or(ctx.root_seed);
 
+        if replay.replay_request.phase == Phase::Predict {
+            let folds = &replay_artifacts.folds;
+            predict_folds(
+                replay.plan,
+                replay.bundle,
+                folds,
+                ctx,
+                |ctx, nodes, artifacts| {
+                    self.execute_phase_scope(
+                        replay.plan,
+                        replay.controllers,
+                        ctx,
+                        PhaseScope {
+                            phase: Phase::Predict,
+                            variant_id: replay.bundle.selected_variant_id.clone(),
+                            variant: selected_variant.clone(),
+                            fold_id: None,
+                            seed_root,
+                        },
+                        PhaseScopeResources {
+                            data_provider: Some(replay.data_provider),
+                            node_filter: Some(nodes),
+                            replay_artifact_handles: Some(&artifacts.handles),
+                            replay_artifact_inputs: Some(&artifacts.inputs),
+                            replay_bundle_id: Some(&replay.bundle.bundle_id),
+                            data_envelopes: Some(replay.data_envelopes),
+                            ..Default::default()
+                        },
+                    )
+                },
+            )?;
+        }
+
         self.execute_phase_scope(
             replay.plan,
             replay.controllers,
@@ -3675,8 +3753,8 @@ impl ParallelScheduler {
             },
             PhaseScopeResources {
                 data_provider: Some(replay.data_provider),
-                replay_artifact_handles: Some(&replay_artifacts.handles),
-                replay_artifact_inputs: Some(&replay_artifacts.inputs),
+                replay_artifact_handles: Some(&replay_artifacts.refitted.handles),
+                replay_artifact_inputs: Some(&replay_artifacts.refitted.inputs),
                 replay_bundle_id: Some(&replay.bundle.bundle_id),
                 data_envelopes: Some(replay.data_envelopes),
                 prediction_cache_store: replay.prediction_cache_store,
@@ -3884,6 +3962,7 @@ impl ParallelScheduler {
                             scope.phase,
                             scope.fold_id.as_ref(),
                         ),
+                        keep_fold_model: ctx.keeps_fold_model(plan, node_id, &scope)?,
                         seed: derive_task_seed(
                             scope.seed_root,
                             scope.variant_id.as_ref(),
@@ -4072,6 +4151,7 @@ impl ParallelScheduler {
                         terminal_data_outputs: Vec::new(),
                         terminal_procedures: Vec::new(),
                         warm_start_fold: None,
+                        keep_fold_model: false,
                         seed: None,
                     };
                     normalize_result_prediction_ports(plan, &task, &mut result)?;
@@ -6380,8 +6460,7 @@ pub(crate) fn materialize_replay_artifact_handles(
     artifact_store: &dyn RuntimeArtifactStore,
     run_id: &RunId,
 ) -> Result<MaterializedReplayArtifacts> {
-    let mut handles = BTreeMap::<NodeId, BTreeMap<String, HandleRef>>::new();
-    let mut inputs = BTreeMap::<NodeId, BTreeMap<String, ArtifactInputSpec>>::new();
+    let mut materialized = MaterializedReplayArtifacts::default();
     for artifact in &bundle.refit_artifacts {
         artifact.validate()?;
         let node_plan = plan.node_plans.get(&artifact.node_id).ok_or_else(|| {
@@ -6420,6 +6499,10 @@ pub(crate) fn materialize_replay_artifact_handles(
             )));
         }
         let key = refit_artifact_input_key(&artifact.artifact.id);
+        let NodeArtifacts { handles, inputs } = match &artifact.fold_id {
+            None => &mut materialized.refitted,
+            Some(fold) => materialized.folds.entry(fold.clone()).or_default(),
+        };
         if handles
             .entry(artifact.node_id.clone())
             .or_default()
@@ -6443,7 +6526,7 @@ pub(crate) fn materialize_replay_artifact_handles(
             )));
         }
     }
-    Ok(MaterializedReplayArtifacts { handles, inputs })
+    Ok(materialized)
 }
 
 pub(crate) fn derive_task_seed(

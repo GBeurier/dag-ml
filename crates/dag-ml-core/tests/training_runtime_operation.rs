@@ -1619,8 +1619,8 @@ impl RuntimeController for RawTrainingController {
         Ok(result)
     }
 
-    fn export_artifact_payload(&self, _id: &ArtifactId) -> Result<Option<Vec<u8>>> {
-        Ok(self.export.clone())
+    fn export_artifact_payload(&self, _id: &ArtifactId) -> Result<Option<StateBytes>> {
+        Ok(self.export.clone().map(StateBytes::from))
     }
 }
 
@@ -1673,15 +1673,16 @@ fn generic_raw_training_exports_and_validates_payloads_without_native_controller
                     .values()
                     .next()
                     .unwrap(),
-                b"raw-test"
+                &b"raw-test".to_vec()
             );
-            outcome
+            let package = outcome
                 .to_portable_predictor_package(
                     "package:raw.generic",
                     FittedArtifactMode::PortableRequired,
                     ArtifactLoadMode::NativePortable,
                 )
                 .unwrap();
+            states_stand_in_the_json_or_beside_it(&outcome, &package);
         } else {
             assert!(result.is_err());
             assert!(
@@ -1690,6 +1691,61 @@ fn generic_raw_training_exports_and_validates_payloads_without_native_controller
             );
         }
     }
+}
+
+fn states_stand_in_the_json_or_beside_it(
+    outcome: &TrainingOutcome,
+    package: &PortablePredictorPackage,
+) {
+    let states = outcome.execution_bundle.states();
+    let whole = serde_json::to_string(outcome).unwrap();
+    assert!(whole.contains("\"cmF3LXRlc3Q=\""), "base64 of `raw-test`");
+    let same = |read: TrainingOutcome| {
+        assert_eq!(read.outcome_fingerprint, outcome.outcome_fingerprint);
+        assert_eq!(read.execution_bundle, outcome.execution_bundle);
+    };
+    same(TrainingOutcome::from_json(&whole).unwrap());
+
+    // One fingerprint for the two forms: the signed record of the state has its SHA-256.
+    let alone = without_states(|| serde_json::to_string(outcome)).unwrap();
+    assert!(!alone.contains("raw_artifact_payloads"));
+    same(TrainingOutcome::from_json_beside(&alone, &states).unwrap());
+    let missing = TrainingOutcome::from_json(&alone).unwrap_err().to_string();
+    assert!(missing.contains("raw artifact payload"), "{missing}");
+    let other = states
+        .keys()
+        .map(|sha| (sha.clone(), StateBytes::from(b"raw-tesT".to_vec())));
+    let other = TrainingOutcome::from_json_beside(&alone, &other.collect());
+    let other = other.unwrap_err().to_string();
+    assert!(other.contains("does not match its reference"), "{other}");
+    let as_numbers = whole.replace("\"cmF3LXRlc3Q=\"", "[114,97,119,45,116,101,115,116]");
+    assert!(TrainingOutcome::from_json(&as_numbers).is_err());
+
+    // The container has the state once, as its own bytes.
+    let export = build_training_artifact_facets(outcome, package).unwrap();
+    let mut members = export.members.iter();
+    let is_state = |path: &str| path.ends_with(".bin");
+    let holds_text = |bytes: &[u8]| String::from_utf8_lossy(bytes).contains("cmF3LXRlc3Q=");
+    assert!(members.all(|(path, bytes)| match is_state(path) {
+        true => **bytes == *b"raw-test",
+        false => !holds_text(bytes),
+    }));
+    let root = &export.members["dagml/model.json"];
+    let content = FacetContentType::new(FACET_PREDICTOR_PACKAGE, 2);
+    let read = validate_owner_facet_beside(&content, root, &states).unwrap();
+    let read = read.unwrap();
+    assert_eq!(read.predictor_package(), Some(package));
+    let complete = read.complete_json().unwrap();
+    let complete = std::str::from_utf8(&complete).unwrap();
+    assert_eq!(
+        &PortablePredictorPackage::from_json(complete).unwrap(),
+        package
+    );
+    let named: Vec<_> = export.graph.state_member_paths().collect();
+    assert!(named.iter().all(|(_, path)| is_state(path)) && !named.is_empty());
+    assert!(validate_owner_facet_bytes(&content, root).is_err());
+    let repeated = serde_json::to_vec(package).unwrap();
+    assert!(validate_owner_facet_bytes(&content, &repeated).is_err());
 }
 
 #[test]
@@ -5139,6 +5195,7 @@ fn identifiers_controllers_diagnostics_and_store_are_prevalidated() {
         training_loss_fingerprint: None,
         data_requirement_keys: Vec::new(),
         prediction_requirement_keys: Vec::new(),
+        fold_id: None,
     };
     store
         .register(

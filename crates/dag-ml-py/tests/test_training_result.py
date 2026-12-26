@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import tempfile
@@ -427,7 +428,7 @@ class TrainingResultTests(unittest.TestCase):
                 try:
                     raw = result.execution_bundle.to_dict()["raw_artifact_payloads"]
                     self.assertEqual(len(exports), 1)
-                    self.assertEqual(raw[exports[0]], list(payload))
+                    self.assertEqual(base64.b64decode(raw[exports[0]]), payload)
                 finally:
                     result.detach()
             else:

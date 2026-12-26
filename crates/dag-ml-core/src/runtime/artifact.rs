@@ -612,6 +612,7 @@ impl InMemoryArtifactStore {
                         portable_prediction_keys.contains(&key).then_some(key)
                     })
                     .collect(),
+                fold_id: None,
             };
             staged.register(&record, handle.clone())?;
             records.push(record);

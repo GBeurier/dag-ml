@@ -52,10 +52,10 @@ def test_base_pack_remains_byte_current() -> None:
     # Current W1 bytes and its 64 artifacts are pinned independently of D4.
     pack = load_json(BASE_PACK)
     assert _sha256(BASE_PACK) == (
-        "76d8b8765f1865c2b06911bfb23621450424d7cfce7b94e197c48434bdd98885"
+        "843fcbe32c4e9fe14f21bf98e53ada306d58255e742134a023434efbed6fdabe"
     )
     assert pack["pack_checksum"] == (
-        "d8577b3702b67a57f7ec020e0a9c4b6862df99522094dcebc3c85ce31774ab71"
+        "cf5f4c86943e74fdf337e94230d4351ddb56ae521223fe9fb87ffd13617d6443"
     )
     assert len(pack["artifacts"]) == 64
     assert all(
@@ -419,6 +419,13 @@ def test_all_v2_schema_families_preserve_v1_constraints_exactly() -> None:
             ]
         if v2_name == "training_outcome.v2.schema.json":
             v2_document = copy.deepcopy(v2_document)
+            # Version 3 of a bundle has the states in base64 or beside the JSON. The two others still read.
+            bundles = v2_document["properties"]["execution_bundle"].pop("oneOf")
+            assert [bundle["$ref"].rsplit("/", 1)[1] for bundle in bundles] == [
+                "execution_bundle.v2.schema.json",
+                "execution_bundle.v3.schema.json",
+            ]
+            v2_document["properties"]["execution_bundle"] = bundles[0]
             # Optional native averages are separate evidence; legacy outputs
             # and their constraints remain unchanged when these fields are absent.
             block = v2_document["$defs"]["oof_average_block"]

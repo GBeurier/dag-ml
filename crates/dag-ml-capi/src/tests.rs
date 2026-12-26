@@ -615,6 +615,7 @@ fn controller_task_result_fixture() -> (ControllerId, NodeTask, NodeResult) {
         terminal_data_outputs: Vec::new(),
         terminal_procedures: Vec::new(),
         warm_start_fold: None,
+        keep_fold_model: false,
     };
     let result = NodeResult {
         schema_version: None,

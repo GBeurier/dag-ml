@@ -129,9 +129,9 @@ impl RuntimeController for Controller {
     fn hydrate_artifact_payload(
         &self,
         _: &ArtifactMaterializationRequest,
-        bytes: &[u8],
+        bytes: &dag_ml_core::StateBytes,
     ) -> Result<HandleRef> {
-        assert_eq!(bytes, b"synthetic-host-fitted-state-v1");
+        assert_eq!(&**bytes, b"synthetic-host-fitted-state-v1");
         let id = self.counts.hydrate.fetch_add(1, Ordering::SeqCst) as u64 + 100;
         Ok(handle(self.id.as_str(), id, HandleKind::Artifact))
     }

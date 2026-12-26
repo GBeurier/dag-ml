@@ -116,7 +116,7 @@ pub(crate) const COMPAT_SELECTION_KEYS: [&str; 7] = [
 const COMPAT_STOCHASTIC_KEYS: [&str; 4] = ["_sample_", "count", "_seed_", "_weights_"];
 pub(crate) const COMPAT_COMMENT_KEYS: [&str; 3] = ["_comment", "comment", "description"];
 /// Wrapper keys read by every operator step besides its keyword and parameter aliases.
-pub(crate) const COMPAT_OPERATOR_STEP_KEYS: [&str; 18] = [
+pub(crate) const COMPAT_OPERATOR_STEP_KEYS: [&str; 20] = [
     "id",
     "params",
     "shape",
@@ -135,6 +135,8 @@ pub(crate) const COMPAT_OPERATOR_STEP_KEYS: [&str; 18] = [
     "fit_inputs",
     "refit_params",
     "force_layout",
+    MISSING_VALUE_KEYS[0],
+    MISSING_VALUE_KEYS[1],
 ];
 /// Keywords that each declare a step of their own.
 pub(crate) const COMPAT_STEP_KEYWORDS: [&str; 30] = [
@@ -399,11 +401,7 @@ pub(crate) fn model_sibling_params(
             // Options of a nirs4all model step.
             || matches!(
                 key,
-                "class"
-                    | "steps"
-                    | "fit_on_all"
-                    | "na_policy"
-                    | "fill_value"
+                "class" | "steps" | "fit_on_all"
             );
         has_model && !reserved
     })
@@ -879,6 +877,8 @@ pub(crate) struct CompatMerge {
     pub(crate) feature_branches: Vec<String>,
     /// An `all` merge without branch features.
     pub(crate) reads_undivided_data: bool,
+    /// What the next model reads for new rows: the models of the folds, or the final models.
+    pub(crate) test_aggregation: Option<serde_json::Value>,
 }
 /// Read the merge declared by `object`. `before` are the steps before it in its list: it closes the
 /// last one when that is a branch. `followed` tells whether another step reads its output.
@@ -928,6 +928,7 @@ pub(crate) fn compat_merge(
             "include_original",
             "output_as",
             "aggregate",
+            "test_aggregation",
         ],
         &inner_path,
         "merge",
@@ -939,6 +940,10 @@ pub(crate) fn compat_merge(
     let features = payload(&["features", "feature"])?;
     let sources = payload(&["sources", "source"])?;
     let concat = payload(&["concat"])?;
+    let test_aggregation = payload(&["test_aggregation"])?;
+    if let Some(rule) = &test_aggregation {
+        crate::runtime::TestAggregation::read(rule, &inner_path)?;
+    }
     let mut selectors: Vec<PipelineDslMergeSelector> =
         compat_merge_field(object, inner, &["selectors"], path)?.unwrap_or_default();
     let mode = match declared {
@@ -999,6 +1004,10 @@ pub(crate) fn compat_merge(
                 || (inner.contains_key("concat") && mode != "concat"),
         ),
         ("selectors", !selectors.is_empty() && !reads_predictions),
+        (
+            "test_aggregation",
+            test_aggregation.is_some() && !reads_predictions,
+        ),
     ] {
         if unread {
             return Err(compat_refusal(
@@ -1068,6 +1077,7 @@ pub(crate) fn compat_merge(
         selectors,
         feature_branches,
         reads_undivided_data,
+        test_aggregation,
     })
 }
 /// `true` and `auto` take the merge that fits the branch step.

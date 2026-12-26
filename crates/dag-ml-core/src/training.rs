@@ -31,6 +31,7 @@ use crate::policy::PredictionLevel;
 use crate::relation::{EntityUnitLevel, SampleRelationSet};
 use crate::replay::{replay_request_from_outcome, TrainingReplayOutcome};
 use crate::selection::{RefitStrategy, SelectionPolicy};
+use crate::state_bytes::{signed_form, without_states, StatesBeside};
 
 pub const TRAINING_REQUEST_SCHEMA_VERSION: u32 = 1;
 pub const TRAINING_REQUEST_SCHEMA_ID: &str =
@@ -2296,12 +2297,21 @@ impl PortablePredictorPackage {
     }
 
     pub fn from_json(json: &str) -> Result<Self> {
-        let raw_fingerprint = strict_tcv1_fingerprint_without(
-            json,
-            "package_fingerprint",
-            "portable predictor package",
-        )?;
-        let package: Self = serde_json::from_str(json)?;
+        Self::from_json_beside(json, &StatesBeside::new())
+    }
+
+    /// [`Self::from_json`] of a text whose fitted states stand beside it.
+    pub fn from_json_beside(json: &str, states: &StatesBeside) -> Result<Self> {
+        let raw_fingerprint = parse_typed_json(json)
+            .map(|typed| signed_form(typed, &["execution_bundle"]))
+            .and_then(|signed| signed.fingerprint_without("package_fingerprint"))
+            .map_err(|error| {
+                DagMlError::RuntimeValidation(format!(
+                    "portable predictor package is outside strict TCV1: {error}"
+                ))
+            })?;
+        let mut package: Self = serde_json::from_str(json)?;
+        package.execution_bundle.attach_states(states);
         if package.package_fingerprint != raw_fingerprint {
             return contract_error(
                 "portable predictor package fingerprint does not match original TCV1 JSON"
@@ -2395,10 +2405,11 @@ impl PortablePredictorPackage {
         }
         if self.schema_version == PORTABLE_PREDICTOR_PACKAGE_SCHEMA_VERSION
             && self.execution_bundle.schema_version
-                != crate::bundle::EXECUTION_BUNDLE_SCHEMA_VERSION
+                == crate::bundle::LEGACY_EXECUTION_BUNDLE_SCHEMA_VERSION
         {
             return contract_error(
-                "portable predictor package V2 requires an execution bundle V2".to_string(),
+                "portable predictor package V2 requires an execution bundle V2 or later"
+                    .to_string(),
             );
         }
         match (
@@ -2746,7 +2757,7 @@ impl PortablePredictorPackage {
                 "portable predictor package is not PREDICT-replayable: its predictor closure does not support PREDICT with self-contained retained artifacts".to_string(),
             );
         }
-        let value = serde_json::to_value(self)?;
+        let value = without_states(|| serde_json::to_value(self))?;
         if contains_runtime_handle(&value) {
             return contract_error(
                 "portable predictor package must not contain runtime handles".to_string(),
@@ -3844,7 +3855,7 @@ pub(crate) fn contains_runtime_handle(value: &serde_json::Value) -> bool {
 }
 
 fn tcv1_fingerprint<T: Serialize + ?Sized>(value: &T, label: &str) -> Result<String> {
-    let json = serde_json::to_string(value)?;
+    let json = without_states(|| serde_json::to_string(value))?;
     parse_typed_json(&json)
         .and_then(|value| value.fingerprint())
         .map_err(|error| DagMlError::RuntimeValidation(format!("{label} is outside TCV1: {error}")))
@@ -3855,7 +3866,7 @@ pub(crate) fn tcv1_fingerprint_without<T: Serialize>(
     field: &str,
     label: &str,
 ) -> Result<String> {
-    let json = serde_json::to_string(value)?;
+    let json = without_states(|| serde_json::to_string(value))?;
     parse_typed_json(&json)
         .and_then(|value| value.fingerprint_without(field))
         .map_err(|error| DagMlError::RuntimeValidation(format!("{label} is outside TCV1: {error}")))

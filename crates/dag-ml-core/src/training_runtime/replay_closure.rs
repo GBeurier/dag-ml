@@ -498,9 +498,7 @@ fn validate_lineage_coordinates(
                             "nested stacking meta lineage does not exactly match inner OOF inputs",
                         );
                     }
-                    if !record.artifact_refs.is_empty() {
-                        return contract_error("FIT_CV lineage must not retain refit artifacts");
-                    }
+                    check_artifact_refs(outcome, record)?;
                     continue;
                 }
         }
@@ -530,24 +528,29 @@ fn validate_lineage_coordinates(
                 "training outcome lineage input_lineage does not exactly match plan",
             );
         }
-        if *phase == Phase::FitCv && !record.artifact_refs.is_empty() {
-            return contract_error("FIT_CV lineage must not retain refit artifacts");
+        if matches!(phase, Phase::FitCv | Phase::Refit) {
+            check_artifact_refs(outcome, record)?;
         }
-        if *phase == Phase::Refit {
-            let mut expected_artifacts = outcome
-                .execution_bundle
-                .refit_artifacts
-                .iter()
-                .filter(|artifact| artifact.node_id == *node_id)
-                .map(|artifact| artifact.artifact.clone())
-                .collect::<Vec<_>>();
-            expected_artifacts.sort_by(|left, right| left.id.cmp(&right.id));
-            let mut actual_artifacts = record.artifact_refs.clone();
-            actual_artifacts.sort_by(|left, right| left.id.cmp(&right.id));
-            if actual_artifacts != expected_artifacts {
-                return contract_error("REFIT lineage artifact_refs do not match execution bundle");
-            }
-        }
+    }
+    Ok(())
+}
+
+/// A final fit names its states in the bundle. The fit of a fold names none, or those that a
+/// stack reads for new rows.
+fn check_artifact_refs(outcome: &TrainingOutcome, record: &LineageRecord) -> Result<()> {
+    let states = outcome.execution_bundle.refit_artifacts.iter();
+    let mut expected = states
+        .filter(|state| (&state.node_id, &state.fold_id) == (&record.node_id, &record.fold_id))
+        .map(|state| &state.artifact)
+        .collect::<Vec<_>>();
+    expected.sort_by(|left, right| left.id.cmp(&right.id));
+    let mut actual = record.artifact_refs.iter().collect::<Vec<_>>();
+    actual.sort_by(|left, right| left.id.cmp(&right.id));
+    if actual != expected {
+        let phase = record.phase.as_str();
+        return contract_error(format!(
+            "{phase} lineage artifact_refs do not match execution bundle"
+        ));
     }
     Ok(())
 }
