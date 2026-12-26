@@ -64,7 +64,8 @@ enum Line {
 struct Content {
     file: File,
     headers: Vec<Header>,
-    units: BTreeMap<(usize, UnitKey), StoredUnit>,
+    /// None for a unit that the run took: no worker computes it again.
+    units: BTreeMap<(usize, UnitKey), Option<StoredUnit>>,
     /// The trainings that this process started, by place.
     started: BTreeMap<String, usize>,
 }
@@ -135,7 +136,7 @@ impl RunCheckpoint {
                 Line::Run(header) => content.headers.push(header),
                 Line::Fold(unit) if unit.run < content.headers.len() => {
                     let key = (unit.variant_id.clone(), unit.fold_id.clone());
-                    content.units.insert((unit.run, key), unit);
+                    content.units.insert((unit.run, key), Some(unit));
                 }
                 Line::Fold(_) => return Err(damaged("a fold without its run".into())),
             }
@@ -301,22 +302,25 @@ impl CheckpointRun<'_> {
     /// The number of finished folds, with `all` for a unit of every fold.
     pub(crate) fn folds(&self, all: usize) -> usize {
         let content = self.checkpoint.content();
-        let units = content.units.iter();
-        let units = units.filter(|((run, _), _)| *run == self.index);
+        let units = content.units.keys();
+        let units = units.filter(|(run, _)| *run == self.index);
         units
-            .map(|(_, unit)| unit.fold_id.as_ref().map_or(all, |_| 1))
+            .map(|(_, (_, fold))| fold.as_ref().map_or(all, |_| 1))
             .sum()
     }
 
-    pub(crate) fn take(&self, key: &UnitKey) -> Option<Unit> {
+    /// The finished unit `key`, as the run `run_id` computes it.
+    pub(crate) fn take(&self, key: &UnitKey, run_id: &RunId) -> Option<Unit> {
         let unit = self
             .checkpoint
             .content()
             .units
-            .remove(&(self.index, key.clone()))?;
+            .get_mut(&(self.index, key.clone()))?
+            .take()?;
         let calls = unit.calls.into_iter().map(|mut call| {
             // They name buffers of the process that ended.
             let result = &mut call.result;
+            result.lineage.run_id = run_id.clone();
             let handles = result.outputs.values_mut();
             handles
                 .chain(result.artifact_handles.values_mut())

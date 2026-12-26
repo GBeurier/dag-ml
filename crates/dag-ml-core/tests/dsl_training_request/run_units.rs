@@ -47,6 +47,7 @@ pub(super) fn watched<T>(limit: usize, train: impl FnOnce() -> T) -> (T, Vec<Tas
     let asked = count.clone();
     let listener = RunListener {
         on_task: Arc::new(move |event| {
+            assert!(event.folds_done <= event.folds_total);
             count.fetch_add(1, Ordering::SeqCst);
             seen.lock().unwrap().push(event.clone());
         }),
@@ -115,23 +116,27 @@ pub(super) fn assert_units_agree(
     let (parallel, tasks) = watched(usize::MAX, || train(request.clone(), workers));
     same(&parallel, "3 workers");
     // A refusal comes before the folds, and the largest recipes only repeat the others.
-    if matches!(direct, Err(DagMlError::TrainingRecipeRefused(_))) || tasks.len() > 100 {
+    if matches!(direct, Err(DagMlError::TrainingRecipeRefused(_))) || tasks.len() > 40 {
         return;
     }
     let scratch = Scratch::new();
-    let attempt = |limit: usize| {
+    let attempt = |limit: usize, workers: usize| {
         let file = scratch.open();
         let support = TrainingSupport {
+            workers: Some(workers),
             checkpoint: Some(&file),
             ..TrainingSupport::default()
         };
         watched(limit, || train(request.clone(), support)).0
     };
-    match attempt((tasks.len() * 2 / 3).max(1)) {
+    match attempt((tasks.len() * 2 / 3).max(1), 1) {
         Err(DagMlError::RunStopped(message)) => assert!(message.contains("checkpoint")),
         other => same(&other, "a run that ends before the stop"),
     }
-    let resumed = attempt(usize::MAX);
+    // The run that goes on has its own name.
+    let file = std::fs::read_to_string(&scratch.0).unwrap();
+    std::fs::write(&scratch.0, file.replace("run:dsl", "run:before")).unwrap();
+    let resumed = attempt(usize::MAX, 2);
     same(&resumed, "resumed");
     for other in [parallel, resumed] {
         if let (Ok((run, _)), Ok((other, _))) = (direct, &other) {

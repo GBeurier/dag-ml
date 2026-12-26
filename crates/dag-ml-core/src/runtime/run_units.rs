@@ -561,7 +561,10 @@ impl Units<'_> {
     }
 
     fn unit(&self, plan: &ExecutionPlan, key: UnitKey) -> Result<Unit> {
-        if let Some(unit) = self.stored.and_then(|run| run.take(&key)) {
+        if let Some(unit) = self
+            .stored
+            .and_then(|run| run.take(&key, self.maker.run_id))
+        {
             return Ok(unit);
         }
         if let Some(pool) = self.pool {
