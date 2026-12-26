@@ -174,6 +174,7 @@ D4_EXPECTED_ARTIFACTS = {
     "docs/contracts/aggregation_controller_task.schema.json": "legacy_schema_authority",
     "docs/contracts/bound_training_output.v2.schema.json": "schema",
     "docs/contracts/execution_bundle.v2.schema.json": "schema",
+    "docs/contracts/execution_bundle.v3.schema.json": "schema",
     "docs/contracts/node_result.v2.schema.json": "schema",
     "docs/contracts/prediction_cache_payload_set.v2.schema.json": "schema",
     "docs/contracts/process_adapter_frame.v2.schema.json": "schema",

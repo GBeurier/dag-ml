@@ -267,17 +267,24 @@ impl TrainingOutcome {
     /// Strictly parse a self-fingerprinted W0 outcome without losing the JSON
     /// integer-versus-binary64 token distinction before verification.
     pub fn from_json(json: &str) -> Result<Self> {
+        Self::from_json_beside(json, &StatesBeside::new())
+    }
+
+    /// [`Self::from_json`] of a text whose fitted states stand beside it.
+    pub fn from_json_beside(json: &str, states: &StatesBeside) -> Result<Self> {
         let typed = parse_typed_json(json).map_err(|error| {
             DagMlError::CampaignValidation(format!(
                 "training outcome is not strict TCV1 JSON: {error}"
             ))
         })?;
-        let raw_fingerprint = training_outcome_fingerprint(typed).map_err(|error| {
+        let signed = signed_form(typed, &["execution_bundle"]);
+        let raw_fingerprint = training_outcome_fingerprint(signed).map_err(|error| {
             DagMlError::CampaignValidation(format!(
                 "training outcome fingerprint preimage is invalid: {error}"
             ))
         })?;
-        let outcome: Self = serde_json::from_str(json)?;
+        let mut outcome: Self = serde_json::from_str(json)?;
+        outcome.execution_bundle.attach_states(states);
         if outcome.outcome_fingerprint != raw_fingerprint {
             return contract_error(
                 "training outcome fingerprint does not match original TCV1 JSON",
@@ -288,7 +295,7 @@ impl TrainingOutcome {
     }
 
     pub fn compute_fingerprint(&self) -> Result<String> {
-        let json = serde_json::to_string(self)?;
+        let json = without_states(|| serde_json::to_string(self))?;
         parse_typed_json(&json)
             .and_then(training_outcome_fingerprint)
             .map_err(|error| {
@@ -840,7 +847,7 @@ impl TrainingOutcome {
             );
         }
         validate_sorted_unique_text("training outcome warnings", &self.warnings)?;
-        let portable = serde_json::to_value(self)?;
+        let portable = without_states(|| serde_json::to_value(self))?;
         if contains_runtime_handle(&portable) {
             return contract_error("training outcome must not contain runtime handles");
         }
@@ -862,17 +869,12 @@ impl TrainingOutcome {
                 self.schema_version, expected_score_version, self.score_set.schema_version
             ));
         }
-        let expected_bundle_version = match self.schema_version {
-            LEGACY_TRAINING_OUTCOME_SCHEMA_VERSION => LEGACY_EXECUTION_BUNDLE_SCHEMA_VERSION,
-            TRAINING_OUTCOME_SCHEMA_VERSION => EXECUTION_BUNDLE_SCHEMA_VERSION,
-            _ => unreachable!("training outcome schema_version was range-checked"),
-        };
-        if self.execution_bundle.schema_version != expected_bundle_version {
+        let legacy = self.schema_version == LEGACY_TRAINING_OUTCOME_SCHEMA_VERSION;
+        let bundle_version = self.execution_bundle.schema_version;
+        if legacy != (bundle_version == LEGACY_EXECUTION_BUNDLE_SCHEMA_VERSION) {
             return contract_error(format!(
-                "training outcome schema_version {} requires execution_bundle schema_version {}, got {}",
+                "training outcome schema_version {} cannot have an execution_bundle of schema_version {bundle_version}",
                 self.schema_version,
-                expected_bundle_version,
-                self.execution_bundle.schema_version
             ));
         }
         let expected_cache_version = match self.schema_version {

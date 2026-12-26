@@ -15,7 +15,8 @@ bindings, the training schema/plan envelope, execution seed/resources/scheduler,
 and REFIT artifact inventory under TCV1 fingerprints. The envelope retains the
 training relations while a new, separate V2 prediction cohort is attached for
 replay. A raw native
-artifact includes its bytes in `raw_artifact_payloads`; a host artifact is
+artifact includes its bytes in `raw_artifact_payloads`, as base64 since version 2 of the
+package (version 1 has lists of numbers); a host artifact is
 marked `HostSidecar` and needs its separately persisted sidecar for replay.
 The package itself does not claim to contain host model bytes.
 
@@ -30,7 +31,7 @@ outcome; `validate_initial_full_refit_package_json` validates it. The public
 Python wrapper exposes `InitialFullRefitPackage` for the same validation.
 PyO3 `execute_phase_in_process(..., artifact_callback=...)` can also export
 raw operator bytes into the package. The callback receives
-`{"operation":"export","artifact_id":...}` and returns a nonempty byte list.
+`{"operation":"export","artifact_id":...}` and returns nonempty `bytes`.
 `replay_initial_full_refit_in_process(..., artifact_callback=...)` sends the
 existing `hydrate` and `release` requests to materialize those bytes in a
 fresh Python process; an all-raw package needs no host-sidecar handles.

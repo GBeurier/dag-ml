@@ -971,8 +971,9 @@ pub(crate) fn stabilize_training_outcome_for_tcv1(
     // reader will itself obtain after deserialize/serialize; otherwise a newly
     // produced package can fail its own `TrainingOutcome::from_json` boundary.
     outcome.outcome_fingerprint = zero_fingerprint();
+    let states = outcome.execution_bundle.states();
     for _ in 0..8 {
-        let json = serde_json::to_string(&outcome)?;
+        let json = without_states(|| serde_json::to_string(&outcome))?;
         let before = parse_typed_json(&json).map_err(|error| {
             DagMlError::CampaignValidation(format!(
                 "training outcome is not strict TCV1 JSON while normalizing: {error}"
@@ -988,7 +989,7 @@ pub(crate) fn stabilize_training_outcome_for_tcv1(
             calibration.calibration_fingerprint = calibration.compute_fingerprint()?;
             normalized.execution_bundle.conformal_calibration = Some(calibration.reference()?);
         }
-        let normalized_json = serde_json::to_string(&normalized)?;
+        let normalized_json = without_states(|| serde_json::to_string(&normalized))?;
         let after = parse_typed_json(&normalized_json).map_err(|error| {
             DagMlError::CampaignValidation(format!(
                 "training outcome is not strict TCV1 JSON after normalization: {error}"
@@ -1006,9 +1007,8 @@ pub(crate) fn stabilize_training_outcome_for_tcv1(
                         "training outcome TCV1 fingerprint failed after normalization: {error}"
                     ))
                 })?;
-        let signed_json = serde_json::to_string(&normalized)?;
-        let signed = TrainingOutcome::from_json(&signed_json)?;
-        return Ok(signed);
+        let signed_json = without_states(|| serde_json::to_string(&normalized))?;
+        return TrainingOutcome::from_json_beside(&signed_json, &states);
     }
     Err(DagMlError::CampaignValidation(
         "training outcome TCV1 JSON did not reach a serde canonical fixed point".to_string(),

@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v3.schema.json",
+  "title": "DAG-ML ExecutionBundle v3",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "bundle_id",
+    "schema_version",
+    "plan_id",
+    "graph_fingerprint",
+    "campaign_fingerprint",
+    "controller_fingerprint",
+    "selected_variant_id",
+    "selections",
+    "refit_artifacts",
+    "prediction_requirements",
+    "prediction_caches",
+    "data_requirements",
+    "unsafe_flags",
+    "metadata"
+  ],
+  "properties": {
+    "bundle_id": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/bundle_id"
+    },
+    "schema_version": {
+      "type": "integer",
+      "const": 3
+    },
+    "plan_id": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/plan_id"
+    },
+    "graph_fingerprint": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/graph_fingerprint"
+    },
+    "campaign_fingerprint": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/campaign_fingerprint"
+    },
+    "controller_fingerprint": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/controller_fingerprint"
+    },
+    "selected_variant_id": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/selected_variant_id"
+    },
+    "selections": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/selections"
+    },
+    "refit_artifacts": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/refit_artifacts"
+    },
+    "prediction_requirements": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/prediction_requirements"
+    },
+    "prediction_caches": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/prediction_caches"
+    },
+    "native_hpo_resume_state": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/native_hpo_resume_state"
+    },
+    "native_fold_hpo_state": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/native_fold_hpo_state"
+    },
+    "conformal_calibration": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/conformal_calibration"
+    },
+    "raw_artifact_payloads": {
+      "type": "object",
+      "description": "The bytes of each fitted state in base64. Absent when they stand beside this JSON, as members of an archive: the signed record of each state has its SHA-256 and its size, and no fingerprint covers this field.",
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 4,
+        "contentEncoding": "base64"
+      }
+    },
+    "scores": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/scores"
+    },
+    "data_requirements": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/data_requirements"
+    },
+    "unsafe_flags": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/unsafe_flags"
+    },
+    "metadata": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/metadata"
+    }
+  }
+}

@@ -7,7 +7,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::aggregation::{AggregatedPredictionBlock, ObservationPredictionBlock, PredictionUnitId};
 use crate::bundle::NativeHpoResumeSelection;
@@ -17,8 +16,8 @@ use crate::bundle::{
     build_prediction_cache_record, validate_prediction_cache_payload_matches_record,
     BundlePredictionCachePayload, BundlePredictionCachePayloadSet, BundlePredictionCacheRecord,
     BundlePredictionRequirement, ExecutionBundle, NativeHpoResumeState, RefitArtifactRecord,
-    EXECUTION_BUNDLE_SCHEMA_VERSION, LEGACY_EXECUTION_BUNDLE_SCHEMA_VERSION,
-    LEGACY_PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION, PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION,
+    LEGACY_EXECUTION_BUNDLE_SCHEMA_VERSION, LEGACY_PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION,
+    PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION,
 };
 use crate::campaign::stable_json_fingerprint;
 use crate::canonical::parse_typed_json;
@@ -29,7 +28,7 @@ use crate::error::{DagMlError, Result};
 use crate::fold::fold_set_fingerprint;
 use crate::graph::{NodeKind, PortKind};
 use crate::hpo::HpoStudyConfig;
-use crate::ids::{ArtifactId, BundleId, FoldId, LineageId, NodeId, RunId, SampleId, VariantId};
+use crate::ids::{BundleId, FoldId, LineageId, NodeId, RunId, SampleId, VariantId};
 use crate::metrics::{
     OofAverageBlock, RegressionMetricKind, RegressionMetricReport, ScoreSet,
     LEGACY_SCORE_SET_SCHEMA_VERSION, SCORE_SET_SCHEMA_VERSION,
@@ -53,6 +52,7 @@ use crate::selection::{
     select_candidate, EvaluationScope, RefitStrategy, SelectionDecision, SelectionMetric,
     SelectionPolicy,
 };
+use crate::state_bytes::{signed_form, without_states, FittedStates, StatesBeside};
 use crate::training::{
     contains_runtime_handle, ArtifactLoadMode, CacheNamespace, CvArtifactRetention,
     FittedArtifactMode, OutputBinding, PackageArtifactBinding, ParameterNamespace, ParameterPatch,
@@ -74,7 +74,10 @@ pub const TRAINING_OUTCOME_SCHEMA_ID: &str =
 /// V3 is a new refit-child family, not a readable variant of `TrainingOutcome`
 /// or `PortablePredictorPackage` V1/V2.
 pub const PORTABLE_REFIT_OUTCOME_V3_SCHEMA_VERSION: u32 = 3;
-pub const PORTABLE_REFIT_EXECUTION_BUNDLE_V3_SCHEMA_VERSION: u32 = 3;
+/// Version 4 has its states in base64 or beside its JSON, and signs their SHA-256 and size
+/// alone. Version 3 has lists of numbers, which it signs.
+pub const PORTABLE_REFIT_EXECUTION_BUNDLE_V3_SCHEMA_VERSION: u32 = 4;
+pub const MIN_READABLE_PORTABLE_REFIT_EXECUTION_BUNDLE_V3_SCHEMA_VERSION: u32 = 3;
 pub const PORTABLE_REFIT_PACKAGE_V3_SCHEMA_VERSION: u32 = 3;
 
 /// One resolved output binding and the actual portable blocks it selected.

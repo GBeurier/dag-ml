@@ -90,6 +90,11 @@
       "kind": "schema"
     },
     {
+      "path": "docs/contracts/execution_bundle.v3.schema.json",
+      "sha256": "5523f347e7453dc97488086a85906436f4245b9ccd5b2f47524bd4c96a68dd58",
+      "kind": "schema"
+    },
+    {
       "path": "docs/contracts/execution_plan.schema.json",
       "sha256": "b6d85ff73718b74d297f7709f1637f686f115976bb65d17e7fd408db61ec55f8",
       "kind": "base_schema_dependency"
@@ -216,7 +221,7 @@
     },
     {
       "path": "docs/contracts/portable_predictor_package.v2.schema.json",
-      "sha256": "3f67eb55b5b3461d176ef33068b6ec8425dd4a84883aaa48382fc67cec9a8b7a",
+      "sha256": "57d72c8aa9626df3ba0e5f4abeee46f18537718cd8c2b47b94826bb90c694bb0",
       "kind": "schema_dependency"
     },
     {
@@ -301,7 +306,7 @@
     },
     {
       "path": "docs/contracts/training_outcome.v2.schema.json",
-      "sha256": "aa2993b15dc8411e62d81f653699edd25ab057ca7f22e94fdd42a9d0ba9dcf4a",
+      "sha256": "be749216e0cdba43ded8afaeee5c02b41f8a4af6994f58efb9b97e6b3b075b38",
       "kind": "schema"
     },
     {

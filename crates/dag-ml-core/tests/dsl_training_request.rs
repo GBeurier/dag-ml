@@ -1498,7 +1498,7 @@ fn a_declared_partition_keeps_its_request() {
     let run = train(request, &facts);
     assert_eq!(
         run.outcome.outcome_fingerprint,
-        "10d62395bab93a4ffe2480f671461c3028c81af52dcbd41e1fca56c7c79b5f12"
+        "35aae628414f7de8556b5a8e9b8b30127131bae57f91c5defb07dd59bf884acc"
     );
 }
 

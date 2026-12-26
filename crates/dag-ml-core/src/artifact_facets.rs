@@ -5,11 +5,13 @@
 //! reads an archive or fetches a reference. Inspection and validation never
 //! hydrate or execute. Explicit admitted native actions are separate below.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::state_bytes::{without_states, FittedStates, StateBytes, StatesBeside};
 use crate::{
     canonical::{deserialize_external_contract, parse_typed_json_bytes, TypedCanonicalValue},
     ArtifactLoadMode, BundlePredictionCachePayloadSet, DagMlError, ExecutionBundle, ExecutionPlan,
@@ -444,6 +446,24 @@ impl ArtifactFacetGraph {
         Ok(graph)
     }
 
+    /// The members that hold the fitted states of the models.
+    pub fn state_member_paths(&self) -> impl Iterator<Item = &String> {
+        let kinds = [ArtifactFacetKind::Model, ArtifactFacetKind::FullRefit];
+        let models = self.artifacts.iter();
+        let models = models
+            .filter(move |artifact| artifact.owner == "dag-ml" && kinds.contains(&artifact.kind));
+        models.flat_map(|artifact| match &artifact.storage {
+            ArtifactFacetStorage::Embedded {
+                root_member,
+                member_paths,
+            } => member_paths
+                .iter()
+                .filter(|path| *path != root_member)
+                .collect(),
+            ArtifactFacetStorage::Reference { .. } => Vec::new(),
+        })
+    }
+
     /// Structural closure only. There is no kind-to-operation inference and no
     /// one-dataset-per-run constraint. Core owns transport path validation.
     pub fn validate_structure(&self) -> FacetResult<()> {
@@ -565,6 +585,28 @@ impl ValidatedOwnerArtifact {
     pub fn original_bytes(&self) -> &[u8] {
         &self.bytes
     }
+    /// The JSON that a reader outside the container needs: the original bytes, and the
+    /// fitted states as text when they stand beside these bytes.
+    pub fn complete_json(&self) -> FacetResult<Cow<'_, [u8]>> {
+        use OwnerPayload::*;
+        let json = match &self.payload {
+            _ if stand_beside(self.states()).is_ok() => return Ok(Cow::Borrowed(&self.bytes)),
+            Bundle(value) => crate::stable_json::to_vec(value),
+            Outcome(value) => crate::stable_json::to_vec(value),
+            Predictor(value) => crate::stable_json::to_vec(value),
+            InitialRefit(value) => crate::stable_json::to_vec(value),
+            ChildRefit(value) => crate::stable_json::to_vec(value),
+            Graph(_) | Scores(_) | Caches(_) | Plan(_) => return Ok(Cow::Borrowed(&self.bytes)),
+        };
+        Ok(Cow::Owned(json?))
+    }
+    fn states(&self) -> &FittedStates {
+        static NONE: FittedStates = FittedStates::new();
+        match &self.payload {
+            OwnerPayload::Bundle(value) => &value.raw_artifact_payloads,
+            _ => raw_model_payloads(self).unwrap_or(&NONE),
+        }
+    }
     pub fn content_type(&self) -> &FacetContentType {
         &self.content_type
     }
@@ -639,6 +681,16 @@ pub fn validate_owner_facet_bytes(
     content: &FacetContentType,
     bytes: &[u8],
 ) -> FacetResult<Option<ValidatedOwnerArtifact>> {
+    validate_owner_facet_beside(content, bytes, &StatesBeside::new())
+}
+
+/// [`validate_owner_facet_bytes`] of a content whose fitted states are other members of the
+/// container, by their SHA-256.
+pub fn validate_owner_facet_beside(
+    content: &FacetContentType,
+    bytes: &[u8],
+    states: &StatesBeside,
+) -> FacetResult<Option<ValidatedOwnerArtifact>> {
     content.validate()?;
     if !matches!(
         content.id.as_str(),
@@ -667,8 +719,9 @@ pub fn validate_owner_facet_bytes(
             )
         }
         FACET_EXECUTION_BUNDLE => {
-            let _: ExecutionBundle = strict_decode(json)?;
-            let value = ExecutionBundle::from_json(json)?;
+            let read: ExecutionBundle = strict_decode(json)?;
+            stand_beside(&read.raw_artifact_payloads)?;
+            let value = ExecutionBundle::from_json_beside(json, states)?;
             let version = value.schema_version;
             (
                 OwnerPayload::Bundle(Box::new(value)),
@@ -689,8 +742,9 @@ pub fn validate_owner_facet_bytes(
             )
         }
         FACET_TRAINING_OUTCOME => {
-            let _: TrainingOutcome = strict_decode(json)?;
-            let value = TrainingOutcome::from_json(json)?;
+            let read: TrainingOutcome = strict_decode(json)?;
+            stand_beside(&read.execution_bundle.raw_artifact_payloads)?;
+            let value = TrainingOutcome::from_json_beside(json, states)?;
             let version = value.schema_version;
             (
                 OwnerPayload::Outcome(Box::new(value)),
@@ -700,8 +754,9 @@ pub fn validate_owner_facet_bytes(
             )
         }
         FACET_PREDICTOR_PACKAGE => {
-            let _: PortablePredictorPackage = strict_decode(json)?;
-            let value = PortablePredictorPackage::from_json(json)?;
+            let read: PortablePredictorPackage = strict_decode(json)?;
+            stand_beside(&read.execution_bundle.raw_artifact_payloads)?;
+            let value = PortablePredictorPackage::from_json_beside(json, states)?;
             let version = value.schema_version;
             (
                 OwnerPayload::Predictor(Box::new(value)),
@@ -711,8 +766,9 @@ pub fn validate_owner_facet_bytes(
             )
         }
         FACET_INITIAL_REFIT => {
-            let _: InitialFullRefitPackage = strict_decode(json)?;
-            let value = InitialFullRefitPackage::from_json(json)?;
+            let read: InitialFullRefitPackage = strict_decode(json)?;
+            stand_beside(&read.raw_artifact_payloads)?;
+            let value = InitialFullRefitPackage::from_json_beside(json, states)?;
             let version = value.schema_version;
             (
                 OwnerPayload::InitialRefit(Box::new(value)),
@@ -722,8 +778,9 @@ pub fn validate_owner_facet_bytes(
             )
         }
         FACET_REFIT_V3 => {
-            let _: PortableRefitPackageV3 = strict_decode(json)?;
-            let value = PortableRefitPackageV3::from_json(json)?;
+            let read: PortableRefitPackageV3 = strict_decode(json)?;
+            stand_beside(&read.outcome.execution_bundle.raw_artifact_payloads)?;
+            let value = PortableRefitPackageV3::from_json_beside(json, states)?;
             let version = value.schema_version;
             (
                 OwnerPayload::ChildRefit(Box::new(value)),
@@ -762,7 +819,7 @@ pub fn validate_owner_facet_bytes(
     let fingerprint = if profile != "dagml_tcv1" {
         let projection = match &payload {
             OwnerPayload::Graph(value) => serde_json::to_vec(value)?,
-            OwnerPayload::Bundle(value) => serde_json::to_vec(value)?,
+            OwnerPayload::Bundle(value) => without_states(|| serde_json::to_vec(value))?,
             OwnerPayload::Scores(value) => serde_json::to_vec(value)?,
             OwnerPayload::Caches(value) => serde_json::to_vec(value)?,
             OwnerPayload::Plan(value) => serde_json::to_vec(value)?,
@@ -796,14 +853,28 @@ pub fn validate_owner_facet_bytes(
     }))
 }
 
+/// A container has the states as members, so the JSON of a facet does not repeat them.
+fn stand_beside(states: &FittedStates) -> FacetResult<()> {
+    match states.values().any(|state| !state.is_numbers()) {
+        true => Err(invalid_payload(
+            "the root of a facet holds fitted states as text: write it without them, and give each state its own member",
+        )),
+        false => Ok(()),
+    }
+}
+
 fn owner_object<T: Serialize>(
     id: &str,
     version: u32,
     value: &T,
+    states: &FittedStates,
 ) -> FacetResult<ValidatedOwnerArtifact> {
-    validate_owner_facet_bytes(
+    let states = states.values();
+    let states = states.map(|state| (state.sha256().to_string(), state.clone()));
+    validate_owner_facet_beside(
         &FacetContentType::new(id, version),
-        &crate::stable_json::to_vec(value)?,
+        &without_states(|| crate::stable_json::to_vec(value))?,
+        &states.collect(),
     )?
     .ok_or_else(|| error("unsupported builder content"))
 }
@@ -1007,7 +1078,7 @@ pub fn inspect_artifact_facet_links(
         } else if link.relation == ArtifactFacetRelation::DatasetOf {
             match (context.dataset_binding_validator, context.owner_proofs.get(&target.id)) {
                 (Some(port), Some(target_proof)) => {
-                    let bytes = context.external_bytes.get(&source.id).map(Vec::as_slice);
+                    let bytes = context.external_bytes.get(&source.id).map(|bytes| &**bytes);
                     port.validate_dataset_binding(source, bytes, target_proof)?
                 }
                 _ => FacetLinkVerdict::unverified("actual IO identity and IO-to-DMD/DAG envelope/binding proof are absent"),
@@ -1047,8 +1118,9 @@ fn proof_identity_of_object<T: Serialize>(
     id: &str,
     version: u32,
     object: &T,
+    states: &FittedStates,
 ) -> FacetResult<bool> {
-    Ok(proof.identity == owner_object(id, version, object)?.identity)
+    Ok(proof.identity == owner_object(id, version, object, states)?.identity)
 }
 
 fn optional_caches_match(
@@ -1061,6 +1133,7 @@ fn optional_caches_match(
             FACET_PREDICTION_CACHES,
             caches.schema_version,
             caches,
+            &FittedStates::new(),
         ),
         None => Ok(false),
     }
@@ -1092,7 +1165,13 @@ fn compare_link(
             if matches!(source.payload, Graph(_)) {
                 if let Some(graph) = graph_of(&target.payload) {
                     return Ok(FacetLinkVerdict::comparison(
-                        proof_identity_of_object(source, FACET_GRAPH_SPEC, 1, graph)?,
+                        proof_identity_of_object(
+                            source,
+                            FACET_GRAPH_SPEC,
+                            1,
+                            graph,
+                            &FittedStates::new(),
+                        )?,
                         "compiled GraphSpec identity compared with owner target graph",
                     ));
                 }
@@ -1173,6 +1252,7 @@ fn compare_link(
                     FACET_SCORE_SET,
                     outcome.score_set.schema_version,
                     &outcome.score_set,
+                    &FittedStates::new(),
                 )? || scores.plan_id != outcome.effective_plan.id
                 {
                     return Ok(FacetLinkVerdict::comparison(
@@ -1215,6 +1295,7 @@ fn compare_link(
                         FACET_SCORE_SET,
                         outcome.score_set.schema_version,
                         &outcome.score_set,
+                        &FittedStates::new(),
                     )?),
                     Caches(_) => Some(optional_caches_match(
                         source,
@@ -1235,6 +1316,7 @@ fn compare_link(
                             FACET_EXECUTION_BUNDLE,
                             outcome.execution_bundle.schema_version,
                             &outcome.execution_bundle,
+                            &outcome.execution_bundle.raw_artifact_payloads,
                         )?)
                     }
                     Predictor(package) => {
@@ -1243,6 +1325,7 @@ fn compare_link(
                             FACET_EXECUTION_BUNDLE,
                             package.execution_bundle.schema_version,
                             &package.execution_bundle,
+                            &package.execution_bundle.raw_artifact_payloads,
                         )?)
                     }
                     Caches(caches) => equal = Some(caches.validate_against_bundle(bundle).is_ok()),
@@ -1254,6 +1337,7 @@ fn compare_link(
                                 FACET_SCORE_SET,
                                 scores.schema_version,
                                 scores,
+                                &FittedStates::new(),
                             )?);
                         }
                     }
@@ -1296,7 +1380,7 @@ fn predictor_matches_outcome(
 #[derive(Debug)]
 pub struct ArtifactFacetExport {
     pub graph: ArtifactFacetGraph,
-    pub members: BTreeMap<String, Vec<u8>>,
+    pub members: BTreeMap<String, StateBytes>,
     pub context: FacetValidationContext<'static>,
 }
 
@@ -1332,7 +1416,7 @@ impl ArtifactFacetExport {
         let storage = if let Some(path) = path {
             if self
                 .members
-                .insert(path.into(), proof.bytes.clone())
+                .insert(path.into(), proof.bytes.clone().into())
                 .is_some()
             {
                 return Err(error("duplicate builder member"));
@@ -1371,11 +1455,7 @@ impl ArtifactFacetExport {
         });
     }
 
-    fn add_raw_members(
-        &mut self,
-        facet_id: &str,
-        payloads: &BTreeMap<crate::ArtifactId, Vec<u8>>,
-    ) -> FacetResult<()> {
+    fn add_raw_members(&mut self, facet_id: &str, payloads: &FittedStates) -> FacetResult<()> {
         let artifact = self
             .graph
             .artifacts
@@ -1389,7 +1469,7 @@ impl ArtifactFacetExport {
         for bytes in payloads.values() {
             let path = raw_state_path(facet_id, bytes);
             if let Some(existing) = self.members.get(&path) {
-                if existing != bytes {
+                if bytes != existing {
                     return Err(mismatch("raw content-address collision"));
                 }
             } else {
@@ -1410,7 +1490,7 @@ impl ArtifactFacetExport {
 fn validate_facet_export_members(
     graph: &ArtifactFacetGraph,
     context: &FacetValidationContext<'_>,
-    members: &BTreeMap<String, Vec<u8>>,
+    members: &BTreeMap<String, StateBytes>,
 ) -> FacetResult<Vec<FacetLinkValidation>> {
     let report = validate_artifact_facet_links(graph, context)?;
     let mut claimed = BTreeSet::new();
@@ -1453,18 +1533,16 @@ pub struct FacetStateMember {
     pub byte_length: u64,
 }
 
-fn raw_state_path(facet_id: &str, bytes: &[u8]) -> String {
+fn raw_state_path(facet_id: &str, state: &StateBytes) -> String {
     format!(
         "dagml/facets/{}/states/{}.bin",
         facet_sha256(facet_id.as_bytes()),
-        facet_sha256(bytes)
+        state.sha256()
     )
 }
 
 /// Borrow the original fitted-state payloads of a validated outcome or package.
-pub fn raw_model_payloads(
-    proof: &ValidatedOwnerArtifact,
-) -> FacetResult<&BTreeMap<crate::ArtifactId, Vec<u8>>> {
+pub fn raw_model_payloads(proof: &ValidatedOwnerArtifact) -> FacetResult<&FittedStates> {
     if let Some((_, _, raw)) = model_closure(&proof.payload) {
         return Ok(raw);
     }
@@ -1491,9 +1569,8 @@ pub fn expected_facet_state_members(
             Ok(FacetStateMember {
                 artifact_id: id.clone(),
                 member_path: raw_state_path(facet_id, bytes),
-                sha256: facet_sha256(bytes),
-                byte_length: u64::try_from(bytes.len())
-                    .map_err(|cause| error(cause.to_string()))?,
+                sha256: bytes.sha256().to_string(),
+                byte_length: bytes.len() as u64,
             })
         })
         .collect()
@@ -1507,7 +1584,7 @@ pub fn expected_facet_state_members(
 pub fn validate_facet_state_members(
     artifact: &ArtifactFacet,
     proof: &ValidatedOwnerArtifact,
-    members: &BTreeMap<String, Vec<u8>>,
+    members: &BTreeMap<String, StateBytes>,
 ) -> FacetResult<Vec<FacetStateMember>> {
     matches_proof(artifact, proof)?;
     let ArtifactFacetStorage::Embedded {
@@ -1519,7 +1596,7 @@ pub fn validate_facet_state_members(
             "external state closure requires an embedded root",
         ));
     };
-    if members.get(root_member).map(Vec::as_slice) != Some(proof.original_bytes()) {
+    if members.get(root_member).map(|bytes| &**bytes) != Some(proof.original_bytes()) {
         return Err(mismatch(
             "raw state closure root bytes differ from owner proof",
         ));
@@ -1540,7 +1617,8 @@ pub fn validate_facet_state_members(
     let raw = raw_model_payloads(proof)?;
     for state in &expected {
         paths.insert(state.member_path.as_str());
-        if members.get(&state.member_path) != raw.get(&state.artifact_id) {
+        let member = members.get(&state.member_path).map(|bytes| &**bytes);
+        if member != raw.get(&state.artifact_id).map(|bytes| &**bytes) {
             return Err(mismatch(format!(
                 "external raw member for `{}` differs from owner root",
                 state.artifact_id
@@ -1568,7 +1646,7 @@ pub fn validate_facet_state_members(
 pub fn validate_facet_members(
     artifact: &ArtifactFacet,
     proof: &ValidatedOwnerArtifact,
-    members: &BTreeMap<String, Vec<u8>>,
+    members: &BTreeMap<String, StateBytes>,
 ) -> FacetResult<Vec<FacetStateMember>> {
     validate_facet_state_members(artifact, proof, members)
 }
@@ -1579,36 +1657,77 @@ pub fn build_training_artifact_facets(
     outcome: &TrainingOutcome,
     package: &PortablePredictorPackage,
 ) -> FacetResult<ArtifactFacetExport> {
-    let outcome_proof = owner_object(FACET_TRAINING_OUTCOME, outcome.schema_version, outcome)?;
-    let package_proof = owner_object(FACET_PREDICTOR_PACKAGE, package.schema_version, package)?;
+    let outcome_proof = owner_object(
+        FACET_TRAINING_OUTCOME,
+        outcome.schema_version,
+        outcome,
+        &outcome.execution_bundle.raw_artifact_payloads,
+    )?;
+    let package_proof = owner_object(
+        FACET_PREDICTOR_PACKAGE,
+        package.schema_version,
+        package,
+        &package.execution_bundle.raw_artifact_payloads,
+    )?;
     build_training_proofs(outcome_proof, package_proof)
 }
 
 /// Original outcome/package bytes are kept byte-for-byte, not reconstructed
-/// from their parsed objects. Companions are serialized by their owner here.
+/// from their parsed objects, unless they hold fitted states as text, which
+/// become members. Companions are serialized by their owner here.
 pub fn build_training_artifact_facets_from_bytes(
     outcome_bytes: &[u8],
     package_bytes: &[u8],
 ) -> FacetResult<ArtifactFacetExport> {
+    let none = StatesBeside::new();
+    build_training_proofs(
+        trained_owner_proof(FACET_TRAINING_OUTCOME, outcome_bytes, &none)?,
+        trained_owner_proof(FACET_PREDICTOR_PACKAGE, package_bytes, &none)?,
+    )
+}
+
+/// The proof of the JSON of an outcome, of a predictor package or of a refit package.
+/// `states` has the fitted states that the JSON does not hold.
+pub fn trained_owner_proof(
+    id: &str,
+    bytes: &[u8],
+    states: &StatesBeside,
+) -> FacetResult<ValidatedOwnerArtifact> {
     // Read versions only after strict token/shape checks; known parsers remain
     // the authority for supported schema versions and self-fingerprints.
-    let outcome: TrainingOutcome = strict_decode(
-        std::str::from_utf8(outcome_bytes).map_err(|cause| invalid_payload(cause.to_string()))?,
-    )?;
-    let package: PortablePredictorPackage = strict_decode(
-        std::str::from_utf8(package_bytes).map_err(|cause| invalid_payload(cause.to_string()))?,
-    )?;
-    let outcome = validate_owner_facet_bytes(
-        &FacetContentType::new(FACET_TRAINING_OUTCOME, outcome.schema_version),
-        outcome_bytes,
-    )?
-    .ok_or_else(|| error("outcome unsupported"))?;
-    let package = validate_owner_facet_bytes(
-        &FacetContentType::new(FACET_PREDICTOR_PACKAGE, package.schema_version),
-        package_bytes,
-    )?
-    .ok_or_else(|| error("package unsupported"))?;
-    build_training_proofs(outcome, package)
+    let json = std::str::from_utf8(bytes).map_err(|cause| invalid_payload(cause.to_string()))?;
+    let version;
+    let without_text = match id {
+        FACET_TRAINING_OUTCOME => {
+            let value: TrainingOutcome = strict_decode(json)?;
+            version = value.schema_version;
+            let held = &value.execution_bundle.raw_artifact_payloads;
+            stand_beside(held)
+                .is_err()
+                .then(|| owner_object(id, version, &value, held))
+        }
+        FACET_PREDICTOR_PACKAGE => {
+            let value: PortablePredictorPackage = strict_decode(json)?;
+            version = value.schema_version;
+            let held = &value.execution_bundle.raw_artifact_payloads;
+            stand_beside(held)
+                .is_err()
+                .then(|| owner_object(id, version, &value, held))
+        }
+        FACET_REFIT_V3 => {
+            let value: PortableRefitPackageV3 = strict_decode(json)?;
+            version = value.schema_version;
+            let held = &value.outcome.execution_bundle.raw_artifact_payloads;
+            stand_beside(held)
+                .is_err()
+                .then(|| owner_object(id, version, &value, held))
+        }
+        _ => return Err(unsupported_payload(id)),
+    };
+    without_text.unwrap_or_else(|| {
+        validate_owner_facet_beside(&FacetContentType::new(id, version), bytes, states)?
+            .ok_or_else(|| unsupported_payload(id))
+    })
 }
 
 /// Export a standalone child from its validated refit proof without a parent link.
@@ -1626,6 +1745,7 @@ pub fn build_standalone_refit_proofs(
             FACET_GRAPH_SPEC,
             1,
             &package.outcome.effective_plan.graph_plan.graph,
+            &FittedStates::new(),
         )?,
         Some("dagml/recipe.json"),
     )?;
@@ -1667,7 +1787,12 @@ pub fn build_training_proofs(
     export.add(
         "recipe",
         Recipe,
-        owner_object(FACET_GRAPH_SPEC, 1, &package.template.graph)?,
+        owner_object(
+            FACET_GRAPH_SPEC,
+            1,
+            &package.template.graph,
+            &FittedStates::new(),
+        )?,
         Some("dagml/recipe.json"),
     )?;
     export.add(
@@ -1677,6 +1802,7 @@ pub fn build_training_proofs(
             FACET_EXECUTION_BUNDLE,
             outcome.execution_bundle.schema_version,
             &outcome.execution_bundle,
+            &outcome.execution_bundle.raw_artifact_payloads,
         )?,
         Some("dagml/run.json"),
     )?;
@@ -1687,6 +1813,7 @@ pub fn build_training_proofs(
             FACET_SCORE_SET,
             outcome.score_set.schema_version,
             &outcome.score_set,
+            &FittedStates::new(),
         )?,
         Some("dagml/score.json"),
     )?;
@@ -1694,12 +1821,22 @@ pub fn build_training_proofs(
         export.add(
             "prediction",
             Prediction,
-            owner_object(FACET_PREDICTION_CACHES, caches.schema_version, caches)?,
+            owner_object(
+                FACET_PREDICTION_CACHES,
+                caches.schema_version,
+                caches,
+                &FittedStates::new(),
+            )?,
             Some("dagml/prediction.json"),
         )?;
         export.link(ProducedBy, "prediction", "run");
     }
-    let plan = owner_object(FACET_EXECUTION_PLAN, 1, &outcome.effective_plan)?;
+    let plan = owner_object(
+        FACET_EXECUTION_PLAN,
+        1,
+        &outcome.effective_plan,
+        &FittedStates::new(),
+    )?;
     export.add("plan", Attachment, plan, Some("dagml/plan.json"))?;
     let raw = package.execution_bundle.raw_artifact_payloads.clone();
     // TrainingOutcome's owner fingerprint binds the run label. Use the
@@ -1735,7 +1872,12 @@ pub fn build_initial_refit_artifact_facets(
 ) -> FacetResult<ArtifactFacetExport> {
     package.validate()?;
     let mut export = ArtifactFacetExport::new();
-    let proof = owner_object(FACET_INITIAL_REFIT, package.schema_version, package)?;
+    let proof = owner_object(
+        FACET_INITIAL_REFIT,
+        package.schema_version,
+        package,
+        &package.raw_artifact_payloads,
+    )?;
     export.add(
         "recipe",
         ArtifactFacetKind::Recipe,
@@ -1743,6 +1885,7 @@ pub fn build_initial_refit_artifact_facets(
             FACET_GRAPH_SPEC,
             1,
             &package.effective_plan.graph_plan.graph,
+            &FittedStates::new(),
         )?,
         Some("dagml/recipe.json"),
     )?;
@@ -1781,7 +1924,12 @@ pub fn build_refit_artifact_facets(
         return Err(mismatch("refit parent outcome mismatch"));
     }
     let mut export = build_training_artifact_facets(parent, source_package)?;
-    let proof = owner_object(FACET_REFIT_V3, child.schema_version, child)?;
+    let proof = owner_object(
+        FACET_REFIT_V3,
+        child.schema_version,
+        child,
+        &child.outcome.execution_bundle.raw_artifact_payloads,
+    )?;
     export.add(
         "full_refit",
         ArtifactFacetKind::FullRefit,
@@ -2066,7 +2214,7 @@ pub fn require_facet_operation(
 type OwnerModelClosure<'a> = (
     &'a ExecutionPlan,
     &'a [crate::RefitArtifactRecord],
-    &'a BTreeMap<crate::ArtifactId, Vec<u8>>,
+    &'a FittedStates,
 );
 
 fn model_closure(payload: &OwnerPayload) -> Option<OwnerModelClosure<'_>> {
@@ -2204,7 +2352,7 @@ struct CalibrationPrefix<'a> {
 fn calibration_prefix<'a>(
     graph: &ArtifactFacetGraph,
     context: &'a FacetValidationContext<'_>,
-    members: &BTreeMap<String, Vec<u8>>,
+    members: &BTreeMap<String, StateBytes>,
     outcome_id: &str,
     package_id: &str,
     binding_id: &str,
@@ -2275,7 +2423,7 @@ fn calibration_prefix<'a>(
 pub fn preflight_facet_calibration(
     graph: &ArtifactFacetGraph,
     context: &FacetValidationContext<'_>,
-    members: &BTreeMap<String, Vec<u8>>,
+    members: &BTreeMap<String, StateBytes>,
     outcome_id: &str,
     package_id: &str,
     binding_id: &str,
@@ -2289,7 +2437,7 @@ pub fn preflight_facet_calibration(
 pub fn calibrate_training_artifact_facets(
     graph: &ArtifactFacetGraph,
     context: &FacetValidationContext<'_>,
-    members: &BTreeMap<String, Vec<u8>>,
+    members: &BTreeMap<String, StateBytes>,
     outcome_id: &str,
     package_id: &str,
     request: FacetCalibrationRequest<'_>,
@@ -2408,7 +2556,7 @@ impl<C> AdmittedFacetReplay<C> {
 pub fn admit_facet_predict<C: FacetReplayCohort>(
     graph: &ArtifactFacetGraph,
     context: &FacetValidationContext<'_>,
-    members: &BTreeMap<String, Vec<u8>>,
+    members: &BTreeMap<String, StateBytes>,
     root_id: &str,
     request: FacetPredictRequest,
     cohort: C,

@@ -1775,7 +1775,7 @@ impl RuntimeController for CAbiRuntimeController {
     fn export_artifact_payload(
         &self,
         artifact_id: &dag_ml_core::ArtifactId,
-    ) -> dag_ml_core::Result<Option<Vec<u8>>> {
+    ) -> dag_ml_core::Result<Option<dag_ml_core::StateBytes>> {
         let task = PortableArtifactBridgeTask::ExportArtifactPayload {
             schema_version: PORTABLE_ARTIFACT_BRIDGE_SCHEMA_VERSION,
             artifact_id: artifact_id.clone(),
@@ -1789,7 +1789,7 @@ impl RuntimeController for CAbiRuntimeController {
             PortableArtifactBridgeResult::ExportedArtifactPayload {
                 schema_version: 1,
                 payload,
-            } if !payload.is_empty() => Ok(Some(payload)),
+            } if !payload.is_empty() => Ok(Some(payload.into())),
             _ => Err(DagMlError::RuntimeValidation(
                 "controller returned invalid portable artifact export response".into(),
             )),
@@ -1799,7 +1799,7 @@ impl RuntimeController for CAbiRuntimeController {
     fn hydrate_artifact_payload(
         &self,
         request: &ArtifactMaterializationRequest,
-        payload: &[u8],
+        payload: &dag_ml_core::StateBytes,
     ) -> dag_ml_core::Result<HandleRef> {
         let task = PortableArtifactBridgeTask::HydrateArtifactPayload {
             schema_version: PORTABLE_ARTIFACT_BRIDGE_SCHEMA_VERSION,

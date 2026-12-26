@@ -39,7 +39,7 @@ patching individual hashes.
    `PortablePredictorPackage` V2 at
    `https://github.com/GBeurier/dag-ml/schemas/portable_predictor_package.v2.schema.json`
    and records `producer_port_required: true`. Package V1 embeds exact
-   `ExecutionBundle` V1; Package V2 embeds exact `ExecutionBundle` V2.
+   `ExecutionBundle` V1; Package V2 embeds exact `ExecutionBundle` V2 or V3.
 4. Archive V2 keeps exact Graph V1 and requires the port-explicit V2
    `ExecutionBundle`, `TrainingOutcome`, prediction-cache payload set and
    `ScoreSet` companion references. The package, graph and four runtime

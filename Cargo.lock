@@ -505,6 +505,7 @@ dependencies = [
 name = "dag-ml-core"
 version = "0.13.0"
 dependencies = [
+ "base64",
  "indexmap",
  "prost",
  "serde",

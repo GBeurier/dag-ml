@@ -69,6 +69,7 @@ pub(crate) use crate::rng::SeedContext;
 pub(crate) use crate::selection::{
     select_candidate, CandidateScore, SelectionDecision, SelectionMetric, SelectionPolicy,
 };
+pub(crate) use crate::state_bytes::StateBytes;
 pub(crate) use crate::training::TrainingResourceLimits;
 
 mod artifact;

@@ -2,6 +2,19 @@
 
 ## [0.13.0] - Unreleased
 
+### Fitted states as bytes
+
+A fitted state stays bytes from the controller that exports it to the one that reads it:
+`StateBytes` shares one memory between the outcome, the package and the replay, and computes its
+SHA-256 once. `export_artifact_payload` returns it and `hydrate_artifact_payload` receives it. In
+JSON a state is base64 instead of a list of numbers, so the execution bundle is version 3, the
+initial refit package version 2 and the bundle of a target refit version 4. The signed content of
+these contracts leaves the bytes out, because the signed record of each state has its SHA-256
+and its size. `without_states` writes a contract without them, for a host that keeps the bytes
+beside its JSON, and `from_json_beside` reads it. The roots of the facets of an archive do not
+repeat the states, which are its binary members. Bundles of version 2 and their archives are
+still read, and keep their fingerprints.
+
 ### Independent units that count once
 
 `TrainingRequest::count_units_once` takes the `independent_unit_id` of the sample relations

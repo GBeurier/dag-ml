@@ -13,7 +13,7 @@ use crate::canonical::parse_typed_json;
 use crate::data::{data_binding_requirement_key, relation_identities, ProcedureReferenceInput};
 use crate::error::{DagMlError, Result};
 use crate::graph::{NodeKind, PortKind};
-use crate::ids::{ArtifactId, ControllerId, NodeId, RunId, SampleId, VariantId};
+use crate::ids::{ControllerId, NodeId, RunId, SampleId, VariantId};
 use crate::phase::Phase;
 use crate::relation::SampleRelationSet;
 use crate::runtime::{
@@ -21,6 +21,7 @@ use crate::runtime::{
     NodeResult, ParallelScheduler, RunContext, RuntimeArtifactStore, RuntimeControllerRegistry,
     RuntimeDataProvider, SequentialScheduler,
 };
+use crate::state_bytes::{signed_form, without_states, FittedStates, StatesBeside};
 use crate::terminal_prediction::validate_terminal_prediction_selector;
 use crate::terminal_procedure::{
     hash_procedure_outputs, terminal_procedure_specs, ProcedureOutput, TerminalProcedureRequest,
@@ -33,7 +34,10 @@ use crate::{
     ScoreSet, TerminalPredictionSelector, TrainingResourceLimits,
 };
 
-pub const INITIAL_FULL_REFIT_PACKAGE_SCHEMA_VERSION: u32 = 1;
+/// Version 2 has its states in base64 or beside its JSON, and signs their SHA-256 and size
+/// alone. Version 1 has lists of numbers, which it signs.
+pub const INITIAL_FULL_REFIT_PACKAGE_SCHEMA_VERSION: u32 = 2;
+pub const MIN_READABLE_INITIAL_FULL_REFIT_PACKAGE_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -443,12 +447,13 @@ pub struct InitialFullRefitPackage {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub procedure_outputs: Vec<InitialRefitProcedureOutput>,
     pub artifacts: Vec<InitialRefitArtifact>,
-    pub raw_artifact_payloads: BTreeMap<ArtifactId, Vec<u8>>,
+    #[serde(default, skip_serializing_if = "crate::state_bytes::stand_beside")]
+    pub raw_artifact_payloads: FittedStates,
     pub package_fingerprint: String,
 }
 
 fn fingerprint<T: Serialize>(value: &T, field: Option<&str>) -> Result<String> {
-    let json = serde_json::to_string(value)?;
+    let json = without_states(|| serde_json::to_string(value))?;
     let typed = parse_typed_json(&json).map_err(|error| {
         DagMlError::RuntimeValidation(format!("initial full-refit package is not TCV1: {error}"))
     })?;
@@ -1216,19 +1221,27 @@ impl InitialFullRefitPackage {
     }
 
     pub fn from_json(json: &str) -> Result<Self> {
-        let raw = parse_typed_json(json)
-            .map_err(|error| {
-                package_error(format!(
-                    "initial full-refit package is not strict TCV1 JSON: {error}"
-                ))
-            })?
+        Self::from_json_beside(json, &StatesBeside::new())
+    }
+
+    /// [`Self::from_json`] of a text whose fitted states stand beside it.
+    pub fn from_json_beside(json: &str, states: &StatesBeside) -> Result<Self> {
+        let typed = parse_typed_json(json).map_err(|error| {
+            package_error(format!(
+                "initial full-refit package is not strict TCV1 JSON: {error}"
+            ))
+        })?;
+        let raw = signed_form(typed, &[])
             .fingerprint_without("package_fingerprint")
             .map_err(|error| {
                 package_error(format!(
                     "initial full-refit package fingerprint preimage is invalid: {error}"
                 ))
             })?;
-        let package: Self = serde_json::from_str(json)?;
+        let mut package: Self = serde_json::from_str(json)?;
+        let artifacts = package.artifacts.iter();
+        let artifacts = artifacts.map(|artifact| &artifact.record.artifact);
+        crate::state_bytes::attach(&mut package.raw_artifact_payloads, artifacts, states);
         if package.package_fingerprint != raw {
             return Err(package_error(
                 "initial full-refit package fingerprint does not match original JSON",
@@ -1239,11 +1252,18 @@ impl InitialFullRefitPackage {
     }
 
     pub fn validate(&self) -> Result<()> {
-        if self.schema_version != INITIAL_FULL_REFIT_PACKAGE_SCHEMA_VERSION {
+        let readable = MIN_READABLE_INITIAL_FULL_REFIT_PACKAGE_SCHEMA_VERSION
+            ..=INITIAL_FULL_REFIT_PACKAGE_SCHEMA_VERSION;
+        if !readable.contains(&self.schema_version) {
             return Err(package_error(
                 "initial full-refit package has unsupported schema_version",
             ));
         }
+        crate::state_bytes::check_form(
+            &self.raw_artifact_payloads,
+            self.schema_version < INITIAL_FULL_REFIT_PACKAGE_SCHEMA_VERSION,
+            "initial full-refit package",
+        )?;
         RunId::new(self.package_id.clone())?;
         self.effective_plan.validate()?;
         if self.effective_plan.fold_set.is_some() || self.effective_plan.variants.len() != 1 {
@@ -1482,19 +1502,7 @@ impl InitialFullRefitPackage {
                         .ok_or_else(|| {
                             package_error("initial full-refit raw artifact payload is missing")
                         })?;
-                    if payload.is_empty() {
-                        return Err(package_error(
-                            "initial full-refit raw artifact payload is empty",
-                        ));
-                    }
-                    if artifact.record.artifact.size_bytes != Some(payload.len() as u64)
-                        || artifact.record.artifact.content_fingerprint.as_deref()
-                            != Some(format!("{:x}", Sha256::digest(payload)).as_str())
-                    {
-                        return Err(package_error(
-                            "initial full-refit raw artifact payload does not match its reference",
-                        ));
-                    }
+                    crate::state_bytes::check_state(&artifact.record.artifact, payload)?;
                     raw_ids.insert(artifact.record.artifact.id.clone());
                 }
                 (Some(ArtifactBackend::Raw), _) | (_, ArtifactLoadMode::NativePortable) => {
