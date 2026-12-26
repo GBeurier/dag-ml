@@ -368,6 +368,8 @@ where
     for variant in &union.variants {
         let candidate = crate::runtime::pruned_plan_for_operator_models(&union, &models, variant)?;
         let target = source_output_node(&candidate, source_index)?;
+        let written = target.metadata.get(crate::dsl::WRITTEN_MODEL_METADATA_KEY);
+        retained.of_written_model(written.and_then(serde_json::Value::as_u64));
         let clock = crate::runtime::CallClock::start();
         let result = crate::runtime::rank_cv_plans(
             &candidate,

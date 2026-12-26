@@ -1944,6 +1944,52 @@ fn one_cross_validation_refits_the_best_pipelines() {
     assert_eq!(cv_fits(&run), cv_fits(&one));
 }
 
+/// The best variant of each model that the recipe writes gets its refit, whatever its rank.
+#[test]
+fn each_written_model_has_a_refit_of_its_best_variant() {
+    let ridge = |feature: usize, alpha: f64| json!({"model": {"class": "toy:ridge", "params": {"feature": feature, "alpha": alpha}}});
+    let refitted = |dsl: Value, top_k: usize| {
+        let request = compile(&dsl.to_string()).unwrap();
+        let (run, others) = try_train_ranks(request, &facts(), &[], None, top_k).unwrap();
+        let ordinal = |chosen: &VariantId| {
+            let variants = run.variants();
+            variants.iter().position(|one| one == chosen).unwrap()
+        };
+        let chosen = others.iter().map(|member| &member.outcome);
+        let chosen = std::iter::once(&run.outcome).chain(chosen);
+        let chosen = chosen.map(|one| ordinal(&one.selected_variant_id));
+        let chosen = chosen.collect::<BTreeSet<_>>();
+        let scores = run.scores();
+        let scores = run
+            .variants()
+            .iter()
+            .map(|one| scores[one.as_str()])
+            .collect::<Vec<_>>();
+        (chosen, scores)
+    };
+    let best = |scores: &[f64], ordinals: &[usize]| {
+        let best = ordinals.iter().copied();
+        best.min_by(|left, right| scores[*left].total_cmp(&scores[*right]))
+            .unwrap()
+    };
+    let alphas = |feature: usize| json!({"_or_": [ridge(feature, 0.5), ridge(feature, 30.0), ridge(feature, 90.0)]});
+    // Two models with three choices of the first one: variants 0, 2, 4 and 1, 3, 5.
+    let (chosen, scores) = refitted(json!([alphas(0), ridge(1, 0.5)]), 1);
+    let expected = [best(&scores, &[0, 2, 4]), best(&scores, &[1, 3, 5])];
+    assert_eq!(chosen, BTreeSet::from(expected));
+    // `top_k` adds the best pipelines of the recipe to them.
+    let (chosen, scores) = refitted(json!([alphas(1), ridge(0, 90.0)]), 3);
+    let mut order = Vec::from_iter(0..6);
+    order.sort_by(|left, right| scores[*left].total_cmp(&scores[*right]));
+    let mut expected = BTreeSet::from_iter(order[..3].iter().copied());
+    expected.extend([best(&scores, &[0, 2, 4]), best(&scores, &[1, 3, 5])]);
+    assert_eq!(chosen, expected);
+    // A model in each branch, and one model with choices.
+    let branch = json!([{"branch": [["toy:scale", ridge(1, 0.5)], [ridge(0, 0.5)]]}]);
+    assert_eq!(refitted(branch, 1).0, BTreeSet::from([0, 1]));
+    assert_eq!(refitted(json!([alphas(0)]), 1).0.len(), 1);
+}
+
 #[test]
 fn a_refit_of_more_pipelines_than_the_recipe_has_takes_them_all() {
     let (run, others) = try_train_ranks(compile(SWEEP).unwrap(), &facts(), &[], None, 9).unwrap();

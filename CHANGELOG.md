@@ -2,6 +2,14 @@
 
 ## [0.13.0] - Unreleased
 
+### A final model for each written model
+
+`execute_ranked_training` refits the best variant of each final model that the recipe writes: one
+after the other, in the branches of a branch without a merge, or in each source. The variants of
+a choice stay candidates: the best one is refitted, or the `top_k` best pipelines of the recipe.
+The other models come as `RankedTraining`, with their rank. The validation rows still choose the
+first one. Before, only the best model of the recipe was refitted.
+
 ### A model on each source
 
 A branch by source with a model at the end of each list, without a merge or with `merge: auto`,

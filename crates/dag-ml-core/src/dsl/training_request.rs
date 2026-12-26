@@ -56,6 +56,10 @@ pub(super) const SURVIVOR_GENERATOR_ID: &str = "sweep";
 const CONTROLLER_SPLIT_ID: &str = "split:campaign";
 /// Choice metadata with the index of the pipeline in the expansion of the recipe.
 const PIPELINE_MARK: &str = "survivor";
+/// The metadata key of a final model with its place among the final models that the recipe
+/// writes: one after the other, in the branches of a branch without a merge, or in each source.
+/// Every variant has the same places. A recipe with one final model does not have the key.
+pub(crate) const WRITTEN_MODEL_METADATA_KEY: &str = "written_model";
 
 /// A pipeline DSL with the choices that turn it into a training request.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -602,6 +606,7 @@ pub fn compile_training_request_with_charts(
     let page = expand(recipe)?;
     let mut survivors = Vec::with_capacity(page.variants.len());
     let mut choices = Vec::with_capacity(page.variants.len());
+    let mut written_models = Vec::with_capacity(page.variants.len());
     let mut notices = Vec::new();
     let mut of_one_source = BTreeSet::new();
     for variant in &page.variants {
@@ -629,13 +634,14 @@ pub fn compile_training_request_with_charts(
         }
         // The final models of one variant share its choices.
         let choice = whole_numbers(serde_json::to_value(&variant.choices)?);
-        for spec in finals {
+        for (written_model, spec) in finals.into_iter().enumerate() {
             // The choices of a source leave the models of the other sources as they are.
             let known = steps_of_one_source(&spec.steps)?;
             if known.is_some_and(|steps| !of_one_source.insert(steps)) {
                 continue;
             }
             choices.push(choice.clone());
+            written_models.push(written_model);
             survivors.push((variant.index, spec));
         }
     }
@@ -652,7 +658,7 @@ pub fn compile_training_request_with_charts(
     // A search reads its structures from the source of a sweep, even one alone.
     let sweep = survivors.len() > 1 || recipe.tuning.is_some();
     let drawn = (!recipe.charts.is_empty()).then(|| survivors.clone());
-    let spec = join_survivors(survivors, sweep, &registry, data)?;
+    let spec = join_survivors(survivors, &written_models, sweep, &registry, data)?;
     let places = drawn.map(|drawn| recipe.chart_places(&page, &drawn, &spec, &registry));
     let places = places.transpose()?.unwrap_or_default();
 
@@ -1881,6 +1887,7 @@ fn terminal_model<'a>(graph: &'a GraphSpec, path: &str) -> Result<&'a NodeSpec> 
 /// terminal models are alternatives of the single logical output source.
 fn join_survivors(
     survivors: Vec<(usize, PipelineDslSpec)>,
+    written_models: &[usize],
     sweep: bool,
     registry: &ControllerRegistry,
     data: &TrainingDataFacts,
@@ -1897,9 +1904,13 @@ fn join_survivors(
         // The fusion of a residual model comes from the step of its learner.
         let step = crate::training::residual_fusion_learner(terminal);
         let step = NodeId::new(step.unwrap_or(terminal.id.as_str()))?;
-        step_metadata_mut(&mut survivor.steps, &step)
-            .ok_or_else(|| refuse(&path, "steps", "the terminal model is not a declared step"))?
-            .insert("source_index".into(), serde_json::json!(0));
+        let metadata = step_metadata_mut(&mut survivor.steps, &step)
+            .ok_or_else(|| refuse(&path, "steps", "the terminal model is not a declared step"))?;
+        metadata.insert("source_index".into(), serde_json::json!(0));
+        if written_models.iter().any(|model| *model > 0) {
+            let model = serde_json::json!(written_models[index]);
+            metadata.insert(WRITTEN_MODEL_METADATA_KEY.into(), model);
+        }
         branches.push(PipelineDslBranch {
             id: format!("survivor{index}"),
             selector: None,
