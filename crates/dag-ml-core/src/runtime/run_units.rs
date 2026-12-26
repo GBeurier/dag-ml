@@ -323,8 +323,7 @@ impl Pool {
             };
             drop(shared);
             if let Some(observer) = observer {
-                events.iter().for_each(|event| observer.send(event));
-                observer.check()?;
+                observer.forward(&events)?;
             }
             match (unit, error) {
                 (Some(unit), _) => return Ok(unit),
@@ -464,8 +463,7 @@ pub(crate) fn with_units<T>(
     // The tasks of candidates that failed in an earlier fold.
     if let Some(observer) = &units.observer {
         let left = std::mem::take(&mut lock(&pool.shared).events);
-        left.iter().for_each(|event| observer.send(event));
-        observer.check()?;
+        observer.forward(&left)?;
     }
     Ok(result)
 }

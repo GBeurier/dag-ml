@@ -1832,6 +1832,23 @@ fn nested_stacking_resampled_refit_has_separate_exact_partitioned_oof() {
             .as_str(),
         "w_avg"
     );
+
+    // The mean over the training rows reads the outer models only, too.
+    let blocks = ctx.prediction_store.blocks().to_vec();
+    let targets = ctx.regression_target_records.clone();
+    for (mut block, mut record) in blocks.into_iter().zip(targets) {
+        block.prediction_id = block.prediction_id.map(|id| format!("{id}:pool"));
+        block.partition = PredictionPartition::TrainPool;
+        record.partition = PredictionPartition::TrainPool;
+        ctx.prediction_store.append(block).unwrap();
+        ctx.regression_target_records.push(record);
+    }
+    ctx.collect_cross_fold_train_scores(RegressionMetricKind::Rmse)
+        .unwrap();
+    assert!(!ctx.train_ensemble_blocks.is_empty());
+    for average in &ctx.train_ensemble_blocks {
+        assert_eq!(average.predictions.values, vec![vec![100.0]; 4]);
+    }
 }
 
 #[test]

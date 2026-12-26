@@ -118,8 +118,17 @@ impl Observer {
         self.check()
     }
 
-    pub(crate) fn send(&self, event: &TaskEvent) {
+    fn send(&self, event: &TaskEvent) {
         (self.listener.on_task)(event);
+    }
+
+    /// Tell the tasks that a worker finished, until the host stops the run.
+    pub(crate) fn forward(&self, events: &[TaskEvent]) -> Result<()> {
+        for event in events {
+            self.send(event);
+            self.check()?;
+        }
+        self.check()
     }
 
     pub(crate) fn check(&self) -> Result<()> {
