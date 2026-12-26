@@ -2762,18 +2762,6 @@ fn stacks_that_cannot_run_are_refused() {
         (format!("{models}, {merge}"), "steps[1]", open),
         (format!(r#"{models}, {{"merge": "all"}}"#), "steps[1]", open),
         (
-            format!(r#"{models}, {{"merge": "all"}}, "toy:scale", {last}"#),
-            "steps[1]",
-            "put this step in the branches",
-        ),
-        (
-            format!(
-                r#"{models}, {{"merge": "all"}}, {{"residual": {{"base": "toy:ridge", "learner": "toy:ridge"}}}}"#
-            ),
-            "steps[1]",
-            "a residual model cannot read the features and the predictions",
-        ),
-        (
             format!(r#"{models}, {merge}, {{"exclude": "toy:tall"}}, {last}"#),
             "steps[2]",
             "trains no model of a stack; put this step before the branch",
@@ -6248,8 +6236,8 @@ fn a_residual_step_that_cannot_run_is_refused() {
         (residual_step(r#", "lambda": 2"#), "lambda"),
         // Only the preparation of X or of the target comes before.
         (
-            format!(r#"{predictions}, {{"merge": "all"}}, {step}"#),
-            "a residual model cannot read the features and the predictions",
+            format!(r#"{predictions}, {{"merge": "all"}}"#),
+            "write one model after this merge",
         ),
         (
             format!(

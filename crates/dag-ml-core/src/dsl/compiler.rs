@@ -1499,9 +1499,13 @@ impl PipelineCompiler {
             input_ports.push(prediction_port(&prediction.input_name, ""));
         }
         // A join puts the columns in the order of these ports.
+        // A table reads features beside the predictions, or the rows of the dataset alone.
+        let reads_features = STACKING_ORIGINAL_FEATURES_METADATA_KEY;
+        let reads_features = step.metadata.contains_key(reads_features);
+        let data_input = ["x_original", "x"][usize::from(reads_features)];
         if step.include_original_data {
             input_ports.push(data_port(
-                "x_original",
+                data_input,
                 original_data.representation.clone(),
                 "",
             ));
@@ -1638,7 +1642,7 @@ impl PipelineCompiler {
             self.connect_data_to_port(&branch_source.source, &step.id, &branch_source.input_name)?;
         }
         if step.include_original_data {
-            self.connect_data_to_port(original_data, &step.id, "x_original")?;
+            self.connect_data_to_port(original_data, &step.id, data_input)?;
         }
         if outputs_prediction {
             Ok(MergeOutputSource::Prediction(PredictionSource {
