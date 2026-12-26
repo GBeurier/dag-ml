@@ -168,6 +168,10 @@ pub struct TrainingOutcome {
     pub native_fold_hpo_state: Option<crate::fold_hpo::NativeFoldHpoState>,
     pub replayable_phases: Vec<Phase>,
     pub warnings: Vec<String>,
+    /// The test rows that a step or the model cannot compute, with the node and its reason. No
+    /// test prediction and no test score has them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub test_rows_without_prediction: BTreeMap<SampleId, String>,
     pub diagnostics: BTreeMap<String, serde_json::Value>,
     /// Controller call durations of the selected run (FIT_CV and REFIT), in
     /// execution order. Diagnostic only: excluded from `outcome_fingerprint`
@@ -244,6 +248,9 @@ pub struct FoldPredictions(
     pub Vec<crate::runtime::VariantValidationPredictions>,
     pub Vec<PredictionBlock>,
 );
+
+/// Test rows without a prediction that a warning names; the outcome lists all of them.
+const FAILED_ROWS_SHOWN: usize = 10;
 
 /// Self-fingerprint of a training outcome: its TCV1 preimage without the
 /// fingerprint itself and without `node_timings`, `variant_records` and

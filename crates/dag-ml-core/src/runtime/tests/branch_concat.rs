@@ -227,6 +227,7 @@ impl RuntimeController for BranchScopeRecordingController {
             regression_targets: Vec::new(),
             procedure_results: Vec::new(),
             operator_elapsed_ns: None,
+            rows_without_prediction: Default::default(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{}:{fold_label}",
@@ -331,6 +332,7 @@ impl RuntimeController for OverlapEmittingController {
             regression_targets: Vec::new(),
             procedure_results: Vec::new(),
             operator_elapsed_ns: None,
+            rows_without_prediction: Default::default(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{}:{fold_label}",
@@ -989,6 +991,7 @@ impl RuntimeController for SilentBranchController {
             regression_targets: Vec::new(),
             procedure_results: Vec::new(),
             operator_elapsed_ns: None,
+            rows_without_prediction: Default::default(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{}:{fold_label}",
@@ -1161,6 +1164,7 @@ impl RuntimeController for ScoringBranchController {
             regression_targets,
             procedure_results: Vec::new(),
             operator_elapsed_ns: None,
+            rows_without_prediction: Default::default(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{}:{variant_label}:{fold_label}",

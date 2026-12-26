@@ -681,6 +681,34 @@ pub(crate) fn sample_targets_match_block(
     })
 }
 
+/// Whether a test prediction has a row that a node could not compute.
+pub(crate) fn has_failed_test_row(
+    block: &PredictionBlock,
+    failed: &BTreeMap<SampleId, String>,
+) -> bool {
+    let mut rows = block.sample_ids.iter();
+    block.partition == PredictionPartition::Test && rows.any(|row| failed.contains_key(row))
+}
+
+/// Take these rows out of the test predictions.
+pub(crate) fn leave_rows_out(
+    predictions: &mut Vec<PredictionBlock>,
+    probabilities: &mut Vec<ClassificationProbabilityBlock>,
+    failed: &BTreeMap<SampleId, String>,
+) {
+    let keep = |rows: &mut Vec<SampleId>, values: &mut Vec<Vec<f64>>| {
+        let mut names = rows.iter();
+        values.retain(|_| names.next().is_some_and(|row| !failed.contains_key(row)));
+        rows.retain(|row| !failed.contains_key(row));
+        !rows.is_empty()
+    };
+    let test = PredictionPartition::Test;
+    predictions
+        .retain_mut(|one| one.partition != test || keep(&mut one.sample_ids, &mut one.values));
+    probabilities
+        .retain_mut(|one| one.partition != test || keep(&mut one.sample_ids, &mut one.values));
+}
+
 /// Score a result's prediction blocks against the host-supplied `regression_targets` and push the
 /// reports into the collector. Native scoring is gated purely on the host emitting targets: a run
 /// that emits no `regression_targets` (every existing run) collects nothing, so behavior is

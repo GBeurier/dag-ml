@@ -280,7 +280,8 @@ fn bind_training_outputs(
                     "artifact-only REFIT lacks its exact fitted artifact and lineage",
                 );
             }
-            let cohort = refit_output_test_cohort(plan, &output.binding.node_id, provider)?;
+            let failed = &ctx.rows_without_prediction;
+            let cohort = refit_output_test_cohort(plan, &output.binding.node_id, provider, failed)?;
             let matching_test = |producer_port: &Option<String>,
                                  partition: &PredictionPartition,
                                  fold: Option<&FoldId>| {
@@ -355,10 +356,12 @@ fn is_oof_refit_output(plan: &ExecutionPlan, node_id: &NodeId) -> bool {
     })
 }
 
+/// The external test rows that the node predicts, without those that a node could not compute.
 fn refit_output_test_cohort(
     plan: &ExecutionPlan,
     node_id: &NodeId,
     provider: &dyn RuntimeDataProvider,
+    failed: &BTreeMap<SampleId, String>,
 ) -> Result<Option<crate::data::PredictCohort>> {
     let mut cohort = None;
     let mut missing = false;
@@ -388,5 +391,16 @@ fn refit_output_test_cohort(
             "REFIT output upstream external-test cohorts have incomplete coverage",
         );
     }
-    Ok(cohort)
+    let Some(whole) = cohort.take_if(|_| !failed.is_empty()) else {
+        return Ok(cohort);
+    };
+    let mut rows = whole.relations;
+    rows.records
+        .retain(|row| !failed.contains_key(&row.sample_id));
+    if rows.records.is_empty() {
+        return Ok(None);
+    }
+    let (names, data) = (whole.target_names, whole.data_content_fingerprint);
+    let targets = whole.target_content_fingerprint;
+    crate::data::PredictCohort::from_relations(whole.role, rows, names, data, targets).map(Some)
 }

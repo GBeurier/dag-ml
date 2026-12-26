@@ -140,6 +140,18 @@ pub struct RegressionTargetBlock {
 }
 
 impl RegressionTargetBlock {
+    /// Take the targets of these samples out.
+    pub(crate) fn leave_out(&mut self, samples: &BTreeMap<SampleId, String>) {
+        let kept = |unit: &PredictionUnitId| !matches!(unit, PredictionUnitId::Sample(row) if samples.contains_key(row));
+        let mut units = self.unit_ids.iter();
+        self.values.retain(|_| units.next().is_some_and(kept));
+        let mut units = self.unit_ids.iter();
+        if let Some(masks) = &mut self.validity_masks {
+            masks.retain(|_| units.next().is_some_and(kept));
+        }
+        self.unit_ids.retain(kept);
+    }
+
     pub fn validate_shape(&self) -> Result<usize> {
         if self.unit_ids.len() != self.values.len() {
             return Err(DagMlError::OofValidation(format!(

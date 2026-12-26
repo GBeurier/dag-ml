@@ -261,6 +261,7 @@ impl RuntimeController for OffFoldScoringController {
             regression_targets,
             procedure_results: Vec::new(),
             operator_elapsed_ns: None,
+            rows_without_prediction: Default::default(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{}:{variant_label}:{}:{fold_label}",
@@ -1002,6 +1003,7 @@ impl RuntimeController for OffFoldDuplicationController {
             regression_targets,
             procedure_results: Vec::new(),
             operator_elapsed_ns: None,
+            rows_without_prediction: Default::default(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{node_id}:{}:{fold_label}",
@@ -1498,6 +1500,7 @@ impl RuntimeController for DuplicateSampleBranchController {
             regression_targets: Vec::new(),
             procedure_results: Vec::new(),
             operator_elapsed_ns: None,
+            rows_without_prediction: Default::default(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!("lineage:dup:{node_id}:{}", task.phase.as_str()))
                     .unwrap(),

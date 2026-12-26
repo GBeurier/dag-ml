@@ -45,6 +45,7 @@ fn native_scoring_collects_reports_and_builds_score_set() {
         regression_targets,
         procedure_results: Vec::new(),
         operator_elapsed_ns: None,
+        rows_without_prediction: Default::default(),
         lineage: LineageRecord {
             record_id: LineageId::new("lineage:t").unwrap(),
             run_id: RunId::new("run:t").unwrap(),
@@ -268,6 +269,7 @@ fn auxiliary_prediction_port_matches_primary_cohort_and_does_not_score() {
         }],
         procedure_results: Vec::new(),
         operator_elapsed_ns: None,
+        rows_without_prediction: Default::default(),
         lineage: LineageRecord {
             record_id: LineageId::new("lineage:dual.prediction").unwrap(),
             run_id: task.run_id.clone(),
@@ -311,6 +313,39 @@ fn auxiliary_prediction_port_matches_primary_cohort_and_does_not_score() {
         .unwrap_err()
         .to_string()
         .contains("ordered sample IDs"));
+
+    // A test row that the node cannot compute leaves the predictions, the targets and the score.
+    let mut tested = result.clone();
+    for block in &mut tested.predictions {
+        block.partition = PredictionPartition::Test;
+    }
+    tested.predictions[0].values = vec![vec![0.5], vec![9.0]];
+    let failed = SampleId::new("s2").unwrap();
+    tested.rows_without_prediction = BTreeMap::from([(failed.clone(), "a logarithm".to_string())]);
+    let mut ctx = RunContext::new(task.run_id.clone(), None);
+    for block in tested.predictions.clone() {
+        ctx.prediction_store.append(block).unwrap();
+    }
+    collect_result_scores(&mut ctx, &plan, &tested).unwrap();
+    let error = ctx.collect_cross_fold_test_scores(RegressionMetricKind::Rmse);
+    assert!(error.unwrap_err().to_string().contains("leaves out"));
+    let rows = ctx.leave_out_failed_rows(&plan, std::iter::once(&mut tested));
+    assert_eq!(rows.unwrap(), 2);
+    assert_eq!(ctx.prediction_store.blocks(), tested.predictions);
+    for block in &tested.predictions {
+        assert_eq!(block.sample_ids, [SampleId::new("s1").unwrap()]);
+    }
+    assert_eq!(tested.predictions[1].values, [[0.1, 0.9]]);
+    let [report] = ctx.score_collector.as_slice() else {
+        panic!("one score for each block")
+    };
+    assert_eq!((report.row_count, report.metrics["rmse"]), (1, 0.5));
+    let [truth] = ctx.regression_target_records.as_slice() else {
+        panic!("one target for each block")
+    };
+    assert_eq!(truth.block.values, [[0.0]]);
+    let reason = &ctx.rows_without_prediction[&failed];
+    assert_eq!(reason, "`model:base`: a logarithm");
 
     // Group/target-level outputs obey the same primary-only scoring rule.
     let target_id = PredictionUnitId::Target(TargetId::new("target:one").unwrap());

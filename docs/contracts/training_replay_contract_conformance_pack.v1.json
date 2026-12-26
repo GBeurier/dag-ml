@@ -3,8 +3,8 @@
   "pack_id": "dag-ml.training-replay-contracts.v1",
   "mode": "current",
   "base_pack_id": "dag-ml.training-contracts.v1",
-  "base_pack_sha256": "3215c1dc90be02537f4a78d70708b8128d72743fe51feace73347e41b5117a8d",
-  "base_pack_checksum": "353fef00761bb36b4cd69773f843ec33c1847b08f9d414a900bc2eb236df62a7",
+  "base_pack_sha256": "76d8b8765f1865c2b06911bfb23621450424d7cfce7b94e197c48434bdd98885",
+  "base_pack_checksum": "d8577b3702b67a57f7ec020e0a9c4b6862df99522094dcebc3c85ce31774ab71",
   "base_pack_mode": "current",
   "hash_algorithm": "sha256-file-bytes",
   "canonical_profile": "DAG-ML TCV1",
@@ -46,7 +46,7 @@
     },
     {
       "path": "docs/contracts/campaign_spec.schema.json",
-      "sha256": "04789d935275e3b13b2b83a5a6c7aa390358811e812564fa4810e293ba98413c",
+      "sha256": "5d5ef5d09b4e796a74704ca3a880811f8665cc19647c282ff89e8b6de54e5486",
       "kind": "base_schema_dependency"
     },
     {
@@ -176,12 +176,12 @@
     },
     {
       "path": "docs/contracts/node_result.schema.json",
-      "sha256": "ed847b332e732ed30810f0ba03221b56e22ba51dd0537695b983b5493a9af9c0",
+      "sha256": "a87ea7351b155ca6212bb3bde78445adbd418b1568df2f2cbce68852920a48d6",
       "kind": "base_schema_dependency"
     },
     {
       "path": "docs/contracts/node_result.v2.schema.json",
-      "sha256": "adfd73c7620402a5a44274169e7887f4c672af61eae60f6bb5e57f9e05e3a0c7",
+      "sha256": "0331c6dcb4977edd928e5eb0ebe59be75339a04b808b03edd34d320a86037462",
       "kind": "schema"
     },
     {
@@ -281,7 +281,7 @@
     },
     {
       "path": "docs/contracts/training_contract_conformance_pack.v1.json",
-      "sha256": "3215c1dc90be02537f4a78d70708b8128d72743fe51feace73347e41b5117a8d",
+      "sha256": "76d8b8765f1865c2b06911bfb23621450424d7cfce7b94e197c48434bdd98885",
       "kind": "base_conformance_pack"
     },
     {
@@ -296,12 +296,12 @@
     },
     {
       "path": "docs/contracts/training_outcome.schema.json",
-      "sha256": "a16fb20fb88066561cb63a49dfd10787d84e1c3c20dccb2b9f2e1e964334e43e",
+      "sha256": "c1c2d0048719025de03bac8fd102347d57826e6d1717fb7ad0b46c6b5b3f200e",
       "kind": "base_schema_dependency"
     },
     {
       "path": "docs/contracts/training_outcome.v2.schema.json",
-      "sha256": "93f584fba54534d84a6e93f221ca37b6956cba0dd10089966bd0b7dfd606923d",
+      "sha256": "aa2993b15dc8411e62d81f653699edd25ab057ca7f22e94fdd42a9d0ba9dcf4a",
       "kind": "schema"
     },
     {
@@ -506,7 +506,7 @@
     },
     {
       "path": "parity/training/generate_training_replay_fixtures.py",
-      "sha256": "0b3a0eec96bbf9a2422ee62df99fed26edaf42a96be56c878253bcc7f8db661e",
+      "sha256": "81bc62dddbe18d723ddda56d58cc5a7f4b56ce45918eb4d817a13f98a14019c9",
       "kind": "generator"
     },
     {
@@ -521,7 +521,7 @@
     },
     {
       "path": "parity/training/tests/test_training_replay_contracts.py",
-      "sha256": "7348abd4ad85f0ad7c9dca1e4b50b30d16bf1ef9ffecfa8c9b8ce28a0d535c5f",
+      "sha256": "038aaaa023b3833e70cd77f0109ff0471f1ee1b6f184630852abddddb4b307dc",
       "kind": "test"
     },
     {
@@ -606,5 +606,5 @@
     "d4_replay_legacy_wrapper_rejects_explicit_port",
     "d4_score_set_v2_duplicate_port_aware_key"
   ],
-  "pack_checksum": "d4d98ab7f0cf697bfc11bdaa201a307fac0ac756df4e88e7e77dc17c7c2bff12"
+  "pack_checksum": "c8ae45c9021796e96b37021b7a7c92c69c5392cd7cd47cf9ad84714ee88aadd2"
 }

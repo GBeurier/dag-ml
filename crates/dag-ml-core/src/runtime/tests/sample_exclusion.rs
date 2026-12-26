@@ -793,6 +793,7 @@ impl RuntimeController for TargetMissingProbeController {
             regression_targets,
             procedure_results: Vec::new(),
             operator_elapsed_ns: None,
+            rows_without_prediction: Default::default(),
             lineage: LineageRecord {
                 record_id: LineageId::new(format!(
                     "lineage:{}:{:?}:{fold_label}:target_missing",
@@ -1044,6 +1045,7 @@ fn target_missing_rows_in_a_controller_result_are_refused() {
         regression_targets: Vec::new(),
         procedure_results: Vec::new(),
         operator_elapsed_ns: None,
+        rows_without_prediction: Default::default(),
         lineage: ctx
             .lineage
             .records()

@@ -324,6 +324,8 @@ pub struct RunContext {
     /// Wall-clock controller call durations, in execution order. Never part of
     /// a fingerprint, lineage or content digest.
     pub(crate) node_timings: Vec<NodeTiming>,
+    /// The test rows that a node could not compute, with the first node and its reason.
+    pub(crate) rows_without_prediction: BTreeMap<SampleId, String>,
     /// Deployment order frozen from the inner validation reports at the CV boundary.
     pub(crate) mixed_columns: BTreeMap<VariantId, BTreeMap<NodeId, Vec<NodeId>>>,
     /// The rows of a replay whose merge joins the models of the groups, as requested.
@@ -545,6 +547,7 @@ impl RunContext {
             validation_scoring_fold_ids: None,
             holdout_scoring: false,
             node_timings: Vec::new(),
+            rows_without_prediction: BTreeMap::new(),
             mixed_columns: BTreeMap::new(),
             request_order: Vec::new(),
             residual_gates: BTreeMap::new(),
@@ -770,6 +773,78 @@ impl RunContext {
         Ok(())
     }
 
+    /// Take the test rows that a node could not compute out of every test prediction, and score
+    /// the others again. `results` has all results of this context. Gives the number of test
+    /// rows before.
+    pub(crate) fn leave_out_failed_rows<'a>(
+        &mut self,
+        plan: &ExecutionPlan,
+        results: impl Iterator<Item = &'a mut NodeResult>,
+    ) -> Result<usize> {
+        let failed = &self.rows_without_prediction;
+        if failed.is_empty() {
+            return Ok(0);
+        }
+        let test = PredictionPartition::Test;
+        let trained = plan.fold_set.iter().flat_map(|folds| &folds.sample_ids);
+        if let Some(row) = trained.into_iter().find(|row| failed.contains_key(row)) {
+            return Err(DagMlError::RuntimeValidation(format!(
+                "`{row}` is a training row, and only a test row can be without a prediction: {}",
+                failed[row]
+            )));
+        }
+        let mut reports = self.score_collector.iter();
+        let grouped = self.aggregated_prediction_store.blocks().iter();
+        if reports.any(|one| one.partition == test && one.level != PredictionLevel::Sample)
+            || grouped.into_iter().any(|block| block.partition == test)
+        {
+            return Err(DagMlError::RuntimeValidation(
+                "test rows without a prediction cannot be left out of the test scores of groups or targets"
+                    .into(),
+            ));
+        }
+        let tested = self.prediction_store.blocks().iter();
+        let tested = tested.filter(|block| block.partition == test);
+        let tested = tested.flat_map(|block| &block.sample_ids);
+        let tested = tested.chain(failed.keys()).collect::<BTreeSet<_>>().len();
+        for result in results {
+            let mut blocks = result.predictions.iter();
+            if !blocks.any(|block| has_failed_test_row(block, failed)) {
+                continue;
+            }
+            leave_rows_out(
+                &mut result.predictions,
+                &mut result.classification_probabilities,
+                failed,
+            );
+            for targets in &mut result.regression_targets {
+                targets.leave_out(failed);
+            }
+            let of_result = |node: &NodeId, partition: &PredictionPartition, fold: &Option<_>| {
+                (node, partition, fold) == (&result.node_id, &test, &result.lineage.fold_id)
+            };
+            self.score_collector
+                .retain(|one| !of_result(&one.producer_node, &one.partition, &one.fold_id));
+            self.regression_target_records
+                .retain(|one| !of_result(&one.producer_node, &one.partition, &one.fold_id));
+            let mut scored = result.clone();
+            scored.predictions.retain(|block| block.partition == test);
+            apply_result_scoring(
+                &scored,
+                &auxiliary_prediction_ports_for_node(plan, &result.node_id)?,
+                ScoreMetrics::Typed(&self.training_score_kinds),
+                &mut self.score_collector,
+                &mut self.regression_target_records,
+            )?;
+        }
+        leave_rows_out(
+            &mut self.prediction_store.blocks,
+            &mut self.classification_probability_blocks,
+            failed,
+        );
+        Ok(tested)
+    }
+
     /// Score equal and validation-weighted ensembles of the fold estimators on the held-out test
     /// cohort. Each test fold is scored as it runs; this finalizer adds the `avg` and `w_avg` rows.
     pub fn collect_cross_fold_test_scores(
@@ -813,6 +888,12 @@ impl RunContext {
             selection_metric,
             ScoreMetrics::Typed(&self.training_score_kinds),
         )?;
+        let mut blocks = blocks.iter();
+        if blocks.any(|block| has_failed_test_row(block, &self.rows_without_prediction)) {
+            return Err(DagMlError::RuntimeValidation(
+                "only a training outcome leaves out test rows without a prediction".into(),
+            ));
+        }
         self.score_collector.extend(outcome.reports);
         self.test_ensemble_blocks.extend(outcome.oof_averages);
         Ok(())
