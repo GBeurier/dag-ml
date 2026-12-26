@@ -2,6 +2,14 @@
 
 ## [0.13.0] - Unreleased
 
+### Missing values
+
+A cell of the features can be NaN, which is a missing value: numeric views, the rows of a
+prediction and their fingerprint accept it. An infinite value and a missing target stay refused.
+`na_policy: replace`, beside a `preprocessing` or a `model`, puts `fill_value` (default 0) in the
+place of each missing value that the step reads, in its fits and in its predictions. The node has
+it as `FILL_MISSING_PARAM`. It had no effect.
+
 ### The validation that a dataset declares
 
 A recipe with a splitter runs on data that declare folds: the splitter wins, and a warning gives

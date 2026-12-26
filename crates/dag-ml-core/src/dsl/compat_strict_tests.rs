@@ -122,10 +122,19 @@ fn a_key_beside_a_model_is_a_parameter_of_the_model() {
             json!({"scale": false}),
         ),
         (
-            json!({"model": "Ridge", "name": "r", "na_policy": "auto", "_comment": "x"}),
+            json!({"model": "Ridge", "name": "r", "na_policy": null, "_comment": "x"}),
             json!({}),
         ),
         (json!({"model": "Ridge", "force_layout": "2d"}), json!({})),
+        // The number that takes the place of a missing value. It is no parameter of the model.
+        (
+            json!({"model": "Ridge", "na_policy": "replace", "fill_value": 7}),
+            json!({"fill_missing_v1": 7.0}),
+        ),
+        (
+            json!({"model": "Ridge", "na_policy": "replace"}),
+            json!({"fill_missing_v1": 0.0}),
+        ),
         (
             json!({"model": "Ridge", "fit_inputs": {"sample_weight": "weight"}}),
             json!({"fit_inputs": {"sample_weight": "weight"}}),
@@ -184,6 +193,18 @@ fn refuses_an_operator_or_a_refit_that_would_be_lost() {
         (
             json!({"model": "PLSRegression", "force_layout": "3d"}),
             "force_layout",
+        ),
+        (
+            json!({"preprocessing": "SNV", "na_policy": "ignore"}),
+            "na_policy",
+        ),
+        (
+            json!({"preprocessing": "SNV", "na_policy": "replace", "fill_value": "0"}),
+            "fill_value",
+        ),
+        (
+            json!({"tag": "YOutlierFilter", "na_policy": "replace"}),
+            "na_policy",
         ),
     ] {
         assert_refused(

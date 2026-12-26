@@ -45,6 +45,7 @@ pub(super) fn read_fit_options(
     if let Some(inputs) = given("fit_inputs") {
         params.insert("fit_inputs".into(), inputs.clone());
     }
+    read_missing_values(keyword, object, params, path)?;
     if keyword != "model" && given("refit_params").is_some() {
         return refuse("refit_params", "only a model step reads it".into());
     }
