@@ -205,7 +205,7 @@ impl DslFinetuneOptions {
             return Err(unsupported(
                 path,
                 KEY,
-                &format!("`{key}` is not available here"),
+                format!("`{key}` is not available here"),
             ));
         }
         let mut search = fields;

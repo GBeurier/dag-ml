@@ -1036,6 +1036,16 @@ fn lower_survivor(
     }
     if let Some(split) = &mut spec.split_invocation {
         if split.fold_set.is_none() {
+            if let Some(key) = ["group_by", "group"]
+                .into_iter()
+                .find(|key| split.params.contains_key(*key))
+            {
+                return Err(unsupported(
+                    path,
+                    key,
+                    "the column that groups the rows of a split does not run yet; give the folds",
+                ));
+            }
             let operator = bind_split_controller(split, registry)?;
             let mut reads_features = true;
             admit(DslOperatorBinding {

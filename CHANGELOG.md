@@ -15,8 +15,8 @@ in each fold, each time with the branch models of that fold.
 
 `DagMlError::is_unsupported` is true when the recipe is valid and this version does not
 run it, and false when the recipe is wrong. `TrainingRecipeRefusal` holds the same answer
-in `unsupported`. A recipe with two splitters, and a filter or a merge after an augmentation
-that adds rows, are of the first kind. `DEFAULT_ROOT_SEED` is public: the one seed of a run without a seed.
+in `unsupported`. A recipe with two splitters, a split with the key `group_by` or `group`,
+and a filter or a merge after an augmentation that adds rows, are of the first kind. `DEFAULT_ROOT_SEED` is public: the one seed of a run without a seed.
 
 A training outcome checks each part once. A run of 2,000 rows spent most of its time in
 repeated checks of the same scores.
