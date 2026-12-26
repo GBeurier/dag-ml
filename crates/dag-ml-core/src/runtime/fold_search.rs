@@ -365,7 +365,9 @@ impl FoldSearcher<'_> {
             params.collect::<BTreeMap<_, _>>()
         };
         for trial in &mut done.records {
-            trial.params = names(std::mem::take(&mut trial.params));
+            let tried = names(std::mem::take(&mut trial.params));
+            trial.params = options.trial_params.clone();
+            trial.params.extend(tried);
         }
         let search = FoldSearch {
             fold_id,

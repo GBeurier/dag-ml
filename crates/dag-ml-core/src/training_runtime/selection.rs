@@ -235,7 +235,15 @@ fn training_metric_maps_match(
         .filter(|(name, _)| report.metrics.contains_key(*name))
         .map(|(name, value)| (name.clone(), *value))
         .collect::<BTreeMap<_, _>>();
-    if !metric_maps_match(&supplied, &report.metrics) {
+    // The blocks of an outcome hold no distribution to compute these scores from again.
+    let rescorable = |name: &String| {
+        let mut further = kinds.further.iter();
+        supplied.contains_key(name)
+            || !further.any(|metric| metric.needs_probabilities() && metric.name() == name)
+    };
+    let reported = report.metrics.iter().filter(|(name, _)| rescorable(name));
+    let reported = reported.map(|(name, value)| (name.clone(), *value));
+    if !metric_maps_match(&supplied, &reported.collect()) {
         return false;
     }
     let mut required = [rescored.clone()];

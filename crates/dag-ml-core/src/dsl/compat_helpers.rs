@@ -501,12 +501,6 @@ pub(crate) fn first_object_value<'a>(
 ) -> Option<&'a serde_json::Value> {
     keys.iter().find_map(|key| object.get(*key))
 }
-pub(crate) fn is_comment_only_object(object: &serde_json::Map<String, serde_json::Value>) -> bool {
-    !object.is_empty()
-        && object
-            .keys()
-            .all(|key| matches!(key.as_str(), "_comment" | "comment" | "description"))
-}
 pub(crate) fn value_can_receive_generation_attachment(value: &serde_json::Value) -> bool {
     let Some(object) = value.as_object() else {
         return false;
@@ -1181,15 +1175,12 @@ fn branch_body_steps(body: serde_json::Value) -> Vec<serde_json::Value> {
 pub(crate) fn nest_consecutive_branches(values: &mut [serde_json::Value]) {
     let mut previous: Option<usize> = None;
     for index in 0..values.len() {
-        let is_comment = values[index]
-            .as_object()
-            .is_some_and(is_comment_only_object);
-        if values[index].is_null() || is_comment {
+        if values[index].is_null() {
             continue;
         }
         if let Some(first) = previous {
             if let Some(branches) = nested_branches(&values[first], &values[index]) {
-                values[first] = serde_json::json!({"_comment": "nested in the next branch step"});
+                values[first] = serde_json::Value::Null;
                 values[index] = serde_json::json!({ "branch": branches });
             }
         }
@@ -1269,15 +1260,14 @@ fn is_plain_transform(step: &serde_json::Value) -> bool {
             compat_plain_operator_kind(step) == CompatPlainOperatorKind::Transform
         }
         serde_json::Value::Object(object) => {
-            is_comment_only_object(object)
-                || (compat_plain_operator_kind(step) == CompatPlainOperatorKind::Transform
-                    && !object.keys().any(|key| {
-                        matches!(key.as_str(), "kind" | "id")
-                            || COMPAT_GENERATOR_KEYWORDS.contains(&key.as_str())
-                            || (COMPAT_STEP_KEYWORDS.contains(&key.as_str())
-                                && !compat_operator_keyword_aliases("preprocessing")
-                                    .contains(&key.as_str()))
-                    }))
+            compat_plain_operator_kind(step) == CompatPlainOperatorKind::Transform
+                && !object.keys().any(|key| {
+                    matches!(key.as_str(), "kind" | "id")
+                        || COMPAT_GENERATOR_KEYWORDS.contains(&key.as_str())
+                        || (COMPAT_STEP_KEYWORDS.contains(&key.as_str())
+                            && !compat_operator_keyword_aliases("preprocessing")
+                                .contains(&key.as_str()))
+                })
         }
         _ => false,
     }

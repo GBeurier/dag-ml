@@ -174,7 +174,13 @@ impl DslFinetuneOptions {
         sort_params("", model_params, &mut space, &mut fixed);
         // The winner keeps the searched training parameters. The others serve the trials.
         let (mut searched, mut trial_params) = (serde_json::Map::new(), BTreeMap::new());
+        let (whole, train_params) = train_params.into_iter().partition(|(_, value)| {
+            let keys = value.as_object();
+            keys.is_some_and(|keys| !VALUE_KEYS.iter().any(|key| keys.contains_key(*key)))
+        });
         sort_params("", train_params, &mut searched, &mut trial_params);
+        // The model gets a dictionary as the recipe writes it.
+        trial_params.extend::<serde_json::Map<_, _>>(whole);
         for (name, values) in searched {
             if space.insert(name.clone(), values).is_some() {
                 let name = &name[MODEL_PATH_PREFIX.len()..];

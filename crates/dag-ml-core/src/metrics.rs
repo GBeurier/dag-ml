@@ -11,8 +11,10 @@ pub use discovery::*;
 
 mod population_report;
 mod probability;
+mod scores;
 pub use population_report::*;
 pub(crate) use probability::probability_score;
+pub use scores::ScoredRows;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -59,20 +61,77 @@ pub enum RegressionMetricKind {
     BalancedAccuracy,
     /// Support-weighted per-class F1, matching sklearn's `average="weighted"`.
     F1,
+    Mape,
+    MedianAe,
+    MaxError,
+    ExplainedVariance,
+    Sep,
+    Rpd,
+    PearsonR,
+    SpearmanR,
+    Nrmse,
+    Nmse,
+    Nmae,
+    Consistency,
+    Precision,
+    PrecisionMicro,
+    PrecisionMacro,
+    Recall,
+    RecallMicro,
+    RecallMacro,
+    F1Micro,
+    F1Macro,
+    Specificity,
+    MatthewsCorrcoef,
+    CohenKappa,
+    Jaccard,
+    HammingLoss,
+    RocAuc,
+    LogLoss,
 }
 
 impl RegressionMetricKind {
+    /// Every metric that can select a model. A run stores the scores of the first seven; it
+    /// computes another one when its selection or its search names it.
+    pub const ALL: [Self; 34] = [
+        Self::Mse,
+        Self::Rmse,
+        Self::Mae,
+        Self::R2,
+        Self::Accuracy,
+        Self::BalancedAccuracy,
+        Self::F1,
+        Self::Mape,
+        Self::MedianAe,
+        Self::MaxError,
+        Self::ExplainedVariance,
+        Self::Sep,
+        Self::Rpd,
+        Self::PearsonR,
+        Self::SpearmanR,
+        Self::Nrmse,
+        Self::Nmse,
+        Self::Nmae,
+        Self::Consistency,
+        Self::Precision,
+        Self::PrecisionMicro,
+        Self::PrecisionMacro,
+        Self::Recall,
+        Self::RecallMicro,
+        Self::RecallMacro,
+        Self::F1Micro,
+        Self::F1Macro,
+        Self::Specificity,
+        Self::MatthewsCorrcoef,
+        Self::CohenKappa,
+        Self::Jaccard,
+        Self::HammingLoss,
+        Self::RocAuc,
+        Self::LogLoss,
+    ];
+
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "mse" => Some(Self::Mse),
-            "rmse" => Some(Self::Rmse),
-            "mae" => Some(Self::Mae),
-            "r2" => Some(Self::R2),
-            "accuracy" => Some(Self::Accuracy),
-            "balanced_accuracy" => Some(Self::BalancedAccuracy),
-            "f1" => Some(Self::F1),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|metric| metric.name() == name)
     }
 
     pub fn name(self) -> &'static str {
@@ -84,20 +143,66 @@ impl RegressionMetricKind {
             Self::Accuracy => "accuracy",
             Self::BalancedAccuracy => "balanced_accuracy",
             Self::F1 => "f1",
+            Self::Mape => "mape",
+            Self::MedianAe => "median_ae",
+            Self::MaxError => "max_error",
+            Self::ExplainedVariance => "explained_variance",
+            Self::Sep => "sep",
+            Self::Rpd => "rpd",
+            Self::PearsonR => "pearson_r",
+            Self::SpearmanR => "spearman_r",
+            Self::Nrmse => "nrmse",
+            Self::Nmse => "nmse",
+            Self::Nmae => "nmae",
+            Self::Consistency => "consistency",
+            Self::Precision => "precision",
+            Self::PrecisionMicro => "precision_micro",
+            Self::PrecisionMacro => "precision_macro",
+            Self::Recall => "recall",
+            Self::RecallMicro => "recall_micro",
+            Self::RecallMacro => "recall_macro",
+            Self::F1Micro => "f1_micro",
+            Self::F1Macro => "f1_macro",
+            Self::Specificity => "specificity",
+            Self::MatthewsCorrcoef => "matthews_corrcoef",
+            Self::CohenKappa => "cohen_kappa",
+            Self::Jaccard => "jaccard",
+            Self::HammingLoss => "hamming_loss",
+            Self::RocAuc => "roc_auc",
+            Self::LogLoss => "log_loss",
         }
     }
 
+    /// Whether every run stores the score.
+    pub fn is_always_scored(self) -> bool {
+        crate::runtime::SCORE_METRICS.contains(&self)
+    }
+
+    /// Whether the score reads the probabilities of the classes, and not the predictions.
+    pub fn needs_probabilities(self) -> bool {
+        matches!(self, Self::RocAuc | Self::LogLoss)
+    }
+
     /// Whether the metric measures the error of a number, and not the one of a class.
-    pub(crate) fn is_regression(self) -> bool {
-        matches!(self, Self::Mse | Self::Rmse | Self::Mae | Self::R2)
+    pub fn is_regression(self) -> bool {
+        use RegressionMetricKind::*;
+        matches!(self, Mse | Rmse | Mae | R2)
+            || matches!(
+                self,
+                Mape | MedianAe | MaxError | ExplainedVariance | Sep | Rpd
+            )
+            || matches!(
+                self,
+                PearsonR | SpearmanR | Nrmse | Nmse | Nmae | Consistency
+            )
     }
 
     pub fn objective(self) -> MetricObjective {
+        use RegressionMetricKind::*;
         match self {
-            Self::Mse | Self::Rmse | Self::Mae => MetricObjective::Minimize,
-            Self::R2 | Self::Accuracy | Self::BalancedAccuracy | Self::F1 => {
-                MetricObjective::Maximize
-            }
+            Mse | Rmse | Mae | Mape | MedianAe | MaxError | Sep | Nrmse | Nmse | Nmae
+            | HammingLoss | LogLoss => MetricObjective::Minimize,
+            _ => MetricObjective::Maximize,
         }
     }
 
@@ -651,7 +756,9 @@ pub fn score_prediction_with_class_probabilities(
                 "hard decisions must belong to the attested class axis".to_string(),
             ));
         }
-        return score_regression_prediction_block(predictions, targets, metrics);
+        let mut report = score_regression_prediction_block(predictions, targets, metrics)?;
+        add_probability_scores(&mut report, probabilities, targets, metrics);
+        return Ok(report);
     }
     let by_sample = probabilities
         .sample_ids
@@ -674,14 +781,7 @@ pub fn score_prediction_with_class_probabilities(
     let classification_metrics = metrics
         .iter()
         .copied()
-        .filter(|metric| {
-            matches!(
-                metric,
-                RegressionMetricKind::Accuracy
-                    | RegressionMetricKind::BalancedAccuracy
-                    | RegressionMetricKind::F1
-            )
-        })
+        .filter(|metric| !metric.is_regression())
         .collect::<Vec<_>>();
     let class_report =
         score_regression_prediction_block(&label_block, targets, &classification_metrics)?;
@@ -689,7 +789,40 @@ pub fn score_prediction_with_class_probabilities(
     for (metric, value) in class_report.metrics {
         report.metrics.insert(metric, value);
     }
+    add_probability_scores(&mut report, probabilities, targets, metrics);
     Ok(report)
+}
+
+/// Add the requested scores that read the distribution of each row with a known class.
+fn add_probability_scores(
+    report: &mut RegressionMetricReport,
+    probabilities: &ClassificationProbabilityBlock,
+    targets: &RegressionTargetBlock,
+    metrics: &[RegressionMetricKind],
+) {
+    let asked = metrics.iter().filter(|metric| metric.needs_probabilities());
+    let asked = asked.collect::<Vec<_>>();
+    if asked.is_empty() || report.target_width != 1 {
+        return;
+    }
+    let rows = targets.unit_ids.iter().enumerate();
+    let known = rows.filter(|(row, _)| {
+        let masks = targets.validity_masks.as_ref();
+        masks.is_none_or(|masks| masks[*row][0])
+    });
+    let truth = known.map(|(row, unit)| (unit, targets.values[row][0]));
+    let truth = truth.collect::<BTreeMap<_, _>>();
+    let rows = probabilities.sample_ids.iter().zip(&probabilities.values);
+    let rows = rows.filter_map(|(sample, row)| {
+        let class = truth.get(&PredictionUnitId::Sample(sample.clone()))?;
+        Some((row.as_slice(), *class))
+    });
+    let rows = rows.collect::<Vec<_>>();
+    for metric in asked {
+        if let Some(score) = probability_score(metric.name(), &probabilities.class_labels, &rows) {
+            report.metrics.insert(metric.name().into(), score);
+        }
+    }
 }
 
 pub fn score_regression_aggregated_block(
@@ -1095,17 +1228,16 @@ fn score_regression_rows(
     };
     let mut values = BTreeMap::new();
     for metric in metrics {
-        let (task_kind, prediction_kind) = match metric {
-            RegressionMetricKind::Mse
-            | RegressionMetricKind::Rmse
-            | RegressionMetricKind::Mae
-            | RegressionMetricKind::R2 => (
+        // The scores of the distributions come with them, in `add_probability_scores`.
+        if metric.needs_probabilities() {
+            continue;
+        }
+        let (task_kind, prediction_kind) = match metric.is_regression() {
+            true => (
                 LearningTaskKind::Regression,
                 PredictionKind::RegressionPoint,
             ),
-            RegressionMetricKind::Accuracy
-            | RegressionMetricKind::BalancedAccuracy
-            | RegressionMetricKind::F1 => (
+            false => (
                 LearningTaskKind::MulticlassClassification,
                 PredictionKind::ClassLabel,
             ),
@@ -1130,7 +1262,9 @@ fn score_regression_rows(
             group_ids: None,
             task_fingerprint: String::new(),
         };
-        let (aggregate, components) = evaluate_builtin_metric(*metric, &task)?;
+        let Some((aggregate, components)) = evaluate_builtin_metric(*metric, &task)? else {
+            continue;
+        };
         values.insert(metric.name().to_string(), aggregate);
         for (component, suffix) in components.into_iter().zip(&metric_suffixes) {
             values.insert(format!("{}:{suffix}", metric.name()), component.value);
@@ -1248,6 +1382,7 @@ fn score_masked_regression_rows_with_grouping(
     // A target without a value in the external test rows has no score there. The others do.
     let hidden = predictions.origin.partition == PredictionPartition::Test && scored > 0;
     let mut values = BTreeMap::new();
+    let mut undefined = BTreeSet::new();
     for (column, suffix) in suffixes.iter().enumerate() {
         if hidden && !observed(&column) {
             continue;
@@ -1290,11 +1425,15 @@ fn score_masked_regression_rows_with_grouping(
             false,
         )?;
         for metric in metrics {
-            let value = report.metrics[metric.name()];
+            let Some(value) = report.metrics.get(metric.name()).copied() else {
+                undefined.insert(metric.name());
+                continue;
+            };
             values.insert(format!("{}:{suffix}", metric.name()), value);
             *values.entry(metric.name().to_string()).or_insert(0.0) += value / scored as f64;
         }
     }
+    values.retain(|name, _| !undefined.contains(name.as_str()));
     let report = RegressionMetricReport {
         metric_profile: None,
         undefined_metrics: BTreeMap::new(),
@@ -1367,6 +1506,16 @@ pub(crate) fn compute_metric_per_target(
                     .zip(targets)
                     .map(|(p, t)| (p[target_idx], t[target_idx]));
                 classification_metric(metric, pairs, predictions.len())
+            }
+            _ => {
+                let column = |rows: &[&[f64]]| rows.iter().map(|row| row[target_idx]).collect();
+                let (predicted, truth): (Vec<f64>, Vec<f64>) =
+                    (column(predictions), column(targets));
+                let scores = match metric.is_regression() {
+                    true => scores::regression_scores(&truth, &predicted),
+                    false => scores::class_scores(&truth, &predicted, false),
+                };
+                scores.get(metric.name()).copied().unwrap_or(f64::NAN)
             }
         })
         .collect()
@@ -1766,15 +1915,7 @@ pub(crate) fn cross_fold_validation_reports_min_folds(
         let classification = kind.map_or_else(
             || {
                 classification_producers.contains(producer)
-                    || (!metrics.is_empty()
-                        && metrics.iter().all(|metric| {
-                            matches!(
-                                metric,
-                                RegressionMetricKind::Accuracy
-                                    | RegressionMetricKind::BalancedAccuracy
-                                    | RegressionMetricKind::F1
-                            )
-                        }))
+                    || (!metrics.is_empty() && metrics.iter().all(|metric| !metric.is_regression()))
                     || probability_blocks.iter().any(|candidate| {
                         candidate.producer_node == *producer
                             && candidate.producer_port == *producer_port
@@ -1797,9 +1938,9 @@ pub(crate) fn cross_fold_validation_reports_min_folds(
             (reduce_predictions_across_folds(blocks, None, "avg")?, None)
         };
         reports.push(if let Some(probabilities) = probability_average.as_ref() {
-            score_prediction_with_class_probabilities(&average, probabilities, &targets, metrics)?
+            score_prediction_with_class_probabilities(&average, probabilities, &targets, &metrics)?
         } else {
-            score_sample_block(&average, &targets, metrics, binary_targets)?
+            score_sample_block(&average, &targets, &metrics, binary_targets)?
         });
         oof_averages.push(oof_average_block(&average, &targets, probability_average));
     }
@@ -1925,12 +2066,7 @@ pub(crate) fn cross_fold_ensemble_reports(
 ) -> Result<CrossFoldValidation> {
     let test = partition == PredictionPartition::Test;
     let scope = if test { "test" } else { "train" };
-    let default_classification = matches!(
-        selection_metric,
-        RegressionMetricKind::Accuracy
-            | RegressionMetricKind::BalancedAccuracy
-            | RegressionMetricKind::F1
-    );
+    let default_classification = !selection_metric.is_regression();
     let mut by_producer: BTreeMap<(NodeId, Option<String>), Vec<PredictionBlock>> = BTreeMap::new();
     for block in prediction_blocks
         .iter()
@@ -1993,8 +2129,11 @@ pub(crate) fn cross_fold_ensemble_reports(
                 let Some(report) = report else {
                     continue;
                 };
-                // Folds without a defined R2 count equally in this reported ensemble.
-                if selection_metric == RegressionMetricKind::R2 && report.fold_r2_is_undefined() {
+                // With a fold whose score is undefined, the folds count equally in this ensemble.
+                let absent = !report.metrics.contains_key(selection_metric.name());
+                if absent && !selection_metric.is_always_scored()
+                    || selection_metric == RegressionMetricKind::R2 && report.fold_r2_is_undefined()
+                {
                     scores.push(None);
                     continue;
                 }
@@ -2036,12 +2175,11 @@ pub(crate) fn cross_fold_ensemble_reports(
             if !test {
                 average.partition = PredictionPartition::Train;
             }
-            output.reports.push(score_sample_block(
-                &average,
-                &targets,
-                metrics,
-                binary_targets,
-            )?);
+            let mut report = score_sample_block(&average, &targets, &metrics, binary_targets)?;
+            if let Some(probabilities) = &evidence {
+                add_probability_scores(&mut report, probabilities, &targets, &metrics);
+            }
+            output.reports.push(report);
             output
                 .oof_averages
                 .push(oof_average_block(&average, &targets, evidence));

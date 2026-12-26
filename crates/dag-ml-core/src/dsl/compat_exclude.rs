@@ -76,6 +76,19 @@ impl FilterMode {
     }
 }
 
+/// `sample_filter` with `filters` and its options inside, as an `exclude` with them beside it.
+pub(crate) fn listed_filters(
+    step: &serde_json::Map<String, serde_json::Value>,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let mut inside = step["sample_filter"].as_object()?.clone();
+    let filters = inside.shift_remove("filters")?;
+    let mut step = step.clone();
+    step.shift_remove("sample_filter");
+    step.insert("exclude".into(), filters);
+    step.extend(inside);
+    Some(step)
+}
+
 impl CompatDslLowerer {
     pub(crate) fn lower_exclude_step(
         &mut self,

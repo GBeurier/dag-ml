@@ -423,9 +423,6 @@ impl CompatDslLowerer {
         let Some(object) = value.as_object() else {
             return Ok(false);
         };
-        if is_comment_only_object(object) {
-            return Ok(true);
-        }
         if let Some(split) = object.get("split") {
             // Other siblings are splitter parameters; a step keyword is an operator of its own.
             if let Some(key) = object
@@ -563,6 +560,10 @@ impl CompatDslLowerer {
                     )?)]);
                 }
                 if let Some(operator) = object.get("sample_filter") {
+                    if let Some(object) = listed_filters(object) {
+                        let step = self.lower_exclude_step(&object, path)?;
+                        return Ok(vec![PipelineDslStep::Exclude(step)]);
+                    }
                     return Ok(vec![PipelineDslStep::SampleFilter(
                         self.compat_operator_step(
                             Some(object),
@@ -661,13 +662,15 @@ impl CompatDslLowerer {
                 if object.contains_key("branch") {
                     warn_unread_keys(
                         object,
-                        &["branch", "mode", "selector", "metadata"],
+                        &["branch", "mode", "selector", "metadata", "name"],
                         path,
                         "branch",
                     )?;
-                    return Ok(vec![PipelineDslStep::Branch(
-                        self.lower_branch_step(object, path)?,
-                    )]);
+                    let mut step = PipelineDslStep::Branch(self.lower_branch_step(object, path)?);
+                    if let Some(name) = optional_object_field::<String>(object, "name")? {
+                        annotate_named_step(&mut step, &name);
+                    }
+                    return Ok(vec![step]);
                 }
                 if object.contains_key("concat_transform") {
                     warn_unread_keys(
@@ -2220,11 +2223,7 @@ impl CompatDslLowerer {
 
 /// Index of the next value after `index` that is a step.
 pub(crate) fn next_step_index(values: &[serde_json::Value], index: usize) -> Option<usize> {
-    (index + 1..values.len()).find(|next| match &values[*next] {
-        serde_json::Value::Null => false,
-        serde_json::Value::Object(object) => !is_comment_only_object(object),
-        _ => true,
-    })
+    (index + 1..values.len()).find(|next| !values[*next].is_null())
 }
 
 /// Fuse a prediction merge with the model that reads it.
@@ -2380,7 +2379,7 @@ fn check_nested_operator_generators(
     Ok(())
 }
 
-/// A step whose keys have no keyword. An option alone, as `name`, says nothing to do.
+/// A step whose keys have no keyword. An option alone, as `name` or `_comment`, says nothing to do.
 fn unknown_step(object: &serde_json::Map<String, serde_json::Value>, path: &str) -> DagMlError {
     let names = |names: Vec<&str>| {
         let names = names.iter().map(|name| format!("`{name}`"));

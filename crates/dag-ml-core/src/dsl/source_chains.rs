@@ -16,6 +16,10 @@ pub const DSL_SOURCES_METADATA_KEY: &str = "dsl_sources";
 /// `dsl_sources` of the next nodes reads these names.
 pub const DSL_VIEWS_METADATA_KEY: &str = "dsl_views";
 
+/// The name of the array that a join makes of its inputs. For each sample it has two axes, the
+/// inputs and their columns. Absent: the join puts the columns side by side.
+pub const DSL_STACK_METADATA_KEY: &str = "dsl_stack";
+
 /// The branch by source that holds one model for each source, which are all candidates.
 const SOURCE_MODELS_METADATA_KEY: &str = "dsl_source_models";
 
@@ -26,8 +30,31 @@ const MODELS: &str =
 const PLAIN_MERGE: &str = "the merge after a branch by source joins every source and nothing else; write {\"merge\": \"concat\"}";
 const JOINED: &str = "the sources are joined before this branch; put the branch before the merge";
 const STEPS: &str = "a list of a branch by source holds X transforms, or X transforms and one model; put this step before the branch or after its merge";
-const PARTIAL: &str =
-    "a merge of sources joins every source; write {\"merge\": {\"sources\": \"concat\"}}";
+const FORMS: &str = "write \"concat\" for the columns side by side, \"stack\" for an array of sources x columns, \"dict\" for an operator that reads each source by its name, or a list of sources";
+const APART: &str =
+    "the sources are joined before this merge; put it just after the steps of the sources";
+
+/// What a merge of sources gives to the next steps.
+struct SourceMerge {
+    /// The positions of the chosen sources, in the written order. None: every source.
+    chosen: Option<Vec<usize>>,
+    /// The name of the array of a stack.
+    stack: Option<String>,
+}
+
+impl SourceMerge {
+    fn is_plain(&self) -> bool {
+        self.chosen.is_none() && self.stack.is_none()
+    }
+
+    /// Whether the merge keeps this source.
+    fn position(&self, source: usize) -> Option<usize> {
+        match &self.chosen {
+            Some(chosen) => chosen.iter().position(|other| *other == source),
+            None => Some(source),
+        }
+    }
+}
 
 /// One list of steps for one source, by its position.
 type SourceList = (usize, Vec<PipelineDslStep>);
@@ -149,7 +176,14 @@ impl<'a> SourceChains<'a> {
                     }
                 }
                 PipelineDslStep::Merge(merge) if merge.merge_mode == "sources" && !after_branch => {
-                    self.whole_merge(merge, &path)?;
+                    let read = self.source_merge(merge, &path)?;
+                    if !read.is_plain() {
+                        if alone.is_empty() {
+                            return Err(refuse(&path, "sources", APART));
+                        }
+                        let chains = self.read(alone);
+                        out.extend(self.join_merged(chains, &read, &path)?);
+                    }
                     alone.clear();
                     continue;
                 }
@@ -375,10 +409,10 @@ impl<'a> SourceChains<'a> {
                     if joins_features(merge)
                         && merge.output_as != PipelineDslMergeOutput::Predictions =>
                 {
-                    if !ends {
+                    let read = self.source_merge(merge, path)?;
+                    if !ends || read.chosen.is_some() || read.stack.is_some() {
                         return refused(AFTER_MODELS);
                     }
-                    self.whole_merge(merge, path)?;
                     (true, true)
                 }
                 // The mean of the only model is this model.
@@ -402,7 +436,8 @@ impl<'a> SourceChains<'a> {
                 let mut own = own.cloned().collect::<Vec<_>>();
                 let mut first = Vec::new();
                 if own.len() > 1 {
-                    let id = NodeId::new(format!("join:{path}.{}", self.suffixes[source]))?;
+                    let id = format!("join:{}.{}", place(path), self.suffixes[source]);
+                    let id = NodeId::new(id)?;
                     let read = self.read(&own).into_iter().map(|chain| (chain, None));
                     first.push(self.join_stage(id, read.collect(), &BTreeMap::new())?);
                 }
@@ -436,7 +471,7 @@ impl<'a> SourceChains<'a> {
         if merge.include_original_data || merge.metadata.contains_key("feature_branches") {
             return refused(PLAIN_MERGE);
         }
-        self.whole_merge(merge, path)?;
+        let read = self.source_merge(merge, path)?;
         if !chains.iter().all(|(_, steps)| is_x_chain(steps)) {
             return refused(STEPS);
         }
@@ -450,8 +485,42 @@ impl<'a> SourceChains<'a> {
             };
             lists.extend(self.expand(own, steps));
         }
-        out.extend(self.join(lists, None)?);
+        if read.is_plain() {
+            out.extend(self.join(lists, None)?);
+        } else if whole {
+            return Err(refuse(path, "sources", APART));
+        } else {
+            out.extend(self.join_merged(lists, &read, path)?);
+        }
         Ok(true)
+    }
+
+    /// The join of the sources that `merge` keeps, in its order and its form.
+    fn join_merged(
+        &self,
+        mut chains: Vec<Chain>,
+        merge: &SourceMerge,
+        path: &str,
+    ) -> Result<Vec<PipelineDslStep>> {
+        chains.retain(|chain| merge.position(chain.stream.source).is_some());
+        chains.sort_by_key(|chain| merge.position(chain.stream.source));
+        let read = chains.iter().map(|chain| chain.stream.clone());
+        let read = read.collect::<Vec<_>>();
+        let mut joined = self.join(chains, None)?;
+        if joined.is_empty() {
+            let id = NodeId::new(format!("join:{}", place(path)))?;
+            let read = self.read(&read).into_iter().map(|chain| (chain, None));
+            joined.push(self.join_stage(id, read.collect(), &BTreeMap::new())?);
+        }
+        if let Some(name) = &merge.stack {
+            match joined.last_mut() {
+                Some(PipelineDslStep::ConcatTransform(join)) if join.branches.len() > 1 => {
+                    mark(&mut join.metadata, DSL_STACK_METADATA_KEY, &[name]);
+                }
+                _ => return Err(refuse(path, "sources", "a stack needs two sources or more")),
+            }
+        }
+        Ok(joined)
     }
 
     /// One join of the sources and views after each transform list or `concat_transform` of
@@ -582,30 +651,82 @@ impl<'a> SourceChains<'a> {
         ))
     }
 
-    /// The declared sources of a merge are all of them, in the order of the dataset.
-    fn whole_merge(&self, merge: &PipelineDslMergeStep, path: &str) -> Result<()> {
+    /// The sources and the form that a merge of sources declares.
+    fn source_merge(&self, merge: &PipelineDslMergeStep, path: &str) -> Result<SourceMerge> {
+        let mut read = SourceMerge {
+            chosen: None,
+            stack: None,
+        };
         let declared = merge.metadata.get("dsl_compat_merge");
         let Some(sources) = declared.and_then(|declared| declared.get("sources")) else {
-            return Ok(());
+            return Ok(read);
         };
-        let whole = |sources: &serde_json::Value| {
-            sources == "all" || sources == &serde_json::json!(self.names)
-        };
-        let accepted = match sources {
+        let refused = |key: &str, detail: &str| Err(refuse(path, key, detail));
+        let (mut form, mut chosen, mut name) = (None, None, "merged");
+        match sources {
             serde_json::Value::Object(options) => {
-                let read = ["strategy", "sources", MISSING_SOURCES];
-                refuse_unread_keys(options, &read, path, "merge")?;
-                options
-                    .get("strategy")
-                    .is_none_or(|strategy| strategy == "concat")
-                    && options.get("sources").is_none_or(whole)
+                let labels = ["output_name", "preserve_source_info", "on_incompatible"];
+                let keys = ["strategy", "sources", MISSING_SOURCES, "weights"];
+                let keys = Vec::from_iter(keys.into_iter().chain(labels));
+                refuse_unread_keys(options, &keys, path, "merge")?;
+                if options.contains_key("weights") {
+                    return refused("weights", "a merge of sources has no weights: write a step that multiplies the columns in the list of a source of the branch, or `source_weights` of a multimodal model");
+                }
+                if options.get(labels[1]).is_some_and(|keeps| keeps != true) {
+                    return refused(labels[1], "the joined sources always keep their names");
+                }
+                if options.get(labels[2]).is_some_and(|way| way != "error") {
+                    return refused(labels[2], "sources of several widths have no stack: write the strategy \"concat\", or give them one width in a branch by source");
+                }
+                form = options.get("strategy");
+                chosen = options.get("sources");
+                name = options
+                    .get(labels[0])
+                    .and_then(|name| name.as_str())
+                    .unwrap_or(name);
             }
-            sources => sources == "concat" || sources == true || whole(sources),
-        };
-        if accepted {
-            return Ok(());
+            serde_json::Value::Array(_) => chosen = Some(sources),
+            sources if sources == "all" || sources == true => {}
+            sources => form = Some(sources),
         }
-        Err(refuse(path, "sources", PARTIAL))
+        match form.map(|form| form.as_str()) {
+            None | Some(Some("concat" | "dict")) => {}
+            Some(Some("stack")) => read.stack = Some(name.to_string()),
+            Some(_) => return refused("sources", FORMS),
+        }
+        let Some(serde_json::Value::Array(chosen)) = chosen.filter(|chosen| *chosen != "all")
+        else {
+            let known = chosen.is_none_or(|chosen| chosen == "all");
+            return if known {
+                Ok(read)
+            } else {
+                refused("sources", FORMS)
+            };
+        };
+        let mut found: Vec<usize> = Vec::new();
+        for source in chosen {
+            let position = match source {
+                serde_json::Value::String(name) => {
+                    self.names.iter().position(|other| other == name)
+                }
+                source => source.as_u64().map(|at| at as usize),
+            };
+            match position.filter(|at| *at < self.names.len() && !found.contains(at)) {
+                Some(position) => found.push(position),
+                None => {
+                    let names = self.names.join("`, `");
+                    let detail = format!("{source} is no source of the dataset, or is there twice; the sources are `{names}`");
+                    return refused("sources", &detail);
+                }
+            }
+        }
+        if found.is_empty() {
+            return refused("sources", "the list of sources is empty");
+        }
+        if !found.iter().copied().eq(0..self.names.len()) {
+            read.chosen = Some(found);
+        }
+        Ok(read)
     }
 }
 
@@ -743,6 +864,11 @@ fn is_x_chain(steps: &[PipelineDslStep]) -> bool {
 
 fn ends_in_model(steps: &[PipelineDslStep]) -> bool {
     steps.iter().any(step_has_prediction)
+}
+
+/// The place of a step, in the characters of a node ID.
+fn place(path: &str) -> String {
+    path.replace('[', ".").replace(']', "")
 }
 
 fn joins_features(merge: &PipelineDslMergeStep) -> bool {

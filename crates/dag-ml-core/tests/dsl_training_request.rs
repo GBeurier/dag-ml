@@ -4699,6 +4699,9 @@ fn several_filters_of_an_exclude_are_one_node() {
         assert_eq!(seen.len(), 2);
         assert!(seen[1].0.ends_with("steps[0].exclude[1]"), "{}", seen[1].0);
     }
+    let inside = r#""sample_filter": {"filters": ["toy:tall", "toy:short"], "mode": "all"}"#;
+    let beside = r#""exclude": ["toy:tall", "toy:short"], "mode": "all""#;
+    assert_eq!(nodes(inside).unwrap().0, nodes(beside).unwrap().0);
     // One filter in a list, or beside a mode, is the filter alone.
     let alone = nodes(r#""exclude": "toy:tall""#).unwrap().0;
     for one in [
@@ -5124,7 +5127,7 @@ fn a_tag_with_a_branch_by_tag_is_the_same_request() {
         r#"{"tag": "toy:tall", "tag_name": "height"}"#,
     ] {
         let branch = format!(
-            r#"{tag}, {{"_comment": "routes"}}, {{"branch": {{"by_tag": "height",
+            r#"{tag}, {{"branch": {{"by_tag": "height",
                 "values": {{"high": true, "low": false}}, "steps": {CHAINS}}}}}"#
         );
         assert_eq!(id(&row_recipe(&branch, r#""concat""#)), expected, "{tag}");
@@ -5541,7 +5544,12 @@ fn a_branch_by_metadata_that_cannot_place_every_row_is_refused() {
         ),
         (with(r#""values": ["B"]"#), merge, "`values`"),
         (with(r#""names": ["B"]"#), merge, "`names`"),
-        (with(r#""min_samples": 3"#), merge, "`min_samples`"),
+        (with(r#""min_samples": "x""#), merge, "is a number of rows"),
+        (
+            with(r#""min_samples": 30"#),
+            merge,
+            "`min_samples` asks for 30",
+        ),
         (by_site("[]"), merge, "one or more X transforms"),
         (by_site("{}"), merge, "only duplication branches"),
         (
@@ -5801,7 +5809,7 @@ fn group_models_that_cannot_run_are_refused() {
         (
             format!(
                 "{}, {merge}",
-                one.replace(r#""steps""#, r#""min_samples": 3, "steps""#)
+                one.replace(r#""steps""#, r#""min_samples": 30, "steps""#)
             ),
             "`min_samples`",
         ),
@@ -6202,6 +6210,22 @@ fn a_residual_model_keeps_the_groups_together_in_its_inner_folds() {
 }
 
 #[test]
+fn the_training_parameters_of_a_learner_have_three_places() {
+    let inside = residual_step(r#", "train_params": {"alpha": 9.0}"#);
+    let beside = residual_step("").replacen('{', r#"{"train_params": {"alpha": 9.0}, "#, 1);
+    let learner = r#"{"class": "toy:ridge", "params": {"feature": 1, "alpha": 0.1}}"#;
+    let wrapped = format!(r#"{{"model": {learner}, "train_params": {{"alpha": 9.0}}}}"#);
+    let wrapped = residual_step("").replace(learner, &wrapped);
+    let nearest = wrapped.replacen('{', r#"{"train_params": {"alpha": 2.0}, "#, 1);
+    let graph = |step: &str| compile_residual(&format!("[{step}]")).unwrap().graph;
+    let expected = graph(&inside);
+    assert_ne!(expected, graph(&residual_step("")));
+    for step in [beside, wrapped, nearest] {
+        assert_eq!(graph(&step), expected, "{step}");
+    }
+}
+
+#[test]
 fn a_residual_step_that_cannot_run_is_refused() {
     let ridge = r#"{"class": "toy:ridge"}"#;
     let step = residual_step("");
@@ -6403,6 +6427,7 @@ fn binary_is_the_ternary_sampler_of_methods() {
     };
     for text in [
         r#"{"sampler": "binary", "space": {"model.alpha": [0.1, 2.0]}}"#,
+        r#"{"sampler": "Binary", "space": {"model.alpha": [0.1, 2.0]}}"#,
         r#"{"phases": [{"n_trials": 2, "sampler": "binary"}], "space": {"model.alpha": [0.1, 2.0]}}"#,
     ] {
         assert_eq!(sampler(text).unwrap(), HpoSampler::Ternary);
@@ -6486,7 +6511,7 @@ fn a_tuning_that_cannot_run_is_refused_at_the_recipe() {
         ),
         (
             &format!(r#""pruner":"best",{space}"#),
-            "unknown variant `best`",
+            "`n4m` has no `best`; write one of none, median, successive_halving",
         ),
         (
             &format!(r#""direction":"minimize","metric":"r2",{space}"#),
@@ -6494,7 +6519,7 @@ fn a_tuning_that_cannot_run_is_refused_at_the_recipe() {
         ),
         (
             &format!(r#""metric":"speed",{space}"#),
-            "unknown selection metric",
+            "unknown metric `speed`; the metrics are mse, rmse",
         ),
     ] {
         let result = compile_search(&searching(MODELS, tuning), &facts());
@@ -7418,7 +7443,7 @@ fn a_search_in_each_fold_that_cannot_run_is_refused_before_any_fit() {
         ),
         (
             format!(r#""engine": "n4m", "sampler": "best", {space}"#),
-            "`sampler`: unknown variant `best`",
+            "`sampler`: `n4m` has no `best`; write one of auto, grid, binary, tpe, random",
         ),
         (
             format!(r#""engine": "n4m", "train_params": {{"alpha": [1.0]}}, {space}"#),
@@ -7991,6 +8016,8 @@ fn the_trials_and_the_final_model_can_have_their_own_parameters() {
         for (trial, alpha) in search.trials.iter().zip([0.1, 2.0]) {
             let score = expected_trial(&config(false, 0, alpha), &folds);
             assert_close(trial.score.unwrap(), score);
+            // The record of a trial has all that it used.
+            assert_eq!(json!(trial.params), json!({"alpha": alpha, "feature": 0}));
         }
         if let Some(fold) = outer.get(index) {
             let alpha = search.params["alpha"].as_f64().unwrap();

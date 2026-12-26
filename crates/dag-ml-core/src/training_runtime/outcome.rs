@@ -70,10 +70,11 @@ impl TrainingOutcome {
                     .for_output(&predictions.producer_node, &predictions.producer_port)
                     .0
             } else {
-                SCORE_METRICS
+                let further = kinds.further.iter();
+                SCORE_METRICS.iter().chain(further).copied().collect()
             };
             let rescored =
-                crate::metrics::score_aggregate_block(predictions, targets, metrics, binary)?;
+                crate::metrics::score_aggregate_block(predictions, targets, &metrics, binary)?;
             if !training_metric_maps_match(&rescored, report, kinds) {
                 return contract_error(
                     "training outcome CV ensemble values disagree with score report",
@@ -139,7 +140,9 @@ impl TrainingOutcome {
                 }
             })
             .collect::<Vec<_>>();
-        let mut kinds = crate::runtime::training_score_kinds(graph, &outputs);
+        let selected = self.score_set.selection_metric.as_deref();
+        let mut kinds = crate::runtime::training_score_kinds(graph, &outputs)
+            .selecting(selected.and_then(RegressionMetricKind::from_name));
         kinds.bind_classification_report(graph)?;
         // A stacked classifier's base models are absent from the public output
         // bindings. Recover their metric family from the same signed operator or
@@ -251,10 +254,11 @@ impl TrainingOutcome {
                     .for_output(&predictions.producer_node, &predictions.producer_port)
                     .0
             } else {
-                SCORE_METRICS
+                let further = kinds.further.iter();
+                SCORE_METRICS.iter().chain(further).copied().collect()
             };
             let rescored =
-                crate::metrics::score_aggregate_block(predictions, targets, metrics, binary)?;
+                crate::metrics::score_aggregate_block(predictions, targets, &metrics, binary)?;
             if !training_metric_maps_match(&rescored, report, kinds) {
                 return contract_error(
                     "training outcome OOF average values disagree with selected score report",

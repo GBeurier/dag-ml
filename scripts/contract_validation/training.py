@@ -12,6 +12,7 @@ from typing import Any
 from referencing import Registry
 
 from .common import (
+    SELECTION_METRICS,
     ContractError,
     dagml_tcv1_sha256,
     expect_contract_error,
@@ -1860,22 +1861,9 @@ def validate_training_outcome(value: Any, label: str) -> dict[str, Any]:
         and score_set.get("selection_metric") == decision["metric_name"],
         f"{label} SELECT decision metadata is inconsistent with selected output",
     )
-    supported_metric = {
-        "regression_point": {
-            ("mse", "minimize"),
-            ("rmse", "minimize"),
-            ("mae", "minimize"),
-            ("r2", "maximize"),
-        },
-        "class_label": {
-            ("accuracy", "maximize"),
-            ("balanced_accuracy", "maximize"),
-            ("f1", "maximize"),
-        },
-    }
     require(
         (decision["metric_name"], decision["objective"])
-        in supported_metric.get(selection_binding["prediction_kind"], set()),
+        in SELECTION_METRICS.get(selection_binding["prediction_kind"], set()),
         f"{label} selection metric is incompatible with prediction kind",
     )
     average_reports: dict[str, dict[str, Any]] = {}

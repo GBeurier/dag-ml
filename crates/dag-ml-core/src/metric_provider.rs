@@ -498,15 +498,8 @@ pub fn builtin_metric_reference(metric: RegressionMetricKind) -> Result<MetricRe
 
 pub fn builtin_metric_registry() -> Result<MetricProviderRegistry> {
     let mut registry = MetricProviderRegistry::default();
-    for metric in [
-        RegressionMetricKind::Mse,
-        RegressionMetricKind::Rmse,
-        RegressionMetricKind::Mae,
-        RegressionMetricKind::R2,
-        RegressionMetricKind::Accuracy,
-        RegressionMetricKind::BalancedAccuracy,
-        RegressionMetricKind::F1,
-    ] {
+    let metrics = RegressionMetricKind::ALL.into_iter();
+    for metric in metrics.filter(|metric| !metric.needs_probabilities()) {
         let reference = builtin_metric_reference(metric)?;
         registry.register_entry(
             reference.implementation,
@@ -516,16 +509,20 @@ pub fn builtin_metric_registry() -> Result<MetricProviderRegistry> {
     Ok(registry)
 }
 
-/// Score with a built-in metric. The task and its result end here: no signature.
+/// Score with a built-in metric. The task and its result end here: no signature. `None` when
+/// the metric has no value for these rows, for example the correlation of a constant.
 pub(crate) fn evaluate_builtin_metric(
     metric: RegressionMetricKind,
     task: &MetricEvaluationTask,
-) -> Result<(f64, Vec<MetricEvaluationValue>)> {
+) -> Result<Option<(f64, Vec<MetricEvaluationValue>)>> {
     task.validate_fields()?;
     let values = BuiltinMetricProvider { metric }.evaluate_values(task)?;
+    if !metric.is_always_scored() && values.iter().any(|value| !value.value.is_finite()) {
+        return Ok(None);
+    }
     let result = MetricEvaluationResult::unvalidated_for_task(task, values);
     validate_result_coverage(&result, task)?;
-    Ok((result.reduce(task)?, result.values))
+    Ok(Some((result.reduce(task)?, result.values)))
 }
 
 struct BuiltinMetricProvider {
