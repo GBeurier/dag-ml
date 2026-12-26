@@ -127,6 +127,8 @@ comment | step option | supported | A remark. It changes nothing.
 description | step option | supported | A remark. It changes nothing.
 group_by | split option | supported | The metadata columns whose groups stay in one part of each fold.
 group | split option | alias | Same as `group_by`.
+group_features | split option | supported | For a splitter that reads no groups: the spectrum of a group is the `mean` of its rows (default), their `median` or the `first` row.
+group_target | split option | supported | The target of a group is the `mean` of its rows (default for numbers), their `mode` (the most frequent value, default for classes) or the `first` one.
 split_params | split option | supported | The parameters of the splitter. They can also stand beside `split` or in `params`.
 ignore_repetition | split option | supported | It has no effect: the rows of one sample always stay in one part of each fold.
 preprocessing_spec | auto_transfer_preproc option | supported | The steps to compare, as a list or as generators.
@@ -155,7 +157,8 @@ by_metadata | branch option | supported | One list of steps for each group of a 
 values | by_metadata option | supported | The name of each group, and the values of the column that it joins. The rows with another value take no part.
 min_samples | by_metadata option | supported | The training rows that a group needs. The rows of a smaller group take no part.
 by_source | branch option | supported | One list of steps for each data source.
-missing_source_policy | branch option | supported | With `by_source`: what a source gives for the samples that it lacks, as in a merge.
+missing_source_policy | branch option | supported | With `by_source`: what a source gives for the samples that it lacks, as in a merge. A model of a source learns from the samples that have it, and its prediction for the others is 0 beside such a column.
+target_policy | branch option | supported | With `by_source`: `complete`, the rule of every model. For targets that lack values, run the recipe once for each target.
 sources | merge option | supported | Join the data sources before the next step. `concat` puts their columns side by side, `stack` makes an array of sources x columns for a network or another operator that reads it, `dict` keeps each source under its name for an operator that reads them apart. A list chooses the sources. An object has `strategy`, `sources` and `output_name`.
 missing_source_policy | sources option | supported | What a source gives for the samples that it lacks: `error` (default) refuses them, `zero_with_indicator` gives 0 and adds one column for each source, which says the samples that it has.
 base | residual option | supported | The first model.
@@ -206,7 +209,7 @@ _preset_ | generator option | supported | The name of a stored part of a recipe,
 #[cfg(test)]
 mod tests {
     use super::super::compat_augmentation::augmentation_option_names;
-    use super::super::split_groups::{GROUP_KEYS, IGNORE_REPETITION};
+    use super::super::split_groups::{GROUP_KEYS, GROUP_VALUE_KEYS, IGNORE_REPETITION};
     use super::*;
 
     fn names(place: &str) -> BTreeSet<&'static str> {
@@ -242,7 +245,8 @@ mod tests {
         .concat();
         assert_eq!(names("step option"), set(&options));
         assert_eq!(names("residual option"), set(&RESIDUAL_KEYS));
-        let split = [&GROUP_KEYS[..], &[IGNORE_REPETITION, "split_params"]].concat();
+        let own = [IGNORE_REPETITION, "split_params"];
+        let split = [&GROUP_KEYS[..], &GROUP_VALUE_KEYS, &own].concat();
         assert_eq!(names("split option"), set(&split));
         let augmentation = augmentation_option_names();
         assert_eq!(names("sample_augmentation option"), set(&augmentation));

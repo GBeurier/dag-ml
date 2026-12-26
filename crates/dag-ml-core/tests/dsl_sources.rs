@@ -606,3 +606,43 @@ fn a_recipe_says_what_a_missing_source_gives() {
     let error = refusal(both, &["nir", "mir"]);
     assert!(error.contains("keep one of them"), "{error}");
 }
+
+/// Each first model of a stack is marked with its source, and the graph signs the samples of each
+/// source. The mean of the models has no place for a missing prediction.
+#[test]
+fn a_stack_signs_the_samples_that_each_source_lacks() {
+    let compile = |after: Value, steps: Value| {
+        let branch = json!({"branch": {"by_source": true, "steps": steps, "missing_source_policy": "zero_with_indicator"}});
+        let mut all = vec![branch];
+        all.extend(after.as_array().unwrap().iter().cloned());
+        let recipe = json!({"schema": "dag-ml.pipeline-dsl.v1", "dsl": all});
+        let recipe = DslTrainingRecipe::from_json(&recipe.to_string()).unwrap();
+        let mut facts = facts(&["nir", "mir"]);
+        facts.presence_columns = true;
+        let lacking = facts.relations.records[1].sample_id.clone();
+        facts.absent_samples = [("mir".to_string(), [lacking].into())].into();
+        compile_training_request(&recipe, &manifests(), &facts)
+    };
+    let each = json!({"nir": [SCALE, ridge()], "mir": [ridge()]});
+    let stack = json!([{"merge": "predictions"}, ridge()]);
+    let graph = compile(stack.clone(), each.clone()).unwrap().graph;
+    let presence = &graph.metadata["prediction_availability"]["source_presence"];
+    assert_eq!(presence["mir"][0], json!(true));
+    assert_eq!(presence["mir"][1], json!(false));
+    assert!(presence["nir"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|has| has == true));
+    let marks = |key: &str| {
+        let marks = graph.nodes.iter().filter_map(|node| node.metadata.get(key));
+        marks.cloned().collect::<Vec<_>>()
+    };
+    let mut sources = marks("prediction_availability_source");
+    sources.sort_by_key(|name| name.to_string());
+    assert_eq!(sources, [json!("mir"), json!("nir")]);
+    assert_eq!(marks("prediction_availability_meta"), [json!(true)]);
+
+    let mean = compile(json!([{"merge": "mean"}]), each).unwrap().graph;
+    assert!(!mean.metadata.contains_key("prediction_availability"));
+}

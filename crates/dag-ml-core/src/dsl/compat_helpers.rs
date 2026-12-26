@@ -181,6 +181,8 @@ pub(crate) const MISSING_SOURCES: &str = "missing_source_policy";
 /// Its value that fills their cells with 0 and adds one column for each source, which is 1 for
 /// the samples that it has.
 pub(crate) const ZERO_WITH_INDICATOR: &str = "zero_with_indicator";
+/// Beside `by_source`: a model learns from the samples that have a value in each target.
+pub(crate) const TARGET_POLICY: &str = "target_policy";
 /// The step of a recipe that puts the repetitions of a sample side by side, with its options.
 /// The host applies it to its data before it gives the facts of the training, which name it in
 /// `repetition_step`. The compiler checks its place.
@@ -209,6 +211,7 @@ pub(crate) fn is_reserved_branch_name(name: &str) -> bool {
                 | "by_filter"
                 | "by_source"
                 | MISSING_SOURCES
+                | TARGET_POLICY
                 | "parallel"
                 | "n_jobs"
         )
@@ -1512,11 +1515,19 @@ fn compat_prediction_selector(
         path,
         "a prediction selector",
     )?;
+    // A model that reads the branches can stand between them and this merge.
+    let last = before.iter().rev();
+    let last = last.map_while(|step| match step {
+        PipelineDslStep::MergeModel(_) => Some(None),
+        PipelineDslStep::Branch(branch) => Some(Some(branch)),
+        _ => None,
+    });
+    let named = branch.or_else(|| last.flatten().next());
     let branch_id = object
         .get("branch")
-        .map(|reference| compat_merge_branch(reference, branch, path))
+        .map(|reference| compat_merge_branch(reference, named, path))
         .transpose()?;
-    let body = |id: &String| branch?.branches.iter().find(|body| &body.id == id);
+    let body = |id: &String| named?.branches.iter().find(|body| &body.id == id);
     let models = match branch_id.as_ref().and_then(body) {
         Some(body) => &body.steps,
         None if branch.is_some() => &before[before.len() - 1..],

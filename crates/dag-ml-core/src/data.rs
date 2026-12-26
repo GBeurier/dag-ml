@@ -2493,6 +2493,15 @@ impl RuntimeDataProvider for ExplicitPhaseDataProvider {
         self.inner.cv_test_cohort(binding)
     }
 
+    fn source_presence(
+        &self,
+        binding: &DataBinding,
+        phase: Phase,
+        source: &str,
+    ) -> Result<Option<Vec<(SampleId, bool)>>> {
+        self.inner.source_presence(binding, phase, source)
+    }
+
     fn refit_sample_ids(&self, binding: &DataBinding) -> Result<Option<Vec<SampleId>>> {
         let key = data_binding_requirement_key(&binding.node_id, &binding.input_name);
         if let Some(reference) = self.references.get(&key) {
