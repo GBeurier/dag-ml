@@ -17,6 +17,8 @@ const TRANSFER_STEP: &str = "auto_transfer_preproc";
 pub struct DslHostNeeds {
     /// The first step with a `split`. Its text can be a file of folds.
     pub split: Option<serde_json::Value>,
+    /// A step makes the folds, also one inside a choice or a branch.
+    pub splits: bool,
     /// The first step on the target, with its operator. A step that learns nothing, such as
     /// a cut at written points, can change the target before the run.
     pub target: Option<(serde_json::Value, serde_json::Value)>,
@@ -134,6 +136,7 @@ impl DslTrainingRecipe {
         let mut scopes = scopes.flat_map(|split| written(split, "refit_scope"));
         Ok(DslHostNeeds {
             split: first("split").cloned(),
+            splits: !written(&dsl, "split").is_empty(),
             target,
             reads_target_source: !written(&dsl, "target_source").is_empty(),
             transfer: transfer_step(recipe_steps(&dsl))?.map(|(_, step)| step),

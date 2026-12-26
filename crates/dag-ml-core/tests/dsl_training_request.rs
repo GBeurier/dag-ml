@@ -1277,7 +1277,17 @@ fn the_steps_that_the_host_applied_have_no_node() {
     let needs = written.host_needs().unwrap();
     assert_eq!(needs.split, Some(split.clone()));
     assert_eq!(needs.target, Some((cut.clone(), json!("toy:cut"))));
-    assert!(!needs.searches && !needs.seeded && !needs.stacks);
+    assert!(needs.splits && !needs.searches && !needs.seeded && !needs.stacks);
+    let chosen = json!([{"_or_": [split, {"split": "other.csv"}]}, ridge]);
+    let chosen = recipe(&chosen.to_string(), r#""seed":null"#);
+    let needs = chosen.host_needs().unwrap();
+    assert!(needs.splits && needs.split.is_none());
+    assert!(
+        !recipe(&json!([ridge]).to_string(), r#""seed":null"#)
+            .host_needs()
+            .unwrap()
+            .splits
+    );
     let mut facts = declaring(&[
         (&[0, 1, 2, 3], &[4, 5, 6, 7]),
         (&[4, 5, 6, 7], &[0, 1, 2, 3]),

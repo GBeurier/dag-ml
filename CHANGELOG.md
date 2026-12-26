@@ -12,7 +12,8 @@ rows of one sample, origin or group on the same side.
 
 `DslHostNeeds::transfer` holds the options of `auto_transfer_preproc` and the steps before
 it. The host chooses the steps, and `DslTrainingRecipe::with_transfer_steps` writes them in
-its place.
+its place. `DslHostNeeds::splits` says whether a step of the recipe makes the folds, also one
+inside a choice or a branch.
 
 ### Charts of a recipe
 
