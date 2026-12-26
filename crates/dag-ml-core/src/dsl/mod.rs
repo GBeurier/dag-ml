@@ -49,6 +49,7 @@ mod keywords;
 mod refit_params;
 mod source_chains;
 mod split_groups;
+mod training_finals;
 mod training_params;
 mod training_refit;
 mod training_request;

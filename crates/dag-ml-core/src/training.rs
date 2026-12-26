@@ -1177,8 +1177,10 @@ pub const GROUP_MODELS_METADATA_KEY: &str = "group_models";
 /// models of the branches. It fits nothing.
 pub fn joins_models(node: &NodeSpec) -> bool {
     let is = |key: &str, value: &str| node.metadata.get(key).is_some_and(|found| found == value);
+    let averages = |mode| is("merge_mode", mode);
     node.metadata.contains_key(GROUP_MODELS_METADATA_KEY)
-        || (is("merge_mode", "fusion") && is("refit_prediction_partition", "final_and_test"))
+        || ((averages("fusion") || averages(crate::dsl::FUSION_PROBA_MEAN_LABEL))
+            && is("refit_prediction_partition", "final_and_test"))
 }
 
 /// A model, or the node that ends a residual model, an average or the models of

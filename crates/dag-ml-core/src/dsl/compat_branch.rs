@@ -12,7 +12,7 @@ pub const ROW_MARK_FLAGGED: &str = "flagged";
 
 type Object = serde_json::Map<String, serde_json::Value>;
 
-const GROUP_MODEL_HINT: &str = "; for one model in each group, write one list with one model at its end and {\"merge\": \"concat\"} as the last step of the recipe";
+const GROUP_MODEL_HINT: &str = "; for one model in each group, write one model at the end of each list, and the branch or {\"merge\": \"concat\"} as the last step of the recipe";
 
 impl CompatDslLowerer {
     /// Lower a row branch to the tag node of its filter, one branch for each mark
@@ -112,8 +112,8 @@ impl CompatDslLowerer {
 
     /// One list of steps is a template: the training request makes one branch of it
     /// for each group of the training rows. An object names the groups. A model at the
-    /// end of the list is one model for each group, and the join of their predictions
-    /// ends the recipe.
+    /// end of each list is one model for each group, and the join of their predictions
+    /// ends the recipe, written or not.
     fn lower_metadata_branch(
         &mut self,
         values: &[serde_json::Value],
@@ -128,12 +128,14 @@ impl CompatDslLowerer {
         }
         let at = format!("{at}.branch");
         refuse_unread_keys(branch, &["by_metadata", "steps"], &at, "by_metadata")?;
-        let merge = next_step_index(values, index)
-            .filter(|next| joins_rows(&values[*next]))
-            .ok_or_else(|| {
-                DagMlError::GraphValidation(format!("{at}: a branch by metadata needs {{\"merge\": \"features\"}} or {{\"merge\": \"concat\"}} just after it, then one model. With one model for each group, {{\"merge\": \"concat\"}} is the last step"))
-            })?;
-        let ends = values[merge]["merge"] == "concat" && next_step_index(values, merge).is_none();
+        let next = next_step_index(values, index);
+        let merge = next.unwrap_or(index);
+        if next.is_some_and(|next| !joins_rows(&values[next])) {
+            return Err(DagMlError::GraphValidation(format!("{at}: a branch by metadata needs {{\"merge\": \"features\"}} or {{\"merge\": \"concat\"}} just after it, then one model. With one model for each group, the branch or {{\"merge\": \"concat\"}} is the last step")));
+        }
+        let ends = next.is_none_or(|merge| {
+            values[merge]["merge"] == "concat" && next_step_index(values, merge).is_none()
+        });
         let id = sanitize_branch_id(column, 0);
         let chain = |id, selector, steps| PipelineDslBranch {
             id,
@@ -157,7 +159,7 @@ impl CompatDslLowerer {
             for (name, suffix) in names.iter().zip(fanout_value_suffixes(&names)?) {
                 let key = name.as_str().unwrap_or_default();
                 let at = format!("{at}.steps.{key}");
-                let steps = self.lower_row_chain(&chains[key], &at, Some(false))?;
+                let steps = self.lower_row_chain(&chains[key], &at, Some(ends))?;
                 let selector =
                     branch_selector_for_value(BranchViewMode::ByMetadata, Some(column), name);
                 let id = format!("{id}__{suffix}");
@@ -232,12 +234,10 @@ impl CompatDslLowerer {
         let joined = if models { "predictions" } else { "features" };
         let concat = [("merge", "concat"), ("output_as", joined)];
         let concat = Object::from_iter(concat.map(|(key, value)| (key.to_string(), value.into())));
-        let join = compat_merge(&concat, Some(&branch), true, path)?;
+        let branch = PipelineDslStep::Branch(branch);
+        let join = compat_merge(&concat, std::slice::from_ref(&branch), true, path)?;
         let join = self.lower_merge_step(&concat, join, path)?;
-        Ok([
-            PipelineDslStep::Branch(branch),
-            PipelineDslStep::Merge(join),
-        ])
+        Ok([branch, PipelineDslStep::Merge(join)])
     }
 
     /// `group` is for a branch by metadata: whether the join of its chains ends the

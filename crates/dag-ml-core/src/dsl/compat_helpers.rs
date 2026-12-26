@@ -329,10 +329,30 @@ pub(crate) fn warn_unread_keys(
             ));
         }
     }
-    for (key, _) in unread_keys(object, consumed) {
-        emit_compat_dsl_warning(path, key, "the key has no effect");
+    for (key, value) in unread_keys(object, consumed) {
+        if let Some(effect) = effect_of_unread(object, key, value) {
+            emit_compat_dsl_warning(path, key, effect);
+        }
     }
     Ok(())
+}
+/// What the user must know about a key that no step reads. `None` for an option that asks for
+/// what runs anyway: a step learns from training rows only, `exclude` removes rows from the
+/// fits and not from the predictions, and the copies of rows come after it.
+fn effect_of_unread(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    value: &serde_json::Value,
+) -> Option<&'static str> {
+    let excludes = object.contains_key("exclude");
+    match (key, value.as_bool()) {
+        ("fit_on_all", Some(false)) => None,
+        ("fit_on_all", _) => Some("a step learns from the training rows only, because a fit on the rows to validate or to test makes the scores too good; remove the key"),
+        ("keep_in_oof" | "cascade_to_augmented", Some(true)) if excludes => None,
+        ("keep_in_oof", _) if excludes => Some("the scores count every validation row, the ones that the filter flags too; remove the key"),
+        ("cascade_to_augmented", _) if excludes => Some("a row that is left out never trains by a copy; remove the key"),
+        _ => Some("the key has no effect"),
+    }
 }
 pub(crate) fn second_operator_refusal(path: &str, key: &str) -> DagMlError {
     compat_refusal(
@@ -844,14 +864,18 @@ pub(crate) struct CompatMerge {
     /// An `all` merge without branch features.
     pub(crate) reads_undivided_data: bool,
 }
-/// Read the merge declared by `object`. `branch` is the branch step that it closes and `followed`
-/// tells whether another step reads its output.
+/// Read the merge declared by `object`. `before` are the steps before it in its list: it closes the
+/// last one when that is a branch. `followed` tells whether another step reads its output.
 pub(crate) fn compat_merge(
     object: &serde_json::Map<String, serde_json::Value>,
-    branch: Option<&PipelineDslBranchStep>,
+    before: &[PipelineDslStep],
     followed: bool,
     path: &str,
 ) -> Result<CompatMerge> {
+    let branch = match before.last() {
+        Some(PipelineDslStep::Branch(branch)) => Some(branch),
+        _ => None,
+    };
     let empty = serde_json::Map::new();
     let (declared, inner) = match object.get("merge") {
         Some(serde_json::Value::Bool(true)) => (Some(auto_merge_mode(branch, path)?), &empty),
@@ -935,7 +959,7 @@ pub(crate) fn compat_merge(
         _ => mode,
     };
     validate_compat_merge_mode(&mode)?;
-    let is_mean = matches!(mode.as_str(), "mean" | "average");
+    let is_mean = matches!(mode.as_str(), "mean" | "average" | "proba_mean");
     let reads_predictions = matches!(
         mode.as_str(),
         "predictions" | "predictions_plus_original" | "all" | "mixed"
@@ -970,7 +994,7 @@ pub(crate) fn compat_merge(
         }
     }
     let chosen = predictions
-        .map(|value| compat_prediction_selectors(&value, branch, &inner_path))
+        .map(|value| compat_prediction_selectors(&value, before, branch, &inner_path))
         .transpose()?
         .unwrap_or_default();
     if !chosen.is_empty() {
@@ -1019,7 +1043,11 @@ pub(crate) fn compat_merge(
         )?
         .unwrap_or(mode == "predictions_plus_original" || reads_undivided_data),
         on_missing: compat_merge_field(object, inner, &["on_missing"], path)?,
-        mode: if is_mean { "fusion".into() } else { mode },
+        mode: match mode.as_str() {
+            "mean" | "average" => "fusion".into(),
+            "proba_mean" => "fusion_proba_mean".into(),
+            _ => mode,
+        },
         output_as,
         selectors,
         feature_branches,
@@ -1335,6 +1363,7 @@ fn compat_merge_branch(
 /// Selectors of a `predictions` value; empty means every prediction.
 fn compat_prediction_selectors(
     value: &serde_json::Value,
+    before: &[PipelineDslStep],
     branch: Option<&PipelineDslBranchStep>,
     path: &str,
 ) -> Result<Vec<PipelineDslMergeSelector>> {
@@ -1347,27 +1376,92 @@ fn compat_prediction_selectors(
             .iter()
             .enumerate()
             .map(|(index, item)| {
-                compat_prediction_selector(item, branch, &format!("{path}[{index}]"))
+                compat_prediction_selector(item, before, branch, &format!("{path}[{index}]"))
             })
             .collect();
+    }
+    let selector = |branch, select| PipelineDslMergeSelector {
+        input_name: None,
+        branch,
+        model: None,
+        select: Some(select),
+        metric: None,
+        aggregate: None,
+        metadata: BTreeMap::new(),
+    };
+    // Without a branch to close, a list names the models before the merge.
+    if let (None, Some(names)) = (branch, value.as_array()) {
+        let models = compat_model_ids(names, before, &path)?;
+        return Ok(vec![selector(None, models)]);
     }
     Ok(compat_merge_branches(value, branch, &path)?
         .unwrap_or_default()
         .into_iter()
-        .map(|branch| PipelineDslMergeSelector {
-            input_name: None,
-            branch: Some(branch),
-            model: None,
-            select: Some("all".into()),
-            metric: None,
-            aggregate: None,
-            metadata: BTreeMap::new(),
-        })
+        .map(|branch| selector(Some(branch), "all".into()))
         .collect())
 }
-/// One `{branch, select, metric, aggregate, weight_metric}` entry.
+/// The models that `names` lists, in that order, as `{"models": [node ids]}`. Models that share a
+/// name are all read.
+fn compat_model_ids(
+    names: &[serde_json::Value],
+    steps: &[PipelineDslStep],
+    path: &str,
+) -> Result<serde_json::Value> {
+    let mut models = Vec::new();
+    named_models(steps, &mut models);
+    let mut ids = Vec::new();
+    for name in names {
+        let named = models.iter().filter(|(model, _)| name == model.as_str());
+        let named = named.map(|(_, id)| *id).collect::<Vec<_>>();
+        if named.is_empty() || named.iter().any(|id| ids.contains(id)) {
+            let detail = ["is listed twice", "is no model before this merge"];
+            let known = models.iter().map(|(name, _)| name.as_str());
+            return Err(DagMlError::GraphValidation(format!(
+                "{path}: {name} {}; the models here: {}",
+                detail[usize::from(named.is_empty())],
+                known.collect::<Vec<_>>().join(", ")
+            )));
+        }
+        ids.extend(named);
+    }
+    Ok(serde_json::json!({ "models": ids }))
+}
+fn named_models<'a>(steps: &'a [PipelineDslStep], models: &mut Vec<(String, &'a NodeId)>) {
+    for step in steps {
+        let (id, operator, metadata) = match step {
+            PipelineDslStep::Model(step) => (&step.id, &step.operator, &step.metadata),
+            PipelineDslStep::MergeModel(step) => (&step.id, &step.operator, &step.metadata),
+            PipelineDslStep::Sequential(step) => {
+                named_models(&step.steps, models);
+                continue;
+            }
+            PipelineDslStep::Branch(step) => {
+                for branch in &step.branches {
+                    named_models(&branch.steps, models);
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        models.push((model_name(id, operator, metadata), id));
+    }
+}
+/// The written `name` of a model, or else the last part of its class.
+pub(crate) fn model_name(
+    id: &NodeId,
+    operator: &serde_json::Value,
+    metadata: &BTreeMap<String, serde_json::Value>,
+) -> String {
+    let class = operator.get("class").unwrap_or(operator).as_str();
+    let class = class.and_then(|class| class.rsplit(['.', ':']).next());
+    let given = metadata.get("dsl_name").and_then(|name| name.as_str());
+    given.or(class).unwrap_or(id.as_str()).to_string()
+}
+/// One `{branch, select, metric, aggregate, weight_metric, proba}` entry. Without `branch` it reads
+/// the models of every branch, or else those before the merge; names are those of any earlier model.
 fn compat_prediction_selector(
     item: &serde_json::Value,
+    before: &[PipelineDslStep],
     branch: Option<&PipelineDslBranchStep>,
     path: &str,
 ) -> Result<PipelineDslMergeSelector> {
@@ -1384,25 +1478,37 @@ fn compat_prediction_selector(
     })?;
     refuse_unread_keys(
         object,
-        &["branch", "select", "metric", "aggregate", "weight_metric"],
+        &[
+            "branch",
+            "select",
+            "metric",
+            "aggregate",
+            "weight_metric",
+            "proba",
+        ],
         path,
         "a prediction selector",
     )?;
-    let reference = object
+    let branch_id = object
         .get("branch")
-        .ok_or_else(|| DagMlError::GraphValidation(format!("{path} lacks `branch`")))?;
+        .map(|reference| compat_merge_branch(reference, branch, path))
+        .transpose()?;
+    let body = |id: &String| branch?.branches.iter().find(|body| &body.id == id);
+    let models = match branch_id.as_ref().and_then(body) {
+        Some(body) => &body.steps,
+        None if branch.is_some() => &before[before.len() - 1..],
+        None => before,
+    };
     let mut select = object
         .get("select")
         .cloned()
         .unwrap_or_else(|| "all".into());
-    if select.is_array() {
-        return refuse("select", "the structural lowering cannot resolve model names; use `selectors` with `{\"models\": [node ids]}`");
+    if let Some(names) = select.as_array() {
+        let named = if branch_id.is_some() { models } else { before };
+        select = compat_model_ids(names, named, &format!("{path}.select"))?;
     }
-    let branch_id = compat_merge_branch(reference, branch, path)?;
     let top_k = select.get("top_k").and_then(serde_json::Value::as_u64);
-    let models = branch
-        .and_then(|step| step.branches.iter().find(|body| body.id == branch_id))
-        .map_or(0, |body| prediction_count(&body.steps));
+    let models = prediction_count(models);
     if models > 0 && top_k.is_some_and(|top_k| top_k > models as u64) {
         emit_compat_dsl_warning(path, "select", "the branch has fewer models: all are read");
         select = "all".into();
@@ -1420,22 +1526,30 @@ fn compat_prediction_selector(
     }
     let aggregate = match optional_object_field::<String>(object, "aggregate")?.as_deref() {
         None | Some("separate") => None,
-        Some(operation @ ("mean" | "weighted_mean")) => Some(operation.to_string()),
+        Some(operation @ ("mean" | "weighted_mean" | "proba_mean")) => Some(operation.to_string()),
         Some(_) => {
             return refuse(
                 "aggregate",
-                "the structural lowering reads `separate`, `mean` and `weighted_mean`",
+                "write `separate`, `mean`, `weighted_mean` or `proba_mean`",
             )
         }
     };
+    let mut metadata = BTreeMap::new();
+    if let Some(proba) = optional_object_field::<bool>(object, "proba")? {
+        if !proba && aggregate.as_deref() == Some("proba_mean") {
+            return refuse("proba", "`aggregate: proba_mean` reads probabilities");
+        }
+        let output = ["label", "proba"][usize::from(proba)];
+        metadata.insert("prediction_output".to_string(), output.into());
+    }
     Ok(PipelineDslMergeSelector {
         input_name: None,
-        branch: Some(branch_id),
+        branch: branch_id,
         model: None,
         select: Some(select),
         metric,
         aggregate,
-        metadata: BTreeMap::new(),
+        metadata,
     })
 }
 pub(crate) fn compat_merge_output_for_mode(mode: &str) -> PipelineDslMergeOutput {
@@ -1468,8 +1582,9 @@ pub(crate) fn validate_compat_merge_mode(mode: &str) -> Result<()> {
         | "mixed"
         | "mean"
         | "average"
+        | "proba_mean"
         | "predictions_plus_original" => {}
-        "weighted_mean" | "proba_mean" => {
+        "weighted_mean" => {
             return Err(DagMlError::GraphValidation(format!(
                 "nirs4all merge `{mode}` over all branches is not supported: write `mean`, or a model after `merge: predictions`"
             )));

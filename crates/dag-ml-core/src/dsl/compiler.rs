@@ -3,6 +3,7 @@
 //! wiring, validation, and the port/data-source helpers.
 
 use super::*;
+use crate::runtime::STACKING_ORIGINAL_FEATURES_METADATA_KEY;
 
 pub fn compile_pipeline_dsl(spec: &PipelineDslSpec) -> Result<GraphSpec> {
     Ok(compile_pipeline_dsl_with_generation(spec)?.graph)
@@ -617,7 +618,7 @@ impl PipelineCompiler {
                     step,
                     &state.pending_predictions,
                     &state.pending_branch_data,
-                    original_data,
+                    &state.current_data,
                     extra_metadata,
                 )? {
                     MergeOutputSource::Data(data) => {
@@ -632,10 +633,14 @@ impl PipelineCompiler {
                 Ok(())
             }
             PipelineDslStep::MergeModel(step) => {
-                // A residual learner predicts from the same feature stream as
-                // its base branch.  Ordinary stacking keeps its historical
+                // A residual learner, or a stack that reads features too, takes
+                // them from the steps before.  Ordinary stacking keeps its historical
                 // `include_original_data` input instead.
-                let data = if step.metadata.contains_key("residual_target_execution") {
+                let data = if step.metadata.contains_key("residual_target_execution")
+                    || step
+                        .metadata
+                        .contains_key(STACKING_ORIGINAL_FEATURES_METADATA_KEY)
+                {
                     &state.current_data
                 } else {
                     original_data
@@ -1679,36 +1684,32 @@ impl PipelineCompiler {
         }
         validate_merge_selectors(&step.id, &step.selectors, predictions)?;
         for (index, selector) in step.selectors.iter().enumerate() {
-            let global_candidate_selection = selector
-                .select
-                .as_ref()
-                .and_then(|value| value.as_object())
-                .is_some_and(|select| {
-                    select.contains_key("fold_candidates_top_k")
-                        || select.contains_key("diverse_fold_candidates")
-                });
+            let named = selector.branch.is_some() || selector.model.is_some();
+            let chooses = selector.select.is_some() || selector.aggregate.is_some();
             if !matches!(
                 selector.aggregate.as_deref(),
                 None | Some("mean" | "weighted_mean" | "proba_mean")
-            ) || (selector.branch.is_none()
-                && selector.model.is_none()
-                && !global_candidate_selection)
+            ) || !(named || chooses)
                 || selector.input_name.is_some()
-                || (selector.aggregate.is_some() && selector.branch.is_none())
             {
                 return Err(DagMlError::GraphValidation(format!(
-                    "pipeline DSL merge_model `{}` selector {index} requires a branch or model (except global fold candidate selection) and aggregate=mean/weighted_mean/proba_mean when present",
+                    "pipeline DSL merge_model `{}` selector {index} requires a branch, a model, a choice or an aggregate, and aggregate=mean/weighted_mean/proba_mean when present",
                     step.id
                 )));
             }
         }
+        // The final model of a stack learns from what it reads at `x`, beside the predictions.
+        let learns_features = step
+            .metadata
+            .contains_key(STACKING_ORIGINAL_FEATURES_METADATA_KEY);
+        let data_input = if learns_features { "x" } else { "x_original" };
         let mut input_ports = Vec::with_capacity(predictions.len() + 1);
         for prediction in predictions {
             input_ports.push(prediction_port(&prediction.input_name, ""));
         }
         if step.include_original_data {
             input_ports.push(data_port(
-                "x_original",
+                data_input,
                 external_data.representation.clone(),
                 "",
             ));
@@ -1793,11 +1794,11 @@ impl PipelineCompiler {
                 },
             });
         }
-        if step.metadata.contains_key("stacking_oof_execution") {
+        if step.metadata.contains_key("stacking_oof_execution") && !learns_features {
             // Only the rows of the dataset and their targets, in a branch too.
             self.consumes_default_input |= step.include_original_data;
         } else if step.include_original_data {
-            self.connect_data_to_port(external_data, &step.id, "x_original")?;
+            self.connect_data_to_port(external_data, &step.id, data_input)?;
         }
         let learner_prediction = PredictionSource {
             node_id: step.id.clone(),
@@ -2491,6 +2492,14 @@ pub(crate) fn rewrite_merge_selectors(
         if let Some(model) = &selector.model {
             if let Some(rewritten) = node_map.get(model) {
                 selector.model = Some(rewritten.clone());
+            }
+        }
+        let listed = selector.select.as_mut();
+        let listed = listed.and_then(|select| select.get_mut("models")?.as_array_mut());
+        for model in listed.into_iter().flatten() {
+            let id = model.as_str().and_then(|id| NodeId::new(id).ok());
+            if let Some(rewritten) = id.and_then(|id| node_map.get(&id)) {
+                *model = rewritten.as_str().into();
             }
         }
     }

@@ -108,28 +108,11 @@
   ],
   "compile_refusals": [
     {
-      "name": "two_models_without_a_choice",
+      "name": "steps_without_a_model",
       "recipe": {
         "schema": "dag-ml.pipeline-dsl.v1",
         "dsl": [
-          {
-            "model": {
-              "class": "toy:ridge",
-              "params": {
-                "feature": 1,
-                "alpha": 0.1
-              }
-            }
-          },
-          {
-            "model": {
-              "class": "toy:ridge",
-              "params": {
-                "feature": 1,
-                "alpha": 0.1
-              }
-            }
-          }
+          "toy:scale"
         ]
       },
       "code": "training_recipe_refused",

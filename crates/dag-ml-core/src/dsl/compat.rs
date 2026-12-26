@@ -178,7 +178,7 @@ impl CompatDslLowerer {
                 index += 1;
                 continue;
             }
-            let (steps, consumed) = self.lower_value_at(values, index, path, lowered.last())?;
+            let (steps, consumed) = self.lower_value_at(values, index, path, &lowered)?;
             if let [PipelineDslStep::Generator(generator)] = steps.as_slice() {
                 if !generator_step_has_prediction(generator) {
                     let mut scratch = self.clone();
@@ -207,13 +207,13 @@ impl CompatDslLowerer {
     }
 
     /// Lower the value at `index` with the values that it attaches to. Returns the steps and the
-    /// number of values read. `previous` is the step that the value continues.
+    /// number of values read. `before` are the steps that the value continues.
     fn lower_value_at(
         &mut self,
         values: &[serde_json::Value],
         index: usize,
         path: &str,
-        previous: Option<&PipelineDslStep>,
+        before: &[PipelineDslStep],
     ) -> Result<(Vec<PipelineDslStep>, usize)> {
         if let Some(lowered) = self.lower_row_branch_at(values, index, path)? {
             return Ok(lowered);
@@ -243,10 +243,10 @@ impl CompatDslLowerer {
             if let (Some(sources), 1) = (object.get("merge_sources"), object.len()) {
                 let merge = serde_json::json!({ "merge": { "sources": sources } });
                 let merge = merge.as_object().expect("a mapping");
-                return self.lower_merge_at(merge, values, index, path, previous);
+                return self.lower_merge_at(merge, values, index, path, before);
             }
             if object.contains_key("merge") && !object.contains_key("kind") {
-                return self.lower_merge_at(object, values, index, path, previous);
+                return self.lower_merge_at(object, values, index, path, before);
             }
         }
         Ok((self.lower_value_as_steps(value, &current_path)?, 1))
@@ -688,7 +688,7 @@ impl CompatDslLowerer {
                     )]);
                 }
                 if object.contains_key("merge") {
-                    let merge = compat_merge(object, None, false, path)?;
+                    let merge = compat_merge(object, &[], false, path)?;
                     return Ok(vec![PipelineDslStep::Merge(
                         self.lower_merge_step(object, merge, path)?,
                     )]);
@@ -904,15 +904,11 @@ impl CompatDslLowerer {
         values: &[serde_json::Value],
         index: usize,
         path: &str,
-        previous: Option<&PipelineDslStep>,
+        before: &[PipelineDslStep],
     ) -> Result<(Vec<PipelineDslStep>, usize)> {
         let current_path = format!("{path}[{index}]");
-        let branch = match previous {
-            Some(PipelineDslStep::Branch(branch)) => Some(branch),
-            _ => None,
-        };
         let next = next_step_index(values, index);
-        let merge = compat_merge(object, branch, next.is_some(), &current_path)?;
+        let merge = compat_merge(object, before, next.is_some(), &current_path)?;
         let next_model = next.filter(|next| {
             (matches!(
                 merge.mode.as_str(),
@@ -921,7 +917,7 @@ impl CompatDslLowerer {
                 && is_compat_model_value(&values[*next])
         });
         if let Some(next) = next_model {
-            let (steps, consumed) = self.lower_value_at(values, next, path, None)?;
+            let (steps, consumed) = self.lower_value_at(values, next, path, &[])?;
             if let [PipelineDslStep::Model(model)] = steps.as_slice() {
                 let step = fuse_merge_with_model(object, merge, model.clone(), &current_path)?;
                 return Ok((
@@ -965,7 +961,7 @@ impl CompatDslLowerer {
             if has_prediction && merges_choices {
                 break;
             }
-            let (next_steps, consumed) = self.lower_value_at(values, index, path, steps.last())?;
+            let (next_steps, consumed) = self.lower_value_at(values, index, path, &steps)?;
             if let [PipelineDslStep::Generator(next_generator)] = next_steps.as_slice() {
                 // A following generator that carries a model TAIL (ADR-17 item 5 slice B) is a prediction
                 // boundary: `generator_to_cartesian_stages` would DROP its tail (the tail is neither a stage
@@ -2228,6 +2224,16 @@ fn fuse_merge_with_model(
         ));
     }
     Ok(PipelineDslMergeModelStep {
+        selectors: merge.selectors,
+        include_original_data: merge.include_original_data,
+        merge_mode: merge.mode,
+        ..merge_model_of(model)
+    })
+}
+
+/// A model that reads every prediction before it.
+pub(crate) fn merge_model_of(model: PipelineDslOperatorStep) -> PipelineDslMergeModelStep {
+    PipelineDslMergeModelStep {
         inner_cv: model.inner_cv,
         id: model.id,
         operator: model.operator,
@@ -2236,16 +2242,16 @@ fn fuse_merge_with_model(
         prediction_output_ports: Vec::new(),
         params: model.params,
         metadata: model.metadata,
-        selectors: merge.selectors,
+        selectors: Vec::new(),
         seed_label: model.seed_label,
-        include_original_data: merge.include_original_data,
-        merge_mode: merge.mode,
+        include_original_data: false,
+        merge_mode: "predictions".into(),
         train_params: model.train_params,
         tuning: model.tuning,
         variants: model.variants,
         param_generators: model.param_generators,
         shape: model.shape,
-    })
+    }
 }
 
 /// Move an attachment declared by its own object onto the following step: the declaring object

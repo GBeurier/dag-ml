@@ -961,6 +961,14 @@ fn a_prediction_merge_keeps_its_selection() {
     };
     assert_eq!(chosen(1), json!({"top_k": 1}));
     assert_eq!(chosen(3), json!("all"));
+    // Models by name, inside one branch or among all the models before the merge.
+    let named = compile(stack(json!({"merge": {"predictions": [
+        {"branch": 1, "select": ["Ridge"], "proba": true}
+    ]}})));
+    let ridge = node_named(&named.graph, "Ridge").id.clone();
+    let selector = &node_named(&named.graph, "Lasso").metadata["selectors"][0];
+    assert_eq!(selector["select"], json!({"models": [ridge]}));
+    assert_eq!(selector["metadata"], json!({"prediction_output": "proba"}));
     // A missing prediction is an error for every value of `on_missing`, as in version 0.12.1.
     assert_eq!(
         compile(stack(
@@ -969,9 +977,7 @@ fn a_prediction_merge_keeps_its_selection() {
         compile(stack(json!({"merge": "predictions"})))
     );
     for (entry, key) in [
-        (json!({"branch": 0, "proba": true}), "proba"),
-        (json!({"branch": 0, "select": ["PLSRegression"]}), "select"),
-        (json!({"branch": 0, "aggregate": "proba_mean"}), "aggregate"),
+        (json!({"branch": 0, "aggregate": "median"}), "aggregate"),
         (
             json!({"branch": 0, "select": "best", "metric": "rmse", "weight_metric": "r2"}),
             "weight_metric",

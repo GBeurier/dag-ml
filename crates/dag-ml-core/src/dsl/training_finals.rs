@@ -1,0 +1,114 @@
+//! The final models of a recipe: the models that no later step reads. Each one becomes a
+//! pipeline of its own, with the steps that lead to it, so each has its own scores and rank.
+
+use super::training_request::refuse;
+use super::training_stack::Reads;
+use super::*;
+
+/// The pipeline of each final model, in written order. `trained` holds every model with the
+/// models that it reads, and `finals` the ones that no other model reads. A step after them
+/// changes nothing: the user is told, and one that would change what a model learns is refused.
+pub(super) fn split_finals(
+    mut spec: PipelineDslSpec,
+    trained: &Reads,
+    finals: &[NodeId],
+    path: &str,
+    notices: &mut Vec<String>,
+) -> Result<Vec<PipelineDslSpec>> {
+    let mut dropped = Vec::new();
+    let every = trained.keys().cloned().collect();
+    keep_models(&mut spec.steps, &every, false, path, &mut dropped);
+    for (path, step) in dropped {
+        let (key, detail) = match step {
+            PipelineDslStep::YTransform(_) => (
+                "y_processing",
+                "no model follows this step; write a step on the target before the model that learns it",
+            ),
+            PipelineDslStep::Exclude(_) => (
+                "exclude",
+                "no model follows this step; write it before the model that must not learn from the rows",
+            ),
+            _ => {
+                let effect = "no model follows this step, so it changes no prediction and does not run";
+                notices.push(format!("{path}: {effect}"));
+                continue;
+            }
+        };
+        return Err(refuse(&path, key, detail));
+    }
+    if finals.len() < 2 {
+        return Ok(vec![spec]);
+    }
+    let one = |target: &NodeId| {
+        let mut kept = BTreeSet::new();
+        let mut open = vec![target];
+        while let Some(model) = open.pop() {
+            if kept.insert(model.clone()) {
+                open.extend(trained.get(model).into_iter().flatten());
+            }
+        }
+        let mut spec = spec.clone();
+        keep_models(&mut spec.steps, &kept, false, path, &mut Vec::new());
+        spec
+    };
+    Ok(finals.iter().map(one).collect())
+}
+
+/// Remove the models outside of `kept`, the branches that hold none of them, and the steps
+/// after the last one, unless a merge reads the features of these steps.
+fn keep_models(
+    steps: &mut Vec<PipelineDslStep>,
+    kept: &BTreeSet<NodeId>,
+    features_are_read: bool,
+    path: &str,
+    dropped: &mut Vec<(String, PipelineDslStep)>,
+) {
+    if !features_are_read {
+        let last = steps.iter().rposition(|step| holds_model(step, kept));
+        let end = last.map_or(0, |last| last + 1);
+        let after = steps.drain(end..).zip(end..);
+        dropped.extend(after.map(|(step, index)| (format!("{path}.steps[{index}]"), step)));
+    }
+    let joined = |steps: &[PipelineDslStep], index: usize| {
+        matches!(steps.get(index + 1), Some(PipelineDslStep::Merge(_)))
+    };
+    let joined = (0..steps.len())
+        .map(|index| joined(steps, index))
+        .collect::<Vec<_>>();
+    let mut index = 0;
+    steps.retain_mut(|step| {
+        let (at, joined) = (index, joined[index]);
+        index += 1;
+        let path = format!("{path}.steps[{at}]");
+        match step {
+            PipelineDslStep::Model(step) => kept.contains(&step.id),
+            PipelineDslStep::MergeModel(step) => kept.contains(&step.id),
+            PipelineDslStep::Sequential(step) => {
+                keep_models(&mut step.steps, kept, true, &path, dropped);
+                !step.steps.is_empty()
+            }
+            PipelineDslStep::Branch(step) => {
+                let holds = |branch: &PipelineDslBranch| {
+                    branch.steps.iter().any(|step| holds_model(step, kept))
+                };
+                step.branches.retain(|branch| joined || holds(branch));
+                for branch in &mut step.branches {
+                    keep_models(&mut branch.steps, kept, joined, &path, dropped);
+                }
+                !step.branches.is_empty()
+            }
+            _ => true,
+        }
+    });
+}
+
+fn holds_model(step: &PipelineDslStep, kept: &BTreeSet<NodeId>) -> bool {
+    let any = |steps: &[PipelineDslStep]| steps.iter().any(|step| holds_model(step, kept));
+    match step {
+        PipelineDslStep::Model(step) => kept.contains(&step.id),
+        PipelineDslStep::MergeModel(step) => kept.contains(&step.id),
+        PipelineDslStep::Sequential(step) => any(&step.steps),
+        PipelineDslStep::Branch(step) => step.branches.iter().any(|branch| any(&branch.steps)),
+        _ => false,
+    }
+}

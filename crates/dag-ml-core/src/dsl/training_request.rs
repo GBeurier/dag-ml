@@ -8,6 +8,7 @@
 use super::finetune::refuse_unsearchable_folds;
 use super::source_chains::SourceChains;
 use super::split_groups::GROUP_KEYS;
+use super::training_finals::split_finals;
 use super::training_params::apply_train_params;
 use super::training_stack::{StackLowering, SAMPLE_CLASSES};
 use super::*;
@@ -518,24 +519,45 @@ pub fn compile_training_request_with(
     refuse_choice_in_metadata_branch(&serde_json::to_value(&recipe.dsl)?, "dsl")?;
     let page = expand(recipe)?;
     let mut survivors = Vec::with_capacity(page.variants.len());
+    let mut choices = Vec::with_capacity(page.variants.len());
+    let mut notices = Vec::new();
     for variant in &page.variants {
         let path = if page.total_count == 1 {
             "dsl".to_string()
         } else {
             format!("survivor[{}]", variant.index)
         };
-        survivors.push(lower_survivor(
+        let mut found = Vec::new();
+        let finals = lower_survivor(
             &variant.value,
             &registry,
             data,
             &path,
             recipe.tuning.as_ref(),
             admit,
-        )?);
+            &mut found,
+        )?;
+        for notice in found {
+            // The variants of one recipe repeat its notices.
+            let notice = notice.replacen(&path, "dsl", 1);
+            if !notices.contains(&notice) {
+                notices.push(notice);
+            }
+        }
+        // The final models of one variant share its choices.
+        let choice = whole_numbers(serde_json::to_value(&variant.choices)?);
+        choices.extend(finals.iter().map(|_| choice.clone()));
+        survivors.extend(finals);
     }
     if let Some(tuning) = &recipe.tuning {
         tuning.admit_structures(&mut survivors)?;
     }
+    if survivors.len() > MAX_SURVIVORS {
+        let count = survivors.len();
+        let detail = format!("{count} final models exceed the limit of {MAX_SURVIVORS}");
+        return Err(refuse("dsl", "generation", detail));
+    }
+    let count = survivors.len();
     // A search reads its structures from the source of a sweep, even one alone.
     let sweep = survivors.len() > 1 || recipe.tuning.is_some();
     let spec = join_survivors(survivors, sweep, &registry, data)?;
@@ -650,14 +672,11 @@ pub fn compile_training_request_with(
     );
     let mut survivors = serde_json::json!({
         "profile": page.profile, "seed": page.seed, "entropy": page.entropy,
-        "total_count": page.total_count,
-        "choices": page
-            .variants
-            .iter()
-            .map(|variant| Ok(whole_numbers(serde_json::to_value(&variant.choices)?)))
-            .collect::<Result<Vec<_>>>()?,
+        "total_count": count,
+        "choices": choices,
     });
-    let warnings = unmatched_constraint_members(&recipe.dsl);
+    let mut warnings = unmatched_constraint_members(&recipe.dsl);
+    warnings.extend(notices);
     if !warnings.is_empty() {
         survivors["warnings"] = serde_json::json!(warnings);
     }
@@ -905,7 +924,8 @@ fn expand(recipe: &DslTrainingRecipe) -> Result<TemplatePage> {
     Ok(page)
 }
 
-/// Lower one concrete survivor, with controller references bound.
+/// Lower one concrete survivor to the pipeline of each of its final models, with controller
+/// references bound. `notices` receives what the user must know about valid but unusual choices.
 fn lower_survivor(
     value: &TemplateValue,
     registry: &ControllerRegistry,
@@ -913,7 +933,8 @@ fn lower_survivor(
     path: &str,
     tuning: Option<&DslTuningOptions>,
     admit: &mut AdmitOperator<'_>,
-) -> Result<PipelineDslSpec> {
+    notices: &mut Vec<String>,
+) -> Result<Vec<PipelineDslSpec>> {
     let mut raw = serde_json::to_value(value)?;
     let mut finetune = DslFinetuneOptions::take(&mut raw, path, data.task)?;
     if let Some((path, _)) = finetune.as_ref().filter(|_| tuning.is_some()) {
@@ -924,8 +945,12 @@ fn lower_survivor(
     let (parsed, warnings) =
         collect_compat_dsl_warnings(|| parse_pipeline_dsl_json_in_written_order(&bytes));
     let mut spec = parsed?;
-    if let Some([at, key, effect]) = warnings.first() {
-        return Err(refuse(&format!("{path}.{at}"), key, effect.as_str()));
+    for [at, key, effect] in &warnings {
+        // To ask for more models than the branch has is odd and clear: the user is told.
+        if key != "select" {
+            return Err(refuse(&format!("{path}.{at}"), key, effect.as_str()));
+        }
+        notices.push(format!("{path}.{at}: `{key}`: {effect}"));
     }
     let canonical = serde_json::from_value::<PipelineDslSpec>(raw.clone())
         .is_ok_and(|parsed| validate_pipeline_dsl(&parsed).is_ok());
@@ -1014,34 +1039,39 @@ fn lower_survivor(
     let (envelope, mut nodes) = (&data.envelope, BTreeMap::new());
     spec.steps = fan_out_steps(&spec.steps, envelope, &mut Vec::new(), &mut nodes)?;
     spec.steps = SourceChains::new(sources)?.lower(spec.steps, path)?;
-    if let Some((learner, prefix_is_plain)) = residual_learner_mut(&mut spec.steps) {
+    let has_inner_cv = spec.inner_cv.is_some();
+    for_each_residual(&mut spec.steps, true, &mut |learner, prefix_is_plain| {
         let refused = match data.task {
             TrainingTask::Classification => {
                 "requires a regression target; if the class labels are measurements, declare a regression"
             }
-            _ if !prefix_is_plain => "reads X or target preprocessing steps only",
+            _ if !prefix_is_plain => "reads X or target preprocessing steps only; the steps before it can also be other final models",
             _ => "",
         };
         if !refused.is_empty() {
-            return Err(refuse(
-                path,
-                "residual",
-                format!("a residual model {refused}"),
-            ));
+            let detail = format!("a residual model {refused}");
+            return Err(refuse(path, "residual", detail));
         }
         let partition = serde_json::json!("final_and_test");
-        learner
-            .metadata
-            .insert("refit_prediction_partition".into(), partition);
-        if spec.inner_cv.is_none() && learner.inner_cv.is_none() {
+        let metadata = &mut learner.metadata;
+        metadata.insert("refit_prediction_partition".into(), partition);
+        if !has_inner_cv && learner.inner_cv.is_none() {
             learner.inner_cv = Some(two_inner_folds(data)?);
         }
-    }
+        Ok(())
+    })?;
+    let mut has_group_models = false;
     if let Some((column, merge, prefix_is_plain)) = group_models_mut(&mut spec.steps) {
+        has_group_models = true;
         let refusals = [
-            (data.task == TrainingTask::Classification, "one model for each group predicts a regression target; for classes, put one model after {\"merge\": \"features\"}"),
-            (tuning.is_some() || finetune.is_some(), "one model for each group has no search; write the parameters of the model"),
-            (!prefix_is_plain, "a recipe with one model for each group has no other model before its branch"),
+            (
+                tuning.is_some() || finetune.is_some(),
+                "one model for each group has no search; write the parameters of the model",
+            ),
+            (
+                !prefix_is_plain,
+                "a recipe with one model for each group has no other model before its branch",
+            ),
         ];
         if let Some((_, detail)) = refusals.into_iter().find(|(refused, _)| *refused) {
             return Err(refuse(path, &column, detail));
@@ -1052,13 +1082,10 @@ fn lower_survivor(
         let marks = [partition, (key.into(), column.into())];
         merge.metadata.extend(marks);
     }
-    let mut stack = StackLowering {
-        data,
-        has_inner_cv: spec.inner_cv.is_some(),
-        models: Vec::new(),
-        refused: None,
-    };
+    let mut stack = StackLowering::new(data, spec.inner_cv.is_some());
     stack.lower(&mut spec.steps, path, false)?;
+    notices.extend(stack.notices());
+    let finals = stack.finals().filter(|_| !has_group_models);
     refuse_unsupported_steps(&spec.steps, path)?;
     refuse_other_groups(&spec.steps, data, path)?;
     if let Some((path, finetune)) = &finetune {
@@ -1085,57 +1112,63 @@ fn lower_survivor(
             })?;
         }
     }
-    let mut tuning = tuning.cloned();
-    let (mut search, mut trial_params) = match &mut finetune {
-        Some((_, finetune)) => (Some(&mut finetune.search), Some(&mut finetune.trial_params)),
-        None => (tuning.as_mut(), None),
+    let mut specs = match finals {
+        Some((trained, finals)) => split_finals(spec, &trained, &finals, path, notices)?,
+        None => vec![spec],
     };
-    for_each_operator(&mut spec.steps, path, &mut |path, kind, mut step| {
-        let mut searched = Vec::new();
-        let space = search.iter_mut().flat_map(|search| &mut search.space);
-        for (path, values) in space {
-            let metadata = step.metadata.as_deref();
-            if let Some(name) = searched_parameter(path, &kind, metadata) {
-                searched.push((name, DslSearchedParameter::Values(values)));
+    for spec in &mut specs {
+        let mut tuning = tuning.cloned();
+        let (mut search, mut trial_params) = match &mut finetune {
+            Some((_, finetune)) => (Some(&mut finetune.search), Some(&mut finetune.trial_params)),
+            None => (tuning.as_mut(), None),
+        };
+        for_each_operator(&mut spec.steps, path, &mut |path, kind, mut step| {
+            let mut searched = Vec::new();
+            let space = search.iter_mut().flat_map(|search| &mut search.space);
+            for (path, values) in space {
+                let metadata = step.metadata.as_deref();
+                if let Some(name) = searched_parameter(path, &kind, metadata) {
+                    searched.push((name, DslSearchedParameter::Values(values)));
+                }
             }
+            if kind == NodeKind::Model {
+                let trial = trial_params.iter_mut().flat_map(|params| params.iter_mut());
+                let refit = step.metadata.take().and_then(refit_params_mut);
+                let refit = refit.into_iter().flat_map(|params| params.iter_mut());
+                searched.extend(
+                    trial
+                        .chain(refit)
+                        .map(|(name, value)| (name.as_str(), DslSearchedParameter::Value(value))),
+                );
+            }
+            admit(DslOperatorBinding {
+                path,
+                kind,
+                operator: step.operator,
+                params: step.params,
+                augmentation_policy: step
+                    .shape
+                    .and_then(|shape| shape.augmentation_policy.as_ref()),
+                searched,
+                split_after_steps: false,
+            })
+        })?;
+        if let Some((path, finetune)) = &finetune {
+            finetune.admit_parameters(spec, path)?;
         }
-        if kind == NodeKind::Model {
-            let trial = trial_params.iter_mut().flat_map(|params| params.iter_mut());
-            let refit = step.metadata.take().and_then(refit_params_mut);
-            let refit = refit.into_iter().flat_map(|params| params.iter_mut());
-            searched.extend(
-                trial
-                    .chain(refit)
-                    .map(|(name, value)| (name.as_str(), DslSearchedParameter::Value(value))),
-            );
-        }
-        admit(DslOperatorBinding {
-            path,
-            kind,
-            operator: step.operator,
-            params: step.params,
-            augmentation_policy: step
-                .shape
-                .and_then(|shape| shape.augmentation_policy.as_ref()),
-            searched,
-            split_after_steps: false,
-        })
-    })?;
-    if let Some((path, finetune)) = &finetune {
-        finetune.admit_parameters(&mut spec, path)?;
+        for_each_operator(&mut spec.steps, path, &mut |path, _, step| {
+            let params = step.metadata.as_deref().and_then(refit_params);
+            let mut names = params.into_iter().flatten();
+            match names.find(|(name, _)| !has_parameter(step.params, name)) {
+                None => Ok(()),
+                Some((name, _)) => {
+                    let detail = format!("the model has no parameter `{name}`");
+                    Err(refuse(path, "refit_params", detail))
+                }
+            }
+        })?;
     }
-    for_each_operator(&mut spec.steps, path, &mut |path, _, step| {
-        let params = step.metadata.as_deref().and_then(refit_params);
-        let mut names = params.into_iter().flatten();
-        match names.find(|(name, _)| !has_parameter(step.params, name)) {
-            None => Ok(()),
-            Some((name, _)) => {
-                let detail = format!("the model has no parameter `{name}`");
-                Err(refuse(path, "refit_params", detail))
-            }
-        }
-    })?;
-    Ok(spec)
+    Ok(specs)
 }
 
 /// True when no step before the split produces a graph node.
@@ -1580,26 +1613,30 @@ fn refuse_unroutable_filters(graph: &GraphSpec, registry: &ControllerRegistry) -
     Ok(())
 }
 
-/// The learner of the residual model that ends the steps, and whether the steps
-/// before the model only prepare X or the target.
-fn residual_learner_mut(
+/// Call `visit` with the learner of each residual model, and whether the steps before the model
+/// only prepare X or the target, or are other final models.
+fn for_each_residual(
     steps: &mut [PipelineDslStep],
-) -> Option<(&mut PipelineDslMergeModelStep, bool)> {
-    let (last, prefix) = steps.split_last_mut()?;
-    match last {
-        PipelineDslStep::MergeModel(step)
-            if step.metadata.contains_key("residual_target_execution") =>
-        {
-            // The step before the learner holds its base.
-            let prefix = prefix.split_last().map_or(&[][..], |(_, prefix)| prefix);
-            Some((step, prepares_only(prefix)))
+    plain: bool,
+    visit: &mut dyn FnMut(&mut PipelineDslMergeModelStep, bool) -> Result<()>,
+) -> Result<()> {
+    for index in 0..steps.len() {
+        let (before, step) = steps.split_at_mut(index);
+        match &mut step[0] {
+            PipelineDslStep::MergeModel(step)
+                if step.metadata.contains_key("residual_target_execution") =>
+            {
+                // The step before the learner holds its base.
+                let before = before.split_last().map_or(&[][..], |(_, before)| before);
+                visit(step, plain && prepares_only(before))?;
+            }
+            PipelineDslStep::Sequential(step) => {
+                for_each_residual(&mut step.steps, plain && prepares_only(before), visit)?;
+            }
+            _ => {}
         }
-        PipelineDslStep::Sequential(step) => {
-            let (learner, plain) = residual_learner_mut(&mut step.steps)?;
-            Some((learner, plain && prepares_only(prefix)))
-        }
-        _ => None,
     }
+    Ok(())
 }
 
 /// The column and the merge of the models of the groups that end the steps, and
@@ -1627,6 +1664,8 @@ fn group_models_mut(
 fn prepares_only(steps: &[PipelineDslStep]) -> bool {
     steps.iter().all(|step| match step {
         PipelineDslStep::Transform(_)
+        | PipelineDslStep::Model(_)
+        | PipelineDslStep::MergeModel(_)
         | PipelineDslStep::YTransform(_)
         | PipelineDslStep::ConcatTransform(_)
         | PipelineDslStep::FeatureAugmentation(_) => true,

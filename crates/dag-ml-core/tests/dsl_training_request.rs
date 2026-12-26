@@ -241,6 +241,13 @@ fn class_scores(
     rows.map(|id| (id.clone(), scores(id))).collect()
 }
 
+/// Positive scores with the sum one, in the same order.
+fn softmax(scores: &mut [f64]) {
+    scores.iter_mut().for_each(|score| *score = score.exp());
+    let sum = scores.iter().sum::<f64>();
+    scores.iter_mut().for_each(|score| *score /= sum);
+}
+
 fn best_class(scores: &[f64]) -> f64 {
     let scores = scores.iter().enumerate();
     let best = scores.max_by(|left, right| left.1.total_cmp(right.1));
@@ -260,6 +267,15 @@ fn stacking_table(task: &NodeTask, delivery: StackingDelivery) -> Rows {
         }
     }
     table
+}
+
+/// The columns of `more` after those of `rows`, for the rows of `more`.
+fn beside(rows: &Rows, more: Rows) -> Rows {
+    let join = |(id, more): (SampleId, Vec<f64>)| {
+        let row = [&rows[&id][..], &more].concat();
+        (id, row)
+    };
+    more.into_iter().map(join).collect()
 }
 
 struct Operator {
@@ -345,9 +361,12 @@ impl RuntimeController for Operator {
         if method == "join" {
             let handles = task.input_handles.values().map(|handle| handle.handle);
             let mut joined = Rows::new();
+            let columns = node.kind == NodeKind::FeatureJoin;
             for handle in handles.collect::<BTreeSet<_>>() {
                 for (id, row) in self.lab.tables.lock().unwrap()[handle as usize - 1].clone() {
-                    assert!(joined.insert(id, row).is_none(), "a row joins once");
+                    let known = joined.entry(id).or_default();
+                    assert!(columns || known.is_empty(), "a row joins once");
+                    known.extend(row);
                 }
             }
             result.outputs.insert(
@@ -431,10 +450,15 @@ impl RuntimeController for Operator {
                 let rows = self.lab.rows(task);
                 fit = ids("data:x").expect("fit view");
                 let held = ids(if cv { "data:x:validation" } else { "data:x" });
-                (rows.clone(), rows, held.expect("prediction view"))
+                let mut held = held.expect("prediction view");
+                if let Some(group) = self.lab.groups.get(&node.node_id) {
+                    fit.retain(|id| group.contains(id));
+                    held.retain(|id| group.contains(id));
+                }
+                (rows.clone(), rows, held)
             };
             let number = |key: &str| params.get(key).and_then(Value::as_f64);
-            let column = number("column").or(number("feature")).unwrap() as usize;
+            let column = number("column").or(number("feature")).unwrap_or(1.0) as usize;
             let alpha = number("alpha").unwrap_or(0.0);
             scores = class_scores(
                 &self.lab.classes,
@@ -443,6 +467,9 @@ impl RuntimeController for Operator {
                 column,
                 alpha,
             );
+            if params.contains_key("softmax") {
+                scores.values_mut().for_each(|row| softmax(row));
+            }
             let fold = task.fold_id.as_ref().map_or("refit", FoldId::as_str);
             let key = (node.node_id.to_string(), fold.to_string());
             (self.lab.scores.lock().unwrap()).insert(key, scores.clone());
@@ -457,9 +484,17 @@ impl RuntimeController for Operator {
             } else {
                 StackingDelivery::Oof
             };
-            let read = stacking_table(task, read);
+            // At its port `x`, the features that it learns from beside the predictions.
+            let mut features = ["x", "data:x"].iter();
+            let features = features.any(|port| task.input_handles.contains_key(*port));
+            let features = features.then(|| self.lab.rows(task));
+            let table = |delivery| match (&features, stacking_table(task, delivery)) {
+                (Some(rows), table) => beside(rows, table),
+                (None, table) => table,
+            };
+            let read = table(read);
             let line = params.get("column").map(|column| {
-                let table = stacking_table(task, StackingDelivery::Oof);
+                let table = table(StackingDelivery::Oof);
                 fit = table.keys().cloned().collect();
                 let column = column.as_u64().unwrap() as usize;
                 Line::fit_target(&table, &fit, &self.lab.targets(), column, 0.0)
@@ -2268,15 +2303,14 @@ fn stacks_that_cannot_run_are_refused() {
     let last = r#"{"model": "toy:stack_mean"}"#;
     let by_site = by_site(r#"["toy:scale"]"#);
     let row = "a stack after a branch by filter, tag or metadata does not run";
-    let all = "`merge: all` does not run yet";
     let open = "write one model after this merge, or `merge: mean`";
     for (steps, path, reason) in [
         (format!("{models}, {merge}"), "steps[1]", open),
         (format!(r#"{models}, {{"merge": "all"}}"#), "steps[1]", open),
         (
-            format!(r#"{models}, {{"merge": "all"}}, {last}"#),
+            format!(r#"{models}, {{"merge": "all"}}, "toy:scale", {last}"#),
             "steps[1]",
-            all,
+            "put this step in the branches",
         ),
         (
             format!(r#"{models}, {merge}, "toy:scale", {last}"#),
@@ -2284,16 +2318,16 @@ fn stacks_that_cannot_run_are_refused() {
             "the final model reads the predictions directly; put this step in the branches",
         ),
         (
-            format!(r#"{models}, {{"merge": "predictions", "include_original": true}}, {last}"#),
-            "steps[1]",
-            "write `merge: all`; it adds the features of the branches",
-        ),
-        (
             format!(
-                r#"{models}, {{"merge": {{"predictions": [{{"branch": 0, "select": "best"}}]}}}}, {last}"#
+                r#"{models}, {{"merge": {{"predictions": [{{"branch": 0, "proba": true}}]}}}}, {last}"#
             ),
             "steps[1]",
-            "a choice among the models of a branch does not run yet",
+            "a regression has no class probabilities",
+        ),
+        (
+            format!(r#"{{"branch": [["toy:scale"], ["toy:ridge"]]}}, {merge}, {last}"#),
+            "steps[1]",
+            "the branch `choice0` has no model",
         ),
         (
             format!(
@@ -2315,11 +2349,6 @@ fn stacks_that_cannot_run_are_refused() {
             "steps[0].steps[0]",
             "put this step before the branch",
         ),
-        (
-            format!(r#"{models}, {merge}, {last}, {models}, {merge}, {last}"#),
-            "",
-            "training needs exactly one terminal model",
-        ),
     ] {
         let error = compile_sites(&format!("[{steps}]"), &sites(SITES))
             .unwrap_err()
@@ -2340,6 +2369,372 @@ fn stacks_that_cannot_run_are_refused() {
         error.contains("the class of every training sample"),
         "{error}"
     );
+}
+
+/// The folds of a final model by hand: a line on one column of the table that `table` makes
+/// for the training rows of a fold and the parts that hold out the rows of the table.
+fn stacked_by_hand(
+    folds: &Folds,
+    column: usize,
+    table: impl Fn(&[SampleId], &[(Vec<SampleId>, Vec<SampleId>)]) -> Rows,
+) -> BTreeMap<SampleId, f64> {
+    let mut oof = BTreeMap::new();
+    for (train, held) in folds {
+        let line = Line::fit(&table(train, &ByHand::halves(train)), train, column, 0.0);
+        let read = table(train, &[(train.clone(), held.clone())]);
+        oof.extend(held.iter().map(|id| (id.clone(), line.predict(&read[id]))));
+    }
+    oof
+}
+
+/// The held-out predictions of a ridge on one feature, for `folds`.
+fn held_out(
+    feature: usize,
+    alpha: f64,
+    folds: &[(Vec<SampleId>, Vec<SampleId>)],
+) -> Vec<(SampleId, f64)> {
+    let x = features();
+    let parts = folds.iter().flat_map(|(train, held)| {
+        let line = Line::fit(&x, train, feature, alpha);
+        let held = held.iter();
+        held.map(|id| (id.clone(), line.predict(&x[id])))
+            .collect::<Vec<_>>()
+    });
+    parts.collect()
+}
+
+fn notices(request: &TrainingRequest) -> Vec<String> {
+    let warnings = &request.campaign.metadata[DSL_SURVIVORS_METADATA_KEY]["warnings"];
+    let warnings = warnings.as_array().into_iter().flatten();
+    warnings.map(|text| text.as_str().unwrap().into()).collect()
+}
+
+#[test]
+fn a_stack_reads_the_models_that_its_merge_chooses() {
+    let models = [("far", 0, 0.5), ("flat", 1, 60.0), ("near", 1, 0.5)];
+    let step = |(name, feature, alpha): (&str, usize, f64)| json!({"model": {"class": "toy:ridge", "params": {"feature": feature, "alpha": alpha}}, "name": name});
+    let dsl = |predictions: Value, column: usize| {
+        json!([
+            {"branch": {"a": [step(models[0])], "b": [step(models[1]), step(models[0]), step(models[2])]}},
+            {"merge": {"predictions": predictions}},
+            {"model": {"class": "toy:stack_mean", "params": {"column": column}}}
+        ])
+        .to_string()
+    };
+    // The best models first: the ranking reads the inner folds of the training rows.
+    let ranked = |train: &[SampleId]| {
+        let y = targets();
+        let mut models = [models[1], models[0], models[2]];
+        let error = |(_, feature, alpha): &(&str, usize, f64)| {
+            let oof = held_out(*feature, *alpha, &ByHand::halves(train));
+            oof.iter()
+                .map(|(id, value)| (value - y[id]).powi(2))
+                .sum::<f64>()
+        };
+        models.sort_by(|left, right| error(left).total_cmp(&error(right)));
+        models
+    };
+    let everyone = features().into_keys().collect::<Vec<_>>();
+    let names = ranked(&everyone).map(|(name, ..)| name);
+    assert_eq!(names, ["near", "flat", "far"], "not the written order");
+    type Models = Vec<(&'static str, usize, f64)>;
+    type Chosen<'a> = Box<dyn Fn(&[SampleId]) -> Models + 'a>;
+    let cases: Vec<(Value, usize, Chosen<'_>)> = vec![
+        (
+            json!([{"branch": "b", "select": "best", "metric": "rmse"}]),
+            1,
+            Box::new(|train| ranked(train)[..1].to_vec()),
+        ),
+        (
+            json!([{"branch": "b", "select": {"top_k": 2}}]),
+            2,
+            Box::new(|train| ranked(train)[..2].to_vec()),
+        ),
+        (
+            json!([{"branch": "b"}, {"branch": "a"}]),
+            4,
+            Box::new(|_| vec![models[1], models[0], models[2], models[0]]),
+        ),
+        (
+            json!([{"branch": "b", "select": ["near", "flat"]}]),
+            2,
+            Box::new(|_| vec![models[2], models[1]]),
+        ),
+        (
+            json!([{"select": ["near", "flat"]}]),
+            2,
+            Box::new(|_| vec![models[2], models[1]]),
+        ),
+    ];
+    for (predictions, width, chosen) in cases {
+        for column in 0..width {
+            let run = train(
+                compile(&dsl(predictions.clone(), column)).unwrap(),
+                &facts(),
+            );
+            let expected = stacked_by_hand(&alternating(), column, |train, folds| {
+                let mut table = Rows::new();
+                for (_, feature, alpha) in chosen(train) {
+                    for (id, value) in held_out(feature, alpha, folds) {
+                        table.entry(id).or_default().push(value);
+                    }
+                }
+                table
+            });
+            assert_same_oof(&run.oof(0), &expected);
+        }
+    }
+    // A mean of the two best models is one column.
+    let mean = json!([{"branch": "b", "select": {"top_k": 2}, "aggregate": "mean"}]);
+    let run = train(compile(&dsl(mean, 0)).unwrap(), &facts());
+    let expected = stacked_by_hand(&alternating(), 0, |train, folds| {
+        let mut table = Rows::new();
+        for (_, feature, alpha) in &ranked(train)[..2] {
+            for (id, value) in held_out(*feature, *alpha, folds) {
+                table.entry(id).or_insert_with(|| vec![0.0])[0] += value / 2.0;
+            }
+        }
+        table
+    });
+    assert_same_oof(&run.oof(0), &expected);
+
+    // A model that no selector reads trains nothing, and the user is told.
+    let request = compile(&dsl(json!([{"branch": "b"}]), 0)).unwrap();
+    assert_eq!(
+        notices(&request),
+        ["dsl.steps[1]: the merge does not read `far`, so this model is not trained"]
+    );
+    let kinds = request.graph.nodes.iter();
+    assert_eq!(
+        kinds.filter(|node| node.kind == NodeKind::Model).count(),
+        3 + 1
+    );
+    // A model before the merge and outside of a branch is a final model of its own. A later
+    // stack can still read it.
+    let named = |names: &[&str]| json!({"merge": {"predictions": [{"select": names}]}});
+    let last =
+        json!({"model": {"class": "toy:stack_mean", "params": {"column": 1}}, "name": "first"});
+    let flat = json!([
+        step(models[0]),
+        step(models[1]),
+        step(models[2]),
+        named(&["near", "flat"]),
+        last
+    ]);
+    let run = train(compile(&flat.to_string()).unwrap(), &facts());
+    assert_eq!(run.variants().len(), 2);
+    let expected = stacked_by_hand(&alternating(), 1, |_, folds| {
+        let mut table = Rows::new();
+        for (_, feature, alpha) in [models[2], models[1]] {
+            for (id, value) in held_out(feature, alpha, folds) {
+                table.entry(id).or_default().push(value);
+            }
+        }
+        table
+    });
+    let alone = expected_oof(&config(false, 0, 0.5), &alternating());
+    assert_same_oof(&run.oof(0), &alone);
+    assert_same_oof(&run.oof(1), &expected);
+    assert_eq!(notices(&run.request), [""; 0]);
+    let mut two_levels = flat.as_array().unwrap().clone();
+    two_levels.extend([named(&["far", "first"]), json!({"model": "toy:stack_mean"})]);
+    let request = compile(&json!(two_levels).to_string()).unwrap();
+    let kinds = request.graph.nodes.iter().map(|node| &node.kind);
+    assert_eq!(kinds.filter(|kind| **kind == NodeKind::Model).count(), 5);
+
+    // More models than the branch has.
+    let request = compile(&dsl(json!([{"branch": "b", "select": {"top_k": 9}}]), 0)).unwrap();
+    assert!(notices(&request)[0].contains("the branch has fewer models: all are read"));
+}
+
+#[test]
+fn a_final_model_learns_from_features_beside_the_predictions() {
+    let ridge = |feature: usize| json!({"model": {"class": "toy:ridge", "params": {"feature": feature, "alpha": 0.5}}});
+    let last =
+        |column: usize| json!({"model": {"class": "toy:stack_mean", "params": {"column": column}}});
+    let predictions = |table: &mut Rows, folds: &[(Vec<SampleId>, Vec<SampleId>)]| {
+        for feature in [1, 0] {
+            for (id, value) in held_out(feature, 0.5, folds) {
+                table.get_mut(&id).unwrap().push(value);
+            }
+        }
+    };
+    // The features that enter the branch, then the two predictions.
+    for column in 0..4 {
+        for merge in [
+            json!({"merge": "predictions", "include_original": true}),
+            json!({"merge": {"predictions": [1, 0], "include_original": true}}),
+        ] {
+            let swapped = merge["merge"].is_object();
+            let branches = if swapped {
+                [[ridge(0)], [ridge(1)]]
+            } else {
+                [[ridge(1)], [ridge(0)]]
+            };
+            let dsl = json!([{"branch": branches}, merge, last(column)]).to_string();
+            let run = train(compile(&dsl).unwrap(), &facts());
+            let expected = stacked_by_hand(&alternating(), column, |_, folds| {
+                let mut table = features();
+                predictions(&mut table, folds);
+                table
+            });
+            assert_same_oof(&run.oof(0), &expected);
+        }
+    }
+    // The features of the branches, whose steps learn from the training rows, then the
+    // predictions of the models. A step before the branch gives the features that enter it.
+    let scaled = |ids: &[SampleId]| scale(&features(), ids);
+    for (column, original) in (0..4).map(|c| (c, false)).chain((0..6).map(|c| (c, true))) {
+        let merge = json!({"merge": "all", "include_original": original});
+        let steps = [
+            json!(["toy:scale", ridge(1)]),
+            json!(["toy:scale", ridge(0)]),
+        ];
+        let head = json!(["toy:scale", {"branch": steps}, merge, last(column)]);
+        let run = train(
+            compile_sites(&head.to_string(), &facts()).unwrap(),
+            &facts(),
+        );
+        let expected = stacked_by_hand(&alternating(), column, |train, folds| {
+            // The scale of scaled rows is one.
+            let one = scaled(train);
+            let mut table = beside(&one, one.clone());
+            if original {
+                table = beside(&one, table);
+            }
+            for feature in [1, 0] {
+                for (rows, held) in folds {
+                    let x = scaled(rows);
+                    let line = Line::fit(&x, rows, feature, 0.5);
+                    for id in held {
+                        table.get_mut(id).unwrap().push(line.predict(&x[id]));
+                    }
+                }
+            }
+            table
+        });
+        assert_same_oof(&run.oof(0), &expected);
+    }
+}
+
+#[test]
+fn each_final_model_has_its_scores_and_its_rank() {
+    let ridge = |feature: usize, alpha: f64| json!({"model": {"class": "toy:ridge", "params": {"feature": feature, "alpha": alpha}}});
+    let alone = |steps: Value| train(compile(&steps.to_string()).unwrap(), &facts());
+    let assert_finals = |dsl: Value, finals: &[Value]| {
+        let run = alone(dsl);
+        assert_eq!(run.variants().len(), finals.len());
+        let expected = finals.iter().map(|steps| alone(steps.clone()));
+        let expected = expected.map(|run| run.oof(0)).collect::<Vec<_>>();
+        let scores = run.scores();
+        for (ordinal, expected) in expected.iter().enumerate() {
+            assert_same_oof(&run.oof(ordinal), expected);
+            assert_close(scores[run.variants()[ordinal].as_str()], rmse(expected));
+        }
+        let mut best = (0..finals.len()).collect::<Vec<_>>();
+        best.sort_by(|left, right| rmse(&expected[*left]).total_cmp(&rmse(&expected[*right])));
+        assert_eq!(run.selected_ordinal(), best[0]);
+        run
+    };
+    let (first, second, third) = (ridge(0, 0.5), ridge(1, 0.5), ridge(1, 30.0));
+    // One after the other, with a step between them.
+    assert_finals(
+        json!([first, "toy:scale", second, third]),
+        &[
+            json!([first]),
+            json!(["toy:scale", second]),
+            json!(["toy:scale", third]),
+        ],
+    );
+    // A branch without a merge.
+    assert_finals(
+        json!([{"branch": [["toy:scale", third], [first, second]]}]),
+        &[json!(["toy:scale", third]), json!([first]), json!([second])],
+    );
+    // A stack, the other final model on the same merge, and a model after them.
+    let last =
+        |column: usize| json!({"model": {"class": "toy:stack_mean", "params": {"column": column}}});
+    let branch = json!({"branch": [[first], [second]]});
+    let merge = json!({"merge": "predictions"});
+    assert_finals(
+        json!([branch, merge, last(0), last(1)]),
+        &[
+            json!([branch, merge, last(0)]),
+            json!([branch, merge, last(1)]),
+        ],
+    );
+    // Two choices with two final models each.
+    let run = assert_finals(
+        json!([{"_or_": [first, second]}, third]),
+        &[
+            json!([first]),
+            json!([third]),
+            json!([second]),
+            json!([third]),
+        ],
+    );
+    let record = &run.request.campaign.metadata[DSL_SURVIVORS_METADATA_KEY];
+    assert_eq!(record["total_count"], json!(4));
+    assert_eq!(record["choices"][0], record["choices"][1]);
+    assert_ne!(record["choices"][1], record["choices"][2]);
+    // A step after the last model.
+    let run = assert_finals(json!([first, "toy:scale"]), &[json!([first])]);
+    let expected =
+        "dsl.steps[1]: no model follows this step, so it changes no prediction and does not run";
+    assert_eq!(notices(&run.request), [expected]);
+    assert_eq!(run.request.graph.nodes.len(), 1);
+    for step in [
+        json!({"y_processing": "toy:scale"}),
+        json!({"exclude": "toy:tall"}),
+    ] {
+        let dsl = json!([first, step]).to_string();
+        let error = compile_sites(&dsl, &facts()).unwrap_err().to_string();
+        assert!(
+            error.contains("no model follows this step; write"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn an_option_that_changes_the_rows_of_a_fit_or_a_score_is_refused_with_its_reason() {
+    let ridge = r#"{"model": "toy:ridge"}"#;
+    let scaled = |key: &str| format!(r#"[{{"preprocessing": "toy:scale"{key}}}, {ridge}]"#);
+    let excluded = |key: &str| format!(r#"[{{"exclude": "toy:tall"{key}}}, {ridge}]"#);
+    let mut rows = HostControllerSpec::new("controller:toy.rows", "1", NodeKind::Exclude);
+    rows.operator_selectors = vec![OperatorSelector {
+        refs: BTreeSet::from(["toy:tall".into()]),
+        ..OperatorSelector::default()
+    }];
+    let mut manifests = manifests();
+    manifests.push(rows.derive().unwrap());
+    let compile =
+        |dsl: &str| compile_training_request(&recipe(dsl, r#""seed":null"#), &manifests, &facts());
+    let graph = |dsl: &str| compile(dsl).unwrap().graph;
+    for (dsl, option) in [
+        (scaled(""), scaled(r#", "fit_on_all": false"#)),
+        (excluded(""), excluded(r#", "keep_in_oof": true"#)),
+        (excluded(""), excluded(r#", "cascade_to_augmented": true"#)),
+    ] {
+        assert_eq!(graph(&dsl), graph(&option));
+    }
+    for (dsl, reason) in [
+        (
+            scaled(r#", "fit_on_all": true"#),
+            "learns from the training rows only",
+        ),
+        (
+            excluded(r#", "keep_in_oof": false"#),
+            "the scores count every validation row",
+        ),
+        (
+            excluded(r#", "cascade_to_augmented": false"#),
+            "never trains by a copy",
+        ),
+    ] {
+        let error = compile(&dsl).unwrap_err().to_string();
+        assert!(error.contains(reason), "{error}");
+    }
 }
 
 /// A model on one feature, or a line on one column of the predictions of `branches`, by
@@ -2816,7 +3211,10 @@ fn averages_that_cannot_run_are_refused() {
             reads,
         ),
         (json!([two(), {"merge": "weighted_mean"}]), write),
-        (json!([two(), {"merge": "proba_mean"}]), write),
+        (
+            json!([two(), {"merge": "proba_mean"}]),
+            "a regression has no class probabilities",
+        ),
         (
             json!([two(), {"merge": {"predictions": "all", "aggregate": "weighted_mean"}}]),
             write,
@@ -2838,12 +3236,32 @@ fn averages_that_cannot_run_are_refused() {
         let error = error.unwrap_err().to_string();
         assert!(error.contains(reason), "{dsl}: {error}");
     }
-    let mut facts = facts();
-    facts.task = TrainingTask::Classification;
-    let dsl = mean_of_two(json!("mean")).to_string();
-    let error = declared(&dsl, &facts).unwrap_err().to_string();
-    let reason = "the mean of class numbers can name a class that no branch chose";
-    assert!(error.contains(reason), "{error}");
+}
+
+#[test]
+fn an_average_of_classifiers_is_the_class_of_their_mean_probabilities() {
+    let ridge = |feature: usize| json!([{"model": {"class": "toy:ridge", "params": {"feature": feature, "alpha": 0.0, "softmax": true}}}]);
+    for (folds, names) in [(&PAIRS[..], TWO_CLASSES), (&THREE_PAIRS, THREE_CLASSES)] {
+        let facts = classified(folds, names);
+        let classes = &facts.sample_classes;
+        for merge in ["mean", "proba_mean"] {
+            let dsl = json!([{"branch": [ridge(0), ridge(1)]}, {"merge": merge}]).to_string();
+            let run = train(compile_sites(&dsl, &facts).unwrap(), &facts);
+            let (x, oof) = (features(), run.oof(0));
+            for (rows, held) in materialized_folds(&run.request) {
+                let scores = [0, 1].map(|feature| {
+                    let mut scores = class_scores(classes, (&x, &rows), (&x, &held), feature, 0.0);
+                    scores.values_mut().for_each(|row| softmax(row));
+                    scores
+                });
+                for id in &held {
+                    let sum = scores[0][id].iter().zip(&scores[1][id]);
+                    let sum = sum.map(|(left, right)| left + right).collect::<Vec<_>>();
+                    assert_eq!(oof[id], best_class(&sum));
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -3022,8 +3440,6 @@ fn cohorts_with_other_rows_are_refused() {
 fn unrepresentable_recipes_are_refused_with_their_location() {
     let ridge = r#"{"model": "toy:ridge"}"#;
     let refused = [
-        // Two models are neither one pipeline nor a declared choice.
-        (format!("[{ridge}, {ridge}]"), "dsl", "steps"),
         (r#"["toy:scale"]"#.into(), "dsl", "steps"),
         // A seed or a split cannot differ between survivors.
         (
@@ -3866,10 +4282,6 @@ fn steps_on_the_target_are_a_chain_before_the_model() {
             format!(r#"[{{"y_processing": [{scale}], "params": {{}}}}, {model}]"#),
             "beside its class",
         ),
-        (
-            format!(r#"[{model}, {{"y_processing": {scale}}}]"#),
-            "before the model",
-        ),
     ] {
         let error = compile(&dsl).unwrap_err().to_string();
         assert!(error.contains(message), "{error}");
@@ -4643,10 +5055,10 @@ fn group_models_that_cannot_run_are_refused() {
     let ridge = r#"{"model": "toy:ridge"}"#;
     let merge = r#"{"merge": "concat"}"#;
     let one = by_site(&format!("[{ridge}]"));
-    let guide = "write one list with one model at its end";
+    let guide = "write one model at the end of each list";
     let facts = site_folds(&KEPT, SITES);
     for (steps, reason) in [
-        (one.clone(), "just after it"),
+        (format!("{one}, {ridge}"), "just after it"),
         (format!(r#"{one}, {{"merge": "features"}}"#), guide),
         (
             format!(r#"{one}, {{"merge": "predictions"}}"#),
@@ -4662,15 +5074,6 @@ fn group_models_that_cannot_run_are_refused() {
             format!(
                 r#"{}, {merge}"#,
                 by_site(&format!(r#"[{ridge}, "toy:scale"]"#))
-            ),
-            guide,
-        ),
-        (
-            format!(
-                "{}, {merge}",
-                by_site(&format!(
-                    r#"{{"A 1": [{ridge}], "B": [{ridge}], "Lot é": [{ridge}]}}"#
-                ))
             ),
             guide,
         ),
@@ -4712,14 +5115,88 @@ fn group_models_that_cannot_run_are_refused() {
         compile_training_request_with(&tuned, &residual_manifests(), &facts, &mut |_| Ok(()));
     let tuned = tuned.unwrap_err();
     assert!(tuned.to_string().contains("has no search"), "{tuned}");
+}
 
+#[test]
+fn each_group_may_have_its_own_list_and_the_join_needs_no_merge() {
+    let facts = site_folds(&KEPT, SITES);
+    let written = compile_sites(&group_models(""), &facts).unwrap();
+    let open = by_site(r#"[{"model": {"class": "toy:ridge"}}]"#);
+    let graph = |dsl: &str| compile_sites(dsl, &facts).unwrap().graph;
+    let (left, right) = (
+        graph(&format!("[{open}]")),
+        graph(&format!(r#"[{open}, {{"merge": "concat"}}]"#)),
+    );
+    assert_eq!(left, right);
+    assert_eq!(left.nodes.len(), written.graph.nodes.len());
+
+    // Another feature for the model of one group.
+    let ridge = |feature: usize| json!([{"model": {"class": "toy:ridge", "params": {"feature": feature, "alpha": 0.5}}}]);
+    let lists = json!({"A 1": ridge(1), "B": ridge(0), "Lot é": ridge(1)});
+    let run = train(
+        compile_sites(&format!("[{}]", by_site(&lists.to_string())), &facts).unwrap(),
+        &facts,
+    );
+    let (x, oof) = (features(), run.oof(0));
+    for (rows, held) in materialized_folds(&run.request) {
+        for id in held {
+            let site = |id: &SampleId| {
+                facts
+                    .relations
+                    .records
+                    .iter()
+                    .find(|row| row.sample_id == *id)
+                    .unwrap()
+                    .metadata["site"]
+                    .clone()
+            };
+            let own = rows.iter().filter(|row| site(row) == site(&id)).cloned();
+            let line = Line::fit(
+                &x,
+                &own.collect::<Vec<_>>(),
+                usize::from(site(&id) != "B"),
+                0.5,
+            );
+            assert_close(oof[&id], line.predict(&x[&id]));
+        }
+    }
+
+    // Classes: a group whose training rows lack one gives it the lowest score.
     let mut facts = facts;
     facts.task = TrainingTask::Classification;
-    let error = compile_sites(&models, &facts).unwrap_err();
-    assert!(
-        error.to_string().contains("predicts a regression target"),
-        "{error}"
-    );
+    let names = ["a", "b", "a", "b", "b", "a", "a", "a"];
+    facts.sample_classes = (0..8)
+        .map(|index| (sample(index), names[index].into()))
+        .collect();
+    let run = train(compile_sites(&group_models(""), &facts).unwrap(), &facts);
+    let oof = run.oof(0);
+    for (rows, held) in materialized_folds(&run.request) {
+        for id in held {
+            let site = |id: &SampleId| {
+                facts
+                    .relations
+                    .records
+                    .iter()
+                    .find(|row| row.sample_id == *id)
+                    .unwrap()
+                    .metadata["site"]
+                    .clone()
+            };
+            let own = rows
+                .iter()
+                .filter(|row| site(row) == site(&id))
+                .cloned()
+                .collect::<Vec<_>>();
+            let scores = class_scores(
+                &facts.sample_classes,
+                (&x, &own),
+                (&x, std::slice::from_ref(&id)),
+                1,
+                0.5,
+            );
+            assert_eq!(oof[&id], best_class(&scores[&id]));
+        }
+    }
 }
 
 /// The first fingerprint was written before the branches by filter and by tag, the
@@ -4929,6 +5406,14 @@ fn a_residual_model_competes_with_a_single_model() {
         assert_same_oof(&run.oof(winner), &by_hand.oof());
         assert_eq!(run.outcome.execution_bundle.refit_artifacts.len(), 2);
     }
+    // The same models one after the other are two final models.
+    let run = train(
+        compile_residual(&format!("[{residual}, {plain}, {residual}]")).unwrap(),
+        &facts(),
+    );
+    assert_same_oof(&run.oof(0), &by_hand.oof());
+    assert_same_oof(&run.oof(1), &expected_oof(&plain_config, &alternating()));
+    assert_same_oof(&run.oof(2), &by_hand.oof());
     // The other candidate wins too.
     let dsl = format!(r#"[{{"_or_": [{residual}, {best}]}}]"#);
     let run = train(compile_residual(&dsl).unwrap(), &facts());
@@ -5031,14 +5516,9 @@ fn a_residual_step_that_cannot_run_is_refused() {
         ),
         (residual_step(r#", "lambda": 2"#), "lambda"),
         // Only the preparation of X or of the target comes before.
-        (format!("{step}, {step}"), "preprocessing steps only"),
-        (
-            format!(r#"{{"model": {ridge}}}, {step}"#),
-            "preprocessing steps only",
-        ),
         (
             format!(r#"{predictions}, {{"merge": "predictions"}}, {step}"#),
-            "preprocessing steps only",
+            "the final model reads the predictions directly",
         ),
         (
             format!(
@@ -5047,14 +5527,12 @@ fn a_residual_step_that_cannot_run_is_refused() {
             ),
             "preprocessing steps only",
         ),
-        // Nothing comes after.
-        (format!(r#"{step}, {{"model": {ridge}}}"#), "steps"),
         (
             format!(
                 r#"{{"branch": [[{step}], [{{"model": {ridge}}}]]}},
                     {{"merge": "predictions"}}, {{"model": "toy:stack_mean"}}"#
             ),
-            "steps",
+            "a stack cannot read a residual model",
         ),
     ];
     for (steps, message) in refused {
