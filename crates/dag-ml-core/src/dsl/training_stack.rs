@@ -4,7 +4,6 @@
 //! With `merge: all` or `include_original` it reads features beside the predictions.
 //! Also the average, which ends in `merge: mean` and fits nothing after the branches.
 
-use super::finetune::{search_of, READS_MODELS};
 use super::training_finals::is_mean;
 use super::training_request::{default_metric, read_metric, refuse, two_inner_folds, unsupported};
 use super::*;
@@ -202,9 +201,6 @@ impl<'a> StackLowering<'a> {
                 }
                 PipelineDslStep::Model(step) => {
                     if let Some(table) = &self.table {
-                        if search_of(&NodeKind::Model, Some(&step.metadata)).is_some() {
-                            return Err(refuse(&path, "finetune_params", READS_MODELS));
-                        }
                         self.sources.insert(step.id.clone(), vec![table.clone()]);
                     }
                     let name = model_name(&step.id, &step.operator, &step.metadata);
@@ -732,7 +728,8 @@ fn read_features_beside(steps: &mut [PipelineDslStep], path: &str) -> Result<()>
 }
 
 /// Before any fit: a fold whose training rows cannot make two inner folds, with rows of
-/// each class in the training part of both, at each level.
+/// each class in the training part of both, at each level. The models of a mean of classifiers
+/// give one probability for each class, so each fold trains them with all the classes.
 pub(crate) fn refuse_unstackable_folds(plan: &ExecutionPlan) -> Result<()> {
     let Some(folds) = &plan.fold_set else {
         return Ok(());
@@ -764,6 +761,22 @@ pub(crate) fn refuse_unstackable_folds(plan: &ExecutionPlan) -> Result<()> {
         Err(refuse(stack.as_str(), "merge", detail))
     };
     let nodes = plan.graph_plan.graph.nodes.iter();
+    let averages = |node: &&NodeSpec| {
+        let mode = node.metadata.get("merge_mode");
+        mode.is_some_and(|mode| mode == FUSION_PROBA_MEAN_LABEL)
+    };
+    for mean in nodes.clone().filter(averages) {
+        for fold in &folds.folds {
+            let missing = |name: &&String| count(&fold.train_sample_ids, Some(*name)) == 0;
+            if let Some(name) = names.iter().copied().flatten().find(missing) {
+                let detail = format!(
+                    "a mean of classifiers needs rows of each class in the training part of every fold, and fold `{}` has no {unit} of class `{name}`: use folds that keep the classes, or fewer folds",
+                    fold.fold_id
+                );
+                return Err(refuse(mean.id.as_str(), "merge", detail));
+            }
+        }
+    }
     for stack in nodes.filter(|node| node.metadata.contains_key("stacking_features")) {
         for fold in &folds.folds {
             let id = fold.fold_id.as_str();

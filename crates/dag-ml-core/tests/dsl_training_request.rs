@@ -5872,6 +5872,11 @@ fn a_pipeline_scored_on_fewer_rows_is_not_ranked() {
                 && text.contains("no prediction for 2 training rows in cross-validation")
         };
         assert_eq!(warnings.iter().filter(said).count(), 1, "{warnings:?}");
+        // The model of the three groups comes once, with their names.
+        let said = warnings.iter().find(said).unwrap();
+        assert_eq!(said.matches("toy:ridge").count(), 1, "{said}");
+        assert!(said.contains(" in the branches `"), "{said}");
+        assert!(said.contains("`Lot é`"), "{said}");
         assert!(!warnings
             .iter()
             .any(|text| text.contains("cannot be predicted")));
@@ -7662,17 +7667,11 @@ fn a_search_in_each_fold_that_cannot_run_is_refused_before_any_fit() {
             format!(
                 r#"{{"branch": [["toy:ridge"], [{{"model": {ridge}}}]]}}, {{"merge": "predictions"}}, {{"model": "toy:stack_mean", {search}}}"#
             ),
-            "the model reads the predictions of other models",
-        ),
-        (
-            format!(
-                r#"{{"branch": [["toy:ridge"], [{{"model": {ridge}}}]]}}, {{"merge": "predictions"}}, "toy:scale", {{"model": {ridge}, {search}}}"#
-            ),
-            "the model reads the predictions of other models",
+            "`alpha`: no model of the recipe has this parameter",
         ),
         (
             format!(r#"{{"residual": {{"base": {ridge}, "learner": {ridge}}}, {search}}}"#),
-            "a residual model, or a model that reads the predictions of other models",
+            "a residual model has no search: write its parameters",
         ),
         (
             format!(

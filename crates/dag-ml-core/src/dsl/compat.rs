@@ -315,8 +315,9 @@ impl CompatDslLowerer {
         if !(by_source || branch.mode == PipelineDslBranchMode::Duplication)
             || branch.selector.is_some()
             || branch.branches.iter().any(|body| {
+                // A plain branch without steps gives the features as they enter the branches.
                 (body.selector.is_some() && !by_source)
-                    || body.steps.is_empty()
+                    || (by_source && body.steps.is_empty())
                     || !gives_features(&body.steps)
             })
         {
