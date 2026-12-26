@@ -76,6 +76,22 @@ targets, and the mean is over these. Before, the scorer refused such a report.
 `approach: individual` of a search is `single`. `SplitInvocation::refit_sample_ids` and
 `ExecutionPlan::refit_sample_ids` give a `Vec`.
 
+### Views
+
+- A training recipe keeps the views of `feature_augmentation` apart: the next steps read
+  each view alone, with a state for each, until a model or a merge joins them. `action`
+  tells which views an operator reads: `add` every one, `extend` the first one. After
+  `replace`, the earlier views reach the model as they are. The three actions gave one
+  graph, in which the next step read the joined columns. The joins name their columns in
+  `dsl_views` of their metadata, for the nodes that read them.
+
+### Order of the groups
+
+- `group_codes` of a split task sorts groups named by whole numbers as numbers: 2 comes before
+  10. They sorted as text, so `GroupKFold` put groups of one size in other folds than
+  scikit-learn does with the same numbers. `group_ranks` is this order. Folds of groups with
+  other names do not change.
+
 ### Repetitions
 
 - A training recipe accepts `rep_to_sources` and `rep_to_pp` as its first step, or just after

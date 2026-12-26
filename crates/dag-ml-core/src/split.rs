@@ -33,7 +33,8 @@ pub const ALTERNATING_SPLIT_ID: &str = "split:alternating-two-fold";
 /// One split request. `sample_ids` is the split universe in attested relation
 /// order; every returned index refers to it. `group_codes`, present exactly
 /// when the relations carry groups, is row-aligned to `sample_ids`: each code
-/// is the rank of the sample's group in the sorted set of distinct groups.
+/// is the rank of the sample's group in the sorted set of distinct groups, as
+/// [`group_ranks`] sorts them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SplitControllerTask {
@@ -47,6 +48,19 @@ pub struct SplitControllerTask {
     pub data_binding: DataBinding,
     pub data_identity: TrainingDataIdentity,
     pub task_fingerprint: String,
+}
+
+/// The rank of each distinct group. Names that are all whole numbers sort as numbers, so
+/// that `2` comes before `10`; other names sort as text. A splitter such as `GroupKFold`
+/// reads this order when two groups have the same size.
+pub fn group_ranks<'a>(names: impl IntoIterator<Item = &'a str>) -> BTreeMap<&'a str, i64> {
+    let names = names.into_iter().collect::<BTreeSet<_>>();
+    let mut sorted = names.into_iter().collect::<Vec<_>>();
+    let numbers = sorted.iter().map(|name| name.parse::<i64>());
+    if numbers.collect::<std::result::Result<Vec<_>, _>>().is_ok() {
+        sorted.sort_by_key(|name| name.parse::<i64>().ok());
+    }
+    sorted.into_iter().zip(0..).collect()
 }
 
 /// Train and validation row indices of one fold.
@@ -293,19 +307,14 @@ fn controller_folds(
     let group_codes = if groups.is_empty() {
         None
     } else {
-        let codes = groups
-            .values()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .zip(0i64..)
-            .collect::<BTreeMap<_, _>>();
+        let codes = group_ranks(groups.values().map(|group| group.as_str()));
         Some(
             sample_ids
                 .iter()
                 .map(|id| {
                     groups
                         .get(id)
-                        .map(|group| codes[group])
+                        .map(|group| codes[group.as_str()])
                         .ok_or_else(|| invalid(format!("split sample `{id}` has no group")))
                 })
                 .collect::<Result<Vec<_>>>()?,
@@ -538,6 +547,15 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn groups_named_by_whole_numbers_sort_as_numbers() {
+        // NumPy: np.unique([10, 2, 1, 2]) gives [1, 2, 10], and as text ["1", "10", "2"].
+        let ranks = |names: [&'static str; 4]| names.map(|name| group_ranks(names)[name]);
+        assert_eq!(ranks(["10", "2", "1", "2"]), [2, 1, 0, 1]);
+        assert_eq!(ranks(["-3", "2", "-10", "0"]), [1, 3, 0, 2]);
+        assert_eq!(ranks(["10", "2", "1", "b"]), [1, 2, 0, 3]);
     }
 
     /// The published split task/result fixture is this Rust contract: a

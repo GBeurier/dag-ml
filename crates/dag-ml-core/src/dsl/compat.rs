@@ -5,6 +5,9 @@ use super::training_params::read_fit_options;
 use super::*;
 use crate::observability::emit_compat_dsl_warning;
 
+/// The action of a `feature_augmentation`, in the metadata of its step.
+pub(super) const FEATURE_AUGMENTATION_ACTION: &str = "dsl_feature_augmentation";
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CompatGenerationAttachment {
     variants: Vec<PipelineDslVariantChoice>,
@@ -1209,15 +1212,17 @@ impl CompatDslLowerer {
         self.concat_step(object, branches)
     }
 
-    /// Lower the nirs4all `feature_augmentation` step: the next step reads the columns
-    /// that enter this one, then the columns of each view. Each `action` gives the same.
+    /// Lower the nirs4all `feature_augmentation` step: the columns that enter it, then those
+    /// of each view. `SourceChains` reads the action and lets the next steps change each view
+    /// alone.
     fn lower_feature_augmentation_step(
         &mut self,
         object: &serde_json::Map<String, serde_json::Value>,
         path: &str,
     ) -> Result<PipelineDslConcatTransformStep> {
         let action = object.get("action").filter(|action| !action.is_null());
-        if action.is_some_and(|action| !["extend", "add", "replace"].iter().any(|a| action == a)) {
+        let action = action.cloned().unwrap_or_else(|| "add".into());
+        if !["extend", "add", "replace"].iter().any(|a| action == *a) {
             return Err(DagMlError::GraphValidation(format!(
                 "{path}.action must be \"extend\", \"add\" or \"replace\""
             )));
@@ -1244,7 +1249,10 @@ impl CompatDslLowerer {
                 "{path}.feature_augmentation has no operator"
             )));
         }
-        self.concat_step(object, branches)
+        let mut step = self.concat_step(object, branches)?;
+        step.metadata
+            .insert(FEATURE_AUGMENTATION_ACTION.into(), action);
+        Ok(step)
     }
 
     fn concat_step(

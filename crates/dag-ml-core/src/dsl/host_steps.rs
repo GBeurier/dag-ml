@@ -23,9 +23,6 @@ pub struct DslHostNeeds {
     pub searches: bool,
     /// The recipe has its own `root_seed`.
     pub seeded: bool,
-    /// The recipe writes `refit_scope: full_train`, which a request does not tell from the
-    /// default.
-    pub full_train: bool,
     /// A model learns from the predictions of the models before a merge.
     pub stacks: bool,
     /// A model learns the residuals of another one.
@@ -72,15 +69,12 @@ impl DslTrainingRecipe {
                 alone.map_or(operator, |chain| &chain[0]).clone(),
             )
         });
-        let scopes = written(&dsl, "split_invocation").into_iter();
-        let mut scopes = scopes.flat_map(|split| written(split, "refit_scope"));
         Ok(DslHostNeeds {
             split: first("split").cloned(),
             target,
             reads_target_source: !written(&dsl, "target_source").is_empty(),
             searches: self.tuning.is_some() || !written(&dsl, "finetune_params").is_empty(),
             seeded: !written(&dsl, "root_seed").is_empty(),
-            full_train: scopes.any(|scope| scope.to_string().contains("\"full_train\"")),
             stacks: written(&dsl, "merge").iter().any(reads_predictions),
             residual: !written(&dsl, "residual").is_empty(),
         })

@@ -73,7 +73,7 @@ pub use fanout::*;
 pub use finetune::DslFinetuneOptions;
 pub use host_steps::DslHostNeeds;
 pub use keywords::{recipe_keywords, RecipeKeyword};
-pub use source_chains::DSL_SOURCES_METADATA_KEY;
+pub use source_chains::{DSL_SOURCES_METADATA_KEY, DSL_VIEWS_METADATA_KEY};
 pub use training_refit::{DslRankedRefit, DslRefit};
 pub use training_request::*;
 pub(crate) use training_stack::refuse_unstackable_folds;
