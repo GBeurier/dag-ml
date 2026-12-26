@@ -5,6 +5,69 @@ use crate::observability::emit_compat_dsl_warning;
 /// The two spellings of the option beside `split`.
 pub(super) const GROUP_KEYS: [&str; 2] = ["group_by", "group"];
 
+/// The options beside `group_by` that say what one row for each group is.
+pub(super) const GROUP_VALUE_KEYS: [&str; 2] = ["group_features", "group_target"];
+
+/// Parameter of a split with one of these options. Its value is a [`GroupValues`].
+pub const GROUP_VALUES_PARAM: &str = "group_values_v1";
+
+/// One value for the rows of a group.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupValue {
+    Mean,
+    Median,
+    /// The most frequent value.
+    Mode,
+    /// The value of the first row.
+    First,
+}
+
+/// The row that a splitter which reads no groups receives for each group.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupValues {
+    /// The mean by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub features: Option<GroupValue>,
+    /// The mean by default, and the most frequent value for classes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<GroupValue>,
+}
+
+impl GroupValues {
+    /// The rule of a split.
+    pub fn of(params: &BTreeMap<String, serde_json::Value>) -> Result<Self> {
+        Ok(compat_exclude::read_node_param(params, GROUP_VALUES_PARAM)?.unwrap_or_default())
+    }
+
+    /// Take the two options of a split. None when it has none of them.
+    pub(super) fn take(
+        params: &mut BTreeMap<String, serde_json::Value>,
+        path: &str,
+    ) -> Result<Option<Self>> {
+        use GroupValue::{First, Mean, Median, Mode};
+        let mut read = |key: &str, allowed: [GroupValue; 3]| {
+            let written = params.remove(key).filter(|value| !value.is_null());
+            let value = written.map(|value| {
+                let value = serde_json::from_value(value).ok();
+                value
+                    .filter(|value| allowed.contains(value))
+                    .ok_or_else(|| {
+                        let names = allowed.map(|value| serde_json::json!(value).to_string());
+                        refuse(path, key, format!("write {}", names.join(", ")))
+                    })
+            });
+            value.transpose()
+        };
+        let [features, target] = GROUP_VALUE_KEYS;
+        let features = read(features, [Mean, Median, First])?;
+        let target = read(target, [Mean, Mode, First])?;
+        let written = features.is_some() || target.is_some();
+        Ok(written.then_some(Self { features, target }))
+    }
+}
+
 /// An option beside `split` that asks for folds which separate the rows of one sample.
 pub(super) const IGNORE_REPETITION: &str = "ignore_repetition";
 

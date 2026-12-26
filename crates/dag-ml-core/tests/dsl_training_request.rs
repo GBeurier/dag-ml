@@ -8198,6 +8198,24 @@ fn a_split_names_the_columns_of_its_groups() {
         let names = split.unwrap().params.into_keys().collect::<Vec<_>>();
         assert_eq!(names, ["block", "method_id"], "{options}");
     }
+    let one_row = r#", "group_by": "batch", "group_features": "median", "group_target": "first""#;
+    let split = compile(one_row, &data).unwrap().campaign.split_invocation;
+    let values = json!({"features": "median", "target": "first"});
+    assert_eq!(split.unwrap().params["group_values_v1"], values);
+    for (options, message) in [
+        (r#", "group_target": "mode""#, "write `group_by` too"),
+        (
+            r#", "group_by": "batch", "group_features": "mode""#,
+            r#"write "mean", "median", "first""#,
+        ),
+        (
+            r#", "group_by": "batch", "group_target": "median""#,
+            r#"write "mean", "mode", "first""#,
+        ),
+    ] {
+        let error = compile(options, &data).unwrap_err().to_string();
+        assert!(error.contains(message), "{error}");
+    }
     for (options, message) in [
         (r#", "group_by": 3"#, "write the name of a metadata column"),
         (r#", "group_by": []"#, "write the name of a metadata column"),

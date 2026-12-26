@@ -1223,6 +1223,11 @@ fn lower_survivor(
             let detail = "the training data has no groups from this column";
             return Err(refuse(path, GROUP_KEYS[0], detail));
         }
+        let values = GroupValues::take(&mut split.params, path)?;
+        if values.is_some() && !grouped {
+            let detail = "the option says what one row for each group is: write `group_by` too";
+            return Err(refuse(path, GROUP_VALUE_KEYS[0], detail));
+        }
         if split.fold_set.is_none() {
             let operator = bind_split_controller(split, registry)?;
             let before = match canonical {
@@ -1252,6 +1257,9 @@ fn lower_survivor(
                 warm_start: false,
                 source: own_source(sources, None),
             })?;
+            let values =
+                values.map(|values| (GROUP_VALUES_PARAM.into(), serde_json::json!(values)));
+            split.params.extend(values);
         }
     }
     let mut specs = match finals {
