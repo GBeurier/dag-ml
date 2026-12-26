@@ -1,4 +1,4 @@
-mod python_random;
+pub(crate) mod python_random;
 pub mod template;
 
 use std::collections::{BTreeMap, BTreeSet};

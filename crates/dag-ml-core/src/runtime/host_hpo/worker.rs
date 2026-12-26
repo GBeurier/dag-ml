@@ -35,7 +35,7 @@ fn host_hpo_worker_candidate_plan(
     )
 }
 
-fn host_hpo_candidate_plan(
+pub(super) fn host_hpo_candidate_plan(
     plan: &ExecutionPlan,
     request: &HostHpoSearchRequest,
     trial_index: u32,

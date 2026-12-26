@@ -7,18 +7,42 @@ use super::training_request::{for_each_operator, refuse};
 use super::*;
 
 use crate::estimator_role::ESTIMATOR_METHOD_PARAM;
-use crate::hpo::{HpoCategory, HpoParameter, HpoPruner, HpoSampler, HpoSearchSpace};
+use crate::hpo::{HpoPruner, HpoSampler, HpoSearchSpace};
 use crate::selection::MetricObjective;
+
+pub use super::tuning_values::*;
 
 /// A parameter of the model is written `model.<parameter>`.
 pub(crate) const MODEL_PATH_PREFIX: &str = "model.";
+
+/// The library that proposes the trials of a search.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DslTuningEngine {
+    /// The optimiser of Methods, in every language.
+    #[default]
+    N4m,
+    /// The optimiser of the Python host.
+    Optuna,
+}
+
+impl DslTuningEngine {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::N4m => "n4m",
+            Self::Optuna => "optuna",
+        }
+    }
+}
 
 /// The names are those of `tuning` in the Python SDK.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DslTuningOptions {
-    pub engine: String,
-    /// Absent or `auto`: `tpe`.
+    /// Absent: `n4m`. The recipe that a result records always names it.
+    #[serde(default)]
+    pub engine: DslTuningEngine,
+    /// Absent or `auto`: `tpe`. Optuna takes `grid` when each parameter is a list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sampler: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -31,19 +55,25 @@ pub struct DslTuningOptions {
     pub metric: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direction: Option<MetricObjective>,
-    #[serde(default = "default_trials")]
-    pub n_trials: NonZeroU32,
+    /// Absent: every point of a `grid`, the sum of `phases`, or 50.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub n_trials: Option<NonZeroU32>,
+    /// Consecutive parts of the search, each with its sampler.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phases: Vec<DslTuningPhase>,
+    /// The parameters of the first trial. The optimiser proposes the others.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub force_params: BTreeMap<String, serde_json::Value>,
     pub space: BTreeMap<String, DslTuningValues>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(
-    untagged,
-    expecting = "`tuning.space` takes a list of numbers or a range {type: int or float, low, high, step, log}"
-)]
-pub enum DslTuningValues {
-    Choices(Vec<serde_json::Value>),
-    Range(DslTuningRange),
+#[serde(deny_unknown_fields)]
+pub struct DslTuningPhase {
+    pub n_trials: NonZeroU32,
+    /// Absent: `tpe`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampler: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -66,66 +96,73 @@ pub enum DslTuningRangeKind {
     Float,
 }
 
-fn default_trials() -> NonZeroU32 {
-    NonZeroU32::new(50).expect("not zero")
-}
+/// Trials of a search that names no number.
+const DEFAULT_TRIALS: u32 = 50;
+const OPTUNA_SAMPLERS: [&str; 5] = ["auto", "grid", "tpe", "random", "cmaes"];
+const OPTUNA_PRUNERS: [&str; 4] = ["none", "median", "successive_halving", "hyperband"];
 
 impl DslTuningOptions {
-    pub fn optimizer(&self) -> Result<(HpoSampler, HpoPruner)> {
-        let sampler = match self.sampler.as_deref() {
-            None | Some("auto") => "tpe",
+    /// The sampler of the whole search, or of its first phase.
+    pub fn sampler(&self) -> &str {
+        let first = self.phases.first().map(|phase| &phase.sampler);
+        match first.unwrap_or(&self.sampler).as_deref() {
+            None | Some("auto") => {
+                let lists = self.space.values().all(|values| values.choices().is_some());
+                let grid = self.engine == DslTuningEngine::Optuna && self.phases.is_empty();
+                if grid && lists {
+                    "grid"
+                } else {
+                    "tpe"
+                }
+            }
             Some(name) => name,
-        };
-        let pruner = match self.pruner.as_deref() {
+        }
+    }
+
+    pub fn pruner(&self) -> &str {
+        match self.pruner.as_deref() {
             None => "none",
-            Some("successive_halving") => "asha",
+            Some("successive_halving") if self.engine == DslTuningEngine::N4m => "asha",
             Some(name) => name,
-        };
-        Ok((read_name("sampler", sampler)?, read_name("pruner", pruner)?))
+        }
+    }
+
+    /// DAG-ML itself tries each point of the space.
+    pub fn is_grid(&self) -> bool {
+        let whole = self.engine == DslTuningEngine::N4m && self.phases.is_empty();
+        whole && self.sampler() == GRID
+    }
+
+    /// The sampler and the pruner of Methods.
+    pub fn optimizer(&self) -> Result<(HpoSampler, HpoPruner)> {
+        let sampler = read_name("sampler", self.sampler())?;
+        Ok((sampler, read_name("pruner", self.pruner())?))
+    }
+
+    /// The number of trials, but for a grid that names none.
+    pub fn trials(&self) -> u32 {
+        let phases = self.phases.iter().map(|phase| phase.n_trials.get());
+        match self.n_trials {
+            Some(trials) => trials.get(),
+            None if self.phases.is_empty() => DEFAULT_TRIALS,
+            None => phases.sum(),
+        }
+    }
+
+    pub fn seed(&self) -> u64 {
+        self.seed.unwrap_or(0)
     }
 
     /// The searched parameters, sorted by name: the order is part of the draw.
     pub fn search_space(&self) -> Result<HpoSearchSpace> {
         let parameters = self.space.iter().map(|(path, values)| {
-            let refuse = |detail: &str| refuse("tuning.space", path, detail);
-            if path.strip_prefix(MODEL_PATH_PREFIX).is_none_or(str::is_empty) {
-                return Err(refuse(
-                    "a search changes parameters of the model, written `model.<parameter>`; write the settings of another step as choices of `_or_`",
-                ));
-            }
-            let name = path.clone();
-            Ok(match values {
-                DslTuningValues::Choices(choices) => {
-                    let numbers = choices.iter().map(serde_json::Value::as_f64);
-                    let numbers = numbers.collect::<Option<Vec<_>>>().ok_or_else(|| {
-                        refuse("a search takes numbers; write each value as a model of `_or_`")
-                    })?;
-                    let values = numbers.into_iter().map(HpoCategory::Float).collect();
-                    HpoParameter::Categorical { name, values }
-                }
-                DslTuningValues::Range(range) => match range.kind {
-                    DslTuningRangeKind::Float => HpoParameter::Float {
-                        name,
-                        low: range.low,
-                        high: range.high,
-                        step: range.step.unwrap_or(0.0),
-                        log: range.log,
-                    },
-                    DslTuningRangeKind::Int => {
-                        let whole = |value: f64| match value.fract() == 0.0 {
-                            true => Ok(value as i64),
-                            false => Err(refuse("a range of type `int` takes whole numbers")),
-                        };
-                        HpoParameter::Int {
-                            name,
-                            low: whole(range.low)?,
-                            high: whole(range.high)?,
-                            step: whole(range.step.unwrap_or(1.0))?,
-                            log: range.log,
-                        }
-                    }
-                },
-            })
+            let mut whens = self
+                .space
+                .values()
+                .filter_map(|values| values.when.as_ref());
+            let named = whens.any(|when| when.parameter == *path);
+            let parameter = values.parameter(path.clone(), named);
+            parameter.map_err(|detail| refuse("tuning.space", path, detail))
         });
         let space = HpoSearchSpace {
             parameters: parameters.collect::<Result<_>>()?,
@@ -136,33 +173,186 @@ impl DslTuningOptions {
         Ok(space)
     }
 
-    /// The checks that need no structure.
-    pub(super) fn admit(&self) -> Result<()> {
-        if self.engine != "n4m" {
-            let engine = &self.engine;
-            return Err(refuse(
-                "tuning",
-                "engine",
-                format!("`{engine}` is not available here; use `n4m` (`optuna` runs in the Python SDK only)"),
-            ));
-        }
-        self.optimizer()?;
-        self.search_space().map(drop)
+    /// The other parameter that decides if `path` is active, with the names of its
+    /// choices that do.
+    pub fn condition(&self, path: &str) -> Result<Option<(&str, Vec<String>)>> {
+        let Some(values) = self.space.get(path) else {
+            return Ok(None);
+        };
+        let Some(when) = &values.when else {
+            return Ok(None);
+        };
+        let refuse = |detail: String| refuse("tuning.space", path, detail);
+        let parent = self.space.get(&when.parameter);
+        let parent = parent
+            .ok_or_else(|| refuse(format!("`{}` is not a searched parameter", when.parameter)))?;
+        let labels = values.active_labels(parent).map_err(refuse)?;
+        Ok(Some((&when.parameter, labels)))
     }
 
-    /// Check each structure, then that a model has each searched parameter.
+    /// `params` without the parameters whose condition is not met.
+    pub fn active(
+        &self,
+        mut params: BTreeMap<String, serde_json::Value>,
+    ) -> Result<BTreeMap<String, serde_json::Value>> {
+        loop {
+            let mut inactive = None;
+            for path in params.keys() {
+                let Some((parent, labels)) = self.condition(path)? else {
+                    continue;
+                };
+                let values = &self.space[parent];
+                let chosen = params
+                    .get(parent)
+                    .and_then(|value| values.labels().into_iter().nth(values.position(value)?));
+                if chosen.is_none_or(|label| !labels.contains(&label)) {
+                    inactive = Some(path.clone());
+                }
+            }
+            match inactive {
+                Some(path) => params.remove(&path),
+                None => return Ok(params),
+            };
+        }
+    }
+
+    /// The checks that need no structure.
+    pub(super) fn admit(&self) -> Result<()> {
+        for path in self.space.keys() {
+            let named = path.split_once('.');
+            if named.is_none_or(|(step, name)| step.is_empty() || name.is_empty()) {
+                return Err(refuse(
+                    "tuning.space",
+                    path,
+                    "write a parameter as `model.<parameter>` or `<name of the step>.<parameter>`",
+                ));
+            }
+        }
+        let space = self.search_space();
+        match self.engine {
+            DslTuningEngine::N4m if self.is_grid() => self.admit_grid()?,
+            DslTuningEngine::N4m => {
+                for phase in &self.phases {
+                    if phase.sampler.as_deref() == Some(GRID) {
+                        return Err(refuse(
+                            "tuning",
+                            "phases",
+                            "`grid` tries every value alone; use it without `phases`",
+                        ));
+                    }
+                    read_name::<HpoSampler>("phases", self.phase_sampler(phase))?;
+                }
+                self.optimizer()?;
+                space?;
+            }
+            DslTuningEngine::Optuna => {
+                let samplers = self.phases.iter().map(|phase| self.phase_sampler(phase));
+                for sampler in samplers.chain([self.sampler()]) {
+                    known("sampler", sampler, &OPTUNA_SAMPLERS)?;
+                }
+                known("pruner", self.pruner(), &OPTUNA_PRUNERS)?;
+                let mut ranges = self.space.iter();
+                let range = ranges.find(|(_, values)| values.choices().is_none());
+                if let (GRID, Some((path, _))) = (self.sampler(), range) {
+                    let detail = "the grid of `optuna` takes lists of values; write a list, or use `engine: n4m`";
+                    return Err(refuse("tuning.space", path, detail));
+                }
+            }
+        }
+        if !self.phases.is_empty() {
+            let total = self
+                .phases
+                .iter()
+                .map(|phase| u64::from(phase.n_trials.get()));
+            let total = total.sum::<u64>();
+            if self
+                .n_trials
+                .is_some_and(|trials| u64::from(trials.get()) != total)
+            {
+                return Err(refuse(
+                    "tuning",
+                    "n_trials",
+                    format!("the phases have {total} trials; remove `n_trials`"),
+                ));
+            }
+            if self.sampler.is_some() {
+                return Err(refuse(
+                    "tuning",
+                    "sampler",
+                    "each of the `phases` names its sampler; remove `sampler`",
+                ));
+            }
+            if u32::try_from(total).is_err() {
+                return Err(refuse("tuning", "phases", "too many trials"));
+            }
+        }
+        for path in self.space.keys() {
+            let mut parent = self.condition(path)?;
+            let mut seen = BTreeSet::from([path.as_str()]);
+            while let Some((name, _)) = parent {
+                if !seen.insert(name) {
+                    return Err(refuse(
+                        "tuning.space",
+                        path,
+                        format!("`{name}` depends on itself"),
+                    ));
+                }
+                parent = self.condition(name)?;
+            }
+        }
+        for (path, value) in &self.force_params {
+            let refuse = |detail: String| refuse("tuning.force_params", path, detail);
+            let values = self.space.get(path);
+            let values = values.ok_or_else(|| refuse("this parameter is not searched".into()))?;
+            if values.choices().is_some() && values.position(value).is_none() {
+                return Err(refuse(format!("{value} is not one of the choices")));
+            }
+        }
+        Ok(())
+    }
+
+    fn admit_grid(&self) -> Result<()> {
+        self.search_space()?;
+        for (key, used) in [
+            ("pruner", self.pruner() != "none"),
+            ("force_params", !self.force_params.is_empty()),
+        ] {
+            if used {
+                return Err(refuse(
+                    "tuning",
+                    key,
+                    format!("a grid tries every value to its end; remove `{key}`"),
+                ));
+            }
+        }
+        for (path, values) in &self.space {
+            values
+                .grid()
+                .map_err(|detail| refuse("tuning.space", path, detail))?;
+        }
+        Ok(())
+    }
+
+    fn phase_sampler<'a>(&self, phase: &'a DslTuningPhase) -> &'a str {
+        match phase.sampler.as_deref() {
+            None | Some("auto") => "tpe",
+            Some(name) => name,
+        }
+    }
+
+    /// Check each structure, then that a step has each searched parameter.
     pub(super) fn admit_structures(&self, structures: &mut [PipelineDslSpec]) -> Result<()> {
         let mut unread = self.space.keys().collect::<BTreeSet<_>>();
         for structure in structures {
             let mut models = 0;
             for_each_operator(&mut structure.steps, "dsl", &mut |_, kind, step| {
-                if kind == NodeKind::Model {
-                    models += 1;
-                    unread.retain(|path| {
-                        let name = &path[MODEL_PATH_PREFIX.len()..];
-                        name == ESTIMATOR_METHOD_PARAM || !step.params.contains_key(name)
-                    });
-                }
+                models += usize::from(kind == NodeKind::Model);
+                unread.retain(|path| {
+                    let name = searched_parameter(path, &kind, step.metadata.as_deref());
+                    name.is_none_or(|name| {
+                        name == ESTIMATOR_METHOD_PARAM || !has_parameter(step.params, name)
+                    })
+                });
                 Ok(())
             })?;
             if models != 1 {
@@ -178,9 +368,55 @@ impl DslTuningOptions {
             Some(path) => Err(refuse(
                 "tuning.space",
                 path,
-                "no model of the recipe has this parameter",
+                match path.starts_with(MODEL_PATH_PREFIX) {
+                    true => "no model of the recipe has this parameter",
+                    false => "no step of the recipe has this name and this parameter",
+                },
             )),
         }
+    }
+}
+
+const GRID: &str = "grid";
+
+/// The parameter of a step that `path` names: `model.<parameter>` for the model,
+/// or `<name>.<parameter>` with the `name` of the step.
+pub fn searched_parameter<'a>(
+    path: &'a str,
+    kind: &NodeKind,
+    metadata: Option<&BTreeMap<String, serde_json::Value>>,
+) -> Option<&'a str> {
+    let model = path.strip_prefix(MODEL_PATH_PREFIX);
+    if let Some(name) = model.filter(|_| *kind == NodeKind::Model) {
+        return Some(name);
+    }
+    let name = metadata?.get("dsl_name")?.as_str()?;
+    path.strip_prefix(name)?.strip_prefix('.')
+}
+
+/// Whether an operator with `params` has the parameter `name`: its own, or
+/// `<outer>__<inner>` in the value of its parameter `<outer>`.
+pub(crate) fn has_parameter(params: &BTreeMap<String, serde_json::Value>, name: &str) -> bool {
+    let outer = name.split_once("__").map(|(outer, _)| outer);
+    params.contains_key(name) || outer.is_some_and(|outer| params.contains_key(outer))
+}
+
+/// The parameter in `path`, without the step.
+pub(crate) fn searched_name(path: &str) -> &str {
+    path.split_once('.').map_or(path, |(_, name)| name)
+}
+
+fn known(key: &str, name: &str, names: &[&str]) -> Result<()> {
+    match names.contains(&name) {
+        true => Ok(()),
+        false => Err(refuse(
+            "tuning",
+            key,
+            format!(
+                "`optuna` has no `{name}`; write one of {}",
+                names.join(", ")
+            ),
+        )),
     }
 }
 

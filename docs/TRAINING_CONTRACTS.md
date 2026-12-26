@@ -122,7 +122,7 @@ once for the final model. `tuning` beside `dsl` searches once, on the outer fold
 
 ```json
 {"model": "n4m:models.pls.pls_regression",
- "finetune_params": {"engine": "n4m", "sampler": "sobol", "n_trials": 14,
+ "finetune_params": {"sampler": "sobol", "n_trials": 14,
                      "model_params": {"n_components": {"type": "int", "low": 1, "high": 7}}}}
 ```
 
@@ -137,15 +137,42 @@ once for the final model. `tuning` beside `dsl` searches once, on the outer fold
 - The search of the final model uses all the training rows and the outer folds. A final
   model that learns from the training rows of one holdout fold takes the parameters of
   this fold.
-- `sampler`, `pruner`, `seed`, `metric`, `direction`, `n_trials` and the values are those
-  of `tuning`. `eval_mode` is `mean` or `best`. The metric is the default one of the task
-  when it is absent.
+- The options and the values are those of `tuning`, below. `eval_mode` is `mean` or `best`.
+  The metric is the default one of the task when it is absent.
+- `approach` is `grouped`, the inner folds, or `single`: one fold that holds out 20 % of
+  the rows of the scope, those of `ShuffleSplit` in scikit-learn with the seed of the
+  search, or 42 without one. `individual` is `single`: each outer fold always has its own
+  search.
+- A number or a text in `model_params` is a parameter of the step. In `train_params` it
+  serves the trials only, for example fewer epochs. A list or a range is searched in both.
 - Each pipeline of a sweep has its own searches.
 - The host calls `execute_training_with_search` with a function that gives one new
   optimiser for each search. `execute_training` refuses the request.
 
 `TrainingOutcome.fold_searches` has the winner and the trials of each search. A request
 without `finetune_params` keeps its fingerprints.
+
+`refit_params` in the model step replace its parameters for the final model only.
+
+### The options of a search
+
+- `engine`: `n4m`, the optimiser of Methods, in every language. `optuna` needs the
+  Python SDK. The recorded recipe and the result always name the engine.
+- `sampler`: `tpe` without a choice. DAG-ML itself runs `grid`: each point once, the last
+  parameter first. A grid needs lists, or ranges with a `step`.
+- `n_trials`: every point of a grid, the sum of `phases`, or 50 when it is absent. A
+  shorter grid gives a warning.
+- `phases`: consecutive parts of the search, each with `n_trials` and `sampler`. Each
+  phase knows the trials of the phases before.
+- `force_params`: the parameters of the first trial.
+- `seed`: 0 when it is absent. The result has it.
+- Values: a list of any choices, `["int", 1, 20]`, `["float_log", 0.001, 10]`, or an object
+  with `type`: `int`, `float` with `low`, `high`, `step`, `log`; `categorical` with
+  `choices`, or `options` with a name for each one; `sorted_tuple` with `length`. `when` or
+  `when_not` limits a parameter to some choices of another one.
+- Names: `model.<parameter>`, or `<name of the step>.<parameter>`. `cfg__depth` is `depth`
+  in the value of `cfg`. In `tuning`, the name of a step alone lists what the step can be;
+  `passthrough` or null is no step.
 
 ## Initial full-refit relation identities
 

@@ -35,6 +35,7 @@ A splitter that reads no feature can follow other steps of a training recipe, as
 `dsl_survivors.warnings`. `recipe_keywords` publishes the words of the recipe
 language with their place, status and a short text.
 `OrderedTemplate::compile_recipe` and `estimate_recipe` are public.
+`DslTrainingRecipe::pipeline(index)` gives the recipe of one generated pipeline alone.
 
 A `_chain_` with `count` in a training recipe keeps its first choices under the
 seed of the run. That seed made it a random draw. A `_seed_` beside `_chain_` still
@@ -104,8 +105,23 @@ training rows of that fold, and one for the final model. Each outer fold is fitt
 its own winner, so its score did not take part in the choice. `execute_training_with_search`
 takes one optimiser for each search from the host; `execute_training` refuses such a
 request. `TrainingOutcome.fold_searches` has the winner and the trials of each search,
-outside the fingerprint. **Breaking:** `DslOperatorBinding` has a new field `search`, the
-search that changes the parameters of the operator, from `tuning` or `finetune_params`.
+outside the fingerprint.
+
+A search without `engine` uses `n4m`, the optimiser of Methods. `engine: optuna` leaves the
+proposals to a Python host. The recorded recipe names the engine, and the result also the
+sampler and the seed. `sampler: grid` tries each point once and needs no optimiser. The
+options `phases` and `force_params`, choices of any type, the short forms
+`["int", 1, 20]` and `["float_log", 0.001, 10]`, `sorted_tuple`, `when` and `when_not`
+are those of the Python SDK. `tuning` can change the parameters of any named step, or
+the step itself. `finetune_params` takes `train_params`, and `approach: single` or
+`individual` for one fold drawn as `ShuffleSplit` of scikit-learn. `refit_params` in a
+model step are the parameters of the final model only.
+
+**Breaking:** `DslOperatorBinding` has a new field `searched`: each parameter of the
+operator that a search or `refit_params` changes, with its values.
+`StructureSearch::run` takes a function that makes the optimiser, called only when
+the search needs one, and an optional `SearchCheckpoint` to continue a search that
+stopped. `VariantRecord.params` and `FoldSearch.optimizer` are new.
 
 A training recipe with `branch`, `merge: predictions` and one model is a stack: in
 each fold the final model learns from predictions of the training rows by branch

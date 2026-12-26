@@ -95,6 +95,13 @@ pub fn prepare_host_hpo_structural_catalogue(
             "structural HPO catalogue must contain between one and 4096 recipes".into(),
         ));
     }
+    let mut named_steps = BTreeSet::new();
+    for path in parameter_paths.keys() {
+        let mut nodes = plan.graph_plan.graph.nodes.iter();
+        if nodes.any(|node| node.kind != NodeKind::Model && names_step(path, node)) {
+            named_steps.insert(path);
+        }
+    }
     let mut entries = Vec::with_capacity(variants.len());
     let mut covered = BTreeSet::new();
     for variant in variants {
@@ -114,11 +121,16 @@ pub fn prepare_host_hpo_structural_catalogue(
         };
         let mut bindings = BTreeMap::new();
         for (path, local) in &parameter_paths {
-            if target.params.contains_key(local) {
-                if bindings
-                    .values()
-                    .any(|binding: &HostHpoParameterBinding| binding.param_path == *local)
-                {
+            // A path can name another step than the model, by the name of that step.
+            let node = if named_steps.contains(path) {
+                step_named_by(&candidate, path)?
+            } else {
+                Some(*target)
+            };
+            if let Some(node) = node.filter(|node| crate::dsl::has_parameter(&node.params, local)) {
+                if bindings.values().any(|binding: &HostHpoParameterBinding| {
+                    binding.param_path == *local && binding.node_id == node.node_id
+                }) {
                     return Err(DagMlError::RuntimeValidation(
                         "structural HPO parameter bindings collide".into(),
                     ));
@@ -127,7 +139,7 @@ pub fn prepare_host_hpo_structural_catalogue(
                 bindings.insert(
                     path.clone(),
                     HostHpoParameterBinding {
-                        node_id: target.node_id.clone(),
+                        node_id: node.node_id.clone(),
                         param_path: local.clone(),
                     },
                 );
@@ -154,10 +166,10 @@ pub fn prepare_host_hpo_structural_catalogue(
             graph: candidate.graph_plan.graph,
         });
     }
-    if covered != parameter_paths.keys().cloned().collect() {
-        return Err(DagMlError::RuntimeValidation(
-            "structural HPO parameter paths must occur on at least one declared model".into(),
-        ));
+    if let Some(path) = parameter_paths.keys().find(|path| !covered.contains(*path)) {
+        return Err(DagMlError::RuntimeValidation(format!(
+            "no step of a structure has the searched parameter `{path}`"
+        )));
     }
     let mut catalogue = HostHpoStructuralCatalogue {
         schema_version: 1,
@@ -170,6 +182,22 @@ pub fn prepare_host_hpo_structural_catalogue(
     };
     catalogue.catalogue_fingerprint = catalogue.compute_fingerprint()?;
     Ok(catalogue)
+}
+
+fn names_step(path: &str, node: &crate::NodeSpec) -> bool {
+    crate::dsl::searched_parameter(path, &node.kind, Some(&node.metadata)).is_some()
+}
+
+/// The step of `plan`, other than its model, that `path` names.
+fn step_named_by<'a>(plan: &'a ExecutionPlan, path: &str) -> Result<Option<&'a NodePlan>> {
+    let nodes = plan.graph_plan.graph.nodes.iter();
+    let mut named = nodes.filter(|node| node.kind != NodeKind::Model && names_step(path, node));
+    match (named.next(), named.next()) {
+        (_, Some(_)) => Err(DagMlError::RuntimeValidation(format!(
+            "two steps have the name in `{path}`; give each step its own `name`"
+        ))),
+        (node, None) => Ok(node.and_then(|node| plan.node_plans.get(&node.id))),
+    }
 }
 
 impl HostHpoStructuralCatalogue {
@@ -265,19 +293,16 @@ impl HostHpoStructuralCatalogue {
                     "structural HPO parameter `{path}` is inactive for recipe `{selector}`"
                 )));
             }
-            if params[path].as_f64().is_none_or(|value| !value.is_finite()) {
-                return Err(DagMlError::RuntimeValidation(
-                    "structural HPO active parameters must be finite numeric values".into(),
-                ));
-            }
         }
-        if recipe
-            .parameter_bindings
-            .keys()
-            .any(|path| !params.contains_key(path))
-        {
+        // A declared topology has numbers only, all of them in each trial. The search of a
+        // recipe has choices of any type and conditions, which its options check.
+        let complete = recipe.parameter_bindings.keys().all(|path| {
+            let number = params.get(path).and_then(serde_json::Value::as_f64);
+            number.is_some_and(f64::is_finite)
+        });
+        if self.topology_contract.is_some() && !complete {
             return Err(DagMlError::RuntimeValidation(
-                "structural HPO proposal is missing an active parameter".into(),
+                "structural HPO needs a finite number for each active parameter".into(),
             ));
         }
         Ok(recipe)
@@ -410,8 +435,11 @@ pub fn resolve_host_hpo_structural_winner(
     for node in &mut resolved.graph.nodes {
         for (path, binding) in &recipe.parameter_bindings {
             if binding.node_id == node.id {
-                node.params
-                    .insert(binding.param_path.clone(), winner.params[path].clone());
+                // A parameter whose condition is not met keeps the value of its step.
+                if let Some(value) = winner.params.get(path) {
+                    node.params
+                        .insert(binding.param_path.clone(), value.clone());
+                }
             }
         }
     }

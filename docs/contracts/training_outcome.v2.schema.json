@@ -208,6 +208,7 @@
           "node_id": { "type": "string", "minLength": 1 },
           "params": { "description": "The chosen value of each searched parameter.", "type": "object" },
           "score": { "description": "Mean, or best with eval_mode best, of the scores of the inner folds.", "type": "number" },
+          "optimizer": { "description": "The engine, sampler, pruner, seed, metric and direction of the search, and the points of a grid.", "type": "object" },
           "trials": {
             "description": "The trials in their order. Absent for a final model that takes the parameters of its one holdout fold.",
             "type": "array",
@@ -248,6 +249,10 @@
               "params": { "type": "object" }
             }
           }
+        },
+        "params": {
+          "description": "The searched parameters of a trial, by their name in the search. Absent for the variants of a sweep.",
+          "type": "object"
         },
         "status": { "enum": ["scored", "failed", "pruned"] },
         "score": {

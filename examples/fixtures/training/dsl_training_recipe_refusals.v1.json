@@ -83,7 +83,7 @@
       }
     },
     {
-      "name": "search_of_another_step",
+      "name": "search_of_a_number",
       "recipe": {
         "schema": "dag-ml.pipeline-dsl.v1",
         "dsl": [
@@ -100,10 +100,7 @@
         "tuning": {
           "engine": "n4m",
           "space": {
-            "scale.ddof": [
-              0,
-              1
-            ]
+            "model.alpha": 0.1
           }
         }
       }
@@ -174,7 +171,7 @@
       "key": "generation"
     },
     {
-      "name": "finetune_params_without_engine",
+      "name": "finetune_params_without_parameters",
       "recipe": {
         "schema": "dag-ml.pipeline-dsl.v1",
         "dsl": [

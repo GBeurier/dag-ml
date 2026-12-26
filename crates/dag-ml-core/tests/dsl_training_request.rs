@@ -7,7 +7,9 @@
 use dag_ml_core::generation::template::{OrderedTemplate, TemplateSpec};
 use dag_ml_core::*;
 use serde_json::{json, Value};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 type Rows = BTreeMap<SampleId, Vec<f64>>;
@@ -399,7 +401,10 @@ impl RuntimeController for Operator {
             } else {
                 fit.retain(|id| rows.contains_key(id));
             }
-            let rows = scale(&rows, &fit);
+            let rows = match params.get("power").and_then(Value::as_u64) {
+                Some(0) => rows,
+                _ => scale(&rows, &fit),
+            };
             self.record(task, fit);
             result.outputs.insert(
                 "x_out".into(),
@@ -3119,7 +3124,7 @@ fn a_refusal_says_whether_the_recipe_is_wrong_or_not_supported_yet() {
         (format!("[{ridge}, {ridge}]"), true),
         (format!(r#"[{{"branch": [[{ridge}], [{ridge}]]}}]"#), true),
         (
-            r#"[{"model": "toy:ridge", "finetune_params": {"model_params": {"alpha": [1, 2]}}}]"#
+            r#"[{"model": "toy:ridge", "finetune_params": {"model_params": {"l2": [1, 2]}, "timeout": 60}}]"#
                 .into(),
             true,
         ),
@@ -5182,7 +5187,7 @@ fn the_graph_of_a_residual_model_is_the_one_of_the_python_sdk() {
 /// A recipe with `tuning`, whose fields are JSON text.
 fn searching(dsl: &str, tuning: &str) -> DslTrainingRecipe {
     let recipe = DslTrainingRecipe::from_json(&format!(
-        r#"{{"schema":"dag-ml.pipeline-dsl.v1","dsl":{dsl},"tuning":{{"engine":"n4m",{tuning}}}}}"#
+        r#"{{"schema":"dag-ml.pipeline-dsl.v1","dsl":{dsl},"tuning":{{{tuning}}}}}"#
     ));
     recipe.unwrap()
 }
@@ -5208,7 +5213,11 @@ fn a_tuning_that_cannot_run_is_refused_at_the_recipe() {
     for (tuning, words) in [
         (
             r#""space":{"scale.ddof":[0,1]}"#,
-            "key `scale.ddof`: a search changes parameters of the model",
+            "key `scale.ddof`: no step of the recipe has this name and this parameter",
+        ),
+        (
+            r#""space":{"alpha":[0,1]}"#,
+            "key `alpha`: no step of the recipe has this name; write `<name of the step>.<parameter>`",
         ),
         (
             r#""space":{"model.gamma":[1.0]}"#,
@@ -5220,13 +5229,13 @@ fn a_tuning_that_cannot_run_is_refused_at_the_recipe() {
         ),
         (
             r#""space":{"model.solver":["svd"]}"#,
-            "key `model.solver`: a search takes numbers",
+            "key `model.solver`: no model of the recipe has this parameter",
         ),
         (
             r#""space":{"model.alpha":[]}"#,
             "`model.alpha` has no values",
         ),
-        (r#""space":{"model.alpha":[1,1.0]}"#, "or one twice"),
+        (r#""space":{"model.alpha":[1,1]}"#, "or one twice"),
         (r#""space":{}"#, "search space has no parameters"),
         (
             r#""space":{"model.alpha":{"type":"float","low":2.0,"high":1.0}}"#,
@@ -5241,8 +5250,36 @@ fn a_tuning_that_cannot_run_is_refused_at_the_recipe() {
             "takes whole numbers",
         ),
         (
-            &format!(r#""sampler":"grid",{space}"#),
-            "unknown variant `grid`, expected one of `random`",
+            &format!(r#""sampler":"grid","pruner":"median",{space}"#),
+            "key `pruner`: a grid tries every value to its end",
+        ),
+        (
+            r#""sampler":"grid","space":{"model.alpha":{"type":"float","low":0.0,"high":1.0}}"#,
+            "key `model.alpha`: a grid needs the `step` of a range",
+        ),
+        (
+            &format!(r#""phases":[{{"n_trials":2,"sampler":"grid"}}],{space}"#),
+            "key `phases`: `grid` tries every value alone",
+        ),
+        (
+            &format!(r#""n_trials":3,"phases":[{{"n_trials":2}}],{space}"#),
+            "key `n_trials`: the phases have 2 trials",
+        ),
+        (
+            &format!(r#""force_params":{{"model.alpha":7.0}},{space}"#),
+            "key `model.alpha`: 7.0 is not one of the choices",
+        ),
+        (
+            r#""space":{"model.alpha":{"type":"float","low":0.0,"high":1.0,"when":{"model.feature":2}},"model.feature":[0,1]}"#,
+            "key `model.alpha`: `model.feature` has no choice 2",
+        ),
+        (
+            r#""space":{"model.alpha":{"type":"sorted_tuple","length":["int",1,2],"low":0,"high":1}}"#,
+            "key `model.alpha`: `n4m` takes a tuple of one length",
+        ),
+        (
+            &format!(r#""engine":"optuna","sampler":"lhs",{space}"#),
+            "key `sampler`: `optuna` has no `lhs`; write one of auto, grid, tpe, random, cmaes",
         ),
         (
             &format!(r#""pruner":"best",{space}"#),
@@ -5257,17 +5294,11 @@ fn a_tuning_that_cannot_run_is_refused_at_the_recipe() {
             "unknown selection metric",
         ),
     ] {
-        let error = compile_search(&searching(MODELS, tuning), &facts()).unwrap_err();
+        let result = compile_search(&searching(MODELS, tuning), &facts());
+        let error = result.err().unwrap_or_else(|| panic!("{tuning} runs"));
         assert!(error.to_string().contains(words), "{tuning}: {error}");
         assert_eq!(error.category(), "validation");
     }
-    let mut other = searching(MODELS, space);
-    other.tuning.as_mut().unwrap().engine = "optuna".into();
-    let error = compile_search(&other, &facts()).unwrap_err().to_string();
-    assert!(
-        error.contains("`optuna` is not available here; use `n4m`"),
-        "{error}"
-    );
     let mut two = searching(MODELS, &format!(r#""metric":"mae",{space}"#));
     two.selection = Some(serde_json::from_value(json!({"metric": "rmse"})).unwrap());
     let error = compile_search(&two, &facts()).unwrap_err().to_string();
@@ -5291,7 +5322,7 @@ fn a_tuning_that_cannot_run_is_refused_at_the_recipe() {
         let error = DslTrainingRecipe::from_json(&text).unwrap_err().to_string();
         assert!(
             error.contains("unknown field `resume`")
-                || error.contains("a list of numbers or a range")
+                || error.contains("a search takes a list of values")
                 || error.contains("a nonzero u32"),
             "{error}"
         );
@@ -5327,15 +5358,15 @@ fn the_request_signs_its_search_and_no_spelling_of_its_numbers() {
 }
 
 /// An optimiser that follows a list of structures and `alpha` values.
-struct Script<'a> {
+struct Script {
     structures: Vec<HostHpoStructuralRecipe>,
-    trials: &'a [(usize, f64)],
+    trials: Vec<(usize, f64)>,
     /// The score above which a trial stops after its first fold.
     prune_above: f64,
-    told: Vec<String>,
+    told: Rc<RefCell<Vec<String>>>,
 }
 
-impl HostHpoProposalSource for Script<'_> {
+impl HostHpoProposalSource for Script {
     fn ask(&mut self, index: u32) -> Result<Option<BTreeMap<String, Value>>> {
         let (structure, alpha) = self.trials[index as usize];
         let structure = &self.structures[structure];
@@ -5349,18 +5380,18 @@ impl HostHpoProposalSource for Script<'_> {
         Ok(Some(params))
     }
     fn tell(&mut self, _: u32, _: f64) -> Result<()> {
-        self.told.push("scored".into());
+        self.told.borrow_mut().push("scored".into());
         Ok(())
     }
     fn report_intermediate(&mut self, _: u32, _: u32, score: f64) -> Result<bool> {
         Ok(score > self.prune_above)
     }
     fn pruned(&mut self, _: u32) -> Result<()> {
-        self.told.push("pruned".into());
+        self.told.borrow_mut().push("pruned".into());
         Ok(())
     }
     fn fail(&mut self, _: u32, error: &str) -> Result<()> {
-        self.told.push(error.into());
+        self.told.borrow_mut().push(error.into());
         Ok(())
     }
 }
@@ -5373,24 +5404,57 @@ fn search(
     prune_above: f64,
     facts: &TrainingDataFacts,
 ) -> Result<(Run, Vec<String>)> {
-    let text = format!(r#""n_trials":{},{tuning}"#, trials.len());
-    let recipe = searching(dsl, &text);
+    search_with(dsl, tuning, trials, prune_above, facts, None)
+}
+
+/// Keeps the finished trials and stops the search when it has `stop` of them.
+struct Keeper {
+    kept: Option<HostHpoCheckpoint>,
+    stop: usize,
+}
+
+impl HostHpoProgress for Keeper {
+    fn checkpoint(&mut self, trials: &HostHpoCheckpoint, _: HostHpoSearchStatus) -> Result<bool> {
+        self.kept = Some(trials.clone());
+        Ok(trials.trials.len() != self.stop)
+    }
+}
+
+fn search_with(
+    dsl: &str,
+    tuning: &str,
+    trials: &[(usize, f64)],
+    prune_above: f64,
+    facts: &TrainingDataFacts,
+    keeper: Option<&mut Keeper>,
+) -> Result<(Run, Vec<String>)> {
+    let count = format!(r#""n_trials":{},"#, trials.len());
+    let count = if trials.is_empty() { "" } else { &count };
+    let recipe = searching(dsl, &format!("{count}{tuning}"));
     let mut request = compile_search(&recipe, facts)?;
     request.options.artifacts.fitted_artifacts = FittedArtifactMode::AllowHostSidecar;
     request.request_fingerprint = request.compute_fingerprint()?;
     let search = StructureSearch::new(&request, recipe.tuning.as_ref().unwrap())?;
-    let mut script = Script {
-        structures: search.structures().to_vec(),
-        trials,
-        prune_above,
-        told: Vec::new(),
+    let told = Rc::new(RefCell::new(Vec::new()));
+    let mut script = |search: &StructureSearch| {
+        Ok(Box::new(Script {
+            structures: search.structures().to_vec(),
+            trials: trials.to_vec(),
+            prune_above,
+            told: told.clone(),
+        }) as Box<dyn HostHpoProposalSource>)
     };
     let (_, controllers, provider) = bench(&request, facts);
-    let found = search.run(&mut script, &controllers, &provider)?;
+    let checkpoint = keeper.map(|progress| SearchCheckpoint {
+        finished: progress.kept.clone(),
+        progress,
+    });
+    let found = search.run(&mut script, &controllers, &provider, checkpoint)?;
     let mut run = try_train(found.request.clone(), facts)?;
     run.outcome = found.describe(run.outcome)?;
     TrainingOutcome::from_json(&serde_json::to_string(&run.outcome).unwrap()).unwrap();
-    Ok((run, script.told))
+    let told = told.take();
+    Ok((run, told))
 }
 
 const ALPHA: &str = r#""space":{"model.alpha":[0.05,0.1,2.0,40.0,-1.0]}"#;
@@ -5401,6 +5465,51 @@ fn expected_trial(config: &Config, folds: &Folds) -> f64 {
         .iter()
         .map(|fold| rmse(&expected_oof(config, &vec![fold.clone()])));
     scores.sum::<f64>() / folds.len() as f64
+}
+
+#[test]
+fn a_search_that_stopped_continues_without_fitting_its_finished_trials_again() {
+    let facts = declaring(&[
+        (&[0, 1, 2, 3], &[4, 5, 6, 7]),
+        (&[4, 5, 6, 7], &[0, 1, 2, 3]),
+    ]);
+    let tuning = format!(r#""pruner":"median",{ALPHA}"#);
+    let trials = [(0, 2.0), (3, 40.0), (2, -1.0), (3, 0.05), (2, 0.1)];
+    let run =
+        |keeper: Option<&mut Keeper>| search_with(MODELS, &tuning, &trials, 5.0, &facts, keeper);
+    let (whole, told) = run(None).unwrap();
+
+    // A stop after two trials, then a search of three trials in all.
+    let mut keeper = Keeper {
+        kept: None,
+        stop: 2,
+    };
+    run(Some(&mut keeper)).unwrap();
+    assert_eq!(keeper.kept.as_ref().unwrap().trials.len(), 2);
+    keeper.stop = usize::MAX;
+    let short = &trials[..3];
+    search_with(MODELS, &tuning, short, 5.0, &facts, Some(&mut keeper)).unwrap();
+    assert_eq!(keeper.kept.as_ref().unwrap().trials.len(), 3);
+    let (resumed, again) = run(Some(&mut keeper)).unwrap();
+    assert_eq!(again, told);
+    let (whole, resumed) = (whole.outcome, resumed.outcome);
+    let known = |run: &TrainingOutcome| {
+        let trials = run.variant_records.iter();
+        let trials = trials.map(|one| (one.params.clone(), one.status, one.score));
+        trials.collect::<Vec<_>>()
+    };
+    assert_eq!(known(&resumed), known(&whole));
+    assert_eq!(resumed.diagnostics["tuning"], whole.diagnostics["tuning"]);
+    let timed = |one: &VariantRecord| one.elapsed_ns.is_some();
+    assert!(!resumed.variant_records[..3].iter().any(timed));
+
+    // Another proposal, other data and other options are not the same search.
+    let other = [(1, 2.0), (3, 40.0), (2, -1.0), (3, 0.05), (2, 0.1)];
+    let error = search_with(MODELS, &tuning, &other, 5.0, &facts, Some(&mut keeper));
+    let error = error.err().unwrap().to_string();
+    assert!(error.contains("other parameters for trial 0"), "{error}");
+    let error = search_with(MODELS, ALPHA, &trials, 5.0, &facts, Some(&mut keeper));
+    assert!(error.err().unwrap().to_string().contains("mismatch"));
 }
 
 /// The structures of [`MODELS`]: the scaler and the feature of the model.
@@ -5454,6 +5563,11 @@ fn a_search_scores_each_trial_on_the_same_folds_and_trains_the_winner() {
     assert_eq!(tuning["best_trial"], json!(best));
     assert_eq!(tuning["best_params"], json!({"model.alpha": 0.05}));
     assert_close(tuning["best_value"].as_f64().unwrap(), scores[best]);
+    assert_eq!(
+        records[1].params,
+        BTreeMap::from([("model.alpha".into(), json!(2.0))])
+    );
+    assert_eq!(tuning["engine"], json!("n4m"));
     assert_eq!(
         (
             &tuning["n_scored"],
@@ -5976,24 +6090,16 @@ fn a_search_in_each_fold_that_cannot_run_is_refused_before_any_fit() {
     let space = r#""model_params": {"alpha": [0.1, 2.0]}"#;
     for (options, words) in [
         (
-            space.to_string(),
-            "write `engine: n4m`; without it the Python SDK uses Optuna",
+            format!(r#""engine": "grid", {space}"#),
+            "unknown variant `grid`, expected `n4m` or `optuna`",
         ),
         (
-            format!(r#""engine": "optuna", {space}"#),
-            "`engine`: `optuna` is not available here; use `n4m`",
+            format!(r#""approach": "each", {space}"#),
+            "`approach`: write `grouped`, `single` or `individual`",
         ),
         (
-            format!(r#""engine": "n4m", "approach": "single", {space}"#),
-            "the search uses the folds of the recipe; write `grouped`",
-        ),
-        (
-            format!(r#""engine": "n4m", "approach": "individual", {space}"#),
-            "write `grouped`",
-        ),
-        (
-            format!(r#""engine": "n4m", "sampler": "grid", {space}"#),
-            "Methods has no grid sampler; write `_grid_`",
+            format!(r#""n_trials": "many", {space}"#),
+            "expected a nonzero u32",
         ),
         (
             format!(r#""engine": "n4m", "sampler": "best", {space}"#),
@@ -6001,7 +6107,11 @@ fn a_search_in_each_fold_that_cannot_run_is_refused_before_any_fit() {
         ),
         (
             format!(r#""engine": "n4m", "train_params": {{"alpha": [1.0]}}, {space}"#),
-            "write them in `model_params`",
+            "`alpha` is in `model_params` and in `train_params`",
+        ),
+        (
+            format!(r#""engine": "n4m", "train_params": {{"epochs": 3}}, {space}"#),
+            "`epochs`: the model has no parameter with this name",
         ),
         (
             format!(r#""engine": "n4m", "eval_mode": "robust_best", {space}"#),
@@ -6025,11 +6135,11 @@ fn a_search_in_each_fold_that_cannot_run_is_refused_before_any_fit() {
         ),
         (
             r#""engine": "n4m", "model_params": {"solver": ["svd"]}"#.into(),
-            "`solver`: a search takes numbers",
+            "`solver`: no model of the recipe has this parameter",
         ),
         (
-            r#""engine": "n4m", "model_params": {"solver": [true]}"#.into(),
-            "`solver`: a search takes numbers",
+            r#""engine": "n4m", "model_params": {"alpha": {"type": "range"}}"#.into(),
+            "`type` is `int`, `int_log`, `float`, `float_log`, `categorical` or `sorted_tuple`",
         ),
         (
             r#""engine": "n4m", "model_params": {"gamma": [1.0]}"#.into(),
@@ -6037,7 +6147,7 @@ fn a_search_in_each_fold_that_cannot_run_is_refused_before_any_fit() {
         ),
         (
             r#""engine": "n4m", "model_params": {"alpha": "0:1"}"#.into(),
-            "`model_params` takes a list of numbers or a range",
+            "write the searched parameters in `model_params`",
         ),
     ] {
         let dsl = scaled_ridge(&format!(r#""finetune_params": {{{options}}}"#));
@@ -6126,4 +6236,347 @@ fn the_request_signs_the_search_of_its_model() {
         .nodes
         .iter()
         .all(|node| !node.metadata.contains_key("dsl_finetune_params")));
+}
+
+#[test]
+fn a_recipe_gives_each_generated_pipeline_alone() {
+    let recipe = json!({"schema": DSL_TRAINING_RECIPE_SCHEMA, "dsl": {"pipeline": [
+        {"_or_": ["SNV", "MSC"]}, {"model": {"class": "PLS", "params": {"n": {"_or_": [1, 2.0]}}}}]}});
+    let recipe = DslTrainingRecipe::from_json(&recipe.to_string()).unwrap();
+    let steps = |index| {
+        let one = recipe.pipeline(index).unwrap();
+        assert_eq!(one.pipeline(0).unwrap(), one);
+        serde_json::to_value(&one.dsl).unwrap()["pipeline"].clone()
+    };
+    let expected =
+        |first: &str, n: Value| json!([first, {"model": {"class": "PLS", "params": {"n": n}}}]);
+    assert_eq!(steps(0), expected("SNV", json!(1)));
+    assert_eq!(steps(1), expected("SNV", json!(2.0)));
+    assert_eq!(steps(3), expected("MSC", json!(2.0)));
+    let error = recipe.pipeline(4).unwrap_err().to_string();
+    assert!(error.contains("there is no pipeline 4"), "{error}");
+}
+
+/// Search the points of a grid, with the parameters that a recipe declares.
+fn search_grid(dsl: &str, tuning: &str, facts: &TrainingDataFacts) -> Run {
+    search(dsl, tuning, &[], f64::INFINITY, facts).unwrap().0
+}
+
+fn trial_params(records: &[VariantRecord]) -> Vec<Value> {
+    records.iter().map(|record| json!(record.params)).collect()
+}
+
+const FEATURED: &str =
+    r#"[{"model": {"class": "toy:ridge", "params": {"feature": 1, "alpha": 1.0}}}]"#;
+
+#[test]
+fn a_grid_tries_each_point_once_in_order() {
+    let space = r#""sampler":"grid","space":{"model.feature":[1,0],"model.alpha":{"type":"float","low":0.1,"high":0.5,"step":0.2}}"#;
+    let run = search_grid(FEATURED, space, &facts());
+    let points = [
+        (0.1, 1),
+        (0.1, 0),
+        (0.1 + 0.2, 1),
+        (0.1 + 0.2, 0),
+        (0.5, 1),
+        (0.5, 0),
+    ];
+    let expected =
+        points.map(|(alpha, feature)| json!({"model.alpha": alpha, "model.feature": feature}));
+    let records = &run.outcome.variant_records;
+    assert_eq!(trial_params(records), expected);
+    for (record, (alpha, feature)) in records.iter().zip(points) {
+        let score = expected_trial(&config(false, feature, alpha), &alternating());
+        assert_close(record.score.unwrap(), score);
+    }
+    let tuning = &run.outcome.diagnostics["tuning"];
+    assert_eq!(
+        (
+            &tuning["n_trials"],
+            &tuning["grid_points"],
+            &tuning["sampler"]
+        ),
+        (&json!(6), &json!(6), &json!("grid"))
+    );
+    assert!(run.outcome.warnings.is_empty());
+
+    // A structure has the points of its own parameters, and an unused one adds none.
+    let models = r#"[{"model": {"_or_": [
+        {"class": "toy:ridge", "params": {"feature": 0}},
+        {"class": "toy:ridge", "params": {"feature": 1, "alpha": 1.0}}]}}]"#;
+    let run = search_grid(
+        models,
+        r#""sampler":"grid","space":{"model.alpha":[0.1,2.0]}"#,
+        &facts(),
+    );
+    let expected = [
+        json!({}),
+        json!({"model.alpha": 0.1}),
+        json!({"model.alpha": 2.0}),
+    ];
+    assert_eq!(trial_params(&run.outcome.variant_records), expected);
+    let conditional = r#""sampler":"grid","space":{"model.feature":[0,1],"model.alpha":{"type":"categorical","choices":[0.1,2.0],"when":{"model.feature":1}}}"#;
+    let run = search_grid(FEATURED, conditional, &facts());
+    let records = &run.outcome.variant_records;
+    let expected = [
+        json!({"model.feature": 0}),
+        json!({"model.alpha": 0.1, "model.feature": 1}),
+        json!({"model.alpha": 2.0, "model.feature": 1}),
+    ];
+    assert_eq!(trial_params(records), expected);
+    // Without its condition, a parameter keeps the value of the step.
+    let score = expected_trial(&config(false, 0, 1.0), &alternating());
+    assert_close(records[0].score.unwrap(), score);
+}
+
+#[test]
+fn a_grid_with_fewer_trials_than_points_says_so() {
+    let recipe = searching(
+        FEATURED,
+        r#""sampler":"grid","n_trials":2,"space":{"model.alpha":[0.1,2.0,9.0]}"#,
+    );
+    let mut request = compile_search(&recipe, &facts()).unwrap();
+    request.options.artifacts.fitted_artifacts = FittedArtifactMode::AllowHostSidecar;
+    request.request_fingerprint = request.compute_fingerprint().unwrap();
+    let search = StructureSearch::new(&request, recipe.tuning.as_ref().unwrap()).unwrap();
+    let (_, controllers, provider) = bench(&request, &facts());
+    let mut optimizer = |_: &StructureSearch| panic!("a grid needs no optimiser");
+    let found = search
+        .run(&mut optimizer, &controllers, &provider, None)
+        .unwrap();
+    let run = train(found.request.clone(), &facts());
+    let outcome = found.describe(run.outcome).unwrap();
+    assert_eq!(outcome.variant_records.len(), 2);
+    let warning = "the grid has 3 points and `n_trials` is 2: the other points were not tried";
+    assert_eq!(outcome.warnings, [warning]);
+}
+
+#[test]
+fn a_search_changes_a_step_that_it_names() {
+    let dsl = r#"[{"name": "scaler", "class": "toy:scale", "params": {"power": 1}},
+        {"name": "line", "model": {"class": "toy:ridge", "params": {"feature": 1, "alpha": 1.0}}}]"#;
+    let space = r#""sampler":"grid","space":{"line.alpha":[0.1,2.0],"scaler.power":[0,1]}"#;
+    let run = search_grid(dsl, space, &facts());
+    let points = [(0.1, false), (0.1, true), (2.0, false), (2.0, true)];
+    let score = |(alpha, scaled)| expected_trial(&config(scaled, 1, alpha), &alternating());
+    for (record, point) in run.outcome.variant_records.iter().zip(points) {
+        assert_eq!(
+            json!(record.params),
+            json!({"line.alpha": point.0, "scaler.power": u8::from(point.1)})
+        );
+        assert_close(record.score.unwrap(), score(point));
+    }
+    let best = points
+        .into_iter()
+        .min_by(|a, b| score(*a).total_cmp(&score(*b)))
+        .unwrap();
+    let nodes = &run.outcome.effective_plan.node_plans;
+    let power = nodes.values().find_map(|node| node.params.get("power"));
+    assert_eq!(power, Some(&json!(u8::from(best.1))));
+
+    // The name alone searches the step itself.
+    let space =
+        r#""sampler":"grid","space":{"scaler":["passthrough","toy:scale"],"line.alpha":[0.1]}"#;
+    let run = search_grid(dsl, space, &facts());
+    let records = &run.outcome.variant_records;
+    assert_eq!(records.len(), 2);
+    for (record, scaled) in records.iter().zip([false, true]) {
+        assert_close(record.score.unwrap(), score((0.1, scaled)));
+        let step = if scaled { "toy:scale" } else { "passthrough" };
+        assert_eq!(record.params["scaler"], json!(step));
+    }
+    let error = compile_search(&searching(dsl, r#""space":{"scaler":[null]}"#), &facts());
+    let error = error.unwrap_err().to_string();
+    assert!(
+        error.contains("a search needs one parameter at least"),
+        "{error}"
+    );
+}
+
+/// The options that a recipe gives to the optimiser, after the forms of its values.
+fn read_search(options: &str) -> Value {
+    let step = format!(
+        r#"{{"model": {{"class": "toy:ridge", "params": {{"alpha": 1.0, "feature": 1, "solver": "a", "cfg__mode": 1, "cfg__depth": 1}}}}, "finetune_params": {{{options}}}}}"#
+    );
+    let request =
+        compile_search(&recipe(&format!("[{step}]"), r#""seed":null"#), &facts()).unwrap();
+    let mut nodes = request.graph.nodes.iter();
+    nodes
+        .find_map(|node| node.metadata.get("dsl_finetune_params"))
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn the_forms_of_the_searched_values_have_one_meaning() {
+    let space = |values: &str| {
+        read_search(&format!(r#""model_params": {{"alpha": {values}}}"#))["search"]["space"]
+            ["model.alpha"]
+            .clone()
+    };
+    let log = json!({"type": "float", "low": 0.1, "high": 10, "log": true});
+    for form in [
+        r#"["float_log", 0.1, 10]"#,
+        r#"["log_float", 0.1, 10]"#,
+        r#"{"type": "float_log", "min": 0.1, "max": 10}"#,
+        r#"{"type": "float", "low": 0.1, "high": 10, "log": true}"#,
+    ] {
+        assert_eq!(space(form), log, "{form}");
+    }
+    assert_eq!(
+        space(r#"["int", 1, 4]"#),
+        json!({"type": "int", "low": 1, "high": 4, "log": false})
+    );
+    // Two or three values without a type are values.
+    assert_eq!(space("[1, 4]"), json!([1, 4]));
+    assert_eq!(space(r#"["bool", [true, false]]"#), json!([true, false]));
+    assert_eq!(
+        space(r#"{"type": "categorical", "values": ["a", null, 3]}"#),
+        json!(["a", null, 3])
+    );
+    let options = json!({"type": "categorical", "options": {"high": 9, "low": 1}});
+    assert_eq!(space(&options.to_string()), options);
+    let tuple = space(r#"{"type": "sorted_tuple", "length": 3, "min": 0, "max": 2}"#);
+    assert_eq!(
+        tuple,
+        json!({"type": "sorted_tuple", "element_type": "float", "length": 3, "low": 0, "high": 2, "log": false})
+    );
+
+    let nested = read_search(
+        r#""model_params": {"cfg": {"mode": [1, 2], "depth": 7}, "solver": "b", "alpha": {"type": "int_log", "low": 1, "high": 8, "when_not": {"cfg__mode": 2}}}"#,
+    );
+    assert_eq!(nested["search"]["engine"], json!("n4m"));
+    assert_eq!(
+        nested["search"]["space"],
+        json!({"model.cfg__mode": [1, 2], "model.alpha": {"type": "int", "low": 1, "high": 8, "log": true, "when_not": {"model.cfg__mode": [2]}}})
+    );
+}
+
+#[test]
+fn a_parameter_with_one_value_is_a_parameter_of_the_step() {
+    let step = r#"[{"model": {"class": "toy:ridge", "params": {"alpha": 1.0, "feature": 1}}, "finetune_params": {"sampler": "grid", "model_params": {"feature": 0, "alpha": [0.1, 2.0]}}}]"#;
+    let run = try_finetune(step, &three_folds(), &[], f64::INFINITY, &[], |_| {}).unwrap();
+    let outer = materialized_folds(&run.request);
+    let trials = &run.outcome.fold_searches.last().unwrap().trials;
+    for (trial, alpha) in trials.iter().zip([0.1, 2.0]) {
+        assert_close(
+            trial.score.unwrap(),
+            expected_trial(&config(false, 0, alpha), &outer),
+        );
+    }
+}
+
+#[test]
+fn a_search_on_held_out_rows_draws_them_as_scikit_learn() {
+    // `ShuffleSplit(1, test_size=0.2, random_state=seed)` on the training rows.
+    let held: [(&str, &[usize], &[usize]); 3] = [
+        ("", &[1], &[1, 5]),
+        (r#""seed": 7,"#, &[], &[2, 5]),
+        (r#""approach": "individual","#, &[1], &[1, 5]),
+    ];
+    for (options, first, last) in held {
+        let options = match options.contains("approach") {
+            true => options.to_string(),
+            false => format!(r#"{options} "approach": "single","#),
+        };
+        // Two folds leave no inner folds, and the held out rows need none.
+        let facts = declaring(&[
+            (&[3, 4, 5, 6, 7], &[0, 1, 2]),
+            (&[0, 1, 2], &[3, 4, 5, 6, 7]),
+        ]);
+        let run = try_finetune(
+            &scaled_ridge(&finetune(&[0.1, 9.0], &options)),
+            &facts,
+            &[0.1, 9.0],
+            f64::INFINITY,
+            &[],
+            |_| {},
+        )
+        .unwrap();
+        let split = |rows: &[usize], held: &[usize]| {
+            let held = held
+                .iter()
+                .map(|row| sample(rows[*row]))
+                .collect::<Vec<_>>();
+            let rows = rows.iter().map(|row| sample(*row));
+            let train = rows.filter(|row| !held.contains(row)).collect::<Vec<_>>();
+            vec![(train, held)]
+        };
+        let searches = &run.outcome.fold_searches;
+        let folds = [
+            (&searches[0], &[3, 4, 5, 6, 7][..], first),
+            (&searches[2], &[0, 1, 2, 3, 4, 5, 6, 7], last),
+        ];
+        for (search, rows, held) in folds {
+            if held.is_empty() {
+                continue;
+            }
+            for (trial, alpha) in search.trials.iter().zip([0.1, 9.0]) {
+                let score = expected_trial(&config(true, 1, alpha), &split(rows, held));
+                assert_close(trial.score.unwrap(), score);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_trials_and_the_final_model_can_have_their_own_parameters() {
+    let step = r#"[{"model": {"class": "toy:ridge", "params": {"alpha": 1.0, "feature": 1}},
+        "refit_params": {"alpha": 30.0, "verbose": 1},
+        "finetune_params": {"sampler": "grid", "model_params": {"alpha": [0.1, 2.0]}, "train_params": {"feature": 0, "verbose": 0}}}]"#;
+    let run = try_finetune(step, &three_folds(), &[], f64::INFINITY, &[], |_| {}).unwrap();
+    let outer = materialized_folds(&run.request);
+    let searches = &run.outcome.fold_searches;
+    let mut oof = BTreeMap::new();
+    for (index, search) in searches.iter().enumerate() {
+        let folds = match outer.get(index) {
+            Some(_) => other_folds(&outer, index),
+            None => outer.clone(),
+        };
+        for (trial, alpha) in search.trials.iter().zip([0.1, 2.0]) {
+            let score = expected_trial(&config(false, 0, alpha), &folds);
+            assert_close(trial.score.unwrap(), score);
+        }
+        if let Some(fold) = outer.get(index) {
+            let alpha = search.params["alpha"].as_f64().unwrap();
+            assert_eq!(search.params.len(), 1);
+            oof.extend(expected_oof(&config(false, 1, alpha), &vec![fold.clone()]));
+        }
+    }
+    // The folds have the winner and the feature of the step, and the final model its own alpha.
+    assert_same_oof(&run.oof(run.selected_ordinal()), &oof);
+    let everyone = features().into_keys().collect::<Vec<_>>();
+    let refit = Line::fit(&features(), &everyone, 1, 30.0);
+    let lines = run.lab.lines.lock().unwrap();
+    for row in features().values() {
+        assert_close(
+            lines.values().next().unwrap().predict(row),
+            refit.predict(row),
+        );
+    }
+    drop(lines);
+
+    let plain = r#"[{"model": {"class": "toy:ridge", "params": {"alpha": 1.0, "feature": 1}}, "refit_params": {"alpha": 30.0}}]"#;
+    let run = train(compile(plain).unwrap(), &facts());
+    let oof = expected_oof(&config(false, 1, 1.0), &alternating());
+    assert_same_oof(&run.oof(run.selected_ordinal()), &oof);
+    let unknown = plain.replace(r#""refit_params": {"alpha""#, r#""refit_params": {"gamma""#);
+    let error = compile(&unknown).unwrap_err().to_string();
+    assert!(
+        error.contains("the model has no parameter `gamma`"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_whole_number_and_the_same_real_number_are_two_choices() {
+    // scikit-learn reads 1 as one column and 1.0 as all of them.
+    let values = |value: Value| DslTuningValues::try_from(value).unwrap();
+    let both = values(json!([1.0, 1, "sqrt"]));
+    assert_eq!(both.labels(), ["1.0", "1", "sqrt"]);
+    let when = values(json!({"choices": [2], "when": {"model.columns": 1}}));
+    assert_eq!(when.active_labels(&both).unwrap(), ["1"]);
+    // One spelling alone also answers to the other one.
+    let when = values(json!({"choices": [2], "when_not": {"model.columns": 1}}));
+    assert_eq!(when.active_labels(&values(json!([1.0, 3]))).unwrap(), ["3"]);
 }

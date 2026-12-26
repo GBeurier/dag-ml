@@ -76,6 +76,7 @@ mod data_provider_bootstrap;
 mod dataview;
 mod experimental_units;
 mod fold_search;
+mod grid_search;
 mod host_hpo;
 mod host_hpo_structural;
 mod merge;
@@ -941,6 +942,9 @@ pub struct VariantRecord {
     /// The parameters or the steps that the variant chose.
     pub choices: Vec<VariantChoice>,
     pub status: VariantStatus,
+    /// The parameters that a search proposed for a trial, by their names in its space.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, serde_json::Value>,
     /// Mean of the fold scores of a trial. The scores of the variants of a sweep
     /// are in the score set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1490,6 +1494,7 @@ impl Comparison {
                 Some(_) => VariantStatus::Scored,
                 None => VariantStatus::Failed,
             },
+            params: BTreeMap::new(),
             score: None,
             elapsed_ns,
         });

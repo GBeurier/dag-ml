@@ -46,9 +46,12 @@ mod fanout;
 mod finetune;
 mod generation;
 mod keywords;
+mod refit_params;
 mod training_request;
 mod training_stack;
 mod tuning;
+mod tuning_steps;
+mod tuning_values;
 mod types;
 
 // `types`, `compiler`, and `fanout` carry the public DSL surface (the
@@ -86,6 +89,8 @@ pub(crate) use compat_helpers::*;
 pub(crate) use compat_residual::RESIDUAL_KEYS;
 pub(crate) use finetune::{refusal_detail, refuse_finetune};
 pub(crate) use generation::*;
+pub(crate) use refit_params::*;
+pub(crate) use training_request::refuse;
 
 #[cfg(test)]
 mod compat_strict_tests;

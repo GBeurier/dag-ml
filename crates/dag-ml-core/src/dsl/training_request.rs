@@ -150,11 +150,22 @@ pub struct DslOperatorBinding<'a> {
     pub operator: &'a serde_json::Value,
     pub params: &'a mut BTreeMap<String, serde_json::Value>,
     pub augmentation_policy: Option<&'a AugmentationPolicy>,
-    /// The search that changes parameters of this model.
-    pub search: Option<&'a DslTuningOptions>,
     /// Given for a splitter, and true. The owner sets it to false when the splitter reads no
     /// feature: the steps before the split then change nothing in its folds.
     pub reads_features: Option<&'a mut bool>,
+    /// The parameters that a search or `refit_params` changes, by their names in this
+    /// operator. The owner of the operator writes each value in the type of its
+    /// parameter: some hosts write `8` for `8.0`, and the two are signed apart.
+    pub searched: Vec<(&'a str, DslSearchedParameter<'a>)>,
+}
+
+/// What a search gives to one parameter.
+pub enum DslSearchedParameter<'a> {
+    /// The trials and the winner take one of these values.
+    Values(&'a mut DslTuningValues),
+    /// Some of the models take this value: those of the trials, or the final one. The
+    /// others keep the value of their step.
+    Value(&'a mut serde_json::Value),
 }
 
 type AdmitOperator<'a> = dyn FnMut(DslOperatorBinding<'_>) -> Result<()> + 'a;
@@ -172,6 +183,21 @@ impl DslTrainingRecipe {
     /// `generation.entropy`; a host sets it, or a seed, and tells the user.
     pub fn draws_unseeded(&self) -> Result<bool> {
         Ok(self.template()?.draws_unseeded())
+    }
+
+    /// The recipe of pipeline `index` of the expansion alone. Its search stays: a caller
+    /// that knows the chosen parameters writes them.
+    pub fn pipeline(&self, index: usize) -> Result<Self> {
+        let page = self.template()?.page(index, Some(index.saturating_add(1)));
+        let page = page.map_err(|error| refuse("dsl", "generation", error))?;
+        let variant =
+            page.variants.into_iter().next().ok_or_else(|| {
+                refuse("dsl", "generation", format!("there is no pipeline {index}"))
+            })?;
+        Ok(Self {
+            dsl: variant.value,
+            ..self.clone()
+        })
     }
 
     fn template(&self) -> Result<OrderedTemplate> {
@@ -201,7 +227,7 @@ impl TrainingDataFacts {
     }
 }
 
-pub(super) fn refuse(path: &str, key: &str, detail: impl Into<String>) -> DagMlError {
+pub(crate) fn refuse(path: &str, key: &str, detail: impl Into<String>) -> DagMlError {
     DagMlError::TrainingRecipeRefused(Box::new(TrainingRecipeRefusal {
         path: path.to_string(),
         key: key.to_string(),
@@ -468,6 +494,8 @@ pub fn compile_training_request_with(
             format!("expected `{DSL_TRAINING_RECIPE_SCHEMA}`"),
         ));
     }
+    let (written, with_steps) = (recipe, recipe.with_searched_steps()?);
+    let recipe = with_steps.as_ref().unwrap_or(written);
     if let Some(tuning) = &recipe.tuning {
         tuning.admit()?;
     }
@@ -610,7 +638,7 @@ pub fn compile_training_request_with(
     }
     campaign.metadata.insert(
         DSL_TRAINING_RECIPE_METADATA_KEY.into(),
-        recipe.signed_value()?,
+        written.signed_value()?,
     );
     let mut survivors = serde_json::json!({
         "profile": page.profile, "seed": page.seed, "entropy": page.entropy,
@@ -871,7 +899,7 @@ fn lower_survivor(
     admit: &mut AdmitOperator<'_>,
 ) -> Result<PipelineDslSpec> {
     let mut raw = serde_json::to_value(value)?;
-    let finetune = DslFinetuneOptions::take(&mut raw, path, data.task)?;
+    let mut finetune = DslFinetuneOptions::take(&mut raw, path, data.task)?;
     if let Some((path, _)) = finetune.as_ref().filter(|_| tuning.is_some()) {
         let detail = "write one search: `tuning` or `finetune_params`";
         return Err(refuse_finetune(path, detail));
@@ -1016,7 +1044,7 @@ fn lower_survivor(
                 operator: &operator,
                 params: &mut split.params,
                 augmentation_policy: None,
-                search: None,
+                searched: Vec::new(),
                 reads_features: Some(&mut reads_features),
             })?;
             if reads_features && !canonical && !split_reads_raw_input(&raw) {
@@ -1029,10 +1057,30 @@ fn lower_survivor(
             }
         }
     }
-    let search = finetune.as_ref().map(|(_, finetune)| &finetune.search);
-    let search = search.or(tuning);
-    for_each_operator(&mut spec.steps, path, &mut |path, kind, step| {
-        let search = search.filter(|_| kind == NodeKind::Model);
+    let mut tuning = tuning.cloned();
+    let (mut search, mut trial_params) = match &mut finetune {
+        Some((_, finetune)) => (Some(&mut finetune.search), Some(&mut finetune.trial_params)),
+        None => (tuning.as_mut(), None),
+    };
+    for_each_operator(&mut spec.steps, path, &mut |path, kind, mut step| {
+        let mut searched = Vec::new();
+        let space = search.iter_mut().flat_map(|search| &mut search.space);
+        for (path, values) in space {
+            let metadata = step.metadata.as_deref();
+            if let Some(name) = searched_parameter(path, &kind, metadata) {
+                searched.push((name, DslSearchedParameter::Values(values)));
+            }
+        }
+        if kind == NodeKind::Model {
+            let trial = trial_params.iter_mut().flat_map(|params| params.iter_mut());
+            let refit = step.metadata.take().and_then(refit_params_mut);
+            let refit = refit.into_iter().flat_map(|params| params.iter_mut());
+            searched.extend(
+                trial
+                    .chain(refit)
+                    .map(|(name, value)| (name.as_str(), DslSearchedParameter::Value(value))),
+            );
+        }
         admit(DslOperatorBinding {
             path,
             kind,
@@ -1041,13 +1089,24 @@ fn lower_survivor(
             augmentation_policy: step
                 .shape
                 .and_then(|shape| shape.augmentation_policy.as_ref()),
-            search,
+            searched,
             reads_features: None,
         })
     })?;
     if let Some((path, finetune)) = &finetune {
         finetune.admit_parameters(&mut spec, path)?;
     }
+    for_each_operator(&mut spec.steps, path, &mut |path, _, step| {
+        let params = step.metadata.as_deref().and_then(refit_params);
+        let mut names = params.into_iter().flatten();
+        match names.find(|(name, _)| !has_parameter(step.params, name)) {
+            None => Ok(()),
+            Some((name, _)) => {
+                let detail = format!("the model has no parameter `{name}`");
+                Err(refuse(path, "refit_params", detail))
+            }
+        }
+    })?;
     Ok(spec)
 }
 
@@ -1073,6 +1132,8 @@ fn split_reads_raw_input(raw: &serde_json::Value) -> bool {
 pub(super) struct OperatorParts<'a> {
     operator: &'a mut serde_json::Value,
     pub(super) params: &'a mut BTreeMap<String, serde_json::Value>,
+    /// None for an operator inside another step, which no search can name.
+    pub(super) metadata: Option<&'a mut BTreeMap<String, serde_json::Value>>,
     shape: Option<&'a PipelineDslShapePlan>,
     inferred: bool,
 }
@@ -1088,6 +1149,7 @@ pub(super) fn for_each_operator(
             inferred: is_minimal_operator_alias(step),
             operator: &mut step.operator,
             params: &mut step.params,
+            metadata: Some(&mut step.metadata),
             shape: step.shape.as_ref(),
         }
     }
@@ -1121,6 +1183,7 @@ pub(super) fn for_each_operator(
                             OperatorParts {
                                 operator: &mut filter.operator,
                                 params: &mut filter.params,
+                                metadata: None,
                                 shape: None,
                                 inferred: false,
                             },
@@ -1139,6 +1202,7 @@ pub(super) fn for_each_operator(
                         let parts = OperatorParts {
                             operator: &mut augmenter.operator,
                             params: &mut augmenter.params,
+                            metadata: None,
                             shape: step.shape.as_ref(),
                             inferred: false,
                         };
@@ -1156,6 +1220,7 @@ pub(super) fn for_each_operator(
                 OperatorParts {
                     operator: &mut step.operator,
                     params: &mut step.params,
+                    metadata: Some(&mut step.metadata),
                     shape: step.shape.as_ref(),
                     inferred: false,
                 },

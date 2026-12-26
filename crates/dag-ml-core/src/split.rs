@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::generation::python_random::PythonRandom;
 use crate::{
     data_binding_requirement_key, fold_set_fingerprint, tcv1_fingerprint_without,
     validate_inner_fold_set_within_outer, ControllerId, DagMlError, DataBinding, FoldAssignment,
@@ -369,17 +370,59 @@ pub(crate) fn given_scope_folds(folds: &FoldSet, outer: &FoldAssignment) -> Resu
         _ => return Ok(inner),
     };
     Err(invalid(format!(
-        "fold `{}` leaves {left} to search on; declare at least three folds",
+        "fold `{}` leaves {left} to search on; declare at least three folds, or write `approach: single` to hold out some of its training rows",
         outer.fold_id
     )))
 }
 
+/// One fold that holds out 20 % of `rows`: those of `ShuffleSplit(1, test_size=0.2,
+/// random_state=seed)` in scikit-learn. Rows of one group, unit or origin are drawn
+/// together, so the share is then one of the groups.
+fn holdout_folds(relations: &SampleRelationSet, rows: &[SampleId], seed: u32) -> Result<FoldSet> {
+    let blocks = relations.of_samples(rows).split_blocks()?;
+    // A row without a block is alone.
+    let block = |row| (blocks.get(row), (!blocks.contains_key(row)).then_some(row));
+    let of_rows = rows.iter().map(block).collect::<Vec<_>>();
+    let mut seen = BTreeSet::new();
+    let order = of_rows.iter().filter(|block| seen.insert(**block));
+    let order = order.collect::<Vec<_>>();
+    if order.len() < 2 {
+        return Err(invalid(
+            "the training rows are one group, so no row can be held out",
+        ));
+    }
+    let drawn = PythonRandom::numpy_permutation(seed, order.len());
+    let held = drawn.iter().take(order.len().div_ceil(5));
+    let held = held.map(|index| order[*index]).collect::<BTreeSet<_>>();
+    let side = |validates: bool| {
+        let rows = rows.iter().zip(&of_rows);
+        let rows = rows.filter(|(_, block)| held.contains(block) == validates);
+        rows.map(|(row, _)| row.clone()).collect()
+    };
+    Ok(FoldSet {
+        id: "split:holdout".into(),
+        sample_ids: rows.to_vec(),
+        folds: vec![FoldAssignment {
+            fold_id: FoldId::new("holdout")?,
+            train_sample_ids: side(false),
+            validation_sample_ids: side(true),
+            metadata: BTreeMap::new(),
+        }],
+        sample_groups: relations.of_samples(rows).sample_groups(),
+        partition_mode: FoldPartitionMode::Resampled,
+        train_exclusion: Default::default(),
+        target_missing_sample_ids: Vec::new(),
+    })
+}
+
 /// The inner folds of the training rows of `outer`. No other row is in them, and
-/// groups, units and origins stay together.
+/// groups, units and origins stay together. With `holdout`, one fold drawn with this
+/// seed.
 pub(crate) fn scope_folds(
     request: &TrainingRequest,
     relations: &SampleRelationSet,
     outer: &FoldAssignment,
+    holdout: Option<u32>,
     data_provider: &dyn RuntimeDataProvider,
     controllers: &RuntimeControllerRegistry,
 ) -> Result<FoldSet> {
@@ -387,7 +430,9 @@ pub(crate) fn scope_folds(
     let split = split.ok_or_else(|| invalid("the campaign has no split"))?;
     let folds = split.fold_set.as_ref();
     let folds = folds.ok_or_else(|| invalid("the campaign split has no folds"))?;
-    let mut inner = if split.split_record.is_some() {
+    let mut inner = if let Some(seed) = holdout {
+        holdout_folds(relations, &outer.train_sample_ids, seed)?
+    } else if split.split_record.is_some() {
         let rows = Some(outer.train_sample_ids.as_slice());
         let made = controller_folds(request, relations, rows, data_provider, controllers);
         made.map_err(|error| {
