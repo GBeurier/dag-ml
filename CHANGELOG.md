@@ -20,6 +20,13 @@ in each fold, each time with the branch models of that fold.
   graph, in which the next step read the joined columns. The joins name their columns in
   `dsl_views` of their metadata, for the nodes that read them.
 
+### Order of the groups
+
+- `group_codes` of a split task sorts groups named by whole numbers as numbers: 2 comes before
+  10. They sorted as text, so `GroupKFold` put groups of one size in other folds than
+  scikit-learn does with the same numbers. `group_ranks` is this order. Folds of groups with
+  other names do not change.
+
 ### Repetitions
 
 - A training recipe accepts `rep_to_sources` and `rep_to_pp` as its first step, or just after
