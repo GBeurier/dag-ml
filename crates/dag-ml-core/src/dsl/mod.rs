@@ -47,6 +47,7 @@ mod declared_validation;
 mod fanout;
 mod finetune;
 mod generation;
+mod group_choices;
 mod host_steps;
 mod keywords;
 mod refit_params;

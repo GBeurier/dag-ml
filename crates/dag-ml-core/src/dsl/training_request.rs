@@ -7,6 +7,7 @@
 
 use super::declared_validation::folds_under_a_splitter;
 use super::finetune::refuse_unsearchable_folds;
+use super::group_choices::{choose_in_each_group, many_variants};
 use super::source_chains::{own_source, steps_of_one_source, SourceChains};
 use super::split_groups::GROUP_KEYS;
 use super::split_steps::{steps_before, write_split_steps};
@@ -563,12 +564,12 @@ pub fn compile_training_request_with(
     }
     let written = recipe;
     let left = written.clone().without_steps(&data.applied_steps)?;
-    let recipe = &left.with_searched_steps()?;
+    let mut recipe = left.with_searched_steps()?;
     if let Some(tuning) = &recipe.tuning {
         tuning.admit()?;
     }
     let sample_ids = admit_data(data)?;
-    let scored = with_score_rows(recipe, data, &sample_ids)?;
+    let scored = with_score_rows(&recipe, data, &sample_ids)?;
     let data = scored.as_ref().unwrap_or(data);
     let mut manifests = manifests.to_vec();
     manifests.sort_by(|left, right| left.controller_id.cmp(&right.controller_id));
@@ -577,7 +578,8 @@ pub fn compile_training_request_with(
         registry.register(manifest.clone())?;
     }
 
-    refuse_choice_in_metadata_branch(&serde_json::to_value(&recipe.dsl)?, "dsl")?;
+    let in_groups = choose_in_each_group(&mut recipe.dsl, data, "dsl")?;
+    let recipe = &recipe;
     let page = expand(recipe)?;
     let mut survivors = Vec::with_capacity(page.variants.len());
     let mut choices = Vec::with_capacity(page.variants.len());
@@ -627,6 +629,7 @@ pub fn compile_training_request_with(
         return Err(refuse("dsl", "generation", detail));
     }
     let count = survivors.len();
+    notices.extend(many_variants(count).filter(|_| in_groups));
     // A search reads its structures from the source of a sweep, even one alone.
     let sweep = survivors.len() > 1 || recipe.tuning.is_some();
     let spec = join_survivors(survivors, sweep, &registry, data)?;
@@ -936,39 +939,6 @@ pub(super) fn whole_numbers(value: serde_json::Value) -> serde_json::Value {
             _ => Value::Number(number),
         },
         other => other,
-    }
-}
-
-/// The expansion comes before the groups are known: it would give one choice to
-/// all of them, and not one choice to each.
-fn refuse_choice_in_metadata_branch(value: &serde_json::Value, path: &str) -> Result<()> {
-    fn generator(value: &serde_json::Value) -> Option<&str> {
-        match value {
-            serde_json::Value::Array(items) => items.iter().find_map(generator),
-            serde_json::Value::Object(fields) => fields.iter().find_map(|(key, value)| {
-                let is_choice = COMPAT_GENERATOR_KEYWORDS.contains(&key.as_str());
-                is_choice
-                    .then_some(key.as_str())
-                    .or_else(|| generator(value))
-            }),
-            _ => None,
-        }
-    }
-    match value {
-        serde_json::Value::Array(items) => items.iter().enumerate().try_for_each(|(i, item)| {
-            refuse_choice_in_metadata_branch(item, &format!("{path}[{i}]"))
-        }),
-        serde_json::Value::Object(fields) => {
-            if fields.contains_key("by_metadata") || value["mode"] == "by_metadata" {
-                if let Some(key) = generator(value) {
-                    return Err(unsupported(path, key, "a branch by metadata holds no choice; put it after the merge, or choose between complete branches"));
-                }
-            }
-            fields.iter().try_for_each(|(key, item)| {
-                refuse_choice_in_metadata_branch(item, &format!("{path}.{key}"))
-            })
-        }
-        _ => Ok(()),
     }
 }
 

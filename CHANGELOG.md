@@ -10,6 +10,13 @@ alone. It was refused. One model just after a branch by source without a merge i
 each list. A choice in the list of a source gives candidates of this source only: the models of
 the other sources are not repeated.
 
+### A choice in each group
+
+A choice inside a branch by metadata was refused, and one inside a branch by source gave the same
+operator to every source. Each group now chooses for itself: the choices of the groups are
+combined, as those of two steps are, and the best combination is the final model. More than 100
+variants come with a notice that gives their number.
+
 ### The validation that a dataset declares
 
 A recipe with a splitter runs on data that declare folds: the splitter wins, and a warning gives

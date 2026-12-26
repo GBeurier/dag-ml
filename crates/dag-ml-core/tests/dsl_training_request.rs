@@ -5072,6 +5072,43 @@ fn a_branch_by_metadata_is_one_chain_for_each_training_group_and_a_join() {
     assert_eq!(named[0].graph, named[1].graph);
 }
 
+/// Each group chooses for itself: its choices are combined with those of the other groups.
+#[test]
+fn the_choices_of_the_groups_are_combined() {
+    let choice = r#"[{"_or_": ["toy:scale", {"class": "toy:scale", "params": {"x": 2}}]}]"#;
+    let run = |steps: &str| {
+        let dsl = row_recipe(&by_site(steps), r#""features""#);
+        let request = compile_sites(&dsl, &sites(SITES)).unwrap();
+        let mut chosen = BTreeMap::<String, Vec<(String, bool)>>::new();
+        for node in &request.graph.nodes {
+            let Some(view) = node.metadata.get("dsl_branch_view_plan") else {
+                continue;
+            };
+            let variant = node.metadata["dsl_generator_choice"].as_str().unwrap();
+            let group = view["selector"]["metadata"]["site"].as_str().unwrap();
+            let own = (group.to_string(), node.params.contains_key("x"));
+            chosen.entry(variant.into()).or_default().push(own);
+        }
+        chosen.into_values().collect::<BTreeSet<_>>()
+    };
+    let expected = (0..8).map(|index| {
+        let own = |(at, group): (usize, &str)| (group.to_string(), index >> at & 1 == 1);
+        ["A 1", "B", "Lot é"].into_iter().enumerate().map(own).collect()
+    });
+    let expected = expected.collect::<BTreeSet<Vec<_>>>();
+    assert_eq!(run(choice), expected);
+    // The same with one list for each group, or a choice between lists.
+    let named = format!(r#"{{"B": {choice}, "A 1": {choice}, "Lot é": {choice}}}"#);
+    assert_eq!(run(&named), expected);
+    let lists = r#"{"_or_": [["toy:scale"], [{"class": "toy:scale", "params": {"x": 2}}]]}"#;
+    assert_eq!(run(lists), expected);
+    // 6 choices in 3 groups.
+    let many = by_site(r#"[{"class": "toy:scale", "params": {"x": {"_range_": [1, 6]}}}]"#);
+    let many = compile_sites(&row_recipe(&many, r#""features""#), &sites(SITES)).unwrap();
+    let notices = many.campaign.metadata["dsl_survivors"]["warnings"].to_string();
+    assert!(notices.contains("216 variants"), "{notices}");
+}
+
 /// Names that give the same letters get a short hash; the others keep their form.
 #[test]
 fn groups_with_close_names_keep_separate_branches() {
@@ -5177,7 +5214,6 @@ fn a_branch_by_metadata_that_cannot_place_every_row_is_refused() {
     let list = by_site(r#"["toy:scale"]"#);
     let with = |options: &str| list.replace(r#""steps""#, &format!(r#"{options}, "steps""#));
     let ridge = r#"{"model": "toy:ridge"}"#;
-    let hold = "holds no choice";
     for (head, merge, reason) in [
         (
             by_site(r#"{"A 1": ["toy:scale"], "B": ["toy:scale"]}"#),
@@ -5217,19 +5253,15 @@ fn a_branch_by_metadata_that_cannot_place_every_row_is_refused() {
             "With one model for each group",
         ),
         (
-            by_site(r#"[{"_or_": ["toy:scale", "toy:scale"]}]"#),
-            merge,
-            hold,
-        ),
-        (
-            by_site(r#"[{"class": "toy:scale", "params": {"x": {"_range_": [1, 3]}}}]"#),
-            merge,
-            hold,
-        ),
-        (
             list.replace(r#""site""#, r#"{"_or_": ["site", "batch"]}"#),
             merge,
-            hold,
+            "the training rows have no metadata column `batch`",
+        ),
+        (
+            by_site(r#"[{"_or_": ["toy:scale", null]}]"#)
+                .replace(r#""site""#, r#"{"_or_": ["site", "batch"]}"#),
+            merge,
+            "the column of the branch is a choice too",
         ),
         (
             by_site(r#"[{"class": "toy:scale", "finetune_params": {"n_trials": 2}}]"#),
@@ -5462,13 +5494,6 @@ fn group_models_that_cannot_run_are_refused() {
                 by_site(&format!(r#"[{ridge}, "toy:scale"]"#))
             ),
             guide,
-        ),
-        (
-            format!(
-                "{}, {merge}",
-                by_site(&format!(r#"[{{"_or_": [{ridge}, {ridge}]}}]"#))
-            ),
-            "holds no choice",
         ),
         (
             format!(
