@@ -416,7 +416,7 @@ impl ExecutionPlan {
             }
             for node_id in downstream.iter().filter(|id| *id != augmenter) {
                 let refusal = if self.node_plans[node_id].kind == NodeKind::Exclude {
-                    Some("a sample filter")
+                    Some("a sample filter (write it before the augmentation)")
                 } else if data_edges.iter().any(|edge| {
                     &edge.target.node_id == node_id && !downstream.contains(&edge.source.node_id)
                 }) {
