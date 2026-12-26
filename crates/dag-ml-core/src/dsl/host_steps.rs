@@ -1,5 +1,6 @@
 //! What a recipe needs from its host. DAG-ML reads the recipe and names the steps; the
 //! host brings a file of folds, or changes its data, and names back what it applied.
+use super::chart_steps::chart_word;
 use super::training_request::refuse;
 use super::tuning_steps::steps_mut;
 use super::*;
@@ -9,12 +10,16 @@ use crate::template::TemplateValue;
 
 /// The key of a step on the target.
 const TARGET_STEP: &str = "y_processing";
+/// The key of the step that the host replaces by the steps that it chooses.
+const TRANSFER_STEP: &str = "auto_transfer_preproc";
 
 /// The parts of a recipe that a host reads before it describes its training data.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DslHostNeeds {
     /// The first step with a `split`. Its text can be a file of folds.
     pub split: Option<serde_json::Value>,
+    /// A step makes the folds, also one inside a choice or a branch.
+    pub splits: bool,
     /// The first step on the target, with its operator. A step that learns nothing, such as
     /// a cut at written points, can change the target before the run.
     pub target: Option<(serde_json::Value, serde_json::Value)>,
@@ -26,6 +31,9 @@ pub struct DslHostNeeds {
     /// The recipe, or a model of the host, writes `missing_source_policy: zero_with_indicator`.
     /// See `presence_columns` of [`TrainingDataFacts`].
     pub fills_missing_sources: bool,
+    /// The step that the host replaces, with
+    /// [`with_transfer_steps`](DslTrainingRecipe::with_transfer_steps), before the training.
+    pub transfer: Option<DslTransferStep>,
     /// The run searches parameters.
     pub searches: bool,
     /// The recipe has its own `root_seed`.
@@ -86,6 +94,58 @@ impl DslExcludeStep {
     }
 }
 
+/// The step `auto_transfer_preproc`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DslTransferStep {
+    /// The options of the recipe. Null when it has none.
+    pub options: serde_json::Value,
+    /// The steps on the features before it, which the compared rows go through.
+    pub before: Vec<serde_json::Value>,
+}
+
+/// Whether `key` is written somewhere in `value`.
+fn holds(value: &serde_json::Value, key: &str) -> bool {
+    match value {
+        serde_json::Value::Object(fields) => {
+            fields.contains_key(key) || fields.values().any(|value| holds(value, key))
+        }
+        serde_json::Value::Array(items) => items.iter().any(|item| holds(item, key)),
+        _ => false,
+    }
+}
+
+/// The step `auto_transfer_preproc` of these steps, and its place.
+fn transfer_step(steps: &[serde_json::Value]) -> Result<Option<(usize, DslTransferStep)>> {
+    let refuse = |detail: String| refuse("dsl", TRANSFER_STEP, detail);
+    let mut holders = steps.iter().enumerate();
+    let mut holders = holders
+        .by_ref()
+        .filter(|(_, step)| holds(step, TRANSFER_STEP));
+    let Some((place, step)) = holders.next() else {
+        return Ok(None);
+    };
+    let (Some(options), None) = (step.get(TRANSFER_STEP), holders.next()) else {
+        let detail = "it is one step of the pipeline itself, not of a branch or of a generator";
+        return Err(refuse(detail.into()));
+    };
+    let on_features = steps[..place].iter().filter(|step| {
+        let other = ["split", TARGET_STEP]
+            .iter()
+            .any(|key| step.get(key).is_some());
+        !step.is_null() && !other && chart_word(step).is_none()
+    });
+    let before = on_features.cloned().collect::<Vec<_>>();
+    let plain =
+        |step: &serde_json::Value| step.is_string() || step.is_array() || step["class"].is_string();
+    if let Some(step) = before.iter().find(|step| !plain(step)) {
+        let detail =
+            format!("it compares its candidates after plain steps only; write it before {step}");
+        return Err(refuse(detail));
+    }
+    let options = options.clone();
+    Ok(Some((place, DslTransferStep { options, before })))
+}
+
 /// The values of `key`, wherever a generator put them.
 fn written<'a>(value: &'a serde_json::Value, key: &str) -> Vec<&'a serde_json::Value> {
     match value {
@@ -135,16 +195,32 @@ impl DslTrainingRecipe {
         Ok(DslHostNeeds {
             excludes: before_models.filter_map(DslExcludeStep::read).collect(),
             split: first("split").cloned(),
+            splits: !written(&dsl, "split").is_empty(),
             target,
             reads_target_source: !written(&dsl, "target_source").is_empty(),
             fills_missing_sources: written(&dsl, MISSING_SOURCES)
                 .iter()
                 .any(|policy| *policy == ZERO_WITH_INDICATOR),
+            transfer: transfer_step(recipe_steps(&dsl))?.map(|(_, step)| step),
             searches: self.tuning.is_some() || !written(&dsl, "finetune_params").is_empty(),
             seeded: !written(&dsl, "root_seed").is_empty(),
             stacks: written(&dsl, "merge").iter().any(reads_predictions),
             residual: !written(&dsl, "residual").is_empty(),
         })
+    }
+
+    /// The recipe with these steps in place of `auto_transfer_preproc`.
+    pub fn with_transfer_steps(mut self, chosen: &[serde_json::Value]) -> Result<Self> {
+        let dsl = serde_json::to_value(&self.dsl)?;
+        let found = transfer_step(recipe_steps(&dsl))?;
+        let (Some((place, _)), Some(steps)) = (found, steps_mut(&mut self.dsl)) else {
+            let detail = "the recipe has no such step to replace";
+            return Err(refuse("dsl", TRANSFER_STEP, detail));
+        };
+        let chosen = chosen.iter().map(TemplateValue::deserialize);
+        let chosen = chosen.collect::<std::result::Result<Vec<_>, _>>()?;
+        steps.splice(place..=place, chosen);
+        Ok(self)
     }
 
     /// The recipe without the steps that the host applied. An empty step keeps the place of

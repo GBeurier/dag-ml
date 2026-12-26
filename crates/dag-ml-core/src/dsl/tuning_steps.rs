@@ -63,19 +63,20 @@ impl DslTuningOptions {
 }
 
 impl DslTrainingRecipe {
-    /// The recipe with the structures of `tuning.space` in its pipeline. None when
-    /// the space has parameters only.
-    pub(super) fn with_searched_steps(&self) -> Result<Option<Self>> {
-        let space = self.tuning.iter().flat_map(|tuning| tuning.space.keys());
+    /// The recipe with one path for each searched parameter, and with the structures of
+    /// `tuning.space` in its pipeline.
+    pub(super) fn with_searched_steps(self) -> Result<Self> {
+        let mut recipe = self.with_tuning_paths()?;
+        let space = recipe.tuning.iter().flat_map(|tuning| tuning.space.keys());
         let names = space.filter(|path| !path.contains('.'));
         let names = names.cloned().collect::<Vec<_>>();
         if names.is_empty() {
-            return Ok(None);
+            return Ok(recipe);
         }
-        let mut recipe = self.clone();
         let tuning = recipe.tuning.as_mut().expect("it has a space");
         for name in names {
-            let refuse = |detail: &str| refuse("tuning.space", &name, detail);
+            let shown = tuning.written_name(&name).to_string();
+            let refuse = |detail: &str| refuse("tuning.space", &shown, detail);
             let values = tuning.space.remove(&name).expect("a key of the space");
             let choices = values.choices().filter(|_| values.when.is_none());
             let choices = choices.ok_or_else(|| refuse("list the steps to choose from"))?;
@@ -89,7 +90,7 @@ impl DslTrainingRecipe {
             });
             let step = match (named.next(), named.next()) {
                 (Some(step), None) => step,
-                (None, _) => return Err(refuse("no step of the recipe has this name; write `<name of the step>.<parameter>` for a parameter")),
+                (None, _) => return Err(refuse("this step is inside a branch or a generator, and a search changes a step of the list of the pipeline only")),
                 _ => return Err(refuse("two steps have this name")),
             };
             let TemplateValue::Object(fields) = &*step else {
@@ -129,6 +130,6 @@ impl DslTrainingRecipe {
             let detail = "a search needs one parameter at least; `_or_` in the recipe compares structures alone";
             return Err(refuse("tuning", "space", detail));
         }
-        Ok(Some(recipe))
+        Ok(recipe)
     }
 }

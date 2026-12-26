@@ -69,8 +69,7 @@ impl DslTrainingRecipe {
         for manifest in manifests {
             registry.register(manifest.clone())?;
         }
-        let with_steps = self.with_searched_steps()?;
-        let recipe = with_steps.as_ref().unwrap_or(self);
+        let recipe = &self.clone().with_searched_steps()?;
         let mut found = BTreeSet::new();
         for variant in training_request::expand(recipe)?.variants {
             let bytes = serde_json::to_vec(&variant.value)?;

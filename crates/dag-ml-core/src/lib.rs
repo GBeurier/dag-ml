@@ -63,6 +63,7 @@ pub mod terminal_prediction;
 pub mod terminal_procedure;
 pub mod training;
 pub mod training_runtime;
+pub mod watching;
 
 pub use aggregation::*;
 pub use artifact_facets::*;
@@ -112,6 +113,7 @@ pub use terminal_prediction::*;
 pub use terminal_procedure::*;
 pub use training::*;
 pub use training_runtime::*;
+pub use watching::*;
 
 pub use fold_hpo::*;
 

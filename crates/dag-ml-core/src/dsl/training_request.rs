@@ -12,6 +12,7 @@ use super::split_steps::{steps_before, write_split_steps};
 use super::training_finals::split_finals;
 use super::training_params::apply_train_params;
 use super::training_stack::{StackLowering, SAMPLE_CLASSES};
+use super::tuning_names::with_score_rows;
 use super::*;
 
 use crate::campaign::stable_json_fingerprint;
@@ -218,8 +219,7 @@ impl DslTrainingRecipe {
     /// The recipe of pipeline `index` of the expansion alone. Its search of parameters
     /// stays: a caller that knows the chosen ones writes them.
     pub fn pipeline(&self, index: usize) -> Result<Self> {
-        let recipe = self.with_searched_steps()?;
-        let recipe = recipe.as_ref().unwrap_or(self);
+        let recipe = self.clone().with_searched_steps()?;
         let page = recipe
             .template()?
             .page(index, Some(index.saturating_add(1)));
@@ -230,7 +230,7 @@ impl DslTrainingRecipe {
             })?;
         Ok(Self {
             dsl: variant.value,
-            ..recipe.clone()
+            ..recipe
         })
     }
 
@@ -552,11 +552,13 @@ pub fn compile_training_request_with(
     }
     let written = recipe;
     let left = written.clone().without_steps(&data.applied_steps)?;
-    let recipe = &left.with_searched_steps()?.unwrap_or(left);
+    let recipe = &left.with_searched_steps()?;
     if let Some(tuning) = &recipe.tuning {
         tuning.admit()?;
     }
     let sample_ids = admit_data(data)?;
+    let scored = with_score_rows(recipe, data, &sample_ids)?;
+    let data = scored.as_ref().unwrap_or(data);
     let mut manifests = manifests.to_vec();
     manifests.sort_by(|left, right| left.controller_id.cmp(&right.controller_id));
     let mut registry = ControllerRegistry::new();
@@ -669,6 +671,10 @@ pub fn compile_training_request_with(
     if dependent {
         keep_blocks_together(&mut campaign.leakage_policy, &data.relations);
     }
+    if scored.is_some() && spec.split_invocation.is_some() {
+        let detail = "these rows score the trials; remove the splitter of the recipe";
+        return Err(refuse("tuning", "score_sample_ids", detail));
+    }
     campaign.split_invocation = Some(split_invocation(
         spec.split_invocation.as_ref(),
         &campaign.leakage_policy,
@@ -676,6 +682,10 @@ pub fn compile_training_request_with(
         &sample_ids,
         data,
     )?);
+    if scored.is_some() {
+        let split = campaign.split_invocation.as_mut().expect("written above");
+        split.refit_scope = crate::plan::RefitScope::HoldoutTrain;
+    }
     refuse_unsearchable_folds(&compiled.graph, campaign.split_invocation.as_ref())?;
     let mut identities = Vec::new();
     for node in &compiled.graph.nodes {

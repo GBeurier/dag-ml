@@ -8,6 +8,7 @@ use super::*;
 
 use crate::estimator_role::ESTIMATOR_METHOD_PARAM;
 use crate::hpo::{HpoPruner, HpoSampler, HpoSearchSpace};
+use crate::ids::SampleId;
 use crate::selection::MetricObjective;
 
 pub use super::tuning_values::*;
@@ -64,7 +65,16 @@ pub struct DslTuningOptions {
     /// The parameters of the first trial. The optimiser proposes the others.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub force_params: BTreeMap<String, serde_json::Value>,
+    /// By name: `<step>.<parameter>`, `<step>__<parameter>`, a parameter of the model, or a
+    /// step with its choices.
     pub space: BTreeMap<String, DslTuningValues>,
+    /// The training rows that score the trials, and that no model learns from. Absent: the
+    /// folds of the recipe.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub score_sample_ids: Vec<SampleId>,
+    /// The name of the recipe for each path that differs from it. The compiler fills it.
+    #[serde(skip)]
+    pub written: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -170,7 +180,7 @@ impl DslTuningOptions {
                 .filter_map(|values| values.when.as_ref());
             let named = whens.any(|when| when.parameter == *path);
             let parameter = values.parameter(path.clone(), named);
-            parameter.map_err(|detail| refuse("tuning.space", path, detail))
+            parameter.map_err(|detail| refuse("tuning.space", self.written_name(path), detail))
         });
         let space = HpoSearchSpace {
             parameters: parameters.collect::<Result<_>>()?,
@@ -190,10 +200,11 @@ impl DslTuningOptions {
         let Some(when) = &values.when else {
             return Ok(None);
         };
-        let refuse = |detail: String| refuse("tuning.space", path, detail);
+        let refuse = |detail: String| refuse("tuning.space", self.written_name(path), detail);
         let parent = self.space.get(&when.parameter);
-        let parent = parent
-            .ok_or_else(|| refuse(format!("`{}` is not a searched parameter", when.parameter)))?;
+        let name = self.written_name(&when.parameter);
+        let missing = || refuse(format!("`{name}` is not a searched parameter"));
+        let parent = parent.ok_or_else(missing)?;
         let labels = values.active_labels(parent).map_err(refuse)?;
         Ok(Some((&when.parameter, labels)))
     }
@@ -231,7 +242,7 @@ impl DslTuningOptions {
             if named.is_none_or(|(step, name)| step.is_empty() || name.is_empty()) {
                 return Err(refuse(
                     "tuning.space",
-                    path,
+                    self.written_name(path),
                     "write a parameter as `model.<parameter>` or `<name of the step>.<parameter>`",
                 ));
             }
@@ -263,7 +274,7 @@ impl DslTuningOptions {
                 let range = ranges.find(|(_, values)| values.choices().is_none());
                 if let (GRID, Some((path, _))) = (self.sampler(), range) {
                     let detail = "the grid of `optuna` takes lists of values; write a list, or use `engine: n4m`";
-                    return Err(refuse("tuning.space", path, detail));
+                    return Err(refuse("tuning.space", self.written_name(path), detail));
                 }
             }
         }
@@ -302,17 +313,15 @@ impl DslTuningOptions {
             let mut seen = BTreeSet::from([path.as_str()]);
             while let Some((name, _)) = parent {
                 if !seen.insert(name) {
-                    return Err(refuse(
-                        "tuning.space",
-                        path,
-                        format!("`{name}` depends on itself"),
-                    ));
+                    let detail = format!("`{}` depends on itself", self.written_name(name));
+                    return Err(refuse("tuning.space", self.written_name(path), detail));
                 }
                 parent = self.condition(name)?;
             }
         }
         for (path, value) in &self.force_params {
-            let refuse = |detail: String| refuse("tuning.force_params", path, detail);
+            let name = self.written_name(path);
+            let refuse = |detail: String| refuse("tuning.force_params", name, detail);
             let values = self.space.get(path);
             let values = values.ok_or_else(|| refuse("this parameter is not searched".into()))?;
             if values.choices().is_some() && values.position(value).is_none() {
@@ -339,7 +348,7 @@ impl DslTuningOptions {
         for (path, values) in &self.space {
             values
                 .grid()
-                .map_err(|detail| refuse("tuning.space", path, detail))?;
+                .map_err(|detail| refuse("tuning.space", self.written_name(path), detail))?;
         }
         Ok(())
     }
@@ -379,14 +388,17 @@ impl DslTuningOptions {
         }
         match unread.first() {
             None => Ok(()),
-            Some(path) => Err(refuse(
-                "tuning.space",
-                path,
-                match path.starts_with(MODEL_PATH_PREFIX) {
-                    true => "no model of the recipe has this parameter",
-                    false => "no step of the recipe has this name and this parameter",
-                },
-            )),
+            Some(path) => {
+                let name = self.written_name(path);
+                let detail = match path.starts_with(MODEL_PATH_PREFIX) {
+                    true if name.starts_with(MODEL_PATH_PREFIX) => {
+                        "no model of the recipe has this parameter"
+                    }
+                    true => "no step of the recipe has this name, and its model has no such parameter; write `<name of the step>.<parameter>`",
+                    false => "the step of this name has no such parameter",
+                };
+                Err(refuse("tuning.space", name, detail))
+            }
         }
     }
 }
