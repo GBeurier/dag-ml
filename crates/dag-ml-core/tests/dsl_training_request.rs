@@ -1360,6 +1360,41 @@ fn the_charts_of_a_recipe_leave_its_training() {
 }
 
 #[test]
+fn the_host_replaces_the_step_of_a_transfer() {
+    let (split, ridge) = (json!({"split": "folds.csv"}), json!({"model": "toy:ridge"}));
+    let step = json!({"auto_transfer_preproc": {"top_k": 2}});
+    let read = |steps: serde_json::Value| recipe(&steps.to_string(), r#""seed":null"#);
+    let written = read(json!([split, "toy:scale", {"y_processing": "toy:cut"}, step, ridge]));
+    let found = written.host_needs().unwrap().transfer.unwrap();
+    assert_eq!(found.options, json!({"top_k": 2}));
+    assert_eq!(found.before, [json!("toy:scale")]);
+    let chosen = [json!({"_or_": [["toy:scale"], []]})];
+    let left = json!(written.with_transfer_steps(&chosen).unwrap().dsl);
+    let expected = json!([split, "toy:scale", {"y_processing": "toy:cut"}, chosen[0], ridge]);
+    assert_eq!(left, expected);
+    let none = read(json!([ridge]));
+    assert_eq!(none.host_needs().unwrap().transfer, None);
+    assert!(none.with_transfer_steps(&chosen).is_err());
+    for (steps, message) in [
+        (
+            json!([{"_or_": [step, "toy:scale"]}, ridge]),
+            "of a generator",
+        ),
+        (
+            json!([step, step, ridge]),
+            "one step of the pipeline itself",
+        ),
+        (
+            json!([{"exclude": "toy:outliers"}, step, ridge]),
+            "after plain steps only",
+        ),
+    ] {
+        let error = read(steps).host_needs().unwrap_err().to_string();
+        assert!(error.contains(message), "{error}");
+    }
+}
+
+#[test]
 fn a_declared_partition_keeps_its_request() {
     let facts = declaring(&[
         (&[4, 5, 6, 7], &[0, 1, 2, 3]),

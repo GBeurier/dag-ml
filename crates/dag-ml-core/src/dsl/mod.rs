@@ -74,7 +74,7 @@ pub use compat_helpers::repetition_step;
 pub use compiler::*;
 pub use fanout::*;
 pub use finetune::DslFinetuneOptions;
-pub use host_steps::DslHostNeeds;
+pub use host_steps::{DslHostNeeds, DslTransferStep};
 pub use keywords::{recipe_keywords, RecipeKeyword};
 pub use source_chains::DSL_SOURCES_METADATA_KEY;
 pub use training_refit::{DslRankedRefit, DslRefit};

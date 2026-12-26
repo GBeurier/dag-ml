@@ -2,6 +2,12 @@
 
 ## [0.13.0] - Unreleased
 
+### Step of a transfer
+
+`DslHostNeeds::transfer` holds the options of `auto_transfer_preproc` and the steps before
+it. The host chooses the steps, and `DslTrainingRecipe::with_transfer_steps` writes them in
+its place.
+
 ### Charts of a recipe
 
 `DslTrainingRecipe::charts` lists the chart steps, such as `chart_2d`, `fold_chart` or
