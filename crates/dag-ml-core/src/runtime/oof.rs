@@ -2312,43 +2312,26 @@ pub(crate) fn collect_off_fold_prediction_input(
         .nodes
         .iter()
         .find(|node| node.id == edge.target.node_id);
-    let aggregation = if scope.phase == Phase::Refit {
-        target
-            .and_then(|node| node.metadata.get("stacking_test_aggregation"))
-            .and_then(serde_json::Value::as_str)
-    } else {
-        None
+    // The models of one fold read each other, as in the cross-validation.
+    let (aggregation, fold_request) = match target.map(test_aggregation).transpose()?.flatten() {
+        Some((rule, metric)) if ctx.fold_models != FoldModels::Applied => {
+            // At prediction, only the bundle has the scores of the folds.
+            let saved = scope.phase == Phase::Predict || ctx.score_collector.is_empty();
+            let reports = match saved {
+                true => &ctx.stacking_weight_scores,
+                false => &ctx.score_collector,
+            };
+            let producer = &edge.source.node_id;
+            let variant = scope.variant_id.as_ref();
+            let request = fold_scores_of(plan, producer, &metric, reports, variant)?;
+            if rule != TestAggregation::Mean {
+                request.require_scores()?;
+            }
+            (Some(rule), Some(request))
+        }
+        _ => (None, None),
     };
-    let fold_request = if matches!(aggregation, Some("best" | "weighted")) {
-        let fold_set = plan.fold_set.as_ref().ok_or_else(|| {
-            DagMlError::RuntimeValidation(
-                "stacking fold test aggregation requires a CV fold set".to_string(),
-            )
-        })?;
-        let metric = target
-            .and_then(|node| node.metadata.get("stacking_test_metric"))
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("rmse");
-        let request = StackingFoldSelectionRequest {
-            producer_node: edge.source.node_id.clone(),
-            fold_ids: fold_set
-                .folds
-                .iter()
-                .map(|fold| fold.fold_id.clone())
-                .collect(),
-            metric: metric.to_string(),
-            reports: if ctx.score_collector.is_empty() {
-                ctx.stacking_weight_scores.clone()
-            } else {
-                ctx.score_collector.clone()
-            },
-        };
-        request.require_scores()?;
-        Some(request)
-    } else {
-        None
-    };
-    let best_fold = if aggregation == Some("best") {
+    let best_fold = if aggregation == Some(TestAggregation::BestFold) {
         Some(
             fold_request
                 .as_ref()
@@ -2365,7 +2348,7 @@ pub(crate) fn collect_off_fold_prediction_input(
         .filter(|block| {
             if let Some(fold) = best_fold.as_ref() {
                 block.fold_id.as_ref() == Some(fold)
-            } else if aggregation == Some("weighted") {
+            } else if aggregation.is_some() {
                 fold_request.as_ref().is_some_and(|request| {
                     block
                         .fold_id
@@ -2386,11 +2369,22 @@ pub(crate) fn collect_off_fold_prediction_input(
         )));
     }
     if selected_blocks.is_empty() {
+        if aggregation.is_some() && scope.phase == Phase::Predict {
+            return Err(DagMlError::OofValidation(format!(
+                "`{}` reads the fold models of `{}` for new rows, and this model has none of them",
+                edge.target.node_id, edge.source.node_id
+            )));
+        }
         return Ok(None);
     }
-    let weighted_block = if aggregation == Some("weighted") {
-        let request = fold_request.as_ref().expect("weighted has fold request");
-        let weights = request.normalized_weights()?;
+    let weighted_block = if best_fold.is_none() && aggregation.is_some() {
+        let request = fold_request.as_ref().expect("a rule has fold request");
+        let weights = match aggregation {
+            Some(TestAggregation::Mean) => {
+                vec![1.0 / request.fold_ids.len() as f64; request.fold_ids.len()]
+            }
+            _ => request.normalized_weights()?,
+        };
         let mut fold_blocks = Vec::with_capacity(request.fold_ids.len());
         for fold_id in &request.fold_ids {
             let matching = selected_blocks
@@ -2399,7 +2393,7 @@ pub(crate) fn collect_off_fold_prediction_input(
                 .collect::<Vec<_>>();
             if matching.len() != 1 {
                 return Err(DagMlError::OofValidation(format!(
-                    "stacking weighted test aggregation requires one block for fold `{fold_id}` of `{}`; found {}",
+                    "the mean of the fold models requires one block for fold `{fold_id}` of `{}`; found {}",
                     edge.source.node_id,
                     matching.len()
                 )));

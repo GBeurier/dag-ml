@@ -119,6 +119,8 @@ pub use watching::*;
 pub use fold_hpo::*;
 
 mod stable_json;
+mod state_bytes;
 pub use stable_json::to_vec as stable_json_bytes;
+pub use state_bytes::{without_states, FittedStates, StateBytes, StatesBeside};
 
 pub mod public_robustness;

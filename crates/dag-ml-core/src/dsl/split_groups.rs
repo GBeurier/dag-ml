@@ -1,8 +1,32 @@
 //! The metadata columns whose groups a split keeps together.
 use super::*;
+use crate::observability::emit_compat_dsl_warning;
 
 /// The two spellings of the option beside `split`.
 pub(super) const GROUP_KEYS: [&str; 2] = ["group_by", "group"];
+
+/// An option beside `split` that asks for folds which separate the rows of one sample.
+pub(super) const IGNORE_REPETITION: &str = "ignore_repetition";
+
+/// Take the options of a `split` step that are no parameters of its splitter.
+pub(super) fn take_split_options(
+    params: &mut BTreeMap<String, serde_json::Value>,
+    path: &str,
+) -> Result<()> {
+    if params.contains_key("split_params") {
+        let detail = "write the parameters of the splitter in `params`";
+        return Err(refuse(path, "split_params", detail));
+    }
+    match params.remove(IGNORE_REPETITION) {
+        None | Some(serde_json::Value::Null | serde_json::Value::Bool(false)) => Ok(()),
+        Some(serde_json::Value::Bool(true)) => {
+            let effect = "the option has no effect: the rows of one sample stay in one part of each fold, because a model must not be validated on a sample that it learned";
+            emit_compat_dsl_warning(path, IGNORE_REPETITION, effect);
+            Ok(())
+        }
+        Some(_) => Err(refuse(path, IGNORE_REPETITION, "write `true` or `false`")),
+    }
+}
 
 impl DslTrainingRecipe {
     /// The metadata columns that `group_by` names beside the split. The host declares their

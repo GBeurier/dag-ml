@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v3.schema.json",
+  "title": "DAG-ML ExecutionBundle v3",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "bundle_id",
+    "schema_version",
+    "plan_id",
+    "graph_fingerprint",
+    "campaign_fingerprint",
+    "controller_fingerprint",
+    "selected_variant_id",
+    "selections",
+    "refit_artifacts",
+    "prediction_requirements",
+    "prediction_caches",
+    "data_requirements",
+    "unsafe_flags",
+    "metadata"
+  ],
+  "properties": {
+    "bundle_id": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/bundle_id"
+    },
+    "schema_version": {
+      "type": "integer",
+      "const": 3
+    },
+    "plan_id": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/plan_id"
+    },
+    "graph_fingerprint": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/graph_fingerprint"
+    },
+    "campaign_fingerprint": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/campaign_fingerprint"
+    },
+    "controller_fingerprint": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/controller_fingerprint"
+    },
+    "selected_variant_id": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/selected_variant_id"
+    },
+    "selections": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/selections"
+    },
+    "refit_artifacts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/refit_artifact_record"
+      }
+    },
+    "prediction_requirements": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/prediction_requirements"
+    },
+    "prediction_caches": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/prediction_caches"
+    },
+    "native_hpo_resume_state": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/native_hpo_resume_state"
+    },
+    "native_fold_hpo_state": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/native_fold_hpo_state"
+    },
+    "conformal_calibration": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/conformal_calibration"
+    },
+    "raw_artifact_payloads": {
+      "type": "object",
+      "description": "The bytes of each fitted state in base64. Absent when they stand beside this JSON, as members of an archive: the signed record of each state has its SHA-256 and its size, and no fingerprint covers this field.",
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 4,
+        "contentEncoding": "base64"
+      }
+    },
+    "scores": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/scores"
+    },
+    "data_requirements": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/data_requirements"
+    },
+    "unsafe_flags": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/unsafe_flags"
+    },
+    "metadata": {
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/properties/metadata"
+    }
+  },
+  "$defs": {
+    "refit_artifact_record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "node_id",
+        "controller_id",
+        "artifact",
+        "params_fingerprint",
+        "data_requirement_keys",
+        "prediction_requirement_keys"
+      ],
+      "properties": {
+        "node_id": {
+          "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/$defs/refit_artifact_record/properties/node_id"
+        },
+        "controller_id": {
+          "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/$defs/refit_artifact_record/properties/controller_id"
+        },
+        "artifact": {
+          "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/$defs/refit_artifact_record/properties/artifact"
+        },
+        "params_fingerprint": {
+          "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/$defs/refit_artifact_record/properties/params_fingerprint"
+        },
+        "data_requirement_keys": {
+          "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/$defs/refit_artifact_record/properties/data_requirement_keys"
+        },
+        "prediction_requirement_keys": {
+          "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/$defs/refit_artifact_record/properties/prediction_requirement_keys"
+        },
+        "training_loss_fingerprint": {
+          "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/$defs/sha256"
+        },
+        "fold_id": {
+          "description": "The fold of a model of the cross-validation, which a stack with `test_aggregation` reads for new rows. Absent for a model that learned from all the training rows.",
+          "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/$defs/identifier"
+        }
+      }
+    }
+  }
+}

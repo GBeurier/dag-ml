@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+#[path = "dsl_training_request/fold_models.rs"]
+mod fold_models;
 #[path = "dsl_training_request/run_units.rs"]
 mod run_units;
 #[path = "dsl_training_request/unit_weights.rs"]
@@ -414,7 +416,7 @@ impl RuntimeController for Operator {
             marks.insert(handle.handle, flagged);
             result.outputs.insert("x_out".into(), handle);
             if task.phase == Phase::Refit {
-                self.store(node, &mut result)?;
+                self.store(task, &mut result)?;
             }
             return Ok(result);
         }
@@ -670,8 +672,9 @@ impl RuntimeController for Operator {
                 values: predicted_ids.iter().map(|id| vec![y[id]]).collect(),
                 target_names: vec!["protein".into()],
             });
-        } else {
-            self.store(node, &mut result)?;
+        }
+        if task.stores_model() {
+            self.store(task, &mut result)?;
         }
         Ok(result)
     }
@@ -719,10 +722,12 @@ impl RuntimeController for Operator {
 }
 
 impl Operator {
-    /// Report the state that the node fitted in REFIT.
-    fn store(&self, node: &NodePlan, result: &mut NodeResult) -> Result<()> {
+    /// Report the state that the node fitted, of a final model or of a fold.
+    fn store(&self, task: &NodeTask, result: &mut NodeResult) -> Result<()> {
+        let fold = task.fold_id.iter().map(|fold| format!(":{fold}"));
+        let fold = fold.collect::<String>();
         let artifact = ArtifactRef {
-            id: ArtifactId::new(format!("artifact:{}", node.node_id))?,
+            id: ArtifactId::new(format!("artifact:{}{fold}", task.node_plan.node_id))?,
             kind: "line".into(),
             controller_id: self.id.clone(),
             backend: None,
@@ -1425,15 +1430,38 @@ fn the_charts_of_a_recipe_leave_its_training() {
     let plain = json!([{"split": {"class": "toy:folds"}}, "toy:scale", {"model": "toy:ridge"}]);
     assert_eq!(left, plain);
     for (steps, message) in [
-        (json!(["toy:scale", "chart_2d"]), "write the chart first"),
         (
-            json!([{"exclude": "toy:outliers"}, "y_chart"]),
-            "write the chart first",
+            json!(["fold", "spectra_chart"]),
+            "there is no chart of this name",
         ),
-        (json!(["spectra_dist"]), "there is no chart of this name"),
         (
             json!([{"chart_2d": {"max_rows": 3}}]),
-            "remove the step, or its options",
+            "no option `max_rows`",
+        ),
+        (
+            json!([{"y_chart": {"include_excluded": 1}}]),
+            "with the value 1",
+        ),
+        (
+            json!([{"fold_chart": {"include_excluded": true}}]),
+            "no option",
+        ),
+        (json!(["exclusion_chart"]), "there is none before it"),
+        (
+            json!([{"branch": {"a": ["toy:scale", "chart_2d"], "b": ["toy:scale"]}}]),
+            "write it after the branch",
+        ),
+        (
+            json!([{"branch": [[{"branch": [["y_chart"]]}], ["toy:scale"]]}]),
+            "write it after the branch",
+        ),
+        (
+            json!([{"exclude": "toy:tall"}, "toy:scale", "exclusion_chart"]),
+            "before the first step that changes the columns",
+        ),
+        (
+            json!([{"exclude": "toy:tall"}, "toy:scale", {"chart_2d": {"highlight_excluded": true}}]),
+            "before the first step that changes the columns",
         ),
     ] {
         let error = recipe(&steps.to_string(), r#""seed":null"#).charts();
@@ -1441,6 +1469,88 @@ fn the_charts_of_a_recipe_leave_its_training() {
         assert!(error.is_unsupported(), "{error}");
         assert!(error.to_string().contains(message), "{error}");
     }
+    let removed = json!(["toy:scale", {"exclude": "toy:tall"}, null, {"chart_2d": {"highlight_excluded": true}}]);
+    let charts = recipe(&removed.to_string(), r#""seed":null"#).charts();
+    let [chart] = &charts.unwrap()[..] else {
+        panic!("one chart")
+    };
+    assert!(chart.include_excluded && chart.highlight_excluded);
+}
+
+/// The nodes that each chart shows, for each pipeline, with the short names of a sweep.
+fn shown(steps: serde_json::Value) -> Result<Vec<Vec<Vec<String>>>> {
+    let mut drawn = recipe(&steps.to_string(), r#""seed":null"#);
+    let charts = drawn.charts()?;
+    let plain = drawn.clone().without_charts();
+    drawn = plain.clone();
+    drawn.charts = charts;
+    let (manifests, facts) = (manifests(), facts());
+    let admit = &mut |_: DslOperatorBinding<'_>| Ok(());
+    let (request, places) =
+        compile_training_request_with_charts(&drawn, &manifests, &facts, admit)?;
+    let (same, none) = compile_training_request_with_charts(&plain, &manifests, &facts, admit)?;
+    assert_eq!((request.clone(), none.len()), (same, 0));
+    let known = |id: &NodeId| request.graph.nodes.iter().any(|node| node.id == *id);
+    let of_chart = |place: &DslChartPlace| {
+        assert!(place
+            .shown
+            .iter()
+            .all(|id| known(id) && place.before.contains(id)));
+        let short = |id: &NodeId| {
+            id.as_str()
+                .replace("transform_compat.", "transform:compat.")
+        };
+        let shown = place.shown.iter().map(short);
+        shown
+            .map(|id| {
+                id.rsplit_once('_')
+                    .filter(|_| id.starts_with("gen:"))
+                    .map_or(id.clone(), |(id, _)| id.into())
+            })
+            .collect()
+    };
+    Ok(places
+        .iter()
+        .map(|places| places.iter().map(of_chart).collect())
+        .collect())
+}
+
+#[test]
+fn a_chart_stands_after_the_steps_before_it() {
+    let (scale, ridge) = (json!("toy:scale"), json!({"model": "toy:ridge"}));
+    let nothing = Vec::<String>::new;
+    let node = |id: usize| vec![format!("transform:compat.{id}")];
+    // Before any step, between two steps, before and after the model.
+    let split = json!({"split": "toy:blocks", "params": {"block": 2}});
+    let steps = json!([
+        "chart_2d", split, "y_chart", scale, "chart_2d", null, scale, "chart_2d", ridge, "chart_2d"
+    ]);
+    let places = shown(steps).unwrap();
+    assert_eq!(places, [[nothing(), nothing(), node(0), node(1), node(1)]]);
+    // Each pipeline of a choice has its own place.
+    let steps = json!([{"_or_": [null, scale]}, "chart_2d", scale, "chart_2d", ridge]);
+    let places = shown(steps).unwrap();
+    let sweep = |variant: usize, at: usize| {
+        vec![format!("gen:sweep:c{variant}:n{at}.transform:compat.{at}")]
+    };
+    assert_eq!(
+        places,
+        [[nothing(), sweep(0, 0)], [sweep(1, 0), sweep(1, 1)]]
+    );
+    // Two chains that are not joined: the model after them runs in each one.
+    let branch = json!({"branch": {"a": [scale], "b": [scale, scale]}});
+    let places = shown(json!([scale, branch, "chart_2d", ridge])).unwrap();
+    let places = places
+        .iter()
+        .map(|charts| charts[0].concat())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        places,
+        [
+            "gen:sweep:c0:n1.transform:compat.1",
+            "gen:sweep:c1:n2.transform:compat.3"
+        ]
+    );
 }
 
 #[test]
@@ -1498,7 +1608,7 @@ fn a_declared_partition_keeps_its_request() {
     let run = train(request, &facts);
     assert_eq!(
         run.outcome.outcome_fingerprint,
-        "10d62395bab93a4ffe2480f671461c3028c81af52dcbd41e1fca56c7c79b5f12"
+        "35aae628414f7de8556b5a8e9b8b30127131bae57f91c5defb07dd59bf884acc"
     );
 }
 
@@ -2901,6 +3011,12 @@ fn a_stack_reads_the_models_that_its_merge_chooses() {
     // More models than the branch has.
     let request = compile(&dsl(json!([{"branch": "b", "select": {"top_k": 9}}]), 0)).unwrap();
     assert!(notices(&request)[0].contains("the branch has fewer models: all are read"));
+
+    // Folds that would separate the rows of one sample.
+    let split = r#"[{"split": "toy:blocks", "params": {"block": 2}, "ignore_repetition": true}, {"model": "toy:ridge"}]"#;
+    let notice = notices(&compile(split).unwrap());
+    assert!(notice[0].contains("`ignore_repetition`: the option has no effect"));
+    assert_eq!(notice.len(), 1);
 }
 
 #[test]
@@ -7318,7 +7434,7 @@ fn a_search_in_each_fold_that_cannot_run_is_refused_before_any_fit() {
         ),
         (
             format!(r#""engine": "n4m", "n_jobs": 2, {space}"#),
-            "`n_jobs` is not available here",
+            "`n_jobs`: write `n_jobs` in the options of the run",
         ),
         (
             format!(r#""engine": "n4m", "direction": "maximize", {space}"#),
@@ -8018,6 +8134,25 @@ fn the_parameters_beside_a_model_reach_its_fits() {
     );
 }
 
+/// The final model of a stack learns with them in the folds too.
+#[test]
+fn the_training_parameters_of_a_stack_reach_each_of_its_models() {
+    let dsl = r#"[
+        {"branch": [
+            [{"model": {"class": "toy:ridge", "params": {"alpha": 11}}, "train_params": {"alpha": 1}}],
+            [{"model": {"class": "toy:ridge", "params": {"alpha": 22}}, "train_params": {"alpha": 2}}]
+        ]},
+        {"merge": "predictions"},
+        {"model": {"class": "toy:ridge", "params": {"alpha": 33}}, "train_params": {"alpha": 3}}
+    ]"#;
+    let recipe = recipe(dsl, r#""seed":null"#);
+    let request = compile_training_request(&recipe, &manifests(), &facts()).unwrap();
+    let nodes = request.graph.nodes.iter();
+    let models = nodes.filter(|node| node.kind == NodeKind::Model);
+    let alphas = models.map(|node| node.params["alpha"].as_f64().unwrap());
+    assert_eq!(alphas.collect::<Vec<_>>(), [1.0, 2.0, 3.0]);
+}
+
 #[test]
 fn a_split_names_the_columns_of_its_groups() {
     let recipe_of = |options: &str| {
@@ -8056,4 +8191,22 @@ fn a_split_names_the_columns_of_its_groups() {
         let error = recipe_of(options).split_groups().unwrap_err().to_string();
         assert!(error.contains(message), "{error}");
     }
+}
+
+/// The view of a fit then has the copies of its rows. The other views never have them.
+#[test]
+fn the_views_of_the_training_take_the_copies_that_a_dataset_has() {
+    let dsl = recipe(r#"[{"model": "toy:ridge"}]"#, r#""seed":null"#);
+    let text = |copied_rows| {
+        let facts = TrainingDataFacts {
+            copied_rows,
+            ..facts()
+        };
+        let request = compile_training_request(&dsl, &manifests(), &facts).unwrap();
+        serde_json::to_string(&request).unwrap()
+    };
+    let (without, with) = (text(false), text(true));
+    assert!(!without.contains(r#""include_augmented_train":true"#));
+    assert!(with.contains(r#""include_augmented_train":true"#));
+    assert!(!with.contains(r#""include_augmented_validation":true"#));
 }

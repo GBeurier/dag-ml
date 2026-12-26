@@ -74,7 +74,7 @@ rep_to_sources | step | supported | Put the repetitions of a sample side by side
 rep_to_pp | step | supported | Put the repetitions of a sample side by side, each as a view of its source.
 auto_transfer_preproc | step | supported | Choose the steps that bring the test rows, of another instrument, close to the training rows. The host replaces it by these steps before the training.
 chart | step | supported | Draw, with a controller of the host.
-chart_2d | step | supported | Draw the spectra. Write the charts before the steps that change what they show.
+chart_2d | step | supported | Draw the spectra that the next step receives in the final fit.
 2d_chart | step | alias | Same as `chart_2d`.
 chart_3d | step | supported | Draw the spectra in three dimensions, by the target.
 3d_chart | step | alias | Same as `chart_3d`.
@@ -82,6 +82,15 @@ fold_chart | step | supported | Draw the folds. `fold_` and the name of a metada
 chart_fold | step | alias | Same as `fold_chart`.
 y_chart | step | supported | Draw the target.
 chart_y | step | alias | Same as `y_chart`.
+spectral_distribution | step | supported | Draw the range, the quartiles and the mean of the spectra of the training, validation and test rows.
+spectra_dist | step | alias | Same as `spectral_distribution`.
+spectra_envelope | step | alias | Same as `spectral_distribution`.
+augment_chart | step | supported | Draw the copies of the training rows over their originals.
+augmentation_chart | step | alias | Same as `augment_chart`.
+augment_details_chart | step | supported | Draw the copies of each operator apart.
+augmentation_details_chart | step | alias | Same as `augment_details_chart`.
+exclusion_chart | step | supported | Draw the rows that `exclude` removes among the others, on two principal components.
+chart_exclusion | step | alias | Same as `exclusion_chart`.
 step | step | supported | Hold a named step, with `name` beside it.
 kind | step | supported | The kind of a step in the canonical form.
 data_generation | step | plan | Create rows with a controller of the host.
@@ -110,12 +119,15 @@ model_input | step option | plan | The named inputs of a model.
 variants | step option | plan | Alternatives in the canonical form. A training recipe uses generators.
 generators | step option | plan | Parameter lists in the canonical form. A training recipe uses generators.
 fit_inputs | step option | supported | The columns that a fit reads beside the features and the target.
-force_layout | step option | supported | The table that the operator receives. Only `2d`: one row for each sample.
+force_layout | step option | supported | The table that the operator receives. Only `2d`: one row for each sample. A model without a parameter `force_layout` receives it already.
+na_policy | step option | supported | Of a `preprocessing` or a `model`: `replace` puts `fill_value` in the place of each missing value that the step reads.
+fill_value | step option | supported | The number of `na_policy: replace`. Default 0.
 _comment | step option | supported | A remark. It changes nothing.
 comment | step option | supported | A remark. It changes nothing.
 description | step option | supported | A remark. It changes nothing.
 group_by | split option | supported | The metadata columns whose groups stay in one part of each fold.
 group | split option | alias | Same as `group_by`.
+ignore_repetition | split option | supported | It has no effect: the rows of one sample always stay in one part of each fold.
 preprocessing_spec | auto_transfer_preproc option | supported | The steps to compare, as a list or as generators.
 depth | auto_transfer_preproc option | supported | The largest number of candidates in a chain. Default 1.
 keep | auto_transfer_preproc option | supported | The best candidates that make the longer chains. Default 5.
@@ -128,6 +140,7 @@ transformers | sample_augmentation option | supported | The augmenters.
 count | sample_augmentation option | supported | The copies of each row. Default 1.
 selection | sample_augmentation option | supported | `random` draws the augmenter of each copy, `all` takes them in turn.
 random_state | sample_augmentation option | supported | The seed of the copies.
+variation_scope | sample_augmentation option | supported | The `variation_scope` of the augmenters that do not write it: `sample` draws for each row, `batch` once for all the rows of a copy.
 balance | sample_augmentation option | supported | `y` or a metadata column. The small groups get the copies.
 target_size | sample_augmentation option | supported | The rows of each group after the copies.
 max_factor | sample_augmentation option | supported | The largest growth of a group.
@@ -190,7 +203,7 @@ _preset_ | generator option | supported | The name of a stored part of a recipe,
 #[cfg(test)]
 mod tests {
     use super::super::compat_augmentation::augmentation_option_names;
-    use super::super::split_groups::GROUP_KEYS;
+    use super::super::split_groups::{GROUP_KEYS, IGNORE_REPETITION};
     use super::*;
 
     fn names(place: &str) -> BTreeSet<&'static str> {
@@ -226,7 +239,8 @@ mod tests {
         .concat();
         assert_eq!(names("step option"), set(&options));
         assert_eq!(names("residual option"), set(&RESIDUAL_KEYS));
-        assert_eq!(names("split option"), set(&GROUP_KEYS));
+        let split = [&GROUP_KEYS[..], &[IGNORE_REPETITION]].concat();
+        assert_eq!(names("split option"), set(&split));
         let augmentation = augmentation_option_names();
         assert_eq!(names("sample_augmentation option"), set(&augmentation));
         assert_eq!(names("generator"), set(&COMPAT_GENERATOR_KEYWORDS));

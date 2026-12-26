@@ -101,6 +101,24 @@ fn measured_rows(held_out: bool) -> (Value, Value, Vec<NativePredictionRow>) {
 }
 
 #[test]
+fn the_probability_of_a_single_class_is_the_one_of_this_class() {
+    let (mut manifest, scores, mut rows) = fixture();
+    for row in &mut rows {
+        (row.y_true, row.y_pred) = (vec![0.0; 2], vec![0.0; 2]);
+        (row.y_proba, row.y_proba_shape) = (vec![1.0; 2], vec![2, 1]);
+    }
+    let axis = &mut manifest["classification_axes"][0];
+    axis["class_labels"] = json!([0]);
+    axis["label_names"] = json!(["3"]);
+    let output = Scratch::new();
+    write_native_results(output.path(), manifest, scores, rows.clone()).unwrap();
+    assert_eq!(
+        read_native_results(output.path()).unwrap().predictions,
+        rows
+    );
+}
+
+#[test]
 fn test_only_truth_has_distinct_names_without_widening_the_fitted_vocabulary() {
     let (mut manifest, scores, rows) = measured_rows(true);
     let axis = &mut manifest["classification_axes"][0];

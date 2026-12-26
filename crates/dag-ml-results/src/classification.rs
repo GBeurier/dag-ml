@@ -192,6 +192,8 @@ impl Axis {
         for (probabilities, point) in row.y_proba.chunks_exact(width).zip(&row.y_pred) {
             let best = probability_class(probabilities.iter().copied())
                 .map_err(|error| validation(format!("invalid probability row: {error}")))?;
+            // The column of a vocabulary of one class is this class, and not the second of two.
+            let best = if width == 1 { 0 } else { best };
             if ensemble && *point != best as f64 {
                 return Err(validation(
                     "soft class decision differs from the aligned probability mean",

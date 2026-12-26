@@ -50,6 +50,7 @@ mod generation;
 mod group_choices;
 mod host_steps;
 mod keywords;
+mod missing_values;
 mod refit_params;
 mod source_chains;
 mod split_groups;
@@ -71,7 +72,7 @@ mod unplaced_rows;
 // `PipelineDsl*` types, the `compile_*`/`parse_*`/`lower_*`/`resolve_*` entry
 // points, `fan_out_data_aware_branches`, and the schema/metadata constants) and
 // are re-exported publicly so `pub use dsl::*` in `lib.rs` resolves identically.
-pub use chart_steps::DslChartStep;
+pub use chart_steps::{DslChartPlace, DslChartStep};
 pub use compat_augmentation::*;
 pub use compat_branch::{ROW_MARK_FLAGGED, ROW_MARK_KEPT};
 pub use compat_exclude::*;
@@ -82,6 +83,7 @@ pub use fanout::*;
 pub use finetune::DslFinetuneOptions;
 pub use host_steps::{DslExcludeStep, DslHostNeeds, DslTransferStep};
 pub use keywords::{recipe_keywords, RecipeKeyword};
+pub use missing_values::{missing_value_fill, FILL_MISSING_PARAM};
 pub use source_chains::{DSL_SOURCES_METADATA_KEY, DSL_VIEWS_METADATA_KEY};
 pub use split_steps::SPLIT_STEPS_PARAM;
 pub use training_refit::{DslRankedRefit, DslRefit};
@@ -112,6 +114,7 @@ pub(crate) use compat_helpers::*;
 pub(crate) use compat_residual::RESIDUAL_KEYS;
 pub(crate) use finetune::{refusal_detail, refuse_finetune};
 pub(crate) use generation::*;
+pub(crate) use missing_values::*;
 pub(crate) use refit_params::*;
 pub(crate) use training_request::refuse;
 

@@ -866,7 +866,7 @@ impl RuntimeController for PersistentProcessRuntimeController {
     fn export_artifact_payload(
         &self,
         artifact_id: &ArtifactId,
-    ) -> dag_ml_core::Result<Option<Vec<u8>>> {
+    ) -> dag_ml_core::Result<Option<dag_ml_core::StateBytes>> {
         if !self.portable_artifact_bridge {
             return Ok(None);
         }
@@ -905,7 +905,7 @@ impl RuntimeController for PersistentProcessRuntimeController {
                 schema_version,
                 payload,
             } if schema_version == dag_ml_core::PORTABLE_ARTIFACT_BRIDGE_SCHEMA_VERSION => {
-                Ok(Some(payload))
+                Ok(Some(payload.into()))
             }
             other => Err(DagMlError::RuntimeValidation(format!(
                 "controller `{}` returned unexpected portable artifact export result {other:?}",
@@ -917,7 +917,7 @@ impl RuntimeController for PersistentProcessRuntimeController {
     fn hydrate_artifact_payload(
         &self,
         request: &ArtifactMaterializationRequest,
-        payload: &[u8],
+        payload: &dag_ml_core::StateBytes,
     ) -> dag_ml_core::Result<HandleRef> {
         if !self.portable_artifact_bridge {
             return Err(DagMlError::RuntimeValidation(format!(

@@ -55,6 +55,9 @@ impl DslHostNeeds {
         if rows > 0 && kept == ValidationRows::Unused {
             warnings.push(format!("The {rows} rows that the dataset keeps for the validation (partition `val`) are not used: {SPLITTER} decides."));
         }
+        if rows > 0 && kept == ValidationRows::Test {
+            warnings.push(format!("The {rows} rows that the dataset keeps for the validation (partition `val`) are the test rows of the run: {SPLITTER} makes the validation, and the dataset has no test rows."));
+        }
         let winner = match self.splits {
             true => Some(SPLITTER),
             false => (rows > 0).then_some("the partition `val` of the dataset"),
@@ -89,6 +92,7 @@ mod tests {
             folds("the splitter of the recipe"),
             folds("the partition `val` of the dataset"),
         );
+        let tested = "The 8 rows that the dataset keeps for the validation (partition `val`) are the test rows of the run: the splitter of the recipe makes the validation, and the dataset has no test rows.".to_owned();
         let left = "The 8 rows that the dataset keeps for the validation (partition `val`) are not used: the splitter of the recipe decides.".to_string();
         // The splitter, the folds, the validation rows and the test rows of a case.
         for (splits, folds, rows, test_rows, uses_folds, kept, warnings) in [
@@ -96,7 +100,7 @@ mod tests {
             (false, 0, 8, 5, false, Holdout, vec![]),
             (false, 3, 8, 0, false, Holdout, vec![by_rows]),
             (true, 0, 0, 0, false, Test, vec![]),
-            (true, 0, 8, 0, false, Test, vec![]),
+            (true, 0, 8, 0, false, Test, vec![tested]),
             (true, 0, 8, 5, false, Unused, vec![left.clone()]),
             (true, 3, 0, 5, false, Unused, vec![by_split.clone()]),
             (true, 3, 8, 5, false, Unused, vec![left, by_split]),

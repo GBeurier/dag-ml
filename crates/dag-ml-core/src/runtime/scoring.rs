@@ -875,13 +875,12 @@ fn ranking_metrics(plan: &ExecutionPlan, producer: &NodeId) -> BTreeSet<&'static
                 });
             let fold = node
                 .metadata
-                .get("stacking_test_aggregation")
-                .and_then(serde_json::Value::as_str)
-                .filter(|mode| matches!(*mode, "best" | "weighted"))
+                .get(TEST_AGGREGATION)
+                .filter(|rule| **rule != "mean")
                 .map(|_| "rmse");
             let test = node
                 .metadata
-                .get("stacking_test_metric")
+                .get(TEST_METRIC)
                 .and_then(serde_json::Value::as_str)
                 .or(fold);
             selectors.chain(test).collect::<Vec<_>>()
