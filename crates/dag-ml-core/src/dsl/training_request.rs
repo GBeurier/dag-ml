@@ -171,6 +171,20 @@ impl DslTrainingRecipe {
         Ok(self.template()?.draws_unseeded())
     }
 
+    /// The recipe of pipeline `index` of the expansion alone. Its search stays: a caller
+    /// that knows the chosen parameters writes them.
+    pub fn pipeline(&self, index: usize) -> Result<Self> {
+        let page = self.template()?.page(index, Some(index.saturating_add(1)));
+        let page = page.map_err(|error| refuse("dsl", "generation", error))?;
+        let variant = page.variants.into_iter().next().ok_or_else(|| {
+            refuse("dsl", "generation", format!("there is no pipeline {index}"))
+        })?;
+        Ok(Self {
+            dsl: variant.value,
+            ..self.clone()
+        })
+    }
+
     fn template(&self) -> Result<OrderedTemplate> {
         let options = &self.generation;
         OrderedTemplate::compile_recipe(TemplateSpec {

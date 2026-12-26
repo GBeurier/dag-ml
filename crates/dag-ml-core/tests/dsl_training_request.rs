@@ -6074,3 +6074,21 @@ fn the_request_signs_the_search_of_its_model() {
         .iter()
         .all(|node| !node.metadata.contains_key("dsl_finetune_params")));
 }
+
+#[test]
+fn a_recipe_gives_each_generated_pipeline_alone() {
+    let recipe = json!({"schema": DSL_TRAINING_RECIPE_SCHEMA, "dsl": {"pipeline": [
+        {"_or_": ["SNV", "MSC"]}, {"model": {"class": "PLS", "params": {"n": {"_or_": [1, 2.0]}}}}]}});
+    let recipe = DslTrainingRecipe::from_json(&recipe.to_string()).unwrap();
+    let steps = |index| {
+        let one = recipe.pipeline(index).unwrap();
+        assert_eq!(one.pipeline(0).unwrap(), one);
+        serde_json::to_value(&one.dsl).unwrap()["pipeline"].clone()
+    };
+    let expected = |first: &str, n: Value| json!([first, {"model": {"class": "PLS", "params": {"n": n}}}]);
+    assert_eq!(steps(0), expected("SNV", json!(1)));
+    assert_eq!(steps(1), expected("SNV", json!(2.0)));
+    assert_eq!(steps(3), expected("MSC", json!(2.0)));
+    let error = recipe.pipeline(4).unwrap_err().to_string();
+    assert!(error.contains("there is no pipeline 4"), "{error}");
+}

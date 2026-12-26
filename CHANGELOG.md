@@ -19,6 +19,7 @@ in each fold, each time with the branch models of that fold.
 `dsl_survivors.warnings`. `recipe_keywords` publishes the words of the recipe
 language with their place, status and a short text.
 `OrderedTemplate::compile_recipe` and `estimate_recipe` are public.
+`DslTrainingRecipe::pipeline(index)` gives the recipe of one generated pipeline alone.
 
 A `_chain_` with `count` in a training recipe keeps its first choices under the
 seed of the run. That seed made it a random draw. A `_seed_` beside `_chain_` still
