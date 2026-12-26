@@ -43,10 +43,10 @@ use crate::replay::{replay_request_from_outcome, TrainingReplayOutcome};
 use crate::runtime::{
     capture_scored_predictions, is_nested_stacking_meta_node, nested_campaigns,
     nested_stacking_campaign_plan, plan_oof_partition_mode,
-    select_best_variant_outcome_by_cv_for_target, FoldSearches, InMemoryArtifactStore,
-    LineageRecord, NodeResult, ParallelScheduler, RunContext, RuntimeControllerRegistry,
-    RuntimeDataProvider, ScopeOptimizer, SequentialScheduler, VariantExecutionSpec,
-    VariantSelection, VariantSelectionOutcome, SCORE_METRICS,
+    select_best_variant_outcome_by_cv_for_target, with_units, FoldSearches, InMemoryArtifactStore,
+    LineageRecord, NodeResult, Observer, RunContext, RuntimeControllerRegistry,
+    RuntimeDataProvider, ScopeOptimizer, SequentialScheduler, TrainingSupport, UnitMaker,
+    VariantExecutionSpec, VariantSelection, VariantSelectionOutcome, SCORE_METRICS,
 };
 use crate::runtime::{RuntimeHpoExecutionContext, RuntimeHpoProvenance, RuntimeHpoSelectionTarget};
 use crate::selection::{
@@ -60,8 +60,9 @@ use crate::training::{
     PredictionCacheRetention, PredictionKind, PredictionSource, PredictorTemplate,
     ResolvedTrainingOutput, TrainingContractProjection, TrainingDataIdentity,
     TrainingInfluenceKind, TrainingInfluenceManifest, TrainingOutcomeRef, TrainingRequest,
-    TrainingSchedulerBackend, TrainingSchedulerKind, OUTPUT_BINDING_SCHEMA_VERSION,
-    PARAMETER_PATCH_SCHEMA_VERSION, PORTABLE_PREDICTOR_PACKAGE_SCHEMA_VERSION,
+    TrainingSchedulerBackend, TrainingSchedulerKind, TrainingSchedulerOptions,
+    OUTPUT_BINDING_SCHEMA_VERSION, PARAMETER_PATCH_SCHEMA_VERSION,
+    PORTABLE_PREDICTOR_PACKAGE_SCHEMA_VERSION,
 };
 
 pub const TRAINING_OUTCOME_SCHEMA_VERSION: u32 = 2;

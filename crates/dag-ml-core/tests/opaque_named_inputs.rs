@@ -1,7 +1,6 @@
 //! External host witnesses for the opaque RuntimeDataProvider contract.
 use dag_ml_core::*;
 use serde_json::{json, Value};
-use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -224,7 +223,7 @@ type Arena = Arc<Mutex<BTreeMap<u64, View>>>;
 struct Provider<'a> {
     sources: &'a [Source],
     arena: Arena,
-    next: Cell<u64>,
+    next: std::sync::atomic::AtomicU64,
     changed: Option<&'a str>,
 }
 
@@ -263,8 +262,9 @@ impl RuntimeDataProvider for Provider<'_> {
                     .clone()
             })
             .collect();
-        let handle = self.next.get();
-        self.next.set(handle + 1);
+        let handle = self.next.load(std::sync::atomic::Ordering::SeqCst);
+        self.next
+            .store(handle + 1, std::sync::atomic::Ordering::SeqCst);
         let mut descriptor = source.descriptor.clone();
         if self.changed == Some(source.name) {
             descriptor["markers"] = json!(["rs29", "rs17"]);
@@ -480,7 +480,7 @@ fn provider<'a>(
         Provider {
             sources,
             arena: arena.clone(),
-            next: Cell::new(100),
+            next: std::sync::atomic::AtomicU64::new(100),
             changed,
         },
         plan.campaign.data_bindings.values().flatten().cloned(),

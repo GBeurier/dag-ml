@@ -379,7 +379,8 @@ pub struct AttestedDataView {
     pub receipt: Option<DataViewReceipt>,
 }
 
-pub trait RuntimeDataProvider {
+/// The workers of a run share its provider.
+pub trait RuntimeDataProvider: Sync {
     fn materialize(&self, request: &DataMaterializationRequest) -> Result<HandleRef>;
     fn make_view(&self, request: &DataViewRequest) -> Result<HandleRef>;
     /// Discard a view created for a callback/attestation that failed. Providers
@@ -1318,6 +1319,17 @@ pub trait RuntimeController: Send + Sync {
         Ok(None)
     }
 
+    /// What the calls on this thread since the last request noted beside their results,
+    /// such as the facts behind a warning. The run gives it to [`Self::record_notes`]
+    /// when it takes the results, which may be on another thread or in a later process.
+    fn take_notes(&self) -> Result<Option<serde_json::Value>> {
+        Ok(None)
+    }
+
+    fn record_notes(&self, _notes: serde_json::Value) -> Result<()> {
+        Ok(())
+    }
+
     /// Export a raw, portable artifact payload after REFIT.  The scheduler
     /// immediately transfers this into the durable bundle; implementations
     /// must not rely on the returned handle surviving a process boundary.
@@ -2098,19 +2110,19 @@ pub(crate) fn validation_data_view_for_scope(
 
 #[cfg(test)]
 mod envelope_attested_provider_tests {
-    use std::cell::Cell;
 
     use super::*;
 
     #[derive(Debug, Default)]
     struct ProbeProvider {
-        materialize_calls: Cell<usize>,
-        make_view_calls: Cell<usize>,
+        materialize_calls: std::sync::atomic::AtomicUsize,
+        make_view_calls: std::sync::atomic::AtomicUsize,
     }
 
     impl RuntimeDataProvider for ProbeProvider {
         fn materialize(&self, _request: &DataMaterializationRequest) -> Result<HandleRef> {
-            self.materialize_calls.set(self.materialize_calls.get() + 1);
+            self.materialize_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(HandleRef {
                 handle: 41,
                 kind: HandleKind::Data,
@@ -2119,7 +2131,8 @@ mod envelope_attested_provider_tests {
         }
 
         fn make_view(&self, _request: &DataViewRequest) -> Result<HandleRef> {
-            self.make_view_calls.set(self.make_view_calls.get() + 1);
+            self.make_view_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(HandleRef {
                 handle: 42,
                 kind: HandleKind::DataView,
@@ -2340,12 +2353,34 @@ mod envelope_attested_provider_tests {
             })
             .unwrap();
         assert_eq!(view_handle.handle, 42);
-        assert_eq!(provider.inner().materialize_calls.get(), 1);
-        assert_eq!(provider.inner().make_view_calls.get(), 1);
+        assert_eq!(
+            provider
+                .inner()
+                .materialize_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(
+            provider
+                .inner()
+                .make_view_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
 
         let inner = provider.into_inner();
-        assert_eq!(inner.materialize_calls.get(), 1);
-        assert_eq!(inner.make_view_calls.get(), 1);
+        assert_eq!(
+            inner
+                .materialize_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(
+            inner
+                .make_view_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
     }
 
     #[test]
@@ -2367,7 +2402,13 @@ mod envelope_attested_provider_tests {
         request.phase = Phase::Predict;
         request.predict_cohort = Some(expected.clone());
         provider.materialize(&request).unwrap();
-        assert_eq!(provider.inner().materialize_calls.get(), 1);
+        assert_eq!(
+            provider
+                .inner()
+                .materialize_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
 
         let mut substituted = expected.clone();
         substituted.data_content_fingerprint = "d".repeat(64);
@@ -2375,13 +2416,25 @@ mod envelope_attested_provider_tests {
         request.predict_cohort = Some(substituted);
         let error = provider.materialize(&request).unwrap_err().to_string();
         assert!(error.contains("does not exactly match its envelope attestation"));
-        assert_eq!(provider.inner().materialize_calls.get(), 1);
+        assert_eq!(
+            provider
+                .inner()
+                .materialize_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
 
         request.phase = Phase::Refit;
         request.predict_cohort = Some(expected);
         let error = provider.materialize(&request).unwrap_err().to_string();
         assert!(error.contains("during non-PREDICT phase"));
-        assert_eq!(provider.inner().materialize_calls.get(), 1);
+        assert_eq!(
+            provider
+                .inner()
+                .materialize_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
     }
 
     #[test]
@@ -2446,8 +2499,20 @@ mod envelope_attested_provider_tests {
         let attested = provider.make_view_attested(&view).unwrap();
         assert_eq!(attested.handle.handle, 42);
         assert!(attested.receipt.is_none());
-        assert_eq!(provider.inner().materialize_calls.get(), 2);
-        assert_eq!(provider.inner().make_view_calls.get(), 2);
+        assert_eq!(
+            provider
+                .inner()
+                .materialize_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            2
+        );
+        assert_eq!(
+            provider
+                .inner()
+                .make_view_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            2
+        );
 
         for mutation in ["full_train", "fold_train", "sample_ids", "augmented"] {
             let mut invalid_view = view.clone();
@@ -2477,8 +2542,20 @@ mod envelope_attested_provider_tests {
                 error.contains("REFIT external_test companion requires"),
                 "{mutation}: {error}"
             );
-            assert_eq!(provider.inner().materialize_calls.get(), 2);
-            assert_eq!(provider.inner().make_view_calls.get(), 2);
+            assert_eq!(
+                provider
+                    .inner()
+                    .materialize_calls
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                2
+            );
+            assert_eq!(
+                provider
+                    .inner()
+                    .make_view_calls
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                2
+            );
         }
 
         let mut mismatch = expected.clone();
@@ -2517,8 +2594,20 @@ mod envelope_attested_provider_tests {
                 .unwrap_err()
                 .to_string();
             assert!(error.contains(diagnostic), "{error}");
-            assert_eq!(provider.inner().materialize_calls.get(), 2);
-            assert_eq!(provider.inner().make_view_calls.get(), 2);
+            assert_eq!(
+                provider
+                    .inner()
+                    .materialize_calls
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                2
+            );
+            assert_eq!(
+                provider
+                    .inner()
+                    .make_view_calls
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                2
+            );
         }
 
         let mut unopted_binding = binding.clone();
@@ -2543,8 +2632,20 @@ mod envelope_attested_provider_tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("during non-PREDICT phase"), "{error}");
-        assert_eq!(unopted.inner().materialize_calls.get(), 0);
-        assert_eq!(unopted.inner().make_view_calls.get(), 0);
+        assert_eq!(
+            unopted
+                .inner()
+                .materialize_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+        assert_eq!(
+            unopted
+                .inner()
+                .make_view_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
 
         // An exactly attested inference cohort still cannot become a REFIT
         // companion merely because the binding opted in to external tests.
@@ -2562,7 +2663,13 @@ mod envelope_attested_provider_tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("external_test companion"), "{error}");
-        assert_eq!(inference_provider.inner().materialize_calls.get(), 0);
+        assert_eq!(
+            inference_provider
+                .inner()
+                .materialize_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
     }
 
     #[test]
@@ -2653,7 +2760,13 @@ mod envelope_attested_provider_tests {
             .materialize(&materialization_request(&changed))
             .unwrap_err();
         assert!(error.to_string().contains("does not exactly match"));
-        assert_eq!(provider.inner().materialize_calls.get(), 0);
+        assert_eq!(
+            provider
+                .inner()
+                .materialize_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
     }
 
     #[test]

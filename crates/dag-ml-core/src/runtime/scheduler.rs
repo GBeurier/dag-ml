@@ -1473,6 +1473,50 @@ impl SequentialScheduler {
         Ok(results)
     }
 
+    /// FIT_CV of one fold of the one variant of `plan`, whose folds do not depend on
+    /// each other. `search` has parameters of this fold only.
+    pub(crate) fn execute_fit_cv_fold(
+        &self,
+        plan: &ExecutionPlan,
+        fold_id: &FoldId,
+        search: Option<&FoldSearch>,
+        controllers: &RuntimeControllerRegistry,
+        data_provider: &dyn RuntimeDataProvider,
+        ctx: &mut RunContext,
+    ) -> Result<Vec<NodeResult>> {
+        let variant = only_variant(plan)?;
+        if let Some(search) = search {
+            let searches = std::slice::from_ref(search);
+            return self.execute_searched_fit_cv(
+                plan,
+                variant,
+                searches,
+                controllers,
+                data_provider,
+                ctx,
+            );
+        }
+        plan.validate()?;
+        admit_plan_fold_set(plan, data_provider)?;
+        ctx.configure_global_oof_aggregation(plan, data_provider)?;
+        self.execute_phase_scope(
+            plan,
+            controllers,
+            ctx,
+            PhaseScope {
+                phase: Phase::FitCv,
+                variant_id: Some(variant.variant_id.clone()),
+                variant: Some(VariantExecutionSpec::from_plan(variant)),
+                fold_id: Some(fold_id.clone()),
+                seed_root: variant.seed.or(ctx.root_seed),
+            },
+            PhaseScopeResources {
+                data_provider: Some(data_provider),
+                ..Default::default()
+            },
+        )
+    }
+
     /// FIT_CV of one outer fold, whose `target` has parameters of this fold only.
     #[allow(clippy::too_many_arguments)]
     fn fit_fold_with_params(
@@ -3092,28 +3136,29 @@ impl SequentialScheduler {
                 .entered();
                 validate_mixed_views(&task)?;
                 task.validate_dynamic_view_training_gate()?;
-                let started = CallClock::start();
-                let mut result = if task.node_plan.kind == NodeKind::Tuner {
+                let (result, elapsed) = if task.node_plan.kind == NodeKind::Tuner {
                     return Err(DagMlError::RuntimeValidation(format!(
                         "tuner node `{}` requires execute_hpo_campaign with an explicit RuntimeHpoExecutionContext",
                         task.node_plan.node_id
                     )));
                 } else {
-                    match resources.data_provider {
-                        Some(data_provider) => {
-                            let prediction_ports =
-                                prediction_output_ports_for_node(plan, &task.node_plan.node_id)?;
-                            controller.invoke_with_data_provider_and_prediction_ports(
-                                &task,
-                                data_provider,
-                                &prediction_ports,
-                            )
-                        }
-                        None => controller.invoke(&task),
-                    }
-                    .map_err(|error| scope.operator_error(error))?
+                    let prediction_ports = match resources.data_provider {
+                        Some(_) => prediction_output_ports_for_node(plan, &task.node_plan.node_id)?,
+                        None => Vec::new(),
+                    };
+                    ctx.calls
+                        .call(&task, controller, || match resources.data_provider {
+                            Some(data_provider) => controller
+                                .invoke_with_data_provider_and_prediction_ports(
+                                    &task,
+                                    data_provider,
+                                    &prediction_ports,
+                                ),
+                            None => controller.invoke(&task),
+                        })?
                 };
-                if let Some(elapsed) = started.elapsed() {
+                let mut result = result.map_err(|error| scope.operator_error(error))?;
+                if let Some(elapsed) = elapsed {
                     ctx.node_timings.push(NodeTiming::new(
                         &task,
                         elapsed,
@@ -3177,6 +3222,9 @@ impl SequentialScheduler {
                 output_data_views.insert(node_id.clone(), data_views);
                 input_lineage.insert(node_id.clone(), result.lineage.record_id.clone());
                 results.push(result);
+                if let Some(observer) = &ctx.observer {
+                    observer.finish(&task, elapsed)?;
+                }
             }
         }
 

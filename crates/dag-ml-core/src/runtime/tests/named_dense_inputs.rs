@@ -1,5 +1,3 @@
-use std::cell::{Cell, RefCell};
-
 use super::*;
 use crate::campaign::stable_json_fingerprint;
 use crate::controller_adapter::HostControllerSpec;
@@ -9,12 +7,12 @@ use crate::controller_adapter::HostControllerSpec;
 struct NamedMatrixProvider {
     owner: ControllerId,
     sources: BTreeMap<String, (Vec<SampleId>, Vec<Vec<f64>>)>,
-    matrices: RefCell<BTreeMap<u64, Vec<Vec<f64>>>>,
+    matrices: std::sync::RwLock<BTreeMap<u64, Vec<Vec<f64>>>>,
     relations: SampleRelationSet,
     cohort: PredictCohort,
-    next_handle: Cell<u64>,
-    forbid_training_relations: Cell<bool>,
-    advertise_receipts: Cell<bool>,
+    next_handle: std::sync::atomic::AtomicU64,
+    forbid_training_relations: std::sync::atomic::AtomicBool,
+    advertise_receipts: std::sync::atomic::AtomicBool,
     reverse_receipt: bool,
 }
 
@@ -57,12 +55,12 @@ impl NamedMatrixProvider {
                     ),
                 ),
             ]),
-            matrices: RefCell::new(BTreeMap::new()),
+            matrices: std::sync::RwLock::new(BTreeMap::new()),
             relations,
             cohort,
-            next_handle: Cell::new(100),
-            forbid_training_relations: Cell::new(false),
-            advertise_receipts: Cell::new(true),
+            next_handle: std::sync::atomic::AtomicU64::new(100),
+            forbid_training_relations: std::sync::atomic::AtomicBool::new(false),
+            advertise_receipts: std::sync::atomic::AtomicBool::new(true),
             reverse_receipt,
         }
     }
@@ -91,7 +89,8 @@ fn sample_relations(values: &[&str]) -> SampleRelationSet {
 
 impl RuntimeDataProvider for NamedMatrixProvider {
     fn generated_views_enabled(&self) -> bool {
-        self.advertise_receipts.get()
+        self.advertise_receipts
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn materialize(&self, request: &DataMaterializationRequest) -> Result<HandleRef> {
@@ -131,9 +130,10 @@ impl RuntimeDataProvider for NamedMatrixProvider {
                 values[position].clone()
             })
             .collect();
-        let handle = self.next_handle.get();
-        self.next_handle.set(handle + 1);
-        self.matrices.borrow_mut().insert(handle, selected);
+        let handle = self.next_handle.load(std::sync::atomic::Ordering::SeqCst);
+        self.next_handle
+            .store(handle + 1, std::sync::atomic::Ordering::SeqCst);
+        self.matrices.write().unwrap().insert(handle, selected);
         Ok(HandleRef {
             handle,
             kind: HandleKind::DataView,
@@ -147,7 +147,7 @@ impl RuntimeDataProvider for NamedMatrixProvider {
         if self.reverse_receipt && request.binding.source_ids[0] == "src1" {
             sample_ids.reverse();
         }
-        let content = stable_json_fingerprint(&self.matrices.borrow()[&handle.handle])?;
+        let content = stable_json_fingerprint(&self.matrices.read().unwrap()[&handle.handle])?;
         Ok(AttestedDataView {
             receipt: Some(DataViewReceipt {
                 handle: handle.clone(),
@@ -161,7 +161,10 @@ impl RuntimeDataProvider for NamedMatrixProvider {
     }
 
     fn coordinator_relations(&self, _binding: &DataBinding) -> Result<Option<SampleRelationSet>> {
-        if self.forbid_training_relations.get() {
+        if self
+            .forbid_training_relations
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
             return Err(DagMlError::RuntimeValidation(
                 "PREDICT cannot read training relations".into(),
             ));
@@ -269,7 +272,7 @@ fn named_cv_and_refit_views_align_real_host_matrices_without_cross_source_concat
             Some(ids(&["s1"]))
         );
     }
-    let matrices = provider.matrices.borrow();
+    let matrices = provider.matrices.read().unwrap();
     assert_eq!(
         matrices[&cv.handles["data:nir"].handle][0],
         [11., 12., 13., 14.]
@@ -292,7 +295,9 @@ fn named_cv_and_refit_views_align_real_host_matrices_without_cross_source_concat
 fn named_fit_receipts_require_provider_opt_in() {
     let provider = NamedMatrixProvider::new(false);
     let plan = plan(&provider);
-    provider.advertise_receipts.set(false);
+    provider
+        .advertise_receipts
+        .store(false, std::sync::atomic::Ordering::SeqCst);
     for phase in [Phase::FitCv, Phase::Refit] {
         let error = collect(&plan, &provider, phase)
             .err()
@@ -310,11 +315,13 @@ fn named_fit_receipts_require_provider_opt_in() {
 fn named_predict_views_keep_distinct_attestations_and_refuse_reordered_receipt() {
     let provider = NamedMatrixProvider::new(false);
     let plan = plan(&provider);
-    provider.forbid_training_relations.set(true);
+    provider
+        .forbid_training_relations
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     let predicted = collect(&plan, &provider, Phase::Predict).unwrap();
     assert_eq!(predicted.data_views.len(), 2);
     assert_eq!(predicted.data_view_receipts.len(), 2);
-    let matrices = provider.matrices.borrow();
+    let matrices = provider.matrices.read().unwrap();
     let nir = &matrices[&predicted.handles["data:nir"].handle];
     let clinical = &matrices[&predicted.handles["data:clinical"].handle];
     let host_prediction: Vec<_> = nir
@@ -342,7 +349,9 @@ fn named_predict_views_keep_distinct_attestations_and_refuse_reordered_receipt()
     assert!(provider.cohort.target_content_fingerprint.is_none());
     drop(matrices);
     let corrupt = NamedMatrixProvider::new(true);
-    corrupt.forbid_training_relations.set(true);
+    corrupt
+        .forbid_training_relations
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     let error = collect(&plan, &corrupt, Phase::Predict)
         .err()
         .expect("reordered source receipt must fail");
