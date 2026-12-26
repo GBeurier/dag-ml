@@ -5,6 +5,7 @@
 //! the attested data, applies the default policies of the task and signs the
 //! request. A construct that the route cannot carry into the request is refused.
 
+use super::declared_validation::folds_under_a_splitter;
 use super::finetune::refuse_unsearchable_folds;
 use super::source_chains::SourceChains;
 use super::split_groups::GROUP_KEYS;
@@ -29,6 +30,7 @@ use crate::ids::{FoldId, GroupId, SampleId};
 use crate::metrics::RegressionMetricKind;
 use crate::observability::collect_compat_dsl_warnings;
 use crate::phase::Phase;
+use crate::plan::RefitScope;
 use crate::policy::{AugmentationPolicy, SplitUnit};
 use crate::relation::{SampleRelation, SampleRelationSet};
 use crate::selection::{MetricObjective, TRAINING_TIE_BREAK_KEY, TRAINING_TIE_BREAK_ORDINAL};
@@ -155,15 +157,24 @@ pub struct TrainingDataFacts {
     /// its training rows; no other fold depends on it. Absent: relation order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_sample_ids: Option<Vec<SampleId>>,
+    /// The folds of a recipe without a splitter. A splitter wins over them, with a warning.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declared_folds: Vec<SplitFoldIndices>,
     /// The name of each declared fold. Absent: `fold:declared:<index>`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declared_fold_ids: Vec<FoldId>,
+    /// What the final model learns from, beside `declared_folds`. `holdout_train`: not from
+    /// the rows that the only fold validates.
+    #[serde(default, skip_serializing_if = "is_full_train")]
+    pub refit_scope: RefitScope,
     /// The class of each training sample. A stack of classifiers needs it: each inner
     /// fold has training rows of every class.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sample_classes: BTreeMap<SampleId, String>,
+}
+
+fn is_full_train(scope: &RefitScope) -> bool {
+    *scope == RefitScope::FullTrain
 }
 
 /// One operator of an expanded pipeline, with its reference and kind resolved.
@@ -669,6 +680,9 @@ pub fn compile_training_request_with(
         let detail = "these rows score the trials; remove the splitter of the recipe";
         return Err(refuse("tuning", "score_sample_ids", detail));
     }
+    if spec.split_invocation.is_some() {
+        notices.extend(folds_under_a_splitter(data.declared_folds.len()));
+    }
     campaign.split_invocation = Some(split_invocation(
         spec.split_invocation.as_ref(),
         &campaign.leakage_policy,
@@ -821,6 +835,9 @@ fn admit_data(data: &TrainingDataFacts) -> Result<Vec<SampleId>> {
         return Err(invalid(
             "joined_sources must give two or more different names, or none",
         ));
+    }
+    if data.declared_folds.is_empty() && !is_full_train(&data.refit_scope) {
+        return Err(invalid("`refit_scope` belongs beside declared folds"));
     }
     if ![0, data.declared_folds.len()].contains(&data.declared_fold_ids.len()) {
         return Err(invalid(format!(
@@ -1933,7 +1950,7 @@ fn keep_blocks_together(policy: &mut LeakageUnitPolicy, relations: &SampleRelati
     policy.require_group_ids = true;
 }
 
-/// The campaign split: the DSL split, the declared folds or two folds that
+/// The campaign split: the DSL split, else the declared folds, else two folds that
 /// alternate over the relations, the order that a split controller receives.
 fn split_invocation(
     declared: Option<&SplitInvocation>,
@@ -1943,13 +1960,6 @@ fn split_invocation(
     data: &TrainingDataFacts,
 ) -> Result<SplitInvocation> {
     if let Some(split) = declared {
-        if !data.declared_folds.is_empty() {
-            return Err(refuse(
-                "dsl",
-                "split",
-                "the data declares its folds; remove the split",
-            ));
-        }
         let mut split = split.clone();
         if split.leakage_policy == LeakageUnitPolicy::default() {
             split.leakage_policy = policy.clone();
@@ -1983,7 +1993,7 @@ fn split_invocation(
         params: BTreeMap::from([("kind".to_string(), serde_json::json!("precomputed"))]),
         fold_set: Some(fold_set),
         split_record: None,
-        refit_scope: Default::default(),
+        refit_scope: data.refit_scope,
     })
 }
 

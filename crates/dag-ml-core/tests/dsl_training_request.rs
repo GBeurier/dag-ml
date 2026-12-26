@@ -4079,28 +4079,43 @@ fn split_settings_are_kept_where_the_split_reads_them() {
 }
 
 #[test]
-fn a_split_and_declared_folds_are_refused() {
-    let mut facts = facts();
-    facts.declared_folds = vec![
-        SplitFoldIndices {
-            train: (0..4).collect(),
-            validation: (4..8).collect(),
-        },
-        SplitFoldIndices {
-            train: (4..8).collect(),
-            validation: (0..4).collect(),
-        },
-    ];
-    let error = compile_training_request(
-        &recipe(
-            r#"[{"split": "toy:blocks", "block": 2}, {"model": "toy:ridge"}]"#,
-            r#""seed":null"#,
-        ),
-        &manifests(),
-        &facts,
-    )
-    .unwrap_err();
-    assert_eq!(error.code(), "training_recipe_refused");
+fn a_split_wins_over_the_declared_folds_and_a_notice_says_so() {
+    let dsl = r#"[{"split": "toy:blocks", "params": {"block": 2}}, {"model": "toy:ridge"}]"#;
+    let with = declaring(&[
+        (&[0, 1, 2, 3], &[4, 5, 6, 7]),
+        (&[4, 5, 6, 7], &[0, 1, 2, 3]),
+    ]);
+    let request = declared(dsl, &with).unwrap();
+    assert_eq!(
+        notices(&request),
+        ["The 2 folds of the dataset are not used: the splitter of the recipe decides."]
+    );
+    let (run, plain) = (
+        train(request, &with),
+        train(compile(dsl).unwrap(), &facts()),
+    );
+    assert_eq!(materialized_folds(&run.request).len(), 4);
+    assert_eq!(
+        materialized_folds(&run.request),
+        materialized_folds(&plain.request)
+    );
+    assert_same_oof(&run.oof(0), &plain.oof(0));
+}
+
+#[test]
+fn the_final_model_does_not_learn_from_a_declared_holdout() {
+    let mut facts = declaring(&[(&[0, 2, 3, 5, 6], &[1, 4, 7])]);
+    facts.refit_scope = RefitScope::HoldoutTrain;
+    let run = train(declared(SWEEP, &facts).unwrap(), &facts);
+    let fits = run.lab.fits.lock().unwrap();
+    let last = fits.iter().filter(|(phase, ..)| *phase == Phase::Refit);
+    let last = last.map(|(.., rows)| rows.clone()).collect::<Vec<_>>();
+    // The scaling and the model.
+    assert_eq!(last, vec![[0, 2, 3, 5, 6].map(sample).to_vec(); 2]);
+
+    facts.declared_folds.clear();
+    let error = declared(SWEEP, &facts).unwrap_err().to_string();
+    assert!(error.contains("belongs beside declared folds"), "{error}");
 }
 
 /// Requests captured from the Core Rust crate for the same recipes and data.
