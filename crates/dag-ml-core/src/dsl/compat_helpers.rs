@@ -1515,11 +1515,19 @@ fn compat_prediction_selector(
         path,
         "a prediction selector",
     )?;
+    // A model that reads the branches can stand between them and this merge.
+    let last = before.iter().rev();
+    let last = last.map_while(|step| match step {
+        PipelineDslStep::MergeModel(_) => Some(None),
+        PipelineDslStep::Branch(branch) => Some(Some(branch)),
+        _ => None,
+    });
+    let named = branch.or_else(|| last.flatten().next());
     let branch_id = object
         .get("branch")
-        .map(|reference| compat_merge_branch(reference, branch, path))
+        .map(|reference| compat_merge_branch(reference, named, path))
         .transpose()?;
-    let body = |id: &String| branch?.branches.iter().find(|body| &body.id == id);
+    let body = |id: &String| named?.branches.iter().find(|body| &body.id == id);
     let models = match branch_id.as_ref().and_then(body) {
         Some(body) => &body.steps,
         None if branch.is_some() => &before[before.len() - 1..],

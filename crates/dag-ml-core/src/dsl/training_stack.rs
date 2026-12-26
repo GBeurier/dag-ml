@@ -418,7 +418,12 @@ impl<'a> StackLowering<'a> {
                 self.told.push(format!("{path}: {WEIGHTED_CLASSES}"));
             }
             complete_selector(selector, classifies, path)?;
-            let models = self.selected(selector, &offered);
+            let mut models = self.selected(selector, &offered);
+            // A named branch can feed several models: another one may have read it before.
+            if models.is_empty() && selector.branch.is_some() {
+                let every = (0..self.models.len()).collect::<Vec<_>>();
+                models = self.selected(selector, &every);
+            }
             if models.is_empty() {
                 let detail =
                     "a selector reads no model before the merge; name a branch that has one";
