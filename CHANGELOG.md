@@ -17,6 +17,12 @@ has no effect, and a warning says so: the rows of one sample stay in one part of
 `variation_scope` of `sample_augmentation` is the one of each augmenter that does not write it.
 Both were refused.
 
+### Copies in the dataset
+
+`TrainingDataFacts::copied_rows` says that the dataset has copies of some training rows. They are
+in no relation and in no fold, and the data provider adds them to each fit of the row that they
+copy.
+
 ### One class in the training rows
 
 A classifier runs when its training rows have one class. It then predicts this class. It was

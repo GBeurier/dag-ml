@@ -140,6 +140,10 @@ pub struct TrainingDataFacts {
     /// for the others, whose cells are 0. See [`DslHostNeeds::fills_missing_sources`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub presence_columns: bool,
+    /// The dataset has copies of some training rows. They are not in `relations`: the data
+    /// provider adds them to a fit with the row that they copy, and to nothing else.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub copied_rows: bool,
     /// The step of the recipe that the host applied to the repetitions, as `{keyword: options}`.
     /// Every row is then one sample. See [`crate::repetition_step`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2206,7 +2210,7 @@ fn raw_binding(
         "view_policy": {
             "fit_partition": "fold_train",
             "predict_partition": "fold_validation",
-            "include_augmented_train": false,
+            "include_augmented_train": data.copied_rows,
             "include_augmented_validation": false,
             "include_excluded": false,
             "require_sample_ids": true,
