@@ -778,11 +778,21 @@ fn try_train(request: TrainingRequest, facts: &TrainingDataFacts) -> Result<Run>
 }
 
 fn try_train_with(
-    mut request: TrainingRequest,
+    request: TrainingRequest,
     facts: &TrainingDataFacts,
     changed: &[usize],
     optimizer: Option<&mut ScopeOptimizer<'_>>,
 ) -> Result<Run> {
+    try_train_ranks(request, facts, changed, optimizer, 1).map(|(run, _)| run)
+}
+
+fn try_train_ranks(
+    mut request: TrainingRequest,
+    facts: &TrainingDataFacts,
+    changed: &[usize],
+    optimizer: Option<&mut ScopeOptimizer<'_>>,
+    top_k: usize,
+) -> Result<(Run, Vec<RankedTraining>)> {
     // The toy controllers keep their fitted state in memory.
     request.options.artifacts.fitted_artifacts = FittedArtifactMode::AllowHostSidecar;
     request.request_fingerprint = request.compute_fingerprint().unwrap();
@@ -810,22 +820,20 @@ fn try_train_with(
         warnings: Vec::new(),
         diagnostics: BTreeMap::new(),
     };
-    let outcome = match optimizer {
-        None => execute_training(input),
-        Some(optimizer) => execute_training_with_search(input, optimizer),
-    };
+    let outcome = execute_ranked_training(input, optimizer, top_k);
     if matches!(outcome, Err(DagMlError::TrainingRecipeRefused(_))) {
         let fits = lab.fits.lock().unwrap();
         assert!(fits.is_empty(), "a refusal comes before any fit");
     }
-    let outcome = outcome?;
+    let (outcome, others) = outcome?;
     // The saved outcome validates again, including the ranking and its ties.
     TrainingOutcome::from_json(&serde_json::to_string(&outcome).unwrap()).unwrap();
-    Ok(Run {
+    let run = Run {
         request,
         outcome,
         lab,
-    })
+    };
+    Ok((run, others))
 }
 
 impl Run {
@@ -1492,6 +1500,53 @@ fn a_requested_rank_refits_that_ordinal() {
         .collect::<Vec<_>>();
     order.sort_by(|left, right| scores[*left].total_cmp(&scores[*right]));
     assert_eq!(run.selected_ordinal(), order[1]);
+}
+
+#[test]
+fn one_cross_validation_refits_the_best_pipelines() {
+    let facts = facts();
+    let (run, others) = try_train_ranks(compile(SWEEP).unwrap(), &facts, &[], None, 3).unwrap();
+    let one = train(compile(SWEEP).unwrap(), &facts);
+    assert_eq!(run.outcome, one.outcome);
+    let cv_fits = |run: &Run| {
+        let fits = run.lab.fits.lock().unwrap();
+        fits.iter()
+            .filter(|(phase, ..)| *phase == Phase::FitCv)
+            .count()
+    };
+    for (rank, member) in (2..).zip(&others) {
+        // Each member is what a run of its own gives for its rank.
+        let mut request = compile(SWEEP).unwrap();
+        request.options.selection.requested_rank = Some(rank);
+        let alone = train(request, &facts);
+        assert_eq!(member.request, alone.request);
+        assert_eq!(
+            member.outcome.selected_variant_id,
+            alone.outcome.selected_variant_id
+        );
+        assert_eq!(member.outcome.score_set, alone.outcome.score_set);
+        assert_eq!(
+            member.outcome.outputs[0].predictions,
+            alone.outcome.outputs[0].predictions
+        );
+        assert_eq!(
+            member.outcome.outcome_id,
+            format!("outcome:dsl:rank:{rank}")
+        );
+        TrainingOutcome::from_json(&serde_json::to_string(&member.outcome).unwrap()).unwrap();
+    }
+    assert_eq!(others.len(), 2);
+    assert_eq!(cv_fits(&run), cv_fits(&one));
+}
+
+#[test]
+fn a_refit_of_more_pipelines_than_the_recipe_has_takes_them_all() {
+    let (run, others) = try_train_ranks(compile(SWEEP).unwrap(), &facts(), &[], None, 9).unwrap();
+    assert_eq!(others.len(), 5);
+    let warnings = &run.outcome.warnings;
+    assert!(warnings
+        .iter()
+        .any(|w| w.contains("the 9 best pipelines, but the cross-validation ranks 6")));
 }
 
 /// Parameters of every survivor's model, in variant order.
@@ -3030,11 +3085,6 @@ fn unrepresentable_recipes_are_refused_with_their_location() {
             "parmas",
         ),
         (
-            r#"[{"model": "toy:ridge", "fit_inputs": {"y": {"target": "protein"}}}]"#.into(),
-            "dsl.pipeline[0]",
-            "fit_inputs",
-        ),
-        (
             r#"[{"model": "toy:ridge", "params": [5]}]"#.into(),
             "dsl.pipeline[0]",
             "params",
@@ -3700,7 +3750,15 @@ fn a_sample_augmentation_refuses_what_it_does_not_do() {
             "give only one of `target_size`, `max_factor`, `ref_percentage`",
         ),
         (step(r#", "balance": 3"#), "`balance`: invalid type"),
-        (step(r#", "balance": "y", "bins": 5"#), "does not read `bins`"),
+        (step(r#", "balance": "y", "bins": 1"#), "`bins` must be at least 2, got 1"),
+        (
+            step(r#", "balance": "y", "binning_strategy": "kmeans""#),
+            "`binning_strategy` must be `equal_width` or `quantile`, got \"kmeans\"",
+        ),
+        (
+            step(r#", "balance": "y", "bin_balancing": "row""#),
+            "`bin_balancing` must be `sample` or `value`, got \"row\"",
+        ),
         (step(r#", "random_state": -4"#), "`random_state` must be a whole number"),
         (step(r#", "counts": 2"#), "sample_augmentation does not read `counts`"),
         (r#"{"sample_augmentation": {"transformers": []}}"#.into(), "sample_augmentation needs at least one augmenter in `transformers`"),
@@ -3709,6 +3767,7 @@ fn a_sample_augmentation_refuses_what_it_does_not_do() {
         (r#"{"sample_augmentation": "toy:noise", "count": 2}"#.into(), "sample_augmentation does not read `count`"),
         (r#"{"sample_augmentation": {"class": "toy:noise", "params": {"seed": -1}}}"#.into(), "`seed` must be a whole number of at least 0, got -1"),
         (r#"{"sample_augmentation": {"transformers": ["toy:noise", {"class": "toy:gain", "params": {"seed": "a"}}]}}"#.into(), "`seed` must be a whole number"),
+        (r#"{"sample_augmentation": {"class": "toy:noise", "params": {"random_state": 0.5}}}"#.into(), "`random_state` must be a whole number"),
         (r#"{"sample_augmentation": {"transformers": ["toy:noise", "toy:gain"]}, "params": {"width": 1}}"#.into(), "sample_augmentation does not read `params`"),
         (r#"{"sample_augmentation": "toy:noise", "policy": {"apply_to": "none"}}"#.into(), "sample_augmentation does not read `policy`"),
     ] {
@@ -6525,4 +6584,75 @@ fn a_whole_number_and_the_same_real_number_are_two_choices() {
     // One spelling alone also answers to the other one.
     let when = values(json!({"choices": [2], "when_not": {"model.columns": 1}}));
     assert_eq!(when.active_labels(&values(json!([1.0, 3]))).unwrap(), ["3"]);
+}
+
+/// `train_params` go to every fit, over the parameters of the operator, and the owner of the
+/// operator types them.
+#[test]
+fn the_parameters_beside_a_model_reach_its_fits() {
+    let compile = |model: &str| {
+        let dsl = format!(r#"[{model}]"#);
+        let mut seen = Vec::new();
+        let mut admit = |binding: DslOperatorBinding<'_>| {
+            seen.push((binding.path.to_string(), json!(binding.params)));
+            for value in binding.params.values_mut().filter(|value| value.is_u64()) {
+                *value = json!(value.as_f64());
+            }
+            Ok(())
+        };
+        let recipe = recipe(&dsl, r#""seed":null"#);
+        let request = compile_training_request_with(&recipe, &manifests(), &facts(), &mut admit);
+        (request.unwrap().graph.nodes.remove(0).params, seen)
+    };
+    let (params, seen) = compile(
+        r#"{"model": {"class": "toy:ridge", "params": {"alpha": 1, "tol": 5}},
+            "train_params": {"alpha": 2, "verbose": 1}, "refit_params": {"tol": 7, "use_all_partitions": true}}"#,
+    );
+    let own = json!({"method_id": "ridge", "alpha": 2, "tol": 5});
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].1, own);
+    assert_eq!(
+        json!(params),
+        json!({"method_id": "ridge", "alpha": 2.0, "tol": 5.0})
+    );
+}
+
+#[test]
+fn a_split_names_the_columns_of_its_groups() {
+    let recipe_of = |options: &str| {
+        let dsl = format!(
+            r#"[{{"split": "toy:blocks", "params": {{"block": 2}}{options}}}, {{"model": "toy:ridge"}}]"#
+        );
+        recipe(&dsl, r#""seed":null"#)
+    };
+    let compile = |options: &str, data: &TrainingDataFacts| {
+        compile_training_request(&recipe_of(options), &manifests(), data)
+    };
+    let mut data = facts();
+    let refused = compile(r#", "group_by": "batch""#, &data).unwrap_err();
+    assert!(refused.to_string().contains("no groups from this column"));
+    for (index, record) in data.relations.records.iter_mut().enumerate() {
+        record.group_id = Some(GroupId::new(format!("g{}", index / 2)).unwrap());
+    }
+    data.envelope.relation_fingerprint = Some(data.relations.fingerprint().unwrap());
+    data.envelope.coordinator_relations = Some(data.relations.clone());
+    for (options, columns) in [
+        ("", vec![]),
+        (r#", "group_by": null"#, vec![]),
+        (r#", "group_by": "batch""#, vec!["batch"]),
+        (r#", "group": ["site", "year"]"#, vec!["site", "year"]),
+    ] {
+        assert_eq!(recipe_of(options).split_groups().unwrap(), columns);
+        let split = compile(options, &data).unwrap().campaign.split_invocation;
+        let names = split.unwrap().params.into_keys().collect::<Vec<_>>();
+        assert_eq!(names, ["block", "method_id"], "{options}");
+    }
+    for (options, message) in [
+        (r#", "group_by": 3"#, "write the name of a metadata column"),
+        (r#", "group_by": []"#, "write the name of a metadata column"),
+        (r#", "group_by": "a", "group": "a""#, "not both"),
+    ] {
+        let error = recipe_of(options).split_groups().unwrap_err().to_string();
+        assert!(error.contains(message), "{error}");
+    }
 }

@@ -157,7 +157,10 @@ impl NativePredictionRow {
         self.partition == "test"
             && self.arrays_present
             && self.y_true_mask.as_ref().is_some_and(hidden)
-            && self.score_links.as_ref().is_some_and(|links| links.test.is_none())
+            && self
+                .score_links
+                .as_ref()
+                .is_some_and(|links| links.test.is_none())
     }
 
     /// The report of the row. An unscored test row has the one of its model on its

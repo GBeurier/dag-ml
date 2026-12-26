@@ -523,8 +523,8 @@ impl ControllerRegistry {
     }
 
     /// The kind of an operator that a recipe writes without the keyword of its step.
-    /// A step on the target always has its keyword, so a transform that can also be
-    /// one stays a transform here.
+    /// A step on the target and an augmentation always have their keyword, so a transform
+    /// that can also be one stays a transform here.
     pub fn infer_operator_kind(&self, operator: &serde_json::Value) -> Result<Option<NodeKind>> {
         let mut matches = self
             .manifests
@@ -537,10 +537,11 @@ impl ControllerRegistry {
                         .any(|selector| selector_matches_operator(selector, operator))
             })
             .collect::<Vec<_>>();
-        let on_target =
-            |manifest: &&ControllerManifest| manifest.operator_kind == NodeKind::YTransform;
-        if !matches.iter().all(on_target) {
-            matches.retain(|manifest| !on_target(manifest));
+        let has_keyword = |manifest: &&ControllerManifest| {
+            [NodeKind::YTransform, NodeKind::Augmentation].contains(&manifest.operator_kind)
+        };
+        if !matches.iter().all(has_keyword) {
+            matches.retain(|manifest| !has_keyword(manifest));
         }
         let Some(first) = matches.first() else {
             return Ok(None);

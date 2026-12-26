@@ -100,9 +100,25 @@ tuning | step option | plan | A search in the canonical form. A training recipe 
 model_input | step option | plan | The named inputs of a model.
 variants | step option | plan | Alternatives in the canonical form. A training recipe uses generators.
 generators | step option | plan | Parameter lists in the canonical form. A training recipe uses generators.
+fit_inputs | step option | supported | The columns that a fit reads beside the features and the target.
+force_layout | step option | supported | The table that the operator receives. Only `2d`: one row for each sample.
 _comment | step option | supported | A remark. It changes nothing.
 comment | step option | supported | A remark. It changes nothing.
 description | step option | supported | A remark. It changes nothing.
+group_by | split option | supported | The metadata columns whose groups stay in one part of each fold.
+group | split option | alias | Same as `group_by`.
+action | feature_augmentation option | supported | `extend`, `add` or `replace`, with the same result.
+transformers | sample_augmentation option | supported | The augmenters.
+count | sample_augmentation option | supported | The copies of each row. Default 1.
+selection | sample_augmentation option | supported | `random` draws the augmenter of each copy, `all` takes them in turn.
+random_state | sample_augmentation option | supported | The seed of the copies.
+balance | sample_augmentation option | supported | `y` or a metadata column. The small groups get the copies.
+target_size | sample_augmentation option | supported | The rows of each group after the copies.
+max_factor | sample_augmentation option | supported | The largest growth of a group.
+ref_percentage | sample_augmentation option | supported | The rows of each group, as a part of the largest one.
+bins | sample_augmentation option | supported | The number of intervals of a numeric target. Default 10.
+binning_strategy | sample_augmentation option | supported | `equal_width` or `quantile`.
+bin_balancing | sample_augmentation option | supported | `sample` or `value`: how the rows of an interval share its copies.
 by_tag | branch option | supported | One list of steps for the marked rows, one for the others.
 by_filter | branch option | supported | One list of steps for the rows that a filter keeps, one for the others.
 by_metadata | branch option | supported | One list of steps for each group of a column.
@@ -154,6 +170,8 @@ _preset_ | generator option | supported | The name of a stored part of a recipe,
 
 #[cfg(test)]
 mod tests {
+    use super::super::compat_augmentation::augmentation_option_names;
+    use super::super::split_groups::GROUP_KEYS;
     use super::*;
 
     fn names(place: &str) -> BTreeSet<&'static str> {
@@ -186,6 +204,9 @@ mod tests {
         .concat();
         assert_eq!(names("step option"), set(&options));
         assert_eq!(names("residual option"), set(&RESIDUAL_KEYS));
+        assert_eq!(names("split option"), set(&GROUP_KEYS));
+        let augmentation = augmentation_option_names();
+        assert_eq!(names("sample_augmentation option"), set(&augmentation));
         assert_eq!(names("generator"), set(&COMPAT_GENERATOR_KEYWORDS));
         for name in names("branch option") {
             assert!(is_reserved_branch_name(name), "{name}");

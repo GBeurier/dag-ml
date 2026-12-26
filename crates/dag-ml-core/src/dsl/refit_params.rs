@@ -1,6 +1,7 @@
 //! The `refit_params` of a model step: parameters that only the final model has. The
 //! cross-validation, and a search, keep the parameters of the step.
 
+use super::training_params::WITHOUT_EFFECT;
 use super::*;
 
 use crate::plan::{ExecutionPlan, NodePlan};
@@ -40,8 +41,7 @@ pub(crate) fn read_refit_params(
             ))
         }
     };
-    // Neither changes the final model, which always learns from every training row.
-    params.retain(|name, _| !matches!(name.as_str(), "verbose" | "use_all_partitions"));
+    params.retain(|name, _| !WITHOUT_EFFECT.contains(&name.as_str()));
     if !params.is_empty() {
         metadata.insert(REFIT_PARAMS_METADATA_KEY.into(), params.into());
     }

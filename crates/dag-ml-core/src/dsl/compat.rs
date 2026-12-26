@@ -1,6 +1,7 @@
 //! nirs4all-compat lowering: the `CompatDslLowerer` that turns nirs4all JSON
 //! pipelines into a canonical [`PipelineDslSpec`].
 
+use super::training_params::read_fit_options;
 use super::*;
 use crate::observability::emit_compat_dsl_warning;
 
@@ -1834,6 +1835,7 @@ impl CompatDslLowerer {
             .unwrap_or_default();
         let mut operator = operator.clone();
         if let Some(object) = object {
+            read_fit_options(keyword, object, &mut params, path)?;
             for alias in compat_param_aliases(keyword) {
                 if let Some(alias_params) = object_value_as_map(object.get(*alias)) {
                     params.extend(alias_params);

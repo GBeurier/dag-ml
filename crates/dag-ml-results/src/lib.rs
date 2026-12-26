@@ -1744,7 +1744,10 @@ mod tests {
         let mut report = view.score_set["reports"][0].clone();
         report["partition"] = json!("final");
         report["fold_id"] = json!(null);
-        view.score_set["reports"].as_array_mut().unwrap().push(report);
+        view.score_set["reports"]
+            .as_array_mut()
+            .unwrap()
+            .push(report);
         view.manifest["score_set_hash"] = json!(score_set_hash(&view.score_set));
         let mut test = view.predictions[0].clone();
         let links = test.score_links.as_mut().unwrap();
@@ -1754,7 +1757,10 @@ mod tests {
         links.train = Some(train);
         test.partition = "test".into();
         test.fold_id = "final".into();
-        test.scores = json!({"train": {"rmse": 0.42}}).as_object().unwrap().clone();
+        test.scores = json!({"train": {"rmse": 0.42}})
+            .as_object()
+            .unwrap()
+            .clone();
         (test.val_score, test.train_score) = (None, Some(0.42));
         test.y_true = vec![0.0, 0.0];
         test.y_true_mask = Some(vec![false, false]);

@@ -223,9 +223,23 @@
       }
     },
     "refit": {
-      "type": "boolean",
+      "oneOf": [
+        { "type": "boolean" },
+        { "$ref": "#/$defs/ranked_refit" },
+        { "type": "array", "minItems": 1, "maxItems": 1, "items": { "$ref": "#/$defs/ranked_refit" } }
+      ],
       "default": true,
-      "description": "Refit the selected survivor on every training row."
+      "description": "Refit the best pipeline on every training row, none, or the best top_k pipelines."
+    }
+  },
+  "$defs": {
+    "ranked_refit": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "top_k": { "type": "integer", "minimum": 1, "default": 1 },
+        "ranking": { "enum": ["rmsecv", null] }
+      }
     }
   }
 }

@@ -7,6 +7,8 @@
 
 use super::finetune::refuse_unsearchable_folds;
 use super::source_chains::SourceChains;
+use super::split_groups::GROUP_KEYS;
+use super::training_params::apply_train_params;
 use super::training_stack::{StackLowering, SAMPLE_CLASSES};
 use super::*;
 
@@ -62,8 +64,8 @@ pub struct DslTrainingRecipe {
     /// Absent: every generated pipeline is one variant with fixed parameters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tuning: Option<DslTuningOptions>,
-    #[serde(default = "default_true")]
-    pub refit: bool,
+    #[serde(default)]
+    pub refit: DslRefit,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -682,7 +684,7 @@ pub fn compile_training_request_with(
         request_fingerprint: "0".repeat(64),
     };
     request.request_fingerprint = request.compute_fingerprint()?;
-    if recipe.refit {
+    if recipe.refit.top_k() > 0 {
         // A split controller has not run yet, so only the plan can be checked.
         // `materialize_training_split` validates the request with its folds.
         let plan = crate::plan::build_execution_plan(
@@ -992,6 +994,9 @@ fn lower_survivor(
         }
     }
     for_each_operator(&mut spec.steps, path, &mut |path, _, step| {
+        if let Some(train) = step.train {
+            apply_train_params(train, step.operator, step.params);
+        }
         bind_operator(step.operator, step.params, step.inferred, registry, path)
     })?;
     let mut spec = resolve_pipeline_dsl_minimal_aliases(&spec, registry)?;
@@ -1063,6 +1068,13 @@ fn lower_survivor(
         ));
     }
     if let Some(split) = &mut spec.split_invocation {
+        let grouped = GROUP_KEYS.map(|key| split.params.remove(key));
+        let grouped = grouped.iter().flatten().any(|column| !column.is_null());
+        let mut records = data.relations.records.iter();
+        if grouped && records.all(|record| record.group_id.is_none()) {
+            let detail = "the training data has no groups from this column";
+            return Err(refuse(path, GROUP_KEYS[0], detail));
+        }
         if split.fold_set.is_none() {
             let operator = bind_split_controller(split, registry)?;
             admit(DslOperatorBinding {
@@ -1152,6 +1164,7 @@ pub(super) struct OperatorParts<'a> {
     /// None for an operator inside another step, which no search can name.
     pub(super) metadata: Option<&'a mut BTreeMap<String, serde_json::Value>>,
     shape: Option<&'a PipelineDslShapePlan>,
+    train: Option<&'a mut BTreeMap<String, serde_json::Value>>,
     inferred: bool,
 }
 
@@ -1168,6 +1181,7 @@ pub(super) fn for_each_operator(
             params: &mut step.params,
             metadata: Some(&mut step.metadata),
             shape: step.shape.as_ref(),
+            train: Some(&mut step.train_params),
         }
     }
     for (index, step) in steps.iter_mut().enumerate() {
@@ -1182,7 +1196,6 @@ pub(super) fn for_each_operator(
             | PipelineDslStep::Augmentation(step)
             | PipelineDslStep::FeatureAugmentation(step)
             | PipelineDslStep::DataGeneration(step)
-            | PipelineDslStep::Model(step)
             | PipelineDslStep::Tuner(step)
             | PipelineDslStep::Chart(step) => {
                 let kind = kind.ok_or_else(|| invalid("an operator step has no node kind"))?;
@@ -1202,6 +1215,7 @@ pub(super) fn for_each_operator(
                                 params: &mut filter.params,
                                 metadata: None,
                                 shape: None,
+                                train: None,
                                 inferred: false,
                             },
                         )?;
@@ -1209,6 +1223,9 @@ pub(super) fn for_each_operator(
                     step.params
                         .insert(COMBINED_FILTERS_PARAM.into(), serde_json::json!(combined));
                 }
+            }
+            PipelineDslStep::Model(step) => {
+                visit(&path, NodeKind::Model, parts(step))?;
             }
             PipelineDslStep::SampleAugmentation(step) => {
                 let options = SampleAugmentation::of(&step.params)?;
@@ -1221,6 +1238,7 @@ pub(super) fn for_each_operator(
                             params: &mut augmenter.params,
                             metadata: None,
                             shape: step.shape.as_ref(),
+                            train: None,
                             inferred: false,
                         };
                         let path = format!("{path}.transformers[{}]", index + 1);
@@ -1239,6 +1257,7 @@ pub(super) fn for_each_operator(
                     params: &mut step.params,
                     metadata: Some(&mut step.metadata),
                     shape: step.shape.as_ref(),
+                    train: None,
                     inferred: false,
                 },
             )?,
@@ -2081,6 +2100,10 @@ fn ranking_metric(
     let Some(tuning) = &recipe.tuning else {
         return Ok(default);
     };
+    if recipe.refit.top_k() > 1 {
+        let detail = "`tuning` gives one pipeline, its winner; write `refit: true`";
+        return Err(refuse("refit", "top_k", detail));
+    }
     let name = tuning.metric.as_ref();
     let metric = read_metric("tuning", "direction", name, tuning.direction, default)?;
     if selection.is_some_and(|other| other != metric) {
@@ -2104,9 +2127,10 @@ fn training_options(
     };
     let metric = ranking_metric(recipe, default_metric(data.task))?;
     let targets = &data.targets;
+    let refit = recipe.refit.top_k() > 0;
     Ok(serde_json::from_value(serde_json::json!({
-        "refit": recipe.refit,
-        "refit_strategy": recipe.refit.then_some("refit_one"),
+        "refit": refit,
+        "refit_strategy": refit.then_some("refit_one"),
         "seed": seed,
         "selection": {
             "id": format!("selection:{}", metric.name()),

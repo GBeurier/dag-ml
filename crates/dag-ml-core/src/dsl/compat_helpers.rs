@@ -116,7 +116,7 @@ pub(crate) const COMPAT_SELECTION_KEYS: [&str; 7] = [
 const COMPAT_STOCHASTIC_KEYS: [&str; 4] = ["_sample_", "count", "_seed_", "_weights_"];
 pub(crate) const COMPAT_COMMENT_KEYS: [&str; 3] = ["_comment", "comment", "description"];
 /// Wrapper keys read by every operator step besides its keyword and parameter aliases.
-pub(crate) const COMPAT_OPERATOR_STEP_KEYS: [&str; 15] = [
+pub(crate) const COMPAT_OPERATOR_STEP_KEYS: [&str; 18] = [
     "id",
     "params",
     "shape",
@@ -132,6 +132,9 @@ pub(crate) const COMPAT_OPERATOR_STEP_KEYS: [&str; 15] = [
     "generators",
     "policy",
     "name",
+    "fit_inputs",
+    "refit_params",
+    "force_layout",
 ];
 /// Keywords that each declare a step of their own.
 pub(crate) const COMPAT_STEP_KEYWORDS: [&str; 30] = [
@@ -361,11 +364,8 @@ pub(crate) fn model_sibling_params(
             || matches!(
                 key,
                 "class"
-                    | "refit_params"
-                    | "fit_inputs"
                     | "steps"
                     | "fit_on_all"
-                    | "force_layout"
                     | "na_policy"
                     | "fill_value"
             );

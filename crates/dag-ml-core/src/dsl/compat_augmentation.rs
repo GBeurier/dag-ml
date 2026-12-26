@@ -23,6 +23,54 @@ pub enum AugmentationSelection {
     All,
 }
 
+/// How `balance: y` cuts a numeric target. Methods computes the intervals from the
+/// training rows of each fit.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TargetIntervals {
+    pub bins: usize,
+    pub strategy: IntervalStrategy,
+    pub balancing: IntervalBalancing,
+}
+
+impl Default for TargetIntervals {
+    fn default() -> Self {
+        Self {
+            bins: 10,
+            strategy: IntervalStrategy::default(),
+            balancing: IntervalBalancing::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IntervalStrategy {
+    #[default]
+    EqualWidth,
+    Quantile,
+}
+
+/// Who shares the copies of an interval.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IntervalBalancing {
+    /// Its rows.
+    #[default]
+    Sample,
+    /// Its distinct target values, then the rows of each value.
+    Value,
+}
+
+/// What `balance` reads of the original rows of a fit.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BalanceRows {
+    /// The group of each row. A row without one gets no copy.
+    pub labels: Vec<Option<String>>,
+    /// The target value of each row for [`IntervalBalancing::Value`], else empty.
+    pub values: Vec<String>,
+}
+
 /// The options of a step, as they are written, and the augmenters that share it with
 /// the operator of the node.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -38,6 +86,9 @@ pub struct SampleAugmentation {
     pub balance: Option<String>,
     /// One of `target_size`, `max_factor` and `ref_percentage`, with its value.
     pub size: Option<(String, f64)>,
+    /// The options of a numeric target, when the step has one of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intervals: Option<TargetIntervals>,
     pub augmenters: Vec<OtherOperator>,
 }
 
@@ -54,6 +105,13 @@ pub struct AugmenterRun {
 
 const OPTIONS: [&str; 4] = ["transformers", "count", "selection", "random_state"];
 const BALANCE: [&str; 4] = ["balance", "target_size", "max_factor", "ref_percentage"];
+const INTERVALS: [&str; 3] = ["bins", "binning_strategy", "bin_balancing"];
+
+/// Every option of a `sample_augmentation` step.
+#[cfg(test)]
+pub(super) fn augmentation_option_names() -> Vec<&'static str> {
+    [&OPTIONS[..], &BALANCE, &INTERVALS].concat()
+}
 
 impl SampleAugmentation {
     /// The step of a node, if it is one.
@@ -61,7 +119,8 @@ impl SampleAugmentation {
         read_node_param(params, SAMPLE_AUGMENTATION_PARAM)
     }
 
-    /// The base seed of each augmenter: its own `seed`, else the one of the step.
+    /// The base seed of each augmenter: its own `seed` or `random_state`, else the one of
+    /// the step.
     /// `params` are those of the node.
     pub(super) fn seeds(
         &self,
@@ -70,9 +129,13 @@ impl SampleAugmentation {
     ) -> Result<Vec<u64>> {
         std::iter::once(params)
             .chain(self.augmenters.iter().map(|other| &other.params))
-            .map(|params| match params.get("seed") {
-                None | Some(serde_json::Value::Null) => Ok(self.seed),
-                Some(seed) => whole(path, "seed", seed),
+            .map(|params| {
+                let mut given = ["seed", "random_state"].into_iter();
+                let given = given.find_map(|key| Some((key, params.get(key)?)));
+                match given.filter(|(_, seed)| !seed.is_null()) {
+                    None => Ok(self.seed),
+                    Some((key, seed)) => whole(path, key, seed),
+                }
             })
             .collect()
     }
@@ -80,7 +143,7 @@ impl SampleAugmentation {
     /// The runs of the augmenters that make the copies of a fit. `params` are those of the
     /// node, `originals` the training rows without the copies of earlier steps. `together`
     /// says which augmenters read other rows: one run then makes the copies of one number.
-    /// `labels` are the values of the `balance` column.
+    /// `balance` holds the values of its column.
     ///
     /// The seed of a copy depends on its original and on its number, not on the order of
     /// the rows or on the fold. With `together` it depends on the number only.
@@ -88,7 +151,7 @@ impl SampleAugmentation {
         &self,
         params: &BTreeMap<String, serde_json::Value>,
         originals: &[SampleId],
-        labels: &[String],
+        balance: &BalanceRows,
         together: &[bool],
     ) -> Result<Vec<AugmenterRun>> {
         let context = |seed, place: &str| {
@@ -102,7 +165,7 @@ impl SampleAugmentation {
         let mut runs = BTreeMap::<_, Vec<usize>>::new();
         let copies = match self.balance {
             None => vec![self.count.unwrap_or(1); originals.len()],
-            Some(_) => self.balanced(originals, labels, &context(self.seed, "extra")),
+            Some(_) => self.balanced(originals, balance, &context(self.seed, "extra")),
         };
         for copy in 0..copies.iter().copied().max().unwrap_or(0) {
             let rows = originals.iter().enumerate();
@@ -133,25 +196,46 @@ impl SampleAugmentation {
     }
 
     /// The number of copies of each row, so that each label reaches its size in this fit.
-    fn balanced(&self, ids: &[SampleId], labels: &[String], extra: &SeedContext) -> Vec<usize> {
+    fn balanced(&self, ids: &[SampleId], rows: &BalanceRows, extra: &SeedContext) -> Vec<usize> {
         let mut groups = BTreeMap::<&str, Vec<usize>>::new();
-        for (row, label) in labels.iter().enumerate() {
-            groups.entry(label).or_default().push(row);
+        for (row, label) in rows.labels.iter().enumerate() {
+            if let Some(label) = label {
+                groups.entry(label).or_default().push(row);
+            }
         }
+        // Equal shares. The first names in the order of their numbers get the rest.
+        let share = |need: usize, names: &[&str]| -> Vec<usize> {
+            let mut order = (0..names.len()).collect::<Vec<_>>();
+            order.sort_by_key(|name| (extra.derive_u64(names[*name]), names[*name]));
+            let mut shares = vec![need / names.len(); names.len()];
+            for name in &order[..need % names.len()] {
+                shares[*name] += 1;
+            }
+            shares
+        };
         let largest = groups.values().map(Vec::len).max().unwrap_or(0) as f64;
         let mut copies = vec![0; ids.len()];
-        for mut rows in groups.into_values() {
+        for group in groups.into_values() {
             let size = match self.size.as_ref().map(|(key, value)| (key.as_str(), value)) {
                 Some(("target_size", size)) => *size,
-                Some(("max_factor", factor)) => (rows.len() as f64 * factor).min(largest),
+                Some(("max_factor", factor)) => (group.len() as f64 * factor).min(largest),
                 Some((_, part)) => largest * part,
                 None => largest,
             };
             // 0.29 of 100 is 29, not 28.
-            let need = ((size + 1e-9).floor() as usize).saturating_sub(rows.len());
-            rows.sort_by_key(|row| (extra.derive_u64(ids[*row].as_str()), &ids[*row]));
-            for (place, row) in rows.iter().enumerate() {
-                copies[*row] = need / rows.len() + usize::from(place < need % rows.len());
+            let need = ((size + 1e-9).floor() as usize).saturating_sub(group.len());
+            let mut parts = BTreeMap::<&str, Vec<usize>>::new();
+            for row in group {
+                let value = rows.values.get(row).map_or("", String::as_str);
+                parts.entry(value).or_default().push(row);
+            }
+            let values = parts.keys().copied().collect::<Vec<_>>();
+            for (need, part) in share(need, &values).into_iter().zip(parts.values()) {
+                let names = part.iter().map(|row| ids[*row].as_str());
+                let shares = share(need, &names.collect::<Vec<_>>());
+                for (row, share) in part.iter().zip(shares) {
+                    copies[*row] = share;
+                }
             }
         }
         copies
@@ -163,6 +247,12 @@ impl SampleAugmentation {
         let effect = match (&self.balance, &self.size, self.count) {
             (Some(_), _, Some(count)) => format!("`count: {count}` has no effect with `balance`"),
             (None, Some((key, _)), _) => format!("`{key}` has no effect without `balance`"),
+            (None, None, _) if self.intervals.is_some() => {
+                "the intervals of the target have no effect without `balance: y`".to_string()
+            }
+            (Some(column), ..) if self.intervals.is_some() && column != "y" => {
+                format!("the intervals of the target have no effect with `balance: {column}`")
+            }
             (None, None, Some(0)) => "`count: 0` adds no row".to_string(),
             (None, ..) if self.selection == AugmentationSelection::All && count < augmenters => format!(
                 "`selection: all` with `count: {count}` uses {count} of {augmenters} augmenters; use `count: {augmenters}` to use each one"
@@ -197,7 +287,7 @@ impl CompatDslLowerer {
         let options = value.as_object();
         let options = options.filter(|_| compat_plain_operator_ref(value).is_none());
         let options = options.unwrap_or(&alone);
-        let read = [OPTIONS, BALANCE].concat();
+        let read = [&OPTIONS[..], &BALANCE, &INTERVALS].concat();
         refuse_unread_keys(options, &read, path, "sample_augmentation")?;
         let given = |key: &str| options.get(key).filter(|value| !value.is_null());
         let number = |key: &str| {
@@ -231,6 +321,29 @@ impl CompatDslLowerer {
             let detail = ": give only one of `target_size`, `max_factor`, `ref_percentage`";
             return Err(invalid(detail));
         }
+        let intervals = INTERVALS.iter().any(|key| given(key).is_some());
+        let intervals = intervals.then(|| -> Result<_> {
+            let mut intervals = TargetIntervals::default();
+            if let Some(bins) = number("bins")? {
+                if bins < 2 {
+                    return Err(invalid(&format!(": `bins` must be at least 2, got {bins}")));
+                }
+                intervals.bins = bins as usize;
+            }
+            let word = |key: &str, words: &str| {
+                let value = &options[key];
+                invalid(&format!(": `{key}` must be {words}, got {value}"))
+            };
+            if let Some(value) = given("binning_strategy") {
+                intervals.strategy = Deserialize::deserialize(value)
+                    .map_err(|_| word("binning_strategy", "`equal_width` or `quantile`"))?;
+            }
+            if let Some(value) = given("bin_balancing") {
+                intervals.balancing = Deserialize::deserialize(value)
+                    .map_err(|_| word("bin_balancing", "`sample` or `value`"))?;
+            }
+            Ok(intervals)
+        });
         let balance = given("balance").map(String::deserialize).transpose();
         let options = SampleAugmentation {
             step: self.augmentation_counter,
@@ -239,6 +352,7 @@ impl CompatDslLowerer {
             count: number("count")?.map(|count| count as usize),
             balance: balance.map_err(|error| invalid(&format!(": `balance`: {error}")))?,
             size: sizes.pop(),
+            intervals: intervals.transpose()?,
             augmenters: OtherOperator::list(others),
         };
         self.augmentation_counter += 1;
@@ -278,7 +392,10 @@ mod tests {
         let ids = names.iter().map(|id| SampleId::new(*id).unwrap());
         let ids = ids.collect::<Vec<_>>();
         let mut copies = BTreeMap::new();
-        for run in step.runs(&BTreeMap::new(), &ids, &[], &together).unwrap() {
+        for run in step
+            .runs(&BTreeMap::new(), &ids, &BalanceRows::default(), &together)
+            .unwrap()
+        {
             for row in run.origins {
                 let name = names[row].to_string();
                 let copy = (0..).find(|copy| !copies.contains_key(&(name.clone(), *copy)));
@@ -332,7 +449,9 @@ mod tests {
         own.step = 2;
         own.augmenters[0].params = params(7);
         let ids = ["a", "b"].map(|id| SampleId::new(id).unwrap());
-        let own = own.runs(&params(7), &ids, &[], &[false; 2]).unwrap();
+        let own = own
+            .runs(&params(7), &ids, &BalanceRows::default(), &[false; 2])
+            .unwrap();
         let seeds = first.values().map(|(_, seed)| *seed);
         let later = copies(&later, &["a", "b"], [false; 2]);
         let later = later.values().map(|(_, seed)| *seed);
@@ -345,9 +464,16 @@ mod tests {
     fn an_augmenter_that_reads_other_rows_receives_them_together() {
         let ids = ["a", "b", "c"].map(|id| SampleId::new(id).unwrap());
         let two = step(serde_json::json!({}), 2);
-        let alone = two.runs(&BTreeMap::new(), &ids, &[], &[false; 2]).unwrap();
+        let alone = two
+            .runs(&BTreeMap::new(), &ids, &BalanceRows::default(), &[false; 2])
+            .unwrap();
         let runs = two
-            .runs(&BTreeMap::new(), &ids, &[], &[false, true])
+            .runs(
+                &BTreeMap::new(),
+                &ids,
+                &BalanceRows::default(),
+                &[false, true],
+            )
             .unwrap();
         let shape = runs.iter().map(|run| (run.augmenter, run.origins.clone()));
         assert_eq!(
@@ -380,10 +506,11 @@ mod tests {
         let copied = |names: &[&str]| {
             let ids = names.iter().map(|id| SampleId::new(*id).unwrap());
             let ids = ids.collect::<Vec<_>>();
-            let labels = names
-                .iter()
-                .map(|name| labels[name].to_string())
-                .collect::<Vec<_>>();
+            let labels = names.iter().map(|name| Some(labels[name].to_string()));
+            let labels = BalanceRows {
+                labels: labels.collect(),
+                values: Vec::new(),
+            };
             let runs = step.runs(&BTreeMap::new(), &ids, &labels, &[false; 2]);
             let runs = runs.unwrap().into_iter().map(|run| run.origins[0]);
             let mut copied = runs.map(|row| names[row].to_string()).collect::<Vec<_>>();
@@ -424,6 +551,37 @@ mod tests {
         }
     }
 
+    /// Five rows of one interval have three values. The expected rows were computed with
+    /// hashlib, without this code.
+    #[test]
+    fn the_values_of_an_interval_share_its_copies() {
+        let ids = ["a", "b", "c", "d", "e", "f", "g"].map(|id| SampleId::new(id).unwrap());
+        let mut step = step(serde_json::json!({"size": ["target_size", 12.0]}), 1);
+        step.balance = Some("y".into());
+        let label = |row: usize| (row < 5).then(|| "0".to_string());
+        let mut rows = BalanceRows {
+            labels: (0..7).map(label).collect(),
+            values: ["1.5", "1.5", "1.5", "2", "3", "9", "9"]
+                .map(String::from)
+                .to_vec(),
+        };
+        let copies = |rows: &BalanceRows| {
+            let runs = step.runs(&BTreeMap::new(), &ids, rows, &[false; 2]);
+            let mut copies = [0; 7];
+            for run in runs.unwrap() {
+                copies[run.origins[0]] += 1;
+            }
+            copies
+        };
+        assert_eq!(copies(&rows), [1, 1, 0, 2, 3, 0, 0]);
+        // Each row counts by itself, and a row without a target has no copy.
+        rows.values.clear();
+        let own = copies(&rows);
+        assert_eq!(own.iter().sum::<usize>(), 7);
+        assert!(own[..5].iter().all(|count| [1, 2].contains(count)));
+        assert_eq!(own[5..], [0, 0]);
+    }
+
     /// 100 times 0.29 is a little less than 29 for a computer.
     #[test]
     fn a_size_is_not_one_row_short() {
@@ -431,8 +589,12 @@ mod tests {
         step.balance = Some("y".into());
         let ids = (0..101).map(|i| SampleId::new(format!("s{i}")).unwrap());
         let ids = ids.collect::<Vec<_>>();
-        let mut labels = vec!["large".to_string(); 101];
-        labels[100] = "small".into();
+        let mut labels = vec![Some("large".to_string()); 101];
+        labels[100] = Some("small".into());
+        let labels = BalanceRows {
+            labels,
+            values: Vec::new(),
+        };
         let runs = step.runs(&BTreeMap::new(), &ids, &labels, &[false; 2]);
         assert_eq!(runs.unwrap().len(), 28);
     }

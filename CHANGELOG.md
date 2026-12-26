@@ -202,6 +202,42 @@ one copies the originals only.
 copies of the small groups. Each original of a group gets the same number of copies, or one
 more. Without a size, a group gets as many rows as the largest one has.
 
+`balance: y` also takes a numeric target: `bins`, `binning_strategy` (`equal_width` or
+`quantile`) and `bin_balancing` (`sample` or `value`). The host gives the interval of each
+row; `BalanceRows` holds it. **Breaking:** `SampleAugmentation::runs` takes a
+`BalanceRows` in place of the labels. The base seed of an augmenter can be its
+`random_state`, for an operator of a host library.
+
+### Refit of a recipe
+
+**Breaking:** `refit` of a training recipe is a `DslRefit`: `true`, `false`, or
+`{"top_k": 3, "ranking": "rmsecv"}`, which refits the three best pipelines after one
+cross-validation. `execute_ranked_training` gives the outcome of the winner and one for each
+other rank, with its own bundle. When fewer pipelines have a score, all of them are
+refitted, and a warning gives the two numbers.
+
+### Options beside an operator
+
+A training recipe reads these keys beside an operator. It refused them, or ignored
+`train_params`.
+
+- `train_params`: parameters of every fit of the model, over those of the operator.
+- `refit_params`: parameters of its final fit only.
+- `fit_inputs`: the same as `fit_inputs` in `params`.
+- `force_layout`: `2d` only, the table that every operator receives.
+- `group_by`, or `group`, beside `split`: the metadata columns of the groups that a fold
+  must not separate. `DslTrainingRecipe::split_groups` gives the names, and the host
+  declares the groups in the relations of the data. Before, the splitter received the key
+  as a parameter of its own.
+
+`recipe_keywords` lists them, with the options of `sample_augmentation`.
+
+### Test rows without a score
+
+`FoldPredictions` has a second field, the test predictions of the selected variant that no
+target scores. The Python results keep such a `test` row: its `y_true_mask` is false for
+every value, and it has no test score.
+
 ### Optional ONNX graph admission
 
 Enable the `onnx-linear` feature on `dag-ml-core` to inspect one closed

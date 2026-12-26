@@ -125,6 +125,11 @@ fn a_key_beside_a_model_is_a_parameter_of_the_model() {
             json!({"model": "Ridge", "name": "r", "na_policy": "auto", "_comment": "x"}),
             json!({}),
         ),
+        (json!({"model": "Ridge", "force_layout": "2d"}), json!({})),
+        (
+            json!({"model": "Ridge", "fit_inputs": {"sample_weight": "weight"}}),
+            json!({"fit_inputs": {"sample_weight": "weight"}}),
+        ),
     ] {
         let compiled = compile(json!([step]));
         let node = compiled
@@ -168,6 +173,18 @@ fn refuses_an_operator_or_a_refit_that_would_be_lost() {
         ),
         (json!({"sources": ["a", "b"], "model": "Ridge"}), "model"),
         (json!({"split": "KFold", "model": "Ridge"}), "model"),
+        (
+            json!({"model": "PLSRegression", "refit_params": 3}),
+            "refit_params",
+        ),
+        (
+            json!({"preprocessing": "PCA", "refit_params": {"n_components": 3}}),
+            "refit_params",
+        ),
+        (
+            json!({"model": "PLSRegression", "force_layout": "3d"}),
+            "force_layout",
+        ),
     ] {
         assert_refused(
             json!([step, {"model": "Lasso"}]),
