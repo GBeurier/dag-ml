@@ -91,6 +91,7 @@ impl TrainingOutcome {
         {
             return contract_error("training outcome V1 cannot carry variant OOF averages");
         }
+        let unranked = &self.score_set.failed_variants;
         let mut variants = BTreeSet::new();
         for variant in &self.variant_oof_averages {
             if variant.variant_id == self.selected_variant_id
@@ -101,10 +102,10 @@ impl TrainingOutcome {
                         .ranked_candidates
                         .iter()
                         .any(|candidate| candidate.candidate_id == variant.variant_id.as_str())
-                })
+                }) && !unranked.iter().any(|one| one.variant_id == variant.variant_id)
             {
                 return contract_error(
-                    "training outcome variant OOF averages must identify a unique ranked non-selected variant",
+                    "training outcome variant OOF averages must identify a unique non-selected variant",
                 );
             }
             self.validate_oof_average_blocks(&variant.oof_averages, &variant.variant_id, kinds)?;
@@ -1153,9 +1154,9 @@ impl TrainingOutcome {
             .map(|variant| &variant.variant_id)
             .collect::<BTreeSet<_>>();
         let failed = self.score_set.failed_variants.iter();
-        let covered = reports_by_variant
-            .keys()
-            .chain(failed.map(|variant| &variant.variant_id));
+        let failed = failed.map(|variant| &variant.variant_id);
+        let failed = failed.collect::<BTreeSet<_>>();
+        let covered = reports_by_variant.keys().chain(failed.iter().copied());
         if covered.collect::<BTreeSet<_>>() != expected_variants {
             return contract_error(
                 "training outcome selection reports do not exactly cover plan variants",
@@ -1167,6 +1168,8 @@ impl TrainingOutcome {
             .effective_plan
             .variants
             .iter()
+            // A variant with a score for fewer rows than another one is not ranked.
+            .filter(|variant| !failed.contains(&variant.variant_id))
             .filter_map(|variant| reports_by_variant.remove_entry(&variant.variant_id))
             .map(|(variant_id, report)| report.into_candidate_score(variant_id.as_str()))
             .collect::<Result<Vec<_>>>()?;

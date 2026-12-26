@@ -98,6 +98,10 @@ pub fn build_oof_prediction_requirements(
                             })
                     })
                     .collect::<Vec<_>>();
+                // No fold has a training row of this group: it has a final model only.
+                if selected.is_empty() && crate::training::merges_group_models(plan, &edge.target.node_id) {
+                    continue;
+                }
                 if selected.is_empty() {
                     return Err(DagMlError::RuntimeValidation(format!(
                         "OOF requirement `{}` -> `{}` has no validation sample blocks",

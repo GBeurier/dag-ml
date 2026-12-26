@@ -33,7 +33,7 @@ use crate::observability::collect_compat_dsl_warnings;
 use crate::phase::Phase;
 use crate::plan::RefitScope;
 use crate::policy::{AugmentationPolicy, SplitUnit};
-use crate::relation::{SampleRelation, SampleRelationSet};
+use crate::relation::SampleRelationSet;
 use crate::selection::{MetricObjective, TRAINING_TIE_BREAK_KEY, TRAINING_TIE_BREAK_ORDINAL};
 use crate::split::{alternating_folds, SplitFoldIndices, ALTERNATING_SPLIT_ID};
 use crate::training::{TrainingDataIdentity, TrainingRequest, TRAINING_REQUEST_SCHEMA_VERSION};
@@ -1629,70 +1629,6 @@ fn refuse_other_groups(
                     list(&named, &present),
                 ),
             ));
-        }
-    }
-    Ok(())
-}
-
-/// Before any fit: a group without a training row in a fold has no model there, and
-/// a model of another group would invent its predictions.
-pub(crate) fn refuse_unfitted_groups(
-    request: &TrainingRequest,
-    relations: &SampleRelationSet,
-) -> Result<()> {
-    let split = request.campaign.split_invocation.as_ref();
-    let folds = split.and_then(|split| split.fold_set.as_ref());
-    let folds = folds.map_or(&[][..], |set| &set.folds);
-    let (graph, key) = (&request.graph, crate::training::GROUP_MODELS_METADATA_KEY);
-    for merge in &graph.nodes {
-        let Some(column) = merge.metadata.get(key).and_then(|column| column.as_str()) else {
-            continue;
-        };
-        let mut unfitted = Vec::new();
-        for model in crate::training::terminal_learners(graph, merge) {
-            let node = graph.nodes.iter().find(|node| node.id.as_str() == model);
-            let view = node.and_then(|node| node.metadata.get("dsl_branch_view_plan"));
-            let selector = view.map(|view| &view["selector"]["metadata"][column]);
-            let values = match selector {
-                Some(serde_json::Value::Array(values)) => values.as_slice(),
-                Some(value) => std::slice::from_ref(value),
-                None => &[],
-            };
-            let group = values.iter().filter_map(CellText::cell_text);
-            let group = group.collect::<Vec<_>>();
-            let records = relations.records.iter();
-            let value = |record: &SampleRelation| record.metadata.get(column)?.cell_text();
-            let of_group = |record| value(record).is_some_and(|value| group.contains(&value));
-            let records = records.filter(|record| of_group(record));
-            let rows: BTreeSet<_> = records.map(|record| &record.sample_id).collect();
-            let count = |ids: &[SampleId]| ids.iter().filter(|id| rows.contains(id)).count();
-            let absent = folds
-                .iter()
-                .filter(|fold| count(&fold.train_sample_ids) == 0);
-            let absent = absent.map(|fold| {
-                let rows = count(&fold.validation_sample_ids);
-                let s = if rows == 1 { "" } else { "s" };
-                format!("{}: {rows} validation row{s}", fold.fold_id)
-            });
-            let absent = absent.collect::<Vec<_>>();
-            let verb = match absent.len() {
-                0 => continue,
-                1 => "fold has",
-                _ => "folds have",
-            };
-            unfitted.push(format!(
-                "{} {verb} no training row for '{}' ({})",
-                absent.len(),
-                group.join(", "),
-                absent.join(", ")
-            ));
-        }
-        if !unfitted.is_empty() {
-            let detail = format!(
-                "the branch by '{column}' fits one model for each group, and {}. Use folds that keep each group in training, or put one model after the merge.",
-                unfitted.join(", ")
-            );
-            return Err(refuse(merge.id.as_str(), column, detail));
         }
     }
     Ok(())

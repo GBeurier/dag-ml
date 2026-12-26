@@ -140,8 +140,17 @@ pub fn resolve_refit_variant(
 struct FitCv {
     context: RunContext,
     results: Vec<NodeResult>,
+    group: CandidateGroup,
+}
+
+/// What the scores of a candidate can be compared with.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct CandidateGroup {
     /// The place of its final model among those that the recipe writes.
-    written_model: Option<u64>,
+    pub(crate) written_model: Option<u64>,
+    /// The place of its scored rows: zero when it has a score for the most rows. A candidate
+    /// of another place is not ranked.
+    pub(crate) scored_rows: usize,
 }
 
 /// Keep only the best K live contexts as candidates arrive, and with
@@ -152,8 +161,8 @@ pub(crate) struct RetainedCv {
     limit: usize,
     retain_ranked_results: bool,
     each_written_model: bool,
-    /// The final model of the candidates that come next.
-    written_model: Option<u64>,
+    /// The group of the candidates that come next.
+    group: CandidateGroup,
     /// Equal scores keep the order in which candidates arrive.
     declaration_order: bool,
     fits: Vec<((String, f64), Box<FitCv>)>,
@@ -178,9 +187,8 @@ impl RetainedCv {
         self.each_written_model = true;
     }
 
-    /// Say which final model of the recipe the next candidates are variants of.
-    pub(crate) fn of_written_model(&mut self, model: Option<u64>) {
-        self.written_model = model;
+    pub(crate) fn next_group(&mut self, group: CandidateGroup) {
+        self.group = group;
     }
 
     pub(crate) fn holds(&self, candidate_id: &str) -> bool {
@@ -189,11 +197,11 @@ impl RetainedCv {
 
     /// Whether the candidate at `index` is the best one of its final model so far.
     fn leads_its_model(&self, index: usize) -> bool {
-        let model = self.fits[index].1.written_model;
+        let model = self.fits[index].1.group.written_model;
         let mut better = self.fits[..index].iter();
         self.each_written_model
             && model.is_some()
-            && better.all(|(_, fit)| fit.written_model != model)
+            && better.all(|(_, fit)| fit.group.written_model != model)
     }
 
     pub(crate) fn ties_in_declaration_order(&mut self) {
@@ -230,7 +238,7 @@ impl RetainedCv {
                 self.unscored_default = Some(Box::new(FitCv {
                     context,
                     results,
-                    written_model: self.written_model,
+                    group: self.group,
                 }));
             }
             return Ok(());
@@ -239,17 +247,20 @@ impl RetainedCv {
             DagMlError::RuntimeValidation(format!("missing selection metric `{}`", metric.name()))
         })?;
         let key = (candidate.candidate_id.clone(), *score);
-        let index = self.fits.partition_point(|(other, _)| {
-            if self.declaration_order {
+        let index = self.fits.partition_point(|(other, fit)| {
+            if fit.group.scored_rows != self.group.scored_rows {
+                fit.group.scored_rows < self.group.scored_rows
+            } else if self.declaration_order {
                 crate::selection::compare_score_values(metric.objective(), other.1, key.1).is_le()
             } else {
                 crate::selection::compare_scores(metric.objective(), other, &key).is_lt()
             }
         });
-        let known = self.each_written_model && self.written_model.is_some();
-        let known = known.then_some(self.written_model);
+        let model = self.group.written_model;
         let mut better = self.fits[..index].iter();
-        let leads = known.is_some_and(|model| better.all(|(_, fit)| fit.written_model != model));
+        let leads = self.each_written_model
+            && model.is_some()
+            && better.all(|(_, fit)| fit.group.written_model != model);
         if index < self.limit || leads {
             if !self.retain_ranked_results {
                 // In a top-k run only the winner contributes full node results.
@@ -263,7 +274,7 @@ impl RetainedCv {
             let fit = FitCv {
                 context,
                 results,
-                written_model: self.written_model,
+                group: self.group,
             };
             self.fits.insert(index, (key, Box::new(fit)));
             for index in (self.limit..self.fits.len()).rev() {

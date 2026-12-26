@@ -102,6 +102,7 @@ struct RankedVariants<'a> {
     native_hpo_resume_state: Option<NativeHpoResumeState>,
     native_fold_hpo_state: Option<crate::NativeFoldHpoState>,
     fold_models: FoldModels,
+    unpredicted: std::sync::Arc<crate::dsl::UnpredictedRows>,
 }
 
 fn execute_ranks(
@@ -132,7 +133,8 @@ fn execute_ranks(
     }
 
     input.request.campaign.require_materialized_split()?;
-    crate::dsl::refuse_unfitted_groups(input.request, input.relations)?;
+    let unpredicted = crate::dsl::UnpredictedRows::of(input.request, input.relations)?;
+    let unpredicted = std::sync::Arc::new(unpredicted);
     let mut projection = input.request.project()?;
     crate::dsl::refuse_unstackable_folds(&projection.plan)?;
     projection.plan = materialize_request_parameter_patches(projection.plan, input.request, input.controllers)?;
@@ -293,11 +295,12 @@ fn execute_ranks(
             false => BTreeMap::new(),
         },
         fold_models,
+        unpredicted: unpredicted.clone(),
     };
     let mut select = |fit: &mut CandidateFit<'_>| {
         select_training_variants(&projection.plan, &input.run_id, input.request.options.seed,
             selection_metric, &selection_producer, selection_producer_port.as_str(), metric_level,
-            &mut retained, |plan, ctx| {
+            &mut retained, &unpredicted, |plan, ctx| {
                 maker.prepare(ctx);
                 let searches = match FoldSearches::applies(plan)? {
                     true => fold_searches.as_mut(),
@@ -423,6 +426,7 @@ fn execute_ranks(
         native_hpo_resume_state,
         native_fold_hpo_state,
         fold_models,
+        unpredicted,
     };
     let mut others = Vec::new();
     let mut ranks = Vec::new();
@@ -480,6 +484,7 @@ fn complete_rank(
         native_hpo_resume_state,
         native_fold_hpo_state,
         fold_models,
+        unpredicted,
     } = shared;
     projection.request_fingerprint = input.request.request_fingerprint.clone();
     let requested_rank = input.request.options.selection.requested_rank;
@@ -551,6 +556,16 @@ fn complete_rank(
             )
         })?;
     let mut warnings = input.warnings;
+    let nodes = effective_plan.node_plans.keys();
+    warnings.extend(nodes.filter_map(|node| unpredicted.warning(node)));
+    let mut diagnostics = input.diagnostics;
+    let nodes = effective_plan.node_plans.keys();
+    let missing = nodes.flat_map(|node| unpredicted.rows(node));
+    let missing = missing.collect::<BTreeSet<_>>().len();
+    if missing > 0 {
+        let key = crate::dsl::UNPREDICTED_ROWS.to_string();
+        diagnostics.insert(key, serde_json::json!(missing));
+    }
     let fold_searches = match fold_searches {
         Some(searches) => {
             let refit = input.request.options.refit;
@@ -978,7 +993,7 @@ fn complete_rank(
         replayable_phases,
         warnings,
         test_rows_without_prediction: selected_ctx.rows_without_prediction.clone(),
-        diagnostics: input.diagnostics,
+        diagnostics,
         node_timings: NodeTimings(selected_ctx.node_timings.clone()),
         variant_records: selection.selection.variant_records,
         fold_searches,
