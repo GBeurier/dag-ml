@@ -199,6 +199,15 @@ fn summarize(
         )))
     };
     let first = rows[0].0;
+    // `fold.inner.0` serves the stack that reads this model. Its rows are rows of `fold` too.
+    let folds: BTreeSet<&str> = rows
+        .iter()
+        .filter_map(|(_, link)| Some(link.report.fold_id.as_ref()?.as_str()))
+        .collect();
+    let inner = |fold: &str| {
+        let mut cuts = fold.match_indices(".inner.");
+        cuts.any(|(end, _)| folds.contains(&fold[..end]))
+    };
     let mut scopes = BTreeSet::new();
     let mut macro_scores = None;
     let mut validation = BTreeMap::new();
@@ -228,6 +237,9 @@ fn summarize(
         }
         if !scopes.insert((row.partition.as_str(), fold)) {
             return refuse("several rows have the same primary partition and fold");
+        }
+        if fold.is_some_and(inner) {
+            continue;
         }
         let scores = primary_scores(row);
         if fold == Some("macro") {
@@ -274,7 +286,7 @@ fn summarize(
         .iter()
         .filter(|(partition, _)| macro_scores.is_none() || *partition == "val")
         .filter_map(|(_, fold)| *fold)
-        .filter(|fold| *fold != "macro")
+        .filter(|fold| *fold != "macro" && !inner(fold))
         .collect::<BTreeSet<_>>()
         .len();
     let (cv_scores, cv_basis) = match macro_scores {
@@ -477,6 +489,9 @@ mod tests {
             second,
             row("v", "test", Some("fold0"), 9.0),
             row("v", "test", Some("fold1"), 5.0),
+            // The inner folds of a stack are no folds of the cross-validation.
+            row("v", "val", Some("fold0.inner.0"), 50.0),
+            row("v", "val", Some("fold0.inner.1"), 70.0),
             row("v", "val", Some("avg"), 2.5),
             weighted,
             row("v", "test", Some("avg"), 6.5),

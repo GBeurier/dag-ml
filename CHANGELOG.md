@@ -227,6 +227,9 @@ discarded variants can release their buffers while the winners remain live.
 The file of `--node-results-output` now also lists the results of the variants
 that were not selected.
 
+`cv_scores` and `cv_fold_count` of a model that feeds a stack count the folds of the
+cross-validation, no longer the inner folds that serve the stack.
+
 ### Copies of training rows
 
 **Breaking:** the step `{"sample_augmentation": ...}` of a recipe reads its options and
