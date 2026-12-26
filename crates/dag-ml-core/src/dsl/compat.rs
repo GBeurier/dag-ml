@@ -1281,6 +1281,31 @@ impl CompatDslLowerer {
             .collect()
     }
 
+    /// Keep the setting for the samples that a source lacks. The host applies it when it
+    /// joins the sources, and says so in `presence_columns` of the data facts.
+    pub(crate) fn set_missing_sources(
+        &mut self,
+        options: &serde_json::Map<String, serde_json::Value>,
+        path: &str,
+    ) -> Result<()> {
+        let Some(policy) = options.get(MISSING_SOURCES) else {
+            return Ok(());
+        };
+        let refused = |detail: String| Err(refuse(path, MISSING_SOURCES, &detail));
+        if policy != "error" && policy != ZERO_WITH_INDICATOR {
+            return refused(format!(
+                "{policy} is not `error` or `{ZERO_WITH_INDICATOR}`"
+            ));
+        }
+        let before = self.metadata.insert(MISSING_SOURCES.into(), policy.clone());
+        match before.filter(|before| before != policy) {
+            Some(before) => refused(format!(
+                "this recipe also writes {before}; keep one of them"
+            )),
+            None => Ok(()),
+        }
+    }
+
     pub(crate) fn lower_merge_step(
         &mut self,
         object: &serde_json::Map<String, serde_json::Value>,
@@ -1308,6 +1333,9 @@ impl CompatDslLowerer {
         let mut metadata: BTreeMap<String, serde_json::Value> =
             optional_object_field(object, "metadata")?.unwrap_or_default();
         if let Some(declared) = object.get("merge").filter(|merge| merge.is_object()) {
+            if let Some(sources) = declared["sources"].as_object() {
+                self.set_missing_sources(sources, &format!("{path}.merge.sources"))?;
+            }
             metadata.insert("dsl_compat_merge".to_string(), declared.clone());
         }
         if !merge.feature_branches.is_empty() {

@@ -191,7 +191,9 @@ impl CompatDslLowerer {
             refuse_unread_keys(step, &["branch"], &at, "branch")?;
         }
         let at = format!("{at}.branch");
-        refuse_unread_keys(branch, &["by_source", "steps"], &at, "by_source")?;
+        let read = ["by_source", "steps", MISSING_SOURCES];
+        refuse_unread_keys(branch, &read, &at, "by_source")?;
+        self.set_missing_sources(branch, &at)?;
         if branch["by_source"] != true && branch["by_source"] != "auto" {
             return Err(DagMlError::GraphValidation(format!(
                 "{at}.by_source must be true; `steps` names the sources"

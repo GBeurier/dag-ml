@@ -113,6 +113,11 @@ for every source, or one list for each source by its name. `merge` with `sources
 their names in the metadata entry `dsl_sources`, one for each data input. With one source
 the graph is the one of the same steps without a branch.
 
+`missing_source_policy`, beside `by_source` or in the options of `sources` of a merge, says what
+a source gives for the samples that it lacks: `error`, or `zero_with_indicator` for zeros and one
+more column for each source. The host does it, and writes `presence_columns` in the data facts;
+`fills_missing_sources` of `DslHostNeeds` asks for it.
+
 ### Names of samples
 
 **Breaking:** the name of a sample, observation, group, repetition or target is any

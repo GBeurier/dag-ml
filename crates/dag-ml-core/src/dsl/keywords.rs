@@ -131,6 +131,9 @@ by_tag | branch option | supported | One list of steps for the marked rows, one 
 by_filter | branch option | supported | One list of steps for the rows that a filter keeps, one for the others.
 by_metadata | branch option | supported | One list of steps for each group of a column.
 by_source | branch option | supported | One list of steps for each data source.
+missing_source_policy | branch option | supported | With `by_source`: what a source gives for the samples that it lacks, as in a merge.
+sources | merge option | supported | Join every data source before the next step. `concat`, or an object with the options.
+missing_source_policy | sources option | supported | What a source gives for the samples that it lacks: `error` (default) refuses them, `zero_with_indicator` gives 0 and adds one column for each source, which says the samples that it has.
 base | residual option | supported | The first model.
 learner | residual option | supported | The model of what the first one misses.
 lam | residual option | supported | The weight of the learner. Default 1.

@@ -132,6 +132,10 @@ pub struct TrainingDataFacts {
     /// Empty when the feature set is one source.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub joined_sources: Vec<String>,
+    /// Each joined source ends with one column, which is 1 for the samples that it has and 0
+    /// for the others, whose cells are 0. See [`DslHostNeeds::fills_missing_sources`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub presence_columns: bool,
     /// The step of the recipe that the host applied to the repetitions, as `{keyword: options}`.
     /// Every row is then one sample. See [`crate::repetition_step`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1055,6 +1059,16 @@ fn lower_survivor(
             "repetition_step",
             "`rep_to_sources` or `rep_to_pp` prepares the rows of every pipeline: the data facts must name it, and a generator cannot hold it",
         ));
+    }
+    if let Some(policy) = spec.metadata.get(MISSING_SOURCES) {
+        let fills = policy == ZERO_WITH_INDICATOR;
+        if !data.joined_sources.is_empty() && fills != data.presence_columns {
+            return Err(refuse(
+                path,
+                MISSING_SOURCES,
+                "it holds for every pipeline of the recipe: the data facts must have `presence_columns` with `zero_with_indicator` only, and a generator cannot hold it",
+            ));
+        }
     }
     if let Some(declared) = spec.metadata.get("compat_sources") {
         if declared != &serde_json::json!(sources) {

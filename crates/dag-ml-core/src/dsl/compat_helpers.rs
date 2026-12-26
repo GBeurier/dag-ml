@@ -173,6 +173,12 @@ pub(crate) const COMPAT_STEP_KEYWORDS: [&str; 30] = [
 const REPETITION_STEPS: [&str; 2] = ["rep_to_sources", "rep_to_pp"];
 /// The repetition step of the recipe, in the metadata of the graph.
 pub(crate) const REPETITION_METADATA_KEY: &str = "dsl_repetition_step";
+/// The setting for the samples that a source lacks, in the options of a merge of sources or
+/// beside `by_source`.
+pub(crate) const MISSING_SOURCES: &str = "missing_source_policy";
+/// Its value that fills their cells with 0 and adds one column for each source, which is 1 for
+/// the samples that it has.
+pub(crate) const ZERO_WITH_INDICATOR: &str = "zero_with_indicator";
 /// The step of a recipe that puts the repetitions of a sample side by side, with its options.
 /// The host applies it to its data before it gives the facts of the training, which name it in
 /// `repetition_step`. The compiler checks its place.
@@ -196,7 +202,13 @@ pub(crate) fn is_reserved_branch_name(name: &str) -> bool {
     name.starts_with('_')
         || matches!(
             name,
-            "by" | "by_tag" | "by_metadata" | "by_filter" | "by_source" | "parallel" | "n_jobs"
+            "by" | "by_tag"
+                | "by_metadata"
+                | "by_filter"
+                | "by_source"
+                | MISSING_SOURCES
+                | "parallel"
+                | "n_jobs"
         )
 }
 pub(crate) const COMPAT_PLAIN_OPERATOR_KEYS: [&str; 4] = ["class", "function", "ref", "type"];

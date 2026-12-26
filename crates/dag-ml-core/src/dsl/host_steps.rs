@@ -19,6 +19,9 @@ pub struct DslHostNeeds {
     pub target: Option<(serde_json::Value, serde_json::Value)>,
     /// A step learns from the target of a second source.
     pub reads_target_source: bool,
+    /// The recipe, or a model of the host, writes `missing_source_policy: zero_with_indicator`.
+    /// See `presence_columns` of [`TrainingDataFacts`].
+    pub fills_missing_sources: bool,
     /// The run searches parameters.
     pub searches: bool,
     /// The recipe has its own `root_seed`.
@@ -78,6 +81,9 @@ impl DslTrainingRecipe {
             split: first("split").cloned(),
             target,
             reads_target_source: !written(&dsl, "target_source").is_empty(),
+            fills_missing_sources: written(&dsl, MISSING_SOURCES)
+                .iter()
+                .any(|policy| *policy == ZERO_WITH_INDICATOR),
             searches: self.tuning.is_some() || !written(&dsl, "finetune_params").is_empty(),
             seeded: !written(&dsl, "root_seed").is_empty(),
             full_train: scopes.any(|scope| scope.to_string().contains("\"full_train\"")),
