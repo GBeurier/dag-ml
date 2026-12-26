@@ -211,6 +211,11 @@ pub struct NodeTask {
     /// Requested only in REFIT and PREDICT; empty elsewhere.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub terminal_procedures: Vec<crate::terminal_procedure::TerminalProcedureRequest>,
+    /// The fold that gives its fitted model to the start of the final fit, as `warm_start_fold`
+    /// of the recipe asks. The FIT_CV task of this fold and the REFIT task of the same node and
+    /// variant have it: the first keeps its fitted state, the second starts from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warm_start_fold: Option<FoldId>,
     pub seed: Option<u64>,
 }
 

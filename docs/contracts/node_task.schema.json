@@ -99,6 +99,11 @@
       "uniqueItems": true,
       "items": { "type": "string", "minLength": 1 }
     },
+    "warm_start_fold": {
+      "description": "The fold that gives its fitted model to the start of the final fit, as `warm_start_fold` of the recipe asks. The FIT_CV task of this fold and the REFIT task of the same node and variant have it; omitted elsewhere.",
+      "type": "string",
+      "minLength": 1
+    },
     "terminal_procedures": {
       "description": "Terminal generic procedures a model or chart task must run once on the rows of their declared Data port and return in NodeResult.procedure_results. Present only in REFIT and PREDICT when an initial full-refit capture or replay selects them; omitted when empty.",
       "type": "array",

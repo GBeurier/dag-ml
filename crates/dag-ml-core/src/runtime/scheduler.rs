@@ -2982,6 +2982,7 @@ impl SequentialScheduler {
                             fit_influence: FitInfluenceTask::default(),
                             terminal_data_outputs: Vec::new(),
                             terminal_procedures: Vec::new(),
+                            warm_start_fold: None,
                             seed: None,
                         };
                         normalize_result_prediction_ports(plan, &task, &mut result)?;
@@ -3160,6 +3161,11 @@ impl SequentialScheduler {
                         scope.phase,
                     ),
                     terminal_procedures: terminal_procedures_for_task(ctx, node_id, scope.phase),
+                    warm_start_fold: ctx.warm_start_fold(
+                        node_id,
+                        scope.phase,
+                        scope.fold_id.as_ref(),
+                    ),
                     seed: derive_task_seed(
                         scope.seed_root,
                         scope.variant_id.as_ref(),
@@ -3887,6 +3893,11 @@ impl ParallelScheduler {
                             node_id,
                             scope.phase,
                         ),
+                        warm_start_fold: ctx.warm_start_fold(
+                            node_id,
+                            scope.phase,
+                            scope.fold_id.as_ref(),
+                        ),
                         seed: derive_task_seed(
                             scope.seed_root,
                             scope.variant_id.as_ref(),
@@ -4074,6 +4085,7 @@ impl ParallelScheduler {
                         fit_influence: FitInfluenceTask::default(),
                         terminal_data_outputs: Vec::new(),
                         terminal_procedures: Vec::new(),
+                        warm_start_fold: None,
                         seed: None,
                     };
                     normalize_result_prediction_ports(plan, &task, &mut result)?;

@@ -113,4 +113,47 @@ impl CompatDslLowerer {
         }
         Ok(step)
     }
+    /// `tag` holds one filter, a list of filters, or a name for each filter. Every filter is a
+    /// step of its own: a tag removes no row, so all of them learn from the same rows.
+    pub(crate) fn lower_tag_steps(
+        &mut self,
+        object: &serde_json::Map<String, serde_json::Value>,
+        path: &str,
+    ) -> Result<Vec<PipelineDslStep>> {
+        let invalid = |detail: &str| DagMlError::GraphValidation(format!("{path}: {detail}"));
+        let is_filter = |value: &serde_json::Value| compat_plain_operator_ref(value).is_some();
+        let filters = match &object["tag"] {
+            serde_json::Value::Array(filters) => {
+                filters.iter().map(|filter| (None, filter)).collect()
+            }
+            tag @ serde_json::Value::Object(named)
+                if !is_filter(tag) && named.values().all(is_filter) =>
+            {
+                Vec::from_iter(named.iter().map(|(name, filter)| (Some(name), filter)))
+            }
+            filter => vec![(None, filter)],
+        };
+        if filters.is_empty() {
+            return Err(invalid("`tag` needs at least one filter"));
+        }
+        let of_one = ["params", "id", "tag_name"];
+        if let Some(key) = of_one.iter().find(|key| object.contains_key(**key)) {
+            if filters.len() > 1 {
+                return Err(invalid(&format!(
+                    "`{key}` is for one filter, and `tag` has {}: write one step for each filter",
+                    filters.len()
+                )));
+            }
+        }
+        let mut steps = Vec::with_capacity(filters.len());
+        for (name, filter) in filters {
+            let step = self.compat_operator_step(Some(object), "tag", filter, None, None, path)?;
+            let mut step = PipelineDslStep::Tag(step);
+            if let Some(name) = name {
+                annotate_named_step(&mut step, name);
+            }
+            steps.push(step);
+        }
+        Ok(steps)
+    }
 }

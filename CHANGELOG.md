@@ -2,6 +2,14 @@
 
 ## [0.13.0] - Unreleased
 
+### The validation that a dataset declares
+
+A recipe with a splitter runs on data that declare folds: the splitter wins, and a warning gives
+the number of folds. It was refused. `DslHostNeeds::validation` says what the rows are that a
+dataset keeps for the validation: one fixed fold without a splitter, and otherwise test rows, or
+unused rows when the dataset has its own test rows. `refit_scope` of `TrainingDataFacts` keeps the
+validation rows of the only declared fold out of the final model.
+
 ### A predictor that is opened once
 
 `OpenPredictor` checks the plan of a loaded predictor and gives its fitted states to their
@@ -130,6 +138,10 @@ search, a stack, a residual model. A host that applied a step itself, such as th
 a file or a cut of the target into classes, gives it back in `applied_steps` of the data
 facts: it has no node, and the signed recipe keeps it. `DslTrainingRecipe::trained_pipeline`
 gives the number of the pipeline that a trained graph comes from.
+
+It also gives the `exclude` steps before the first model, each a `DslExcludeStep` with its
+filters and its mode. A host whose filters read the metadata alone can remove their rows
+before the folds, and gives the step back in `applied_steps`.
 
 When a splitter gives rows to no fold, the final model does not learn from them either. The
 split has `refit_scope: fold_rows`, and a warning gives their number.
@@ -286,7 +298,8 @@ outside the fingerprint.
 
 A search without `engine` uses `n4m`, the optimiser of Methods. `engine: optuna` leaves the
 proposals to a Python host. The recorded recipe names the engine, and the result also the
-sampler and the seed. `sampler: grid` tries each point once and needs no optimiser. The
+sampler and the seed. `sampler: grid` tries each point once and needs no optimiser.
+`binary` is the sampler `ternary` of Methods. The
 options `phases` and `force_params`, choices of any type, the short forms
 `["int", 1, 20]` and `["float_log", 0.001, 10]`, `sorted_tuple`, `when` and `when_not`
 are those of the Python SDK. `tuning` can change the parameters of any named step, or
@@ -431,7 +444,8 @@ A training recipe reads these keys beside an operator. It refused them, or ignor
 `train_params`.
 
 - `train_params`: parameters of every fit of the model, over those of the operator.
-- `refit_params`: parameters of its final fit only.
+- `refit_params`: parameters of its final fit only. `"warm_start": true` with
+  `"warm_start_fold": "fold1"` starts this fit from the model that the fold learned.
 - `fit_inputs`: the same as `fit_inputs` in `params`.
 - `force_layout`: `2d` only, the table that every operator receives.
 - `group_by`, or `group`, beside `split`: the metadata columns of the groups that a fold
@@ -444,6 +458,30 @@ A training recipe reads these keys beside an operator. It refused them, or ignor
 The owner of a splitter now decides if it can come after other steps, with
 `DslOperatorBinding::split_after_steps`: a splitter that reads no features gives the same
 folds there.
+
+### Final model from the weights of a fold
+
+`"refit_params": {"warm_start": true, "warm_start_fold": "fold1"}` names one fold.
+`NodeTask::warm_start_fold` gives it to the FIT_CV task of this fold and to the REFIT task of
+the same model, and the controller carries the fitted state from one to the other.
+`DslOperatorBinding::warm_start` asks the owner to refuse an operator that cannot continue a fit.
+A fold that does not exist, a recipe without folds, a model of a stack that reads out-of-fold
+predictions, and `finetune_params` in each fold are refused, with what to write.
+
+### Values for each source
+
+`DslOperatorBinding::source` gives the position of the source that a step reads and the number of
+sources, so that its owner can read one value for each source.
+
+### Several tags in one step
+
+`{"tag": [filter, filter]}` and `{"tag": {"name": filter, "other": filter}}` are one step for each
+filter. Each one learns from the same rows, because a tag removes none.
+
+### Weighted mean of class probabilities
+
+`aggregate: weighted_mean` over classifiers counts the models equally, because class probabilities
+have no validation score, and a warning says it. It was refused.
 
 ### Test rows without a score
 
