@@ -84,6 +84,11 @@ sources, in this order. Each transform reads one source, and the graph names it 
 node metadata `dsl_sources`: one name for each data input. The controller takes the
 columns of that source.
 
+With `presence_columns`, each source ends with one more column: 1 for the samples that it
+has, 0 for the others, whose cells are 0. The host writes them when the recipe has
+`missing_source_policy: zero_with_indicator`. A step on one source learns from the samples
+that it has, and the model reads the columns of all sources with their presence.
+
 A recipe with `rep_to_sources` or `rep_to_pp` trains on rows that the host has prepared:
 one row for each sample, with its repetitions as sources. `dsl::repetition_step` gives the
 step before the training, and the facts repeat it in `repetition_step`. Without it, the
