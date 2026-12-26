@@ -383,7 +383,7 @@ pub fn resolve_host_hpo_structural_winner(
     let selected = select_candidate(
         &SelectionPolicy {
             metric: SelectionMetric {
-                name: request.metric.name().to_owned(),
+                name: request.objective_name().to_owned(),
                 objective: request.direction,
             },
             id: "select:host_hpo".into(),

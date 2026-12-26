@@ -287,6 +287,19 @@ final model learns from them. They take the place of the folds, so a splitter or
 folds beside them are refused. `DslTrainingRecipe::for_other_rows` removes them from a recipe
 that is trained on other data.
 
+`tuning.metric` can be a measure of the prediction intervals: `conformal_mean_width`,
+`conformal_median_width`, `conformal_mean_interval_score` (also `conformal_interval_score`),
+`conformal_abs_coverage_gap`, `conformal_missed_rate` or `conformal_observed_coverage`. Each trial
+predicts the training rows of `calibration_sample_ids`, which no model learns from, takes from them the
+radius of the `coverage` (0.9), measures the intervals on `score_sample_ids`, and drops the
+calibrator. The calibration rows are in no score of the results. `HostHpoSearchRequest::intervals`
+carries the objective.
+
+### Weights of the folds
+
+`diagnostics.fold_weights` of a training outcome (`FoldWeights`) gives the part of each fold in the
+`w_avg` predictions of the train and test rows. They sum to 1.
+
 ### Workers, stop and resume of a training
 
 `execute_ranked_training` takes a `TrainingSupport`. Its `workers` compute the folds of the

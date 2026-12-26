@@ -100,6 +100,7 @@ fn source_fixture(branches: serde_json::Value) -> (ExecutionPlan, HostHpoSearchR
         target_node: catalogue.entries[0].target_node.clone(),
         trial_budget: catalogue.entries.len().try_into().unwrap(),
         structural_catalogue: Some(catalogue),
+        intervals: None,
         ..base
     };
     (plan, request)

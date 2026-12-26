@@ -9,6 +9,7 @@ use super::*;
 use crate::estimator_role::ESTIMATOR_METHOD_PARAM;
 use crate::hpo::{HpoPruner, HpoSampler, HpoSearchSpace};
 use crate::ids::SampleId;
+use crate::runtime::{IntervalMetric, IntervalObjective};
 use crate::selection::MetricObjective;
 
 pub use super::tuning_values::*;
@@ -80,6 +81,13 @@ pub struct DslTuningOptions {
     /// folds of the recipe.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub score_sample_ids: Vec<SampleId>,
+    /// The coverage of the intervals that a `conformal_...` metric measures. Absent: 0.9.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<f64>,
+    /// The training rows that calibrate the intervals of each trial, for a `conformal_...` metric.
+    /// No model learns from them, and they score nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calibration_sample_ids: Vec<SampleId>,
     /// The name of the recipe for each path that differs from it. The compiler fills it.
     #[serde(skip)]
     pub written: BTreeMap<String, String>,
@@ -118,6 +126,8 @@ pub enum DslTuningRangeKind {
     Float,
 }
 
+/// Coverage of the intervals of a search that names none.
+const DEFAULT_COVERAGE: f64 = 0.9;
 /// Trials of a search that names no number.
 const DEFAULT_TRIALS: u32 = 50;
 /// The names of samplers and pruners are read in any case, as `TPE`.
@@ -265,8 +275,60 @@ impl DslTuningOptions {
         }
     }
 
+    /// The intervals that score the trials. None for a metric of the predictions.
+    pub fn intervals(&self) -> Option<IntervalObjective> {
+        Some(IntervalObjective {
+            metric: IntervalMetric::named(self.metric.as_deref()?)?,
+            coverage: self.coverage.unwrap_or(DEFAULT_COVERAGE),
+            calibration_sample_ids: self.calibration_sample_ids.iter().cloned().collect(),
+        })
+    }
+
+    fn admit_intervals(&self) -> Result<()> {
+        let refuse = |key: &str, detail: String| Err(refuse("tuning", key, detail));
+        let Some(own) = self.intervals() else {
+            for (key, given) in [
+                ("coverage", self.coverage.is_some()),
+                (
+                    "calibration_sample_ids",
+                    !self.calibration_sample_ids.is_empty(),
+                ),
+            ] {
+                if given {
+                    let detail = "only a metric of the intervals reads it, such as `conformal_mean_width`: write one, or remove this option";
+                    return refuse(key, detail.into());
+                }
+            }
+            return Ok(());
+        };
+        let name = own.metric.name();
+        if self
+            .direction
+            .is_some_and(|direction| direction != own.metric.objective())
+        {
+            return refuse("direction", format!("`{name}` has the opposite objective"));
+        }
+        for (key, missing) in [
+            ("score_sample_ids", self.score_sample_ids.is_empty()),
+            (
+                "calibration_sample_ids",
+                self.calibration_sample_ids.is_empty(),
+            ),
+        ] {
+            if missing {
+                return refuse(key, format!("`{name}` needs rows that calibrate the intervals of each trial and other rows that score them: write both `calibration_sample_ids` and `score_sample_ids`"));
+            }
+        }
+        if self.pruner() != "none" {
+            return refuse("pruner", format!("`{name}` scores each trial on one fold, so nothing can stop earlier; remove `pruner`"));
+        }
+        crate::conformal::validate_conformal_coverages(&[own.coverage])
+            .or_else(|error| refuse("coverage", error.to_string()))
+    }
+
     /// The checks that need no structure.
     pub(super) fn admit(&self) -> Result<()> {
+        self.admit_intervals()?;
         for path in self.space.keys() {
             let named = path.split_once('.');
             if named.is_none_or(|(step, name)| step.is_empty() || name.is_empty()) {

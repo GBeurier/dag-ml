@@ -62,6 +62,16 @@ impl<'a> StructureSearch<'a> {
         // The recipe and the ids made from it hold `n_trials`, which a checkpoint of the
         // same search can have lower: the winner gets them back.
         let mut campaign = request.campaign.clone();
+        let intervals = steps.intervals();
+        if let (Some(own), Some(split)) = (&intervals, &mut campaign.split_invocation) {
+            // Each trial predicts the calibration rows. The winner keeps the folds of the
+            // request, where they are in no part.
+            let folds = split.fold_set.iter_mut().flat_map(|set| &mut set.folds);
+            for fold in folds {
+                let rows = own.calibration_sample_ids.iter().cloned();
+                fold.validation_sample_ids.extend(rows);
+            }
+        }
         campaign.metadata.remove(DSL_TRAINING_RECIPE_METADATA_KEY);
         source.campaign_id = Some("campaign:search".into());
         source.root_seed = campaign.root_seed;
@@ -117,10 +127,19 @@ impl<'a> StructureSearch<'a> {
             named,
             search: HostHpoSearchRequest {
                 structural_catalogue: Some(catalogue),
+                direction: intervals
+                    .as_ref()
+                    .map_or(search.direction, |own| own.metric.objective()),
+                intervals,
                 ..search
             },
             grid,
         })
+    }
+
+    /// Whether the best trial has the lowest score or the highest one.
+    pub fn direction(&self) -> crate::selection::MetricObjective {
+        self.search.direction
     }
 
     /// The options, with the searched parameters of the steps only.
@@ -177,6 +196,7 @@ impl<'a> StructureSearch<'a> {
         let mut winner = resolve_host_hpo_structural_winner(&self.search, &result, &self.template)?;
         let campaign = &self.request.campaign;
         winner.campaign.id = campaign.id.clone();
+        winner.campaign.split_invocation = campaign.split_invocation.clone();
         let recipe = campaign
             .metadata
             .get_key_value(DSL_TRAINING_RECIPE_METADATA_KEY);
@@ -249,10 +269,16 @@ pub(super) fn search_request(
     grid: Option<&GridProposals>,
 ) -> Result<HostHpoSearchRequest> {
     let pruner = tuning.pruner();
+    let intervals = tuning.intervals();
+    let measured = intervals.as_ref().map(|own| own.metric);
     let mut optimizer = serde_json::json!({
-        "engine": tuning.engine, "sampler": tuning.sampler(), "pruner": pruner,
-        "seed": tuning.seed(), "metric": metric.name(), "direction": metric.objective(),
+        "engine": tuning.engine, "sampler": tuning.sampler(), "pruner": pruner, "seed": tuning.seed(),
+        "metric": measured.map_or(metric.name(), IntervalMetric::name),
+        "direction": measured.map_or(metric.objective(), IntervalMetric::objective),
     });
+    if let Some(own) = &intervals {
+        optimizer["coverage"] = own.coverage.into();
+    }
     if !tuning.phases.is_empty() {
         optimizer["phases"] = serde_json::to_value(&tuning.phases)?;
     }
@@ -275,6 +301,7 @@ pub(super) fn search_request(
         fold_score_reduction: Some(HostHpoFoldReduction::Mean),
         parameter_bindings: BTreeMap::new(),
         structural_catalogue: None,
+        intervals: None,
     })
 }
 

@@ -37,6 +37,7 @@ use crate::phase::Phase;
 use crate::plan::RefitScope;
 use crate::policy::{AugmentationPolicy, SplitUnit};
 use crate::relation::SampleRelationSet;
+use crate::runtime::IntervalMetric;
 use crate::selection::{MetricObjective, TRAINING_TIE_BREAK_KEY, TRAINING_TIE_BREAK_ORDINAL};
 use crate::split::{alternating_folds, SplitFoldIndices, ALTERNATING_SPLIT_ID};
 use crate::training::{
@@ -525,7 +526,7 @@ fn refuse_unread_step_fields(raw: &serde_json::Value, path: &str) -> Result<()> 
     Ok(())
 }
 
-fn invalid(detail: impl Into<String>) -> DagMlError {
+pub(super) fn invalid(detail: impl Into<String>) -> DagMlError {
     DagMlError::CampaignValidation(detail.into())
 }
 
@@ -2301,6 +2302,9 @@ pub(super) fn read_metric(
                             format!("`{name}` has no best direction, so it cannot select a model")
                         }
                         Some(_) => format!("`{name}` is a score of a report; write `rmse`"),
+                        None if IntervalMetric::named(name).is_some() => format!(
+                            "`{name}` measures intervals, which only the trials of `tuning` have, with rows that calibrate them"
+                        ),
                         None => {
                             let names = RegressionMetricKind::ALL.map(RegressionMetricKind::name);
                             format!(
@@ -2337,6 +2341,10 @@ fn ranking_metric(
     if recipe.refit.top_k() > 1 {
         let detail = "`tuning` gives one pipeline, its winner; write `refit: true`";
         return Err(refuse("refit", "top_k", detail));
+    }
+    if tuning.intervals().is_some() {
+        // The intervals choose the trial. The rows of the results have the metric of the task.
+        return Ok(default);
     }
     let name = tuning.metric.as_ref();
     let metric = read_metric("tuning", "direction", name, tuning.direction, default)?;

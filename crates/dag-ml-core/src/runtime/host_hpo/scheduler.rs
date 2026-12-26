@@ -326,6 +326,7 @@ impl SequentialScheduler {
                     request.metric,
                     Some(&request.target_node),
                 )?;
+                request.measure_intervals(&candidate_plan, &mut context)?;
                 let scores = context
                     .build_score_set(plan.id.clone(), None)
                     .ok_or_else(|| {
@@ -477,7 +478,7 @@ impl SequentialScheduler {
             requested_rank: None,
             id: "select:host_hpo".into(),
             metric: SelectionMetric {
-                name: request.metric.name().into(),
+                name: request.objective_name().into(),
                 objective: request.direction,
             },
             required_metric_level: None,
@@ -1048,7 +1049,7 @@ impl SequentialScheduler {
             requested_rank: None,
             id: "select:host_hpo".into(),
             metric: SelectionMetric {
-                name: request.metric.name().into(),
+                name: request.objective_name().into(),
                 objective: request.direction,
             },
             required_metric_level: None,
