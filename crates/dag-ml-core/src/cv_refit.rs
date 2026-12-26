@@ -171,20 +171,20 @@ impl RetainedCv {
         self.declaration_order = true;
     }
 
-    pub(crate) fn into_requested(
-        self,
+    /// The execution of a retained variant. Each is taken once.
+    pub(crate) fn take(
+        &mut self,
         selected: &VariantId,
     ) -> crate::Result<(RunContext, Vec<NodeResult>)> {
-        let (_, fit) = self
-            .fits
-            .into_iter()
-            .nth(self.limit.saturating_sub(1))
-            .filter(|(_, fit)| fit.context.variant_id.as_ref() == Some(selected))
+        let mut fits = self.fits.iter();
+        let index = fits
+            .position(|(_, fit)| fit.context.variant_id.as_ref() == Some(selected))
             .ok_or_else(|| {
                 DagMlError::RuntimeValidation(
-                    "retained validation context disagrees with requested rank".into(),
+                    "no validation context was retained for the requested rank".into(),
                 )
             })?;
+        let (_, fit) = self.fits.remove(index);
         Ok((fit.context, fit.results))
     }
 

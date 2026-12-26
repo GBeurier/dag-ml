@@ -151,11 +151,23 @@ pub struct ScoreLinks {
 }
 
 impl NativePredictionRow {
+    /// Predictions of test rows that have no known target, so no score measures them.
+    fn is_unscored_test(&self) -> bool {
+        let hidden = |mask: &Vec<bool>| !mask.contains(&true);
+        self.partition == "test"
+            && self.arrays_present
+            && self.y_true_mask.as_ref().is_some_and(hidden)
+            && self.score_links.as_ref().is_some_and(|links| links.test.is_none())
+    }
+
+    /// The report of the row. An unscored test row has the one of its model on its
+    /// training rows.
     pub(super) fn primary_score_link(&self) -> Option<&ScoreLink> {
         let links = self.score_links.as_ref()?;
         match self.partition.as_str() {
             "train" => links.train.as_ref(),
             "val" => links.val.as_ref(),
+            "test" if self.is_unscored_test() => links.train.as_ref(),
             "test" => links.test.as_ref(),
             _ => None,
         }
@@ -300,6 +312,7 @@ pub(super) fn validate(
             .primary_score_link()
             .ok_or_else(|| validation("missing primary score link"))?;
         if row.arrays_present
+            && !row.is_unscored_test()
             && (primary.purpose != ScorePurpose::Measurement || !primaries.insert(&primary.report))
         {
             return Err(validation(

@@ -32,7 +32,7 @@ fn consume_native_hpo_resume_transport(plan: &mut ExecutionPlan) -> Result<()> {
 ///
 /// A recipe with `finetune_params` needs [`execute_training_with_search`].
 pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOutcome> {
-    execute_training_inner(input, None)
+    execute_ranks(input, None, 1).map(|run| run.0)
 }
 
 /// [`execute_training`] of a host that has an optimiser for `finetune_params`. Each
@@ -41,13 +41,56 @@ pub fn execute_training_with_search(
     input: TrainingExecutionInput<'_>,
     optimizer: &mut ScopeOptimizer<'_>,
 ) -> Result<TrainingOutcome> {
-    execute_training_inner(input, Some(optimizer))
+    execute_ranks(input, Some(optimizer), 1).map(|run| run.0)
 }
 
-fn execute_training_inner(
+/// A pipeline that a run refitted beside its winner. It is what [`execute_training`]
+/// gives for its `request`, whose `requested_rank` is this rank.
+pub struct RankedTraining {
+    pub request: TrainingRequest,
+    pub outcome: TrainingOutcome,
+    pub artifacts: InMemoryArtifactStore,
+}
+
+/// [`execute_training`], then the refit of the pipelines that the same
+/// cross-validation ranked second to `top_k`-th. Each gets its own outcome.
+pub fn execute_ranked_training(
     input: TrainingExecutionInput<'_>,
     optimizer: Option<&mut ScopeOptimizer<'_>>,
-) -> Result<TrainingOutcome> {
+    top_k: usize,
+) -> Result<(TrainingOutcome, Vec<RankedTraining>)> {
+    let options = &input.request.options;
+    if top_k > 1 && (!options.refit || options.selection.requested_rank.is_some()) {
+        return Err(DagMlError::RuntimeValidation(
+            "a refit of several ranked pipelines needs a request with refit and no requested_rank"
+                .into(),
+        ));
+    }
+    execute_ranks(input, optimizer, top_k.max(1))
+}
+
+/// What the refit of each ranked pipeline starts from.
+#[derive(Clone)]
+struct RankedVariants<'a> {
+    projection: TrainingContractProjection,
+    training_influence: TrainingInfluenceManifest,
+    selection: VariantSelectionOutcome,
+    selection_metric: RegressionMetricKind,
+    metric_level: PredictionLevel,
+    selection_output_id: String,
+    selection_producer: NodeId,
+    singleton: bool,
+    native_hpo_descriptor: Option<&'a NativeHpoDescriptor>,
+    native_hpo_parent_package_fingerprint: Option<String>,
+    native_hpo_resume_state: Option<NativeHpoResumeState>,
+    native_fold_hpo_state: Option<crate::NativeFoldHpoState>,
+}
+
+fn execute_ranks(
+    input: TrainingExecutionInput<'_>,
+    optimizer: Option<&mut ScopeOptimizer<'_>>,
+    top_k: usize,
+) -> Result<(TrainingOutcome, Vec<RankedTraining>)> {
     if !input.artifact_store.is_empty() {
         return Err(DagMlError::RuntimeValidation(
             "native training requires an empty artifact store for an isolated outcome".to_string(),
@@ -135,7 +178,7 @@ fn execute_training_inner(
             ));
         }
     }
-    if input.request.options.selection.requested_rank.unwrap_or(1) > 1
+    if top_k.max(input.request.options.selection.requested_rank.unwrap_or(1)) > 1
         && native_hpo_descriptor.is_some()
     {
         return Err(DagMlError::RuntimeValidation(
@@ -202,9 +245,8 @@ fn execute_training_inner(
     let selection_producer_port = selection_output.port_name.clone();
     validate_selection_prediction_kind(selection_metric, selection_output.prediction_kind)?;
     let singleton = native_hpo_descriptor.is_none() && projection.plan.variants.len() == 1;
-    let requested_rank = input.request.options.selection.requested_rank;
-    let rank = requested_rank.unwrap_or(1);
-    let mut retained = crate::cv_refit::RetainedCv::for_rank(rank);
+    let rank = input.request.options.selection.requested_rank.unwrap_or(1);
+    let mut retained = crate::cv_refit::RetainedCv::for_rank(rank.max(top_k));
     let mut fold_searches = FoldSearches::new(
         input.request,
         input.relations,
@@ -297,6 +339,84 @@ fn execute_training_inner(
             metric_level,
         )?;
     }
+    let ranked = selection.decision.ranked_candidates.len();
+    let mut warnings = input.warnings.clone();
+    if top_k > ranked.max(1) {
+        warnings.push(format!(
+            "`refit` asks for the {top_k} best pipelines, but the cross-validation ranks {ranked}: \
+             every ranked pipeline is refitted"
+        ));
+    }
+    if let Some(searches) = &mut fold_searches {
+        warnings.append(&mut searches.warnings);
+    }
+    let shared = RankedVariants {
+        projection,
+        training_influence: runtime_training_influence,
+        selection,
+        selection_metric,
+        metric_level,
+        selection_output_id,
+        selection_producer,
+        singleton,
+        native_hpo_descriptor: native_hpo_descriptor.as_ref(),
+        native_hpo_parent_package_fingerprint,
+        native_hpo_resume_state,
+        native_fold_hpo_state,
+    };
+    let mut others = Vec::new();
+    for rank in 2..=top_k.min(ranked) {
+        let mut request = input.request.clone();
+        request.options.selection.requested_rank = Some(rank);
+        request.request_fingerprint = request.compute_fingerprint()?;
+        let mut artifacts = InMemoryArtifactStore::new();
+        let member = TrainingExecutionInput {
+            request: &request,
+            outcome_id: format!("{}:rank:{rank}", input.outcome_id),
+            run_id: input.run_id.clone(),
+            bundle_id: BundleId::new(format!("{}:rank:{rank}", input.bundle_id))?,
+            controllers: input.controllers,
+            data_provider: input.data_provider,
+            relations: input.relations,
+            training_influence: input.training_influence,
+            artifact_store: &mut artifacts,
+            warnings: Vec::new(),
+            diagnostics: input.diagnostics.clone(),
+        };
+        let outcome =
+            complete_rank(member, shared.clone(), &scheduler, &mut retained, &mut fold_searches)?;
+        others.push(RankedTraining { request, outcome, artifacts });
+    }
+    let input = TrainingExecutionInput { warnings, ..input };
+    let first = complete_rank(input, shared, &scheduler, &mut retained, &mut fold_searches)?;
+    Ok((first, others))
+}
+
+/// The signed member of the ranking, its optional REFIT and its outcome.
+fn complete_rank(
+    input: TrainingExecutionInput<'_>,
+    shared: RankedVariants<'_>,
+    scheduler: &NativeTrainingScheduler,
+    retained: &mut crate::cv_refit::RetainedCv,
+    fold_searches: &mut Option<FoldSearches<'_, '_>>,
+) -> Result<TrainingOutcome> {
+    let RankedVariants {
+        mut projection,
+        training_influence: runtime_training_influence,
+        selection,
+        selection_metric,
+        metric_level,
+        selection_output_id,
+        selection_producer,
+        singleton,
+        native_hpo_descriptor,
+        native_hpo_parent_package_fingerprint,
+        native_hpo_resume_state,
+        native_fold_hpo_state,
+    } = shared;
+    projection.request_fingerprint = input.request.request_fingerprint.clone();
+    let requested_rank = input.request.options.selection.requested_rank;
+    let rank = requested_rank.unwrap_or(1);
     let mut decision = selection.decision;
     bind_selection_decision(&mut decision, input.request, metric_level)?;
     // SELECT has already scored and ranked every concrete variant. Choose the
@@ -364,7 +484,7 @@ fn execute_training_inner(
             )
         })?;
     let mut warnings = input.warnings;
-    let fold_searches = match &mut fold_searches {
+    let fold_searches = match fold_searches {
         Some(searches) => {
             let refit = input.request.options.refit;
             let done = searches.select(&mut effective_plan, &selected_variant, refit)?;
@@ -379,7 +499,7 @@ fn execute_training_inner(
     effective_plan.validate()?;
 
     let (mut selected_ctx, fit_cv_results) = if native_hpo_descriptor.is_none() {
-        retained.into_requested(&selected_variant_id)?
+        retained.take(&selected_variant_id)?
     } else {
         let mut ctx = RunContext::new(input.run_id.clone(), Some(input.request.options.seed));
         ctx.resource_limits = Some(input.request.options.resources.clone());
@@ -760,7 +880,17 @@ fn execute_training_inner(
         &selected_ctx,
         |_| true,
     ));
-    outcome.fold_predictions = FoldPredictions(fold_predictions);
+    let unscored = selected_ctx.prediction_store.blocks().iter().filter(|block| {
+        let mut truths = selected_ctx.regression_target_records.iter();
+        block.partition == PredictionPartition::Test
+            && !truths.any(|truth| {
+                truth.producer_node == block.producer_node
+                    && truth.partition == block.partition
+                    && truth.fold_id == block.fold_id
+            })
+    });
+    let unscored = unscored.cloned().collect();
+    outcome.fold_predictions = FoldPredictions(fold_predictions, unscored);
     outcome.validate()?;
     *input.artifact_store = staged_artifact_store;
     Ok(outcome)

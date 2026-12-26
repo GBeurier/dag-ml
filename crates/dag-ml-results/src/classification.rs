@@ -134,7 +134,7 @@ impl Axis {
             || !row.arrays_present
             || count == 0
             || count != row.y_true.len()
-            || row.y_true_mask.is_some()
+            || row.y_true_mask.is_some() && row.partition != "test"
             || row
                 .y_pred
                 .iter()

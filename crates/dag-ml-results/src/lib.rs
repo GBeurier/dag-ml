@@ -1738,6 +1738,45 @@ mod tests {
     }
 
     #[test]
+    fn test_rows_without_a_known_target_are_stored_without_a_score() {
+        let fixture = Fixture::new();
+        let mut view = masked_view(&fixture);
+        let mut report = view.score_set["reports"][0].clone();
+        report["partition"] = json!("final");
+        report["fold_id"] = json!(null);
+        view.score_set["reports"].as_array_mut().unwrap().push(report);
+        view.manifest["score_set_hash"] = json!(score_set_hash(&view.score_set));
+        let mut test = view.predictions[0].clone();
+        let links = test.score_links.as_mut().unwrap();
+        let mut train = links.val.take().unwrap();
+        train.report.partition = dag_ml_core::PredictionPartition::Final;
+        train.report.fold_id = None;
+        links.train = Some(train);
+        test.partition = "test".into();
+        test.fold_id = "final".into();
+        test.scores = json!({"train": {"rmse": 0.42}}).as_object().unwrap().clone();
+        (test.val_score, test.train_score) = (None, Some(0.42));
+        test.y_true = vec![0.0, 0.0];
+        test.y_true_mask = Some(vec![false, false]);
+        view.predictions.push(test);
+        let output = fixture.path().join("unscored");
+        fs::create_dir(&output).unwrap();
+        let write = |view: &super::NativeResultsView| {
+            write_native_results(
+                &output,
+                view.manifest.clone(),
+                view.score_set.clone(),
+                view.predictions.clone(),
+            )
+        };
+        write(&view).unwrap();
+        assert_eq!(read_native_results(&output).unwrap(), view);
+        // A known target needs its score.
+        view.predictions[1].y_true_mask = Some(vec![true, false]);
+        assert_validation(write(&view), "missing primary score link");
+    }
+
+    #[test]
     fn masked_projection_round_trips_partial_truth_and_refuses_profile_mismatches() {
         let fixture = Fixture::new();
         let mut source = masked_view(&fixture);
