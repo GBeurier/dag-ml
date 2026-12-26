@@ -5791,11 +5791,15 @@ fn predictable(run: &Run) -> BTreeMap<SampleId, f64> {
     folds.collect()
 }
 
-/// The default folds alternate: rows 0 and 4 are all those of `Lot é`, so no fold can predict
+/// Rows 0 and 4 are all those of `Lot é` and are held out together, so no fold can predict
 /// them. The other rows give the score, and the group has its final model.
 #[test]
 fn a_group_that_no_fold_can_predict_keeps_its_final_model() {
-    let facts = sites(SITES);
+    let folds: [FoldRows; 2] = [
+        (&[1, 3, 5, 7], &[0, 2, 4, 6]),
+        (&[0, 2, 4, 6], &[1, 3, 5, 7]),
+    ];
+    let facts = site_folds(&folds, SITES);
     let run = train(compile_sites(&group_models(""), &facts).unwrap(), &facts);
     let expected = predictable(&run);
     assert_eq!(expected.len(), 6);
@@ -5887,6 +5891,19 @@ fn folds_that_predict_no_group_are_refused_before_the_fits() {
     let folds: [FoldRows; 2] = [(&[0, 1, 2, 3], &[4, 5, 6]), (&[4, 5, 6, 7], &[0, 1, 2, 3])];
     let facts = site_folds(&folds, ["A", "A", "A", "A", "B", "B", "B", "B"]);
     refused(&group_models(""), &facts, "the branch by 'site' fits one model for each group, and 1 fold has no training row for 'A' (fold:declared:1: 4 validation rows), 1 fold has no training row for 'B' (fold:declared:0: 3 validation rows): no row can be predicted in cross-validation. Use folds that keep each group in training, or put one model after the merge.");
+}
+
+/// The rows of the two groups alternate, as two folds without a splitter do.
+#[test]
+fn folds_without_a_splitter_keep_each_group_in_training() {
+    let facts = sites(["A", "B", "A", "B", "A", "B", "A", "B"]);
+    let run = train(compile_sites(&group_models(""), &facts).unwrap(), &facts);
+    let folds = materialized_folds(&run.request);
+    let held = folds.iter().map(|(_, held)| BTreeSet::from_iter(held));
+    let first = [0, 1, 4, 5].map(|row| facts.relations.records[row].sample_id.clone());
+    let second = [2, 3, 6, 7].map(|row| facts.relations.records[row].sample_id.clone());
+    let expected = [BTreeSet::from_iter(&first), BTreeSet::from_iter(&second)];
+    assert_eq!(held.collect::<Vec<_>>(), expected);
 }
 
 #[test]
