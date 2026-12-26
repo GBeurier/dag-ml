@@ -15,6 +15,7 @@ use crate::runtime::{
     NESTED_STACKING_EXECUTION_V1, STACKING_ORIGINAL_FEATURES_METADATA_KEY as FEATURES,
     STACKING_REFIT_OOF_METADATA_KEY as REFIT_RULE, STACKING_REFIT_OUTER_OR_INNER_V1,
 };
+use crate::ValidationOperand;
 
 /// The campaign metadata with the class of each training sample.
 pub(super) const SAMPLE_CLASSES: &str = "sample_classes";
@@ -26,7 +27,7 @@ const AUGMENTATION: &str = "a stack with an augmentation of the training rows do
 const EXCLUDE: &str =
     "a row that is left out trains no model of a stack; put this step before the branch";
 const CLASSES: &str =
-    "a stack of classifiers needs the class of each training row in the facts of the data";
+    "a stack of classifiers learns one target, with the class of each training row in the facts of the data";
 const LABELS: &str = "a stack of classifiers reads class probabilities, because class numbers have no order; leave `proba: false` out";
 const NO_CLASSES: &str =
     "a regression has no class probabilities; leave `proba` out, and write `mean` for `proba_mean`";
@@ -35,6 +36,7 @@ const RESIDUAL: &str = "a stack cannot read a residual model";
 const MEAN_ENDS: &str = "the mean of the branches ends a recipe; for a model on the predictions, write `merge: predictions` before it";
 const MEAN_READS: &str = "a mean reads one model in each branch of a plain `branch`, without another model before it, and no other data; put `exclude` before the branch";
 const OPEN_MERGE: &str = "write one model after this merge, or `merge: mean`";
+const RESIDUAL_READS: &str = "a residual model cannot read the features and the predictions of the branches together; write `merge: features`";
 const DIRECT: &str = "the final model reads the predictions directly; put this step in the branches, and write a model as `{\"model\": ...}`";
 
 type Metadata = BTreeMap<String, serde_json::Value>;
@@ -444,9 +446,18 @@ fn complete_selector(
         } else {
             TrainingTask::Regression
         };
+        let named = selector.metric.as_deref();
+        let named = named.and_then(crate::metrics::describe_score_metric);
+        let of_probabilities = named.filter(|metric| {
+            classifies && metric.diagnostic_operand == Some(ValidationOperand::Probabilities)
+        });
         let metric = selector.metric.as_ref();
-        let metric = read_metric(path, "metric", metric, None, default_metric(task))?;
-        selector.metric = Some(metric.name().into());
+        selector.metric = Some(match of_probabilities {
+            Some(metric) => metric.canonical_name.into(),
+            None => read_metric(path, "metric", metric, None, default_metric(task))?
+                .name()
+                .into(),
+        });
     }
     Ok(())
 }
@@ -469,7 +480,11 @@ fn read_features_beside(steps: &mut [PipelineDslStep], path: &str) -> Result<()>
         let model = match after.first_mut() {
             None => return refused("merge", OPEN_MERGE),
             Some(PipelineDslStep::Model(model)) if model.model_input.is_none() => model.clone(),
-            Some(_) => return refused("merge", DIRECT),
+            Some(_) => {
+                let residual = matches!(after.get(1), Some(PipelineDslStep::MergeModel(step))
+                    if step.metadata.contains_key("residual_target_execution"));
+                return refused("merge", if residual { RESIDUAL_READS } else { DIRECT });
+            }
         };
         if merge
             .on_missing

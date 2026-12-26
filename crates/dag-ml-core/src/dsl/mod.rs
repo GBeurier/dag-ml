@@ -50,15 +50,18 @@ mod keywords;
 mod refit_params;
 mod source_chains;
 mod split_groups;
+mod split_steps;
 mod training_finals;
 mod training_params;
 mod training_refit;
 mod training_request;
 mod training_stack;
+mod training_task;
 mod tuning;
 mod tuning_steps;
 mod tuning_values;
 mod types;
+mod unplaced_rows;
 
 // `types`, `compiler`, and `fanout` carry the public DSL surface (the
 // `PipelineDsl*` types, the `compile_*`/`parse_*`/`lower_*`/`resolve_*` entry
@@ -74,11 +77,14 @@ pub use finetune::DslFinetuneOptions;
 pub use host_steps::DslHostNeeds;
 pub use keywords::{recipe_keywords, RecipeKeyword};
 pub use source_chains::{DSL_SOURCES_METADATA_KEY, DSL_VIEWS_METADATA_KEY};
+pub use split_steps::SPLIT_STEPS_PARAM;
 pub use training_refit::{DslRankedRefit, DslRefit};
 pub use training_request::*;
 pub(crate) use training_stack::refuse_unstackable_folds;
+pub use training_task::{RecipeTask, TargetReading};
 pub use tuning::*;
 pub use types::*;
+pub use unplaced_rows::MetadataBranch;
 
 // The operator-variant content-fingerprint contract (Phase 5) is part of the PUBLIC surface so the
 // dag-ml-py binding can expose the SAME canonicalization to the nirs4all host (one codepath, two

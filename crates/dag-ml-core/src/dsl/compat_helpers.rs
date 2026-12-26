@@ -1421,7 +1421,7 @@ fn compat_model_ids(
             let detail = ["is listed twice", "is no model before this merge"];
             let known = models.iter().map(|(name, _)| name.as_str());
             return Err(DagMlError::GraphValidation(format!(
-                "{path}: {name} {}; the models here: {}",
+                "{path}: {name} {}; the models here: {}. A step is a model when it is written `{{\"model\": ...}}`",
                 detail[usize::from(named.is_empty())],
                 known.collect::<Vec<_>>().join(", ")
             )));

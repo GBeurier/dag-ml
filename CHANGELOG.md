@@ -40,6 +40,32 @@ The averages `avg` and `w_avg` of a base model of a stack over the training rows
 models of the folds of the run only. They also held the models of the folds inside each
 training part. No choice reads these averages.
 
+### Task of a recipe
+
+`DslTrainingRecipe::task` gives the task that the models of a recipe learn: a regressor
+learns the measured values, and a classifier the classes. A task that the dataset declares
+wins, and a recipe that contradicts it is refused. In a choice between regressors and
+classifiers without a declared task, `nearest_class` says that a regressor predicts the
+nearest class. A classification can have several targets, but for a stack of classifiers.
+
+### Steps before a split
+
+The steps before a splitter are in `split_steps_v1` of its parameters, bound to their
+operators: the host gives the splitter the spectra after them. `split_after_steps` is now
+true only when these steps are no single chain. Choices that give different folds are
+refused, because their scores do not compare. A split can stand between a tag and its branch.
+
+### Models between a branch and its merge
+
+`{"branch": [["A"], ["B"]]}, {"model": M}, {"merge": "features"}, {"model": N}` runs `M` in
+each branch, as an output of its own, and `N` on the joined features. A choice can hold a
+model with `finetune_params` and a model without a search. A merge of classifiers ranks
+their models by `roc_auc`, `log_loss` or another metric of the class probabilities. A row
+without a target is left out of these two scores.
+
+In `finetune_params`, a parameter `{"dict": [[0, 1], [1, 40]]}` is one value: a dictionary
+whose keys are not names, such as class weights.
+
 ### Rows of a training outcome
 
 A `TrainingOutcome` in memory has `fold_predictions`: the scored predictions, targets
@@ -590,13 +616,14 @@ one filter is accepted and changes nothing; it was given to the filter as a para
 `{"branch": {"by_metadata": "site", "steps": [...]}}` followed by
 `merge: "features"` or `"concat"` gives one chain of transforms to each text of the
 column `site`, then joins the rows for the next step. The groups are those of the
-training rows. `steps` can also be an object with one list for each group; its names
+training rows. A cell can be a text, a number or a truth value.
+`DslTrainingRecipe::metadata_branches` tells which rows no branch takes, so the host can
+leave them out: those without a value, and those of a group without a branch. `steps` can also be an object with one list for each group; its names
 must be exactly these groups. Each node of a chain has a branch view with the
 selector `{"metadata": {"site": "<text>"}}`; the host reads it to route the rows.
 
 `compile_training_request` accepts these branches, also before a residual model. It
-refuses a column that the training rows do not have, a row without a value, a held-out
-row of another group, and a choice inside the branch.
+refuses a column that the training rows do not have, a row without a value, a held-out row of another group, and a choice inside the branch.
 
 With a model at the end of each list and the branch as the last step, or `merge: "concat"`
 after it, each group has its own model, a regressor or a classifier. The joined

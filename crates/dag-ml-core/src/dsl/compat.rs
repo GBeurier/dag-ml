@@ -181,6 +181,11 @@ impl CompatDslLowerer {
                 index += 1;
                 continue;
             }
+            if values[index].get("merge").is_some() {
+                // The models between a branch and its merge run in every branch.
+                Self::share_branch_continuation(&mut lowered, &origins, values, path)?;
+                origins.truncate(lowered.len());
+            }
             let (steps, consumed) = self.lower_value_at(values, index, path, &lowered)?;
             if let [PipelineDslStep::Generator(generator)] = steps.as_slice() {
                 if !generator_step_has_prediction(generator) {
@@ -255,7 +260,7 @@ impl CompatDslLowerer {
         Ok((self.lower_value_as_steps(value, &current_path)?, 1))
     }
 
-    /// Models and charts that follow an open branch run inside every branch.
+    /// The models and charts at the end of `lowered` that follow an open branch run inside every branch.
     fn share_branch_continuation(
         lowered: &mut Vec<PipelineDslStep>,
         origins: &[usize],
@@ -405,7 +410,7 @@ impl CompatDslLowerer {
         Ok(())
     }
 
-    fn consume_side_effect_step(
+    pub(super) fn consume_side_effect_step(
         &mut self,
         value: &serde_json::Value,
         path: &str,
@@ -525,6 +530,9 @@ impl CompatDslLowerer {
                 if let Some(operator) =
                     first_object_value(object, &["preprocessing", "processing", "transform"])
                 {
+                    if operator.is_array() && object.len() == 1 {
+                        return self.lower_value_as_steps(operator, path);
+                    }
                     return Ok(vec![PipelineDslStep::Transform(
                         self.compat_operator_step(
                             Some(object),
@@ -784,12 +792,10 @@ impl CompatDslLowerer {
                         self.compat_operator_step(None, "preprocessing", value, None, None, path)?,
                     )]);
                 }
-                Err(DagMlError::GraphValidation(format!(
-                    "unsupported nirs4all-compatible DSL object at {path}"
-                )))
+                Err(unknown_step(object, path))
             }
             _ => Err(DagMlError::GraphValidation(format!(
-                "unsupported nirs4all-compatible DSL value at {path}"
+                "{path} is {value}, which is no step: write an operator, or `{{\"<keyword>\": ...}}`"
             ))),
         }
     }
@@ -2346,4 +2352,28 @@ fn check_nested_operator_generators(
         );
     }
     Ok(())
+}
+
+/// A step whose keys have no keyword. An option alone, as `name`, says nothing to do.
+fn unknown_step(object: &serde_json::Map<String, serde_json::Value>, path: &str) -> DagMlError {
+    let names = |names: Vec<&str>| {
+        let names = names.iter().map(|name| format!("`{name}`"));
+        names.collect::<Vec<_>>().join(", ")
+    };
+    let options = |key: &&str| COMPAT_OPERATOR_STEP_KEYS.contains(key);
+    let unknown = object.keys().map(String::as_str);
+    let mut found = unknown
+        .clone()
+        .filter(|key| !options(key))
+        .collect::<Vec<_>>();
+    if found.is_empty() {
+        found = unknown.collect();
+    }
+    let keywords = keywords::recipe_keywords().into_iter();
+    let keywords = keywords.filter(|one| one.place == "step" && one.status == "supported");
+    DagMlError::GraphValidation(format!(
+        "unknown step keyword {} at {path}. The keywords of a step: {}",
+        names(found),
+        names(keywords.map(|one| one.name).collect())
+    ))
 }

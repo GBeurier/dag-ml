@@ -2043,6 +2043,39 @@ pub(crate) fn cross_fold_ensemble_reports(
     Ok(output)
 }
 
+/// Each target has its own classes, so each one has its own vote.
+fn vote_by_target(
+    blocks: &[PredictionBlock],
+    width: usize,
+    vote: impl Fn(&[PredictionBlock]) -> Result<PredictionBlock>,
+) -> Result<(PredictionBlock, Option<ClassificationProbabilityBlock>)> {
+    let names = &blocks[0].target_names;
+    let aligned = |block: &PredictionBlock| {
+        block.target_names == *names && block.values.iter().all(|row| row.len() == width)
+    };
+    if !blocks.iter().all(aligned) {
+        return Err(DagMlError::OofValidation(
+            "the folds of a classification have different targets".into(),
+        ));
+    }
+    let column = |target: usize| {
+        let of = |block: &PredictionBlock| PredictionBlock {
+            values: block.values.iter().map(|row| vec![row[target]]).collect(),
+            target_names: vec![names[target].clone()],
+            ..block.clone()
+        };
+        vote(&blocks.iter().map(of).collect::<Vec<_>>())
+    };
+    let mut voted = column(0)?;
+    for target in 1..width {
+        for (row, other) in voted.values.iter_mut().zip(column(target)?.values) {
+            row.extend(other);
+        }
+    }
+    voted.target_names.clone_from(names);
+    Ok((voted, None))
+}
+
 /// A sample that several folds predict gets the best class of its mean distribution, or the most
 /// frequent decision when no distribution is supplied. A class that a fold lacks counts as zero.
 /// A sample validated once keeps its decision. Weights include the confidence of each row.
@@ -2075,6 +2108,15 @@ fn reduce_classification_folds(
             *value = if *value > 0.5 { 1.0 } else { 0.0 };
         }
         return Ok((vote, None));
+    }
+    let width = first.target_names.len();
+    if width > 1 && probabilities.is_empty() {
+        return vote_by_target(blocks, width, |column| {
+            let label = fold_label;
+            let (vote, _) =
+                reduce_classification_folds(column, &[], weights, label, partition.clone(), false)?;
+            Ok(vote)
+        });
     }
     let validation = partition == PredictionPartition::Validation;
     let projected = validation
@@ -4125,6 +4167,30 @@ mod tests {
         // All twenty cells together would give 0.9 and 0.8.
         assert_close(constant, 0.5);
         assert_close(model, 8.0 / 9.0);
+    }
+
+    #[test]
+    fn each_target_of_a_classification_has_its_own_vote() {
+        let block = |fold: &str, values: [[f64; 2]; 2]| PredictionBlock {
+            prediction_id: None,
+            producer_node: NodeId::new("model:forest").unwrap(),
+            producer_port: Some("oof".to_owned()),
+            partition: PredictionPartition::Test,
+            fold_id: Some(FoldId::new(fold).unwrap()),
+            sample_ids: ["u", "v"].map(sid).to_vec(),
+            values: values.map(|row| row.to_vec()).to_vec(),
+            target_names: vec!["a".to_owned(), "b".to_owned()],
+        };
+        let blocks = [
+            block("fold:0", [[0.0, 3.0], [2.0, 7.0]]),
+            block("fold:1", [[2.0, 7.0], [2.0, 3.0]]),
+            block("fold:2", [[2.0, 7.0], [1.0, 3.0]]),
+        ];
+        let test = PredictionPartition::Test;
+        let (vote, _) =
+            reduce_classification_folds(&blocks, &[], None, "avg", test, false).unwrap();
+        assert_eq!(vote.values, vec![vec![2.0, 7.0], vec![2.0, 3.0]]);
+        assert_eq!(vote.target_names, ["a", "b"]);
     }
 
     #[test]

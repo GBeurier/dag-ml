@@ -164,10 +164,18 @@ impl UnitMaker<'_> {
         ctx.training_score_kinds = self.kinds.clone();
     }
 
+    /// The search inside the folds of `plan`. A choice can hold a model without one.
+    fn searcher(&self, plan: &ExecutionPlan) -> Result<Option<&FoldSearcher<'_>>> {
+        Ok(match FoldSearches::applies(plan)? {
+            true => self.searcher.as_deref(),
+            false => None,
+        })
+    }
+
     /// The units of a candidate, in the order of the run.
     fn folds(&self, plan: &ExecutionPlan) -> Result<Vec<Option<FoldId>>> {
         let edges = &plan.graph_plan.graph.edges;
-        let linked = self.searcher.is_none()
+        let linked = self.searcher(plan)?.is_none()
             && (edges.iter().any(|edge| edge.contract.requires_oof)
                 || !nested_stacking_campaign_plans(plan)?.is_empty());
         Ok(match &plan.fold_set {
@@ -202,7 +210,7 @@ impl UnitMaker<'_> {
                     Phase::FitCv,
                 );
             };
-            if let Some(searcher) = &self.searcher {
+            if let Some(searcher) = self.searcher(plan)? {
                 search = Some(searcher.search_fold(plan, variant, fold, provider)?);
             }
             let search = search.as_ref().map(|(search, _)| search);

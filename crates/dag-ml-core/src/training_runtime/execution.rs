@@ -282,7 +282,11 @@ fn execute_ranks(
             selection_metric, &selection_producer, selection_producer_port.as_str(), metric_level,
             &mut retained, |plan, ctx| {
                 maker.prepare(ctx);
-                fit(plan, ctx, fold_searches.as_mut())
+                let searches = match FoldSearches::applies(plan)? {
+                    true => fold_searches.as_mut(),
+                    false => None,
+                };
+                fit(plan, ctx, searches)
             })?
         .ok_or_else(|| DagMlError::RuntimeValidation(
             "native training SELECT received no scored candidate; controllers must emit targets".to_string(),

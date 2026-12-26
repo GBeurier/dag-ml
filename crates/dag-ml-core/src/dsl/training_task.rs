@@ -1,0 +1,152 @@
+//! The task of a recipe when nobody declared the one of the data: the models decide.
+//!
+//! Whole numbers with few values can be classes or measurements. A regressor learns the
+//! measured values and a classifier learns the classes, so the data alone does not say it.
+
+use super::training_request::{for_each_operator, refuse, TrainingTask};
+use super::*;
+use crate::controller::ControllerManifest;
+use crate::observability::collect_compat_dsl_warnings;
+
+/// What the values of the target look like. Their owner reads them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TargetReading {
+    pub task: TrainingTask,
+    /// One target, with two classes.
+    pub two_classes: bool,
+}
+
+/// The task that the models give to a recipe.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RecipeTask {
+    pub task: TrainingTask,
+    /// The recipe compares regressors with classifiers of two classes: a regressor learns
+    /// the numbers 0 and 1 of the classes and predicts the class of the nearest number.
+    pub nearest_class: bool,
+}
+
+impl DslTrainingRecipe {
+    /// The task of the models of this recipe. `task_of` gives the one of an operator, and
+    /// nothing for an operator that has both or that nobody knows: it follows the others,
+    /// and `reading` when no model says it.
+    pub fn task(
+        &self,
+        manifests: &[ControllerManifest],
+        task_of: &dyn Fn(&str) -> Option<TrainingTask>,
+        reading: TargetReading,
+    ) -> Result<RecipeTask> {
+        let models = self.model_references(manifests)?;
+        let with = |task| {
+            let mut models = models.iter();
+            models.find(|model| task_of(model) == Some(task))
+        };
+        let regressor = with(TrainingTask::Regression);
+        let classifier = with(TrainingTask::Classification);
+        let (task, nearest_class) = match (regressor, classifier) {
+            (Some(_), None) => (TrainingTask::Regression, false),
+            (None, Some(_)) => (TrainingTask::Classification, false),
+            (None, None) => (reading.task, false),
+            (Some(_), Some(_)) if reading.two_classes => (TrainingTask::Classification, true),
+            (Some(regressor), Some(classifier)) => {
+                let detail = format!(
+                    "one recipe cannot mix classification and regression: `{regressor}` learns \
+                     numbers and `{classifier}` learns classes. Write one recipe for each task. \
+                     With three classes or more, a regressor would learn the numbers of the \
+                     classes as quantities; for PLS-DA use a classifier, as PLSDA of n4m.roles"
+                );
+                return Err(refuse("dsl", "model", detail));
+            }
+        };
+        Ok(RecipeTask {
+            task,
+            nearest_class,
+        })
+    }
+
+    /// The operators of the models of every pipeline of the expansion.
+    fn model_references(&self, manifests: &[ControllerManifest]) -> Result<BTreeSet<String>> {
+        let mut registry = ControllerRegistry::new();
+        for manifest in manifests {
+            registry.register(manifest.clone())?;
+        }
+        let with_steps = self.with_searched_steps()?;
+        let recipe = with_steps.as_ref().unwrap_or(self);
+        let mut found = BTreeSet::new();
+        for variant in training_request::expand(recipe)?.variants {
+            let bytes = serde_json::to_vec(&variant.value)?;
+            let (spec, _) =
+                collect_compat_dsl_warnings(|| parse_pipeline_dsl_json_in_written_order(&bytes));
+            let mut spec = resolve_pipeline_dsl_minimal_aliases(&spec?, &registry)?;
+            for_each_operator(&mut spec.steps, "dsl", &mut |_, kind, step| {
+                let class = step.operator.get("class").unwrap_or(step.operator);
+                if let (NodeKind::Model, Some(name)) = (kind, class.as_str()) {
+                    found.insert(name.to_string());
+                }
+                Ok(())
+            })?;
+        }
+        Ok(found)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use TrainingTask::{Classification, Regression};
+
+    fn task(steps: serde_json::Value, reading: TrainingTask, two: bool) -> Result<RecipeTask> {
+        let recipe = json!({"schema": DSL_TRAINING_RECIPE_SCHEMA, "dsl": {"pipeline": steps}});
+        let recipe = DslTrainingRecipe::from_json(&recipe.to_string()).unwrap();
+        let task_of = |name: &str| match name {
+            "lib.Ridge" | "lib.PLSRegression" => Some(Regression),
+            "lib.LogisticRegression" => Some(Classification),
+            _ => None,
+        };
+        let reading = TargetReading {
+            task: reading,
+            two_classes: two,
+        };
+        recipe.task(&[], &task_of, reading)
+    }
+
+    fn gives(task: TrainingTask, nearest_class: bool) -> RecipeTask {
+        RecipeTask {
+            task,
+            nearest_class,
+        }
+    }
+
+    #[test]
+    fn the_models_decide_and_the_values_only_without_them() {
+        let ridge = json!([{"preprocessing": "lib.Scaler"}, {"model": {"class": "lib.Ridge"}}]);
+        let logistic = json!([{"model": "lib.LogisticRegression"}]);
+        let network = json!([{"model": "lib.Network"}]);
+        for reading in [Regression, Classification] {
+            for (steps, expected) in [
+                (&ridge, Regression),
+                (&logistic, Classification),
+                (&network, reading),
+            ] {
+                let found = task(steps.clone(), reading, true).unwrap();
+                assert_eq!(found, gives(expected, false), "{steps}");
+            }
+        }
+        let stack = json!([
+            {"branch": [[{"model": "lib.Ridge"}], [{"model": "lib.PLSRegression"}]]},
+            {"merge": "predictions"}, {"model": "lib.Network"}
+        ]);
+        let found = task(stack, Classification, true).unwrap();
+        assert_eq!(found, gives(Regression, false));
+    }
+
+    #[test]
+    fn a_choice_of_both_tasks_needs_two_classes() {
+        let steps = json!([{"model": {"_or_": ["lib.PLSRegression", "lib.LogisticRegression"]}}]);
+        let found = task(steps.clone(), Classification, true).unwrap();
+        assert_eq!(found, gives(Classification, true));
+        let refused = task(steps, Classification, false).unwrap_err().to_string();
+        assert!(refused.contains("cannot mix classification and regression"));
+        assert!(refused.contains("`lib.PLSRegression` learns numbers"));
+    }
+}

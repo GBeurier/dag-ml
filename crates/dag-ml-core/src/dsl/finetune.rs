@@ -91,6 +91,10 @@ fn sort_params(
     for (name, value) in params {
         let name = format!("{prefix}{name}");
         match value {
+            // A dictionary whose keys are not names, such as weights by class number.
+            value if value.get("dict").is_some_and(serde_json::Value::is_array) => {
+                fixed.insert(name, value);
+            }
             serde_json::Value::Object(inner)
                 if !inner.is_empty() && !VALUE_KEYS.iter().any(|key| inner.contains_key(*key)) =>
             {
