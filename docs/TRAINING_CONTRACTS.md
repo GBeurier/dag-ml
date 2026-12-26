@@ -175,16 +175,19 @@ once for the final model. `tuning` beside `dsl` searches once, on the outer fold
 `TrainingOutcome.fold_searches` has the winner and the trials of each search. A request
 without `finetune_params` keeps its fingerprints.
 
-`refit_params` in the model step replace its parameters for the final model only.
+`refit_params` in the model step replace its parameters for the final model only. With
+`"warm_start": true` and `"warm_start_fold": "fold1"` in it, the final fit starts from the model that
+this fold learned; the controller of the model must be able to continue a fit.
 
 ### The options of a search
 
 - `engine`: `n4m`, the optimiser of Methods, in every language. `optuna` needs the
   Python SDK. The recorded recipe and the result always name the engine.
 - `sampler`: `tpe` without a choice. DAG-ML itself runs `grid`: each point once, the last
-  parameter first. A grid needs lists, or ranges with a `step`.
+  parameter first. A grid needs lists, or ranges with a `step`. `binary` is
+  `ternary`, the name of Methods.
 - `n_trials`: every point of a grid, the sum of `phases`, or 50 when it is absent. A
-  shorter grid gives a warning.
+  shorter grid gives a warning. With `phases`, another number than their sum is refused.
 - `phases`: consecutive parts of the search, each with `n_trials` and `sampler`. Each
   phase knows the trials of the phases before.
 - `force_params`: the parameters of the first trial.

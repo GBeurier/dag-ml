@@ -156,12 +156,30 @@ pub(crate) struct UnitMaker<'a> {
     pub(crate) seed: u64,
     pub(crate) limits: &'a TrainingResourceLimits,
     pub(crate) kinds: TrainingScoreKinds,
+    pub(crate) warm_start_folds: BTreeMap<NodeId, FoldId>,
 }
 
 impl UnitMaker<'_> {
     pub(crate) fn prepare(&self, ctx: &mut RunContext) {
         ctx.resource_limits = Some(self.limits.clone());
         ctx.training_score_kinds = self.kinds.clone();
+        ctx.warm_start_folds = self.warm_start_folds.clone();
+    }
+
+    /// Write a unit without an error in the checkpoint. A resumed run computes again a fold that
+    /// gives its fitted model to the final fit: the checkpoint has no fitted model.
+    fn keep(
+        &self,
+        stored: Option<&CheckpointRun<'_>>,
+        key: &UnitKey,
+        unit: &mut Unit,
+    ) -> Result<()> {
+        let mut sources = self.warm_start_folds.values();
+        let gives_model = sources.any(|fold| key.1.as_ref().is_none_or(|own| own == fold));
+        match (stored, &unit.error) {
+            (Some(run), None) if !gives_model => run.keep(key, unit),
+            _ => Ok(()),
+        }
     }
 
     /// The search inside the folds of `plan`. A choice can hold a model without one.
@@ -437,7 +455,7 @@ pub(crate) fn with_units<T>(
                                 break;
                             };
                             let mut unit = maker.run(&plan, key.1.as_ref(), provider);
-                            keep(stored, &key, &mut unit)?;
+                            maker.keep(stored, &key, &mut unit)?;
                             observer.finish_folds(key.1.as_ref().map_or(folds, |_| 1));
                             pool.update(|shared| {
                                 shared.ready.insert(key, unit);
@@ -491,14 +509,6 @@ fn worker_observer(run: Option<&Observer>, pool: &Arc<Pool>) -> Observer {
     match run {
         Some(run) => run.with_listener(listener),
         None => Observer::new(listener),
-    }
-}
-
-/// Write a unit without an error in the checkpoint.
-fn keep(stored: Option<&CheckpointRun<'_>>, key: &UnitKey, unit: &mut Unit) -> Result<()> {
-    match (stored, &unit.error) {
-        (Some(run), None) => run.keep(key, unit),
-        _ => Ok(()),
     }
 }
 
@@ -580,7 +590,7 @@ impl Units<'_> {
         if matches!(unit.error, Some(DagMlError::RunStopped(_))) {
             return Err(unit.error.expect("checked above"));
         }
-        keep(self.stored, &key, &mut unit)?;
+        self.maker.keep(self.stored, &key, &mut unit)?;
         if let Some(observer) = &self.observer {
             let folds = plan.fold_set.as_ref().map_or(1, |set| set.folds.len());
             observer.finish_folds(key.1.as_ref().map_or(folds, |_| 1));

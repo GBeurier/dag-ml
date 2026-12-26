@@ -5,10 +5,13 @@ use super::training_params::WITHOUT_EFFECT;
 use super::*;
 
 use crate::plan::{ExecutionPlan, NodePlan};
-use crate::VariantId;
+use crate::{FoldId, VariantId};
 
 /// Node metadata key of these parameters. The graph signs it.
 const REFIT_PARAMS_METADATA_KEY: &str = "dsl_refit_params";
+
+/// Node metadata key of the fold that gives its fitted model to the start of the final fit.
+const WARM_START_METADATA_KEY: &str = "dsl_warm_start_fold";
 
 /// The `refit_params` in the metadata of a step.
 pub(crate) fn refit_params(
@@ -42,10 +45,76 @@ pub(crate) fn read_refit_params(
         }
     };
     params.retain(|name, _| !WITHOUT_EFFECT.contains(&name.as_str()));
+    if let Some(fold) = read_warm_start(&mut params, path)? {
+        metadata.insert(WARM_START_METADATA_KEY.into(), fold.into());
+    }
     if !params.is_empty() {
         metadata.insert(REFIT_PARAMS_METADATA_KEY.into(), params.into());
     }
     Ok(())
+}
+
+/// The fold named by `warm_start: true`, taken out of the parameters.
+fn read_warm_start(
+    params: &mut serde_json::Map<String, serde_json::Value>,
+    path: &str,
+) -> Result<Option<String>> {
+    use serde_json::Value;
+    let start = params.shift_remove("warm_start");
+    let fold = params.shift_remove("warm_start_fold");
+    let detail = match (start, fold) {
+        (None, None) | (Some(Value::Bool(false)), _) => return Ok(None),
+        (Some(Value::Bool(true)), Some(Value::String(fold))) => return Ok(Some(fold)),
+        (Some(Value::Bool(true)), _) => {
+            "`warm_start` starts the final model from the weights of one fold: name it, as in \
+             `\"warm_start_fold\": \"fold0\"`"
+        }
+        (None, Some(_)) => "`warm_start_fold` needs `\"warm_start\": true`",
+        (Some(_), _) => "`warm_start` is true or false",
+    };
+    Err(refuse(path, "refit_params", detail))
+}
+
+/// Whether the final model of a step starts from the weights of a fold.
+pub(super) fn has_warm_start(metadata: &BTreeMap<String, serde_json::Value>) -> bool {
+    metadata.contains_key(WARM_START_METADATA_KEY)
+}
+
+/// The fold that gives its fitted model to the final fit of each such node.
+pub(crate) fn warm_start_folds(plan: &ExecutionPlan) -> Result<BTreeMap<NodeId, FoldId>> {
+    let graph = &plan.graph_plan.graph;
+    let mut found = BTreeMap::new();
+    for node in &graph.nodes {
+        let Some(name) = node.metadata.get(WARM_START_METADATA_KEY) else {
+            continue;
+        };
+        let name = name.as_str().unwrap_or_default();
+        let refused = |detail: String| Err(refuse(node.id.as_str(), "warm_start_fold", detail));
+        let mut read = graph.edges.iter();
+        if read.any(|edge| edge.source.node_id == node.id && edge.contract.requires_oof) {
+            return refused(
+                "another model learns from the predictions of this model, and the weights of a \
+                 fold have seen rows that it must predict: remove `warm_start`"
+                    .into(),
+            );
+        }
+        let folds = plan.fold_set.iter().flat_map(|set| &set.folds);
+        let folds = folds.map(|fold| &fold.fold_id).collect::<Vec<_>>();
+        let names = (0..folds.len()).map(|index| format!("fold{index}"));
+        let names = names.collect::<Vec<_>>();
+        let place = folds.iter().position(|fold| fold.as_str() == name);
+        let Some(place) = place.or_else(|| names.iter().position(|known| known == name)) else {
+            return refused(match names.is_empty() {
+                true => format!("the recipe has no folds, so there is no `{name}`"),
+                false => format!(
+                    "there is no fold `{name}`; the folds are {}",
+                    names.join(", ")
+                ),
+            });
+        };
+        found.insert(node.id.clone(), folds[place].clone());
+    }
+    Ok(found)
 }
 
 /// Give the final models in `plan` their own parameters.

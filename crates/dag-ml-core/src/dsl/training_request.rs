@@ -7,7 +7,7 @@
 
 use super::declared_validation::folds_under_a_splitter;
 use super::finetune::refuse_unsearchable_folds;
-use super::source_chains::SourceChains;
+use super::source_chains::{own_source, SourceChains};
 use super::split_groups::GROUP_KEYS;
 use super::split_steps::{steps_before, write_split_steps};
 use super::training_finals::split_finals;
@@ -193,6 +193,12 @@ pub struct DslOperatorBinding<'a> {
     /// The steps before this split are no single chain, so [`SPLIT_STEPS_PARAM`] does not hold
     /// them. The owner refuses an operator that reads the features.
     pub split_after_steps: bool,
+    /// The final model starts from the weights of a fold (`warm_start` in `refit_params`):
+    /// refuse an operator that cannot.
+    pub warm_start: bool,
+    /// The source that the step reads alone, with the number of sources, for a parameter that
+    /// has one value for each source. None: the step reads all the sources joined.
+    pub source: Option<(usize, usize)>,
 }
 
 /// What a search gives to one parameter.
@@ -1185,14 +1191,18 @@ fn lower_survivor(
                 true => Some(Vec::new()),
                 false => steps_before(&raw),
             };
-            let split_after_steps = before.is_none();
-            write_split_steps(
-                before.unwrap_or_default(),
-                &mut split.params,
-                path,
-                registry,
-                admit,
-            )?;
+            let before = before.map(|chain| {
+                write_split_steps(chain, &mut split.params, path, sources, registry, admit)
+            });
+            let split_after_steps = match before {
+                None => true,
+                // Such a step can need its source alone. Its own binding says what is wrong.
+                Some(Err(_)) if sources.len() > 1 => true,
+                Some(written) => {
+                    written?;
+                    false
+                }
+            };
             admit(DslOperatorBinding {
                 path: &format!("{path}.split"),
                 kind: NodeKind::Split,
@@ -1201,6 +1211,8 @@ fn lower_survivor(
                 augmentation_policy: None,
                 searched: Vec::new(),
                 split_after_steps,
+                warm_start: false,
+                source: own_source(sources, None),
             })?;
         }
     }
@@ -1223,6 +1235,8 @@ fn lower_survivor(
                     searched.push((name, DslSearchedParameter::Values(values)));
                 }
             }
+            let warm_start = step.metadata.as_deref().is_some_and(has_warm_start);
+            let source = own_source(sources, step.metadata.as_deref());
             if kind == NodeKind::Model {
                 let trial = trial_params.iter_mut().flat_map(|params| params.iter_mut());
                 let refit = step.metadata.take().and_then(refit_params_mut);
@@ -1243,12 +1257,20 @@ fn lower_survivor(
                     .and_then(|shape| shape.augmentation_policy.as_ref()),
                 searched,
                 split_after_steps: false,
+                warm_start,
+                source,
             })
         })?;
         if let Some((path, finetune)) = &finetune {
             finetune.admit_parameters(spec, path)?;
         }
         for_each_operator(&mut spec.steps, path, &mut |path, _, step| {
+            if finetune.is_some() && step.metadata.as_deref().is_some_and(has_warm_start) {
+                let detail = "`finetune_params` chooses other parameters in each fold, so the \
+                    weights of a fold are not those of the final model: write `tuning`, which \
+                    chooses once, or remove `warm_start`";
+                return Err(refuse(path, "refit_params", detail));
+            }
             let params = step.metadata.as_deref().and_then(refit_params);
             let mut names = params.into_iter().flatten();
             match names.find(|(name, _)| !has_parameter(step.params, name)) {

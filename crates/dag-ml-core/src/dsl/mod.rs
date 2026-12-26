@@ -79,7 +79,7 @@ pub use compiler::*;
 pub use declared_validation::{DeclaredValidation, ValidationChoice, ValidationRows};
 pub use fanout::*;
 pub use finetune::DslFinetuneOptions;
-pub use host_steps::{DslHostNeeds, DslTransferStep};
+pub use host_steps::{DslExcludeStep, DslHostNeeds, DslTransferStep};
 pub use keywords::{recipe_keywords, RecipeKeyword};
 pub use source_chains::{DSL_SOURCES_METADATA_KEY, DSL_VIEWS_METADATA_KEY};
 pub use split_steps::SPLIT_STEPS_PARAM;
