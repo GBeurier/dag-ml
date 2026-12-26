@@ -1102,12 +1102,14 @@ pub(crate) fn reassemble_separation_merge(
     // Full-fold output completeness: the union of partitions must be exactly the
     // fold validation set — no missing sample, none extra. A NON-empty fold with
     // no (or partial) branch inputs lands here and reports the missing samples.
-    let covered: BTreeSet<&SampleId> = by_sample.keys().collect();
-    if covered != expected {
-        let missing: Vec<String> = expected
-            .difference(&covered)
-            .map(|sample| sample.to_string())
-            .collect();
+    // Only the rows of a group without a training row in this fold can miss.
+    let missing: Vec<String> = expected
+        .iter()
+        .filter(|sample| !by_sample.contains_key(**sample))
+        .filter(|sample| !ctx.unpredicted.admits(&node_plan.node_id, &fold_id, sample))
+        .map(|sample| sample.to_string())
+        .collect();
+    if !missing.is_empty() {
         return Err(DagMlError::OofValidation(format!(
             "merge node `{}` reassembled OOF does not cover fold `{fold_id}` validation set (missing {} sample(s): {})",
             node_plan.node_id,
@@ -1117,7 +1119,12 @@ pub(crate) fn reassemble_separation_merge(
     }
 
     // Deterministic order: emit samples in the fold's declared validation order.
-    let sample_ids: Vec<SampleId> = fold.validation_sample_ids.clone();
+    let sample_ids = fold.validation_sample_ids.iter();
+    let sample_ids = sample_ids.filter(|sample| by_sample.contains_key(*sample));
+    let sample_ids: Vec<SampleId> = sample_ids.cloned().collect();
+    if sample_ids.is_empty() {
+        return Ok(None);
+    }
     let values: Vec<Vec<f64>> = sample_ids
         .iter()
         .map(|sample_id| by_sample.remove(sample_id).expect("sample covered"))

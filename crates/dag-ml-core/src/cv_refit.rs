@@ -140,14 +140,29 @@ pub fn resolve_refit_variant(
 struct FitCv {
     context: RunContext,
     results: Vec<NodeResult>,
+    group: CandidateGroup,
 }
 
-/// Keep only the best K live contexts as candidates arrive. The shared
+/// What the scores of a candidate can be compared with.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct CandidateGroup {
+    /// The place of its final model among those that the recipe writes.
+    pub(crate) written_model: Option<u64>,
+    /// The place of its scored rows: zero when it has a score for the most rows. A candidate
+    /// of another place is not ranked.
+    pub(crate) scored_rows: usize,
+}
+
+/// Keep only the best K live contexts as candidates arrive, and with
+/// `each_written_model` the best one of each final model of the recipe. The shared
 /// comparison includes the same deterministic tie break as select_candidate.
 #[derive(Default)]
 pub(crate) struct RetainedCv {
     limit: usize,
     retain_ranked_results: bool,
+    each_written_model: bool,
+    /// The group of the candidates that come next.
+    group: CandidateGroup,
     /// Equal scores keep the order in which candidates arrive.
     declaration_order: bool,
     fits: Vec<((String, f64), Box<FitCv>)>,
@@ -165,6 +180,28 @@ impl RetainedCv {
             retain_ranked_results: true,
             ..Self::default()
         }
+    }
+
+    /// Also keep the best candidate of each final model that the recipe writes.
+    pub(crate) fn keep_each_written_model(&mut self) {
+        self.each_written_model = true;
+    }
+
+    pub(crate) fn next_group(&mut self, group: CandidateGroup) {
+        self.group = group;
+    }
+
+    pub(crate) fn holds(&self, candidate_id: &str) -> bool {
+        self.fits.iter().any(|((id, _), _)| id == candidate_id)
+    }
+
+    /// Whether the candidate at `index` is the best one of its final model so far.
+    fn leads_its_model(&self, index: usize) -> bool {
+        let model = self.fits[index].1.group.written_model;
+        let mut better = self.fits[..index].iter();
+        self.each_written_model
+            && model.is_some()
+            && better.all(|(_, fit)| fit.group.written_model != model)
     }
 
     pub(crate) fn ties_in_declaration_order(&mut self) {
@@ -198,7 +235,11 @@ impl RetainedCv {
         self.node_timings.extend_from_slice(context.node_timings());
         let Some(candidate) = candidate else {
             if self.unscored_default.is_none() && self.fits.is_empty() {
-                self.unscored_default = Some(Box::new(FitCv { context, results }));
+                self.unscored_default = Some(Box::new(FitCv {
+                    context,
+                    results,
+                    group: self.group,
+                }));
             }
             return Ok(());
         };
@@ -206,17 +247,21 @@ impl RetainedCv {
             DagMlError::RuntimeValidation(format!("missing selection metric `{}`", metric.name()))
         })?;
         let key = (candidate.candidate_id.clone(), *score);
-        let index = self.fits.partition_point(|(other, _)| {
-            if self.declaration_order {
+        let index = self.fits.partition_point(|(other, fit)| {
+            if fit.group.scored_rows != self.group.scored_rows {
+                fit.group.scored_rows < self.group.scored_rows
+            } else if self.declaration_order {
                 crate::selection::compare_score_values(metric.objective(), other.1, key.1).is_le()
             } else {
                 crate::selection::compare_scores(metric.objective(), other, &key).is_lt()
             }
         });
-        if index < self.limit {
-            if self.fits.len() == self.limit {
-                self.fits.pop();
-            }
+        let model = self.group.written_model;
+        let mut better = self.fits[..index].iter();
+        let leads = self.each_written_model
+            && model.is_some()
+            && better.all(|(_, fit)| fit.group.written_model != model);
+        if index < self.limit || leads {
             if !self.retain_ranked_results {
                 // In a top-k run only the winner contributes full node results.
                 // Other refits use their context and separately captured OOF rows.
@@ -226,8 +271,17 @@ impl RetainedCv {
                     previous.results = Vec::new();
                 }
             }
-            self.fits
-                .insert(index, (key, Box::new(FitCv { context, results })));
+            let fit = FitCv {
+                context,
+                results,
+                group: self.group,
+            };
+            self.fits.insert(index, (key, Box::new(fit)));
+            for index in (self.limit..self.fits.len()).rev() {
+                if !self.leads_its_model(index) {
+                    self.fits.remove(index);
+                }
+            }
         }
         Ok(())
     }

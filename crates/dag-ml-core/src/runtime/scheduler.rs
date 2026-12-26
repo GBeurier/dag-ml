@@ -5645,6 +5645,11 @@ pub(crate) fn collect_input_handles(
     ctx: &RunContext,
     scope: &PhaseScope,
 ) -> Result<CollectedInputs> {
+    if let (Phase::FitCv, Some(fold)) = (scope.phase, &scope.fold_id) {
+        if ctx.unpredicted.is_unfitted(fold, &node_plan.node_id) {
+            return Ok(CollectedInputs::skipped());
+        }
+    }
     let mut inputs = BTreeMap::new();
     let mut data_views = BTreeMap::new();
     let mut data_view_receipts = BTreeMap::new();
@@ -5733,13 +5738,7 @@ pub(crate) fn collect_input_handles(
     for edge in training_oof_edges {
         let key = format!("{}.{}", edge.source.node_id, edge.source.port_name);
         let Some(input) = collect_oof_prediction_input(plan, edge, ctx, scope, resources)? else {
-            return Ok(CollectedInputs {
-                handles: BTreeMap::new(),
-                data_views: BTreeMap::new(),
-                data_view_receipts: BTreeMap::new(),
-                prediction_inputs: BTreeMap::new(),
-                skip_node: true,
-            });
+            return Ok(CollectedInputs::skipped());
         };
         if inputs.insert(key.clone(), input.handle).is_some() {
             return Err(DagMlError::RuntimeValidation(format!(

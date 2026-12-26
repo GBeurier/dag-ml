@@ -344,6 +344,8 @@ pub struct RunContext {
     pub(crate) node_timings: Vec<NodeTiming>,
     /// The test rows that a node could not compute, with the first node and its reason.
     pub(crate) rows_without_prediction: BTreeMap<SampleId, String>,
+    /// The training rows that the models of the groups cannot predict.
+    pub(crate) unpredicted: std::sync::Arc<crate::dsl::UnpredictedRows>,
     /// Deployment order frozen from the inner validation reports at the CV boundary.
     pub(crate) mixed_columns: BTreeMap<VariantId, BTreeMap<NodeId, Vec<NodeId>>>,
     /// The rows of a replay whose merge joins the models of the groups, as requested.
@@ -626,6 +628,7 @@ impl RunContext {
             holdout_scoring: false,
             node_timings: Vec::new(),
             rows_without_prediction: BTreeMap::new(),
+            unpredicted: Default::default(),
             mixed_columns: BTreeMap::new(),
             request_order: Vec::new(),
             residual_gates: BTreeMap::new(),
@@ -965,6 +968,7 @@ impl RunContext {
             &reports,
             selection_metric,
             ScoreMetrics::Typed(&self.training_score_kinds),
+            &|node| self.unpredicted.is_partial(node),
         )?;
         let mut blocks = blocks.iter();
         if blocks.any(|block| has_failed_test_row(block, &self.rows_without_prediction)) {
@@ -1007,6 +1011,7 @@ impl RunContext {
             &self.score_collector,
             selection_metric,
             ScoreMetrics::Typed(&self.training_score_kinds),
+            &|node| self.unpredicted.is_partial(node),
         )?;
         let outcome = self.with_unit_scores(outcome)?;
         self.score_collector.extend(outcome.reports);
@@ -1082,7 +1087,8 @@ pub struct VariantSelection {
     /// values the scalar reports were computed from, exposed per sample — analogous to the additive
     /// OOF-average block surfacing; no leakage validator is relaxed.
     pub variant_validation_predictions: Vec<VariantValidationPredictions>,
-    /// The variants that are not ranked because an operator failed.
+    /// The variants that are not ranked: an operator failed, or they have a score for fewer rows
+    /// than another one.
     pub failed: FailedVariants,
     /// Every variant of the comparison.
     pub variant_records: Vec<VariantRecord>,
@@ -1596,6 +1602,8 @@ pub(crate) struct Comparison {
     records: Vec<VariantRecord>,
     variants: Vec<FailedVariant>,
     descriptions: Vec<String>,
+    /// The scored variants that are not comparable with the others.
+    unranked: Vec<String>,
     first_error: Option<DagMlError>,
 }
 
@@ -1606,6 +1614,7 @@ impl Comparison {
             records: Vec::new(),
             variants: Vec::new(),
             descriptions: Vec::new(),
+            unranked: Vec::new(),
             first_error: None,
         }
     }
@@ -1656,6 +1665,21 @@ impl Comparison {
         Ok(result)
     }
 
+    /// Leave a scored variant out of the ranking, for `reason`.
+    pub(crate) fn leave_out(&mut self, variant: &VariantPlan, reason: String) {
+        let mut records = self.records.iter_mut();
+        if let Some(record) = records.find(|record| record.variant_id == variant.variant_id) {
+            record.status = VariantStatus::Failed;
+            let description = format!("{} has {reason}", describe(&record.choices));
+            self.unranked.push(description);
+        }
+        self.variants.push(FailedVariant {
+            variant_id: variant.variant_id.clone(),
+            choices: variant.choices.clone(),
+            error: format!("not ranked: {reason}"),
+        });
+    }
+
     /// End the ranking. Without a scored variant the first error is the result:
     /// the caller would refit a variant that nobody chose.
     pub(crate) fn close(self, scored: usize) -> Result<(FailedVariants, Vec<VariantRecord>)> {
@@ -1663,7 +1687,11 @@ impl Comparison {
             return Err(error);
         }
         let total = self.variants.len() + scored;
-        let warning = failure_warning("variant", &self.descriptions, total, scored);
+        let failures = failure_warning("variant", &self.descriptions, total, scored);
+        let unranked = (!self.unranked.is_empty())
+            .then(|| format!("Not ranked: {}", self.unranked.join("; ")));
+        let warning = [failures, unranked].into_iter().flatten();
+        let warning = warning.reduce(|all, one| format!("{all} {one}"));
         let failed = FailedVariants {
             variants: self.variants,
             warning,

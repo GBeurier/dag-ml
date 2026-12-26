@@ -2,6 +2,23 @@
 
 ## [0.13.0] - Unreleased
 
+### A final model for each written model
+
+`execute_ranked_training` refits the best variant of each final model that the recipe writes: one
+after the other, in the branches of a branch without a merge, or in each source. The variants of
+a choice stay candidates: the best one is refitted, or the `top_k` best pipelines of the recipe.
+The other models come as `RankedTraining`, with their rank. The validation rows still choose the
+first one. Before, only the best model of the recipe was refitted.
+
+### A group without a training row in a fold
+
+A recipe with one model for each group was refused when a fold had validation rows of a group and
+no training row of it. The fold now leaves these rows out: the other rows give the scores, and
+the final model of the group learns from its rows. A warning gives the number of rows that no
+fold predicts, and `UNPREDICTED_ROWS` in the diagnostics of the outcome repeats it. In a choice,
+a pipeline scored on fewer rows than another one is not ranked, and a warning names it. A
+recipe whose folds predict no row at all, or whose group model has `finetune_params`, is refused.
+
 ### A model on each source
 
 A branch by source with a model at the end of each list, without a merge or with `merge: auto`,

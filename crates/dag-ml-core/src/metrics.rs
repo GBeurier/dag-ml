@@ -2029,6 +2029,7 @@ pub fn cross_fold_test_reports(
         validation_reports,
         selection_metric,
         crate::runtime::ScoreMetrics::Requested(metrics),
+        &|_| false,
     )
 }
 
@@ -2052,9 +2053,13 @@ pub fn cross_fold_train_reports(
         validation_reports,
         selection_metric,
         crate::runtime::ScoreMetrics::Requested(metrics),
+        &|_| false,
     )
 }
 
+/// `partial` says which nodes have folds that do not predict every test row: the row then has
+/// the average of the folds that predict it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn cross_fold_ensemble_reports(
     partition: PredictionPartition,
     prediction_blocks: &[PredictionBlock],
@@ -2063,6 +2068,7 @@ pub(crate) fn cross_fold_ensemble_reports(
     validation_reports: &[RegressionMetricReport],
     selection_metric: RegressionMetricKind,
     scoring: crate::runtime::ScoreMetrics<'_>,
+    partial: &dyn Fn(&NodeId) -> bool,
 ) -> Result<CrossFoldValidation> {
     let test = partition == PredictionPartition::Test;
     let scope = if test { "test" } else { "train" };
@@ -2098,7 +2104,8 @@ pub(crate) fn cross_fold_ensemble_reports(
                     "producer `{producer}` has duplicate {scope} fold `{fold}`"
                 )));
             }
-            if test && block.sample_ids.iter().cloned().collect::<BTreeSet<_>>() != expected {
+            let whole = test && !partial(&producer);
+            if whole && block.sample_ids.iter().cloned().collect::<BTreeSet<_>>() != expected {
                 return Err(DagMlError::OofValidation(format!(
                     "producer `{producer}` has inconsistent test sample identities across CV folds"
                 )));
@@ -3311,6 +3318,7 @@ mod tests {
                     &[],
                     RegressionMetricKind::Accuracy,
                     scoring,
+                    &|_| false,
                 )
             }
             .unwrap();

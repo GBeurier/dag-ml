@@ -1506,12 +1506,23 @@ pub trait RuntimeTunerSession {
     /// against the explicit HPO context before exposing it to training.
     fn checkpoint(&self) -> Result<crate::hpo::HpoCheckpointArtifact>;
 }
+#[derive(Default)]
 pub(crate) struct CollectedInputs {
     pub(crate) handles: BTreeMap<String, HandleRef>,
     pub(crate) data_views: BTreeMap<String, DataProviderViewSpec>,
     pub(crate) data_view_receipts: BTreeMap<String, DataViewReceipt>,
     pub(crate) prediction_inputs: BTreeMap<String, PredictionInputSpec>,
     pub(crate) skip_node: bool,
+}
+
+impl CollectedInputs {
+    /// The node does not run in this scope.
+    pub(crate) fn skipped() -> Self {
+        Self {
+            skip_node: true,
+            ..Self::default()
+        }
+    }
 }
 
 pub(crate) fn data_view_key(input_name: &str) -> String {
