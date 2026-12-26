@@ -333,21 +333,15 @@ pub(crate) fn global_oof_aggregation_specs(
         }
         policy.validate()?;
         let mut relations = coordinator_relations_for_node(node_plan, &resources)?;
-        if relations.is_none() && policy.grouping_key.is_some() {
-            for edge in plan
-                .graph_plan
-                .graph
-                .edges
-                .iter()
-                .filter(|edge| edge.target.node_id == *node_id)
-            {
-                if let Some(source) = plan.node_plans.get(&edge.source.node_id) {
-                    relations = coordinator_relations_for_node(source, &resources)?;
-                    if relations.is_some() {
-                        break;
-                    }
-                }
+        let before = match policy.grouping_key {
+            Some(_) => nodes_before(plan, node_id),
+            None => Vec::new(),
+        };
+        for source in &before {
+            if relations.is_some() {
+                break;
             }
+            relations = coordinator_relations_for_node(source, &resources)?;
         }
         let mut relations = relations.ok_or_else(|| {
             DagMlError::RuntimeValidation(format!(
@@ -370,16 +364,7 @@ pub(crate) fn global_oof_aggregation_specs(
             }
         }
         if let Some(units) = experimental_units(plan)? {
-            let mut source_plans = vec![node_plan];
-            source_plans.extend(
-                plan.graph_plan
-                    .graph
-                    .edges
-                    .iter()
-                    .filter(|edge| edge.target.node_id == *node_id)
-                    .filter_map(|edge| plan.node_plans.get(&edge.source.node_id)),
-            );
-            for source in source_plans {
+            for source in std::iter::once(node_plan).chain(before) {
                 for binding in &source.data_bindings {
                     if let Some(cohort) = data_provider.cv_test_cohort(binding)? {
                         units.validate_test_cohort(&cohort)?;
@@ -403,6 +388,26 @@ pub(crate) fn global_oof_aggregation_specs(
         );
     }
     Ok(specs)
+}
+
+/// The nodes that a node reads, near ones first: a step that reads the data can come several
+/// steps before the model.
+fn nodes_before<'a>(plan: &'a ExecutionPlan, node_id: &NodeId) -> Vec<&'a NodePlan> {
+    let mut before = Vec::<&NodePlan>::new();
+    let mut read = vec![node_id];
+    let edges = &plan.graph_plan.graph.edges;
+    let mut next = 0;
+    while let Some(node) = read.get(next).copied() {
+        for edge in edges.iter().filter(|edge| edge.target.node_id == *node) {
+            let source = &edge.source.node_id;
+            if !read.contains(&source) {
+                read.push(source);
+                before.extend(plan.node_plans.get(source));
+            }
+        }
+        next += 1;
+    }
+    before
 }
 
 /// Add target/group OOF reports after the normal sample-level OOF average has been reassembled.
