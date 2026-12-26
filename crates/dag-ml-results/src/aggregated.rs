@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dag_ml_core::{
-    aggregate_prediction_groups, score_regression_prediction_block, PredictionBlock,
+    aggregate_prediction_groups, score_regression_prediction_block, FoldSet, PredictionBlock,
     PredictionLevel, PredictionUnitId, RegressionMetricKind, RegressionTargetBlock, SampleId,
 };
 use serde::{Deserialize, Serialize};
@@ -119,6 +119,46 @@ impl NativeResultsView {
 }
 
 impl AggregationUnits {
+    /// What to tell when rows of one unit are on both sides of a split: its score is then too
+    /// good, because the model learned from other rows of the unit.
+    pub fn notices<'a>(
+        &self,
+        folds: Option<&FoldSet>,
+        tested: impl IntoIterator<Item = &'a SampleId>,
+    ) -> Vec<String> {
+        let units = |ids: &mut dyn Iterator<Item = &SampleId>| -> BTreeSet<&String> {
+            ids.filter_map(|id| self.unit_by_sample.get(id.as_str()))
+                .collect()
+        };
+        let by = &self.by;
+        let mut found = Vec::new();
+        let mut trained = BTreeSet::new();
+        let (mut shared, mut validated) = (BTreeSet::new(), BTreeSet::new());
+        for fold in folds.iter().flat_map(|folds| &folds.folds) {
+            let train = units(&mut fold.train_sample_ids.iter());
+            let validation = units(&mut fold.validation_sample_ids.iter());
+            shared.extend(validation.intersection(&train).copied());
+            validated.extend(validation);
+            trained.extend(train);
+        }
+        if !shared.is_empty() {
+            found.push(format!(
+                "{} of {} units of `{by}` have rows in the training and in the validation rows of a fold, so their validation scores are too good; `group_by` in the split keeps the rows of a unit together",
+                shared.len(),
+                validated.len()
+            ));
+        }
+        let tested = units(&mut tested.into_iter());
+        let shared = tested.intersection(&trained).count();
+        if shared > 0 {
+            found.push(format!(
+                "{shared} of {} units of `{by}` have rows in the training and in the test rows, so their test scores are too good",
+                tested.len()
+            ));
+        }
+        found
+    }
+
     fn row(&self, row: &NativePredictionRow) -> Result<NativePredictionRow> {
         let invalid = |error| validation(format!("aggregation by `{}`: {error}", self.by));
         if row.y_true_mask.is_some() {
@@ -346,6 +386,25 @@ mod tests {
             method,
             exclude_outliers,
         }
+    }
+
+    #[test]
+    fn a_unit_on_both_sides_of_a_split_is_told() {
+        let units = units(RowReduction::Mean, false);
+        let id = |id: &str| SampleId::new(id).unwrap();
+        let told = |train: [&str; 2], validation: [&str; 1], test: [&str; 2]| {
+            let folds = json!({"id": "f", "sample_ids": [], "partition_mode": "resampled", "folds": [
+                {"fold_id": "fold0", "train_sample_ids": train, "validation_sample_ids": validation}]});
+            let folds: FoldSet = serde_json::from_value(folds).unwrap();
+            units.notices(Some(&folds), &test.map(id))
+        };
+        assert!(told(["a0", "a1"], ["b0"], ["c0", "c1"]).is_empty());
+        let found = told(["a0", "a1"], ["a2"], ["a2", "b0"]);
+        assert!(found[0]
+            .starts_with("1 of 1 units of `leaf` have rows in the training and in the validation"));
+        assert!(found[1]
+            .starts_with("1 of 2 units of `leaf` have rows in the training and in the test"));
+        assert_eq!(found.len(), 2);
     }
 
     #[test]
