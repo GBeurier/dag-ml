@@ -7132,6 +7132,21 @@ fn a_search_on_held_out_rows_draws_them_as_scikit_learn() {
 }
 
 #[test]
+fn a_dictionary_with_other_keys_than_names_is_one_parameter() {
+    let step = r#"[{"model": {"class": "toy:ridge", "params": {"alpha": 1.0, "feature": 1}},
+        "finetune_params": {"sampler": "grid", "model_params": {"alpha": [0.1, 2.0]},
+            "train_params": {"weights": {"dict": [[0, 1], [1, 40]]}}}}]"#;
+    // The model has no such parameter, and the refusal names it without its keys.
+    let error = try_finetune(step, &three_folds(), &[], f64::INFINITY, &[], |_| {})
+        .err()
+        .unwrap();
+    assert!(
+        error.to_string().contains("`weights`: the model"),
+        "{error}"
+    );
+}
+
+#[test]
 fn the_trials_and_the_final_model_can_have_their_own_parameters() {
     let step = r#"[{"model": {"class": "toy:ridge", "params": {"alpha": 1.0, "feature": 1}},
         "refit_params": {"alpha": 30.0, "verbose": 1},

@@ -22,7 +22,11 @@ refused, because their scores do not compare. A split can stand between a tag an
 `{"branch": [["A"], ["B"]]}, {"model": M}, {"merge": "features"}, {"model": N}` runs `M` in
 each branch, as an output of its own, and `N` on the joined features. A choice can hold a
 model with `finetune_params` and a model without a search. A merge of classifiers ranks
-their models by `roc_auc`, `log_loss` or another metric of the class probabilities.
+their models by `roc_auc`, `log_loss` or another metric of the class probabilities. A row
+without a target is left out of these two scores.
+
+In `finetune_params`, a parameter `{"dict": [[0, 1], [1, 40]]}` is one value: a dictionary
+whose keys are not names, such as class weights.
 
 ### Rows of a training outcome
 

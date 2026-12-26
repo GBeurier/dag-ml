@@ -934,22 +934,27 @@ pub(crate) fn add_ranking_scores(
         let Some((class_labels, sample_ids, values)) = attested.or_else(signed) else {
             continue;
         };
-        let observed = result
-            .regression_targets
-            .iter()
-            .filter(|targets| {
-                targets.level == PredictionLevel::Sample && targets.validity_masks.is_none()
-            })
-            .flat_map(|targets| targets.unit_ids.iter().zip(&targets.values))
-            .filter_map(|(unit, row)| match (unit, row.as_slice()) {
-                (PredictionUnitId::Sample(sample), [label]) => Some((sample, *label)),
-                _ => None,
-            })
-            .collect::<BTreeMap<_, _>>();
+        // The label of each row, `None` where the target has no value.
+        let mut observed = BTreeMap::new();
+        for targets in &result.regression_targets {
+            if targets.level != PredictionLevel::Sample {
+                continue;
+            }
+            let masks = targets.validity_masks.as_ref();
+            for (index, (unit, row)) in targets.unit_ids.iter().zip(&targets.values).enumerate() {
+                if let (PredictionUnitId::Sample(sample), [label]) = (unit, row.as_slice()) {
+                    let known = masks.is_none_or(|masks| masks[index][0]);
+                    observed.insert(sample, known.then_some(*label));
+                }
+            }
+        }
         let rows = sample_ids
             .iter()
             .zip(values)
-            .map(|(sample, row)| Some((row.as_slice(), *observed.get(sample)?)))
+            .filter_map(|(sample, row)| match observed.get(sample) {
+                None => Some(None),
+                Some(label) => label.map(|label| Some((row.as_slice(), label))),
+            })
             .collect::<Option<Vec<_>>>()
             .unwrap_or_default();
         for metric in &metrics {
