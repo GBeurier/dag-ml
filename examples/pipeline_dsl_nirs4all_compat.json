@@ -2,10 +2,8 @@
   "id": "dsl-nirs4all-compat-smoke",
   "pipeline": [
     {
-      "_comment": "comments are accepted and ignored by the compatibility importer"
-    },
-    {
-      "sources": ["nir"]
+      "sources": ["nir"],
+      "_comment": "a remark beside a keyword changes nothing"
     },
     {
       "class": "sklearn.preprocessing.MinMaxScaler",

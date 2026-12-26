@@ -134,9 +134,26 @@ pub(crate) fn apply_refit_params(plan: &mut ExecutionPlan) -> Result<()> {
     Ok(())
 }
 
+/// The parameters of `node` in `fold` of the cross-validation, with those that its search chose.
+pub(crate) fn fold_params(
+    plan: &ExecutionPlan,
+    variant: &VariantId,
+    node: &NodePlan,
+    fold: Option<&FoldId>,
+    searches: &[crate::FoldSearch],
+) -> Result<BTreeMap<String, serde_json::Value>> {
+    let mut searches = searches.iter();
+    let search = searches.find(|one| fold == one.fold_id.as_ref() && node.node_id == one.node_id);
+    let written = cross_validation_params(plan, variant, node, search.is_some())?;
+    Ok(match search {
+        Some(search) => search.apply(&written),
+        None => written,
+    })
+}
+
 /// The parameters of `node` in the cross-validation of `variant`. The plan of a `searched` node
 /// has those that the search of the final model chose: a condition can leave some out in a fold.
-pub(crate) fn cross_validation_params(
+fn cross_validation_params(
     plan: &ExecutionPlan,
     variant: &VariantId,
     node: &NodePlan,

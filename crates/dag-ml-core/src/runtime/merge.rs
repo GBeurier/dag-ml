@@ -542,6 +542,29 @@ struct MergedPartition {
     regression_targets: Vec<RegressionTargetBlock>,
 }
 
+/// The mean has a fitted value for the rows that every model has one for.
+fn keep_common_rows(blocks: &mut [PredictionBlock], node_id: &NodeId) -> Result<()> {
+    let mut common = blocks.first().map_or_else(BTreeSet::new, |block| {
+        block.sample_ids.iter().cloned().collect::<BTreeSet<_>>()
+    });
+    for block in blocks.iter() {
+        let rows = block.sample_ids.iter().collect::<BTreeSet<_>>();
+        common.retain(|id| rows.contains(id));
+    }
+    if common.is_empty() {
+        return Err(DagMlError::RuntimeValidation(format!(
+            "the models of `{node_id}` have no training row in common, because each branch excludes rows"
+        )));
+    }
+    for block in blocks {
+        let rows = std::mem::take(&mut block.sample_ids).into_iter();
+        let rows = rows.zip(std::mem::take(&mut block.values));
+        let rows = rows.filter(|(id, _)| common.contains(id));
+        (block.sample_ids, block.values) = rows.unzip();
+    }
+    Ok(())
+}
+
 /// An explicit partition reads only the current invocation. Other
 /// profiles use the phase's off-fold store, as before.
 fn merge_off_fold_partition(
@@ -555,6 +578,15 @@ fn merge_off_fold_partition(
 ) -> Result<Option<MergedPartition>> {
     let variant_id = scope.variant_id.clone();
     let final_refit = scope.phase == Phase::Refit && current == Some(PredictionPartition::Final);
+    let fuses = matches!(
+        reduction,
+        MergeReduction::Fusion
+            | MergeReduction::FusionProbaMean
+            | MergeReduction::FusionProbaMeanLabel
+    );
+    // A model gives no fitted value to a row that its own branch excludes.
+    let mut nodes = plan.graph_plan.graph.nodes.iter();
+    let excludes = nodes.any(|node| node.kind == NodeKind::Exclude);
     let current_only = current.is_some();
     let expected_partition = current.unwrap_or_else(|| expected_off_fold_partition(scope.phase));
 
@@ -615,12 +647,8 @@ fn merge_off_fold_partition(
         let block = blocks[0];
         block.validate_content()?;
         if final_refit
-            && matches!(
-                reduction,
-                MergeReduction::Fusion
-                    | MergeReduction::FusionProbaMean
-                    | MergeReduction::FusionProbaMeanLabel
-            )
+            && fuses
+            && !excludes
             && branch_blocks.first().is_some_and(|first| {
                 first.sample_ids.iter().collect::<BTreeSet<_>>()
                     != block.sample_ids.iter().collect::<BTreeSet<_>>()
@@ -716,6 +744,10 @@ fn merge_off_fold_partition(
             }
             add_targets(&record.block)?;
         }
+    }
+
+    if final_refit && fuses && excludes {
+        keep_common_rows(&mut branch_blocks, &node_plan.node_id)?;
     }
 
     // No branch produced an off-fold block: nothing to reassemble (a modelless

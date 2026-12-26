@@ -1931,20 +1931,24 @@ pub(crate) fn rewrite_step_node_refs(
             }
         }
         PipelineDslStep::Merge(step) => {
+            rewrite_sources(&mut step.sources, node_map);
             rewrite_source_ports(&step.id, &mut step.source_ports, node_map, "merge")?;
             rewrite_merge_selectors(&mut step.selectors, node_map);
         }
         PipelineDslStep::MergeModel(step) => {
-            for source in &mut step.sources {
-                if let Some(mapped) = node_map.get(source) {
-                    *source = mapped.clone();
-                }
-            }
+            rewrite_sources(&mut step.sources, node_map);
             rewrite_source_ports(&step.id, &mut step.source_ports, node_map, "merge_model")?;
             rewrite_merge_selectors(&mut step.selectors, node_map);
         }
     }
     Ok(())
+}
+fn rewrite_sources(sources: &mut [NodeId], node_map: &BTreeMap<NodeId, NodeId>) {
+    for source in sources {
+        if let Some(mapped) = node_map.get(source) {
+            *source = mapped.clone();
+        }
+    }
 }
 fn rewrite_source_ports(
     step_id: &NodeId,

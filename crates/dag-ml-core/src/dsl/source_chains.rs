@@ -20,7 +20,11 @@ pub const DSL_VIEWS_METADATA_KEY: &str = "dsl_views";
 /// inputs and their columns. Absent: the join puts the columns side by side.
 pub const DSL_STACK_METADATA_KEY: &str = "dsl_stack";
 
-const NO_MERGE: &str = "a branch by source needs {\"merge\": \"concat\"} just after it, then one model for all sources. For one model on each source, end each list with a model, and write {\"merge\": \"mean\"}, or {\"merge\": \"predictions\"} and one more model";
+/// The branch by source that holds one model for each source, which are all candidates.
+const SOURCE_MODELS_METADATA_KEY: &str = "dsl_source_models";
+
+const NO_MERGE: &str = "a branch by source without a model needs {\"merge\": \"concat\"} just after it, then one model for all sources. For one model on each source, end each list with a model";
+const AFTER_MODELS: &str = "each source has its model, so this merge joins their features for no step of theirs; end the recipe here, or write {\"merge\": \"mean\"}, or {\"merge\": \"predictions\"} and one more model";
 const MODELS: &str =
     "a branch by source has a model in some of its lists; end every list with a model, or none";
 const PLAIN_MERGE: &str = "the merge after a branch by source joins every source and nothing else; write {\"merge\": \"concat\"}";
@@ -143,8 +147,16 @@ impl<'a> SourceChains<'a> {
                     if branch.mode == PipelineDslBranchMode::BySource =>
                 {
                     let chains = self.chains(branch, alone, &path)?;
+                    let ends = steps.len() < 2;
                     let next = steps.peek().map(|(_, next)| next);
-                    if self.branch_by_source(branch, alone, chains, next, &mut out, &path)? {
+                    if self.branch_by_source(
+                        branch,
+                        alone,
+                        chains,
+                        (next, ends),
+                        &mut out,
+                        &path,
+                    )? {
                         steps.next();
                     }
                     alone.clear();
@@ -370,13 +382,15 @@ impl<'a> SourceChains<'a> {
     }
 
     /// Write a branch by source as joins of X steps, or as a plain branch when each source
-    /// has its model. True when the merge `next` is part of it.
+    /// has its model. Without a merge of their predictions these models are candidates, as in a
+    /// plain branch. `next` is the step after it, and whether nothing follows that one. True
+    /// when the merge `next` is part of the branch.
     fn branch_by_source(
         &self,
         branch: &PipelineDslBranchStep,
         alone: &[Stream],
         chains: Vec<SourceList>,
-        next: Option<&PipelineDslStep>,
+        (next, ends): (Option<&PipelineDslStep>, bool),
         out: &mut Vec<PipelineDslStep>,
         path: &str,
     ) -> Result<bool> {
@@ -387,19 +401,30 @@ impl<'a> SourceChains<'a> {
             if models < chains.len() {
                 return refused(MODELS);
             }
-            match next {
-                Some(PipelineDslStep::MergeModel(_)) => {}
+            // A merge of the features after these models has nothing to give when it ends the
+            // recipe.
+            let (alternatives, merged) = match next {
+                Some(PipelineDslStep::MergeModel(_)) => (false, false),
                 Some(PipelineDslStep::Merge(merge))
-                    if merge.output_as == PipelineDslMergeOutput::Predictions
-                        || !joins_features(merge) => {}
-                _ => return refused(NO_MERGE),
-            }
-            if let ([_], Some(PipelineDslStep::Merge(merge))) = (chains.as_slice(), next) {
-                // The mean of the only model is this model.
-                if merge.merge_mode == "fusion" {
-                    out.extend(chains.into_iter().flat_map(|(_, steps)| steps));
-                    return Ok(true);
+                    if joins_features(merge)
+                        && merge.output_as != PipelineDslMergeOutput::Predictions =>
+                {
+                    let read = self.source_merge(merge, path)?;
+                    if !ends || read.chosen.is_some() || read.stack.is_some() {
+                        return refused(AFTER_MODELS);
+                    }
+                    (true, true)
                 }
+                // The mean of the only model is this model.
+                Some(PipelineDslStep::Merge(merge)) => {
+                    (false, chains.len() == 1 && merge.merge_mode == "fusion")
+                }
+                _ => (true, false),
+            };
+            if self.names.len() == 1 && (alternatives || merged) {
+                let steps = chains.into_iter().flat_map(|(_, steps)| steps);
+                out.extend(self.steps(steps.collect(), &mut alone.to_vec(), path)?);
+                return Ok(merged);
             }
             let mut branches = Vec::with_capacity(chains.len());
             for (source, mut steps) in chains {
@@ -425,13 +450,17 @@ impl<'a> SourceChains<'a> {
                     steps,
                 });
             }
+            let mut metadata = branch.metadata.clone();
+            if alternatives {
+                metadata.insert(SOURCE_MODELS_METADATA_KEY.into(), true.into());
+            }
             out.push(PipelineDslStep::Branch(PipelineDslBranchStep {
                 mode: PipelineDslBranchMode::Duplication,
                 selector: None,
-                metadata: branch.metadata.clone(),
+                metadata,
                 branches,
             }));
-            return Ok(false);
+            return Ok(merged);
         }
         let Some(PipelineDslStep::Merge(merge)) = next.filter(|next| match next {
             PipelineDslStep::Merge(merge) => joins_features(merge),
@@ -721,6 +750,44 @@ pub(super) fn own_source(
     let found = sources.iter().enumerate().filter(|(_, name)| own(name));
     let (index, _) = found.max_by_key(|(_, name)| name.len())?;
     Some((index, sources.len()))
+}
+
+/// The steps of a final model of one source, without the names of the nodes. Two pipelines
+/// that differ in the choices of another source have the same ones: they are one candidate.
+/// None when the model is not one of [`SOURCE_MODELS_METADATA_KEY`].
+pub(super) fn steps_of_one_source(steps: &[PipelineDslStep]) -> Result<Option<String>> {
+    let by_source = steps.iter().any(|step| match step {
+        PipelineDslStep::Branch(step) => step.metadata.contains_key(SOURCE_MODELS_METADATA_KEY),
+        _ => false,
+    });
+    if !by_source {
+        return Ok(None);
+    }
+    let mut ids = BTreeMap::new();
+    rewrite_branch_step_ids(&mut steps.to_vec(), "", &mut ids)?;
+    let ids = ids.keys().map(NodeId::as_str).collect::<BTreeSet<_>>();
+    fn number(value: &mut serde_json::Value, ids: &BTreeSet<&str>, seen: &mut Vec<String>) {
+        match value {
+            serde_json::Value::String(text) if ids.contains(text.as_str()) => {
+                let known = seen.iter().position(|id| id == text);
+                let at = known.unwrap_or(seen.len());
+                if known.is_none() {
+                    seen.push(std::mem::take(text));
+                }
+                *value = serde_json::json!({ "node": at });
+            }
+            serde_json::Value::Array(items) => {
+                items.iter_mut().for_each(|item| number(item, ids, seen));
+            }
+            serde_json::Value::Object(fields) => {
+                fields.values_mut().for_each(|item| number(item, ids, seen));
+            }
+            _ => {}
+        }
+    }
+    let mut value = serde_json::to_value(steps)?;
+    number(&mut value, &ids, &mut Vec::new());
+    Ok(Some(value.to_string()))
 }
 
 impl Chain {

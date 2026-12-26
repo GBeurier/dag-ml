@@ -20,15 +20,12 @@ pub(crate) fn resolve_step_minimal_aliases(
                     resolve_step_minimal_aliases(child, registry)?;
                 }
                 // A minimal alias may resolve to a different role than the
-                // initial heuristic. An implicit shared model may only follow
-                // transforms, even after controller discovery.
+                // initial heuristic. An implicit shared model follows no other
+                // model, even after controller discovery.
                 if let Some((last, prefix)) = branch.steps.split_last() {
                     if let Some((kind, operator)) = operator_step_node_kind(last) {
                         if operator.metadata.contains_key("dsl_shared_model_path")
-                            && (kind != NodeKind::Model
-                                || !prefix
-                                    .iter()
-                                    .all(|step| matches!(step, PipelineDslStep::Transform(_))))
+                            && (kind != NodeKind::Model || !gives_features(prefix))
                         {
                             return Err(DagMlError::GraphValidation(format!(
                                 "controller roles for branch `{}` require an explicit terminal model",

@@ -507,10 +507,11 @@ fn is_transform_chain(steps: &[PipelineDslStep]) -> bool {
     !steps.is_empty() && steps.iter().all(is_transform)
 }
 
-/// Transforms or none, then one model.
+/// Transforms of the features or of the target, or none, then one model.
 fn is_model_chain(steps: &[PipelineDslStep]) -> bool {
-    matches!(steps.split_last(), Some((PipelineDslStep::Model(_), before))
-        if before.is_empty() || is_transform_chain(before))
+    use PipelineDslStep::{ConcatTransform, Model, Transform, YTransform};
+    let prepares = |step: &_| matches!(step, Transform(_) | ConcatTransform(_) | YTransform(_));
+    matches!(steps.split_last(), Some((Model(_), before)) if before.iter().all(prepares))
 }
 
 /// The options of a branch by filter or by tag. Only `by_tag` reads the tag step
@@ -546,8 +547,8 @@ fn source_branch(value: &serde_json::Value) -> Option<&Object> {
 fn joins_rows(step: &serde_json::Value) -> bool {
     step.as_object()
         .is_some_and(|step| refuse_unread_keys(step, &["merge"], "", "merge").is_ok())
-        && (step["merge"] == true
-            || matches!(step["merge"].as_str(), Some("features" | "concat" | "auto")))
+        && (is_auto_merge(&step["merge"])
+            || matches!(step["merge"].as_str(), Some("features" | "concat")))
 }
 
 fn is_split(value: &serde_json::Value) -> bool {
