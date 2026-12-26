@@ -2365,7 +2365,7 @@ fn stacks_that_cannot_run_are_refused() {
     facts.task = TrainingTask::Classification;
     let error = declared(STACK, &facts).unwrap_err().to_string();
     assert!(
-        error.contains("a stack of classifiers needs the class of each training row"),
+        error.contains("a stack of classifiers learns one target, with the class of each"),
         "{error}"
     );
     facts.sample_classes.insert(sample(0), "low".into());
@@ -2622,6 +2622,20 @@ fn a_final_model_learns_from_features_beside_the_predictions() {
             table
         });
         assert_same_oof(&run.oof(0), &expected);
+    }
+}
+
+#[test]
+fn a_model_in_each_branch_leaves_the_features_to_their_merge() {
+    for models in [
+        r#"{"branch": [["toy:scale"], ["toy:scale", "toy:scale"]]}, {"model": "toy:ridge"}"#,
+        r#"{"branch": [["toy:scale", {"model": "toy:ridge"}], ["toy:scale", "toy:scale", {"model": "toy:ridge"}]]}"#,
+    ] {
+        let dsl = format!(r#"[{models}, {{"merge": "features"}}, {{"model": "toy:ridge"}}]"#);
+        let run = train(compile_sites(&dsl, &facts()).unwrap(), &facts());
+        let models = run.request.graph.nodes.iter();
+        let models = models.filter(|node| node.kind == NodeKind::Model);
+        assert_eq!(models.count(), 3, "{dsl}");
     }
 }
 
@@ -3011,6 +3025,23 @@ fn a_final_classifier_learns_from_probabilities_of_rows_that_its_branches_did_no
         6,
         "one column each"
     );
+}
+
+#[test]
+fn a_merge_of_classifiers_ranks_them_by_a_metric_of_their_probabilities() {
+    let ridge = |feature: usize| json!({"model": {"class": "toy:ridge", "params": {"feature": feature, "alpha": 0.5}}});
+    let facts = classified(&PAIRS, TWO_CLASSES);
+    for (written, metric) in [("auc", "roc_auc"), ("log_loss", "log_loss")] {
+        let best = json!({"branch": 0, "select": "best", "metric": written});
+        let dsl = json!([
+            {"branch": [[ridge(0), ridge(1)], [ridge(1)]]},
+            {"merge": {"predictions": [best, {"branch": 1}]}},
+            {"model": {"class": "toy:stack_mean", "params": {"column": 0}}}
+        ]);
+        let request = declared(&dsl.to_string(), &facts).unwrap();
+        let text = serde_json::to_string(&request.graph).unwrap();
+        assert!(text.contains(&format!(r#""metric":"{metric}""#)), "{text}");
+    }
 }
 
 #[test]
@@ -3491,7 +3522,7 @@ fn unrepresentable_recipes_are_refused_with_their_location() {
         (
             format!(r#"[{{"split": "toy:blocks", "block": {{"_or_": [1, 2]}}}}, {ridge}]"#),
             "survivor[1]",
-            "generation",
+            "split",
         ),
         // The split controller would not see the scaled rows.
         (
@@ -4937,8 +4968,10 @@ fn a_branch_by_metadata_that_cannot_place_every_row_is_refused() {
         5 => drop(record.metadata.remove("site")),
         _ => {}
     });
-    let error = compile_sites(&row_recipe(&list, merge), &facts).unwrap_err();
-    let expected = "`site`: 2 row(s) have no value, first `s2`, `s5`";
+    compile_sites(&row_recipe(&list, merge), &facts).unwrap();
+    let named = r#"{"A 1": ["toy:scale"], "B": ["toy:scale"], "Lot é": ["toy:scale"]}"#;
+    let error = compile_sites(&row_recipe(&by_site(named), merge), &facts).unwrap_err();
+    let expected = "2 training row(s) have no value, and no name of the branch";
     assert!(error.to_string().contains(expected), "{error}");
 
     // The held-out rows make no branch.
@@ -6437,6 +6470,24 @@ fn each_fold_and_the_final_model_have_the_winner_of_their_own_search() {
         .params
         .insert("alpha".into(), json!(7.0));
     assert!(other.validate().is_err());
+}
+
+#[test]
+fn a_choice_holds_a_model_with_a_search_and_a_model_without_one() {
+    let dsl = format!(
+        r#"[{{"_or_": [{{"model": {{"class": "toy:ridge", "params": {{"alpha": 1.0}}}}, {}}}, {{"model": "toy:ridge", "params": {{"alpha": 0.5}}}}]}}]"#,
+        finetune(&ALPHAS, "")
+    );
+    let run = try_finetune(&dsl, &three_folds(), &ALPHAS, f64::INFINITY, &[], |_| {}).unwrap();
+    assert_eq!(run.outcome.effective_plan.variants.len(), 2);
+    // The fits of the plain model: one for each fold.
+    let plain = |fit: &&(Phase, _, Option<FoldId>, Vec<_>)| {
+        fit.2
+            .as_ref()
+            .is_some_and(|fold| !fold.as_str().contains(".inner."))
+    };
+    let fits = run.lab.fits.lock().unwrap();
+    assert_eq!(fits.iter().filter(plain).count(), 6);
 }
 
 #[test]

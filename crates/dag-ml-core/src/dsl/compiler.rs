@@ -68,7 +68,13 @@ fn parse_dsl_json(data: &[u8], lowerer: CompatDslLowerer) -> Result<PipelineDslS
             let value = serde_json::from_slice::<serde_json::Value>(data).map_err(|error| {
                 DagMlError::GraphValidation(format!("failed to parse pipeline DSL JSON: {error}"))
             })?;
-            lowerer.lower_root(&value).map_err(|compat_error| {
+            let steps = value["steps"].as_array().into_iter().flatten();
+            let canonical = steps.into_iter().any(|step| step.get("kind").is_some());
+            let lowered = lowerer.lower_root(&value);
+            if !canonical {
+                return lowered;
+            }
+            lowered.map_err(|compat_error| {
                 compat_parse_error(compat_error, || {
                     format!("canonical PipelineDslSpec ({strict_error})")
                 })
@@ -323,7 +329,7 @@ pub(crate) fn validate_pipeline_dsl(spec: &PipelineDslSpec) -> Result<()> {
     }
     if spec.steps.is_empty() {
         return Err(DagMlError::GraphValidation(
-            "pipeline DSL must contain at least one step".to_string(),
+            "the pipeline is empty: write at least a model step, {\"model\": ...}".to_string(),
         ));
     }
     Ok(())

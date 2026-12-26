@@ -1611,3 +1611,53 @@ fn concat_transform_reads_its_long_form_and_a_single_operator() {
         assert!(step.branches.iter().all(|branch| branch.steps.len() == 1));
     }
 }
+
+#[test]
+fn a_split_can_stand_between_a_tag_and_its_branch() {
+    let recipe = |filter: serde_json::Value| {
+        let steps = serde_json::json!([
+            {"tag": filter},
+            {"split": "sklearn.model_selection.KFold"},
+            {"branch": {"by_tag": "flag", "steps": {"false": ["lib.A"], "true": ["lib.B"]}}},
+            {"merge": "concat"},
+            {"model": "lib.M"}
+        ]);
+        parse_pipeline_dsl_json(steps.to_string().as_bytes())
+    };
+    let filter = |name: &str| serde_json::json!({"class": "lib.F", "params": {"tag_name": name}});
+    let spec = recipe(filter("flag")).unwrap();
+    assert!(spec.split_invocation.is_some());
+    assert!(matches!(spec.steps[0], PipelineDslStep::Tag(_)));
+    assert!(matches!(spec.steps[1], PipelineDslStep::Branch(_)));
+    let refused = recipe(filter("other")).unwrap_err().to_string();
+    assert!(
+        refused.contains("by_tag needs the step of its tag"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_step_without_a_keyword_names_its_keys_and_the_keywords() {
+    for (step, named) in [
+        (
+            serde_json::json!({"preprocesing": "lib.A"}),
+            "`preprocesing`",
+        ),
+        (serde_json::json!({"name": "scaling"}), "`name`"),
+    ] {
+        let steps = serde_json::json!([step, {"model": "lib.M"}]);
+        let refused = parse_pipeline_dsl_json(steps.to_string().as_bytes());
+        let refused = refused.unwrap_err().to_string();
+        let start = format!("unknown step keyword {named} at pipeline[0]");
+        assert!(refused.contains(&start), "{refused}");
+        assert!(refused.contains("`y_processing`"), "{refused}");
+        assert!(!refused.contains("missing field"), "{refused}");
+    }
+}
+
+#[test]
+fn a_list_under_preprocessing_is_a_chain_of_steps() {
+    let ridge = json!({"model": "Ridge"});
+    let named = parse(json!([{"preprocessing": ["SNV", "MSC"]}, ridge])).unwrap();
+    assert_eq!(named, parse(json!([["SNV", "MSC"], ridge])).unwrap());
+}

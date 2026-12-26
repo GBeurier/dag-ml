@@ -356,30 +356,43 @@ pub(crate) fn refuse_unplaced_rows(
 ) -> Result<()> {
     let records = envelope.predict_cohort.iter();
     for record in records.flat_map(|cohort| &cohort.relations.records) {
-        let value = record.metadata.get(key);
-        if !value.is_some_and(|value| groups.contains(value)) {
+        let value = record.metadata.get(key).unwrap_or(&serde_json::Value::Null);
+        if !groups.contains(value) {
             return Err(DagMlError::GraphValidation(format!(
                 "no training partition for prediction sample `{}` on metadata key `{key}`: its value is {}, the training rows have {}",
                 record.sample_id,
-                value.unwrap_or(&serde_json::Value::Null),
+                value,
                 serde_json::Value::from(groups)
             )));
         }
     }
     Ok(())
 }
-/// The sorted distinct values of a metadata column. Every training row has one.
+/// The text of a metadata cell, which a recipe writes to name a group: `3` for the number 3.
+/// A cell without a value has none.
+pub trait CellText {
+    fn cell_text(&self) -> Option<String>;
+}
+
+impl CellText for serde_json::Value {
+    fn cell_text(&self) -> Option<String> {
+        match self {
+            Self::Null => None,
+            Self::String(text) => Some(text.clone()),
+            other => Some(other.to_string()),
+        }
+    }
+}
+
+/// The sorted distinct values of a metadata column. The training rows without a value are
+/// one group, whose value is null.
 pub(crate) fn metadata_groups(
     key: &str,
     relations: &crate::relation::SampleRelationSet,
 ) -> Result<Vec<serde_json::Value>> {
     let mut values = Vec::with_capacity(relations.records.len());
-    let mut missing = Vec::new();
     for record in &relations.records {
-        match record.metadata.get(key) {
-            Some(value) if !value.is_null() => values.push(value.clone()),
-            _ => missing.push(record.sample_id.as_str()),
-        }
+        values.push(record.metadata.get(key).cloned().unwrap_or_default());
     }
     let has_key = |record: &crate::relation::SampleRelation| record.metadata.contains_key(key);
     if !relations.records.iter().any(has_key) {
@@ -407,18 +420,6 @@ pub(crate) fn metadata_groups(
         };
         return Err(DagMlError::GraphValidation(format!(
             "discovered no partition values: the training rows have no metadata column `{key}`; {has}"
-        )));
-    }
-    if !missing.is_empty() {
-        let shown = missing
-            .iter()
-            .take(10)
-            .copied()
-            .collect::<Vec<_>>()
-            .join("`, `");
-        return Err(DagMlError::GraphValidation(format!(
-            "missing training partition on metadata key `{key}`: {} row(s) have no value, first `{shown}`",
-            missing.len()
         )));
     }
     sort_dedup_json_values(&mut values);

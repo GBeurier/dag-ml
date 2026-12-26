@@ -15,6 +15,7 @@ use crate::runtime::{
     NESTED_STACKING_EXECUTION_V1, STACKING_ORIGINAL_FEATURES_METADATA_KEY as FEATURES,
     STACKING_REFIT_OOF_METADATA_KEY as REFIT_RULE, STACKING_REFIT_OUTER_OR_INNER_V1,
 };
+use crate::ValidationOperand;
 
 /// The campaign metadata with the class of each training sample.
 pub(super) const SAMPLE_CLASSES: &str = "sample_classes";
@@ -26,7 +27,7 @@ const AUGMENTATION: &str = "a stack with an augmentation of the training rows do
 const EXCLUDE: &str =
     "a row that is left out trains no model of a stack; put this step before the branch";
 const CLASSES: &str =
-    "a stack of classifiers needs the class of each training row in the facts of the data";
+    "a stack of classifiers learns one target, with the class of each training row in the facts of the data";
 const LABELS: &str = "a stack of classifiers reads class probabilities, because class numbers have no order; leave `proba: false` out";
 const NO_CLASSES: &str =
     "a regression has no class probabilities; leave `proba` out, and write `mean` for `proba_mean`";
@@ -444,9 +445,18 @@ fn complete_selector(
         } else {
             TrainingTask::Regression
         };
+        let named = selector.metric.as_deref();
+        let named = named.and_then(crate::metrics::describe_score_metric);
+        let of_probabilities = named.filter(|metric| {
+            classifies && metric.diagnostic_operand == Some(ValidationOperand::Probabilities)
+        });
         let metric = selector.metric.as_ref();
-        let metric = read_metric(path, "metric", metric, None, default_metric(task))?;
-        selector.metric = Some(metric.name().into());
+        selector.metric = Some(match of_probabilities {
+            Some(metric) => metric.canonical_name.into(),
+            None => read_metric(path, "metric", metric, None, default_metric(task))?
+                .name()
+                .into(),
+        });
     }
     Ok(())
 }

@@ -8,6 +8,7 @@
 use super::finetune::refuse_unsearchable_folds;
 use super::source_chains::SourceChains;
 use super::split_groups::GROUP_KEYS;
+use super::split_steps::{steps_before, write_split_steps};
 use super::training_finals::split_finals;
 use super::training_params::apply_train_params;
 use super::training_stack::{StackLowering, SAMPLE_CLASSES};
@@ -23,12 +24,12 @@ use crate::generation::template::{
     unmatched_constraint_members, OrderedTemplate, TemplatePage, TemplateSpec, TemplateValue,
     ORDERED_PYTHON_V1,
 };
-use crate::ids::{FoldId, SampleId};
+use crate::ids::{FoldId, GroupId, SampleId};
 use crate::metrics::RegressionMetricKind;
 use crate::observability::collect_compat_dsl_warnings;
 use crate::phase::Phase;
 use crate::policy::{AugmentationPolicy, SplitUnit};
-use crate::relation::SampleRelationSet;
+use crate::relation::{SampleRelation, SampleRelationSet};
 use crate::selection::{MetricObjective, TRAINING_TIE_BREAK_KEY, TRAINING_TIE_BREAK_ORDINAL};
 use crate::split::{alternating_folds, SplitFoldIndices, ALTERNATING_SPLIT_ID};
 use crate::training::{TrainingDataIdentity, TrainingRequest, TRAINING_REQUEST_SCHEMA_VERSION};
@@ -166,8 +167,8 @@ pub struct DslOperatorBinding<'a> {
     /// operator. The owner of the operator writes each value in the type of its
     /// parameter: some hosts write `8` for `8.0`, and the two are signed apart.
     pub searched: Vec<(&'a str, DslSearchedParameter<'a>)>,
-    /// Steps come before this split, which receives the raw input all the same. The owner
-    /// refuses an operator that reads the features.
+    /// The steps before this split are no single chain, so [`SPLIT_STEPS_PARAM`] does not hold
+    /// them. The owner refuses an operator that reads the features.
     pub split_after_steps: bool,
 }
 
@@ -180,7 +181,7 @@ pub enum DslSearchedParameter<'a> {
     Value(&'a mut serde_json::Value),
 }
 
-type AdmitOperator<'a> = dyn FnMut(DslOperatorBinding<'_>) -> Result<()> + 'a;
+pub(super) type AdmitOperator<'a> = dyn FnMut(DslOperatorBinding<'_>) -> Result<()> + 'a;
 
 impl DslTrainingRecipe {
     /// Strict JSON, decoded directly into ordered maps: the key order of a
@@ -478,7 +479,7 @@ pub fn compile_training_request(
         ));
     }
     let admit = &mut |operator: DslOperatorBinding<'_>| {
-        if operator.split_after_steps {
+        if operator.split_after_steps || operator.params.contains_key(SPLIT_STEPS_PARAM) {
             let detail = "the split receives the raw input; write it before every other step";
             return Err(refuse("dsl", "split", detail));
         }
@@ -780,9 +781,6 @@ fn admit_data(data: &TrainingDataFacts) -> Result<Vec<SampleId>> {
             "joined_sources must give two or more different names, or none",
         ));
     }
-    if data.task == TrainingTask::Classification && data.targets.len() != 1 {
-        return Err(invalid("classification needs exactly one target"));
-    }
     if ![0, data.declared_folds.len()].contains(&data.declared_fold_ids.len()) {
         return Err(invalid(format!(
             "{} declared folds have {} names",
@@ -902,7 +900,7 @@ fn refuse_choice_in_metadata_branch(value: &serde_json::Value, path: &str) -> Re
     }
 }
 
-fn expand(recipe: &DslTrainingRecipe) -> Result<TemplatePage> {
+pub(super) fn expand(recipe: &DslTrainingRecipe) -> Result<TemplatePage> {
     let template = recipe.template()?;
     if template.is_empty() {
         return Err(refuse(
@@ -1115,6 +1113,18 @@ fn lower_survivor(
         }
         if split.fold_set.is_none() {
             let operator = bind_split_controller(split, registry)?;
+            let before = match canonical {
+                true => Some(Vec::new()),
+                false => steps_before(&raw),
+            };
+            let split_after_steps = before.is_none();
+            write_split_steps(
+                before.unwrap_or_default(),
+                &mut split.params,
+                path,
+                registry,
+                admit,
+            )?;
             admit(DslOperatorBinding {
                 path: &format!("{path}.split"),
                 kind: NodeKind::Split,
@@ -1122,7 +1132,7 @@ fn lower_survivor(
                 params: &mut split.params,
                 augmentation_policy: None,
                 searched: Vec::new(),
-                split_after_steps: !canonical && !split_comes_first(&raw),
+                split_after_steps,
             })?;
         }
     }
@@ -1185,33 +1195,15 @@ fn lower_survivor(
     Ok(specs)
 }
 
-/// True when no step before the split produces a graph node.
-fn split_comes_first(raw: &serde_json::Value) -> bool {
-    let steps = raw
-        .get("pipeline")
-        .or_else(|| raw.get("steps"))
-        .unwrap_or(raw)
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    (1..=steps.len())
-        .filter_map(|length| {
-            lower_nirs4all_compat_pipeline_dsl(&serde_json::json!(steps[..length])).ok()
-        })
-        .find(|prefix| prefix.split_invocation.is_some())
-        // A split declared at the root is not attached to a step.
-        .is_none_or(|prefix| prefix.steps.is_empty())
-}
-
 /// The parts of an operator step that a controller owner reads or changes.
 pub(super) struct OperatorParts<'a> {
-    operator: &'a mut serde_json::Value,
+    pub(super) operator: &'a mut serde_json::Value,
     pub(super) params: &'a mut BTreeMap<String, serde_json::Value>,
     /// None for an operator inside another step, which no search can name.
     pub(super) metadata: Option<&'a mut BTreeMap<String, serde_json::Value>>,
     shape: Option<&'a PipelineDslShapePlan>,
     train: Option<&'a mut BTreeMap<String, serde_json::Value>>,
-    inferred: bool,
+    pub(super) inferred: bool,
 }
 
 /// Visit every operator in pipeline order, with its path and node kind.
@@ -1346,7 +1338,7 @@ fn registered_reference<'a>(registry: &ControllerRegistry, reference: &'a str) -
 /// Bind an operator to its controller reference. A registered namespaced
 /// reference `<namespace>:<id>` becomes a plain string, the only form that the
 /// registry resolves exactly, with its parameters and `<id>` on the node.
-fn bind_operator(
+pub(super) fn bind_operator(
     operator: &mut serde_json::Value,
     params: &mut BTreeMap<String, serde_json::Value>,
     kind_is_inferred: bool,
@@ -1518,10 +1510,24 @@ fn refuse_other_groups(
         let (columns, named): (Vec<_>, BTreeSet<_>) = groups.unzip();
         let present = metadata_groups(&columns[0], &data.relations)?;
         refuse_unplaced_rows(&columns[0], &present, &data.envelope)?;
-        let text = |value: &serde_json::Value| value.as_str().map(str::to_string);
-        let present = present.iter().filter_map(text).collect::<BTreeSet<_>>();
+        let of_groups = present.iter().map(CellText::cell_text);
+        let present = of_groups.collect::<BTreeSet<_>>();
+        if present.contains(&None) && !named.contains(&None) {
+            let records = data.relations.records.iter();
+            let empty = records.filter(|record| {
+                let value = record.metadata.get(&columns[0]);
+                value.is_none_or(serde_json::Value::is_null)
+            });
+            return Err(refuse(
+                &path,
+                &columns[0],
+                format!("{} training row(s) have no value, and no name of the branch stands for them; give one list of steps for all groups, or fill in the column", empty.count()),
+            ));
+        }
         if named != present {
-            let list = |a: &BTreeSet<String>, b| a.difference(b).cloned().collect::<Vec<_>>();
+            let list = |a: &BTreeSet<Option<String>>, b| {
+                a.difference(b).flatten().cloned().collect::<Vec<_>>()
+            };
             return Err(refuse(
                 &path,
                 &columns[0],
@@ -1554,9 +1560,11 @@ pub(crate) fn refuse_unfitted_groups(
         for model in crate::training::terminal_learners(graph, merge) {
             let node = graph.nodes.iter().find(|node| node.id.as_str() == model);
             let view = node.and_then(|node| node.metadata.get("dsl_branch_view_plan"));
-            let group = view.map(|view| &view["selector"]["metadata"][column]);
+            let group = view.map(|view| view["selector"]["metadata"][column].cell_text());
             let records = relations.records.iter();
-            let records = records.filter(|record| record.metadata.get(column) == group);
+            let value = |record: &SampleRelation| record.metadata.get(column)?.cell_text();
+            let of_group = |record| Some(value(record)) == group;
+            let records = records.filter(|record| of_group(record));
             let rows: BTreeSet<_> = records.map(|record| &record.sample_id).collect();
             let count = |ids: &[SampleId]| ids.iter().filter(|id| rows.contains(id)).count();
             let absent = folds
@@ -1576,7 +1584,7 @@ pub(crate) fn refuse_unfitted_groups(
             unfitted.push(format!(
                 "{} {verb} no training row for '{}' ({})",
                 absent.len(),
-                group.and_then(|group| group.as_str()).unwrap_or_default(),
+                group.flatten().unwrap_or_default(),
                 absent.join(", ")
             ));
         }
@@ -1806,11 +1814,18 @@ fn join_survivors(
             steps: std::mem::take(&mut survivor.steps),
         });
         match &joined {
+            Some(first) if first.split_invocation != survivor.split_invocation => {
+                return Err(refuse(
+                    &path,
+                    "split",
+                    "the choices give different folds, and scores on different validation rows do not compare: write the choice after the split, or one recipe for each choice",
+                ))
+            }
             Some(first) if first != &survivor => {
                 return Err(refuse(
                     &path,
                     "generation",
-                    "survivors differ outside their steps; the split, seed and policies cannot be generated",
+                    "survivors differ outside their steps; the seed and policies cannot be generated",
                 ))
             }
             Some(_) => {}
@@ -1935,6 +1950,39 @@ fn split_invocation(
     })
 }
 
+/// The declared folds must keep the rows of one sample or group together.
+fn refuse_separated_blocks(
+    folds: &[FoldAssignment],
+    blocks: &BTreeMap<SampleId, GroupId>,
+) -> Result<()> {
+    let of = |rows: &[SampleId]| {
+        let blocks = rows.iter().filter_map(|row| blocks.get(row));
+        blocks.collect::<BTreeSet<_>>()
+    };
+    let mut separated = BTreeSet::new();
+    for fold in folds {
+        let (train, validation) = (of(&fold.train_sample_ids), of(&fold.validation_sample_ids));
+        separated.extend(train.intersection(&validation).copied());
+    }
+    if separated.is_empty() {
+        return Ok(());
+    }
+    let names = separated.iter().take(5).map(|name| format!("`{name}`"));
+    let mut names = names.collect::<Vec<_>>().join(", ");
+    if separated.len() > 5 {
+        names += &format!(" and {} more", separated.len() - 5);
+    }
+    let all = blocks.values().collect::<BTreeSet<_>>().len();
+    Err(refuse(
+        "dsl",
+        "split",
+        format!(
+            "the declared folds leak {} of {all} samples or groups across train/validation: {names}. Declare folds that keep the rows of each one together, or use a splitter such as KFold, which does",
+            separated.len(),
+        ),
+    ))
+}
+
 fn declared_fold_set(
     sample_ids: &[SampleId],
     dependent: bool,
@@ -1977,6 +2025,7 @@ fn declared_fold_set(
     } else {
         BTreeMap::new()
     };
+    refuse_separated_blocks(&folds, &sample_groups)?;
     let mut visits = data
         .declared_folds
         .iter()

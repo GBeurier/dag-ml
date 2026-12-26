@@ -37,8 +37,17 @@ impl CompatDslLowerer {
         let tag = values[index]
             .as_object()
             .filter(|step| step.contains_key("tag") && !step.contains_key("kind"));
+        // A split changes no row, so it can stand between a tag and its branch.
+        let mut splits = Vec::new();
         let position = match tag {
-            Some(_) => next_step_index(values, index),
+            Some(_) => {
+                let mut next = next_step_index(values, index);
+                while let Some(at) = next.filter(|at| is_split(&values[*at])) {
+                    splits.push(at);
+                    next = next_step_index(values, at);
+                }
+                next
+            }
             None => Some(index),
         };
         let Some((position, branch)) =
@@ -65,8 +74,11 @@ impl CompatDslLowerer {
             (None, None) => None,
         };
         let tag = tag.ok_or_else(|| {
-            invalid("by_tag needs the step of its tag just before the branch, with one named filter: {\"tag\": {\"<name>\": <filter>}}")
+            invalid("by_tag needs the step of its tag before the branch, with one named filter: {\"tag\": {\"<name>\": <filter>}}. Only the split can stand between them")
         })?;
+        for at in splits {
+            self.consume_side_effect_step(&values[at], &format!("{path}[{at}]"), false)?;
+        }
         let merge = next_step_index(values, position)
             .filter(|next| joins_rows(&values[*next]))
             .ok_or_else(|| invalid("a branch by filter or by tag needs {\"merge\": \"features\"} or {\"merge\": \"concat\"} just after it"))?;
@@ -313,15 +325,18 @@ fn grouping_column(
     .then_some(column)
 }
 
-/// The metadata column and the text that one explicit branch selects.
+/// The metadata column and the value, as text, that one explicit branch selects. None is the
+/// group of the rows without a value.
 pub(crate) fn metadata_group(
     step: &PipelineDslBranchStep,
     branch: &PipelineDslBranch,
-) -> Option<(String, String)> {
+) -> Option<(String, Option<String>)> {
     let selector = branch_view_selector_by_metadata(step.selector.as_ref(), branch).ok()?;
     let mut metadata = selector.metadata.into_iter();
     match (metadata.next()?, metadata.next()) {
-        ((column, serde_json::Value::String(value)), None) => Some((column, value)),
+        ((column, value), None) if !value.is_array() && !value.is_object() => {
+            Some((column, value.cell_text()))
+        }
         _ => None,
     }
 }
@@ -384,11 +399,20 @@ fn joins_rows(step: &serde_json::Value) -> bool {
             || matches!(step["merge"].as_str(), Some("features" | "concat" | "auto")))
 }
 
+fn is_split(value: &serde_json::Value) -> bool {
+    value.get("split").is_some()
+        || compat_plain_operator_kind(value) == CompatPlainOperatorKind::Split
+}
+
 /// The tag step with its filter alone, when it holds the one filter of tag `name`.
 fn named_tag(step: &Object, name: &serde_json::Value) -> Option<Object> {
     let mut step = step.clone();
     if let Some(declared) = step.shift_remove("tag_name") {
         return (declared == *name).then_some(step);
+    }
+    // A filter can hold the name of its tag.
+    if let Some(declared) = step["tag"].pointer("/params/tag_name") {
+        return (declared == name).then_some(step);
     }
     let filters = step["tag"]
         .as_object()
