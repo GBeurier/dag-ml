@@ -7,6 +7,12 @@
 A run checks its folds once and not at each step of the plan. With 2,000 rows this was
 about a quarter of the time of a run.
 
+### Training average of a base model
+
+The averages `avg` and `w_avg` of a base model of a stack over the training rows read the
+models of the folds of the run only. They also held the models of the folds inside each
+training part. No choice reads these averages.
+
 ### Rows of a training outcome
 
 A `TrainingOutcome` in memory has `fold_predictions`: the scored predictions, targets

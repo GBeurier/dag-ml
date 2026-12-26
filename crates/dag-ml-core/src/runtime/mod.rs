@@ -826,36 +826,18 @@ impl RunContext {
         if self.target_domain_policy.is_some() {
             return Ok(());
         }
-        let allowed = self.validation_scoring_fold_ids.as_ref();
-        let blocks = self
-            .prediction_store
-            .blocks()
-            .iter()
-            .filter(|block| {
-                block.partition != PredictionPartition::Train
-                    || allowed.is_none_or(|folds| {
-                        block
-                            .fold_id
-                            .as_ref()
-                            .is_some_and(|fold| folds.contains(fold))
-                    })
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        let targets = self
-            .regression_target_records
-            .iter()
-            .filter(|record| {
-                record.partition != PredictionPartition::Train
-                    || allowed.is_none_or(|folds| {
-                        record
-                            .fold_id
-                            .as_ref()
-                            .is_some_and(|fold| folds.contains(fold))
-                    })
-            })
-            .cloned()
-            .collect::<Vec<_>>();
+        // A stack also fits its base models on folds inside each training part.
+        let allowed = |fold: &Option<FoldId>| {
+            self.validation_scoring_fold_ids
+                .as_ref()
+                .is_none_or(|ids| fold.as_ref().is_some_and(|id| ids.contains(id)))
+        };
+        let blocks = self.prediction_store.blocks().iter();
+        let blocks = blocks.filter(|block| allowed(&block.fold_id));
+        let blocks = blocks.cloned().collect::<Vec<_>>();
+        let targets = self.regression_target_records.iter();
+        let targets = targets.filter(|record| allowed(&record.fold_id));
+        let targets = targets.cloned().collect::<Vec<_>>();
         self.validate_ensemble_variant_scope()?;
         let outcome = cross_fold_ensemble_reports(
             PredictionPartition::TrainPool,
