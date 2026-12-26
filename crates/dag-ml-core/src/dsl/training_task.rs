@@ -28,7 +28,7 @@ pub struct RecipeTask {
 impl DslTrainingRecipe {
     /// The task of the models of this recipe. `task_of` gives the one of an operator, and
     /// nothing for an operator that has both or that nobody knows: it follows the others,
-    /// and `reading` when no model says it.
+    /// then the metric that the recipe names, and `reading` when nothing says it.
     pub fn task(
         &self,
         manifests: &[ControllerManifest],
@@ -45,7 +45,7 @@ impl DslTrainingRecipe {
         let (task, nearest_class) = match (regressor, classifier) {
             (Some(_), None) => (TrainingTask::Regression, false),
             (None, Some(_)) => (TrainingTask::Classification, false),
-            (None, None) => (reading.task, false),
+            (None, None) => (self.metric_task().unwrap_or(reading.task), false),
             (Some(_), Some(_)) if reading.two_classes => (TrainingTask::Classification, true),
             (Some(regressor), Some(classifier)) => {
                 let detail = format!(
@@ -60,6 +60,20 @@ impl DslTrainingRecipe {
         Ok(RecipeTask {
             task,
             nearest_class,
+        })
+    }
+
+    /// The task of the metric that ranks the models, when the recipe names one.
+    fn metric_task(&self) -> Option<TrainingTask> {
+        let selection = self.selection.as_ref().map(|selection| &selection.metric);
+        let tuning = self
+            .tuning
+            .as_ref()
+            .and_then(|tuning| tuning.metric.as_ref());
+        let metric = crate::metrics::RegressionMetricKind::from_name(selection.or(tuning)?)?;
+        Some(match metric.is_regression() {
+            true => TrainingTask::Regression,
+            false => TrainingTask::Classification,
         })
     }
 
@@ -137,6 +151,25 @@ mod tests {
         ]);
         let found = task(stack, Classification, true).unwrap();
         assert_eq!(found, gives(Regression, false));
+    }
+
+    #[test]
+    fn the_metric_decides_when_no_model_does() {
+        for (metric, expected) in [("rmse", Regression), ("accuracy", Classification)] {
+            for reading in [Regression, Classification] {
+                let tuning =
+                    json!({"space": {"alpha": [1, 2]}, "sampler": "grid", "metric": metric});
+                let recipe = json!({"schema": DSL_TRAINING_RECIPE_SCHEMA, "tuning": tuning,
+                    "dsl": {"pipeline": [{"model": "lib.Network"}]}});
+                let recipe = DslTrainingRecipe::from_json(&recipe.to_string()).unwrap();
+                let reading = TargetReading {
+                    task: reading,
+                    two_classes: true,
+                };
+                let found = recipe.task(&[], &|_| None, reading).unwrap();
+                assert_eq!(found.task, expected, "{metric}");
+            }
+        }
     }
 
     #[test]

@@ -87,6 +87,11 @@ impl RegressionMetricKind {
         }
     }
 
+    /// Whether the metric measures the error of a number, and not the one of a class.
+    pub(crate) fn is_regression(self) -> bool {
+        matches!(self, Self::Mse | Self::Rmse | Self::Mae | Self::R2)
+    }
+
     pub fn objective(self) -> MetricObjective {
         match self {
             Self::Mse | Self::Rmse | Self::Mae => MetricObjective::Minimize,
@@ -108,12 +113,8 @@ impl RegressionMetricKind {
             DagMlError::CampaignValidation(format!("unsupported native selection metric `{name}`"))
         })?;
         let kind_compatible = match prediction_kind {
-            crate::training::PredictionKind::RegressionPoint => {
-                matches!(metric, Self::Mse | Self::Rmse | Self::Mae | Self::R2)
-            }
-            crate::training::PredictionKind::ClassLabel => {
-                matches!(metric, Self::Accuracy | Self::BalancedAccuracy | Self::F1)
-            }
+            crate::training::PredictionKind::RegressionPoint => metric.is_regression(),
+            crate::training::PredictionKind::ClassLabel => !metric.is_regression(),
             crate::training::PredictionKind::ClassProbability
             | crate::training::PredictionKind::DecisionScore => false,
         };

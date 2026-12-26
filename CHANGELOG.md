@@ -86,7 +86,8 @@ training part. No choice reads these averages.
 ### Task of a recipe
 
 `DslTrainingRecipe::task` gives the task that the models of a recipe learn: a regressor
-learns the measured values, and a classifier the classes. A task that the dataset declares
+learns the measured values, and a classifier the classes. When no model says it, the metric that
+ranks the models does. A task that the dataset declares
 wins, and a recipe that contradicts it is refused. In a choice between regressors and
 classifiers without a declared task, `nearest_class` says that a regressor predicts the
 nearest class. A classification can have several targets, but for a stack of classifiers.
