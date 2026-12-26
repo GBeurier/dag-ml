@@ -1857,6 +1857,13 @@ fn bind_split_controller(
             "the split names no controller reference",
         ));
     };
+    if reference == "compat_split_chain" {
+        return Err(unsupported(
+            "dsl",
+            "split",
+            "a recipe with two splitters does not run yet; keep one splitter",
+        ));
+    }
     let node = NodeSpec {
         id: NodeId::new("split:campaign")?,
         kind: NodeKind::Split,

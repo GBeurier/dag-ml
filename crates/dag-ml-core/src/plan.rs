@@ -17,7 +17,7 @@ use crate::data::{
     BranchViewMode, BranchViewPlan, DataBinding, ExternalDataPlanEnvelope, ModelInputFusionMode,
     ModelInputPortSpec, ModelInputSpec, RepresentationPlan, SOURCE_INDEX_METADATA_KEY,
 };
-use crate::error::{DagMlError, Result};
+use crate::error::{DagMlError, Result, TrainingRecipeRefusal};
 use crate::fold::{FoldSet, NestedCvSpec};
 use crate::generation::{
     enumerate_variants, generation_spec_fingerprint, GenerationSpec, VariantPlan,
@@ -425,8 +425,13 @@ impl ExecutionPlan {
                     None
                 };
                 if let Some(refusal) = refusal {
-                    return Err(DagMlError::Planning(format!(
-                        "node `{node_id}` is {refusal} downstream of appending augmenter `{augmenter}`"
+                    return Err(DagMlError::TrainingRecipeRefused(Box::new(
+                        TrainingRecipeRefusal {
+                            path: "dsl".into(),
+                            key: "sample_augmentation".into(),
+                            detail: format!("node `{node_id}` is {refusal} downstream of appending augmenter `{augmenter}`"),
+                            unsupported: true,
+                        },
                     )));
                 }
             }

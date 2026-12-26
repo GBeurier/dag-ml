@@ -3123,6 +3123,10 @@ fn a_refusal_says_whether_the_recipe_is_wrong_or_not_supported_yet() {
                 .into(),
             true,
         ),
+        (
+            format!(r#"[{{"split": "toy:folds"}}, {{"split": "toy:folds"}}, {ridge}]"#),
+            true,
+        ),
         (r#"[{"model": "toy:no_such_model"}]"#.into(), false),
         (
             format!(r#"[{ridge}, {{"y_processing": "toy:scale"}}]"#),
