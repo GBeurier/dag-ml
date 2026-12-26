@@ -238,18 +238,12 @@ impl std::ops::Deref for NodeTimings {
 /// The scored predictions behind the reports of an outcome: every partition of the
 /// selected variant, validation only for the others. Then the test predictions of the
 /// selected variant that have no score, because no test row has a target. Never part of
-/// its identity.
-#[derive(Clone, Debug, Default)]
+/// the fingerprint.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct FoldPredictions(
     pub Vec<crate::runtime::VariantValidationPredictions>,
     pub Vec<PredictionBlock>,
 );
-
-impl PartialEq for FoldPredictions {
-    fn eq(&self, _other: &Self) -> bool {
-        true
-    }
-}
 
 /// Self-fingerprint of a training outcome: its TCV1 preimage without the
 /// fingerprint itself and without `node_timings`, `variant_records` and

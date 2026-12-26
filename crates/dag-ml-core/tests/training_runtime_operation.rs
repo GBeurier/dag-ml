@@ -1497,6 +1497,15 @@ fn rebuild(fixture: &mut Fixture) {
     fixture.influence = influence_manifest(&fixture.request, &projection, &fixture.relations);
 }
 
+/// The JSON of an outcome has everything but the predictions of the folds.
+fn assert_reloads(outcome: &TrainingOutcome) {
+    let json = serde_json::to_string(outcome).unwrap();
+    let mut reloaded = TrainingOutcome::from_json(&json).unwrap();
+    assert_ne!(reloaded.fold_predictions, outcome.fold_predictions);
+    reloaded.fold_predictions = outcome.fold_predictions.clone();
+    assert_eq!(&reloaded, outcome);
+}
+
 fn resign_outcome(outcome: &mut TrainingOutcome) {
     let plan_json = serde_json::to_string(&outcome.effective_plan).unwrap();
     outcome.effective_plan_fingerprint =
@@ -1850,10 +1859,7 @@ fn singleton_training_retains_one_cv_execution_per_fold_and_exports_complete_sta
                 PortablePredictorPackage::from_json(&serde_json::to_string(&package).unwrap())
                     .unwrap();
             }
-            assert_eq!(
-                TrainingOutcome::from_json(&serde_json::to_string(&outcome).unwrap()).unwrap(),
-                outcome
-            );
+            assert_reloads(&outcome);
         }
     }
 }
@@ -2358,8 +2364,7 @@ fn native_training_refit_and_no_refit_are_deterministic_and_auditable() {
             average.y_true.values.len()
         );
     }
-    let json = serde_json::to_string(&outcome).unwrap();
-    assert_eq!(TrainingOutcome::from_json(&json).unwrap(), outcome);
+    assert_reloads(&outcome);
     assert_eq!(outcome.variant_oof_averages.len(), 1);
     let loser = &outcome.variant_oof_averages[0];
     assert_ne!(loser.variant_id, outcome.selected_variant_id);
@@ -3873,10 +3878,7 @@ fn oof_refit_without_prediction_cohort_retains_explicit_artifact_only_binding() 
     assert!(!outcome.oof_averages.is_empty());
     assert!(!outcome.execution_bundle.refit_artifacts.is_empty());
     assert!(outcome.to_reference().is_ok());
-    assert_eq!(
-        TrainingOutcome::from_json(&serde_json::to_string(&outcome).unwrap()).unwrap(),
-        outcome
-    );
+    assert_reloads(&outcome);
 
     let mut missing_artifact = outcome.clone();
     missing_artifact
@@ -3956,10 +3958,7 @@ fn oof_refit_test_binding_revalidates_exact_disjoint_cohort_after_reload() {
     outcome.score_set.reports.push(test_report);
     outcome.execution_bundle.scores = Some(outcome.score_set.clone());
     resign_outcome(&mut outcome);
-    assert_eq!(
-        TrainingOutcome::from_json(&serde_json::to_string(&outcome).unwrap()).unwrap(),
-        outcome
-    );
+    assert_reloads(&outcome);
 
     for mutation in [
         "training_id",
@@ -6467,10 +6466,7 @@ fn nested_group_oof_refit_lineage_retains_exact_signed_inner_runs_after_reload()
         .collect();
     let mut store = InMemoryArtifactStore::new();
     let outcome = run(&case, state.clone(), &provider(&case), &mut store).unwrap();
-    assert_eq!(
-        TrainingOutcome::from_json(&serde_json::to_string(&outcome).unwrap()).unwrap(),
-        outcome
-    );
+    assert_reloads(&outcome);
     let refit_ids = refit
         .folds
         .iter()

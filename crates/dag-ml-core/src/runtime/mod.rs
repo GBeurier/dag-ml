@@ -1019,7 +1019,7 @@ pub struct VariantSelectionOutcome {
 /// variant's per-sample prediction rows. REPORT-grade output paired with
 /// [`VariantSelection::validation_reports`]: it never feeds a training/feature path (see the field
 /// docs on [`VariantSelection::variant_validation_predictions`]).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct VariantValidationPredictions {
     /// The variant these predictions belong to — the re-tag that keeps them from mixing with another
     /// variant's predictions.
