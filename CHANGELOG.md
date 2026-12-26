@@ -2,6 +2,28 @@
 
 ## [0.13.0] - Unreleased
 
+### Metrics
+
+Every metric of nirs4all 1.10 is a metric of DAG-ML: it selects models, ranks the rows of a result
+and is in the scores that a reader computes from the stored predictions. The values are those of
+scikit-learn, or the definitions of nirs4all 1.10 for `bias`, `sep`, `rpd`, `consistency`, `nrmse`,
+`nmse` and `nmae`. A metric without a value is absent. `bias` has no direction, so it selects nothing.
+
+### Forms of a recipe
+
+- A `by_metadata` branch takes `values`, the values of the column that each group joins, and
+  `min_samples`, the training rows that a group needs. `MetadataBranch::leaves_out` receives the number
+  of training rows of each value.
+- A merge of sources takes `stack`, `dict` and a list of sources. `DSL_STACK_METADATA_KEY` names the
+  array of a stack on its join. `output_name` is a label. `weights` is refused.
+- `split_params` beside `split`, `name` beside `branch`, `train_params` of a residual step beside
+  `residual`, inside it or beside the `model` of its learner, and the names of samplers and pruners in any case.
+- A dictionary in the `train_params` of a search reaches the model as written, and the record of a trial
+  has the training settings.
+- A `by_tag` branch reads one of several named filters of the `tag` step before it.
+- A step that holds only `_comment` or `name` is refused by this name.
+- A join of the views of one source before its model had an ID with refused characters.
+
 ### Fitted states as bytes
 
 A fitted state stays bytes from the controller that exports it to the one that reads it:

@@ -133,6 +133,25 @@ fn a_merge_joins_the_sources_before_the_next_step() {
     assert_eq!(nodes[3], "t2(t0*)[]");
 }
 
+/// The steps after the merge read the chosen sources alone, in the written order.
+#[test]
+fn a_merge_chooses_and_stacks_the_sources() {
+    let merge = |sources: Value| json!({"merge": {"sources": sources}});
+    let nodes = graph(json!([SCALE, merge(json!(["mir"])), SCALE, ridge()]));
+    assert_eq!(nodes[1], "t0__mir(data)[mir]");
+    let read = nodes.iter().filter(|node| node.contains("nir"));
+    assert_eq!(read.count(), 2, "{nodes:?}");
+    let steps = json!({"nir": [SCALE], "mir": [SCALE]});
+    let branch = json!({"branch": {"by_source": true, "steps": steps}});
+    let turned = merge(json!({"strategy": "stack", "sources": ["mir", 0], "output_name": "pair"}));
+    let request = compile_for(json!([branch, turned, ridge()]), &["nir", "mir"]).unwrap();
+    let mut nodes = request.graph.nodes.iter();
+    let join = nodes.find(|node| node.metadata.contains_key(DSL_STACK_METADATA_KEY));
+    let join = &join.unwrap().metadata;
+    assert_eq!(join[DSL_STACK_METADATA_KEY], json!(["pair"]));
+    assert_eq!(join[DSL_SOURCES_METADATA_KEY], json!(["mir", "nir"]));
+}
+
 #[test]
 fn a_named_branch_by_source_follows_the_order_of_the_dataset() {
     let steps = |lists: Value| json!([SCALE, {"branch": {"by_source": true, "steps": lists}}, {"merge": "concat"}, ridge()]);
@@ -399,20 +418,25 @@ fn a_branch_by_source_refuses_what_it_cannot_join() {
         sources,
     );
     assert!(after.contains("put the branch before the merge"), "{after}");
-    let part = json!({"merge": {"sources": {"sources": ["nir"]}}});
-    let part = refusal(json!([SCALE, part, ridge()]), sources);
-    assert!(
-        part.contains("a merge of sources joins every source"),
-        "{part}"
-    );
-    let stack = refusal(
-        json!([SCALE, {"merge": {"sources": "stack"}}, ridge()]),
-        sources,
-    );
-    assert!(
-        stack.contains("a merge of sources joins every source"),
-        "{stack}"
-    );
+    for (merge, reason) in [
+        (json!(["nir", "raman"]), "`nir`, `mir`"),
+        (json!("average"), "write \"concat\""),
+        (json!({"weights": {"nir": 2}}), "has no weights"),
+        (
+            json!({"strategy": "stack", "on_incompatible": "pad"}),
+            "have no stack",
+        ),
+        (
+            json!({"strategy": "stack", "sources": ["nir"]}),
+            "needs two sources",
+        ),
+    ] {
+        let refused = refusal(
+            json!([SCALE, {"merge": {"sources": merge}}, ridge()]),
+            sources,
+        );
+        assert!(refused.contains(reason), "{refused}");
+    }
     let tag = json!({"branch": {"by_source": true, "steps": [{"tag": "toy:tall"}, SCALE]}});
     let tag = refusal(json!([tag, {"merge": "concat"}, ridge()]), sources);
     assert!(tag.contains("put this step before the branch"), "{tag}");

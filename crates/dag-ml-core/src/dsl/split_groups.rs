@@ -13,9 +13,17 @@ pub(super) fn take_split_options(
     params: &mut BTreeMap<String, serde_json::Value>,
     path: &str,
 ) -> Result<()> {
-    if params.contains_key("split_params") {
-        let detail = "write the parameters of the splitter in `params`";
-        return Err(refuse(path, "split_params", detail));
+    match params.remove("split_params") {
+        None | Some(serde_json::Value::Null) => {}
+        Some(serde_json::Value::Object(written)) => {
+            for (name, value) in written {
+                if params.insert(name.clone(), value).is_some() {
+                    let detail = format!("`{name}` is also beside it: write it once");
+                    return Err(refuse(path, "split_params", detail));
+                }
+            }
+        }
+        Some(_) => return Err(refuse(path, "split_params", "the option takes an object")),
     }
     match params.remove(IGNORE_REPETITION) {
         None | Some(serde_json::Value::Null | serde_json::Value::Bool(false)) => Ok(()),

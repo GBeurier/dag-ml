@@ -1055,6 +1055,7 @@ impl SequentialScheduler {
             variant.seed.or(plan.campaign.root_seed),
         );
         context.variant_id = Some(variant.variant_id.clone());
+        context.training_score_kinds = TrainingScoreKinds::searching(request.metric);
         context.configure_global_oof_aggregation(plan, data_provider)?;
         self.execute_phase_scope(
             plan,

@@ -239,6 +239,7 @@ impl SequentialScheduler {
                 variant.seed.or(plan.campaign.root_seed),
             );
             context.variant_id = Some(variant.variant_id.clone());
+            context.training_score_kinds = TrainingScoreKinds::searching(request.metric);
             context.resource_limits = crate::python_torch_profile::torch_resources(&candidate_plan);
             let candidate_provider = provider_factory
                 .map(|factory| factory.create(trial_index))
@@ -759,6 +760,7 @@ impl SequentialScheduler {
                 );
                 context.resource_limits = parallel_resources.clone();
                 context.variant_id = Some(variant.variant_id.clone());
+                context.training_score_kinds = TrainingScoreKinds::searching(request.metric);
                 pending.push((
                     next,
                     params,

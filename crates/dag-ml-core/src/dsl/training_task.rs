@@ -70,7 +70,8 @@ impl DslTrainingRecipe {
             .tuning
             .as_ref()
             .and_then(|tuning| tuning.metric.as_ref());
-        let metric = crate::metrics::RegressionMetricKind::from_name(selection.or(tuning)?)?;
+        let metric = crate::metrics::describe_score_metric(selection.or(tuning)?)?;
+        let metric = metric.native_selection?;
         Some(match metric.is_regression() {
             true => TrainingTask::Regression,
             false => TrainingTask::Classification,
@@ -78,7 +79,7 @@ impl DslTrainingRecipe {
     }
 
     /// The operators of the models of every pipeline of the expansion.
-    fn model_references(&self, manifests: &[ControllerManifest]) -> Result<BTreeSet<String>> {
+    pub fn model_references(&self, manifests: &[ControllerManifest]) -> Result<BTreeSet<String>> {
         let mut registry = ControllerRegistry::new();
         for manifest in manifests {
             registry.register(manifest.clone())?;

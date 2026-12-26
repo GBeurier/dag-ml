@@ -236,6 +236,7 @@ pub fn evaluate_host_hpo_worker_task(
         variant.seed.or(task.candidate_plan.campaign.root_seed),
     );
     context.variant_id = Some(variant.variant_id.clone());
+    context.training_score_kinds = TrainingScoreKinds::searching(request.metric);
     SequentialScheduler.execute_campaign_phase_with_data_provider(
         &task.candidate_plan,
         controllers,

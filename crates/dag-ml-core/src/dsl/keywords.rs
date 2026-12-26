@@ -59,7 +59,7 @@ split | step | supported | Choose the rows of each fold.
 tag | step | supported | Mark rows and keep them.
 exclude | step | supported | Remove the marked rows from the training.
 filter | step | supported | Remove rows with one filter.
-sample_filter | step | supported | Remove rows with one filter.
+sample_filter | step | supported | Remove rows with one filter. With `filters` and `mode` inside, it is `exclude`.
 sample_augmentation | step | supported | Add changed copies of the training rows.
 feature_augmentation | step | supported | Add transformed views of the features.
 augmentation | step | supported | Add copies with an operator that changes rows and features.
@@ -122,11 +122,12 @@ fit_inputs | step option | supported | The columns that a fit reads beside the f
 force_layout | step option | supported | The table that the operator receives. Only `2d`: one row for each sample. A model without a parameter `force_layout` receives it already.
 na_policy | step option | supported | Of a `preprocessing` or a `model`: `replace` puts `fill_value` in the place of each missing value that the step reads.
 fill_value | step option | supported | The number of `na_policy: replace`. Default 0.
-_comment | step option | supported | A remark. It changes nothing.
+_comment | step option | supported | A remark beside a keyword. It changes nothing.
 comment | step option | supported | A remark. It changes nothing.
 description | step option | supported | A remark. It changes nothing.
 group_by | split option | supported | The metadata columns whose groups stay in one part of each fold.
 group | split option | alias | Same as `group_by`.
+split_params | split option | supported | The parameters of the splitter. They can also stand beside `split` or in `params`.
 ignore_repetition | split option | supported | It has no effect: the rows of one sample always stay in one part of each fold.
 preprocessing_spec | auto_transfer_preproc option | supported | The steps to compare, as a list or as generators.
 depth | auto_transfer_preproc option | supported | The largest number of candidates in a chain. Default 1.
@@ -151,16 +152,18 @@ bin_balancing | sample_augmentation option | supported | `sample` or `value`: ho
 by_tag | branch option | supported | One list of steps for the marked rows, one for the others.
 by_filter | branch option | supported | One list of steps for the rows that a filter keeps, one for the others.
 by_metadata | branch option | supported | One list of steps for each group of a column.
+values | by_metadata option | supported | The name of each group, and the values of the column that it joins. The rows with another value take no part.
+min_samples | by_metadata option | supported | The training rows that a group needs. The rows of a smaller group take no part.
 by_source | branch option | supported | One list of steps for each data source.
 missing_source_policy | branch option | supported | With `by_source`: what a source gives for the samples that it lacks, as in a merge.
-sources | merge option | supported | Join every data source before the next step. `concat`, or an object with the options.
+sources | merge option | supported | Join the data sources before the next step. `concat` puts their columns side by side, `stack` makes an array of sources x columns for a network or another operator that reads it, `dict` keeps each source under its name for an operator that reads them apart. A list chooses the sources. An object has `strategy`, `sources` and `output_name`.
 missing_source_policy | sources option | supported | What a source gives for the samples that it lacks: `error` (default) refuses them, `zero_with_indicator` gives 0 and adds one column for each source, which says the samples that it has.
 base | residual option | supported | The first model.
 learner | residual option | supported | The model of what the first one misses.
 lam | residual option | supported | The weight of the learner. Default 1.
 gate | residual option | supported | Whether the learner is used: `auto`, false or a number.
 rli_threshold | residual option | supported | The limit of the gate `auto`.
-train_params | residual option | supported | The parameters of the training.
+train_params | residual option | supported | The parameters of the training of the learner. They can also stand beside `residual`, or beside the `model` of the learner.
 name | residual option | supported | A label for the step.
 engine | finetune_params option | supported | The optimizer. Default `n4m`, in every language. `optuna` needs the Python SDK.
 sampler | finetune_params option | supported | How the next trial is chosen. Default `tpe`. `grid` tries every value.
@@ -174,7 +177,7 @@ force_params | finetune_params option | supported | The parameters of the first 
 approach | finetune_params option | supported | `grouped`: inner folds. `single`: 20 % of the rows, held out once. Each outer fold has its own search with both.
 eval_mode | finetune_params option | supported | Join the scores of the inner folds: `mean` or `best`.
 model_params | finetune_params option | supported | The searched parameters, each a list or a range. A number or a text is one value.
-train_params | finetune_params option | supported | As `model_params`. A number or a text serves the trials only.
+train_params | finetune_params option | supported | As `model_params`. A number, a text or a dictionary serves the trials only.
 verbose | finetune_params option | supported | Text on the screen. It changes nothing.
 _or_ | generator | supported | One of several choices.
 _range_ | generator | supported | Numbers with a fixed step, end included: `[from, to, step]`.
@@ -239,7 +242,7 @@ mod tests {
         .concat();
         assert_eq!(names("step option"), set(&options));
         assert_eq!(names("residual option"), set(&RESIDUAL_KEYS));
-        let split = [&GROUP_KEYS[..], &[IGNORE_REPETITION]].concat();
+        let split = [&GROUP_KEYS[..], &[IGNORE_REPETITION, "split_params"]].concat();
         assert_eq!(names("split option"), set(&split));
         let augmentation = augmentation_option_names();
         assert_eq!(names("sample_augmentation option"), set(&augmentation));

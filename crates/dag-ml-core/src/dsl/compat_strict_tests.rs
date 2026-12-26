@@ -526,6 +526,11 @@ fn an_option_beside_split_is_no_parameter_of_the_splitter() {
         parse(json!([step, {"model": "Ridge"}])).map(|spec| spec.split_invocation.unwrap().params)
     };
     let expected = split(json!({})).unwrap();
+    let shuffled = split(json!({"shuffle": true})).unwrap();
+    assert_eq!(
+        split(json!({"split_params": {"shuffle": true}})).unwrap(),
+        shuffled
+    );
     for value in [json!(true), json!(false), json!(null)] {
         assert_eq!(
             split(json!({"ignore_repetition": value})).unwrap(),
@@ -537,7 +542,11 @@ fn an_option_beside_split_is_no_parameter_of_the_splitter() {
             json!({"ignore_repetition": "yes"}),
             "write `true` or `false`",
         ),
-        (json!({"split_params": {"n_splits": 4}}), "in `params`"),
+        (
+            json!({"split_params": {"n_splits": 4}, "params": {"n_splits": 5}}),
+            "`n_splits` is also beside it",
+        ),
+        (json!({"split_params": 4}), "takes an object"),
     ] {
         let error = split(option).unwrap_err().to_string();
         assert!(error.contains(detail), "{error}");
@@ -1079,14 +1088,10 @@ fn a_merge_never_drops_a_branch_or_its_output() {
         ["prediction PLSRegression"]
     );
 
-    // A comment, a plain model name or a transform after the merge still read its output.
+    // A plain model name or a transform after the merge still read its output.
     let models = json!({"branch": [[{"model": "PLSRegression"}], [{"model": "Ridge"}]]});
     let stacked = ["prediction PLSRegression", "prediction Ridge"];
-    for tail in [
-        vec![json!({"model": "Lasso"})],
-        vec![json!({"_comment": "stack"}), json!({"model": "Lasso"})],
-        vec![json!("Lasso")],
-    ] {
+    for tail in [vec![json!({"model": "Lasso"})], vec![json!("Lasso")]] {
         let mut recipe = vec![models.clone(), json!({"merge": "predictions"})];
         recipe.extend(tail);
         let compiled = compile(json!(recipe));
@@ -1322,6 +1327,60 @@ fn grids_and_zips_expand_their_inner_generators() {
 }
 
 #[test]
+fn a_branch_by_metadata_joins_the_values_of_a_column() {
+    let lower = |branch: serde_json::Value| {
+        parse(
+            json!([{"branch": branch, "name": "sites"}, {"merge": "features"}, {"model": "Ridge"}]),
+        )
+    };
+    let values = json!({"north": ["A", 3], "south": "C"});
+    let steps =
+        lower(json!({"by_metadata": "site", "values": values, "steps": ["SNV"], "min_samples": 4}));
+    let PipelineDslStep::Branch(step) = &steps.unwrap().steps[0] else {
+        panic!("the first step is the branch");
+    };
+    assert_eq!(step.metadata["dsl_name"], "sites");
+    assert_eq!(step.metadata["min_samples"], 4);
+    let selectors = step
+        .branches
+        .iter()
+        .map(|branch| branch.selector.clone().unwrap());
+    assert_eq!(
+        selectors.collect::<Vec<_>>(),
+        [
+            json!({"metadata": {"site": ["A", 3]}}),
+            json!({"metadata": {"site": ["C"]}})
+        ]
+    );
+    for (branch, reason) in [
+        (
+            json!({"values": {"a": ["A"], "b": ["A"]}}),
+            "the value `A` is in `a` and `b`",
+        ),
+        (json!({"values": {"a": [null]}}), "the group `a` has null"),
+        (
+            json!({"values": ["A"]}),
+            "`values` gives the values of each group",
+        ),
+        (
+            json!({"values": {"a": "A"}, "steps": {"b": ["SNV"]}}),
+            "`a` is in one of `values` and `steps` only",
+        ),
+        (
+            json!({"min_samples": "many"}),
+            "`min_samples` is a number of rows",
+        ),
+    ] {
+        let mut whole = json!({"by_metadata": "site", "steps": ["SNV"]});
+        for (key, value) in branch.as_object().unwrap() {
+            whole[key] = value.clone();
+        }
+        let refused = lower(whole).unwrap_err().to_string();
+        assert!(refused.contains(reason), "{refused}");
+    }
+}
+
+#[test]
 fn refuses_branch_options_as_branch_names() {
     for name in [
         "by_metadata",
@@ -1403,10 +1462,6 @@ fn a_model_after_transform_branches_runs_in_every_branch() {
     assert_eq!(fits(json!([branch, ridge])), expected);
     assert_eq!(
         fits(json!([branch, {"split": "KFold", "n_splits": 3}, ridge])),
-        expected
-    );
-    assert_eq!(
-        fits(json!([branch, {"_comment": "per branch"}, ridge])),
         expected
     );
     assert_eq!(
@@ -1539,7 +1594,7 @@ fn consecutive_branch_steps_are_nested() {
     ];
     for recipe in [
         json!([{"branch": [["SNV"], ["MSC"]]}, {"branch": [["PCA"], ["SG"]]}, ridge]),
-        json!([{"branch": ["SNV", "MSC"]}, {"_comment": "then"}, {"branch": [["PCA", ridge], ["SG", ridge]]}]),
+        json!([{"branch": ["SNV", "MSC"]}, null, {"branch": [["PCA", ridge], ["SG", ridge]]}]),
         json!([{"branch": {"s": "SNV", "m": "MSC"}}, {"branch": {"p": ["PCA"], "g": ["SG"]}}, ridge]),
     ] {
         assert_eq!(model_paths(recipe), nested);
@@ -1706,6 +1761,14 @@ fn a_split_can_stand_between_a_tag_and_its_branch() {
     assert!(spec.split_invocation.is_some());
     assert!(matches!(spec.steps[0], PipelineDslStep::Tag(_)));
     assert!(matches!(spec.steps[1], PipelineDslStep::Branch(_)));
+    // The other names of the step annotate the rows. The branch reads the one that it names.
+    let named = recipe(json!({"flag": "lib.F", "far": "lib.G"})).unwrap();
+    let operators = named.steps[..2].iter().map(|step| match step {
+        PipelineDslStep::Tag(step) => step.operator.clone(),
+        other => panic!("{other:?}"),
+    });
+    let operators = operators.collect::<Vec<_>>();
+    assert_eq!(json!(operators), json!(["lib.G", "lib.F"]));
     let refused = recipe(filter("other")).unwrap_err().to_string();
     assert!(
         refused.contains("by_tag needs the step of its tag"),
@@ -1721,6 +1784,7 @@ fn a_step_without_a_keyword_names_its_keys_and_the_keywords() {
             "`preprocesing`",
         ),
         (serde_json::json!({"name": "scaling"}), "`name`"),
+        (serde_json::json!({"_comment": "text"}), "`_comment`"),
     ] {
         let steps = serde_json::json!([step, {"model": "lib.M"}]);
         let refused = parse_pipeline_dsl_json(steps.to_string().as_bytes());

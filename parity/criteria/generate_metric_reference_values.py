@@ -16,6 +16,7 @@ from typing import Any
 
 import numpy as np
 import sklearn
+from scipy import stats
 from sklearn import metrics
 
 FIXTURE = (
@@ -35,7 +36,35 @@ def regression_case(name: str, truth: Any, predicted: Any) -> dict[str, Any]:
         ),
         "mae": metrics.mean_absolute_error(truth, predicted, multioutput="raw_values"),
         "r2": metrics.r2_score(truth, predicted, multioutput="raw_values"),
+        "mape": metrics.mean_absolute_percentage_error(
+            truth, predicted, multioutput="raw_values"
+        ),
+        "median_ae": metrics.median_absolute_error(
+            truth, predicted, multioutput="raw_values"
+        ),
+        "explained_variance": metrics.explained_variance_score(
+            truth, predicted, multioutput="raw_values"
+        ),
+        "max_error": by_target(metrics.max_error, truth, predicted),
+        "pearson_r": by_target(
+            lambda t, p: stats.pearsonr(t, p).statistic, truth, predicted
+        ),
+        "spearman_r": by_target(
+            lambda t, p: stats.spearmanr(t, p).statistic, truth, predicted
+        ),
     }
+    # The definitions of nirs4all 1.10 (`nirs4all/core/metrics.py`).
+    spread, extent = truth.std(axis=0), np.ptp(truth, axis=0)
+    sep = (predicted - truth).std(axis=0)
+    per_target |= {
+        "sep": sep,
+        "nrmse": per_target["rmse"] / extent,
+        "nmse": per_target["mse"] / truth.var(axis=0),
+        "nmae": per_target["mae"] / extent,
+        "consistency": 1 - per_target["rmse"] / spread,
+    }
+    if (sep > 0).all():
+        per_target["rpd"] = spread / sep
     return {
         "name": name,
         "truth": truth.tolist(),
@@ -45,14 +74,58 @@ def regression_case(name: str, truth: Any, predicted: Any) -> dict[str, Any]:
     }
 
 
+def by_target(score: Any, truth: np.ndarray, predicted: np.ndarray) -> np.ndarray:
+    columns = zip(truth.T, predicted.T, strict=True)
+    return np.array([float(score(t, p)) for t, p in columns])
+
+
 def label_scores(truth: np.ndarray, predicted: np.ndarray) -> dict[str, float]:
-    return {
+    averaged = {
+        "precision": metrics.precision_score,
+        "recall": metrics.recall_score,
+        "f1": metrics.f1_score,
+    }
+    scores = {
+        f"{name}_{average}": float(
+            score(truth, predicted, average=average, zero_division=0)
+        )
+        for name, score in averaged.items()
+        for average in ("micro", "macro")
+    }
+    others = {
+        "matthews_corrcoef": metrics.matthews_corrcoef(truth, predicted),
+        "cohen_kappa": metrics.cohen_kappa_score(truth, predicted),
+        "hamming_loss": metrics.hamming_loss(truth, predicted),
+        "specificity": specificity(truth, predicted),
+    }
+    # The kappa of one single class divides by zero.
+    scores |= {name: float(value) for name, value in others.items() if value == value}
+    for name, score in (*averaged.items(), ("jaccard", metrics.jaccard_score)):
+        if name != "f1":
+            scores[name] = float(
+                score(truth, predicted, average="weighted", zero_division=0)
+            )
+    return scores | {
         "accuracy": float(metrics.accuracy_score(truth, predicted)),
         "balanced_accuracy": float(metrics.balanced_accuracy_score(truth, predicted)),
         "f1": float(
             metrics.f1_score(truth, predicted, average="weighted", zero_division=0)
         ),
     }
+
+
+def specificity(truth: np.ndarray, predicted: np.ndarray) -> float:
+    """The share of the other rows that a class does not take, by scikit-learn's recall.
+
+    Two classes have the one of the first class as the negative one, as in nirs4all 1.10.
+    More classes have the mean of theirs.
+    """
+    classes = np.union1d(truth, predicted)
+    shares = [
+        metrics.recall_score(truth != label, predicted != label, zero_division=0)
+        for label in classes
+    ]
+    return float(shares[1] if classes.size == 2 else np.mean(shares))
 
 
 def label_case(name: str, truth: Any, predicted: Any) -> dict[str, Any]:
