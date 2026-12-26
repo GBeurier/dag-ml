@@ -92,7 +92,7 @@ request. `TrainingOutcome.fold_searches` has the winner and the trials of each s
 outside the fingerprint.
 
 A search without `engine` uses `n4m`, the optimiser of Methods. `engine: optuna` leaves the
-proposals to a Python host. The recorded recipe and the result name the engine, the
+proposals to a Python host. The recorded recipe names the engine, and the result also the
 sampler and the seed. `sampler: grid` tries each point once and needs no optimiser. The
 options `phases` and `force_params`, choices of any type, the short forms
 `["int", 1, 20]` and `["float_log", 0.001, 10]`, `sorted_tuple`, `when` and `when_not`
