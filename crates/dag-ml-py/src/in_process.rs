@@ -3842,7 +3842,7 @@ mod tests {
                 .iter()
                 .all(|report| report["partition"] == "final" || report["partition"] == "test"));
             let package = &outcome["initial_full_refit_package"];
-            assert_eq!(package["schema_version"], 1);
+            assert_eq!(package["schema_version"], 2);
             assert_eq!(package["execution_root_seed"], 7);
             assert_eq!(
                 package["training_sample_ids"],
