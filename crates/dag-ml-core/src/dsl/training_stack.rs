@@ -20,7 +20,7 @@ use crate::runtime::{
 use crate::ValidationOperand;
 
 /// The campaign metadata with the class of each training sample.
-pub(super) const SAMPLE_CLASSES: &str = "sample_classes";
+pub(super) use crate::fold_rules::SAMPLE_CLASSES;
 /// The port where a branch classifier returns one probability for each class.
 const PROBABILITIES: &str = "proba";
 

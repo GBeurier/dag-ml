@@ -7,7 +7,8 @@ use super::*;
 pub struct RecipeKeyword {
     pub name: &'static str,
     /// Where the word is written: `recipe`, `step`, `component`, `generator`, or
-    /// `<name> option` beside or inside the word of that name.
+    /// `<name> option` beside or inside the word of that name. `split` is for the words that
+    /// are the value of a `split` step, as `{"split": "kfold", "n_splits": 5}`.
     pub place: &'static str,
     /// `supported`: a training recipe runs it. `alias`: another spelling, named in the text.
     /// `plan`: the graph compiler reads it, and a training recipe refuses it.
@@ -131,6 +132,24 @@ group_features | split option | supported | For a splitter that reads no groups:
 group_target | split option | supported | The target of a group is the `mean` of its rows (default for numbers), their `mode` (the most frequent value, default for classes) or the `first` one.
 split_params | split option | supported | The parameters of the splitter. They can also stand beside `split` or in `params`.
 ignore_repetition | split option | supported | It has no effect: the rows of one sample always stay in one part of each fold.
+kfold | split | supported | Share out the rows in parts of one size, in their order. Each part validates once.
+n_splits | kfold option | supported | The number of parts, 5 by default.
+shuffle | kfold option | supported | `true` draws the rows of each part. Without it the first part has the first rows.
+n_repeats | kfold option | supported | Draw the parts again so many times.
+random_state | kfold option | supported | The seed of the draws. It comes from the run by default, and the run records it.
+stratified_kfold | split | supported | As `kfold`, and each part has the shares of the classes.
+n_splits | stratified_kfold option | supported | The number of parts, 5 by default.
+shuffle | stratified_kfold option | supported | `true` draws the rows of each part.
+n_repeats | stratified_kfold option | supported | Draw the parts again so many times.
+random_state | stratified_kfold option | supported | The seed of the draws, from the run by default.
+group_kfold | split | supported | Share out the groups in parts with about the same number of rows.
+n_splits | group_kfold option | supported | The number of parts, 5 by default.
+leave_one_out | split | supported | Each row validates alone.
+leave_one_group_out | split | supported | Each group validates alone, in the order of the names.
+shuffle_split | split | supported | Draw the rows that validate, once or several times.
+n_splits | shuffle_split option | supported | The number of draws, 10 by default. With 1, the final model learns from all the rows.
+test_size | shuffle_split option | supported | The share of the rows that validate, 0.1 by default.
+random_state | shuffle_split option | supported | The seed of the draws, from the run by default.
 preprocessing_spec | auto_transfer_preproc option | supported | The steps to compare, as a list or as generators.
 depth | auto_transfer_preproc option | supported | The largest number of candidates in a chain. Default 1.
 keep | auto_transfer_preproc option | supported | The best candidates that make the longer chains. Default 5.
@@ -248,6 +267,7 @@ mod tests {
         let own = [IGNORE_REPETITION, "split_params"];
         let split = [&GROUP_KEYS[..], &GROUP_VALUE_KEYS, &own].concat();
         assert_eq!(names("split option"), set(&split));
+        assert_eq!(names("split"), set(&crate::fold_rules::FOLD_RULES));
         let augmentation = augmentation_option_names();
         assert_eq!(names("sample_augmentation option"), set(&augmentation));
         assert_eq!(names("generator"), set(&COMPAT_GENERATOR_KEYWORDS));

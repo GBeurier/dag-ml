@@ -1,5 +1,7 @@
 //! Campaign splits produced by a split controller.
 //!
+//! The folds that a recipe names by a word, such as `kfold`, are made by
+//! [`fold_rules`](crate::fold_rules). Another split has a controller.
 //! A split controller (native native splitter or host controller) receives
 //! one [`SplitControllerTask`] over the attested training samples and returns
 //! row indices into that task's ordered `sample_ids`. DAG-ML alone maps those
@@ -12,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::fold_rules::fold_rule_indices;
 use crate::generation::python_random::PythonRandom;
 use crate::plan::RefitScope;
 use crate::{
@@ -332,11 +335,6 @@ fn controller_folds(
                 .collect::<Result<Vec<_>>>()?,
         )
     };
-    let controller = controllers.get(controller_id).ok_or_else(|| {
-        invalid(format!(
-            "split controller `{controller_id}` is not registered"
-        ))
-    })?;
     let mut task = SplitControllerTask {
         schema: SPLIT_CONTROLLER_TASK_SCHEMA.to_string(),
         split_id: invocation.id.clone(),
@@ -350,7 +348,20 @@ fn controller_folds(
     };
     task.task_fingerprint =
         tcv1_fingerprint_without(&task, "task_fingerprint", "split controller task")?;
-    let result = controller.invoke_split(&task, data_provider)?;
+    let result = match fold_rule_indices(request, &task.sample_ids, relations)? {
+        Some(folds) => SplitControllerResult {
+            schema: SPLIT_CONTROLLER_RESULT_SCHEMA.to_string(),
+            folds,
+        },
+        None => controllers
+            .get(controller_id)
+            .ok_or_else(|| {
+                invalid(format!(
+                    "split controller `{controller_id}` is not registered"
+                ))
+            })?
+            .invoke_split(&task, data_provider)?,
+    };
     let fold_set = fold_set_from_split_result(
         &task,
         &result,
