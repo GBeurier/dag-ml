@@ -11,6 +11,12 @@
   units that the final model of its stack needs.
 - `ExecutionPlan::joins_rows_of_units` says whether the prediction of a row reads the other rows of its unit.
 
+### Unread keys of the generators
+
+- `_range_`, `_log_range_` and `_sample_` refuse a key that they do not read, such as `num` in a range or `nun` in a
+  log range, and name the keys that they take. The recipe ran with the default of the number that was meant.
+- A key beside `operations` in the long form of `concat_transform` is reported, as in each other step.
+
 ### Folds that a recipe names by a word
 
 - `{"split": "kfold"}` needs no splitter of a host. The words are `kfold`, `stratified_kfold`, `group_kfold`,

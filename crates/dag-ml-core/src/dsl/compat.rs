@@ -1173,7 +1173,14 @@ impl CompatDslLowerer {
     ) -> Result<PipelineDslConcatTransformStep> {
         let value = object.get("concat_transform").expect("checked by caller");
         // `{"operations": [...]}` is the long form of a list, and an operator is one view.
-        let value = value.get("operations").unwrap_or(value);
+        let value = match value.as_object().zip(value.get("operations")) {
+            Some((long, operations)) => {
+                let path = format!("{path}.concat_transform");
+                warn_unread_keys(long, &["operations"], &path, "concat_transform")?;
+                operations
+            }
+            None => value,
+        };
         let single = value.get("class").map(|_| vec![value.clone()].into());
         let branches = match single.as_ref().unwrap_or(value) {
             serde_json::Value::Array(values) => values
