@@ -8,6 +8,14 @@
   `training_influence` has the rows that a selection scored for a single candidate too, which chose nothing, and each
   host had to leave them out itself.
 
+### The number of columns of each step, before a fit
+
+- `node_columns` follows the number of columns through a graph: a join adds, a branch of rows keeps the columns of its
+  parts, a stack counts the predictions. The host answers for each operator with a `ColumnCount`: an exact number, the
+  largest number, or unknown. DAG-ML knows no operator, and what nobody declares stays unknown.
+- `step_columns` gives one row for each step of a recipe, or one for each group of variants whose numbers differ.
+- `refused_everywhere` names the step that no pipeline can pass. A largest number refuses nothing.
+
 ### New rows of a stack whose sources have their own rows
 
 - A prediction joins the rows of each unit that the new rows name, as the training does. When they stood in the
@@ -273,8 +281,9 @@ it as `FILL_MISSING_PARAM`. It had no effect.
 
 `ignore_repetition`, beside `split`, is an option of the step and no parameter of its splitter. It
 has no effect, and a warning says so: the rows of one sample stay in one part of each fold.
-`variation_scope` of `sample_augmentation` is the one of each augmenter that does not write it.
-Both were refused. `force_layout: 2d` of a model is in the parameters of its node, for a network
+Neither it nor `variation_scope` of `sample_augmentation` was accepted. The scope is
+`SampleAugmentation::variation_scope`, for each augmenter that does not write it: the host applies
+it, because an augmenter can have no parameter of this name. `force_layout: 2d` of a model is in the parameters of its node, for a network
 that would get its rows in another shape. `finetune_params` says what to write in the place of
 `sample`, `n_jobs`, `study_name` and `storage`. `class_vocabulary::valid_probability_row` is
 public: a host reads the probabilities of a classifier with the rule of the scores.
@@ -481,6 +490,9 @@ search, a stack, a residual model. A host that applied a step itself, such as th
 a file or a cut of the target into classes, gives it back in `applied_steps` of the data
 facts: it has no node, and the signed recipe keeps it. `DslTrainingRecipe::trained_pipeline`
 gives the number of the pipeline that a trained graph comes from.
+
+`DslHostNeeds::target_source` is the position of the source that a transfer step fits against, so the host
+knows which other source the recipe reads. It takes the place of `reads_target_source`.
 
 It also gives the `exclude` steps before the first model, each a `DslExcludeStep` with its
 filters and its mode. A host whose filters read the metadata alone can remove their rows

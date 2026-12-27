@@ -32,8 +32,9 @@ pub struct DslHostNeeds {
     /// The `exclude` steps before any model. A filter that reads neither the features nor
     /// the target can remove its rows from the run, before the folds.
     pub excludes: Vec<DslExcludeStep>,
-    /// A step learns from the target of a second source.
-    pub reads_target_source: bool,
+    /// What the first step with a `target_source` writes: the position of the source that it
+    /// fits against.
+    pub target_source: Option<serde_json::Value>,
     /// The recipe, or a model of the host, writes `missing_source_policy: zero_with_indicator`.
     /// See `presence_columns` of [`TrainingDataFacts`].
     pub fills_missing_sources: bool,
@@ -235,7 +236,7 @@ impl DslTrainingRecipe {
                 .iter()
                 .any(|key| !written(&dsl, key).is_empty()),
             target,
-            reads_target_source: !written(&dsl, "target_source").is_empty(),
+            target_source: written(&dsl, "target_source").first().copied().cloned(),
             fills_missing_sources: written(&dsl, MISSING_SOURCES)
                 .iter()
                 .any(|policy| *policy == ZERO_WITH_INDICATOR),
