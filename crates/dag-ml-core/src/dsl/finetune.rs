@@ -190,9 +190,8 @@ impl DslFinetuneOptions {
         if space.is_empty() {
             return refuse("write the searched parameters in `model_params`".into());
         }
-        // Text on the screen changes no number.
+        // Text on the screen of the search. That of a fit is in `train_params`.
         fields.remove("verbose");
-        trial_params.remove("verbose");
         if let Some(serde_json::Value::Object(forced)) = fields.get_mut("force_params") {
             let forced_params = std::mem::take(forced).into_iter();
             *forced = forced_params

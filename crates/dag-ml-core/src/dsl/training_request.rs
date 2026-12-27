@@ -15,7 +15,7 @@ use super::split_groups::{
 };
 use super::split_steps::{steps_before, write_split_steps};
 use super::training_finals::split_finals;
-use super::training_params::apply_train_params;
+use super::training_params::{apply_train_params, take_verbose, VERBOSE};
 use super::training_stack::{StackLowering, SAMPLE_CLASSES};
 use super::tuning_names::with_score_rows;
 use super::*;
@@ -1160,9 +1160,10 @@ fn lower_survivor(
             ));
         }
     }
-    for_each_operator(&mut spec.steps, path, &mut |path, _, step| {
+    for_each_operator(&mut spec.steps, path, &mut |path, _, mut step| {
         if let Some(train) = step.train {
-            apply_train_params(train, step.operator, step.params);
+            let metadata = step.metadata.as_deref_mut();
+            apply_train_params(train, step.operator, step.params, metadata);
         }
         bind_operator(step.operator, step.params, step.inferred, registry, path)
     })?;
@@ -1310,9 +1311,15 @@ fn lower_survivor(
             }
             let warm_start = step.metadata.as_deref().is_some_and(has_warm_start);
             let source = own_source(sources, step.metadata.as_deref());
+            let mut verbose = take_verbose(step.metadata.as_deref_mut());
+            searched.extend(
+                verbose
+                    .iter_mut()
+                    .map(|value| (VERBOSE, DslSearchedParameter::Value(value))),
+            );
             if kind == NodeKind::Model {
                 let trial = trial_params.iter_mut().flat_map(|params| params.iter_mut());
-                let refit = step.metadata.take().and_then(refit_params_mut);
+                let refit = step.metadata.as_deref_mut().and_then(refit_params_mut);
                 let refit = refit.into_iter().flat_map(|params| params.iter_mut());
                 searched.extend(
                     trial
@@ -1332,7 +1339,18 @@ fn lower_survivor(
                 split_after_steps: false,
                 warm_start,
                 source,
-            })
+            })?;
+            // The owner has written the parameter of an operator whose fits can say more.
+            if step.params.contains_key(VERBOSE) {
+                step.params
+                    .extend(verbose.map(|value| (VERBOSE.to_string(), value)));
+            } else {
+                if let Some(place) = own {
+                    finetune[place].1.trial_params.remove(VERBOSE);
+                }
+                step.metadata.map(drop_refit_verbose);
+            }
+            Ok(())
         })?;
         admit_searches(&finetune, spec, path)?;
         for_each_operator(&mut spec.steps, path, &mut |path, _, step| {

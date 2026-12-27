@@ -1,8 +1,15 @@
 //! The parameters that a step gives to the fits, beside those of its operator.
 use super::*;
 
-/// Settings that change no fit: a model always learns from all the rows that it receives.
-pub(super) const WITHOUT_EFFECT: [&str; 2] = ["verbose", "use_all_partitions"];
+/// A setting that changes no fit: a model always learns from all the rows that it receives.
+pub(super) const WITHOUT_EFFECT: &str = "use_all_partitions";
+
+/// The text that a fit writes on the screen. The owner of an operator says whether its fits
+/// have such an option; the others leave it out.
+pub(super) const VERBOSE: &str = "verbose";
+
+/// Metadata key of the `verbose` of `train_params`, until the owner of the operator reads it.
+const VERBOSE_METADATA_KEY: &str = "dsl_train_verbose";
 
 /// Give `train_params` to every fit of the model. They win over the same parameter of
 /// the operator.
@@ -10,9 +17,13 @@ pub(super) fn apply_train_params(
     train: &mut BTreeMap<String, serde_json::Value>,
     operator: &mut serde_json::Value,
     params: &mut BTreeMap<String, serde_json::Value>,
+    metadata: Option<&mut BTreeMap<String, serde_json::Value>>,
 ) {
+    if let (Some(verbose), Some(metadata)) = (train.remove(VERBOSE), metadata) {
+        metadata.insert(VERBOSE_METADATA_KEY.into(), verbose);
+    }
     for (name, value) in std::mem::take(train) {
-        if WITHOUT_EFFECT.contains(&name.as_str()) {
+        if name == WITHOUT_EFFECT {
             continue;
         }
         let own = operator.get_mut("params");
@@ -21,6 +32,13 @@ pub(super) fn apply_train_params(
         }
         params.insert(name, value);
     }
+}
+
+/// The `verbose` of `train_params`, taken out of the metadata.
+pub(super) fn take_verbose(
+    metadata: Option<&mut BTreeMap<String, serde_json::Value>>,
+) -> Option<serde_json::Value> {
+    metadata?.remove(VERBOSE_METADATA_KEY)
 }
 
 /// Read the keys beside an operator that say what its fits receive.

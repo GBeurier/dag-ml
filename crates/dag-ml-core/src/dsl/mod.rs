@@ -130,6 +130,7 @@ pub(crate) use compat_residual::RESIDUAL_KEYS;
 pub(crate) use finetune::{refusal_detail, refuse_finetune};
 pub(crate) use generation::*;
 pub(crate) use missing_values::*;
+pub use refit_params::refit_params;
 pub(crate) use refit_params::*;
 pub(crate) use training_request::refuse;
 pub(crate) use unpredicted_rows::UnpredictedRows;

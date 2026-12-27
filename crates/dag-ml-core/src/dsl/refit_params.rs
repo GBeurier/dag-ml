@@ -1,7 +1,7 @@
 //! The `refit_params` of a model step: parameters that only the final model has. The
 //! cross-validation, and a search, keep the parameters of the step.
 
-use super::training_params::WITHOUT_EFFECT;
+use super::training_params::{VERBOSE, WITHOUT_EFFECT};
 use super::*;
 
 use crate::plan::{ExecutionPlan, NodePlan};
@@ -13,8 +13,8 @@ const REFIT_PARAMS_METADATA_KEY: &str = "dsl_refit_params";
 /// Node metadata key of the fold that gives its fitted model to the start of the final fit.
 const WARM_START_METADATA_KEY: &str = "dsl_warm_start_fold";
 
-/// The `refit_params` in the metadata of a step.
-pub(crate) fn refit_params(
+/// The `refit_params` in the metadata of a step: what its final model has in place of its parameters.
+pub fn refit_params(
     metadata: &BTreeMap<String, serde_json::Value>,
 ) -> Option<&serde_json::Map<String, serde_json::Value>> {
     metadata.get(REFIT_PARAMS_METADATA_KEY)?.as_object()
@@ -24,6 +24,17 @@ pub(super) fn refit_params_mut(
     metadata: &mut BTreeMap<String, serde_json::Value>,
 ) -> Option<&mut serde_json::Map<String, serde_json::Value>> {
     metadata.get_mut(REFIT_PARAMS_METADATA_KEY)?.as_object_mut()
+}
+
+/// Leave out the `verbose` of a final model that has no such option.
+pub(super) fn drop_refit_verbose(metadata: &mut BTreeMap<String, serde_json::Value>) {
+    let left = refit_params_mut(metadata).map(|params| {
+        params.shift_remove(VERBOSE);
+        params.len()
+    });
+    if left == Some(0) {
+        metadata.remove(REFIT_PARAMS_METADATA_KEY);
+    }
 }
 
 /// Move the `refit_params` of a written step into the metadata of its node.
@@ -44,7 +55,7 @@ pub(crate) fn read_refit_params(
             ))
         }
     };
-    params.retain(|name, _| !WITHOUT_EFFECT.contains(&name.as_str()));
+    params.shift_remove(WITHOUT_EFFECT);
     if let Some(fold) = read_warm_start(&mut params, path)? {
         metadata.insert(WARM_START_METADATA_KEY.into(), fold.into());
     }
