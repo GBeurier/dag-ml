@@ -57,6 +57,7 @@ mod source_chains;
 mod source_presence;
 mod split_groups;
 mod split_steps;
+mod step_text;
 mod training_finals;
 mod training_params;
 mod training_refit;
@@ -70,6 +71,7 @@ mod tuning_values;
 mod types;
 mod unplaced_rows;
 mod unpredicted_rows;
+mod variant_changes;
 
 // `types`, `compiler`, and `fanout` carry the public DSL surface (the
 // `PipelineDsl*` types, the `compile_*`/`parse_*`/`lower_*`/`resolve_*` entry
@@ -91,6 +93,7 @@ pub use missing_values::{missing_value_fill, FILL_MISSING_PARAM};
 pub use source_chains::{DSL_SOURCES_METADATA_KEY, DSL_STACK_METADATA_KEY, DSL_VIEWS_METADATA_KEY};
 pub use split_groups::{GroupValue, GroupValues, GROUP_VALUES_PARAM};
 pub use split_steps::SPLIT_STEPS_PARAM;
+pub use step_text::step_text;
 pub use training_refit::{DslRankedRefit, DslRefit};
 pub use training_request::*;
 pub(crate) use training_stack::refuse_unstackable_folds;
@@ -99,6 +102,7 @@ pub use tuning::*;
 pub use tuning_names::DslStepNames;
 pub use types::*;
 pub use unplaced_rows::MetadataBranch;
+pub use variant_changes::{step_words, variant_changes};
 
 // The operator-variant content-fingerprint contract (Phase 5) is part of the PUBLIC surface so the
 // dag-ml-py binding can expose the SAME canonicalization to the nirs4all host (one codepath, two

@@ -308,6 +308,12 @@ rows do not take part in the choice. A warning also says that the coverage gap, 
 observed coverage rank the draw of the score rows, since every trial has the asked coverage by
 construction. `DslTuningOptions::rows_notice` says which rows chose the parameters.
 
+### Words for the steps of a recipe
+
+`step_words` gives one text for each step of a recipe, `variant_changes` what a variant changes from the
+first one (`step 3 (ridge): alpha 10, was 0.1`), and `step_text` the steps before a model of a graph on one
+line (`detrend>[snv | msc>detrend]>scale`). They come from nirs4all-core, with the same texts.
+
 ### Weights of the folds
 
 `diagnostics.fold_weights` of a training outcome (`FoldWeights`) gives the part of each fold in the

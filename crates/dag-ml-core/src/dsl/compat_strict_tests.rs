@@ -634,7 +634,7 @@ fn operator_of(graph: &GraphSpec, id: &NodeId) -> String {
 
 /// What reaches the node `target`, as `prediction PLS` or `data SNV`; `data raw` is an input port
 /// that no node feeds.
-// The list is sorted: it does not say the order of the columns.
+/// The list is sorted: it does not say the order of the columns.
 fn inputs(graph: &GraphSpec, target: &NodeId) -> Vec<String> {
     let node = graph.nodes.iter().find(|node| &node.id == target).unwrap();
     let mut inputs =
