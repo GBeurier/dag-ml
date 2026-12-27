@@ -24,6 +24,8 @@ pub struct GroupedPredictions {
     pub probabilities: Option<Vec<Vec<f64>>>,
     /// Rows kept in each group, after outlier exclusion.
     pub group_sizes: Vec<usize>,
+    /// The places of these rows.
+    pub rows: Vec<Vec<usize>>,
     /// Rows excluded from each group. All zero without a threshold.
     pub outliers_excluded: Vec<usize>,
 }
@@ -179,6 +181,7 @@ pub fn aggregate_prediction_groups(
         truth,
         probabilities,
         group_sizes: members.iter().map(Vec::len).collect(),
+        rows: members,
         outliers_excluded,
     })
 }
@@ -653,6 +656,7 @@ mod tests {
                 truth: Some(vec![]),
                 probabilities: Some(vec![]),
                 group_sizes: vec![],
+                rows: vec![],
                 outliers_excluded: vec![],
             }
         );
