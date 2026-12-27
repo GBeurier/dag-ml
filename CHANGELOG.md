@@ -1,10 +1,13 @@
 # Changelog
 
-## [0.13.0] - `PortablePredictorPackage::with_output` accepts a model that a mean or a residual model reads. It was refused with
+## [0.13.0] - Unreleased
+
+- `tuning`: a name such as `model__alpha` reaches the model inside a model also when `_or_` offers several of them. It was
+  given to the outer model, which has no `alpha`.
+- `PortablePredictorPackage::with_output` accepts a model that a mean or a residual model reads. It was refused with
   "the pipeline has no model".
 - A model that a merge of predictions does not name is not trained, with a notice, also outside of a branch. It was a
   final model that could win over the stack. Give it a recipe of its own to compare both.
-- Unreleased
 
 ### The samples that a model has seen
 
