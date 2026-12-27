@@ -2,6 +2,14 @@
 
 ## [0.13.0] - Unreleased
 
+### The number of columns of each step, before a fit
+
+- `node_columns` follows the number of columns through a graph: a join adds, a branch of rows keeps the columns of its
+  parts, a stack counts the predictions. The host answers for each operator with a `ColumnCount`: an exact number, the
+  largest number, or unknown. DAG-ML knows no operator, and what nobody declares stays unknown.
+- `step_columns` gives one row for each step of a recipe, or one for each group of variants whose numbers differ.
+- `refused_everywhere` names the step that no pipeline can pass. A largest number refuses nothing.
+
 ### New rows of a stack whose sources have their own rows
 
 - A prediction joins the rows of each unit that the new rows name, as the training does. When they stood in the

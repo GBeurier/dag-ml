@@ -35,6 +35,8 @@ const SPECTRA: &str = "spectra";
 const FOLDS: &str = "folds";
 const TARGETS: &str = "targets";
 const EXCLUSION: &str = "exclusion_chart";
+/// No chart: it only asks for the nodes of the steps before it.
+const STEPS: &str = "steps";
 /// `fold_<column>`: the folds, with the colours of a metadata column.
 const BY_COLUMN: &str = "fold_";
 /// The options of a chart: whether it shows the rows that `exclude` removed, and in a colour of
@@ -181,6 +183,26 @@ impl DslTrainingRecipe {
         Ok(charts)
     }
 
+    /// The place of each step in the recipe, from 1, and what to write in [`Self::charts`] to
+    /// know the nodes before the end of this step. No chart step is among them.
+    pub fn after_each_step(&self) -> Result<Vec<(usize, DslChartStep)>> {
+        let dsl = serde_json::to_value(&self.dsl)?;
+        let steps = recipe_steps(&dsl).iter().enumerate();
+        let steps = steps.filter(|(_, step)| chart_word(step).is_none());
+        let after = steps.enumerate().map(|(before, (at, _))| {
+            let place = DslChartStep {
+                keyword: STEPS.into(),
+                chart: STEPS,
+                column: None,
+                include_excluded: false,
+                highlight_excluded: false,
+                before: before + 1,
+            };
+            (at + 1, place)
+        });
+        Ok(after.collect())
+    }
+
     /// The recipe without its chart steps, which is the one to train.
     pub fn without_charts(mut self) -> Self {
         if let Some(steps) = steps_mut(&mut self.dsl) {
@@ -220,7 +242,11 @@ impl DslTrainingRecipe {
                 None => Some(id.clone()),
             };
             let places = self.charts.iter().map(|chart| {
-                let place = chart.place(value, &graph)?;
+                let place = match chart.place(value, &graph) {
+                    // A merge that needs the model after it: the nodes of both come next.
+                    Err(_) if chart.chart == STEPS => DslChartPlace::default(),
+                    place => place?,
+                };
                 Ok(DslChartPlace {
                     shown: place.shown.iter().filter_map(named).collect(),
                     before: place.before.iter().filter_map(named).collect(),

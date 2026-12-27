@@ -2,7 +2,10 @@
 
 use dag_ml_core::*;
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[path = "dsl_sources/columns.rs"]
+mod columns;
 
 fn fixture(name: &str) -> String {
     std::fs::read_to_string(format!("../../examples/fixtures/training/{name}")).unwrap()
@@ -270,11 +273,11 @@ fn views(steps: Value, sources: &[&str]) -> Vec<String> {
         .iter()
         .find(|node| node.kind == NodeKind::Model)
         .unwrap();
-    columns(&request.graph, &model.id)
+    chains(&request.graph, &model.id)
 }
 
 /// The steps behind an input, with the place of each view inside the joins.
-fn columns(graph: &GraphSpec, target: &NodeId) -> Vec<String> {
+fn chains(graph: &GraphSpec, target: &NodeId) -> Vec<String> {
     let node = graph.nodes.iter().find(|node| node.id == *target).unwrap();
     let names = |key: &str| -> Vec<String> {
         let names = node.metadata.get(key).cloned().unwrap_or(json!([]));
@@ -295,7 +298,7 @@ fn columns(graph: &GraphSpec, target: &NodeId) -> Vec<String> {
         };
         let source = &edge.source.node_id;
         let from = graph.nodes.iter().find(|node| node.id == *source).unwrap();
-        let all = columns(graph, source);
+        let all = chains(graph, source);
         // A tag passes the columns on.
         let from = match from.kind {
             NodeKind::Tag => {

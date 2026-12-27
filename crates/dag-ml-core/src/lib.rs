@@ -11,6 +11,7 @@ pub mod campaign;
 pub mod canonical;
 pub mod chain_effect;
 pub mod class_vocabulary;
+pub mod columns;
 pub mod common_rows;
 pub use class_vocabulary::{
     classification_training_scopes, operator_classification, validate_class_vocabulary_plan,
@@ -75,6 +76,7 @@ pub use bundle::*;
 pub use campaign::*;
 pub use canonical::*;
 pub use chain_effect::*;
+pub use columns::*;
 pub use common_rows::*;
 pub use conformal::*;
 pub use conformal_runtime::*;
