@@ -634,6 +634,7 @@ fn operator_of(graph: &GraphSpec, id: &NodeId) -> String {
 
 /// What reaches the node `target`, as `prediction PLS` or `data SNV`; `data raw` is an input port
 /// that no node feeds.
+// The list is sorted: it does not say the order of the columns.
 fn inputs(graph: &GraphSpec, target: &NodeId) -> Vec<String> {
     let node = graph.nodes.iter().find(|node| &node.id == target).unwrap();
     let mut inputs =
@@ -763,6 +764,8 @@ fn merge_reads_the_original_data_only_on_request() {
 }
 
 /// nirs4all 1.10.0: two branches with one model each, on 5 columns, give 5 + 5 + 2 columns.
+/// Which inputs the join has. `inputs` sorts them; the test of Core
+/// `merge_all_keeps_the_written_order_of_the_branches` reads the order in the table itself.
 #[test]
 fn merge_all_reads_the_columns_of_every_branch_also_unchanged_ones() {
     let joined = |recipe: serde_json::Value| {
