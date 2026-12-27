@@ -45,7 +45,8 @@ def test_score_discovery_distinguishes_diagnostic_operand_from_selection() -> No
     assert by_name["roc_auc"]["diagnostic_operand"] == "probabilities"
     assert by_name["log_loss"]["diagnostic_operand"] == "probabilities"
     assert "auc" in by_name["roc_auc"]["aliases"]
-    assert by_name["roc_auc"]["native_selection"] is None
+    assert by_name["roc_auc"]["native_selection"] == "roc_auc"
+    assert by_name["bias"]["native_selection"] is None
     assert by_name["rmsecv"]["diagnostic_operand"] is None
     assert by_name["bias"]["diagnostic_operand"] == "target_cells"
     assert by_name["bias"]["objective"] is None
