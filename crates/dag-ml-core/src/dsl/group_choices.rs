@@ -122,8 +122,8 @@ fn write_for_each_group(
     Ok(true)
 }
 
-/// `{"branch": {"_or_": [[a, b], [c]]}}` chooses the steps of one branch. The list of the steps
-/// would else become the list of the branches.
+/// `{"branch": {"_or_": [[a, b], c]}}` chooses the steps of one branch. The list of the steps
+/// would else become the list of the branches, and the fields of a single step their names.
 fn keep_steps_together(branch: &mut TemplateValue) {
     let TemplateValue::Object(fields) = branch else {
         return;
@@ -136,10 +136,15 @@ fn keep_steps_together(branch: &mut TemplateValue) {
         return;
     };
     let is_list = |value: &TemplateValue| matches!(value, TemplateValue::Array(_));
+    let is_step = |key: &String| key == "class" || COMPAT_STEP_KEYWORDS.contains(&key.as_str());
     for steps in choices {
-        if matches!(&*steps, TemplateValue::Array(items) if !items.iter().any(is_list)) {
-            *steps = TemplateValue::Array(vec![steps.clone()]);
-        }
+        let one = match &*steps {
+            TemplateValue::Array(items) if items.iter().any(is_list) => continue,
+            TemplateValue::Array(_) => steps.clone(),
+            TemplateValue::Object(fields) if !fields.keys().any(is_step) => continue,
+            step => TemplateValue::Array(vec![step.clone()]),
+        };
+        *steps = TemplateValue::Array(vec![one]);
     }
 }
 

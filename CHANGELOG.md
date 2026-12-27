@@ -2,6 +2,13 @@
 
 ## [0.13.0] - Unreleased
 
+### Choices of a branch
+
+- `{"branch": {"_or_": [...]}}` takes single steps too, as `"SNV"` or `{"class": ...}`: each one is a branch. It was
+  refused as an unknown step keyword. A list of steps is one branch, as before.
+- When several branches have choices, each model is a candidate once: branches with three and two choices give five
+  candidates. They gave twelve, with the same models several times in the ranking.
+
 ### The samples that a model has seen
 
 - `PortablePredictorPackage::influences` gives the fits that made the model and the selections that chose it.

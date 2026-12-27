@@ -8,7 +8,7 @@
 use super::declared_validation::folds_under_a_splitter;
 use super::finetune::{admit_searches, attach, refuse_unsearchable_folds, search_of};
 use super::group_choices::{choose_in_each_group, many_variants};
-use super::source_chains::{own_source, steps_of_one_source, SourceChains};
+use super::source_chains::{is_of_one_source, own_source, steps_without_names, SourceChains};
 use super::source_presence::{mark_models_of_sources, sign_presence};
 use super::split_groups::{
     GroupValues, GROUP_KEYS, GROUP_VALUES_PARAM, GROUP_VALUE_KEYS, IGNORE_REPETITION,
@@ -925,7 +925,7 @@ fn lower_recipe(
     let mut choices = Vec::with_capacity(page.variants.len());
     let mut written_models = Vec::with_capacity(page.variants.len());
     let mut notices = Vec::new();
-    let mut of_one_source = BTreeSet::new();
+    let mut known = BTreeSet::new();
     for variant in &page.variants {
         let path = if page.total_count == 1 {
             "dsl".to_string()
@@ -951,10 +951,13 @@ fn lower_recipe(
         }
         // The final models of one variant share its choices.
         let choice = whole_numbers(serde_json::to_value(&variant.choices)?);
+        let several = finals.len() > 1;
         for (written_model, spec) in finals.into_iter().enumerate() {
-            // The choices of a source leave the models of the other sources as they are.
-            let known = steps_of_one_source(&spec.steps)?;
-            if known.is_some_and(|steps| !of_one_source.insert(steps)) {
+            // The choices of a branch or of a source leave the models of the others as they are.
+            let place = (!is_of_one_source(&spec.steps)).then_some(written_model);
+            if (several || place.is_none())
+                && !known.insert((place, steps_without_names(&spec.steps)?))
+            {
                 continue;
             }
             choices.push(choice.clone());
