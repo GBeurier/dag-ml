@@ -2723,9 +2723,12 @@ fn a_stack_chooses_its_models_by_name_and_by_class() {
     let named = |name: &str, model: Value| json!({"name": name, "model": model});
     let line = |alpha: f64| model_of(alpha)["model"].clone();
     let stack = |name: &str| named(name, json!("toy:stack_mean"));
-    let read = |before: Vec<Value>, select: Value| {
+    let ended = |before: Vec<Value>, select: Value| {
         let merge = json!({"merge": {"predictions": [{"select": select}]}});
-        let steps = json!([before, vec![merge, stack("last")]].concat());
+        [before, vec![merge, stack("last")]].concat()
+    };
+    let read_by_last = |steps: Vec<Value>| {
+        let steps = json!(steps);
         compile_sites(&steps.to_string(), &facts()).map(|request| {
             let name = |id: &NodeId| {
                 let node = request.graph.nodes.iter().find(|node| node.id == *id);
@@ -2750,6 +2753,7 @@ fn a_stack_chooses_its_models_by_name_and_by_class() {
                 .collect::<Vec<_>>()
         })
     };
+    let read = |before: Vec<Value>, select: Value| read_by_last(ended(before, select));
     let models = vec![
         named("a", line(1.0)),
         named("b", line(2.0)),
@@ -2779,8 +2783,16 @@ fn a_stack_chooses_its_models_by_name_and_by_class() {
     // After a branch, the models of the branch.
     let branch = json!({"branch": {"p": [models[1]], "q": [models[2]]}});
     assert_eq!(
-        read(vec![models[0].clone(), branch], every).unwrap(),
+        read(vec![models[0].clone(), branch], every.clone()).unwrap(),
         ["b", "m"]
+    );
+    // At the end of a branch, the models of this branch: not the one before the branch, and not
+    // those of the other branch.
+    let inside = ended(vec![models[1].clone()], every);
+    let branch = json!({"branch": {"p": inside, "q": [models[2]]}});
+    assert_eq!(
+        read_by_last(vec![models[0].clone(), branch]).unwrap(),
+        ["b"]
     );
     for (select, word) in [
         (
@@ -7895,6 +7907,51 @@ fn a_choice_holds_a_model_with_a_search_and_a_model_without_one() {
     };
     let fits = run.lab.fits.lock().unwrap();
     assert_eq!(fits.iter().filter(plain).count(), 6);
+}
+
+/// `eval_mode: best` scores a trial by its best fold, and the default by the mean of its folds.
+/// The two rules choose other models here.
+#[test]
+fn a_trial_has_the_score_of_its_best_fold_or_the_mean_of_its_folds() {
+    let facts = three_folds();
+    let search = |options: &str| {
+        let dsl = scaled_ridge(&finetune(&ALPHAS, options));
+        let run = try_finetune(&dsl, &facts, &ALPHAS, f64::INFINITY, &[], |_| {}).unwrap();
+        let folds = materialized_folds(&run.request);
+        let search = run.outcome.fold_searches.last().unwrap();
+        assert_eq!(search.fold_id, None);
+        let scores = search.trials.iter().map(|trial| trial.score.unwrap());
+        (scores.collect::<Vec<_>>(), search.params.clone(), folds)
+    };
+    let mut winners = Vec::new();
+    for (options, best) in [
+        ("", false),
+        (r#""eval_mode": "mean","#, false),
+        (r#""eval_mode": "best","#, true),
+    ] {
+        let (scores, params, folds) = search(options);
+        let expected = ALPHAS.map(|alpha| {
+            let config = config(true, 1, alpha);
+            let folds = folds
+                .iter()
+                .map(|fold| rmse(&expected_oof(&config, &vec![fold.clone()])));
+            let folds = folds.collect::<Vec<_>>();
+            if best {
+                folds.iter().copied().fold(f64::INFINITY, f64::min)
+            } else {
+                folds.iter().sum::<f64>() / folds.len() as f64
+            }
+        });
+        assert_eq!(scores.len(), expected.len());
+        for (score, expected) in scores.iter().zip(expected) {
+            assert_close(*score, expected);
+        }
+        let least = (0..ALPHAS.len()).min_by(|a, b| expected[*a].total_cmp(&expected[*b]));
+        assert_eq!(params["alpha"], json!(ALPHAS[least.unwrap()]), "{options}");
+        winners.push(params);
+    }
+    assert_eq!(winners[0], winners[1]);
+    assert_ne!(winners[1], winners[2]);
 }
 
 #[test]
