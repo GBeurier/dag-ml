@@ -3020,8 +3020,8 @@ fn a_stack_reads_the_models_that_its_merge_chooses() {
         kinds.filter(|node| node.kind == NodeKind::Model).count(),
         3 + 1
     );
-    // A model before the merge and outside of a branch is a final model of its own. A later
-    // stack can still read it.
+    // So does a model outside of a branch: the result is the stack, whatever that model scores.
+    // A later stack can still read it.
     let named = |names: &[&str]| json!({"merge": {"predictions": [{"select": names}]}});
     let last =
         json!({"model": {"class": "toy:stack_mean", "params": {"column": 1}}, "name": "first"});
@@ -3033,7 +3033,7 @@ fn a_stack_reads_the_models_that_its_merge_chooses() {
         last
     ]);
     let run = train(compile(&flat.to_string()).unwrap(), &facts());
-    assert_eq!(run.variants().len(), 2);
+    assert_eq!(run.variants().len(), 1);
     let expected = stacked_by_hand(&alternating(), 1, |_, folds| {
         let mut table = Rows::new();
         for (_, feature, alpha) in [models[2], models[1]] {
@@ -3043,10 +3043,11 @@ fn a_stack_reads_the_models_that_its_merge_chooses() {
         }
         table
     });
-    let alone = expected_oof(&config(false, 0, 0.5), &alternating());
-    assert_same_oof(&run.oof(0), &alone);
-    assert_same_oof(&run.oof(1), &expected);
-    assert_eq!(notices(&run.request), [""; 0]);
+    assert_same_oof(&run.oof(0), &expected);
+    assert_eq!(
+        notices(&run.request),
+        ["dsl.steps[3]: the merge does not read `far`, so this model is not trained"]
+    );
     let mut two_levels = flat.as_array().unwrap().clone();
     two_levels.extend([named(&["far", "first"]), json!({"model": "toy:stack_mean"})]);
     let request = compile(&json!(two_levels).to_string()).unwrap();
