@@ -2,6 +2,19 @@
 
 ## [0.13.0] - Unreleased
 
+### Rows and scores of the variants that are not chosen
+
+- `fold_predictions` of a training outcome holds the training and test rows of each fold for every variant, with their
+  scores. It held them for the chosen variant only. No selection reads them.
+
+### Searches of `finetune_params`
+
+- A trial that its operator ends counts as pruned: `OperatorFailure::pruned` says so. Another failure still counts as
+  failed.
+- The searches of the folds can keep their trials and continue: `ScopeHost::trials` gives the `KeptTrials` of one search.
+- `verbose` of `train_params` is a parameter of the operators whose owner writes it at the admission of the step. It was
+  dropped everywhere. The owner of the others leaves it out, as before.
+
 ### The samples that a model has seen
 
 - `PortablePredictorPackage::influences` gives the fits that made the model and the selections that chose it.

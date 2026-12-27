@@ -468,6 +468,7 @@ struct DurableHostProposals {
     asked: Vec<u32>,
     told: Vec<u32>,
     failed: Vec<u32>,
+    pruned: Vec<u32>,
 }
 
 impl HostHpoProposalSource for DurableHostProposals {
@@ -486,6 +487,11 @@ impl HostHpoProposalSource for DurableHostProposals {
 
     fn fail(&mut self, trial_index: u32, _error: &str) -> Result<()> {
         self.failed.push(trial_index);
+        Ok(())
+    }
+
+    fn pruned(&mut self, trial_index: u32) -> Result<()> {
+        self.pruned.push(trial_index);
         Ok(())
     }
 }
@@ -607,6 +613,7 @@ fn host_hpo_refuses_to_compare_the_r2_of_one_row_folds() {
             asked: Vec::new(),
             told: Vec::new(),
             failed: Vec::new(),
+            pruned: Vec::new(),
         };
         let result = SequentialScheduler.execute_host_hpo_search(
             &plan,
@@ -673,6 +680,7 @@ fn browser_hpo_worker_window_reduces_out_of_order_native_results() {
         asked: Vec::new(),
         told: Vec::new(),
         failed: Vec::new(),
+        pruned: Vec::new(),
     };
     let window =
         prepare_host_hpo_worker_window(&plan, &request, &options, &mut proposals, 2).unwrap();
@@ -807,6 +815,7 @@ fn durable_proposals() -> DurableHostProposals {
         asked: Vec::new(),
         told: Vec::new(),
         failed: Vec::new(),
+        pruned: Vec::new(),
     }
 }
 
@@ -1951,9 +1960,14 @@ impl HostHpoCandidateControllerFactory for SharedModel {
     }
 }
 
+fn failed_operator(message: String) -> DagMlError {
+    DagMlError::operator_failure(message.clone(), &message)
+}
+
 /// The search of three trials, with one worker or two, kept in a checkpoint or not.
 fn search_with_failing_operators(
     failing: &'static [u32],
+    failure: fn(String) -> DagMlError,
     workers: usize,
     durable: bool,
 ) -> (
@@ -1961,9 +1975,7 @@ fn search_with_failing_operators(
     DurableHostProposals,
     DurableHostProgress,
 ) {
-    let (plan, controllers, provider, request) = failing_host_fixture(failing, |message| {
-        DagMlError::operator_failure(message.clone(), &message)
-    });
+    let (plan, controllers, provider, request) = failing_host_fixture(failing, failure);
     let shared = SharedModel(Arc::new(controllers));
     let options = HostHpoResumeOptions {
         data_fingerprint: "data".into(),
@@ -2020,7 +2032,8 @@ fn search_with_failing_operators(
 #[test]
 fn host_hpo_goes_on_after_a_trial_whose_operator_failed() {
     for (workers, durable) in [(1, false), (1, true), (2, false), (2, true)] {
-        let (result, proposals, progress) = search_with_failing_operators(&[0], workers, durable);
+        let (result, proposals, progress) =
+            search_with_failing_operators(&[0], failed_operator, workers, durable);
         let result = result.unwrap().unwrap();
         assert_eq!(result.selected_trial_index, 2);
         assert_eq!(result.selected_params["n_components"], json!(2.0));
@@ -2038,7 +2051,8 @@ fn host_hpo_goes_on_after_a_trial_whose_operator_failed() {
             ));
         }
 
-        let (result, proposals, _) = search_with_failing_operators(&[0, 1, 2], workers, durable);
+        let (result, proposals, _) =
+            search_with_failing_operators(&[0, 1, 2], failed_operator, workers, durable);
         let error = result.unwrap_err();
         assert_eq!(error.code(), "operator_failure");
         assert!(
@@ -2046,6 +2060,33 @@ fn host_hpo_goes_on_after_a_trial_whose_operator_failed() {
             "{error}"
         );
         assert_eq!(proposals.failed, [0, 1, 2]);
+    }
+}
+
+/// An operator that ends its trial prunes it: no score, and no failure for the optimiser.
+#[test]
+fn host_hpo_prunes_the_trial_that_its_operator_ends() {
+    for (workers, durable) in [(1, false), (1, true), (2, false), (2, true)] {
+        let ended = |message| failed_operator(message).that_prunes();
+        let (result, proposals, progress) =
+            search_with_failing_operators(&[0], ended, workers, durable);
+        let result = result.unwrap().unwrap();
+        assert_eq!(result.selected_trial_index, 2);
+        assert_eq!((result.trials.len(), result.pruned_trials.len()), (2, 1));
+        assert_eq!(result.pruned_trials[0].params["n_components"], json!(1.0));
+        assert_eq!(
+            (&proposals.pruned[..], &proposals.told[..]),
+            (&[0][..], &[1, 2][..])
+        );
+        assert!(proposals.failed.is_empty());
+        if durable {
+            let (checkpoint, _) = progress.checkpoints.last().unwrap();
+            let first = &checkpoint.trials[0];
+            assert!(matches!(first, HostHpoTerminalTrial::Pruned { .. }));
+        }
+        let (result, ..) = search_with_failing_operators(&[0, 1, 2], ended, workers, durable);
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("deliberate first trial failure"), "{error}");
     }
 }
 

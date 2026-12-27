@@ -86,8 +86,8 @@ pub fn prepare_host_hpo_checkpoint(
                     None => &request.target_node,
                 };
                 evidence.scores.validate()?;
+                // An operator can end its trial before the score of a fold.
                 if evidence.scores.plan_id != plan.id
-                    || evidence.intermediate_scores.is_empty()
                     || evidence.intermediate_scores.len()
                         > plan
                             .fold_set
