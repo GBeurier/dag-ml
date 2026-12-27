@@ -11,6 +11,17 @@
   units that the final model of its stack needs.
 - `ExecutionPlan::joins_rows_of_units` says whether the prediction of a row reads the other rows of its unit.
 
+### Results of a stack with a single split
+
+- `linked_score_summaries` accepts a stack whose folds do not hold out each row once, as with one split. The folds
+  inside the refit counted as folds of the cross-validation, and the summary was refused with "primary metric must
+  cover the same folds in every partition".
+
+### One target for each independent unit
+
+- The refusal of an independent unit whose rows have different targets names the way that keeps these rows together:
+  `groups`. It advised to leave the units out, and the rows of one unit could then stand on both sides of a fold.
+
 ### Unread keys of the generators
 
 - `_range_`, `_log_range_` and `_sample_` refuse a key that they do not read, such as `num` in a range or `nun` in a
