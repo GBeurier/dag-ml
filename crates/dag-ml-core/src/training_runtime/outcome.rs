@@ -490,6 +490,7 @@ impl TrainingOutcome {
             conformal_calibration: self.conformal_calibration.clone(),
             conformal_calibration_replay: self.conformal_calibration_replay.clone(),
             output_bindings,
+            run_output_bindings: Vec::new(),
             predictor_node_ids,
             training_influence: self.training_influence.clone(),
             data_identities: self.data_identities.clone(),
