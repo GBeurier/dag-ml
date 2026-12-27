@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 
 use super::compat_helpers::MISSING_SOURCES;
+use super::source_chains::source_of;
 use super::training_request::step_metadata_mut;
 use super::*;
 use crate::graph::NodeSpec;
@@ -144,20 +145,10 @@ fn one_source(graph: &GraphSpec, model: &NodeId, sources: &[String]) -> Option<S
     read.next().is_none().then_some(only)
 }
 
-/// The sources of the marks of a node. A view has the name of its source before a slash.
+/// The sources of the marks of a node.
 fn marked_sources(node: &NodeSpec, sources: &[String]) -> Option<BTreeSet<String>> {
     let marks = node.metadata.get(DSL_SOURCES_METADATA_KEY)?.as_array()?;
-    let source = |mark: &serde_json::Value| {
-        let mark = mark.as_str()?;
-        let own = |name: &&String| {
-            let rest = mark.strip_prefix(name.as_str());
-            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-        };
-        sources
-            .iter()
-            .filter(own)
-            .max_by_key(|name| name.len())
-            .cloned()
-    };
+    let source =
+        |mark: &serde_json::Value| Some(sources[source_of(sources, mark.as_str()?)?].clone());
     marks.iter().map(source).collect()
 }
