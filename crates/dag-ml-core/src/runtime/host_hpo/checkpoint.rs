@@ -50,9 +50,31 @@ pub fn prepare_host_hpo_checkpoint(
         checkpoint.seal()?;
     }
     if checkpoint.schema_version != 1 || checkpoint.binding != binding {
-        return Err(DagMlError::RuntimeValidation(
-            "the finished trials belong to a search of another recipe, other data or other folds: start a new search, or continue with the first recipe and data (host HPO checkpoint objective/graph/controller/data/fold binding mismatch)".into(),
-        ));
+        let known = &checkpoint.binding;
+        let same_folds = known.fold_set_fingerprint == binding.fold_set_fingerprint;
+        let same_structures =
+            known.structural_catalogue_fingerprint == binding.structural_catalogue_fingerprint;
+        // The campaign has the folds too.
+        let same_recipe = known.graph_fingerprint == binding.graph_fingerprint
+            && known.controller_fingerprint == binding.controller_fingerprint
+            && same_structures
+            && (known.campaign_fingerprint == binding.campaign_fingerprint || !same_folds);
+        // The objective has the structures too.
+        let same_options =
+            known.objective_fingerprint == binding.objective_fingerprint || !same_structures;
+        let same_data = known.data_fingerprint == binding.data_fingerprint;
+        let differs = [
+            (same_options, "other options of the search (its space, its fixed parameters, its metric or its sampler)"),
+            (same_recipe, "another recipe (its steps, their parameters, its random state or the data that these name)"),
+            (same_data, "other data"),
+            (same_folds, "other folds"),
+        ];
+        let differs = differs.iter().filter(|(same, _)| !same);
+        let differs = differs.map(|(_, what)| *what).collect::<Vec<_>>();
+        return Err(DagMlError::RuntimeValidation(format!(
+            "the finished trials belong to another search: {}. Start a new search, or continue with what the first one had; only the number of trials can change (host HPO checkpoint objective/graph/controller/data/fold binding mismatch)",
+            differs.join(", ")
+        )));
     }
     let expected = checkpoint.fingerprint.clone();
     checkpoint.seal()?;

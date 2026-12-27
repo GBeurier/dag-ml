@@ -1012,8 +1012,14 @@ fn complete_rank(
         holdout,
         outcome_fingerprint: zero_fingerprint(),
     };
-    if !selected_ctx.fold_weights.is_empty() {
-        let weights = serde_json::to_value(&selected_ctx.fold_weights)?;
+    let weights = measured
+        .iter()
+        .map(|variant| (&variant.predictions.variant_id, &variant.fold_weights));
+    let selected = (&outcome.selected_variant_id, &selected_ctx.fold_weights);
+    let mut weights = weights.chain([selected]).collect::<BTreeMap<_, _>>();
+    weights.retain(|_, weights| !weights.is_empty());
+    if !weights.is_empty() {
+        let weights = serde_json::to_value(&weights)?;
         let key = crate::metrics::FOLD_WEIGHTS.to_string();
         outcome.diagnostics.insert(key, weights);
     }
@@ -1028,18 +1034,7 @@ fn complete_rank(
         &selected_ctx,
         |_| true,
     ));
-    let unscored = selected_ctx.prediction_store.blocks().iter().filter(|block| {
-        let mut truths = selected_ctx.regression_target_records.iter();
-        block.partition == PredictionPartition::Test
-            && !truths.any(|truth| {
-                truth.producer_node == block.producer_node
-                    && truth.partition == block.partition
-                    && truth.fold_id == block.fold_id
-            })
-    });
-    let unscored = unscored.cloned().collect();
-    outcome.fold_predictions = FoldPredictions(fold_predictions, unscored);
-    outcome.validate()?;
+    outcome.fold_predictions = FoldPredictions(fold_predictions);
     *input.artifact_store = staged_artifact_store;
     Ok(outcome)
 }
@@ -1055,12 +1050,9 @@ pub(crate) fn stabilize_training_outcome_for_tcv1(
     outcome.outcome_fingerprint = zero_fingerprint();
     let states = outcome.execution_bundle.states();
     for _ in 0..8 {
+        // The predictions of every variant are in the outcome and in its text: one at a time.
         let json = without_states(|| serde_json::to_string(&outcome))?;
-        let before = parse_typed_json(&json).map_err(|error| {
-            DagMlError::CampaignValidation(format!(
-                "training outcome is not strict TCV1 JSON while normalizing: {error}"
-            ))
-        })?;
+        drop(outcome);
         let mut normalized = serde_json::from_str::<TrainingOutcome>(&json)?;
         normalized.outcome_fingerprint = zero_fingerprint();
         if let Some(calibration) = normalized.conformal_calibration.as_mut() {
@@ -1072,25 +1064,27 @@ pub(crate) fn stabilize_training_outcome_for_tcv1(
             normalized.execution_bundle.conformal_calibration = Some(calibration.reference()?);
         }
         let normalized_json = without_states(|| serde_json::to_string(&normalized))?;
-        let after = parse_typed_json(&normalized_json).map_err(|error| {
+        if json != normalized_json {
+            outcome = normalized;
+            continue;
+        }
+        drop(json);
+        let signed = parse_typed_json(&normalized_json).map_err(|error| {
             DagMlError::CampaignValidation(format!(
                 "training outcome is not strict TCV1 JSON after normalization: {error}"
             ))
         })?;
-        if before != after {
-            outcome = normalized;
-            continue;
-        }
-
+        drop(normalized_json);
         normalized.outcome_fingerprint =
-            training_outcome_fingerprint(after)
-                .map_err(|error| {
-                    DagMlError::CampaignValidation(format!(
-                        "training outcome TCV1 fingerprint failed after normalization: {error}"
-                    ))
-                })?;
-        let signed_json = without_states(|| serde_json::to_string(&normalized))?;
-        return TrainingOutcome::from_json_beside(&signed_json, &states);
+            training_outcome_fingerprint(signed).map_err(|error| {
+                DagMlError::CampaignValidation(format!(
+                    "training outcome TCV1 fingerprint failed after normalization: {error}"
+                ))
+            })?;
+        normalized.execution_bundle.attach_states(&states);
+        // It signs and reads its text again.
+        normalized.validate()?;
+        return Ok(normalized);
     }
     Err(DagMlError::CampaignValidation(
         "training outcome TCV1 JSON did not reach a serde canonical fixed point".to_string(),

@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use super::grid_search::GridProposals;
-use super::structure_search::{run_trials, search_request, StepChoices};
+use super::structure_search::{run_trials, search_request, StepChoices, WRITTEN_OPTIONS};
 use super::*;
 use crate::dsl::finetune::FINETUNE_METADATA_KEY;
 use crate::dsl::searched_name;
@@ -378,7 +378,12 @@ impl FoldSearcher<'_> {
         let grid = options.search.is_grid();
         let grid = grid.then(|| GridProposals::new(&options.search, [(None, paths)]));
         let grid = grid.transpose()?;
-        let mut search = search_request(&options.search, metric, node.clone(), grid.as_ref())?;
+        let mut written = serde_json::to_value(options)?;
+        if let serde_json::Value::Object(common) = written["search"].take() {
+            written.as_object_mut().expect("options").extend(common);
+        }
+        let common = &options.search;
+        let mut search = search_request(common, written, metric, node.clone(), grid.as_ref())?;
         search.fold_score_reduction = Some(options.eval_mode);
         let paths = options.search.space.keys();
         search.parameter_bindings = paths
@@ -432,6 +437,7 @@ impl FoldSearcher<'_> {
             trial.params = options.trial_params.clone();
             trial.params.extend(tried);
         }
+        search.optimizer_descriptor.remove(WRITTEN_OPTIONS);
         let mut params = names(done.result.selected_params);
         params.retain(|name, _| !options.step_params.contains(name));
         let search = FoldSearch {

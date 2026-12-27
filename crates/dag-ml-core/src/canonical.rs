@@ -198,37 +198,37 @@ pub fn parse_typed_json_bytes(input: &[u8]) -> Result<TypedCanonicalValue, Tcv1E
 /// helper is for structured host boundaries (for example Python mappings),
 /// where distinct keys can still collide after Unicode normalization.
 pub fn validate_typed_serde_value(value: &serde_json::Value) -> Result<(), Tcv1Error> {
-    fn convert(value: &serde_json::Value) -> TypedCanonicalValue {
-        match value {
-            serde_json::Value::Null => TypedCanonicalValue::Null,
-            serde_json::Value::Bool(value) => TypedCanonicalValue::Bool(*value),
-            serde_json::Value::Number(value) => {
-                if let Some(value) = value.as_u64() {
-                    TypedCanonicalValue::Integer(CanonicalInteger::Unsigned(value))
-                } else if let Some(value) = value.as_i64() {
-                    TypedCanonicalValue::Integer(CanonicalInteger::Signed(value))
-                } else {
-                    TypedCanonicalValue::Binary64(
-                        value
-                            .as_f64()
-                            .expect("serde_json numbers are integer or finite binary64"),
-                    )
-                }
-            }
-            serde_json::Value::String(value) => TypedCanonicalValue::String(value.clone()),
-            serde_json::Value::Array(values) => {
-                TypedCanonicalValue::Array(values.iter().map(convert).collect())
-            }
-            serde_json::Value::Object(values) => TypedCanonicalValue::Object(
-                values
-                    .iter()
-                    .map(|(key, value)| (key.clone(), convert(value)))
-                    .collect(),
-            ),
-        }
-    }
+    tcv1_encode(&typed_serde_value(value)).map(|_| ())
+}
 
-    tcv1_encode(&convert(value)).map(|_| ())
+fn typed_serde_value(value: &serde_json::Value) -> TypedCanonicalValue {
+    match value {
+        serde_json::Value::Null => TypedCanonicalValue::Null,
+        serde_json::Value::Bool(value) => TypedCanonicalValue::Bool(*value),
+        serde_json::Value::Number(value) => {
+            if let Some(value) = value.as_u64() {
+                TypedCanonicalValue::Integer(CanonicalInteger::Unsigned(value))
+            } else if let Some(value) = value.as_i64() {
+                TypedCanonicalValue::Integer(CanonicalInteger::Signed(value))
+            } else {
+                TypedCanonicalValue::Binary64(
+                    value
+                        .as_f64()
+                        .expect("serde_json numbers are integer or finite binary64"),
+                )
+            }
+        }
+        serde_json::Value::String(value) => TypedCanonicalValue::String(value.clone()),
+        serde_json::Value::Array(values) => {
+            TypedCanonicalValue::Array(values.iter().map(typed_serde_value).collect())
+        }
+        serde_json::Value::Object(values) => TypedCanonicalValue::Object(
+            values
+                .iter()
+                .map(|(key, value)| (key.clone(), typed_serde_value(value)))
+                .collect(),
+        ),
+    }
 }
 
 /// Encode one value using the DAG-ML TCV1 binary grammar.
@@ -723,33 +723,32 @@ impl<'a> Parser<'a> {
 /// The error starts with the path below this value. Only a refusal builds it:
 /// a numeric matrix has millions of accepted elements.
 fn validate_external_container_shapes(
-    raw: &serde_json::Value,
-    typed: &serde_json::Value,
+    raw: &TypedCanonicalValue,
+    typed: &TypedCanonicalValue,
 ) -> std::result::Result<(), String> {
+    use TypedCanonicalValue::{Array, Object};
     match (raw, typed) {
-        (serde_json::Value::Object(raw), serde_json::Value::Object(typed)) => {
+        (Object(raw), Object(typed)) => {
+            let typed = typed.iter().map(|(key, value)| (key.as_str(), value));
+            let typed = std::collections::BTreeMap::from_iter(typed);
             for (key, raw_value) in raw {
-                if let Some(typed_value) = typed.get(key) {
+                if let Some(typed_value) = typed.get(key.as_str()) {
                     validate_external_container_shapes(raw_value, typed_value)
                         .map_err(|error| format!(".{key}{error}"))?;
                 }
             }
             Ok(())
         }
-        (serde_json::Value::Array(raw), serde_json::Value::Array(typed)) => {
+        (Array(raw), Array(typed)) => {
             for (index, (raw_value, typed_value)) in raw.iter().zip(typed).enumerate() {
                 validate_external_container_shapes(raw_value, typed_value)
                     .map_err(|error| format!("[{index}]{error}"))?;
             }
             Ok(())
         }
-        (_, serde_json::Value::Object(_)) => {
-            Err(" must use a JSON object at the external contract boundary".into())
-        }
-        (_, serde_json::Value::Array(_)) => {
-            Err(" must use a JSON array at the external contract boundary".into())
-        }
-        (serde_json::Value::Object(_) | serde_json::Value::Array(_), _) => {
+        (_, Object(_)) => Err(" must use a JSON object at the external contract boundary".into()),
+        (_, Array(_)) => Err(" must use a JSON array at the external contract boundary".into()),
+        (Object(_) | Array(_), _) => {
             Err(" has the wrong JSON container kind at the external contract boundary".into())
         }
         _ => Ok(()),
@@ -768,14 +767,12 @@ where
     T: DeserializeOwned + Serialize,
     F: Fn(String) -> DagMlError,
 {
-    parse_typed_json(json).map_err(|error| {
+    let raw = parse_typed_json(json).map_err(|error| {
         shape_error(format!(
             "{label} is not a strict TCV1 JSON document: {error}"
         ))
     })?;
-    let raw: serde_json::Value = serde_json::from_str(json)?;
-    // The strict parse above already applied the rules of structured values.
-    decode_external_value(&raw, label, shape_error)
+    check_container_shapes(&raw, serde_json::from_str(json)?, label, shape_error)
 }
 
 /// Deserialize a public contract that has already crossed a structured host
@@ -790,26 +787,30 @@ where
     T: DeserializeOwned + Serialize,
     F: Fn(String) -> DagMlError,
 {
-    validate_typed_serde_value(&raw).map_err(|error| {
+    let typed = typed_serde_value(&raw);
+    tcv1_encode(&typed).map_err(|error| {
         shape_error(format!(
             "{label} is not a strict TCV1 structured value: {error}"
         ))
     })?;
-    decode_external_value(&raw, label, shape_error)
+    check_container_shapes(&typed, serde_json::from_value(raw)?, label, shape_error)
 }
 
-fn decode_external_value<T, F>(
-    raw: &serde_json::Value,
+fn check_container_shapes<T, F>(
+    raw: &TypedCanonicalValue,
+    value: T,
     label: &str,
     shape_error: F,
 ) -> DagMlResult<T>
 where
-    T: DeserializeOwned + Serialize,
+    T: Serialize,
     F: Fn(String) -> DagMlError,
 {
-    let value = T::deserialize(raw)?;
-    let typed = serde_json::to_value(&value)?;
-    validate_external_container_shapes(raw, &typed)
+    // This tree takes less than half of the memory of a `serde_json::Value`.
+    let typed = parse_typed_json(&serde_json::to_string(&value)?);
+    typed
+        .map_err(|error| format!(": {error}"))
+        .and_then(|typed| validate_external_container_shapes(raw, &typed))
         .map_err(|error| shape_error(format!("{label}{error}")))?;
     Ok(value)
 }

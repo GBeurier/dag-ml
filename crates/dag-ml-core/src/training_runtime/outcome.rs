@@ -303,7 +303,9 @@ impl TrainingOutcome {
 
     pub fn compute_fingerprint(&self) -> Result<String> {
         let json = without_states(|| serde_json::to_string(self))?;
-        parse_typed_json(&json)
+        let typed = parse_typed_json(&json);
+        drop(json);
+        typed
             .and_then(training_outcome_fingerprint)
             .map_err(|error| {
                 DagMlError::RuntimeValidation(format!("training outcome is outside TCV1: {error}"))
@@ -859,6 +861,7 @@ impl TrainingOutcome {
         if contains_runtime_handle(&portable) {
             return contract_error("training outcome must not contain runtime handles");
         }
+        drop(portable);
         if self.outcome_fingerprint != self.compute_fingerprint()? {
             return contract_error("training outcome fingerprint does not match TCV1 content");
         }
