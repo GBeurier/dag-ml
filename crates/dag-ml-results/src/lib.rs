@@ -155,6 +155,26 @@ pub struct NativeResultsView {
     pub predictions: Vec<NativePredictionRow>,
 }
 
+impl NativeResultsView {
+    /// The JSON value of these results. Each row is released once its value is made.
+    pub fn into_value(self) -> serde_json::Result<Value> {
+        let Self {
+            manifest,
+            score_set,
+            predictions,
+        } = self;
+        let rows = predictions.into_iter().map(serde_json::to_value);
+        Ok(Value::Object(Map::from_iter([
+            ("manifest".to_string(), manifest),
+            ("score_set".to_string(), score_set),
+            (
+                "predictions".to_string(),
+                rows.collect::<serde_json::Result<_>>()?,
+            ),
+        ])))
+    }
+}
+
 /// Read a native results V2 directory.
 ///
 /// Only `manifest.json`, `score_set.json`, and `predictions.parquet` are

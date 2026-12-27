@@ -22,6 +22,12 @@
 - `fold_predictions` of a training outcome holds the training and test rows of each fold for every variant, with their
   scores. It held them for the chosen variant only. No selection reads them.
 
+### Memory of a training with many variants
+
+- The outcome of a training, its fingerprint and the facets of a container keep one copy of its text or of its tree in
+  memory at a time. They kept up to four. The contents and the fingerprints are the same.
+- `NativeResultsView::into_value` gives the JSON value of the results and releases each row on its way.
+
 ### Searches of `finetune_params`
 
 - A trial that its operator ends counts as pruned: `OperatorFailure::pruned` says so. Another failure still counts as
