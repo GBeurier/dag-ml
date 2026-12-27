@@ -6,6 +6,7 @@
 
 use super::compat::FEATURE_AUGMENTATION_ACTION as ACTION;
 use super::training_request::refuse;
+use super::written_steps::copy_mark;
 use super::*;
 
 /// The sources that a node reads, in the order of the dataset. A join has one entry for each
@@ -180,6 +181,7 @@ impl<'a> SourceChains<'a> {
                         }
                         let chains = self.read(alone);
                         out.extend(self.join_merged(chains, &read, &path)?);
+                        copy_mark(&merge.metadata, out.last_mut());
                     }
                     alone.clear();
                     continue;
@@ -495,6 +497,7 @@ impl<'a> SourceChains<'a> {
         } else {
             out.extend(self.join_merged(lists, &read, path)?);
         }
+        copy_mark(&merge.metadata, out.last_mut());
         Ok(true)
     }
 

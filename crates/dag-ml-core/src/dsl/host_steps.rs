@@ -260,6 +260,27 @@ impl DslTrainingRecipe {
         Ok(self)
     }
 
+    /// The recipe without the steps that split the rows or change the target. An empty step keeps
+    /// the place of the others. The steps that give other columns for other rows are refused.
+    pub(super) fn without_row_steps(mut self) -> Result<Self> {
+        for (at, step) in steps_mut(&mut self.dsl).into_iter().flatten().enumerate() {
+            let written = serde_json::to_value(&*step)?;
+            let needs_rows = repetition_options(&written).map(|(key, _)| key);
+            let transfer = holds(&written, TRANSFER_STEP).then_some(TRANSFER_STEP);
+            if let Some(key) = needs_rows.or(transfer) {
+                let detail = "the rows of the dataset decide how many columns it gives: give the dataset in place of its numbers of columns";
+                return Err(refuse(&format!("dsl[{at}]"), key, detail));
+            }
+            if ["split", TARGET_STEP]
+                .iter()
+                .any(|key| written.get(key).is_some())
+            {
+                *step = TemplateValue::Null;
+            }
+        }
+        Ok(self)
+    }
+
     /// The recipe with these steps in place of `auto_transfer_preproc`.
     pub fn with_transfer_steps(mut self, chosen: &[serde_json::Value]) -> Result<Self> {
         let dsl = serde_json::to_value(&self.dsl)?;

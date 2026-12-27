@@ -6732,15 +6732,33 @@ fn holdout_refit_scope_selects_on_the_holdout_and_refits_on_its_training_rows_on
         outcome.outcome_fingerprint
     );
     TrainingOutcome::from_json(&serde_json::to_string(&outcome).unwrap()).unwrap();
+    let known = |outcome: &TrainingOutcome| {
+        let (mode, load) = (
+            FittedArtifactMode::AllowHostSidecar,
+            ArtifactLoadMode::HostSidecar,
+        );
+        let package = outcome.to_portable_predictor_package("package:holdout", mode, load);
+        let package = package.unwrap();
+        let select = |entry: &&TrainingInfluenceEntry| entry.scope_id.starts_with("select:");
+        let entries = package.training_influence.entries.iter();
+        assert_eq!(entries.filter(select).count(), 1);
+        let seen = package
+            .influences()
+            .flat_map(|entry| entry.physical_sample_ids.clone());
+        Vec::from_iter(seen.collect::<BTreeSet<_>>())
+    };
+    assert_eq!(known(&outcome).len(), 4, "the holdout rows chose the model");
 
-    // One candidate: the holdout score is an independent test score.
+    // One candidate: the holdout score is an independent test score, and its rows are unknown
+    // to the model.
     for dimension in &mut fixture.request.campaign.generation.dimensions {
         dimension.choices.truncate(1);
     }
     rebuild(&mut fixture);
     let (single, _) = execute(&fixture);
     assert!(single.variant_records.is_empty());
-    assert!(single.holdout.unwrap().independent_test);
+    assert!(single.holdout.as_ref().unwrap().independent_test);
+    assert_eq!(known(&single), train);
 }
 
 /// A host split controller: one group holdout whose training rows come back

@@ -75,6 +75,7 @@ mod types;
 mod unplaced_rows;
 mod unpredicted_rows;
 mod variant_changes;
+mod written_steps;
 
 // `types`, `compiler`, and `fanout` carry the public DSL surface (the
 // `PipelineDsl*` types, the `compile_*`/`parse_*`/`lower_*`/`resolve_*` entry
@@ -109,6 +110,7 @@ pub use tuning_names::DslStepNames;
 pub use types::*;
 pub use unplaced_rows::{MetadataBranch, UnplacedRows};
 pub use variant_changes::{step_words, variant_changes};
+pub use written_steps::DslNodeSteps;
 
 // The operator-variant content-fingerprint contract (Phase 5) is part of the PUBLIC surface so the
 // dag-ml-py binding can expose the SAME canonicalization to the nirs4all host (one codepath, two

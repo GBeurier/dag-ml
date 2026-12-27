@@ -930,11 +930,6 @@ fn complete_rank(
     }
     warnings.sort();
     warnings.dedup();
-    // A search before this training chose its one variant on the folds.
-    let searched = effective_plan
-        .campaign
-        .metadata
-        .contains_key(crate::runtime::HOST_HPO_SELECTION_METADATA_KEY);
     let holdout = effective_plan
         .campaign
         .split_invocation
@@ -945,14 +940,7 @@ fn complete_rank(
                 [0]
             .fold_id
             .clone(),
-            independent_test: singleton
-                && !searched
-                && !effective_plan
-                    .graph_plan
-                    .graph
-                    .nodes
-                    .iter()
-                    .any(|node| node.kind == NodeKind::Tuner),
+            independent_test: singleton && !effective_plan.chosen_by_score(),
             split_method_id: split
                 .split_record
                 .as_ref()

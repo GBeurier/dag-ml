@@ -1,13 +1,32 @@
 # Changelog
 
-## [0.13.0] - Unreleased
+## [0.13.0] - `PortablePredictorPackage::with_output` accepts a model that a mean or a residual model reads. It was refused with
+  "the pipeline has no model".
+- A model that a merge of predictions does not name is not trained, with a notice, also outside of a branch. It was a
+  final model that could win over the stack. Give it a recipe of its own to compare both.
+- Unreleased
+
+### The samples that a model has seen
+
+- `PortablePredictorPackage::influences` gives the fits that made the model and the selections that chose it.
+  `training_influence` has the rows that a selection scored for a single candidate too, which chose nothing, and each
+  host had to leave them out itself.
+
+### Recipes that are now refused
+
+- A parameter in `train_params` of a step and in `model_params` of its `finetune_params`. The search won, and the value
+  of the step had no effect.
 
 ### The number of columns of each step, before a fit
 
 - `node_columns` follows the number of columns through a graph: a join adds, a branch of rows keeps the columns of its
   parts, a stack counts the predictions. The host answers for each operator with a `ColumnCount`: an exact number, the
   largest number, or unknown. DAG-ML knows no operator, and what nobody declares stays unknown.
-- `step_columns` gives one row for each step of a recipe, or one for each group of variants whose numbers differ.
+- `step_columns` gives one row for each step of a recipe, or one for each group of variants whose numbers differ. Each
+  node knows the step that wrote it (`DslNodeSteps`), after `feature_augmentation` and in a branch by rows too.
+- `compile_recipe_graph` gives the graph of a recipe from the names of its sources, without a dataset. It says nothing
+  of the rows, the groups or the targets. `compile_training_request_with_places` replaces
+  `compile_training_request_with_charts`, and `DslTrainingRecipe::step_places` replaces `after_each_step`.
 - `refused_everywhere` names the step that no pipeline can pass. A largest number refuses nothing.
 
 ### New rows of a stack whose sources have their own rows
@@ -351,7 +370,7 @@ inside a choice or a branch.
 `DslTrainingRecipe::charts` lists the chart steps, such as `chart_2d`, `fold_chart`,
 `exclusion_chart` or `fold_<column>`: the chart, the metadata column of its colours, and whether it
 shows the rows that `exclude` removed. A chart can stand after any step.
-`compile_training_request_with_charts` gives, for each pipeline of the request, the nodes whose
+`compile_training_request_with_places` gives, for each pipeline of the request, the nodes whose
 output each chart shows and the nodes before it. `without_charts` gives the recipe to train, whose
 request is the one without charts.
 

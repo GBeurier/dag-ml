@@ -401,7 +401,8 @@ impl<'a> StackLowering<'a> {
         if let Some(refused) = self.refused.take() {
             return Err(refused);
         }
-        if classifies && classes.is_empty() {
+        let rows = &self.data.relations.records;
+        if classifies && classes.is_empty() && !rows.is_empty() {
             return Err(refuse(path, "merge", CLASSES));
         }
         step.inner_cv = self.inner_folds(step.inner_cv.take())?;
@@ -438,10 +439,10 @@ impl<'a> StackLowering<'a> {
         if chosen.is_empty() {
             return Err(refuse(path, "merge", "no model comes before this merge"));
         }
-        // A model outside of the branch stays a final model, with its own scores.
-        for index in offered.into_iter().filter(|_| of_branch) {
-            if !chosen.contains(&index) {
-                let model = &mut self.models[index];
+        // A stack that this one could read, but does not, stays a final model with its own scores.
+        for index in offered {
+            let model = &mut self.models[index];
+            if !chosen.contains(&index) && (of_branch || !self.sources.contains_key(&model.id)) {
                 model.read = true;
                 let effect = "so this model is not trained";
                 let notice = format!("{path}: the merge does not read `{}`, {effect}", model.name);

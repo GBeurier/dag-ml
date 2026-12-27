@@ -29,10 +29,9 @@ struct Counted {
 fn counted(steps: Value, sources: &[&str]) -> Counted {
     let recipe = json!({"schema": "dag-ml.pipeline-dsl.v1", "dsl": steps});
     let mut recipe = DslTrainingRecipe::from_json(&recipe.to_string()).unwrap();
-    let (places, charts) = recipe.after_each_step().unwrap().into_iter().unzip();
+    let places = recipe.step_places().unwrap();
     recipe = recipe.without_charts();
-    recipe.charts = charts;
-    let (request, nodes_before) = compile_training_request_with_charts(
+    let (request, written) = compile_training_request_with_places(
         &recipe,
         &manifests(),
         &facts(if sources.len() > 1 { sources } else { &[] }),
@@ -46,8 +45,7 @@ fn counted(steps: Value, sources: &[&str]) -> Counted {
         predictions: Exact(1),
     };
     let nodes = node_columns(&request.graph, &facts, &mut declared).unwrap();
-    let places: Vec<usize> = places;
-    let rows = step_columns(&request.graph, &nodes, &places, &nodes_before);
+    let rows = step_columns(&request.graph, &nodes, &places, &written.steps);
     Counted {
         request,
         nodes,
@@ -228,4 +226,154 @@ fn only_an_exact_number_refuses_and_only_when_no_pipeline_can_work() {
     // A step that cannot work stops the model after it.
     let before = stopped(json!({"needs": 11}), json!(1));
     assert_eq!(before, Some((Exact(10), "needs 11 columns".into())));
+}
+
+/// The columns after each operator, and the joins after them, with their own step.
+#[test]
+fn a_step_after_new_views_or_branches_keeps_its_place() {
+    let read = |steps: Value| {
+        let counted = counted(steps, &["nir"]);
+        let rows = counted
+            .rows
+            .iter()
+            .map(|row| (row.step, row.reads, row.gives));
+        rows.collect::<Vec<_>>()
+    };
+    let same = || step(json!({"same": true}));
+    // Each view goes through the second step, and the model joins them.
+    let views = json!([{"feature_augmentation": [same()]}, step(json!({"exact": 7})), ridge()]);
+    let expected = [
+        (1, Exact(10), Exact(10)),
+        (2, Exact(10), Exact(7)),
+        (2, Exact(10), Exact(7)),
+        (2, Exact(14), Exact(14)),
+        (3, Exact(14), Exact(1)),
+    ];
+    let mut found = read(views);
+    found.sort();
+    assert_eq!(found, expected);
+    // The join of the rows is the merge, after its branch.
+    let lists = json!({"passing": [same()], "failing": [same()]});
+    let branch = json!({"branch": {"by_filter": "toy:tall", "steps": lists}});
+    let found = read(json!([branch, "chart_2d", {"merge": "concat"}, ridge()]));
+    let steps = found.iter().map(|row| row.0).collect::<Vec<_>>();
+    assert_eq!(steps, [1, 1, 1, 3, 4]);
+    // Two branches in a row multiply their lists: the steps of the first one stay its own.
+    let first = json!({"branch": [[same()], [step(json!({"exact": 5})), same()]]});
+    let second = json!({"branch": [[step(json!({"exact": 3}))]]});
+    let found = read(json!([first, null, second, {"merge": "features"}, ridge()]));
+    let steps = found.iter().map(|row| row.0).collect::<Vec<_>>();
+    assert_eq!(steps, [1, 1, 1, 3, 3, 4, 5]);
+}
+
+/// The columns that each step reads and gives, without a dataset.
+fn of_widths(
+    steps: Value,
+    widths: &[(&str, usize)],
+) -> Result<Vec<(usize, ColumnCount, ColumnCount)>> {
+    let recipe = json!({"schema": "dag-ml.pipeline-dsl.v1", "dsl": steps});
+    let recipe = DslTrainingRecipe::from_json(&recipe.to_string()).unwrap();
+    let places = recipe.step_places()?;
+    let names = widths.iter().map(|(name, _)| name.to_string());
+    let read = compile_recipe_graph(
+        &recipe.without_charts(),
+        &manifests(),
+        &names.collect::<Vec<_>>(),
+        TrainingTask::Regression,
+        &mut |_: DslOperatorBinding<'_>| Ok(()),
+    )?;
+    let widths = widths.iter().map(|(name, n)| (name.to_string(), Exact(*n)));
+    let facts = ColumnFacts {
+        sources: widths.collect(),
+        predictions: Unknown,
+    };
+    let nodes = node_columns(&read.graph, &facts, &mut declared)?;
+    let rows = step_columns(&read.graph, &nodes, &places, &read.steps);
+    Ok(rows
+        .iter()
+        .map(|row| (row.step, row.reads, row.gives))
+        .collect())
+}
+
+#[test]
+fn widths_alone_say_nothing_of_the_rows() {
+    let models = json!({"branch": [[ridge()], [ridge()]]});
+    let stack = json!([models, {"merge": "predictions"}, ridge()]);
+    let last = of_widths(stack, &[("nir", 8)]).unwrap().pop();
+    // Nobody gave the number of targets.
+    assert_eq!(last, Some((3, Unknown, Unknown)));
+    let listed = json!({"split": {"folds": [{"train": [0, 1, 40], "val": [39]}]}});
+    let grouped = json!({"split": "toy:blocks", "params": {"block": 2}, "group_by": "site"});
+    for split in [listed, grouped, json!({"split": "folds.csv"})] {
+        let steps = json!([split, "chart_2d", step(json!({"exact": 3})), {"y_processing": "toy:cut"}, ridge()]);
+        let found = of_widths(steps, &[("nir", 8)]).unwrap();
+        assert_eq!(found, [(3, Exact(8), Exact(3)), (5, Exact(3), Unknown)]);
+    }
+    // The groups that the recipe names are known, and the values of a column are not.
+    let same = || json!([step(json!({"same": true}))]);
+    let by_site = |steps: Value| {
+        let branch = json!({"branch": {"by_metadata": "site", "steps": steps, "min_samples": 3}});
+        of_widths(json!([branch, {"merge": "concat"}, ridge()]), &[("nir", 8)])
+    };
+    let found = by_site(json!({"A": same(), "B": same()})).unwrap();
+    assert_eq!(found.last(), Some(&(3, Exact(8), Unknown)));
+    for (error, word) in [
+        (by_site(same()).unwrap_err(), "by_metadata"),
+        (
+            of_widths(json!([{"rep_to_sources": "id"}, ridge()]), &[("nir", 8)]).unwrap_err(),
+            "rep_to_sources",
+        ),
+        (
+            of_widths(
+                json!([{"auto_transfer_preproc": {}}, ridge()]),
+                &[("nir", 8)],
+            )
+            .unwrap_err(),
+            "auto_transfer_preproc",
+        ),
+    ] {
+        let error = error.to_string();
+        assert!(
+            error.contains(word) && error.contains("give the dataset"),
+            "{error}"
+        );
+    }
+    // Two sources stay apart until the merge, which is a step of its own.
+    let nir = json!({"nir": [step(json!({"exact": 2}))], "mir": []});
+    let steps =
+        json!([{"branch": {"by_source": true, "steps": nir}}, {"merge": "concat"}, ridge()]);
+    let found = of_widths(steps, &[("nir", 10), ("mir", 4)]).unwrap();
+    assert_eq!(
+        found,
+        [
+            (1, Exact(10), Exact(2)),
+            (2, Exact(6), Exact(6)),
+            (3, Exact(6), Unknown)
+        ]
+    );
+}
+
+#[test]
+fn each_pipeline_has_the_steps_of_its_sources() {
+    let nir = json!({"nir": [step(json!({"exact": 2}))], "mir": [step(json!({"same": true}))]});
+    let steps = json!([
+        {"branch": {"by_source": true, "steps": nir}},
+        {"merge": "concat"},
+        {"_or_": [step(json!({"same": true})), step(json!({"exact": 3}))]},
+        ridge(),
+    ]);
+    let found = of_widths(steps, &[("nir", 10), ("mir", 4)]).unwrap();
+    // The two pipelines share the rows of the steps that they do not change.
+    let shared = [
+        (1, Exact(10), Exact(2)),
+        (1, Exact(4), Exact(4)),
+        (2, Exact(6), Exact(6)),
+    ];
+    let own = [
+        (3, Exact(6), Exact(6)),
+        (3, Exact(6), Exact(3)),
+        (4, Exact(6), Unknown),
+        (4, Exact(3), Unknown),
+    ];
+    assert_eq!(found, [&shared[..], &own[..]].concat());
 }

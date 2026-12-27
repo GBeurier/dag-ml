@@ -95,11 +95,13 @@ impl CompatDslLowerer {
         let filter = &tag["tag"];
         let tag = self.compat_operator_step(Some(&tag), "tag", filter, None, None, &tag_path)?;
         steps.push(PipelineDslStep::Tag(tag));
+        self.mark(&mut steps, path, index);
         let consumed = merge - index + 1;
         let Some(chains) = branch["steps"].as_object() else {
             // One chain for every row: the tag only annotates them.
             let at = format!("{at}.branch.steps");
             steps.extend(self.lower_row_chain(&branch["steps"], &at, None)?);
+            self.mark(&mut steps, path, position);
             return Ok(Some((steps, consumed)));
         };
         let mut branches = Vec::with_capacity(2);
@@ -127,7 +129,7 @@ impl CompatDslLowerer {
             metadata: label,
             branches,
         };
-        steps.extend(self.join_chains(branch, &format!("{path}[{merge}]"))?);
+        steps.extend(self.join_chains(branch, path, [position, merge])?);
         Ok(Some((steps, consumed)))
     }
 
@@ -263,7 +265,7 @@ impl CompatDslLowerer {
             step.metadata.insert(template, true.into());
             step.branches.push(chain(id, None, steps));
         }
-        let steps = self.join_chains(step, &format!("{path}[{merge}]"))?;
+        let steps = self.join_chains(step, path, [index, merge])?;
         Ok((steps.into(), merge - index + 1))
     }
 
@@ -322,20 +324,25 @@ impl CompatDslLowerer {
     }
 
     /// The branch, then the join that puts the features or the predictions of the rows
-    /// of its chains together.
+    /// of its chains together, which are the values at these places.
     fn join_chains(
         &mut self,
         branch: PipelineDslBranchStep,
         path: &str,
+        [position, merge]: [usize; 2],
     ) -> Result<[PipelineDslStep; 2]> {
+        let at = &format!("{path}[{merge}]");
         let models = matches!(&branch.branches[..], [chain, ..] if is_model_chain(&chain.steps));
         let joined = if models { "predictions" } else { "features" };
         let concat = [("merge", "concat"), ("output_as", joined)];
         let concat = Object::from_iter(concat.map(|(key, value)| (key.to_string(), value.into())));
         let branch = PipelineDslStep::Branch(branch);
-        let join = compat_merge(&concat, std::slice::from_ref(&branch), true, path)?;
-        let join = self.lower_merge_step(&concat, join, path)?;
-        Ok([branch, PipelineDslStep::Merge(join)])
+        let join = compat_merge(&concat, std::slice::from_ref(&branch), true, at)?;
+        let join = self.lower_merge_step(&concat, join, at)?;
+        let mut steps = [branch, PipelineDslStep::Merge(join)];
+        self.mark(&mut steps[..1], path, position);
+        self.mark(&mut steps[1..], path, merge);
+        Ok(steps)
     }
 
     /// `group` is for a branch by metadata: whether the join of its chains ends the
@@ -467,6 +474,9 @@ pub(super) fn drop_small_groups(
             let Some((column, values)) = metadata_group(step, branch) else {
                 return true;
             };
+            if relations.records.is_empty() {
+                return true;
+            }
             let cells = relations.records.iter();
             let cells = cells.filter_map(|row| row.metadata.get(&column)?.cell_text());
             cells.filter(|cell| values.contains(cell)).count() as u64 >= least
