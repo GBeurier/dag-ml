@@ -200,13 +200,14 @@ fn summarize(
     };
     let first = rows[0].0;
     // `fold.inner.0` serves the stack that reads this model. Its rows are rows of `fold` too.
+    // `stacking.refit.inner.0` serves the final model of the stack, and belongs to no fold.
     let folds: BTreeSet<&str> = rows
         .iter()
         .filter_map(|(_, link)| Some(link.report.fold_id.as_ref()?.as_str()))
         .collect();
     let inner = |fold: &str| {
         let mut cuts = fold.match_indices(".inner.");
-        cuts.any(|(end, _)| folds.contains(&fold[..end]))
+        fold.starts_with("stacking.refit") || cuts.any(|(end, _)| folds.contains(&fold[..end]))
     };
     let mut scopes = BTreeSet::new();
     let mut macro_scores = None;
@@ -492,6 +493,7 @@ mod tests {
             // The inner folds of a stack are no folds of the cross-validation.
             row("v", "val", Some("fold0.inner.0"), 50.0),
             row("v", "val", Some("fold0.inner.1"), 70.0),
+            row("v", "train", Some("stacking.refit.inner.fold0"), 80.0),
             row("v", "val", Some("avg"), 2.5),
             weighted,
             row("v", "test", Some("avg"), 6.5),

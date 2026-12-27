@@ -143,7 +143,7 @@ impl ExperimentalUnits {
                         .is_some_and(|previous| previous != *value)
                     {
                         return Err(DagMlError::RuntimeValidation(format!(
-                            "independent unit `{unit}` has conflicting observed targets for `{}`: give one value to all its rows, or leave the units out",
+                            "independent unit `{unit}` has conflicting observed targets for `{}`: give one value to all its rows, or name it in `groups`, whose rows stay together and can have different values",
                             self.target_names[target]
                         )));
                     }
