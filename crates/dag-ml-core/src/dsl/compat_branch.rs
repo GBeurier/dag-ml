@@ -75,7 +75,7 @@ impl CompatDslLowerer {
             (None, None) => None,
         };
         let tag = tag.ok_or_else(|| {
-            invalid("by_tag needs the step of its tag before the branch, with its name: {\"tag\": {\"<name>\": <filter>}}. Only the split can stand between them")
+            invalid("by_tag needs the step of its tag before the branch, with its name: {\"tag\": {\"<name>\": <filter>}}. A filter without a name has the name of its class. Only the split can stand between them")
         })?;
         for at in splits {
             self.consume_side_effect_step(&values[at], &format!("{path}[{at}]"), false)?;
@@ -170,7 +170,7 @@ impl CompatDslLowerer {
             return Err(DagMlError::GraphValidation(format!("{at}: a branch by metadata needs {{\"merge\": \"features\"}} or {{\"merge\": \"concat\"}} just after it, then one model. With one model for each group, the branch or {{\"merge\": \"concat\"}} is the last step")));
         }
         let ends = next.is_none_or(|merge| {
-            values[merge]["merge"] == "concat" && next_step_index(values, merge).is_none()
+            is_concat(&values[merge]["merge"]) && next_step_index(values, merge).is_none()
         });
         let id = sanitize_branch_id(column, 0);
         let chain = |id, selector, steps| PipelineDslBranch {
@@ -551,12 +551,18 @@ fn source_branch(value: &serde_json::Value) -> Option<&Object> {
         .filter(|branch| branch.contains_key("steps"))
 }
 
+/// `concat`, also written `{"concat": true}`.
+fn is_concat(merge: &serde_json::Value) -> bool {
+    merge == "concat" || *merge == serde_json::json!({"concat": true})
+}
+
 /// `features` and `concat` both put the rows of the chains back together.
 fn joins_rows(step: &serde_json::Value) -> bool {
     step.as_object()
         .is_some_and(|step| refuse_unread_keys(step, &["merge"], "", "merge").is_ok())
         && (is_auto_merge(&step["merge"])
-            || matches!(step["merge"].as_str(), Some("features" | "concat")))
+            || is_concat(&step["merge"])
+            || step["merge"] == "features")
 }
 
 fn is_split(value: &serde_json::Value) -> bool {
@@ -567,9 +573,25 @@ fn is_split(value: &serde_json::Value) -> bool {
 /// The tag step without the filter `name`, when it names others.
 fn other_tags(step: &serde_json::Value, name: &serde_json::Value) -> Option<Object> {
     let mut step = step.as_object()?.clone();
+    if let Some(filters) = step.get_mut("tag")?.as_array_mut() {
+        filters.retain(|filter| !is_class_of(filter, name));
+        return (!filters.is_empty()).then_some(step);
+    }
     let filters = step.get_mut("tag")?.as_object_mut()?;
     filters.shift_remove(name.as_str()?)?;
     (!filters.is_empty()).then_some(step)
+}
+
+/// Whether `name` is the class of a filter without a name. `SpectralQualityFilter` is the class
+/// of the method `spectral_quality`.
+fn is_class_of(filter: &serde_json::Value, name: &serde_json::Value) -> bool {
+    let plain = |class: &str| {
+        let class = class.rsplit(['.', ':']).next().unwrap_or(class);
+        let class = class.replace('_', "").to_lowercase();
+        class.trim_end_matches("filter").to_string()
+    };
+    let class = compat_plain_operator_ref(filter).map(plain);
+    class.is_some() && class == name.as_str().map(plain)
 }
 
 /// The tag step with the filter `name` alone.
@@ -582,8 +604,16 @@ fn named_tag(step: &Object, name: &serde_json::Value) -> Option<Object> {
     if let Some(declared) = step["tag"].pointer("/params/tag_name") {
         return (declared == name).then_some(step);
     }
-    let filters = step["tag"].as_object()?;
-    let filter = filters.get(name.as_str()?)?.clone();
+    if is_class_of(&step["tag"], name) {
+        return Some(step);
+    }
+    let filter = match &step["tag"] {
+        serde_json::Value::Array(filters) => {
+            let mut filters = filters.iter().filter(|filter| is_class_of(filter, name));
+            filters.next().filter(|_| filters.next().is_none())?.clone()
+        }
+        tag => tag.as_object()?.get(name.as_str()?)?.clone(),
+    };
     step.insert("tag".to_string(), filter);
     Some(step)
 }

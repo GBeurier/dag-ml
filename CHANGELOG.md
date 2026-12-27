@@ -239,7 +239,10 @@ scikit-learn, or the definitions of nirs4all 1.10 for `bias`, `sep`, `rpd`, `con
   `residual`, inside it or beside the `model` of its learner, and the names of samplers and pruners in any case.
 - A dictionary in the `train_params` of a search reaches the model as written, and the record of a trial
   has the training settings.
-- A `by_tag` branch reads one of several named filters of the `tag` step before it.
+- A `by_tag` branch reads one of several named filters of the `tag` step before it. A filter without a name has the
+  one of its class, as in 1.10 of the Python SDK: `{"by_tag": "SpectralQualityFilter"}`.
+- `{"merge": {"concat": true}}` puts the rows of a branch by metadata, by tag or by filter back together, as
+  `{"merge": "concat"}`.
 - A step that holds only `_comment` or `name` is refused by this name.
 - A join of the views of one source before its model had an ID with refused characters.
 

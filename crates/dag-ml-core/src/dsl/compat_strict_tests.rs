@@ -1107,6 +1107,54 @@ fn an_automatic_merge_joins_branch_features() {
     }
 }
 
+/// The rows of the chains come back in one way, whatever the form of the merge.
+#[test]
+fn every_merge_of_a_branch_of_rows_is_its_concat() {
+    let chains = |a: &str, b: &str| json!({a: ["SNV"], b: ["MSC"]});
+    for (before, branch) in [
+        (json!([]), json!({"by_metadata": "site", "steps": ["SNV"]})),
+        (
+            json!([]),
+            json!({"by_filter": "lib.F", "steps": chains("passing", "failing")}),
+        ),
+        (
+            json!([{"tag": {"far": "lib.F"}}]),
+            json!({"by_tag": "far", "steps": chains("True", "False")}),
+        ),
+    ] {
+        let with = |merge: serde_json::Value| {
+            let mut steps = before.as_array().unwrap().clone();
+            steps.extend([
+                json!({"branch": branch}),
+                json!({"merge": merge}),
+                json!({"model": "Ridge"}),
+            ]);
+            parse(json!(steps))
+        };
+        let concat = with(json!("concat")).unwrap();
+        for merge in [json!("auto"), json!(true), json!({"concat": true})] {
+            assert_eq!(with(merge).unwrap(), concat);
+        }
+        assert!(with(json!({"concat": false})).is_err());
+    }
+    // It also ends a recipe with one model for each group.
+    let models = json!({"branch": {"by_metadata": "site", "steps": [{"model": "Ridge"}]}});
+    let ends = |merge| parse(json!([models, {"merge": merge}])).unwrap();
+    assert_eq!(ends(json!({"concat": true})), ends(json!("concat")));
+}
+
+#[test]
+fn a_merge_without_a_branch_or_of_an_unknown_mode_is_refused() {
+    let refused = |steps| parse(steps).unwrap_err().to_string();
+    let alone = refused(json!([{"merge": "auto"}, {"model": "Ridge"}]));
+    assert!(
+        alone.contains("needs a branch step just before it"),
+        "{alone}"
+    );
+    let typo = refused(json!([{"branch": [["SNV"], ["MSC"]]}, {"merge": "faetures"}, "Ridge"]));
+    assert!(typo.contains("merge mode `faetures`"), "{typo}");
+}
+
 #[test]
 fn constraints_follow_the_ordered_template() {
     let models = |modifiers: serde_json::Value| {
@@ -1789,6 +1837,40 @@ fn a_split_can_stand_between_a_tag_and_its_branch() {
         refused.contains("by_tag needs the step of its tag"),
         "{refused}"
     );
+}
+
+/// As `SpectralQualityFilter`, which is the name of the flag in 1.10 too.
+#[test]
+fn a_tag_without_a_name_has_the_one_of_its_class() {
+    let recipe = |tag: serde_json::Value, name: &str| {
+        let branch = json!({"by_tag": name, "steps": {"False": ["lib.A"], "True": ["lib.B"]}});
+        let model = json!({"model": "lib.M"});
+        parse(json!([{"tag": tag}, {"branch": branch}, {"merge": "concat"}, model]))
+    };
+    let quality = "n4m:filters.spectral_quality";
+    let named = |filter: &serde_json::Value| recipe(json!({"flag": filter}), "flag").unwrap();
+    for (filter, name) in [
+        (json!(quality), "SpectralQualityFilter"),
+        (json!(quality), "spectral_quality"),
+        (
+            json!({"class": "n4m:filters.y_outlier", "params": {"threshold": 2}}),
+            "YOutlierFilter",
+        ),
+        (json!("python:lab.rules.Moist"), "Moist"),
+    ] {
+        assert_eq!(recipe(filter.clone(), name).unwrap(), named(&filter));
+        // Beside another filter, which only annotates the rows.
+        let several = recipe(json!(["lib.Other", filter]), name).unwrap();
+        let named = recipe(json!({"other": "lib.Other", "flag": filter}), "flag").unwrap();
+        assert_eq!(several.steps[1..], named.steps[1..]);
+    }
+    for (tag, name) in [
+        (json!(quality), "YOutlierFilter"),
+        // Nothing says which one the branch reads.
+        (json!([quality, quality]), "SpectralQualityFilter"),
+    ] {
+        assert!(recipe(tag, name).is_err());
+    }
 }
 
 #[test]
