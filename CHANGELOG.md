@@ -8,6 +8,11 @@
   `training_influence` has the rows that a selection scored for a single candidate too, which chose nothing, and each
   host had to leave them out itself.
 
+### Recipes that are now refused
+
+- A parameter in `train_params` of a step and in `model_params` of its `finetune_params`. The search won, and the value
+  of the step had no effect.
+
 ### The number of columns of each step, before a fit
 
 - `node_columns` follows the number of columns through a graph: a join adds, a branch of rows keeps the columns of its

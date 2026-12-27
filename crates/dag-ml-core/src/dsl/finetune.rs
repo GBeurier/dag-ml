@@ -378,6 +378,14 @@ fn take_options(
                 if fields.get("inner_cv").is_some_and(|folds| !folds.is_null()) {
                     return Err(refuse_finetune(path, OWN_FOLDS));
                 }
+                let searched = &fields[KEY]["model_params"];
+                let own = fields.get("train_params");
+                let own = own.and_then(serde_json::Value::as_object);
+                let mut own = own.into_iter().flatten();
+                if let Some((name, _)) = own.find(|(name, _)| searched.get(name).is_some()) {
+                    let detail = format!("`{name}` is in `train_params` of the step and in `model_params` of its search: keep one");
+                    return Err(refuse_finetune(path, detail));
+                }
                 let metadata = fields
                     .entry("metadata")
                     .or_insert_with(|| serde_json::json!({}));
