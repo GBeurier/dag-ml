@@ -32,6 +32,10 @@ pub struct DslFinetuneOptions {
     /// Parameters that the model has in the trials only, such as fewer epochs.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub trial_params: BTreeMap<String, serde_json::Value>,
+    /// Searched training parameters that the `train_params` of the step give too: the trials have
+    /// the searched values, and the folds and the final model those of the step.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) step_params: BTreeSet<String>,
     /// Parameters with one value. They are written in the step of the model.
     #[serde(skip)]
     fixed: BTreeMap<String, serde_json::Value>,
@@ -128,14 +132,15 @@ impl DslFinetuneOptions {
         path: &str,
         task: TrainingTask,
     ) -> Result<Vec<(String, Self)>> {
-        let mut found = Vec::new();
+        let mut found = Vec::<TakenSearch>::new();
         let root = match raw.is_array() {
             true => format!("{path}.pipeline"),
             false => path.to_string(),
         };
         take_options(raw, &root, &mut found)?;
-        let read = |(path, value): (String, _)| {
-            let options = Self::read(value, &path, task)?;
+        let read = |(path, value, of_step): TakenSearch| {
+            let mut options = Self::read(value, &path, task)?;
+            options.step_params.retain(|name| of_step.contains(name));
             Ok((path, options))
         };
         found.into_iter().map(read).collect()
@@ -179,6 +184,8 @@ impl DslFinetuneOptions {
         sort_params("", train_params, &mut searched, &mut trial_params);
         // The model gets a dictionary as the recipe writes it.
         trial_params.extend::<serde_json::Map<_, _>>(whole);
+        let names = searched.keys().map(|path| searched_name(path).to_string());
+        let step_params = names.collect();
         for (name, values) in searched {
             if space.insert(name.clone(), values).is_some() {
                 let name = &name[MODEL_PATH_PREFIX.len()..];
@@ -246,6 +253,7 @@ impl DslFinetuneOptions {
             eval_mode,
             approach,
             trial_params,
+            step_params,
             fixed,
         })
     }
@@ -348,11 +356,14 @@ pub(super) fn admit_searches(
     })
 }
 
+/// A search with the path of its step, and the names in the `train_params` of this step.
+type TakenSearch = (String, serde_json::Value, BTreeSet<String>);
+
 /// Move each `finetune_params` of a model step into `found`.
 fn take_options(
     value: &mut serde_json::Value,
     path: &str,
-    found: &mut Vec<(String, serde_json::Value)>,
+    found: &mut Vec<TakenSearch>,
 ) -> Result<()> {
     match value {
         serde_json::Value::Array(items) => {
@@ -384,11 +395,13 @@ fn take_options(
                 if let serde_json::Value::Object(metadata) = metadata {
                     metadata.insert(FINETUNE_METADATA_KEY.into(), found.len().into());
                 }
-                found.extend(
-                    fields
-                        .remove(KEY)
-                        .map(|options| (path.to_string(), options)),
-                );
+                let train = fields
+                    .get("train_params")
+                    .and_then(|train| train.as_object());
+                let of_step = train.into_iter().flat_map(|train| train.keys().cloned());
+                let of_step = of_step.collect();
+                let options = fields.remove(KEY).unwrap_or_default();
+                found.push((path.to_string(), options, of_step));
             }
             for (key, value) in fields {
                 // The parameters of an operator and free text belong to others.

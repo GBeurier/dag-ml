@@ -17,6 +17,8 @@
 - The metric of the run ranks and weighs what a stack reads: `select`, a choice for each class, and `test_aggregation`.
   They used RMSE or balanced accuracy when the run said R².
 - The weights of the folds in `test_aggregation: weighted_mean` are those of `w_avg`. R² below zero gave equal weights.
+- `train_params` of a step also win over a parameter that `finetune_params` searches in its trials, in the folds and in
+  the final model. The final model kept the last searched value.
 
 ### The number of columns of each step, before a fit
 

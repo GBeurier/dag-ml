@@ -8413,6 +8413,47 @@ fn a_dictionary_with_other_keys_than_names_is_one_parameter() {
     );
 }
 
+/// The `train_params` of the step win over those that its search tries: the trials have the
+/// searched value, and the folds and the final model that of the step.
+#[test]
+fn a_training_parameter_of_the_step_wins_over_the_searched_one() {
+    let step = |own: &str| {
+        format!(
+            r#"[{{"model": {{"class": "toy:ridge", "params": {{"alpha": 1.0, "feature": 1}}}}{own},
+        "finetune_params": {{"sampler": "grid", "model_params": {{"feature": [0, 1]}}, "train_params": {{"alpha": [0.1]}}}}}}]"#
+        )
+    };
+    for (own, alpha) in [("", 0.1), (r#", "train_params": {"alpha": 30.0}"#, 30.0)] {
+        let run = try_finetune(&step(own), &three_folds(), &[], f64::INFINITY, &[], |_| {});
+        let run = run.unwrap();
+        let outer = materialized_folds(&run.request);
+        let mut oof = BTreeMap::new();
+        for (index, search) in run.outcome.fold_searches.iter().enumerate() {
+            assert_eq!(search.params.contains_key("alpha"), own.is_empty());
+            let trials = search.trials.iter();
+            assert!(trials
+                .clone()
+                .all(|trial| trial.params["alpha"] == json!(0.1)));
+            let feature = search.params["feature"].as_u64().unwrap() as usize;
+            if let Some(fold) = outer.get(index) {
+                let folds = other_folds(&outer, index);
+                for (trial, feature) in trials.zip([0, 1]) {
+                    let score = expected_trial(&config(false, feature, 0.1), &folds);
+                    assert_close(trial.score.unwrap(), score);
+                }
+                oof.extend(expected_oof(
+                    &config(false, feature, alpha),
+                    &vec![fold.clone()],
+                ));
+            } else {
+                let plan = &run.outcome.effective_plan.node_plans[&search.node_id];
+                assert_eq!(plan.params["alpha"], json!(alpha));
+            }
+        }
+        assert_same_oof(&run.oof(run.selected_ordinal()), &oof);
+    }
+}
+
 #[test]
 fn the_trials_and_the_final_model_can_have_their_own_parameters() {
     let step = r#"[{"model": {"class": "toy:ridge", "params": {"alpha": 1.0, "feature": 1}},
