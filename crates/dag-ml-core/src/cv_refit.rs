@@ -148,9 +148,9 @@ struct FitCv {
 pub(crate) struct CandidateGroup {
     /// The place of its final model among those that the recipe writes.
     pub(crate) written_model: Option<u64>,
-    /// The place of its scored rows: zero when it has a score for the most rows. A candidate
-    /// of another place is not ranked.
-    pub(crate) scored_rows: usize,
+    /// Zero for a compared candidate. The others predict too few rows for the comparison, and
+    /// those with the same rows have the same number.
+    pub(crate) left_out: usize,
 }
 
 /// Keep only the best K live contexts as candidates arrive, and with
@@ -248,8 +248,8 @@ impl RetainedCv {
         })?;
         let key = (candidate.candidate_id.clone(), *score);
         let index = self.fits.partition_point(|(other, fit)| {
-            if fit.group.scored_rows != self.group.scored_rows {
-                fit.group.scored_rows < self.group.scored_rows
+            if fit.group.left_out != self.group.left_out {
+                fit.group.left_out < self.group.left_out
             } else if self.declaration_order {
                 crate::selection::compare_score_values(metric.objective(), other.1, key.1).is_le()
             } else {

@@ -484,6 +484,13 @@ pub(crate) fn joined_blocks<'a>(
         .collect()
 }
 
+/// The number of independent samples among rows. `labels` holds, for each row, its sample, its
+/// origin, its group and its unit: rows that share one, directly or through others, count once.
+pub fn independent_samples(labels: &[Vec<(&str, &str)>]) -> usize {
+    let blocks = joined_blocks(labels.iter().map(|row| row.iter().copied()));
+    blocks.into_iter().collect::<BTreeSet<_>>().len()
+}
+
 /// Relation metadata naming the experimental unit a sample was measured on.
 pub const INDEPENDENT_UNIT_KEY: &str = "independent_unit_id";
 /// Relation metadata naming a declared origin that `group_id` does not carry.
@@ -943,6 +950,17 @@ mod tests {
         // A descendant belongs with its origin sample.
         set.records[2].origin_sample_id = Some(sid("s1"));
         assert_eq!(labels(&set), ["s1", "s2", "s1", "s4"]);
+    }
+
+    #[test]
+    fn rows_that_share_a_label_are_one_independent_sample() {
+        let row = |group, sample| vec![("group", group), ("sample", sample)];
+        assert_eq!(independent_samples(&[]), 0);
+        assert_eq!(independent_samples(&[row("a", "1"), row("b", "2")]), 2);
+        assert_eq!(independent_samples(&[row("a", "1"), row("a", "2")]), 1);
+        // The third row joins the first two, and the group `1` is not the sample `1`.
+        let linked = [row("a", "1"), row("b", "2"), row("a", "2"), row("1", "3")];
+        assert_eq!(independent_samples(&linked), 2);
     }
 
     #[test]

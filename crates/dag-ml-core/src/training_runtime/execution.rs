@@ -103,6 +103,7 @@ struct RankedVariants<'a> {
     native_fold_hpo_state: Option<crate::NativeFoldHpoState>,
     fold_models: FoldModels,
     unpredicted: std::sync::Arc<crate::dsl::UnpredictedRows>,
+    compared: ComparedVariants,
 }
 
 fn execute_ranks(
@@ -297,10 +298,11 @@ fn execute_ranks(
         fold_models,
         unpredicted: unpredicted.clone(),
     };
+    let compared = ComparedVariants::of(&projection.plan, &selection_producer, &unpredicted)?;
     let mut select = |fit: &mut CandidateFit<'_>| {
         select_training_variants(&projection.plan, &input.run_id, input.request.options.seed,
             selection_metric, &selection_producer, selection_producer_port.as_str(), metric_level,
-            &mut retained, &unpredicted, |plan, ctx| {
+            &mut retained, &compared, |plan, ctx| {
                 maker.prepare(ctx);
                 let searches = match FoldSearches::applies(plan)? {
                     true => fold_searches.as_mut(),
@@ -427,6 +429,7 @@ fn execute_ranks(
         native_fold_hpo_state,
         fold_models,
         unpredicted,
+        compared,
     };
     let mut others = Vec::new();
     let mut ranks = Vec::new();
@@ -485,6 +488,7 @@ fn complete_rank(
         native_fold_hpo_state,
         fold_models,
         unpredicted,
+        compared,
     } = shared;
     projection.request_fingerprint = input.request.request_fingerprint.clone();
     let requested_rank = input.request.options.selection.requested_rank;
@@ -565,6 +569,11 @@ fn complete_rank(
     if missing > 0 {
         let key = crate::dsl::UNPREDICTED_ROWS.to_string();
         diagnostics.insert(key, serde_json::json!(missing));
+    }
+    let uncompared = compared.uncompared(&selected_variant_id);
+    if !uncompared.is_empty() {
+        let key = crate::common_rows::UNCOMPARED_ROWS.to_string();
+        diagnostics.insert(key, serde_json::json!(uncompared));
     }
     let fold_searches = match fold_searches {
         Some(searches) => {

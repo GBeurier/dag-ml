@@ -2255,6 +2255,10 @@ pub struct PortablePredictorPackage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conformal_calibration_replay: Option<TrainingReplayOutcome>,
     pub output_bindings: Vec<OutputBinding>,
+    /// The outputs of the run, when the package answers with another model of its recipe: see
+    /// [`Self::with_output`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub run_output_bindings: Vec<OutputBinding>,
     pub predictor_node_ids: Vec<NodeId>,
     pub training_influence: TrainingInfluenceManifest,
     pub data_identities: Vec<TrainingDataIdentity>,
@@ -2275,6 +2279,54 @@ pub struct PortableOutputSelection {
 }
 
 impl PortablePredictorPackage {
+    /// The outputs that the training of the package has.
+    fn trained_outputs(&self) -> &[OutputBinding] {
+        match self.run_output_bindings.as_slice() {
+            [] => &self.output_bindings,
+            outputs => outputs,
+        }
+    }
+
+    /// This package with the answer of `node_id`, a model whose predictions another model of
+    /// the recipe reads. The recipe, its scores and its fitted states stay complete.
+    pub fn with_output(&self, node_id: &NodeId) -> Result<Self> {
+        self.validate()?;
+        let [output] = self.trained_outputs() else {
+            return contract_error(format!(
+                "`{node_id}` cannot be the output of a pipeline with several outputs"
+            ));
+        };
+        if self.conformal_calibration.is_some() {
+            return contract_error(format!(
+                "the intervals of this pipeline are those of its last model, so `{node_id}` cannot be its output: take the pipeline before its calibration"
+            ));
+        }
+        let mut nodes = self.template.graph.nodes.iter();
+        let node = nodes.find(|node| node.id == *node_id && node.kind == NodeKind::Model);
+        // A classifier has a second port, for the probabilities that a stack reads.
+        let answers = node.is_some_and(|node| {
+            let mut ports = node.ports.outputs.iter();
+            ports.any(|port| port.kind == PortKind::Prediction && port.name == output.port_name)
+        });
+        if !answers {
+            return contract_error(format!("the pipeline has no model `{node_id}`"));
+        }
+        let mut package = self.clone();
+        package.run_output_bindings = Vec::new();
+        package.output_bindings = vec![output.clone()];
+        if output.node_id != *node_id {
+            package.run_output_bindings = vec![output.clone()];
+            let mut binding = output.clone();
+            binding.binding_id = format!("output:{node_id}");
+            binding.node_id = node_id.clone();
+            binding.binding_fingerprint = binding.compute_fingerprint()?;
+            package.output_bindings = vec![binding];
+        }
+        package.package_fingerprint = package.compute_fingerprint()?;
+        package.validate()?;
+        Ok(package)
+    }
+
     /// Resolve an explicit output id to its native node/port replay contract.
     pub fn select_output(&self, binding_id: &str) -> Result<PortableOutputSelection> {
         self.validate()?;
@@ -2678,10 +2730,19 @@ impl PortablePredictorPackage {
                     "final_refit output binding requires refit artifacts".to_string(),
                 );
             }
+        }
+        if !self.run_output_bindings.is_empty() && self.conformal_calibration.is_some() {
+            return contract_error(
+                "a package that answers with a model inside its recipe has no calibration"
+                    .to_string(),
+            );
+        }
+        let trained = self.trained_outputs();
+        for binding in trained {
+            binding.validate(&self.effective_plan.graph_plan.graph)?;
             output_nodes.push(&binding.node_id);
         }
-        if self
-            .output_bindings
+        if trained
             .iter()
             .map(|binding| binding.binding_fingerprint.clone())
             .collect::<Vec<_>>()
@@ -2693,6 +2754,13 @@ impl PortablePredictorPackage {
             );
         }
         let expected_closure = predictor_closure(&self.effective_plan, output_nodes)?;
+        let mut answers = self.output_bindings.iter();
+        if let Some(binding) = answers.find(|b| !expected_closure.contains(&b.node_id)) {
+            return contract_error(format!(
+                "portable predictor output `{}` is no part of the trained pipeline",
+                binding.node_id
+            ));
+        }
         validate_sorted_unique_ids(
             "portable predictor_node_ids",
             &self.predictor_node_ids,
@@ -3663,7 +3731,7 @@ fn package_operator_influence_plan(
             DagMlError::CampaignValidation("operator predictor source order is absent".into())
         })?;
     let mut source_indices = BTreeSet::new();
-    for binding in &package.output_bindings {
+    for binding in package.trained_outputs() {
         let node = package
             .effective_plan
             .graph_plan
@@ -5369,6 +5437,7 @@ mod tests {
             conformal_calibration: None,
             conformal_calibration_replay: None,
             output_bindings,
+            run_output_bindings: Vec::new(),
             predictor_node_ids: closure.into_iter().collect(),
             training_influence,
             data_identities,
@@ -5412,6 +5481,32 @@ mod tests {
         let mut binary64 = serde_json::to_value(package).unwrap();
         binary64["effective_plan"]["campaign"]["root_seed"] = json!(12345.0);
         assert!(serde_json::from_value::<PortablePredictorPackage>(binary64).is_err());
+    }
+
+    #[cfg(dag_ml_workspace_contract_fixtures)]
+    #[test]
+    fn a_package_answers_with_a_base_model_and_keeps_its_recipe() {
+        let package = package();
+        let base = NodeId::new("branch:b0.model:ridge").unwrap();
+        let chosen = package.with_output(&base).unwrap();
+        assert_eq!(chosen.output_bindings[0].node_id, base);
+        assert_eq!(chosen.run_output_bindings, package.output_bindings);
+        assert_eq!(chosen.predictor_node_ids, package.predictor_node_ids);
+        assert_eq!(chosen.training_outcome, package.training_outcome);
+        let json = serde_json::to_string(&chosen).unwrap();
+        assert_eq!(PortablePredictorPackage::from_json(&json).unwrap(), chosen);
+        let last = &package.output_bindings[0].node_id;
+        assert_eq!(chosen.with_output(last).unwrap(), package);
+        for other in ["branch:b1.augment:noise", "model:absent"] {
+            let refused = package.with_output(&NodeId::new(other).unwrap());
+            let refused = refused.unwrap_err().to_string();
+            assert!(refused.contains("has no model"), "{refused}");
+        }
+        // The outputs of the training stay those that its outcome names.
+        let mut tampered = chosen.clone();
+        tampered.run_output_bindings = tampered.output_bindings.clone();
+        tampered.package_fingerprint = tampered.compute_fingerprint().unwrap();
+        assert!(tampered.validate().is_err());
     }
 
     #[cfg(dag_ml_workspace_contract_fixtures)]

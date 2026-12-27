@@ -1,5 +1,6 @@
-//! The rows that no branch by metadata takes: those without a value in its column, and those
-//! of a group without a branch. They take no part in the run, and the host counts them.
+//! The rows of a dataset that take no part in a run: those that no branch by metadata takes,
+//! without a value in its column or of a group without a branch, and those that a splitter
+//! cannot place because their target is unknown. The host counts them.
 
 use super::*;
 use crate::observability::collect_compat_dsl_warnings;
@@ -53,7 +54,86 @@ impl MetadataBranch {
     }
 }
 
+/// The reason of each row that takes no part in a run, by sample ID.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct UnplacedRows {
+    /// They train and validate nothing.
+    pub training: BTreeMap<String, String>,
+    /// They have no prediction, and the test scores leave them out.
+    pub test: BTreeMap<String, String>,
+}
+
+impl DslDatasetRows<'_> {
+    /// The training rows without a value for a target, with the reason. Without folds, a fit
+    /// leaves out a row without any target by itself, but a model of several targets needs all
+    /// of them.
+    fn unmeasured(&self, folds: bool) -> impl Iterator<Item = (String, String)> + '_ {
+        let rows = self.ids.iter().zip(&self.targets).enumerate();
+        let rows = rows.filter(move |(row, (_, (known, all)))| {
+            self.trains(*row) && known < all && (folds || *all > 1)
+        });
+        rows.map(|(_, (id, (known, _)))| {
+            let reason = match known {
+                0 => "without a target",
+                _ => "without a value for one of the targets",
+            };
+            (id.to_string(), reason.to_string())
+        })
+    }
+}
+
+/// Whether `key` has a value somewhere in the recipe.
+fn has(dsl: &serde_json::Value, key: &str) -> bool {
+    match dsl {
+        serde_json::Value::Object(fields) => fields.iter().any(|(name, value)| match name == key {
+            true => !value.is_null(),
+            false => has(value, key),
+        }),
+        serde_json::Value::Array(items) => items.iter().any(|item| has(item, key)),
+        _ => false,
+    }
+}
+
 impl DslTrainingRecipe {
+    /// The rows that this recipe leaves out. `metadata` gives the cells of a column.
+    pub fn unplaced_rows<'a>(
+        &self,
+        rows: &DslDatasetRows<'a>,
+        metadata: &dyn Fn(&str) -> Option<&'a [serde_json::Value]>,
+    ) -> Result<UnplacedRows> {
+        let dsl = serde_json::to_value(&self.dsl)?;
+        // A fold validates the rows that a splitter puts in it.
+        let folds = has(&dsl, "split") || has(&dsl, "split_invocation");
+        let mut found = UnplacedRows::default();
+        found.training.extend(rows.unmeasured(folds));
+        if !has(&dsl, "by_metadata") {
+            return Ok(found);
+        }
+        // The compiler refuses a recipe that cannot be read, and names the step.
+        for branch in self.metadata_branches().into_iter().flatten() {
+            let Some(cells) = metadata(&branch.column) else {
+                continue;
+            };
+            let cells = cells.iter().enumerate();
+            let trained = cells.clone().filter(|(row, _)| rows.trains(*row));
+            let mut counts = BTreeMap::new();
+            for value in trained.filter_map(|(_, cell)| cell.cell_text()) {
+                *counts.entry(value).or_insert(0) += 1;
+            }
+            for (id, (row, cell)) in rows.ids.iter().zip(cells) {
+                let list = match (rows.trains(row), rows.partitions.get(row)) {
+                    (true, _) => &mut found.training,
+                    (_, Some(&"test")) => &mut found.test,
+                    _ => continue,
+                };
+                if let Some(reason) = branch.leaves_out(cell, &counts) {
+                    list.entry(id.to_string()).or_insert(reason);
+                }
+            }
+        }
+        Ok(found)
+    }
+
     /// The branches by metadata of every pipeline of the expansion.
     pub fn metadata_branches(&self) -> Result<BTreeSet<MetadataBranch>> {
         let recipe = &self.clone().with_searched_steps()?;
@@ -113,6 +193,27 @@ fn collect(steps: &[PipelineDslStep], found: &mut BTreeSet<MetadataBranch>) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// One target is left to the fit when there are no folds. Several targets need whole rows.
+    #[test]
+    fn the_rows_without_all_their_targets_are_named() {
+        let of = |targets: [(usize, usize); 4], folds| {
+            let rows = DslDatasetRows {
+                ids: vec!["a", "b", "c", "d"],
+                partitions: vec!["train", "train", "train", "test"],
+                targets: targets.into(),
+                ..DslDatasetRows::default()
+            };
+            let ids = rows.unmeasured(folds).map(|(id, _)| id);
+            ids.collect::<Vec<_>>()
+        };
+        let one = [(1, 1), (0, 1), (1, 1), (0, 1)];
+        let two = [(2, 2), (1, 2), (0, 2), (1, 2)];
+        assert_eq!(of(one, true), ["b"]);
+        assert!(of(one, false).is_empty());
+        assert_eq!(of(two, true), ["b", "c"]);
+        assert_eq!(of(two, false), ["b", "c"]);
+    }
 
     #[test]
     fn a_row_without_a_branch_is_left_out_with_its_reason() {

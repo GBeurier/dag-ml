@@ -862,8 +862,9 @@ pub(crate) fn compat_augmentation_shape(
     })
 }
 /// A `merge` step, read with the structure rules of nirs4all 1.10.0: `all` joins the features and
-/// the predictions of the branches, and the original data only on request. Branches that change
-/// no column make no features: `all` then reads the predictions and the original data.
+/// the predictions of the branches, and the original data only on request. A branch that changes no
+/// column gives the columns that enter it. Without a branch before it, `all` reads the predictions
+/// and the original data.
 pub(crate) struct CompatMerge {
     pub(crate) mode: String,
     pub(crate) output_as: PipelineDslMergeOutput,
@@ -872,7 +873,7 @@ pub(crate) struct CompatMerge {
     pub(crate) selectors: Vec<PipelineDslMergeSelector>,
     /// Branches whose features are read; empty means every branch.
     pub(crate) feature_branches: Vec<String>,
-    /// An `all` merge without branch features.
+    /// An `all` merge without a branch before it.
     pub(crate) reads_undivided_data: bool,
     /// What the next model reads for new rows: the models of the folds, or the final models.
     pub(crate) test_aggregation: Option<serde_json::Value>,
@@ -1042,14 +1043,8 @@ pub(crate) fn compat_merge(
         .transpose()?
         .flatten()
         .unwrap_or_default();
-    let reads_undivided_data = mode == "all"
-        && feature_branches.is_empty()
-        && branch.is_none_or(|step| !branches_make_features(step));
-    if feature_branches.is_empty()
-        && reads_features
-        && !reads_undivided_data
-        && inner.contains_key("predictions")
-    {
+    let reads_undivided_data = mode == "all" && branch.is_none();
+    if feature_branches.is_empty() && reads_features && inner.contains_key("predictions") {
         if let (false, Some(branch)) = (selectors.is_empty(), branch) {
             // Name every branch, so that the selectors restrict the predictions only.
             feature_branches = branch.branches.iter().map(|body| body.id.clone()).collect();
@@ -1754,43 +1749,6 @@ pub(crate) fn step_has_prediction(step: &PipelineDslStep) -> bool {
         PipelineDslStep::Sequential(step) => step.steps.iter().any(step_has_prediction),
         _ => false,
     }
-}
-/// True when these steps change the columns that their branch hands to a merge.
-fn make_features(steps: &[PipelineDslStep]) -> bool {
-    steps.iter().enumerate().any(|(index, step)| match step {
-        // These read the data, or change its targets, tags or rows. A generator ends in models: it
-        // hands on their predictions and the data that it received.
-        PipelineDslStep::Model(_)
-        | PipelineDslStep::Tuner(_)
-        | PipelineDslStep::MergeModel(_)
-        | PipelineDslStep::Generator(_)
-        | PipelineDslStep::Chart(_)
-        | PipelineDslStep::YTransform(_)
-        | PipelineDslStep::Tag(_)
-        | PipelineDslStep::Exclude(_)
-        | PipelineDslStep::Filter(_)
-        | PipelineDslStep::SampleFilter(_)
-        | PipelineDslStep::SampleAugmentation(_) => false,
-        PipelineDslStep::Transform(_)
-        | PipelineDslStep::Augmentation(_)
-        | PipelineDslStep::FeatureAugmentation(_)
-        | PipelineDslStep::DataGeneration(_)
-        | PipelineDslStep::ConcatTransform(_) => true,
-        // The merge that closes inner branches decides what they hand on.
-        PipelineDslStep::Branch(step) => {
-            !matches!(
-                steps.get(index + 1),
-                Some(PipelineDslStep::Merge(_) | PipelineDslStep::MergeModel(_))
-            ) && branches_make_features(step)
-        }
-        PipelineDslStep::Merge(step) => step.output_as != PipelineDslMergeOutput::Predictions,
-        PipelineDslStep::Sequential(step) => make_features(&step.steps),
-    })
-}
-fn branches_make_features(step: &PipelineDslBranchStep) -> bool {
-    step.branches
-        .iter()
-        .any(|branch| make_features(&branch.steps))
 }
 /// Number of predictions that these steps hand to a following merge.
 fn prediction_count(steps: &[PipelineDslStep]) -> usize {

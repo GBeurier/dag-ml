@@ -1,6 +1,6 @@
 //! The objective of a search over the width or the coverage of the intervals. Each trial has a
-//! temporary calibrator: its model predicts the calibration rows, which it never fitted, and the
-//! intervals that they give are measured on the rows that score the trial.
+//! temporary calibrator: its model predicts the calibration rows, which it never fitted. They give
+//! the width of the intervals, and the rows that score the trial measure everything else.
 use super::*;
 use crate::conformal::aligned::{apply, calibrate_units, evaluate, AlignedMetrics};
 use crate::conformal::ConformalMultiTargetPolicy;
@@ -49,6 +49,20 @@ impl IntervalMetric {
             Self::ObservedCoverage => MetricObjective::Maximize,
             _ => MetricObjective::Minimize,
         }
+    }
+
+    /// The width is the same for every row, so the calibration rows give it alone.
+    pub fn reads_score_rows(self) -> bool {
+        !matches!(self, Self::MeanWidth | Self::MedianWidth)
+    }
+
+    /// A calibration gives every trial the asked coverage, so these measures differ between the
+    /// trials by the draw of the score rows only.
+    pub fn ranks_the_draw(self) -> bool {
+        matches!(
+            self,
+            Self::AbsCoverageGap | Self::MissedRate | Self::ObservedCoverage
+        )
     }
 
     /// None without a bound: the calibration rows are too few for the coverage.
@@ -171,8 +185,12 @@ impl HostHpoSearchRequest {
                 &calibration.units,
             )?;
             let radius = calibrated.all.radii[0];
-            let made = apply(&scored.points, intervals.coverage, radius, None)?;
-            evaluate(&scored.truth, &made)
+            let read = match intervals.metric.reads_score_rows() {
+                true => &scored,
+                false => &calibration,
+            };
+            let made = apply(&read.points, intervals.coverage, radius, None)?;
+            evaluate(&read.truth, &made)
         };
         let measured = measure().map_err(|error| refuse(&error.to_string()))?;
         let score = intervals.metric.of(&measured);

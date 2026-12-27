@@ -63,6 +63,21 @@ impl DslTrainingRecipe {
         })
     }
 
+    /// This recipe without the steps that change the unit of the target, when it has some:
+    /// classes have no unit. A step that makes classes stays, and the compiler says what to write
+    /// for it.
+    pub fn without_target_units(&self) -> Result<Option<Self>> {
+        let mut dsl = serde_json::to_value(&self.dsl)?;
+        if !take_units(&mut dsl) {
+            return Ok(None);
+        }
+        let dsl = serde_json::from_value(dsl)?;
+        Ok(Some(Self {
+            dsl,
+            ..self.clone()
+        }))
+    }
+
     /// The task of the metric that ranks the models, when the recipe names one.
     fn metric_task(&self) -> Option<TrainingTask> {
         let selection = self.selection.as_ref().map(|selection| &selection.metric);
@@ -103,11 +118,52 @@ impl DslTrainingRecipe {
     }
 }
 
+/// What the user reads when [`without_target_units`](DslTrainingRecipe::without_target_units)
+/// leaves a step out.
+pub const TARGET_UNITS_LEFT_OUT: &str = "`y_processing` changes the unit of a target, and the classes of this target have none: the run leaves the step out";
+
+fn take_units(dsl: &mut serde_json::Value) -> bool {
+    match dsl {
+        serde_json::Value::Array(steps) => steps
+            .iter_mut()
+            .fold(false, |any, step| take_units(step) | any),
+        serde_json::Value::Object(step) => match step.get("y_processing") {
+            Some(operator) if operator.to_string().contains("discretizer") => false,
+            Some(_) => {
+                *dsl = serde_json::Value::Null;
+                true
+            }
+            None => step
+                .values_mut()
+                .fold(false, |any, inner| take_units(inner) | any),
+        },
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
     use TrainingTask::{Classification, Regression};
+
+    #[test]
+    fn a_recipe_for_classes_keeps_only_the_target_steps_that_make_classes() {
+        let recipe = |steps: serde_json::Value| {
+            let recipe = json!({"schema": DSL_TRAINING_RECIPE_SCHEMA, "dsl": {"pipeline": steps}});
+            DslTrainingRecipe::from_json(&recipe.to_string()).unwrap()
+        };
+        let scaled =
+            recipe(json!([{"y_processing": "lib.Scaler"}, {"model": "lib.LogisticRegression"}]));
+        let left = scaled.without_target_units().unwrap().unwrap();
+        let left = serde_json::to_string(&left.dsl).unwrap();
+        assert!(
+            left.contains("Logistic") && !left.contains("Scaler"),
+            "{left}"
+        );
+        let cut = json!([{"y_processing": "n4m:preprocessing.resampling.range_discretizer"}, {"model": "lib.LogisticRegression"}]);
+        assert_eq!(recipe(cut).without_target_units().unwrap(), None);
+    }
 
     fn task(steps: serde_json::Value, reading: TrainingTask, two: bool) -> Result<RecipeTask> {
         let recipe = json!({"schema": DSL_TRAINING_RECIPE_SCHEMA, "dsl": {"pipeline": steps}});
