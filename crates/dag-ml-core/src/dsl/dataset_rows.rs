@@ -359,7 +359,8 @@ mod tests {
     fn groups_that_no_splitter_reads_are_told_with_their_test_rows() {
         let mut rows = rows(["x", "x", "y", "y", "z", "z"]);
         let told = rows.unread_groups(&["KFold"]).unwrap();
-        assert!(told.starts_with("The 3 'groups' of the dataset are not used for the folds: KFold reads"));
+        assert!(told
+            .starts_with("The 3 'groups' of the dataset are not used for the folds: KFold reads"));
         assert!(told.contains("1 of these groups have 1 of the 1 test rows"));
         let column = ["site".to_string()];
         rows.group_columns = &column;
