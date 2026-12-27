@@ -1497,9 +1497,9 @@ fn shown(steps: serde_json::Value) -> Result<Vec<Vec<Vec<String>>>> {
     let (manifests, facts) = (manifests(), facts());
     let admit = &mut |_: DslOperatorBinding<'_>| Ok(());
     let (request, places) =
-        compile_training_request_with_charts(&drawn, &manifests, &facts, admit)?;
-    let (same, none) = compile_training_request_with_charts(&plain, &manifests, &facts, admit)?;
-    assert_eq!((request.clone(), none.len()), (same, 0));
+        compile_training_request_with_places(&drawn, &manifests, &facts, admit)?;
+    let (same, none) = compile_training_request_with_places(&plain, &manifests, &facts, admit)?;
+    assert_eq!((request.clone(), none.charts.len()), (same, 0));
     let known = |id: &NodeId| request.graph.nodes.iter().any(|node| node.id == *id);
     let of_chart = |place: &DslChartPlace| {
         assert!(place
@@ -1520,6 +1520,7 @@ fn shown(steps: serde_json::Value) -> Result<Vec<Vec<Vec<String>>>> {
             .collect()
     };
     Ok(places
+        .charts
         .iter()
         .map(|places| places.iter().map(of_chart).collect())
         .collect())

@@ -1170,25 +1170,40 @@ fn branch_body_steps(body: serde_json::Value) -> Vec<serde_json::Value> {
 /// Nest consecutive branch steps: every branch of the first one continues with every branch of the
 /// next one, the first varying slowest. Models inside the first step end its branches, so such a
 /// step stays independent. The nested step takes the position of the last one.
-pub(crate) fn nest_consecutive_branches(values: &mut [serde_json::Value]) {
+///
+/// Returns, for each value that holds the steps of other ones, the place of these first steps in
+/// each of its lists.
+pub(crate) fn nest_consecutive_branches(
+    values: &mut [serde_json::Value],
+) -> BTreeMap<usize, Vec<Vec<usize>>> {
     let mut previous: Option<usize> = None;
+    let mut places = BTreeMap::<usize, Vec<Vec<usize>>>::new();
     for index in 0..values.len() {
         if values[index].is_null() {
             continue;
         }
         if let Some(first) = previous {
-            if let Some(branches) = nested_branches(&values[first], &values[index]) {
+            if let Some((branches, prefixes)) = nested_branches(&values[first], &values[index]) {
+                let known = places.remove(&first).unwrap_or_default();
+                let lists = prefixes.into_iter().map(|(outer, count)| {
+                    let mut list = known.get(outer).cloned().unwrap_or_default();
+                    list.resize(count, first);
+                    list
+                });
+                places.insert(index, lists.collect());
                 values[first] = serde_json::Value::Null;
                 values[index] = serde_json::json!({ "branch": branches });
             }
         }
         previous = Some(index);
     }
+    places
 }
+/// The branches of both steps in one, with the outer branch of each and the number of its steps.
 fn nested_branches(
     first: &serde_json::Value,
     second: &serde_json::Value,
-) -> Option<serde_json::Value> {
+) -> Option<(serde_json::Value, Vec<(usize, usize)>)> {
     let (first, second) = (plain_branches(first)?, plain_branches(second)?);
     if !first
         .iter()
@@ -1203,20 +1218,24 @@ fn nested_branches(
     }
     let mut named = serde_json::Map::new();
     let mut listed = Vec::new();
-    for (outer, prefix) in &first {
+    let mut prefixes = Vec::new();
+    for (at, (outer, prefix)) in first.iter().enumerate() {
+        let count = prefix.iter().filter(|step| !step.is_null()).count();
         for (inner, steps) in &second {
             let steps: serde_json::Value = [prefix.as_slice(), steps.as_slice()].concat().into();
             if let (Some(outer), Some(inner)) = (outer, inner) {
                 named.insert(format!("{outer}_{inner}"), steps.clone());
             }
             listed.push(steps);
+            prefixes.push((at, count));
         }
     }
-    Some(if named.len() == listed.len() {
+    let branches = if named.len() == listed.len() {
         named.into()
     } else {
         listed.into()
-    })
+    };
+    Some((branches, prefixes))
 }
 /// Name and steps of every branch of a step that holds a list or a mapping of branches only.
 fn plain_branches(

@@ -401,7 +401,8 @@ impl<'a> StackLowering<'a> {
         if let Some(refused) = self.refused.take() {
             return Err(refused);
         }
-        if classifies && classes.is_empty() {
+        let rows = &self.data.relations.records;
+        if classifies && classes.is_empty() && !rows.is_empty() {
             return Err(refuse(path, "merge", CLASSES));
         }
         step.inner_cv = self.inner_folds(step.inner_cv.take())?;

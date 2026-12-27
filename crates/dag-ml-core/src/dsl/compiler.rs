@@ -2,6 +2,7 @@
 //! into `NodeSpec`/`EdgeSpec`, building the campaign template, merge/branch
 //! wiring, validation, and the port/data-source helpers.
 
+use super::written_steps::mark_written;
 use super::*;
 use crate::runtime::STACKING_ORIGINAL_FEATURES_METADATA_KEY;
 
@@ -40,6 +41,16 @@ pub fn parse_pipeline_dsl_json(data: &[u8]) -> Result<PipelineDslSpec> {
 /// order, as nirs4all joins them.
 pub(crate) fn parse_pipeline_dsl_json_in_written_order(data: &[u8]) -> Result<PipelineDslSpec> {
     parse_dsl_json(data, CompatDslLowerer::in_written_branch_order())
+}
+/// [`parse_pipeline_dsl_json_in_written_order`], with the place of its step on each operator and
+/// join. See [`DslNodeSteps`].
+pub(crate) fn parse_pipeline_dsl_json_with_places(data: &[u8]) -> Result<PipelineDslSpec> {
+    let mut spec = parse_dsl_json(data, CompatDslLowerer::with_places())?;
+    for (at, step) in spec.steps.iter_mut().enumerate() {
+        // A canonical recipe has one step for each written one, and the others have their marks.
+        mark_written(std::slice::from_mut(step), at);
+    }
+    Ok(spec)
 }
 fn parse_dsl_json(data: &[u8], lowerer: CompatDslLowerer) -> Result<PipelineDslSpec> {
     match serde_json::from_slice::<PipelineDslSpec>(data) {

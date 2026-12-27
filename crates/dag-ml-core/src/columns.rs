@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::data::{BranchViewMode, BranchViewPlan};
 use crate::dsl::{
-    DslChartPlace, PipelineDslMergeSelector, DSL_SOURCES_METADATA_KEY, DSL_STACK_METADATA_KEY,
+    DslNodeSteps, PipelineDslMergeSelector, DSL_SOURCES_METADATA_KEY, DSL_STACK_METADATA_KEY,
     DSL_VIEWS_METADATA_KEY,
 };
 use crate::error::Result;
@@ -453,31 +453,29 @@ pub struct StepColumns {
     pub refusal: Option<String>,
 }
 
-/// The columns of each step of a recipe. `places` has, for each pipeline, the nodes before the
-/// end of each step, and `steps` the place of these steps in the recipe: see
-/// [`DslTrainingRecipe::after_each_step`](crate::dsl::DslTrainingRecipe::after_each_step).
+/// The columns of each step of a recipe. `places` has the place in the recipe of each step of
+/// `written`: see [`DslTrainingRecipe::step_places`](crate::dsl::DslTrainingRecipe::step_places).
 pub fn step_columns(
     graph: &GraphSpec,
     columns: &BTreeMap<NodeId, NodeColumns>,
-    steps: &[usize],
-    places: &[Vec<DslChartPlace>],
+    places: &[usize],
+    written: &DslNodeSteps,
 ) -> Vec<StepColumns> {
-    let nodes = graph.nodes.iter().enumerate();
-    let nodes = nodes.map(|(at, node)| (&node.id, (at, node)));
-    let nodes = nodes.collect::<BTreeMap<_, _>>();
+    // The rows of each step, for each pipeline.
+    let mut steps = vec![vec![Vec::new(); written.pipelines]; places.len()];
+    for node in &graph.nodes {
+        let at = written.place(&node.id).zip(columns.get(&node.id));
+        let at =
+            at.and_then(|((pipeline, step), read)| Some((pipeline, step, places.get(step)?, read)));
+        if let Some((pipeline, step, place, read)) = at {
+            steps[step][pipeline].push(row(*place, node, read));
+        }
+    }
     let mut rows = Vec::new();
-    for (at, step) in steps.iter().enumerate() {
+    for pipelines in steps {
         // The pipelines with the same numbers share their rows.
         let mut groups = Vec::<(Vec<StepColumns>, Vec<usize>)>::new();
-        for (variant, places) in places.iter().enumerate() {
-            let before = &places[..at];
-            let own = places[at].before.iter();
-            let own = own.filter(|id| !before.iter().any(|place| place.before.contains(*id)));
-            let mut own = own.map(|id| nodes[id]).collect::<Vec<_>>();
-            own.sort_by_key(|(at, _)| *at);
-            let own = own.into_iter();
-            let own = own.filter_map(|(_, node)| Some(row(*step, node, columns.get(&node.id)?)));
-            let mut own = own.collect::<Vec<_>>();
+        for (variant, mut own) in pipelines.into_iter().enumerate() {
             let numbers = |rows: &[StepColumns]| {
                 let rows = rows.iter().cloned();
                 let rows = rows.map(|row| StepColumns {
