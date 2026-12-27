@@ -603,7 +603,7 @@ fn stacking_weights(
             Ok((node, port, partition, level, fold, variant, metrics))
         })
         .collect::<PyResult<Vec<_>>>()?;
-    Ok(stacking_weights_for_reports(
+    stacking_weights_for_reports(
         producers.iter().zip(ports.iter().map(Option::as_deref)),
         rows.iter()
             .map(
@@ -620,7 +620,8 @@ fn stacking_weights(
         metric,
         folds.as_ref(),
         variant.as_ref(),
-    ))
+    )
+    .map_err(py_core_error)
 }
 
 #[pyfunction]
