@@ -388,9 +388,17 @@ impl RuntimeController for Operator {
             },
         };
         if method == "join" {
-            let handles = task.input_handles.values().map(|handle| handle.handle);
+            let handles = task.input_handles.values();
+            let handles = handles.filter(|handle| handle.kind == HandleKind::Data);
+            let handles = handles.map(|handle| handle.handle);
             let mut joined = Rows::new();
             let columns = node.kind == NodeKind::FeatureJoin;
+            // A branch without a step gives the columns of the dataset.
+            for _ in &node.data_bindings {
+                for (id, row) in features() {
+                    joined.entry(id).or_default().extend(row);
+                }
+            }
             for handle in handles.collect::<BTreeSet<_>>() {
                 for (id, row) in self.lab.tables.lock().unwrap()[handle as usize - 1].clone() {
                     let known = joined.entry(id).or_default();
@@ -3086,6 +3094,17 @@ fn a_final_model_learns_from_features_beside_the_predictions() {
             });
             assert_same_oof(&run.oof(0), &expected);
         }
+    }
+    // `merge: all` reads the features of each branch, also of one that holds only a model.
+    for column in 0..6 {
+        let dsl = json!([{"branch": [[ridge(1)], [ridge(0)]]}, {"merge": "all"}, last(column)]);
+        let run = train(compile_sites(&dsl.to_string(), &facts()).unwrap(), &facts());
+        let expected = stacked_by_hand(&alternating(), column, |_, folds| {
+            let mut table = beside(&features(), features());
+            predictions(&mut table, folds);
+            table
+        });
+        assert_same_oof(&run.oof(0), &expected);
     }
     // The features of the branches, whose steps learn from the training rows, then the
     // predictions of the models. The original features come first, without the scale of the branches.

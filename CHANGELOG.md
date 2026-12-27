@@ -27,6 +27,13 @@ ones. A stack that also reads a model of other columns is refused.
 A plan with a sample filter after an augmenter that appends rows was refused. The filter now removes
 the copies of the rows that it removes, and names them in `removed_sample_ids`.
 
+### `merge: all` after branches that hold only a model
+
+Each branch gives its columns to `merge: all`, as in nirs4all 1.10.0: two branches with one model each, on
+5 columns, give 5 + 5 + 2 columns. When no branch had a step, the next model read 5 + 2 columns, and 15 + 2
+with a step between the merge and the model. These recipes give other numbers. A recipe with a step in one
+of its branches does not change, nor one without a branch.
+
 ### Steps after `merge: all`
 
 A residual model, or a step before the final model, can follow `merge: all`: it reads the features and

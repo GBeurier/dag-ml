@@ -762,76 +762,50 @@ fn merge_reads_the_original_data_only_on_request() {
     .is_err());
 }
 
+/// nirs4all 1.10.0: two branches with one model each, on 5 columns, give 5 + 5 + 2 columns.
 #[test]
-fn merge_all_after_models_reads_the_original_data_once() {
-    // No branch changes the data, so version 0.12.1 gives the next model the predictions and one
-    // copy of the original data. A second copy would halve the penalty of a ridge model.
-    let models = json!([[{"model": "PLSRegression"}], [{"model": "Ridge"}]]);
-    for recipe in [
-        json!([{"branch": models}, {"merge": "all"}, {"model": "Lasso"}]),
-        json!([{"branch": models}, {"merge": {"predictions": "all", "features": "all"}}, {"model": "Lasso"}]),
-    ] {
+fn merge_all_reads_the_columns_of_every_branch_also_unchanged_ones() {
+    let joined = |recipe: serde_json::Value| {
         let compiled = compile(recipe);
-        assert_eq!(compiled.graph.nodes.len(), 3);
-        let lasso = node_named(&compiled.graph, "Lasso");
-        assert_eq!(
-            inputs(&compiled.graph, &lasso.id),
-            ["data raw", "prediction PLSRegression", "prediction Ridge"]
-        );
+        let mut nodes = compiled.graph.nodes.iter();
+        let join = nodes.find(|node| node.kind == NodeKind::MixedJoin).unwrap();
+        inputs(&compiled.graph, &join.id)
+    };
+    let models = json!([[{"model": "PLSRegression"}], [{"model": "Ridge"}]]);
+    let named = json!({"a": [{"model": "PLSRegression"}], "b": [{"model": "Ridge"}]});
+    let (pls, ridge) = ("prediction PLSRegression", "prediction Ridge");
+    for branches in [models, named] {
+        for merge in [
+            json!("all"),
+            json!({"predictions": "all", "features": "all"}),
+        ] {
+            let recipe = json!([{"branch": branches}, {"merge": merge}, {"model": "Lasso"}]);
+            assert_eq!(joined(recipe), ["data raw", "data raw", pls, ridge]);
+        }
     }
-    // The same for branches that change the targets, the tags or the rows, but no column. A
-    // generator and a stack inside a branch hand on predictions, not their preprocessing.
-    let y_scaler = json!({"y_processing": "MinMaxScaler"});
+    let three =
+        json!([[{"model": "PLSRegression"}], ["SNV", {"model": "Ridge"}], [{"model": "SVR"}]]);
+    let recipe = json!([{"branch": three}, {"merge": "all"}, {"model": "Lasso"}]);
+    let svr = "prediction SVR";
+    let expected = ["data SNV", "data raw", "data raw", pls, ridge, svr];
+    assert_eq!(joined(recipe), expected);
+    // The same for a branch that changes the targets, and for one that ends in a stack.
+    let scaled = json!([{"y_processing": "MinMaxScaler"}, {"model": "PLSRegression"}]);
     let stack = json!([
         {"branch": [["SNV", {"model": "PLSRegression"}], [{"model": "SVR"}]]},
         {"merge": "predictions"},
         {"model": "ElasticNet"}
     ]);
-    let pls = "prediction PLSRegression";
-    for (branch, predictions) in [
-        (json!([y_scaler, {"model": "PLSRegression"}]), vec![pls]),
-        (json!([[y_scaler, {"model": "PLSRegression"}]]), vec![pls]),
-        (
-            json!([{"tag": "Outliers"}, {"model": "PLSRegression"}]),
-            vec![pls],
-        ),
-        (
-            json!([{"exclude": "Outliers"}, {"model": "PLSRegression"}]),
-            vec![pls],
-        ),
-        (
-            json!([{"filter": "Outliers"}, {"model": "PLSRegression"}]),
-            vec![pls],
-        ),
-        (
-            json!([{"sample_filter": "Outliers"}, {"model": "PLSRegression"}]),
-            vec![pls],
-        ),
-        (
-            json!([{"sample_augmentation": "Noise"}, {"model": "PLSRegression"}]),
-            vec![pls],
-        ),
-        (
-            json!([{"_or_": ["SNV", "MSC"]}, {"model": "PLSRegression"}]),
-            vec![pls, pls],
-        ),
-        (stack, vec!["prediction ElasticNet"]),
-    ] {
-        let mut expected = vec!["data raw"];
-        expected.extend(predictions);
-        expected.push("prediction Ridge");
-        for second in [
-            json!([{"model": "Ridge"}]),
-            json!([y_scaler, {"model": "Ridge"}]),
-        ] {
-            let compiled = compile(
-                json!([{"branch": [branch, second]}, {"merge": "all"}, {"model": "Lasso"}]),
-            );
-            let lasso = node_named(&compiled.graph, "Lasso");
-            assert_eq!(inputs(&compiled.graph, &lasso.id), expected, "{branch}");
-        }
+    for (branch, prediction) in [(scaled, pls), (stack, "prediction ElasticNet")] {
+        let branches = json!([branch, [{"model": "Ridge"}]]);
+        let recipe = json!([{"branch": branches}, {"merge": "all"}, {"model": "Lasso"}]);
+        assert_eq!(joined(recipe), ["data raw", "data raw", prediction, ridge]);
     }
-    // Without a branch, version 0.12.1 accepts one model before the merge and refuses two.
+}
+
+#[test]
+fn merge_all_without_a_branch_reads_the_original_data_once() {
+    // One model before the merge is accepted, and two are refused.
     let compiled =
         compile(json!([{"model": "PLSRegression"}, {"merge": "all"}, {"model": "Lasso"}]));
     assert_eq!(compiled.graph.nodes.len(), 2);
