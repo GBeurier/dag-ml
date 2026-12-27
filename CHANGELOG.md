@@ -314,6 +314,11 @@ construction. `DslTuningOptions::rows_notice` says which rows chose the paramete
 first one (`step 3 (ridge): alpha 10, was 0.1`), and `step_text` the steps before a model of a graph on one
 line (`detrend>[snv | msc>detrend]>scale`). They come from nirs4all-core, with the same texts.
 
+### Independent samples
+
+`independent_samples` counts the rows that share no sample, origin, group or unit, directly or through
+other rows.
+
 ### Weights of the folds
 
 `diagnostics.fold_weights` of a training outcome (`FoldWeights`) gives the part of each fold in the
