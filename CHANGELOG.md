@@ -23,6 +23,9 @@
   deviation of 1.7), when `test_aggregation` read the fold models of a stack that chooses or weighs its own models: these
   models were chosen again with the scores of the outer folds. The bundle now keeps the scores of each choice
   (`stack_choices`), and a prediction makes the choice of the fit.
+- `{"select": {"per_class": {"top_k": 2}}}` keeps the best models of each class, and `top_k` takes an optional
+  `ascending`. They replace `fold_candidates_top_k` and `diverse_fold_candidates`, which ranked each fold of each model:
+  one good fold was enough, and one model could take two places. A model now has the mean of its folds.
 - The metric of the run ranks and weighs what a stack reads: `select`, a choice for each class, and `test_aggregation`.
   They used RMSE or balanced accuracy when the run said R².
 - The weights of the folds in `test_aggregation: weighted_mean` are those of `w_avg`. R² below zero gave equal weights.

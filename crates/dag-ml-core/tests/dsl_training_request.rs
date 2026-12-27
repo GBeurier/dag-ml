@@ -2944,8 +2944,8 @@ fn a_stack_ranks_and_weighs_by_the_metric_of_the_run() {
     let r2 = r#", "selection": {"metric": "r2"}"#;
     for choice in [
         r#""select": "best""#,
-        r#""select": {"fold_candidates_top_k": 1}"#,
-        r#""select": {"diverse_fold_candidates": {"max_per_class": 1, "preferred_classes": []}}"#,
+        r#""select": {"top_k": 1, "ascending": true}"#,
+        r#""select": {"per_class": {"top_k": 1}}"#,
         r#""select": "all", "aggregate": "weighted_mean""#,
     ] {
         let found: [String; 2] = read(choice, "", "");

@@ -1701,19 +1701,8 @@ impl StackingProducerSelectionRequest {
                 "stacking selection needs distinct producer nodes".to_string(),
             ));
         }
-        if let Some(config) = self
-            .select
-            .as_object()
-            .filter(|config| config.contains_key("fold_candidates_top_k"))
-        {
-            return self.selected_fold_candidate_nodes(config);
-        }
-        if let Some(config) = self
-            .select
-            .as_object()
-            .and_then(|config| config.get("diverse_fold_candidates"))
-        {
-            return self.selected_diverse_candidate_nodes(config);
+        if let Some(config) = self.select.get("per_class") {
+            return self.best_of_each_class(config);
         }
         let limit = match &self.select {
             serde_json::Value::String(mode) if mode == "all" => {
@@ -1751,7 +1740,7 @@ impl StackingProducerSelectionRequest {
                 }
                 return Ok(selected);
             }
-            serde_json::Value::Object(config) if config.len() == 1 => config
+            serde_json::Value::Object(config) => config
                 .get("top_k")
                 .and_then(serde_json::Value::as_u64)
                 .and_then(|value| usize::try_from(value).ok())
@@ -1775,58 +1764,31 @@ impl StackingProducerSelectionRequest {
         if self.reported_scores()?.is_empty() {
             return Ok(self.producer_nodes.iter().take(limit).cloned().collect());
         }
-        let objective = ranking_objective(&self.metric)?;
-        let scores = self.validation_scores()?;
-        let mut ranked = self
-            .producer_nodes
-            .iter()
-            .map(|producer| {
-                let scores = scores
-                    .iter()
-                    .filter(|(candidate, _)| *candidate == producer)
-                    .map(|(_, score)| *score)
-                    .collect::<Vec<_>>();
-                (producer, scores.iter().sum::<f64>() / scores.len() as f64)
-            })
-            .collect::<Vec<_>>();
-        ranked.sort_by(|left, right| compare_ranking_scores(objective, left.1, right.1));
-        Ok(ranked
-            .into_iter()
-            .take(limit)
-            .map(|(producer, _)| producer.clone())
-            .collect())
+        let ranked = self.ranked_models(&self.select)?;
+        let best = ranked.into_iter().take(limit);
+        Ok(best.map(|(producer, _)| producer.clone()).collect())
     }
 
-    fn selected_fold_candidate_nodes(
-        &self,
-        config: &serde_json::Map<String, serde_json::Value>,
-    ) -> Result<Vec<NodeId>> {
-        let limit = config
-            .get("fold_candidates_top_k")
-            .and_then(serde_json::Value::as_u64)
-            .and_then(|value| usize::try_from(value).ok())
-            .filter(|value| *value > 0)
-            .ok_or_else(|| {
-                DagMlError::RuntimeValidation(
-                    "stacking fold_candidates_top_k must be a positive integer".to_string(),
-                )
-            })?;
-        let objective = self.candidate_objective(config)?;
-        let mut candidates = self.validation_scores()?;
-        candidates.sort_by(|left, right| compare_ranking_scores(objective, left.1, right.1));
-        let mut seen = BTreeSet::new();
-        Ok(candidates
-            .into_iter()
-            .take(limit)
-            .filter(|(producer, _)| seen.insert(*producer))
-            .map(|(producer, _)| producer.clone())
-            .collect())
+    /// The models with the mean of their scores over the folds, the best first.
+    fn ranked_models(&self, config: &serde_json::Value) -> Result<Vec<(&NodeId, f64)>> {
+        let objective = self.ranking_order(config)?;
+        let scores = self.validation_scores()?;
+        let mean = |producer| {
+            let own = scores
+                .iter()
+                .filter(|(candidate, _)| *candidate == producer);
+            let own = own.map(|(_, score)| *score).collect::<Vec<_>>();
+            (producer, own.iter().sum::<f64>() / own.len() as f64)
+        };
+        let mut ranked = self.producer_nodes.iter().map(mean).collect::<Vec<_>>();
+        ranked.sort_by(|left, right| compare_ranking_scores(objective, left.1, right.1));
+        Ok(ranked)
     }
 
     /// The metric direction, unless the selection declares `ascending`.
-    fn candidate_objective(
+    fn ranking_order(
         &self,
-        config: &serde_json::Map<String, serde_json::Value>,
+        config: &serde_json::Value,
     ) -> Result<crate::selection::MetricObjective> {
         use crate::selection::MetricObjective::{Maximize, Minimize};
         let objective = ranking_objective(&self.metric)?;
@@ -1839,67 +1801,30 @@ impl StackingProducerSelectionRequest {
         )
     }
 
-    fn selected_diverse_candidate_nodes(&self, config: &serde_json::Value) -> Result<Vec<NodeId>> {
-        let max_per_class = config
-            .get("max_per_class")
-            .and_then(serde_json::Value::as_u64)
-            .and_then(|value| usize::try_from(value).ok())
-            .filter(|value| *value > 0)
-            .ok_or_else(|| {
-                DagMlError::RuntimeValidation(
-                    "stacking diverse_fold_candidates needs a positive max_per_class".to_string(),
-                )
-            })?;
-        let objective = match config.as_object() {
-            Some(config) => self.candidate_objective(config)?,
-            None => ranking_objective(&self.metric)?,
-        };
-        let mut classes: BTreeMap<&str, Vec<(&NodeId, f64)>> = BTreeMap::new();
-        for (producer, score) in self.validation_scores()? {
+    /// The best models of each class of models, in the order of the recipe.
+    fn best_of_each_class(&self, config: &serde_json::Value) -> Result<Vec<NodeId>> {
+        let limit = config.get("top_k").and_then(serde_json::Value::as_u64);
+        let limit = limit.and_then(|limit| usize::try_from(limit).ok());
+        let limit = limit.filter(|limit| *limit > 0).ok_or_else(|| {
+            DagMlError::RuntimeValidation("stacking per_class needs a positive top_k".into())
+        })?;
+        let mut taken = BTreeMap::<&str, usize>::new();
+        let mut selected = BTreeSet::new();
+        for (producer, _) in self.ranked_models(config)? {
             let class = self.producer_classes.get(producer).ok_or_else(|| {
                 DagMlError::RuntimeValidation(format!(
-                    "stacking diverse fold selection lacks class for producer `{producer}`"
+                    "stacking per_class lacks the class of producer `{producer}`"
                 ))
             })?;
-            classes
-                .entry(class.as_str())
-                .or_default()
-                .push((producer, score));
-        }
-        let preferred = config
-            .get("preferred_classes")
-            .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| {
-                DagMlError::RuntimeValidation(
-                    "stacking diverse fold selection needs preferred_classes strings".to_string(),
-                )
-            })?;
-        let mut class_order = preferred
-            .iter()
-            .filter_map(serde_json::Value::as_str)
-            .filter(|class| classes.contains_key(class))
-            .collect::<Vec<_>>();
-        for class in classes.keys() {
-            if !class_order.contains(class) {
-                class_order.push(class);
+            let taken = taken.entry(class).or_default();
+            if *taken < limit {
+                *taken += 1;
+                selected.insert(producer);
             }
         }
-        let mut selected = BTreeSet::new();
-        for class in class_order {
-            let candidates = classes
-                .get_mut(class)
-                .expect("class order came from groups");
-            candidates.sort_by(|left, right| compare_ranking_scores(objective, left.1, right.1));
-            for (producer, _) in candidates.iter().take(max_per_class) {
-                selected.insert((*producer).clone());
-            }
-        }
-        Ok(self
-            .producer_nodes
-            .iter()
-            .filter(|producer| selected.contains(*producer))
-            .cloned()
-            .collect())
+        let models = self.producer_nodes.iter();
+        let models = models.filter(|producer| selected.contains(producer));
+        Ok(models.cloned().collect())
     }
 }
 
@@ -1928,10 +1853,7 @@ fn select_stacking_inputs<'a>(
         fold_ids: candidate_score_folds
             .map_or_else(Vec::new, |folds| folds.iter().cloned().collect()),
         variant_id: candidate_variant.cloned(),
-        producer_classes: if select
-            .as_object()
-            .is_some_and(|value| value.contains_key("diverse_fold_candidates"))
-        {
+        producer_classes: if select.get("per_class").is_some() {
             inputs
                 .iter()
                 .map(|(_, input)| {
@@ -1943,7 +1865,7 @@ fn select_stacking_inputs<'a>(
                         .find(|node| node.id == input.producer_node)
                         .ok_or_else(|| {
                             DagMlError::RuntimeValidation(format!(
-                                "stacking diverse fold selection lacks producer `{}`",
+                                "stacking per_class lacks producer `{}`",
                                 input.producer_node,
                             ))
                         })?;
@@ -1960,7 +1882,7 @@ fn select_stacking_inputs<'a>(
                         .filter(|name| !name.is_empty())
                         .ok_or_else(|| {
                             DagMlError::RuntimeValidation(format!(
-                                "stacking diverse fold selection needs operator class for `{}`",
+                                "stacking per_class needs the operator class of `{}`",
                                 input.producer_node,
                             ))
                         })?;
