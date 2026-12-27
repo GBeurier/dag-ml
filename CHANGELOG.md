@@ -1,6 +1,8 @@
 # Changelog
 
-## [0.13.0] - A model that a merge of predictions does not name is not trained, with a notice, also outside of a branch. It was a
+## [0.13.0] - `PortablePredictorPackage::with_output` accepts a model that a mean or a residual model reads. It was refused with
+  "the pipeline has no model".
+- A model that a merge of predictions does not name is not trained, with a notice, also outside of a branch. It was a
   final model that could win over the stack. Give it a recipe of its own to compare both.
 - Unreleased
 
