@@ -660,10 +660,15 @@ pub(crate) fn collect_available_off_fold_prediction_input(
         Phase::Predict => provider.predict_cohort(binding, scope.phase)?,
         _ => provider.cv_test_cohort(binding)?,
     };
-    let relations = cohort.as_ref().map(|cohort| &cohort.relations);
+    let relations = match cohort {
+        Some(cohort) => Some(cohort.relations),
+        // Without a cohort beside them, the relations are the rows to predict.
+        None if scope.phase == Phase::Predict => provider.coordinator_relations(binding)?,
+        None => None,
+    };
     Ok(Some(CollectedPredictionInput {
         handle,
-        spec: one_prediction_per_unit(plan, spec, relations)?,
+        spec: one_prediction_per_unit(plan, spec, relations.as_ref())?,
     }))
 }
 
