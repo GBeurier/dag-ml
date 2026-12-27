@@ -11,6 +11,9 @@
 
 - A trial that its operator ends counts as pruned: `OperatorFailure::pruned` says so. Another failure still counts as
   failed.
+- `StructureSearch::trial_names` gives the names of the recipe for the parameters of a trial, before the search ends.
+- `engine` and `direction` of a search are read in any case and with spaces around them, as `sampler` and `pruner` are,
+  and so are the names of the searched parameters with spaces around them. `"engine": "N4M"` was refused.
 - The searches of the folds can keep their trials and continue: `ScopeHost::trials` gives the `KeptTrials` of one search.
 - `verbose` of `train_params` is a parameter of the operators whose owner writes it at the admission of the step. It was
   dropped everywhere. The owner of the others leaves it out, as before.
