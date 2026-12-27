@@ -17,6 +17,8 @@
 - `tuning`: a name such as `model__alpha` reaches the model inside a model also when `_or_` offers several of them. It was
   given to the outer model, which has no `alpha`.
 - `NativePredictionRow::pooled_rmse` gives the error of all the known values of a row, over all its targets.
+- `["int", 1, 7, 2]` in a search is a range with a step. Its four items were choices, so a trial got the text `int`.
+- `bins` of a balanced augmentation above 1000 is refused, as one below 2.
 - `PortablePredictorPackage::with_output` accepts a model that a mean or a residual model reads. It was refused with
   "the pipeline has no model".
 - A model that a merge of predictions does not name is not trained, with a notice, also outside of a branch. It was a

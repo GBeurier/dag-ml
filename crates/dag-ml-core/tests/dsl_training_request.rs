@@ -5168,7 +5168,11 @@ fn a_sample_augmentation_refuses_what_it_does_not_do() {
             "give only one of `target_size`, `max_factor`, `ref_percentage`",
         ),
         (step(r#", "balance": 3"#), "`balance`: invalid type"),
-        (step(r#", "balance": "y", "bins": 1"#), "`bins` must be at least 2, got 1"),
+        (step(r#", "balance": "y", "bins": 1"#), "`bins` must be from 2 to 1000, got 1"),
+        (
+            step(r#", "balance": "y", "bins": 1001"#),
+            "`bins` must be from 2 to 1000, got 1001",
+        ),
         (
             step(r#", "balance": "y", "binning_strategy": "kmeans""#),
             "`binning_strategy` must be `equal_width` or `quantile`, got \"kmeans\"",
@@ -8701,6 +8705,10 @@ fn the_forms_of_the_searched_values_have_one_meaning() {
     assert_eq!(
         space(r#"["int", 1, 4]"#),
         json!({"type": "int", "low": 1, "high": 4, "log": false})
+    );
+    assert_eq!(
+        space(r#"["int", 1, 7, 2]"#),
+        json!({"type": "int", "low": 1, "high": 7, "step": 2, "log": false})
     );
     // Two or three values without a type are values.
     assert_eq!(space("[1, 4]"), json!([1, 4]));

@@ -170,8 +170,11 @@ impl TryFrom<serde_json::Value> for DslTuningValues {
             serde_json::Value::Array(mut items) => {
                 let word = items.first().and_then(serde_json::Value::as_str);
                 let numbers = items.iter().skip(1).all(serde_json::Value::is_number);
-                if items.len() == 3 && numbers && word.and_then(range_word).is_some() {
-                    let names = ["type", "low", "high"].map(String::from);
+                if matches!(items.len(), 3 | 4)
+                    && numbers
+                    && word.and_then(range_word).is_some()
+                {
+                    let names = ["type", "low", "high", "step"].map(String::from);
                     names.into_iter().zip(items).collect::<Fields>()
                 } else {
                     let typed = matches!(word, Some("categorical" | "bool")) && items.len() == 2;
@@ -185,7 +188,7 @@ impl TryFrom<serde_json::Value> for DslTuningValues {
             }
             serde_json::Value::Object(fields) => fields,
             value => return Err(format!(
-                "a search takes a list of values, `[\"float\", low, high]` or {{type, low, high}}, not {value}"
+                "a search takes a list of values, `[\"float\", low, high]`, `[\"int\", low, high, step]` or {{type, low, high}}, not {value}"
             )),
         };
         let kind = fields.remove("type");
