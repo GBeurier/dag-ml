@@ -89,6 +89,7 @@ impl<'a> DslStepNames<'a> {
     /// the model has a parameter `model`, `model__alpha` is in this one, and `model.alpha` is
     /// its own.
     pub fn path(&self, written: &str) -> String {
+        let written = written.trim();
         if self.wraps && written.starts_with("model__") {
             return format!("{MODEL_PATH_PREFIX}{}", written.replace('.', "__"));
         }
@@ -337,6 +338,7 @@ mod tests {
             ("scaler__power", "scaler.power"),
         ] {
             assert_eq!(fusion.path(written), path, "{written}");
+            assert_eq!(fusion.path(&format!(" {written} ")), path);
             assert_eq!(fusion.path(path), path);
         }
         assert_eq!(ridge.path("model__alpha"), "model.alpha");

@@ -42,18 +42,18 @@ impl DslTuningEngine {
 #[serde(deny_unknown_fields)]
 pub struct DslTuningOptions {
     /// Absent: `n4m`. The recipe that a result records always names it.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "word")]
     pub engine: DslTuningEngine,
     /// Absent or `auto`: `tpe`. Optuna takes `grid` when each parameter is a list.
     #[serde(
         default,
-        deserialize_with = "name",
+        deserialize_with = "word",
         skip_serializing_if = "Option::is_none"
     )]
     pub sampler: Option<String>,
     #[serde(
         default,
-        deserialize_with = "name",
+        deserialize_with = "word",
         skip_serializing_if = "Option::is_none"
     )]
     pub pruner: Option<String>,
@@ -63,7 +63,11 @@ pub struct DslTuningOptions {
     /// Absent: the metric of `selection`, or the default metric of the task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metric: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "word",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub direction: Option<MetricObjective>,
     /// Absent: every point of a `grid`, the sum of `phases`, or 50.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -105,7 +109,7 @@ pub struct DslTuningPhase {
     /// Absent: `tpe`. `auto` is that of a whole search.
     #[serde(
         default,
-        deserialize_with = "name",
+        deserialize_with = "word",
         skip_serializing_if = "Option::is_none"
     )]
     pub sampler: Option<String>,
@@ -135,12 +139,15 @@ pub enum DslTuningRangeKind {
 const DEFAULT_COVERAGE: f64 = 0.9;
 /// Trials of a search that names no number.
 const DEFAULT_TRIALS: u32 = 50;
-/// The names of samplers and pruners are read in any case, as `TPE`.
-fn name<'de, D: serde::Deserializer<'de>>(
+/// The names of engines, samplers, pruners and directions are read in any case, as `TPE`.
+fn word<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
     deserializer: D,
-) -> std::result::Result<Option<String>, D::Error> {
-    let name = Option::<String>::deserialize(deserializer)?;
-    Ok(name.map(|name| name.trim().to_lowercase()))
+) -> std::result::Result<T, D::Error> {
+    let mut word = serde_json::Value::deserialize(deserializer)?;
+    if let serde_json::Value::String(word) = &mut word {
+        *word = word.trim().to_lowercase();
+    }
+    T::deserialize(word).map_err(serde::de::Error::custom)
 }
 
 /// An empty list would run a search without phases, and a list is no phase.

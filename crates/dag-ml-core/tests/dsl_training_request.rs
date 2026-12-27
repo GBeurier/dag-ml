@@ -6756,6 +6756,26 @@ const MODELS: &str = r#"[
 ]"#;
 
 #[test]
+fn the_words_of_a_search_are_read_in_any_case_and_with_spaces() {
+    let read = |engine: &str, direction: &str, sampler: &str, pruner: &str| {
+        let fields = serde_json::json!({"engine": engine, "direction": direction,
+            "sampler": sampler, "pruner": pruner, "space": {"model.alpha": [0.1, 2.0]}});
+        serde_json::from_value::<DslTuningOptions>(fields)
+    };
+    let written = read(" N4M ", "MINIMIZE", " RANDOM ", " HyperBand ").unwrap();
+    assert_eq!(
+        written,
+        read("n4m", "minimize", "random", "hyperband").unwrap()
+    );
+    let (sampler, pruner) = written.optimizer().unwrap();
+    assert_eq!(
+        (sampler, pruner),
+        (HpoSampler::Random, HpoPruner::Hyperband)
+    );
+    assert!(read("n4 m", "minimize", "random", "none").is_err());
+}
+
+#[test]
 fn binary_is_the_ternary_sampler_of_methods() {
     let sampler = |text: &str| {
         let options = serde_json::from_str::<DslTuningOptions>(text).unwrap();
@@ -6872,6 +6892,10 @@ fn a_tuning_that_cannot_run_is_refused_at_the_recipe() {
         (
             &format!(r#""force_params":{{"model.alpha":7.0}},{space}"#),
             "key `model.alpha`: 7.0 is not one of the choices",
+        ),
+        (
+            &format!(r#""force_params":{{"model.beta":0.1}},{space}"#),
+            "key `model.beta`: this parameter is not searched",
         ),
         (
             r#""space":{"model.alpha":{"type":"float","low":0.0,"high":1.0,"when":{"model.feature":2}},"model.feature":[0,1]}"#,
