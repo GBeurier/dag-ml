@@ -104,6 +104,19 @@ fn a_key_without_effect_is_accepted() {
     }
 }
 
+/// The final model learns from every training row, so an option that asks for fewer is not ignored.
+#[test]
+fn a_final_model_on_some_partitions_is_refused() {
+    for all in [json!(false), json!(1), json!(null)] {
+        let step = json!({"model": "Ridge", "refit_params": {"use_all_partitions": all}});
+        let error = parse(json!([step])).unwrap_err().to_string();
+        assert!(
+            error.contains("`use_all_partitions` is true or absent"),
+            "{error}"
+        );
+    }
+}
+
 /// `nirs4all.run` 1.10.0 fits `PLS(5)` for `{"model": PLS, "n_components": 5}`: test RMSE 1.354 with
 /// or without the shorthand, and 2.492 for the default model.
 #[test]

@@ -44,6 +44,11 @@ pub(crate) fn read_refit_params(
             ))
         }
     };
+    let all = params.get("use_all_partitions");
+    if all.is_some_and(|all| *all != serde_json::Value::Bool(true)) {
+        let detail = "`use_all_partitions` is true or absent: the final model learns from every training row";
+        return Err(refuse(path, "refit_params", detail));
+    }
     params.retain(|name, _| !WITHOUT_EFFECT.contains(&name.as_str()));
     if let Some(fold) = read_warm_start(&mut params, path)? {
         metadata.insert(WARM_START_METADATA_KEY.into(), fold.into());

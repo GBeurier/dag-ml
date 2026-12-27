@@ -7669,6 +7669,15 @@ fn a_search_in_each_fold_that_cannot_run_is_refused_before_any_fit() {
             "`alpha` is in `model_params` and in `train_params`",
         ),
         (
+            r#""model_params": {"solver": {"tol": [1.0]}, "solver__tol": [2.0]}"#.into(),
+            "`solver__tol` is written twice, inside its object and alone",
+        ),
+        (
+            r#""model_params": {"solver__tol": 1.0, "alpha": [1.0], "solver": {"tol": [2.0]}}"#
+                .into(),
+            "`solver__tol` is written twice, inside its object and alone",
+        ),
+        (
             format!(r#""engine": "n4m", "train_params": {{"epochs": 3}}, {space}"#),
             "`epochs`: the model has no parameter with this name",
         ),
