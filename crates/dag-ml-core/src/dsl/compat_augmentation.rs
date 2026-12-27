@@ -344,8 +344,9 @@ impl CompatDslLowerer {
         let intervals = intervals.then(|| -> Result<_> {
             let mut intervals = TargetIntervals::default();
             if let Some(bins) = number("bins")? {
-                if bins < 2 {
-                    return Err(invalid(&format!(": `bins` must be at least 2, got {bins}")));
+                if !(2..=1000).contains(&bins) {
+                    let detail = format!(": `bins` must be from 2 to 1000, got {bins}");
+                    return Err(invalid(&detail));
                 }
                 intervals.bins = bins as usize;
             }
