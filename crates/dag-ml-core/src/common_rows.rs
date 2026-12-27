@@ -51,17 +51,16 @@ pub fn common_rows<T: Clone + Ord>(predicted: &[BTreeSet<T>]) -> Option<CommonRo
 pub fn not_compared(missing: usize, others: &str) -> String {
     let s = if missing == 1 { "" } else { "s" };
     format!(
-        "no prediction for {missing} training row{s} in cross-validation: its score does not \
-         compare with those of the ranked {others}"
+        "no prediction for {missing} row{s}: its score does not compare with those of the ranked \
+         {others}"
     )
 }
 
 /// What the user must know when the ranking reads the `rows` that all recipes predict.
 pub fn compared_on(rows: usize) -> String {
     format!(
-        "the ranked recipes do not predict the same training rows in cross-validation, so their \
-         order comes from the {rows} rows that all of them predict. Each score still counts every \
-         row that its recipe predicts"
+        "the ranked recipes do not predict the same rows, so their order comes from the {rows} rows \
+         that all of them predict. Each score still counts every row that its recipe predicts"
     )
 }
 
