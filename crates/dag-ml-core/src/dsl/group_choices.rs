@@ -28,7 +28,6 @@ pub(super) fn choose_in_each_group(
                 let path = format!("{path}[{index}]");
                 if let TemplateValue::Object(fields) = &mut items[index] {
                     if let Some(branch) = fields.get_mut("branch") {
-                        keep_steps_together(branch);
                         let at = format!("{path}.branch");
                         found |= write_for_each_group(branch, data, &at, last)?;
                     }
@@ -120,6 +119,22 @@ fn write_for_each_group(
     let lists = TemplateValue::Object(lists.collect());
     fields.insert("steps".into(), lists);
     Ok(true)
+}
+
+/// Prepare the generated branches of a recipe for the generators. A merge has no branches: it
+/// names some.
+pub(super) fn keep_branch_steps_together(value: &mut TemplateValue) {
+    match value {
+        TemplateValue::Array(items) => items.iter_mut().for_each(keep_branch_steps_together),
+        TemplateValue::Object(fields) => {
+            if let Some(branch) = fields.get_mut("branch") {
+                keep_steps_together(branch);
+            }
+            let inner = fields.iter_mut().filter(|(key, _)| *key != "merge");
+            inner.for_each(|(_, item)| keep_branch_steps_together(item));
+        }
+        _ => {}
+    }
 }
 
 /// `{"branch": {"_or_": [[a, b], c]}}` chooses the steps of one branch. The list of the steps

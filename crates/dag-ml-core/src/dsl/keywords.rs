@@ -287,6 +287,17 @@ mod tests {
         assert_eq!(names("split"), set(&crate::fold_rules::FOLD_RULES));
         let augmentation = augmentation_option_names();
         assert_eq!(names("sample_augmentation option"), set(&augmentation));
+        let own = [
+            "approach",
+            "eval_mode",
+            "model_params",
+            "train_params",
+            "verbose",
+        ];
+        // The host takes the last three out of the recipe.
+        let host = ["storage", "study_name", "resume"];
+        let search = [&super::super::finetune::SEARCH_KEYS[..], &own, &host].concat();
+        assert_eq!(names("finetune_params option"), set(&search));
         assert_eq!(names("generator"), set(&COMPAT_GENERATOR_KEYWORDS));
         for name in names("branch option") {
             assert!(is_reserved_branch_name(name), "{name}");

@@ -3,9 +3,12 @@
 //! Whole numbers with few values can be classes or measurements. A regressor learns the
 //! measured values and a classifier learns the classes, so the data alone does not say it.
 
+use super::training_finals::keep_models;
 use super::training_request::{for_each_operator, refuse, TrainingTask};
+use super::training_stack::StackLowering;
 use super::*;
 use crate::controller::ControllerManifest;
+use crate::metrics::RegressionMetricKind;
 use crate::observability::collect_compat_dsl_warnings;
 
 /// What the values of the target look like. Their owner reads them.
@@ -93,19 +96,30 @@ impl DslTrainingRecipe {
         })
     }
 
-    /// The operators of the models of every pipeline of the expansion.
+    /// The operators of the models that each pipeline of the expansion trains.
     pub fn model_references(&self, manifests: &[ControllerManifest]) -> Result<BTreeSet<String>> {
         let mut registry = ControllerRegistry::new();
         for manifest in manifests {
             registry.register(manifest.clone())?;
         }
         let recipe = &self.clone().with_searched_steps()?;
+        // A stack reads some models only, whatever the task is.
+        let data = TrainingDataFacts::without_rows(&[], TrainingTask::Classification);
         let mut found = BTreeSet::new();
         for variant in training_request::expand(recipe)?.variants {
             let bytes = serde_json::to_vec(&variant.value)?;
             let (spec, _) =
                 collect_compat_dsl_warnings(|| parse_pipeline_dsl_json_in_written_order(&bytes));
             let mut spec = resolve_pipeline_dsl_minimal_aliases(&spec?, &registry)?;
+            let mut lowered = spec.steps.clone();
+            let mut stack = StackLowering::new(&data, RegressionMetricKind::Rmse, false);
+            // What it refuses, the compiler refuses with the facts of the data.
+            let read = stack.lower(&mut lowered, "dsl", false);
+            let trained = read.ok().and_then(|()| stack.finals());
+            if let Some((trained, _)) = trained {
+                let trained = trained.into_keys().collect();
+                keep_models(&mut spec.steps, &trained, false, "dsl", &mut Vec::new());
+            }
             for_each_operator(&mut spec.steps, "dsl", &mut |_, kind, step| {
                 let class = step.operator.get("class").unwrap_or(step.operator);
                 if let (NodeKind::Model, Some(name)) = (kind, class.as_str()) {
@@ -207,6 +221,29 @@ mod tests {
             {"merge": "predictions"}, {"model": "lib.Network"}
         ]);
         let found = task(stack, Classification, true).unwrap();
+        assert_eq!(found, gives(Regression, false));
+    }
+
+    /// A model that no merge reads trains nothing, so it says nothing of the task.
+    #[test]
+    fn the_task_is_the_one_of_the_models_that_are_trained() {
+        let named = |name: &str, model: &str| json!({"name": name, "model": model});
+        let steps = |read: serde_json::Value| {
+            json!([named("good", "lib.Ridge"), named("junk", "lib.LogisticRegression"),
+                {"merge": {"predictions": [{"select": read}]}}, {"model": "lib.Network"}])
+        };
+        let found = task(steps(json!(["good"])), Classification, false).unwrap();
+        assert_eq!(found, gives(Regression, false));
+        let found = task(steps(json!(["junk"])), Regression, false).unwrap();
+        assert_eq!(found, gives(Classification, false));
+        assert!(task(steps(json!("all")), Regression, false).is_err());
+    }
+
+    #[test]
+    fn a_choice_of_single_steps_in_a_branch_has_the_task_of_its_model() {
+        let choices = json!([{"class": "lib.Scaler", "params": {"with_std": false}}, "lib.PCA"]);
+        let steps = json!([{"branch": {"_or_": choices}}, {"model": "lib.Ridge"}]);
+        let found = task(steps, Classification, false).unwrap();
         assert_eq!(found, gives(Regression, false));
     }
 

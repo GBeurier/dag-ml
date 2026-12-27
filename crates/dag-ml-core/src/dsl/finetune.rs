@@ -52,6 +52,18 @@ pub enum DslFinetuneApproach {
     Single,
 }
 
+/// The options that this search has in common with `tuning`.
+pub(super) const SEARCH_KEYS: [&str; 9] = [
+    "engine",
+    "sampler",
+    "pruner",
+    "seed",
+    "metric",
+    "direction",
+    "n_trials",
+    "phases",
+    "force_params",
+];
 /// The seed of the held out rows of a search without a seed.
 const HOLDOUT_SEED: u32 = 42;
 /// The keys of an object that describes values. Another object holds parameters.
@@ -103,7 +115,7 @@ fn sort_params(
         let one = value.get("dict").is_some_and(serde_json::Value::is_array)
             || value.get("float").is_some_and(serde_json::Value::is_string);
         let nested = |inner: &serde_json::Map<_, _>| {
-            !one && !inner.is_empty() && !VALUE_KEYS.iter().any(|key| inner.contains_key(*key))
+            !one && !VALUE_KEYS.iter().any(|key| inner.contains_key(*key))
         };
         match value {
             serde_json::Value::Object(inner) if nested(&inner) => {
@@ -218,18 +230,10 @@ impl DslFinetuneOptions {
                 .map(|(name, value)| (format!("{MODEL_PATH_PREFIX}{name}"), value))
                 .collect();
         }
-        let known = [
-            "engine",
-            "sampler",
-            "pruner",
-            "seed",
-            "metric",
-            "direction",
-            "n_trials",
-            "phases",
-            "force_params",
-        ];
-        if let Some(key) = fields.keys().find(|key| !known.contains(&key.as_str())) {
+        if let Some(key) = fields
+            .keys()
+            .find(|key| !SEARCH_KEYS.contains(&key.as_str()))
+        {
             let detail = match key.as_str() {
                 "sample" => "write `sampler`",
                 "n_jobs" => "write `n_jobs` in the options of the run; its workers share the folds, and the trials of a search follow each other",

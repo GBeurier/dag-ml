@@ -154,16 +154,15 @@ def test_stacking_weights_scope_reports_by_port_variant_and_fold() -> None:
         {**report, "metrics": {"rmse": math.inf}},
         {**report, "metrics": {"mae": 100.0}},
         {**report, "producer_node": "model:right", "producer_port": None, "metrics": {"rmse": 0.0}},
+        {**report, "producer_node": "model:right", "producer_port": None, "fold_id": "fold:1", "metrics": {"rmse": 0.0}},
         {"producer_node": "model:meta", "partition": "final"},
     ]
+    scope = {"fold_ids": ["fold:0", "fold:1"], "variant_id": "variant:0"}
     assert dag_ml.stacking_weights(
-        ["model:right", "model:left", "model:missing"],
-        "rmse",
-        reports,
-        fold_ids=["fold:0", "fold:1"],
-        producer_ports=[None, "oof", "oof"],
-        variant_id="variant:0",
-    ) == [1e10, 1.0 / (4.0 + 1e-10), 0.0]
+        ["model:right", "model:left"], "rmse", reports, producer_ports=[None, "oof"], **scope
+    ) == [1e10, 1.0 / (4.0 + 1e-10)]
+    with pytest.raises(ValueError, match="in every fold for model `model:missing`"):
+        dag_ml.stacking_weights(["model:right", "model:missing"], "rmse", reports, **scope)
     assert dag_ml.stacking_weights(
         ["model:left"], "rmse", reports, producer_ports=["oof"], fold_ids=[]
     ) is None
