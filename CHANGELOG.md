@@ -1,8 +1,10 @@
 # Changelog
 
-## [0.13.0] - A model that a merge of predictions does not name is not trained, with a notice, also outside of a branch. It was a
+## [0.13.0] - Unreleased
+
+- A model that a merge of predictions does not name is not trained, with a notice, also outside of a branch. It was a
   final model that could win over the stack. Give it a recipe of its own to compare both.
-- Unreleased
+- A search that goes on with another recipe, other data or other folds is refused with a message that says so.
 
 ### The samples that a model has seen
 
