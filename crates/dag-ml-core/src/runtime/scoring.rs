@@ -530,6 +530,44 @@ pub(crate) fn apply_global_oof_aggregation(
     Ok(outcome)
 }
 
+/// The score of the rows of `average` that are not in `left`, by independent unit when `units`
+/// are given.
+pub(crate) fn score_without_rows(
+    average: &OofAverageBlock,
+    left: &BTreeSet<SampleId>,
+    metric: RegressionMetricKind,
+    binary: bool,
+    units: Option<&BTreeMap<NodeId, GlobalOofAggregationSpec>>,
+) -> Result<RegressionMetricReport> {
+    let mut average = average.clone();
+    let kept = average.predictions.unit_ids.iter().map(|unit| match unit {
+        PredictionUnitId::Sample(id) => !left.contains(id),
+        _ => true,
+    });
+    let kept = kept.collect::<Vec<_>>();
+    fn keep<T>(rows: &mut Vec<T>, kept: &[bool]) {
+        let mut kept = kept.iter();
+        rows.retain(|_| kept.next().copied().unwrap_or(true));
+    }
+    keep(&mut average.predictions.unit_ids, &kept);
+    keep(&mut average.predictions.values, &kept);
+    keep(&mut average.y_true.unit_ids, &kept);
+    keep(&mut average.y_true.values, &kept);
+    if let Some(masks) = &mut average.y_true.validity_masks {
+        keep(masks, &kept);
+    }
+    if let Some(units) = units {
+        let mut outcome = crate::metrics::CrossFoldValidation::default();
+        let node = average.predictions.producer_node.clone();
+        outcome.oof_averages.push(average);
+        let scored = apply_global_oof_aggregation(outcome, units)?;
+        return scored.reports.into_iter().next().ok_or_else(|| {
+            DagMlError::OofValidation(format!("the independent units of `{node}` have no score"))
+        });
+    }
+    crate::metrics::score_average_block(&average, &[metric], binary)
+}
+
 /// Reduce one sample-keyed prediction block and its sample-keyed ground truth
 /// to the policy's statistical unit (target, relation group or relation
 /// metadata unit). This is the single owner of that reduction for global OOF,

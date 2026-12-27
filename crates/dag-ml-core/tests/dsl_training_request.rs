@@ -5834,10 +5834,75 @@ fn a_group_absent_from_one_fold_is_predicted_by_the_others() {
     assert_same_oof(&run.oof(0), &predictable(&run));
 }
 
-/// Its score reads fewer rows, so it does not compare with the one of a model for all the rows.
+/// Both recipes predict means, so the errors come by hand: 0.7 for the rows 2 and 6 of `A 1` and
+/// 5.1 for its row 3, 9.8 and 5.15 for `B`, and 1.15 and 5.125 for the single model. No fold
+/// predicts the rows 1 and 5 of `Lot é`, which are the hard ones of the single model: the groups
+/// are better on all their rows, and the single model is on the six common rows.
 #[test]
-fn a_pipeline_scored_on_fewer_rows_is_not_ranked() {
-    let facts = site_folds(&LOST, SITES);
+fn pipelines_are_compared_on_the_rows_that_all_of_them_predict() {
+    let places = ["B", "Lot é", "A 1", "A 1", "B", "Lot é", "A 1", "B"];
+    let facts = site_folds(&LOST, places);
+    let mean = |errors: &[f64]| {
+        let squares = errors.iter().map(|error| error * error).sum::<f64>();
+        (squares / errors.len() as f64).sqrt()
+    };
+    let common = [2.95, 7.15, 4.425, 5.05, 0.75, 4.675];
+    let every = [&common[..], &[2.95 - 9.875, 4.1 + 5.125]].concat();
+    let own = mean(&[5.7, 7.6, 4.4, 3.6, 1.2, 4.65]);
+    let (all, common) = (mean(&every), mean(&common));
+    assert!(common < own && own < all);
+    let close = |left: f64, right: f64| assert!((left - right).abs() < 1e-6, "{left} {right}");
+    let groups_dsl = group_models("").replace("0.5", "1e9");
+    let ridge = r#"[{"model": {"class": "toy:ridge", "params": {"alpha": 1e9}}}]"#;
+    for order in [[0, 1], [1, 0]] {
+        let choices = [groups_dsl.as_str(), ridge];
+        let [first, second] = order.map(|index| choices[index]);
+        let dsl = format!(r#"[{{"_or_": [{first}, {second}]}}]"#);
+        let run = train(compile_sites(&dsl, &facts).unwrap(), &facts);
+        let groups = order.iter().position(|index| *index == 0).unwrap();
+        assert_eq!(run.selected_ordinal(), 1 - groups);
+        let (scores, variants) = (run.scores(), run.variants());
+        close(scores[variants[groups].as_str()], own);
+        close(scores[variants[1 - groups].as_str()], common);
+        // The score that the user reads counts the eight rows.
+        close(rmse(&run.oof(1 - groups)), all);
+        let mut reports = run.outcome.score_set.reports.iter();
+        let report = reports.find(|report| {
+            report.variant_id.as_ref() == Some(&variants[1 - groups])
+                && (report.fold_id.as_ref()).is_some_and(|fold| fold.as_str() == "avg")
+        });
+        close(report.unwrap().metrics["rmse"], all);
+        let left = &run.outcome.diagnostics["uncompared_rows"];
+        assert_eq!(*left, json!([sample(1), sample(5)]));
+        assert!(run.outcome.score_set.failed_variants.is_empty());
+        let mut warnings = run.outcome.warnings.iter();
+        assert!(!warnings.any(|text| text.starts_with("Not ranked")));
+        run.outcome.validate().unwrap();
+        // The outcome refuses a ranking that its predictions do not give.
+        let mut other = run.outcome.clone();
+        other.diagnostics.remove("uncompared_rows");
+        other.outcome_fingerprint = other.compute_fingerprint().unwrap();
+        let refused = other.validate().unwrap_err().to_string();
+        assert!(
+            refused.contains("ranking reconstructed from scores"),
+            "{refused}"
+        );
+    }
+}
+
+/// The five rows of `Lot é` are validated together, so no fold has a model for them. The three other
+/// rows are fewer than half of the eight rows of the single model.
+#[test]
+fn a_pipeline_scored_on_fewer_than_half_of_the_rows_leaves_the_comparison() {
+    let folds: [FoldRows; 3] = [
+        (&[5, 6, 7], &[0, 1, 2, 3, 4]),
+        (&[0, 1, 2, 3, 4, 6, 7], &[5]),
+        (&[0, 1, 2, 3, 4, 5], &[6, 7]),
+    ];
+    let facts = site_folds(
+        &folds,
+        ["Lot é", "Lot é", "Lot é", "Lot é", "Lot é", "B", "B", "B"],
+    );
     // This model predicts one mean, so its score is the worse one.
     let ridge = r#"{"model": {"class": "toy:ridge", "params": {"alpha": 1e9}}}"#;
     for order in [[0, 1], [1, 0]] {
@@ -5849,7 +5914,12 @@ fn a_pipeline_scored_on_fewer_rows_is_not_ranked() {
         let scores = run.scores();
         let variants = run.variants();
         assert_eq!(run.selected_ordinal(), 1 - groups);
-        assert!(rmse(&run.oof(groups)) < scores[variants[1 - groups].as_str()]);
+        assert_eq!(run.oof(groups).len(), 3);
+        assert_close(
+            scores[variants[1 - groups].as_str()],
+            rmse(&run.oof(1 - groups)),
+        );
+        assert!(!run.outcome.diagnostics.contains_key("uncompared_rows"));
         let [left_out] = run.outcome.score_set.failed_variants.as_slice() else {
             panic!("one variant is not ranked");
         };
@@ -5857,10 +5927,10 @@ fn a_pipeline_scored_on_fewer_rows_is_not_ranked() {
         let warnings = &run.outcome.warnings;
         let said = |text: &&String| {
             text.starts_with("Not ranked: ")
-                && text.contains("no prediction for 2 training rows in cross-validation")
+                && text.contains("no prediction for 5 training rows in cross-validation")
         };
         assert_eq!(warnings.iter().filter(said).count(), 1, "{warnings:?}");
-        // The model of the three groups comes once, with their names.
+        // The model of the two groups comes once, with their names.
         let said = warnings.iter().find(said).unwrap();
         assert_eq!(said.matches("toy:ridge").count(), 1, "{said}");
         assert!(said.contains(" in the branches `"), "{said}");
