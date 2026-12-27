@@ -1165,6 +1165,10 @@ pub fn resolve_inner_cv<'a>(
 }
 
 impl FoldSet {
+    pub(crate) fn fold_ids(&self) -> BTreeSet<FoldId> {
+        self.folds.iter().map(|fold| fold.fold_id.clone()).collect()
+    }
+
     /// Name the folds of the search in `scope`: an outer fold or the refit.
     pub(crate) fn name_inner_folds(&mut self, scope: &str) -> Result<()> {
         self.id = format!("{}:{scope}", self.id);

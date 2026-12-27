@@ -509,6 +509,11 @@ fn a_branch_by_source_refuses_what_it_cannot_join() {
     assert!(after.contains("put the branch before the merge"), "{after}");
     for (merge, reason) in [
         (json!(["nir", "raman"]), "`nir`, `mir`"),
+        (json!([]), "the list of sources is empty"),
+        (
+            json!([0, "nir"]),
+            "\"nir\" is no source of the dataset, or is there twice",
+        ),
         (json!("average"), "write \"concat\""),
         (json!({"weights": {"nir": 2}}), "has no weights"),
         (

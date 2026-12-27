@@ -214,7 +214,10 @@ approach | finetune_params option | supported | `grouped`: inner folds. `single`
 eval_mode | finetune_params option | supported | Join the scores of the inner folds: `mean` or `best`.
 model_params | finetune_params option | supported | The searched parameters, each a list or a range. A number or a text is one value.
 train_params | finetune_params option | supported | As `model_params`. A number, a text or a dictionary serves the trials only.
-verbose | finetune_params option | supported | Text on the screen. It changes nothing.
+storage | finetune_params option | supported | The folder that keeps the finished trials.
+study_name | finetune_params option | supported | The name of the trials in `storage`.
+resume | finetune_params option | supported | Go on with the trials that `storage` has.
+verbose | finetune_params option | supported | Text of the search on the screen. It changes nothing. A network reads that of `train_params`.
 _or_ | generator | supported | One of several choices.
 _range_ | generator | supported | Numbers with a fixed step, end included: `[from, to, step]`.
 _log_range_ | generator | supported | Numbers with a fixed ratio: `[from, to, num]`.
@@ -284,6 +287,17 @@ mod tests {
         assert_eq!(names("split"), set(&crate::fold_rules::FOLD_RULES));
         let augmentation = augmentation_option_names();
         assert_eq!(names("sample_augmentation option"), set(&augmentation));
+        let own = [
+            "approach",
+            "eval_mode",
+            "model_params",
+            "train_params",
+            "verbose",
+        ];
+        // The host takes the last three out of the recipe.
+        let host = ["storage", "study_name", "resume"];
+        let search = [&super::super::finetune::SEARCH_KEYS[..], &own, &host].concat();
+        assert_eq!(names("finetune_params option"), set(&search));
         assert_eq!(names("generator"), set(&COMPAT_GENERATOR_KEYWORDS));
         for name in names("branch option") {
             assert!(is_reserved_branch_name(name), "{name}");

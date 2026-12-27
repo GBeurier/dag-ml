@@ -52,7 +52,7 @@ fn a_key_without_effect_is_accepted() {
         ),
         // These two options do not change a fit.
         (
-            json!([{"model": "Ridge", "refit_params": {"verbose": 1, "use_all_partitions": true}}]),
+            json!([{"model": "Ridge", "refit_params": {"use_all_partitions": true}}]),
             json!([ridge]),
         ),
         // nirs4all 1.10.0 ignores a key beside `class`, unlike a key beside `model`.
@@ -92,7 +92,7 @@ fn a_key_without_effect_is_accepted() {
             json!([{"branch": [["SNV"], ["MSC"]]}, {"merge": "features"}, ridge]),
         ),
         (
-            json!([models, {"merge": "predictions", "id": "merge:unused", "on_missing": "drop"}, ridge]),
+            json!([models, {"merge": "predictions", "id": "merge:unused"}, ridge]),
             json!([models, {"merge": "predictions"}, ridge]),
         ),
         (
@@ -101,6 +101,19 @@ fn a_key_without_effect_is_accepted() {
         ),
     ] {
         assert_eq!(canonical(recipe.clone()), canonical(same), "{recipe}");
+    }
+}
+
+/// The final model learns from every training row, so an option that asks for fewer is not ignored.
+#[test]
+fn a_final_model_on_some_partitions_is_refused() {
+    for all in [json!(false), json!(1), json!(null)] {
+        let step = json!({"model": "Ridge", "refit_params": {"use_all_partitions": all}});
+        let error = parse(json!([step])).unwrap_err().to_string();
+        assert!(
+            error.contains("`use_all_partitions` is true or absent"),
+            "{error}"
+        );
     }
 }
 
@@ -787,6 +800,12 @@ fn merge_all_reads_the_columns_of_every_branch_also_unchanged_ones() {
     }
     let three =
         json!([[{"model": "PLSRegression"}], ["SNV", {"model": "Ridge"}], [{"model": "SVR"}]]);
+    let recipe = json!([{"branch": three}, {"merge": "vote"}, {"model": "Lasso"}]);
+    let error = parse(recipe).unwrap_err().to_string();
+    assert!(
+        error.contains("unsupported nirs4all merge mode `vote`"),
+        "{error}"
+    );
     let recipe = json!([{"branch": three}, {"merge": "all"}, {"model": "Lasso"}]);
     let svr = "prediction SVR";
     let expected = ["data SNV", "data raw", "data raw", pls, ridge, svr];
@@ -1105,6 +1124,112 @@ fn an_automatic_merge_joins_branch_features() {
             .unwrap();
         assert_eq!(inputs(&compiled.graph, &join.id), ["data MSC", "data SNV"]);
     }
+}
+
+/// The rows of the chains come back in one way, whatever the form of the merge.
+#[test]
+fn every_merge_of_a_branch_of_rows_is_its_concat() {
+    let chains = |a: &str, b: &str| json!({a: ["SNV"], b: ["MSC"]});
+    for (before, branch) in [
+        (json!([]), json!({"by_metadata": "site", "steps": ["SNV"]})),
+        (
+            json!([]),
+            json!({"by_filter": "lib.F", "steps": chains("passing", "failing")}),
+        ),
+        (
+            json!([{"tag": {"far": "lib.F"}}]),
+            json!({"by_tag": "far", "steps": chains("True", "False")}),
+        ),
+    ] {
+        let with = |merge: serde_json::Value| {
+            let mut steps = before.as_array().unwrap().clone();
+            steps.extend([
+                json!({"branch": branch}),
+                json!({"merge": merge}),
+                json!({"model": "Ridge"}),
+            ]);
+            parse(json!(steps))
+        };
+        let concat = with(json!("concat")).unwrap();
+        for merge in [json!("auto"), json!(true), json!({"concat": true})] {
+            assert_eq!(with(merge).unwrap(), concat);
+        }
+        assert!(with(json!({"concat": false})).is_err());
+    }
+    // It also ends a recipe with one model for each group.
+    let models = json!({"branch": {"by_metadata": "site", "steps": [{"model": "Ridge"}]}});
+    let ends = |merge| parse(json!([models, {"merge": merge}])).unwrap();
+    assert_eq!(ends(json!({"concat": true})), ends(json!("concat")));
+}
+
+#[test]
+fn a_merge_without_a_branch_or_of_an_unknown_mode_is_refused() {
+    let refused = |steps| parse(steps).unwrap_err().to_string();
+    let alone = refused(json!([{"merge": "auto"}, {"model": "Ridge"}]));
+    assert!(
+        alone.contains("needs a branch step just before it"),
+        "{alone}"
+    );
+    let typo = refused(json!([{"branch": [["SNV"], ["MSC"]]}, {"merge": "faetures"}, "Ridge"]));
+    assert!(typo.contains("merge mode `faetures`"), "{typo}");
+}
+
+#[test]
+fn a_merge_reads_the_named_branches_and_refuses_a_choice_that_it_cannot_make() {
+    let features = |merge: serde_json::Value| {
+        let steps = json!([{"branch": [["SNV"], ["MSC"], ["Detrend"]]}, {"merge": merge}, {"model": "Lasso"}]);
+        let compiled = compile(steps);
+        let joins = |node: &&NodeSpec| node.kind == NodeKind::FeatureJoin;
+        let join = compiled.graph.nodes.iter().find(joins).unwrap();
+        let ports = join.ports.inputs.iter().map(|port| port.name.clone());
+        ports.collect::<Vec<_>>()
+    };
+    let named = features(json!({"features": {"branches": [2, 1]}}));
+    assert_eq!(named, ["branch_2_x", "branch_1_x"]);
+    let every = ["branch_0_x", "branch_1_x", "branch_2_x"];
+    for all in [json!({"features": true}), json!({"features": "all"})] {
+        assert_eq!(features(all), every);
+    }
+
+    let models =
+        json!({"branch": [[{"model": "PLSRegression"}, {"model": "SVR"}], [{"model": "Ridge"}]]});
+    let stack = |merge: serde_json::Value| json!([models, {"merge": merge}, {"model": "Lasso"}]);
+    let select = |select: serde_json::Value| json!({"predictions": [{"branch": 0, "select": select, "metric": "rmse"}]});
+    assert_eq!(
+        compile(stack(json!({"predictions": true}))),
+        compile(stack(json!({"predictions": "all"})))
+    );
+    for (merge, expected) in [
+        (json!(123), "must be a mode, true or a mapping"),
+        (json!({"predictions": []}), "a non-empty list of branches"),
+        (
+            json!({"features": "all", "output_as": "table"}),
+            "output_as `table`",
+        ),
+        (
+            json!({"features": "all", "on_missing": "invalid"}),
+            "write `error`, `warn` or `skip`",
+        ),
+        (select(json!("worst")), "unsupported select mode `worst`"),
+        (select(json!({"top": 1})), "supports only `top_k`"),
+        (
+            select(json!({"top_k": "1"})),
+            "top_k must be a positive integer",
+        ),
+        (
+            select(json!({"top_k": -1})),
+            "top_k must be a positive integer",
+        ),
+        (select(json!({"top_k": 0})), "top_k must be positive"),
+        (select(json!([1])), "1 is no model before this merge"),
+    ] {
+        let compiled =
+            parse(stack(merge)).and_then(|spec| compile_pipeline_dsl_with_generation(&spec));
+        let error = compiled.unwrap_err().to_string();
+        assert!(error.contains(expected), "{expected}: {error}");
+    }
+    let nothing = compile_error(json!([{"concat_transform": []}, {"model": "Ridge"}]));
+    assert!(nothing.contains("has no branches"), "{nothing}");
 }
 
 #[test]
@@ -1645,6 +1770,24 @@ fn consecutive_branch_steps_are_nested() {
     assert!(error.contains("only feature transforms"), "{error}");
 }
 
+/// Each branch of a list can have a name, as those of an object.
+#[test]
+fn the_branches_of_a_list_can_have_names() {
+    let stack = |branch: serde_json::Value| {
+        let steps = json!([{"branch": branch}, {"merge": "predictions"}, {"model": "Ridge"}]);
+        compile(steps).graph
+    };
+    let named = |key: &str| {
+        json!([
+            {key: "a", "steps": ["SNV", {"model": "PLS"}]},
+            {key: "z", "steps": ["MSC", {"model": "Ridge"}]},
+        ])
+    };
+    let mapping = json!({"a": ["SNV", {"model": "PLS"}], "z": ["MSC", {"model": "Ridge"}]});
+    assert_eq!(stack(named("name")), stack(mapping));
+    assert_eq!(stack(named("name")), stack(named("id")));
+}
+
 /// Version 0.12.1 chained the choices: `SNV > MSC`, and gave the model the raw input. The page
 /// `user_guide/pipelines/branching.md` of nirs4all 1.10.0 says of `{"branch": {"_or_": [SNV(), MSC(),
 /// FirstDerivative()]}}` before a model: "This expands to 3 branches".
@@ -1789,6 +1932,40 @@ fn a_split_can_stand_between_a_tag_and_its_branch() {
         refused.contains("by_tag needs the step of its tag"),
         "{refused}"
     );
+}
+
+/// As `SpectralQualityFilter`, which is the name of the flag in 1.10 too.
+#[test]
+fn a_tag_without_a_name_has_the_one_of_its_class() {
+    let recipe = |tag: serde_json::Value, name: &str| {
+        let branch = json!({"by_tag": name, "steps": {"False": ["lib.A"], "True": ["lib.B"]}});
+        let model = json!({"model": "lib.M"});
+        parse(json!([{"tag": tag}, {"branch": branch}, {"merge": "concat"}, model]))
+    };
+    let quality = "n4m:filters.spectral_quality";
+    let named = |filter: &serde_json::Value| recipe(json!({"flag": filter}), "flag").unwrap();
+    for (filter, name) in [
+        (json!(quality), "SpectralQualityFilter"),
+        (json!(quality), "spectral_quality"),
+        (
+            json!({"class": "n4m:filters.y_outlier", "params": {"threshold": 2}}),
+            "YOutlierFilter",
+        ),
+        (json!("python:lab.rules.Moist"), "Moist"),
+    ] {
+        assert_eq!(recipe(filter.clone(), name).unwrap(), named(&filter));
+        // Beside another filter, which only annotates the rows.
+        let several = recipe(json!(["lib.Other", filter]), name).unwrap();
+        let named = recipe(json!({"other": "lib.Other", "flag": filter}), "flag").unwrap();
+        assert_eq!(several.steps[1..], named.steps[1..]);
+    }
+    for (tag, name) in [
+        (json!(quality), "YOutlierFilter"),
+        // Nothing says which one the branch reads.
+        (json!([quality, quality]), "SpectralQualityFilter"),
+    ] {
+        assert!(recipe(tag, name).is_err());
+    }
 }
 
 #[test]

@@ -384,7 +384,9 @@ impl AggregationUnits {
             values: predicted.to_vec(),
             target_names: row.target_names.clone(),
         };
-        Ok(score_regression_prediction_block(&block, &truth, &metrics)?.metrics)
+        let mut report = score_regression_prediction_block(&block, &truth, &metrics)?;
+        report.withhold_undefined_fold_r2(&truth);
+        Ok(report.metrics)
     }
 }
 
@@ -505,6 +507,31 @@ mod tests {
         assert_eq!(scores(1, "test")["specificity"], json!(2.0 / 3.0));
         assert!(scores(0, "val")["roc_auc"].is_null());
         assert_eq!(scores(0, "val")["specificity"], json!(2.0 / 3.0));
+        // Without probabilities a row keeps the score of its run, and another row gets none.
+        let mut stored = classes.clone();
+        for (row, role) in stored.predictions.iter_mut().zip(["val", "test"]) {
+            (row.y_proba, row.y_proba_shape) = (Vec::new(), Vec::new());
+            row.scores = serde_json::from_value(json!({"val": {}, "test": {}})).unwrap();
+            if role == "val" {
+                row.scores[role]["roc_auc"] = json!(0.875);
+            }
+        }
+        stored.add_further_scores();
+        assert_eq!(stored.predictions[0].scores["val"]["roc_auc"], json!(0.875));
+        assert!(stored.predictions[1].scores["test"]["roc_auc"].is_null());
+    }
+
+    #[test]
+    fn the_pooled_error_counts_the_known_values_of_all_targets() {
+        // Errors 2 and 6 among six values. The mean of the errors of the targets is another score.
+        let mut row = view("regression", [0.0; 5], [0.0; 5], None).predictions[0].clone();
+        (row.y_true, row.target_width) = (vec![10.0, 20.0, 30.0, 40.0, 50.0, 60.0], 2);
+        row.y_pred = vec![12.0, 20.0, 30.0, 40.0, 50.0, 66.0];
+        assert_eq!(row.pooled_rmse(), Some((40.0_f64 / 6.0).sqrt()));
+        row.y_true_mask = Some(vec![true, true, false, true, true, false]);
+        assert_eq!(row.pooled_rmse(), Some(1.0));
+        (row.y_true, row.y_pred) = (Vec::new(), Vec::new());
+        assert_eq!(row.pooled_rmse(), None);
     }
 
     #[test]
@@ -598,6 +625,27 @@ mod tests {
         one.unit_by_sample.remove("a3");
         let error = far.aggregate(&one).unwrap_err().to_string();
         assert!(error.contains("the row `a3` has no unit"), "{error}");
+    }
+
+    /// The scans of one sample have different targets, so the R2 of the fold has a value for them.
+    #[test]
+    fn one_sample_has_an_error_and_no_r2() {
+        let mut scans = view(
+            "regression",
+            [1.0, 5.0, 1.0, 1.0, 5.0],
+            [1.0, 4.0, 2.0, 6.0, 5.0],
+            None,
+        );
+        scans.predictions[0].scores["val"]["r2"] = json!(0.5);
+        let mut one = units(RowReduction::Mean, false);
+        for unit in one.unit_by_sample.values_mut() {
+            *unit = "a".into();
+        }
+        scans.aggregate(&one).unwrap();
+        let scores = &scans.predictions[2].scores["val"];
+        // The means are 3.6 and 2.6.
+        assert!((scores["rmse"].as_f64().unwrap() - 1.0).abs() < 1e-12);
+        assert!(scores.get("r2").is_none(), "{scores}");
     }
 
     /// The scans `a1` and `b0` have no `fat`, and no scan of `b` has a `dry`. The missing cells

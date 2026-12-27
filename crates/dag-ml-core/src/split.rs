@@ -591,6 +591,32 @@ mod tests {
         assert_eq!(ranks(["10.0", "2.5", "nan", "b"]), [0, 1, 3, 2]);
     }
 
+    /// The six blocks in the order of their first rows: a, the row 2 with its copy 3, b, 6, 7, c.
+    /// NumPy: RandomState(0).permutation(6) starts with 5, 2, and RandomState(2) with 4, 1.
+    #[test]
+    fn held_out_rows_take_their_group_and_their_copies() {
+        let mut relations = relations(&["a", "a", "", "", "b", "b", "", "", "c", "c"]);
+        relations.records[3].origin_sample_id = Some(relations.records[2].sample_id.clone());
+        let rows = relations
+            .records
+            .iter()
+            .map(|record| record.sample_id.clone());
+        let rows = rows.collect::<Vec<_>>();
+        for (seed, held) in [(0, vec![4, 5, 8, 9]), (2, vec![2, 3, 7])] {
+            let fold = holdout_folds(&relations, &rows, seed)
+                .unwrap()
+                .folds
+                .remove(0);
+            let (held, train): (Vec<_>, Vec<_>) = (0..10).partition(|row| held.contains(row));
+            let named = |side: Vec<usize>| side.iter().map(|row| rows[*row].clone()).collect();
+            let expected: [Vec<_>; 2] = [named(train), named(held)];
+            assert_eq!(
+                [fold.train_sample_ids, fold.validation_sample_ids],
+                expected
+            );
+        }
+    }
+
     /// The published split task/result fixture is this Rust contract: a
     /// grouped holdout whose training rows come back out of sample order.
     #[test]

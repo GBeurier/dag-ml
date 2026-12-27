@@ -3,7 +3,7 @@
 use serde_json::{Map, Value};
 
 /// The keys that hold the operator of a step, in the order in which a recipe uses them.
-const OPERATORS: [&str; 5] = ["class", "ref", "method_id", "model", "step"];
+const OPERATORS: [&str; 6] = ["class", "function", "ref", "method_id", "model", "step"];
 
 /// The steps of a recipe, one text for each.
 pub fn step_words(recipe: &Value) -> Vec<String> {

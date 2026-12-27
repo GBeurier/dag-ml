@@ -51,7 +51,7 @@ pub fn prepare_host_hpo_checkpoint(
     }
     if checkpoint.schema_version != 1 || checkpoint.binding != binding {
         return Err(DagMlError::RuntimeValidation(
-            "host HPO checkpoint objective/graph/controller/data/fold binding mismatch".into(),
+            "the finished trials belong to a search of another recipe, other data or other folds: start a new search, or continue with the first recipe and data (host HPO checkpoint objective/graph/controller/data/fold binding mismatch)".into(),
         ));
     }
     let expected = checkpoint.fingerprint.clone();
@@ -86,8 +86,8 @@ pub fn prepare_host_hpo_checkpoint(
                     None => &request.target_node,
                 };
                 evidence.scores.validate()?;
+                // An operator can end its trial before the score of a fold.
                 if evidence.scores.plan_id != plan.id
-                    || evidence.intermediate_scores.is_empty()
                     || evidence.intermediate_scores.len()
                         > plan
                             .fold_set
@@ -204,35 +204,32 @@ pub(super) fn host_hpo_candidate(
     } else {
         plan.clone()
     };
-    if let Some(catalogue) = &request.structural_catalogue {
+    if request.structural_catalogue.is_some() {
         let target = request.target_for_plan(&candidate_plan)?;
         let mut producers = BTreeSet::from([target.clone()]);
-        if catalogue.schema_version == 2 {
-            // Nested late-fusion execution retains native branch scores as
-            // evidence. Admit only the selected signed graph's upstream
-            // closure; host_hpo_score still requires the sink objective.
-            loop {
-                let before = producers.len();
-                for edge in &candidate_plan.graph_plan.graph.edges {
-                    if producers.contains(&edge.target.node_id)
-                        && candidate_plan.node_plans.contains_key(&edge.source.node_id)
-                    {
-                        producers.insert(edge.source.node_id.clone());
-                    }
-                }
-                if producers.len() == before {
-                    break;
+        // The models that the scored one reads keep their scores as evidence.
+        // host_hpo_score still requires those of the scored model.
+        loop {
+            let before = producers.len();
+            for edge in &candidate_plan.graph_plan.graph.edges {
+                if producers.contains(&edge.target.node_id)
+                    && candidate_plan.node_plans.contains_key(&edge.source.node_id)
+                {
+                    producers.insert(edge.source.node_id.clone());
                 }
             }
-            producers.retain(|id| {
-                candidate_plan.node_plans.get(id).is_some_and(|node| {
-                    node.kind == NodeKind::Model
-                        && node
-                            .controller_capabilities
-                            .contains(&ControllerCapability::EmitsPredictions)
-                })
-            });
+            if producers.len() == before {
+                break;
+            }
         }
+        producers.retain(|id| {
+            candidate_plan.node_plans.get(id).is_some_and(|node| {
+                node.kind == NodeKind::Model
+                    && node
+                        .controller_capabilities
+                        .contains(&ControllerCapability::EmitsPredictions)
+            })
+        });
         if trial
             .scores
             .reports

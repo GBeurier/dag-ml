@@ -535,6 +535,37 @@ enum HostHpoEvaluation {
     Pruned(HostHpoPrunedTrialEvidence),
 }
 
+/// A trial that its operator ended is a pruned one. Nothing scores it, and `reason` keeps the
+/// error for a search that has no other trial.
+fn pruned_by_operator(
+    evaluated: Result<HostHpoEvaluation>,
+    plan: &ExecutionPlan,
+    trial_index: u32,
+    params: &BTreeMap<String, serde_json::Value>,
+    generated_view_manifest: Option<serde_json::Value>,
+    reason: &mut Option<DagMlError>,
+) -> Result<HostHpoEvaluation> {
+    let error = match evaluated {
+        Err(error @ DagMlError::OperatorFailure { pruned: true, .. }) => error,
+        evaluated => return evaluated,
+    };
+    reason.get_or_insert(error);
+    Ok(HostHpoEvaluation::Pruned(HostHpoPrunedTrialEvidence {
+        trial_index,
+        params: params.clone(),
+        variant_id: VariantId::new(format!("host_hpo:trial:{trial_index:010}"))?,
+        scores: ScoreSet {
+            schema_version: crate::metrics::SCORE_SET_SCHEMA_VERSION,
+            plan_id: plan.id.clone(),
+            selection_metric: None,
+            reports: Vec::new(),
+            failed_variants: Vec::new(),
+        },
+        intermediate_scores: Vec::new(),
+        generated_view_manifest,
+    }))
+}
+
 enum ParallelHostHpoEvent {
     Intermediate {
         trial_index: u32,

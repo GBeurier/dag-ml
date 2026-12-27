@@ -232,9 +232,13 @@ fn prepare_refit(input: &CapturedRefitBundleInput<'_>, top_k: usize) -> Result<P
                 let message =
                     format!("per-variant FIT_CV for native variant selection failed: {error:#}");
                 match error.downcast() {
-                    Ok(DagMlError::OperatorFailure { summary, .. }) => {
-                        DagMlError::OperatorFailure { message, summary }
-                    }
+                    Ok(DagMlError::OperatorFailure {
+                        summary, pruned, ..
+                    }) => DagMlError::OperatorFailure {
+                        message,
+                        summary,
+                        pruned,
+                    },
                     _ => DagMlError::RuntimeValidation(message),
                 }
             })

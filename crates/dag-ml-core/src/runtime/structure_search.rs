@@ -45,6 +45,23 @@ pub struct StructureSearchOutcome {
     summary: serde_json::Value,
 }
 
+/// The names that the recipe of a search gives to the parameters of its trials.
+pub struct TrialNames {
+    named: StepChoices,
+    tuning: DslTuningOptions,
+}
+
+impl TrialNames {
+    /// The parameters of a trial, under the names of the recipe.
+    pub fn written(
+        &self,
+        mut params: BTreeMap<String, serde_json::Value>,
+    ) -> BTreeMap<String, serde_json::Value> {
+        name_steps(&mut params, &self.named);
+        self.tuning.in_written_names(params)
+    }
+}
+
 impl<'a> StructureSearch<'a> {
     /// `request` is compiled from `recipe`, which holds `tuning`, and has its folds.
     pub fn new(request: &'a TrainingRequest, recipe: &DslTrainingRecipe) -> Result<Self> {
@@ -153,6 +170,14 @@ impl<'a> StructureSearch<'a> {
         &self.structures
     }
 
+    /// How the recipe names the parameters of a trial.
+    pub fn trial_names(&self) -> TrialNames {
+        TrialNames {
+            named: self.named.clone(),
+            tuning: self.tuning.clone(),
+        }
+    }
+
     /// The plan of all the structures, for the controllers of the host.
     pub fn plan(&self) -> &ExecutionPlan {
         &self.plan
@@ -210,13 +235,10 @@ impl<'a> StructureSearch<'a> {
         winner.request_fingerprint = winner.compute_fingerprint()?;
         winner.validate()?;
 
-        let mut best_params = result.selected_params;
-        name_steps(&mut best_params, &self.named);
-        let best_params = self.tuning.in_written_names(best_params);
+        let names = self.trial_names();
+        let best_params = names.written(result.selected_params);
         for trial in &mut records {
-            trial.params = self
-                .tuning
-                .in_written_names(std::mem::take(&mut trial.params));
+            trial.params = names.written(std::mem::take(&mut trial.params));
         }
         let count = |status| {
             records

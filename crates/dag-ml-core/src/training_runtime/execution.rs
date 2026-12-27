@@ -708,6 +708,11 @@ fn complete_rank(
                 }),
         );
     }
+    let mut measured = selection.selection.measured;
+    measured.retain(|variant| variant.predictions.variant_id != selected_variant_id);
+    for variant in &mut measured {
+        reports.append(&mut variant.reports);
+    }
     let score_set = ScoreSet {
         schema_version: SCORE_SET_SCHEMA_VERSION,
         plan_id: effective_plan.id.clone(),
@@ -756,6 +761,14 @@ fn complete_rank(
         if !params.is_empty() {
             let params = serde_json::to_value(params)?;
             execution_bundle.metadata.insert(FOLD_PARAMS.into(), params);
+        }
+    }
+    if input.request.options.refit {
+        let reports = &score_set.reports;
+        let choices = stack_choices(&effective_plan, &selected_ctx, reports, &selected_variant_id)?;
+        if !choices.is_empty() {
+            let choices = serde_json::to_value(choices)?;
+            execution_bundle.metadata.insert(STACK_CHOICES.into(), choices);
         }
     }
     let residual_gates = selected_ctx.residual_gate_records();
@@ -1008,6 +1021,7 @@ fn complete_rank(
     let selected = &outcome.selected_variant_id;
     let mut fold_predictions = selection.selection.variant_validation_predictions;
     fold_predictions.retain(|variant| variant.variant_id != *selected);
+    fold_predictions.extend(measured.into_iter().map(|variant| variant.predictions));
     fold_predictions.push(capture_scored_predictions(
         selected,
         None,

@@ -439,6 +439,7 @@ where
     let mut scored = Vec::new();
     let mut reports = Vec::new();
     let mut predictions = Vec::new();
+    let mut measured = Vec::new();
     let mut comparison = crate::runtime::Comparison::new(union.variants.len());
     for variant in &union.variants {
         let candidate = crate::runtime::pruned_plan_for_operator_models(&union, &models, variant)?;
@@ -486,6 +487,7 @@ where
         scored.push((place, missing, variant, candidate));
         reports.extend(result.selection.validation_reports);
         predictions.extend(result.selection.variant_validation_predictions);
+        measured.extend(result.selection.measured);
     }
     // When every compared candidate failed, the fullest of the other ones are ranked.
     let first = scored.iter().map(|(place, ..)| *place).min();
@@ -522,6 +524,7 @@ where
             selected_variant_id: VariantId::new(decision.selected_candidate_id.clone())?,
             validation_reports: reports,
             variant_validation_predictions: predictions,
+            measured,
             failed,
             variant_records,
         },

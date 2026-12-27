@@ -344,8 +344,9 @@ impl CompatDslLowerer {
         let intervals = intervals.then(|| -> Result<_> {
             let mut intervals = TargetIntervals::default();
             if let Some(bins) = number("bins")? {
-                if bins < 2 {
-                    return Err(invalid(&format!(": `bins` must be at least 2, got {bins}")));
+                if !(2..=1000).contains(&bins) {
+                    let detail = format!(": `bins` must be from 2 to 1000, got {bins}");
+                    return Err(invalid(&detail));
                 }
                 intervals.bins = bins as usize;
             }
@@ -453,6 +454,37 @@ mod tests {
         let fold = copies(&two, &["c", "a"], [false; 2]);
         assert_eq!(fold.len(), 4);
         assert!(fold.iter().all(|(copy, value)| expected[copy] == *value));
+    }
+
+    /// 3000 copies between the node and two other augmenters: each expects 1000, with a deviation of 26.
+    #[test]
+    fn a_random_choice_is_balanced_and_follows_its_seed() {
+        let chosen = |seed: u64| {
+            let gain = serde_json::json!({"operator": "toy:gain", "params": {}});
+            let options = serde_json::json!({"seed": seed, "augmenters": [gain, gain]});
+            let names = (0..300).map(|row| format!("s{row}")).collect::<Vec<_>>();
+            let ids = names.iter().map(|id| SampleId::new(id.as_str()).unwrap());
+            let ids = ids.collect::<Vec<_>>();
+            let rows = BalanceRows::default();
+            let runs = step(options, 10).runs(&BTreeMap::new(), &ids, &rows, &[false; 3]);
+            let runs = runs.unwrap().into_iter();
+            let mut chosen = Vec::new();
+            for (at, run) in runs.enumerate() {
+                assert_eq!(run.origins.len(), 1, "copy {at}");
+                chosen.push(run.augmenter);
+            }
+            chosen
+        };
+        let (first, other) = (chosen(42), chosen(43));
+        for chosen in [&first, &other] {
+            assert_eq!(chosen.len(), 3000);
+            for augmenter in 0..3 {
+                let count = chosen.iter().filter(|one| **one == augmenter).count();
+                assert!((900..=1100).contains(&count), "{augmenter}: {count}");
+            }
+        }
+        assert_eq!(first, chosen(42));
+        assert_ne!(first, other);
     }
 
     #[test]

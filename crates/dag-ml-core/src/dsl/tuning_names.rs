@@ -40,6 +40,16 @@ fn for_each_step<'a>(
     }
 }
 
+/// Whether a model, or one of those that `_or_` offers, has a parameter `model`.
+fn wraps_a_model(model: &serde_json::Value) -> bool {
+    match model.get("_or_").and_then(serde_json::Value::as_array) {
+        Some(choices) => choices
+            .iter()
+            .any(|one| wraps_a_model(one.get(MODEL).unwrap_or(one))),
+        None => model.pointer("/params/model").is_some(),
+    }
+}
+
 /// The names of the steps of a recipe, which `tuning` can write before a parameter.
 pub struct DslStepNames<'a> {
     names: BTreeSet<&'a str>,
@@ -59,9 +69,20 @@ impl<'a> DslStepNames<'a> {
                 names.extend(fields.get("name").and_then(serde_json::Value::as_str));
             });
         }
-        let mut models = steps.iter().filter(|step| step.get(MODEL).is_some());
-        let model = models.next().filter(|_| models.next().is_none());
-        let wraps = model.is_some_and(|step| step.pointer("/model/params/model").is_some());
+        let mut inside = 0;
+        for step in steps {
+            for_each_step(step, &mut |fields| {
+                inside += usize::from(fields.contains_key(MODEL));
+            });
+        }
+        // The models of a stack have their own names.
+        let model = steps.iter().find(|step| step.get(MODEL).is_some());
+        let model = model.filter(|_| inside == 1);
+        let choices = steps.iter().filter(|step| step.get("_or_").is_some());
+        let wraps = match model {
+            Some(step) => wraps_a_model(&step[MODEL]),
+            None => choices.into_iter().any(wraps_a_model),
+        };
         let model = model.and_then(|step| step.get("name")?.as_str());
         Self {
             names,
@@ -75,6 +96,7 @@ impl<'a> DslStepNames<'a> {
     /// the model has a parameter `model`, `model__alpha` is in this one, and `model.alpha` is
     /// its own.
     pub fn path(&self, written: &str) -> String {
+        let written = written.trim();
         if self.wraps && written.starts_with("model__") {
             return format!("{MODEL_PATH_PREFIX}{}", written.replace('.', "__"));
         }
@@ -323,8 +345,36 @@ mod tests {
             ("scaler__power", "scaler.power"),
         ] {
             assert_eq!(fusion.path(written), path, "{written}");
+            assert_eq!(fusion.path(&format!(" {written} ")), path);
             assert_eq!(fusion.path(path), path);
         }
         assert_eq!(ridge.path("model__alpha"), "model.alpha");
+
+        // The choices of a step are models too, with or without a fusion among them.
+        let inside = json!({"class": "fusion", "params": {"model": {"class": "ridge"}}});
+        for (recipe, path) in [
+            (
+                json!([{"model": {"_or_": [inside, inside]}}]),
+                "model.model__alpha",
+            ),
+            (
+                json!([{"_or_": [{"model": {"class": "ridge"}}, {"model": inside}]}]),
+                "model.model__alpha",
+            ),
+            (
+                json!([{"model": {"_or_": [{"class": "ridge"}, {"class": "pls"}]}}]),
+                "model.alpha",
+            ),
+            (
+                json!([{"_or_": [{"class": "scale"}, null]}, {"model": {"class": "ridge"}}]),
+                "model.alpha",
+            ),
+        ] {
+            assert_eq!(
+                DslStepNames::of(&recipe).path("model__alpha"),
+                path,
+                "{recipe}"
+            );
+        }
     }
 }

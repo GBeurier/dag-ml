@@ -5,11 +5,12 @@
 //! Also the average, which ends in `merge: mean` and fits nothing after the branches.
 
 use super::training_finals::is_mean;
-use super::training_request::{default_metric, read_metric, refuse, two_inner_folds, unsupported};
+use super::training_request::{read_metric, refuse, two_inner_folds, unsupported};
 use super::*;
 
 use crate::fold::FoldAssignment;
 use crate::ids::SampleId;
+use crate::metrics::RegressionMetricKind;
 use crate::plan::ExecutionPlan;
 use crate::runtime::{
     nested_campaigns, NESTED_STACKING_EXECUTION_METADATA_KEY as EXECUTION,
@@ -38,7 +39,20 @@ const WEIGHTED_CLASSES: &str = "the weighted mean counts the models equally, bec
 const RESIDUAL: &str = "a stack cannot read a residual model";
 const MEAN_ENDS: &str = "the mean of the branches ends a recipe; for a model on the predictions, write `merge: predictions` before it";
 const MEAN_READS: &str = "a mean reads one or more models in each branch of a plain `branch` just before it, no stack and no other data";
+const NO_MODEL: &str = "no model comes before this merge";
 const OPEN_MERGE: &str = "write one model after this merge, or `merge: mean`";
+
+/// The choice `{"previous": {...}}`: every model that the merge can reach, with the stacks and
+/// the models that they read already. After a branch, these are the models of the branch.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviousModels {
+    #[serde(default)]
+    exclude_classes: Vec<String>,
+    /// Whether the stacks are read too.
+    #[serde(default = "default_true")]
+    stacks: bool,
+}
 
 type Metadata = BTreeMap<String, serde_json::Value>;
 /// The models that each model reads.
@@ -48,6 +62,7 @@ pub(super) type Reads = BTreeMap<NodeId, Vec<NodeId>>;
 struct StackModel<'a> {
     id: NodeId,
     name: String,
+    class: String,
     /// The innermost branch of the model.
     branch: Option<String>,
     /// The further prediction ports of its step.
@@ -59,6 +74,8 @@ struct StackModel<'a> {
 /// Completes each final model with its inner folds, its refit rule and its models.
 pub(super) struct StackLowering<'a> {
     data: &'a TrainingDataFacts,
+    /// The metric of the run, for each choice or weight without its own.
+    metric: RegressionMetricKind,
     /// The recipe declares the inner folds of every model.
     has_inner_cv: bool,
     /// The models before the current step, in written order.
@@ -81,9 +98,14 @@ pub(super) struct StackLowering<'a> {
 }
 
 impl<'a> StackLowering<'a> {
-    pub(super) fn new(data: &'a TrainingDataFacts, has_inner_cv: bool) -> Self {
+    pub(super) fn new(
+        data: &'a TrainingDataFacts,
+        metric: RegressionMetricKind,
+        has_inner_cv: bool,
+    ) -> Self {
         Self {
             data,
+            metric,
             has_inner_cv,
             models: Vec::new(),
             refused: None,
@@ -205,6 +227,7 @@ impl<'a> StackLowering<'a> {
                     self.models.push(StackModel {
                         id: step.id.clone(),
                         name,
+                        class: class_name(&step.operator).unwrap_or_default().to_string(),
                         branch: None,
                         ports: &mut step.prediction_output_ports,
                         read: false,
@@ -301,6 +324,7 @@ impl<'a> StackLowering<'a> {
                     self.models.push(StackModel {
                         id: step.id.clone(),
                         name,
+                        class: class_name(&step.operator).unwrap_or_default().to_string(),
                         branch: None,
                         ports: &mut step.prediction_output_ports,
                         read: false,
@@ -405,6 +429,9 @@ impl<'a> StackLowering<'a> {
         if classifies && classes.is_empty() && !rows.is_empty() {
             return Err(refuse(path, "merge", CLASSES));
         }
+        if self.models.is_empty() {
+            return Err(refuse(path, "merge", NO_MODEL));
+        }
         step.inner_cv = self.inner_folds(step.inner_cv.take())?;
         let offered = (first..self.models.len()).filter(|index| !self.models[*index].read);
         let offered = offered.collect::<Vec<_>>();
@@ -414,7 +441,12 @@ impl<'a> StackLowering<'a> {
                 selector.aggregate = Some("mean".into());
                 self.told.push(format!("{path}: {WEIGHTED_CLASSES}"));
             }
-            complete_selector(selector, classifies, path)?;
+            complete_selector(selector, classifies, self.metric, path)?;
+            let previous = selector.select.as_ref();
+            if let Some(previous) = previous.and_then(|select| select.get("previous")) {
+                let reach = if of_branch { first } else { 0 };
+                selector.select = Some(self.previous_models(previous, reach, path)?);
+            }
             let mut models = self.selected(selector, &offered);
             // A named branch can feed several models: another one may have read it before.
             if models.is_empty() && selector.branch.is_some() {
@@ -437,7 +469,7 @@ impl<'a> StackLowering<'a> {
             chosen.extend(&offered);
         }
         if chosen.is_empty() {
-            return Err(refuse(path, "merge", "no model comes before this merge"));
+            return Err(refuse(path, "merge", NO_MODEL));
         }
         // A stack that this one could read, but does not, stays a final model with its own scores.
         for index in offered {
@@ -478,8 +510,7 @@ impl<'a> StackLowering<'a> {
         if let Some(rule) = step.metadata.get(TEST_AGGREGATION) {
             rules.insert(TEST_AGGREGATION.into(), rule.clone());
             if rule != "mean" {
-                let metric = default_metric(self.data.task).name();
-                rules.insert(TEST_METRIC.into(), metric.into());
+                rules.insert(TEST_METRIC.into(), self.metric.name().into());
             }
         }
         // Each fold predicts the test rows too, with its own branch models.
@@ -495,6 +526,28 @@ impl<'a> StackLowering<'a> {
             let _ = (step.metadata.entry(key.clone())).or_insert_with(|| value.clone());
         }
         Ok(rules)
+    }
+
+    /// The models from `reach` on that a choice `previous` keeps, as `{"models": [node ids]}`.
+    fn previous_models(
+        &self,
+        previous: &serde_json::Value,
+        reach: usize,
+        path: &str,
+    ) -> Result<serde_json::Value> {
+        let previous = PreviousModels::deserialize(previous)
+            .map_err(|error| refuse(path, "previous", error.to_string()))?;
+        // A class of Methods has one name in the hosts and one in the recipes: `PLSRegression`
+        // and `pls_regression`.
+        let plain = |class: &str| class.replace('_', "").to_lowercase();
+        let excluded = previous.exclude_classes.iter().map(|class| plain(class));
+        let excluded = excluded.collect::<BTreeSet<_>>();
+        let kept = self.models[reach..].iter().filter(|model| {
+            (previous.stacks || !self.sources.contains_key(&model.id))
+                && !excluded.contains(&plain(&model.class))
+        });
+        let kept = kept.map(|model| &model.id).collect::<Vec<_>>();
+        Ok(serde_json::json!({ "models": kept }))
     }
 
     /// The models that a selector chooses from: the listed ones, or those of its branch
@@ -649,6 +702,7 @@ fn separate_tables(steps: &mut Vec<PipelineDslStep>) -> Result<()> {
 fn complete_selector(
     selector: &mut PipelineDslMergeSelector,
     classifies: bool,
+    default: RegressionMetricKind,
     path: &str,
 ) -> Result<()> {
     let refused = |key: &str, detail: &str| Err(refuse(path, key, detail));
@@ -662,15 +716,7 @@ fn complete_selector(
         }
         _ => {}
     }
-    let select = selector.select.as_ref();
-    let ranks = select.is_some_and(|select| select != "all" && select.get("models").is_none());
-    if ranks || selector.aggregate.as_deref() == Some("weighted_mean") || selector.metric.is_some()
-    {
-        let task = if classifies {
-            TrainingTask::Classification
-        } else {
-            TrainingTask::Regression
-        };
+    if selector.reads_scores() || selector.metric.is_some() {
         let named = selector.metric.as_deref();
         let named = named.and_then(crate::metrics::describe_score_metric);
         let of_probabilities = named.filter(|metric| {
@@ -679,7 +725,7 @@ fn complete_selector(
         let metric = selector.metric.as_ref();
         selector.metric = Some(match of_probabilities {
             Some(metric) => metric.canonical_name.into(),
-            None => read_metric(path, "metric", metric, None, default_metric(task))?
+            None => read_metric(path, "metric", metric, None, default)?
                 .name()
                 .into(),
         });

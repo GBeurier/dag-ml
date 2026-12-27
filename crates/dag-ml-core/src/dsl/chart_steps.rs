@@ -141,8 +141,7 @@ impl DslTrainingRecipe {
             let chart =
                 chart.ok_or_else(|| refuse("there is no chart of this name; remove the step"))?;
             let allowed: &[&str] = match chart {
-                SPECTRA => &[INCLUDE, HIGHLIGHT],
-                TARGETS => &[INCLUDE],
+                SPECTRA | TARGETS => &[INCLUDE, HIGHLIGHT],
                 _ => &[],
             };
             let mut asked = [false; 2];

@@ -98,7 +98,7 @@ pub fn prepare_host_hpo_structural_catalogue(
     let mut named_steps = BTreeSet::new();
     for path in parameter_paths.keys() {
         let mut nodes = plan.graph_plan.graph.nodes.iter();
-        if nodes.any(|node| node.kind != NodeKind::Model && names_step(path, node)) {
+        if nodes.any(|node| names_step(path, node)) {
             named_steps.insert(path);
         }
     }
@@ -107,21 +107,25 @@ pub fn prepare_host_hpo_structural_catalogue(
     for variant in variants {
         let candidate = pruned_plan_for_operator_models(&plan, &models, &variant)?;
         crate::class_vocabulary::validate_class_vocabulary_plan(&candidate)?;
+        let edges = &candidate.graph_plan.graph.edges;
+        let feeds = |id: &NodeId| edges.iter().any(|edge| edge.source.node_id == *id);
         let targets = candidate
             .node_plans
             .values()
             .filter(|node| {
-                node.kind == NodeKind::Model && node.supported_phases.contains(&Phase::FitCv)
+                node.kind == NodeKind::Model
+                    && node.supported_phases.contains(&Phase::FitCv)
+                    && !feeds(&node.node_id)
             })
             .collect::<Vec<_>>();
         let [target] = targets.as_slice() else {
             return Err(DagMlError::RuntimeValidation(
-                "structural HPO recipes require exactly one FIT_CV model target".into(),
+                "structural HPO recipes require exactly one last FIT_CV model".into(),
             ));
         };
         let mut bindings = BTreeMap::new();
         for (path, local) in &parameter_paths {
-            // A path can name another step than the model, by the name of that step.
+            // A path can name another step than the last model, by the name of that step.
             let node = if named_steps.contains(path) {
                 step_named_by(&candidate, path)?
             } else {
@@ -184,14 +188,16 @@ pub fn prepare_host_hpo_structural_catalogue(
     Ok(catalogue)
 }
 
+/// Whether `path` has the name of this step. `model.<parameter>` is of the last model.
 fn names_step(path: &str, node: &crate::NodeSpec) -> bool {
-    crate::dsl::searched_parameter(path, &node.kind, Some(&node.metadata)).is_some()
+    !path.starts_with(crate::dsl::MODEL_PATH_PREFIX)
+        && crate::dsl::searched_parameter(path, &node.kind, Some(&node.metadata)).is_some()
 }
 
-/// The step of `plan`, other than its model, that `path` names.
+/// The step of `plan` that `path` names.
 fn step_named_by<'a>(plan: &'a ExecutionPlan, path: &str) -> Result<Option<&'a NodePlan>> {
     let nodes = plan.graph_plan.graph.nodes.iter();
-    let mut named = nodes.filter(|node| node.kind != NodeKind::Model && names_step(path, node));
+    let mut named = nodes.filter(|node| names_step(path, node));
     match (named.next(), named.next()) {
         (_, Some(_)) => Err(DagMlError::RuntimeValidation(format!(
             "two steps have the name in `{path}`; give each step its own `name`"

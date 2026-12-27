@@ -28,7 +28,6 @@ pub(super) fn choose_in_each_group(
                 let path = format!("{path}[{index}]");
                 if let TemplateValue::Object(fields) = &mut items[index] {
                     if let Some(branch) = fields.get_mut("branch") {
-                        keep_steps_together(branch);
                         let at = format!("{path}.branch");
                         found |= write_for_each_group(branch, data, &at, last)?;
                     }
@@ -122,8 +121,24 @@ fn write_for_each_group(
     Ok(true)
 }
 
-/// `{"branch": {"_or_": [[a, b], [c]]}}` chooses the steps of one branch. The list of the steps
-/// would else become the list of the branches.
+/// Prepare the generated branches of a recipe for the generators. A merge has no branches: it
+/// names some.
+pub(super) fn keep_branch_steps_together(value: &mut TemplateValue) {
+    match value {
+        TemplateValue::Array(items) => items.iter_mut().for_each(keep_branch_steps_together),
+        TemplateValue::Object(fields) => {
+            if let Some(branch) = fields.get_mut("branch") {
+                keep_steps_together(branch);
+            }
+            let inner = fields.iter_mut().filter(|(key, _)| *key != "merge");
+            inner.for_each(|(_, item)| keep_branch_steps_together(item));
+        }
+        _ => {}
+    }
+}
+
+/// `{"branch": {"_or_": [[a, b], c]}}` chooses the steps of one branch. The list of the steps
+/// would else become the list of the branches, and the fields of a single step their names.
 fn keep_steps_together(branch: &mut TemplateValue) {
     let TemplateValue::Object(fields) = branch else {
         return;
@@ -136,10 +151,15 @@ fn keep_steps_together(branch: &mut TemplateValue) {
         return;
     };
     let is_list = |value: &TemplateValue| matches!(value, TemplateValue::Array(_));
+    let is_step = |key: &String| key == "class" || COMPAT_STEP_KEYWORDS.contains(&key.as_str());
     for steps in choices {
-        if matches!(&*steps, TemplateValue::Array(items) if !items.iter().any(is_list)) {
-            *steps = TemplateValue::Array(vec![steps.clone()]);
-        }
+        let one = match &*steps {
+            TemplateValue::Array(items) if items.iter().any(is_list) => continue,
+            TemplateValue::Array(_) => steps.clone(),
+            TemplateValue::Object(fields) if !fields.keys().any(is_step) => continue,
+            step => TemplateValue::Array(vec![step.clone()]),
+        };
+        *steps = TemplateValue::Array(vec![one]);
     }
 }
 

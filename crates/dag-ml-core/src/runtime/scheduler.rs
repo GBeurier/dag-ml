@@ -38,14 +38,20 @@ impl PhaseScope {
     /// Name the fold in the failure of an operator, or stop outside cross-validation.
     fn operator_error(&self, error: DagMlError) -> DagMlError {
         match (error, &self.fold_id) {
-            (DagMlError::OperatorFailure { message, summary }, Some(fold))
-                if self.phase == Phase::FitCv =>
-            {
+            (
+                DagMlError::OperatorFailure {
+                    message,
+                    summary,
+                    pruned,
+                },
+                Some(fold),
+            ) if self.phase == Phase::FitCv => {
                 let (error, fold) = (summary.trim_end_matches('.'), fold.as_str());
                 let fold = fold.trim_start_matches("fold").trim_start_matches(':');
                 DagMlError::OperatorFailure {
                     message,
                     summary: format!("{error}, fold {fold}"),
+                    pruned,
                 }
             }
             (error, _) => error.outside_cross_validation(),
@@ -2767,11 +2773,7 @@ impl SequentialScheduler {
         replay: BundleBatch<'_>,
         ctx: &mut RunContext,
     ) -> Result<Vec<NodeResult>> {
-        ctx.stacking_weight_scores = replay
-            .bundle
-            .scores
-            .as_ref()
-            .map_or_else(Vec::new, |scores| scores.reports.clone());
+        ctx.import_scores(replay.bundle)?;
         if let Some(value) = replay.bundle.metadata.get("mixed_columns") {
             ctx.mixed_columns = serde_json::from_value(value.clone())?;
         }
@@ -3041,29 +3043,13 @@ impl SequentialScheduler {
                         &mut prediction_inputs,
                     )?;
                 }
-                let candidate_score_folds = resources
-                    .nested_stacking
-                    .as_ref()
-                    .map(|nested| &nested.inner.inner_fold_set)
-                    .or(plan.fold_set.as_ref())
-                    .map(|fold_set| {
-                        fold_set
-                            .folds
-                            .iter()
-                            .map(|fold| fold.fold_id.clone())
-                            .collect::<BTreeSet<_>>()
-                    });
-                let selection = apply_stacking_prediction_aggregations(
+                let selection = choose_stacked_models(
                     plan,
                     node_plan,
                     &mut prediction_inputs,
-                    if ctx.score_collector.is_empty() {
-                        &ctx.stacking_weight_scores
-                    } else {
-                        &ctx.score_collector
-                    },
-                    candidate_score_folds.as_ref(),
-                    scope.variant_id.as_ref(),
+                    ctx,
+                    &scope,
+                    &resources,
                 )?;
                 let stacking_features = stacking_features_for_task(
                     plan,
@@ -3608,11 +3594,7 @@ impl ParallelScheduler {
         if replay.replay_request.phase == Phase::Refit {
             replay.bundle.validate_refit_oof_requirements(replay.plan)?;
         }
-        ctx.stacking_weight_scores = replay
-            .bundle
-            .scores
-            .as_ref()
-            .map_or_else(Vec::new, |scores| scores.reports.clone());
+        ctx.import_scores(replay.bundle)?;
         if let Some(value) = replay.bundle.metadata.get("mixed_columns") {
             ctx.mixed_columns = serde_json::from_value(value.clone())?;
         }
@@ -3803,24 +3785,13 @@ impl ParallelScheduler {
                 }
                 let mut input_handles = collected_inputs.handles;
                 let mut prediction_inputs = collected_inputs.prediction_inputs;
-                let candidate_score_folds = plan.fold_set.as_ref().map(|fold_set| {
-                    fold_set
-                        .folds
-                        .iter()
-                        .map(|fold| fold.fold_id.clone())
-                        .collect::<BTreeSet<_>>()
-                });
-                let selection = apply_stacking_prediction_aggregations(
+                let selection = choose_stacked_models(
                     plan,
                     node_plan,
                     &mut prediction_inputs,
-                    if ctx.score_collector.is_empty() {
-                        &ctx.stacking_weight_scores
-                    } else {
-                        &ctx.score_collector
-                    },
-                    candidate_score_folds.as_ref(),
-                    scope.variant_id.as_ref(),
+                    ctx,
+                    &scope,
+                    &resources,
                 )?;
                 let stacking_features = stacking_features_for_task(
                     plan,
