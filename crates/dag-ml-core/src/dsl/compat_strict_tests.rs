@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::generation::template::{OrderedTemplate, TemplateSpec, ORDERED_PYTHON_V1};
+use crate::observability::collect_compat_dsl_warnings;
 use serde_json::json;
 
 fn parse(value: serde_json::Value) -> Result<PipelineDslSpec> {
@@ -1752,6 +1753,12 @@ fn concat_transform_reads_its_long_form_and_a_single_operator() {
         assert_eq!(step.branches.len(), views, "{value}");
         assert!(step.branches.iter().all(|branch| branch.steps.len() == 1));
     }
+    let unread = json!({"operations": [snv, msc], "operation": 1});
+    let recipe = json!([{"concat_transform": unread}, {"model": "Ridge"}]);
+    let (spec, warnings) = collect_compat_dsl_warnings(|| parse(recipe));
+    assert!(spec.is_ok());
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings[0][1], "operation");
 }
 
 #[test]

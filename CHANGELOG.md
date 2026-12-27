@@ -11,6 +11,12 @@
   units that the final model of its stack needs.
 - `ExecutionPlan::joins_rows_of_units` says whether the prediction of a row reads the other rows of its unit.
 
+### Unread keys of the generators
+
+- `_range_`, `_log_range_` and `_sample_` refuse a key that they do not read, such as `num` in a range or `nun` in a
+  log range, and name the keys that they take. The recipe ran with the default of the number that was meant.
+- A key beside `operations` in the long form of `concat_transform` is reported, as in each other step.
+
 ### Folds that a recipe names by a word
 
 - `{"split": "kfold"}` needs no splitter of a host. The words are `kfold`, `stratified_kfold`, `group_kfold`,
@@ -45,6 +51,10 @@
   fewest rows leaves the comparison with a warning, and the rule starts again. Before, the pipeline with
   the most rows won over better ones. `common_rows` gives the same rule to a host that ranks several runs, and
   `UNCOMPARED_ROWS` in the diagnostics names the rows that the choice did not read.
+- `NativeResultsView::aggregate` of `dag-ml-results` takes rows with missing target values. Each target of a unit
+  is the mean, the median or the vote of its known values, and a unit without one has no true value for this
+  target. The scores are those of a target with missing values elsewhere: each target on its own cells, then their
+  mean. It was refused. `GroupedPredictions::rows` gives the rows kept in each group.
 
 ### A base model as the output of a package
 
