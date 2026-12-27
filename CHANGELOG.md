@@ -7,6 +7,8 @@
 - A prediction joins the rows of each unit that the new rows name, as the training does. When they stood in the
   relations of the envelope without a cohort beside them, each row was predicted alone, with wrong values. A row without
   a unit is now refused, and a new row never takes the unit of the training row that has its name.
+- A prediction runs only the nodes that the asked outputs read. A model of one source, asked alone, does not need the
+  units that the final model of its stack needs.
 - `ExecutionPlan::joins_rows_of_units` says whether the prediction of a row reads the other rows of its unit.
 
 ### Folds that a recipe names by a word

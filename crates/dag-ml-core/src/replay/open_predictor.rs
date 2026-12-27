@@ -111,11 +111,17 @@ where
             .validate_requirement_envelopes(batch.data_envelopes)?;
         let mut ctx = RunContext::new(batch.run_id.clone(), self.plan.campaign.root_seed);
         ctx.resource_limits = crate::python_torch_profile::torch_resources(&self.plan);
+        // A base model of a stack is asked alone: the models after it can refuse the rows.
+        let asked = package.output_bindings.iter();
+        let asked = asked.filter(|output| request.output_binding_ids.contains(&output.binding_id));
+        let nodes =
+            crate::training::predictor_closure(&self.plan, asked.map(|output| &output.node_id))?;
         let results = SequentialScheduler.execute_bundle_batch(
             BundleBatch {
                 plan: &self.plan,
                 bundle: &self.bundle,
                 phase: self.phase,
+                nodes: (self.phase == Phase::Predict).then_some(&nodes),
                 prediction_cache_store: None,
                 controllers: &self.controllers,
                 data_provider: batch.data_provider,
