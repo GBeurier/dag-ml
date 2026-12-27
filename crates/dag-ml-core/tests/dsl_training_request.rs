@@ -2554,6 +2554,61 @@ fn a_generated_branch_keeps_its_steps_together() {
     );
 }
 
+/// A single step is a choice of a branch too, with its parameters.
+#[test]
+fn a_generated_branch_takes_single_steps() {
+    let ridge =
+        |alpha: f64| json!({"class": "toy:ridge", "params": {"feature": 1, "alpha": alpha}});
+    let run = |choices: serde_json::Value| {
+        let dsl = json!([{"branch": {"_or_": choices}}]).to_string();
+        train(compile_sites(&dsl, &facts()).unwrap(), &facts())
+    };
+    let one = run(json!([{"model": ridge(0.0)}, {"model": ridge(3.0)}]));
+    for (ordinal, alpha) in [0.0, 3.0].into_iter().enumerate() {
+        let expected = expected_oof(&config(false, 1, alpha), &alternating());
+        assert_same_oof(&one.oof(ordinal), &expected);
+    }
+    let scaled = json!([{"branch": {"_or_": ["toy:scale", {"class": "toy:scale", "params": {}}, null]}},
+        {"model": ridge(3.0)}]);
+    let run = train(
+        compile_sites(&scaled.to_string(), &facts()).unwrap(),
+        &facts(),
+    );
+    for (ordinal, scale) in [true, true, false].into_iter().enumerate() {
+        let expected = expected_oof(&config(scale, 1, 3.0), &alternating());
+        assert_same_oof(&run.oof(ordinal), &expected);
+    }
+}
+
+/// Three models in one branch and two in the other are five candidates, not one for each of
+/// the six pairs.
+#[test]
+fn the_choices_of_a_branch_leave_the_models_of_the_others_as_they_are() {
+    let choice = |feature: usize, alphas: &[f64]| {
+        let model = |alpha: &f64| json!({"model": {"class": "toy:ridge", "params": {"feature": feature, "alpha": alpha}}});
+        json!([{"_or_": alphas.iter().map(model).collect::<Vec<_>>()}])
+    };
+    let branches = json!({"a": choice(0, &[0.0, 1.0, 3.0]), "b": choice(1, &[0.0, 3.0])});
+    let dsl = json!([{ "branch": branches }]).to_string();
+    let run = train(compile_sites(&dsl, &facts()).unwrap(), &facts());
+    let sorted = |mut scores: Vec<f64>| {
+        scores.sort_by(f64::total_cmp);
+        scores
+    };
+    let models = [(0, 0.0), (0, 1.0), (0, 3.0), (1, 0.0), (1, 3.0)];
+    let expected = models.map(|(feature, alpha)| {
+        rmse(&expected_oof(
+            &config(false, feature, alpha),
+            &alternating(),
+        ))
+    });
+    let scores = sorted(run.scores().values().copied().collect());
+    assert_eq!(scores.len(), 5);
+    for (score, expected) in scores.into_iter().zip(sorted(expected.into())) {
+        assert_close(score, expected);
+    }
+}
+
 /// Branches with one line on `feature` each and a final line on the predictions of
 /// one branch, by hand.
 struct StackByHand<'a> {
@@ -8002,20 +8057,38 @@ fn a_search_changes_a_step_that_it_names() {
     assert_eq!(power, Some(&json!(u8::from(best.1))));
 
     // The name alone searches the step itself.
-    let space =
-        r#""sampler":"grid","space":{"scaler":["passthrough","toy:scale"],"line.alpha":[0.1]}"#;
-    let run = search_grid(dsl, space, &facts());
-    let records = &run.outcome.variant_records;
-    assert_eq!(records.len(), 2);
-    for (record, scaled) in records.iter().zip([false, true]) {
-        assert_close(record.score.unwrap(), score((0.1, scaled)));
-        let step = if scaled { "toy:scale" } else { "passthrough" };
-        assert_eq!(record.params["scaler"], json!(step));
+    for nothing in [json!("passthrough"), json!({"kind": "passthrough"})] {
+        let space = format!(
+            r#""sampler":"grid","space":{{"scaler":[{nothing},"toy:scale"],"line.alpha":[0.1]}}"#
+        );
+        let run = search_grid(dsl, &space, &facts());
+        let records = &run.outcome.variant_records;
+        assert_eq!(records.len(), 2);
+        for (record, scaled) in records.iter().zip([false, true]) {
+            assert_close(record.score.unwrap(), score((0.1, scaled)));
+            let step = if scaled {
+                json!("toy:scale")
+            } else {
+                nothing.clone()
+            };
+            assert_eq!(json!(record.params["scaler"]), step);
+        }
+        let better = records[1].score.unwrap() < records[0].score.unwrap();
+        assert_eq!(run.trained_pipeline(), usize::from(better));
+        let recipe = searching(dsl, &space).pipeline(usize::from(better));
+        assert_eq!(json!(recipe.unwrap().dsl)[0].is_null(), !better);
     }
-    let better = records[1].score.unwrap() < records[0].score.unwrap();
-    assert_eq!(run.trained_pipeline(), usize::from(better));
-    let recipe = searching(dsl, space).pipeline(usize::from(better)).unwrap();
-    assert_eq!(json!(recipe.dsl)[0].is_null(), !better);
+    // A number is written as a number.
+    for (option, value) in [
+        ("seed", json!(true)),
+        ("seed", json!("1")),
+        ("n_trials", json!(true)),
+        ("n_trials", json!("2")),
+    ] {
+        let tuning = json!({"space": {"line.alpha": [0.1]}, option: value});
+        let read = serde_json::from_value::<DslTuningOptions>(tuning);
+        assert!(read.unwrap_err().to_string().contains("invalid type"));
+    }
     let error = compile_search(&searching(dsl, r#""space":{"scaler":[null]}"#), &facts());
     let error = error.unwrap_err().to_string();
     assert!(
