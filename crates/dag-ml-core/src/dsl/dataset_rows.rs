@@ -113,13 +113,15 @@ impl DslDatasetRows<'_> {
     }
 
     /// A sample that was measured in two groups joins them: apart, they would put its scans on
-    /// both sides of a fold. Gives, for each row, the row whose group it takes, and the warning.
+    /// both sides of a fold. The scans of a test row are in no fold and join nothing. Gives, for each row, the row whose group it takes, and the warning.
     pub fn joined_groups(&self) -> Option<(Vec<usize>, String)> {
         if self.groups.is_empty() || self.samples.is_empty() {
             return None;
         }
         let rows = self.groups.iter().zip(&self.samples);
-        let labels = rows.map(|(group, sample)| {
+        let labels = rows.enumerate().map(|(row, (group, sample))| {
+            let folded = self.partitions.get(row) != Some(&"test");
+            let sample = sample.filter(|_| folded);
             let sample = sample.map(|sample| ("sample", sample));
             [Some(("group", group.as_str())), sample]
                 .into_iter()
@@ -347,6 +349,9 @@ mod tests {
         );
         assert!(told.contains("joined into 1") && told.ends_with("3 groups remain"));
         rows.samples[2] = Some("4");
+        assert_eq!(rows.joined_groups(), None);
+        // The sample of `b` is a test row too, of the group `w`.
+        rows.samples[5] = Some("2");
         assert_eq!(rows.joined_groups(), None);
     }
 

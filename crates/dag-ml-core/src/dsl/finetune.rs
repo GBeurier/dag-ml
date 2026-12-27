@@ -52,6 +52,18 @@ pub enum DslFinetuneApproach {
     Single,
 }
 
+/// The options that this search has in common with `tuning`.
+pub(super) const SEARCH_KEYS: [&str; 9] = [
+    "engine",
+    "sampler",
+    "pruner",
+    "seed",
+    "metric",
+    "direction",
+    "n_trials",
+    "phases",
+    "force_params",
+];
 /// The seed of the held out rows of a search without a seed.
 const HOLDOUT_SEED: u32 = 42;
 /// The keys of an object that describes values. Another object holds parameters.
@@ -218,18 +230,10 @@ impl DslFinetuneOptions {
                 .map(|(name, value)| (format!("{MODEL_PATH_PREFIX}{name}"), value))
                 .collect();
         }
-        let known = [
-            "engine",
-            "sampler",
-            "pruner",
-            "seed",
-            "metric",
-            "direction",
-            "n_trials",
-            "phases",
-            "force_params",
-        ];
-        if let Some(key) = fields.keys().find(|key| !known.contains(&key.as_str())) {
+        if let Some(key) = fields
+            .keys()
+            .find(|key| !SEARCH_KEYS.contains(&key.as_str()))
+        {
             let detail = match key.as_str() {
                 "sample" => "write `sampler`",
                 "n_jobs" => "write `n_jobs` in the options of the run; its workers share the folds, and the trials of a search follow each other",

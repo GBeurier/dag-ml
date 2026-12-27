@@ -2,6 +2,11 @@
 
 ## [0.13.0] - Unreleased
 
+### Groups of the training rows
+
+- A test sample that is in two groups does not join them: the training rows keep their groups. A test specimen measured
+  in two batches made one group of both batches, and a split by group could then be refused.
+
 ### Rows and scores of the variants that are not chosen
 
 - `fold_predictions` of a training outcome holds the training and test rows of each fold for every variant, with their
@@ -20,6 +25,8 @@
 - `tuning`: a name such as `model__alpha` reaches the model inside a model also when `_or_` offers several of them. It was
   given to the outer model, which has no `alpha`.
 - `NativePredictionRow::pooled_rmse` gives the error of all the known values of a row, over all its targets.
+- `["int", 1, 7, 2]` in a search is a range with a step. Its four items were choices, so a trial got the text `int`.
+- `bins` of a balanced augmentation above 1000 is refused, as one below 2.
 - `PortablePredictorPackage::with_output` accepts a model that a mean or a residual model reads. It was refused with
   "the pipeline has no model".
 - A model that a merge of predictions does not name is not trained, with a notice, also outside of a branch. It was a
@@ -36,6 +43,12 @@
 
 - `{"branch": {"_or_": [...]}}` takes single steps too, as `"SNV"` or `{"class": ...}`: each one is a branch. It was
   refused as an unknown step keyword. A list of steps is one branch, as before.
+- A choice of one or two models before another model, or in a branch before it, does not make this other model a second
+  candidate, and each model keeps its own fit on all the rows. A choice between numbers of folds is refused with several
+  models too: the scores of the first one were kept. A parameter with the text of a node id stays as written.
+- `{"_or_": [...]}` in a branch works with single steps for a recipe whose task nobody declares. The task comes from the
+  models that are trained: a classifier that no merge reads does not refuse a regression.
+- `{"merge": {"sources": "concat"}}` after steps on the sources is the step of the join in the numbers of columns.
 - When several branches have choices, each model is a candidate once: branches with three and two choices give five
   candidates. They gave twelve, with the same models several times in the ranking.
 
@@ -63,6 +76,12 @@
 - `{"select": {"per_class": {"top_k": 2}}}` keeps the best models of each class, and `top_k` takes an optional
   `ascending`. They replace `fold_candidates_top_k` and `diverse_fold_candidates`, which ranked each fold of each model:
   one good fold was enough, and one model could take two places. A model now has the mean of its folds.
+- `{"select": {"previous": {"exclude_classes": ["Ridge"], "stacks": false}}}` reads every model that the merge can reach,
+  after a branch those of the branch, with the models that a stack before it reads already. `{"select": {"names": [...],
+  "strict": false}}` leaves out the names that no model has. Both read the models of each generated pipeline.
+- A ranking or a weight needs exactly one score of each model in each fold. Without `fold_ids`, a model with fewer folds
+  was ranked by those that it had, and a second score of a fold counted too. `stacking_weights_for_reports` returns a
+  `Result`: a model without a score in each fold had the weight of its other folds, or zero.
 - The metric of the run ranks and weighs what a stack reads: `select`, a choice for each class, and `test_aggregation`.
   They used RMSE or balanced accuracy when the run said R².
 - The weights of the folds in `test_aggregation: weighted_mean` are those of `w_avg`. R² below zero gave equal weights.
