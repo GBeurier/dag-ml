@@ -93,6 +93,8 @@ pub(crate) struct BundleBatch<'a> {
     pub(crate) plan: &'a ExecutionPlan,
     pub(crate) bundle: &'a ExecutionBundle,
     pub(crate) phase: Phase,
+    /// The nodes to run. All of them by default.
+    pub(crate) nodes: Option<&'a BTreeSet<NodeId>>,
     pub(crate) prediction_cache_store: Option<&'a dyn RuntimePredictionCacheStore>,
     pub(crate) controllers: &'a RuntimeControllerRegistry,
     pub(crate) data_provider: &'a dyn RuntimeDataProvider,
@@ -2747,6 +2749,7 @@ impl SequentialScheduler {
                 plan: replay.plan,
                 bundle: replay.bundle,
                 phase: replay.replay_request.phase,
+                nodes: None,
                 prediction_cache_store: replay.prediction_cache_store,
                 controllers: replay.controllers,
                 data_provider: replay.data_provider,
@@ -2858,6 +2861,7 @@ impl SequentialScheduler {
             },
             PhaseScopeResources {
                 data_provider: Some(replay.data_provider),
+                node_filter: replay.nodes,
                 replay_artifact_handles: Some(&replay.artifacts.refitted.handles),
                 replay_artifact_inputs: Some(&replay.artifacts.refitted.inputs),
                 replay_bundle_id: Some(&replay.bundle.bundle_id),

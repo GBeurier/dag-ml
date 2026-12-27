@@ -911,6 +911,7 @@ fn complete_rank(
             })
         })
         .collect();
+    warnings.extend(crate::fold_rules::fold_warning(&effective_plan.campaign)?);
     let split = effective_plan.campaign.split_invocation.as_ref();
     let split = split.filter(|split| split.refit_scope == crate::plan::RefitScope::FoldRows);
     if let Some(folds) = split.and_then(|split| split.fold_set.as_ref()) {
