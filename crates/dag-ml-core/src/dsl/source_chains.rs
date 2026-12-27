@@ -5,9 +5,10 @@
 //! metadata.
 
 use super::compat::FEATURE_AUGMENTATION_ACTION as ACTION;
-use super::training_request::{refuse, DslRecipeGraph};
+use super::training_request::refuse;
 use super::written_steps::copy_mark;
 use super::*;
+use crate::runtime::RESIDUAL_TARGET_EXECUTION_METADATA_KEY;
 
 /// The sources that a node reads, in the order of the dataset. A join has one entry for each
 /// input. A `sample_augmentation` treats each one alone. Absent: every column of its input.
@@ -20,6 +21,10 @@ pub const DSL_VIEWS_METADATA_KEY: &str = "dsl_views";
 /// The name of the array that a join makes of its inputs. For each sample it has two axes, the
 /// inputs and their columns. Absent: the join puts the columns side by side.
 pub const DSL_STACK_METADATA_KEY: &str = "dsl_stack";
+
+/// The parameter where the owner of an operator names the sources that it takes apart from the
+/// others. Absent: every one of its input.
+pub const OPERATOR_SOURCES_PARAM: &str = "operator_sources";
 
 const NO_MERGE: &str = "a branch by source without a model needs {\"merge\": \"concat\"} just after it, then one model for all sources. For one model on each source, end each list with a model";
 const AFTER_MODELS: &str = "each source has its model, so this merge joins their features for no step of theirs; end the recipe here, or write {\"merge\": \"mean\"}, or {\"merge\": \"predictions\"} and one more model";
@@ -759,51 +764,69 @@ pub(super) fn own_source(
     Some((source_of(sources, read)?, sources.len()))
 }
 
-/// The position of the source of these columns: a view has the name of its source before a slash.
+/// Whether these columns are of this source: a view has the name of its source before a slash.
+fn is_of_source(name: &str, columns: &str) -> bool {
+    let rest = columns.strip_prefix(name);
+    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// The position of the source of these columns.
 fn source_of(sources: &[String], columns: &str) -> Option<usize> {
-    let own = |name: &String| {
-        let rest = columns.strip_prefix(name.as_str());
-        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-    };
-    let found = sources.iter().enumerate().filter(|(_, name)| own(name));
+    let found = sources.iter().enumerate();
     found
+        .filter(|(_, name)| is_of_source(name, columns))
         .max_by_key(|(_, name)| name.len())
         .map(|(index, _)| index)
 }
 
-impl DslRecipeGraph {
-    /// The sources that a final model or the models below it read, of the `sources` that made
-    /// this graph. A merge of sources, or of the predictions of some branches, can leave others.
-    pub fn sources_read<'a>(&self, sources: &'a [String]) -> BTreeSet<&'a str> {
-        let (nodes, edges) = (&self.graph.nodes, &self.graph.edges);
-        let is_last = |node: &&NodeSpec| {
-            let mut from = edges.iter().map(|edge| &edge.source.node_id);
-            node.kind == NodeKind::Model && !from.any(|id| *id == node.id)
-        };
-        let mut next = nodes.iter().filter(is_last).collect::<Vec<_>>();
-        let (mut seen, mut read) = (BTreeSet::new(), BTreeSet::new());
-        while let Some(node) = next.pop() {
-            if !seen.insert(&node.id) {
-                continue;
-            }
-            // The names of the last join before a model: the steps before it can read more.
-            let names = node.metadata.get(DSL_SOURCES_METADATA_KEY);
-            if let Some(names) = names.and_then(|names| names.as_array()) {
-                let names = names.iter().filter_map(|name| name.as_str());
-                read.extend(names.filter_map(|name| Some(&*sources[source_of(sources, name)?])));
-                continue;
-            }
-            let before = edges.iter().filter(|edge| edge.target.node_id == node.id);
-            let before = before
-                .map(|edge| &edge.source.node_id)
-                .collect::<BTreeSet<_>>();
-            if before.is_empty() {
-                return sources.iter().map(String::as_str).collect();
-            }
-            next.extend(nodes.iter().filter(|node| before.contains(&node.id)));
+/// The sources that a result of `graph` depends on, of the `sources` that made it. The answer goes
+/// from the last nodes, and from those that choose rows, back to the first join that names its
+/// sources, or to the operator that names those that it takes. The steps before can read more, and
+/// they change each source alone, up to a node without a name: it reads all of its input.
+pub fn sources_read<'a>(graph: &GraphSpec, sources: &'a [String]) -> BTreeSet<&'a str> {
+    let (nodes, edges) = (&graph.nodes, &graph.edges);
+    let is_first = |node: &&NodeSpec| {
+        matches!(
+            node.kind,
+            NodeKind::Tag | NodeKind::Exclude | NodeKind::Split
+        ) || edges.iter().all(|edge| edge.source.node_id != node.id)
+    };
+    // Each node, and whether the names after it say which of its columns count.
+    let first = nodes.iter().filter(is_first).map(|node| (node, false));
+    let mut next = first.collect::<Vec<_>>();
+    let (mut seen, mut read) = (BTreeSet::new(), BTreeSet::new());
+    while let Some((node, is_known)) = next.pop() {
+        if !seen.insert((&node.id, is_known)) {
+            continue;
         }
-        read
+        let joined = node.metadata.get(DSL_SOURCES_METADATA_KEY);
+        let named = joined.or_else(|| node.params.get(OPERATOR_SOURCES_PARAM));
+        if joined.is_none() || !is_known {
+            let names = named.and_then(|named| named.as_array());
+            for columns in names.into_iter().flatten().filter_map(|name| name.as_str()) {
+                let of = sources.iter().filter(|name| is_of_source(name, columns));
+                read.extend(of.map(String::as_str));
+            }
+        }
+        let before = || edges.iter().filter(|edge| edge.target.node_id == node.id);
+        // A model of predictions takes the names and the targets of the rows at `x_original`, and
+        // the learner of a residual its features.
+        let of_rows = |port: &PortSpec| {
+            port.name == "x_original"
+                && !(node.metadata).contains_key(RESIDUAL_TARGET_EXECUTION_METADATA_KEY)
+        };
+        let mut data = node.ports.inputs.iter().filter(|port| {
+            let is_fed = before().any(|edge| edge.target.port_name == port.name);
+            port.kind == PortKind::Data && !is_fed && !of_rows(port)
+        });
+        if named.is_none() && data.next().is_some() {
+            return sources.iter().map(String::as_str).collect();
+        }
+        let is_before = |other: &&NodeSpec| before().any(|edge| edge.source.node_id == other.id);
+        let steps = nodes.iter().filter(is_before);
+        next.extend(steps.map(|other| (other, named.is_some())));
     }
+    read
 }
 
 impl Chain {

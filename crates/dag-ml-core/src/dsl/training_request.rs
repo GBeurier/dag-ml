@@ -1433,6 +1433,17 @@ fn lower_survivor(
         for_each_operator(&mut spec.steps, path, &mut |path, kind, mut step| {
             let mut searched = Vec::new();
             let own = search_of(&kind, step.metadata.as_deref());
+            // A trial parameter with the value of the step changes no trial: the search without it
+            // is the same one, and continues its trials.
+            let mut unwritten = BTreeSet::new();
+            if let Some(place) = own {
+                let refit = step.metadata.as_deref().and_then(refit_params);
+                let in_refit = |name: &String| refit.is_some_and(|refit| refit.contains_key(name));
+                let trial = &mut finetune[place].1.trial_params;
+                trial.retain(|name, value| step.params.get(name) != Some(value));
+                let names = trial.keys().filter(|name| !step.params.contains_key(*name));
+                unwritten.extend(names.filter(|name| !in_refit(name)).cloned());
+            }
             let (mut search, mut trial_params) = match own.map(|place| &mut finetune[place].1) {
                 Some(own) => (Some(&mut own.search), Some(&mut own.trial_params)),
                 None => (tuning.as_mut(), None),
@@ -1484,6 +1495,16 @@ fn lower_survivor(
                     finetune[place].1.trial_params.remove(VERBOSE);
                 }
                 step.metadata.map(drop_refit_verbose);
+            }
+            // The owner wrote the default of a trial parameter for the trials alone.
+            if let Some(place) = own {
+                finetune[place].1.trial_params.retain(|name, value| {
+                    let is_same = step.params.get(name) == Some(value);
+                    if is_same && unwritten.contains(name) {
+                        step.params.remove(name);
+                    }
+                    !is_same
+                });
             }
             Ok(())
         })?;

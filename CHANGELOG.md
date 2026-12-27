@@ -4,6 +4,8 @@
 
 - A merge that chooses sources leaves out the steps before it on the other sources: nothing reads them. A recipe then needs
   only the rows of the chosen sources.
+- The notice and the warning about recipes with other predicted rows no longer say "training rows in cross-validation": a
+  ranking by the test rows has them too.
 - `tuning` searches a stack: each model with a `name` has its parameters, `<name>.<parameter>`, as the steps before it. A
   recipe with several models was refused.
 - A recipe can name an operator with `function`, as with `class`, with its `params` and `train_params`.
@@ -15,7 +17,10 @@
   of the search, the recipe, the data or the folds. Trials of another `space`, `force_params` or `train_params` were
   taken for its own, so the chosen parameters could be wrong. Only `n_trials` can change. A list with one more value is
   another space.
-- `DslRecipeGraph::sources_read` gives the sources that the models read, and `for_each_named_operator` the places of a
+- **A search goes on with its trials when `train_params` of `finetune_params` repeats what the model has already**, written
+  or by default. Another value is still another search.
+- `sources_read` gives the sources that the results of a graph read, also those that an operator names in
+  `OPERATOR_SOURCES_PARAM`, and `for_each_named_operator` the places of a
   written recipe that name an operator.
 
 ### Views before a transfer, and removed targets in a chart

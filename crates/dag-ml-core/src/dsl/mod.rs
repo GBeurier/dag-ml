@@ -99,7 +99,10 @@ pub use keywords::{recipe_keywords, RecipeKeyword};
 pub use listed_folds::DslListedFolds;
 pub use missing_values::{missing_value_fill, FILL_MISSING_PARAM};
 pub use named_operators::for_each_named_operator;
-pub use source_chains::{DSL_SOURCES_METADATA_KEY, DSL_STACK_METADATA_KEY, DSL_VIEWS_METADATA_KEY};
+pub use source_chains::{
+    sources_read, DSL_SOURCES_METADATA_KEY, DSL_STACK_METADATA_KEY, DSL_VIEWS_METADATA_KEY,
+    OPERATOR_SOURCES_PARAM,
+};
 pub use split_groups::{GroupValue, GroupValues, GROUP_VALUES_PARAM};
 pub use split_steps::SPLIT_STEPS_PARAM;
 pub use step_text::step_text;

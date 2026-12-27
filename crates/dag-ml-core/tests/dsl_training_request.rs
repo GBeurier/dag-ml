@@ -6259,8 +6259,7 @@ fn a_pipeline_scored_on_fewer_than_half_of_the_rows_leaves_the_comparison() {
         assert_eq!(left_out.variant_id, variants[groups]);
         let warnings = &run.outcome.warnings;
         let said = |text: &&String| {
-            text.starts_with("Not ranked: ")
-                && text.contains("no prediction for 5 training rows in cross-validation")
+            text.starts_with("Not ranked: ") && text.contains("no prediction for 5 rows: its score")
         };
         assert_eq!(warnings.iter().filter(said).count(), 1, "{warnings:?}");
         // The model of the two groups comes once, with their names.
