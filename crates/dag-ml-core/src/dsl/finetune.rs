@@ -220,7 +220,9 @@ impl DslFinetuneOptions {
             }
         }
         if space.is_empty() {
-            return refuse("write the searched parameters in `model_params`".into());
+            return refuse(
+                r#"write the searched parameters in `model_params`, for example `{"alpha": [1, 2]}`. Write a choice (`_range_`, `_or_` or `_grid_`) in the parameters of the step, for example `"params": {"alpha": {"_or_": [1, 2]}}`, outside `finetune_params`"#.into(),
+            );
         }
         // Text on the screen of the search. That of a fit is in `train_params`.
         fields.remove("verbose");
