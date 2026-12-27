@@ -1302,6 +1302,7 @@ pub(crate) fn apply_stacking_prediction_aggregations(
     let mut order = Vec::new();
     let mut reduced = BTreeMap::new();
     for selector in &selectors {
+        selection.reads_scores |= selector.reads_scores();
         let branch = selector.branch.as_deref();
         let mut by_suffix: BTreeMap<String, Vec<(&String, &PredictionInputSpec)>> = BTreeMap::new();
         for (key, spec) in prediction_inputs.iter() {
