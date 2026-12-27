@@ -2,6 +2,12 @@
 
 ## [0.13.0] - Unreleased
 
+### The samples that a model has seen
+
+- `PortablePredictorPackage::influences` gives the fits that made the model and the selections that chose it.
+  `training_influence` has the rows that a selection scored for a single candidate too, which chose nothing, and each
+  host had to leave them out itself.
+
 ### New rows of a stack whose sources have their own rows
 
 - A prediction joins the rows of each unit that the new rows name, as the training does. When they stood in the

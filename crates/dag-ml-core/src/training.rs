@@ -2287,6 +2287,15 @@ impl PortablePredictorPackage {
         }
     }
 
+    /// The fits that made the model and the selections that chose it. `training_influence` has
+    /// the rows that SELECT scored for a single candidate too, which chose nothing.
+    pub fn influences(&self) -> impl Iterator<Item = &TrainingInfluenceEntry> {
+        let chosen = self.effective_plan.chosen_by_score();
+        self.training_influence.entries.iter().filter(move |entry| {
+            chosen || entry.kind != TrainingInfluenceKind::HpoSelection || entry.node_id.is_some()
+        })
+    }
+
     /// This package with the answer of `node_id`, a model whose predictions another model of
     /// the recipe reads. The recipe, its scores and its fitted states stay complete.
     pub fn with_output(&self, node_id: &NodeId) -> Result<Self> {

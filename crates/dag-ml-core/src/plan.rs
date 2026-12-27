@@ -396,6 +396,18 @@ pub struct PhaseExecutionSchedule {
 }
 
 impl ExecutionPlan {
+    /// Whether scores on the folds chose the model: among several variants, by a tuner, or in a
+    /// search before this training. `finetune_params` searches in the training rows of the model.
+    pub(crate) fn chosen_by_score(&self) -> bool {
+        let mut nodes = self.graph_plan.graph.nodes.iter();
+        self.variants.len() > 1
+            || nodes.any(|node| node.kind == NodeKind::Tuner)
+            || self
+                .campaign
+                .metadata
+                .contains_key(crate::runtime::HOST_HPO_SELECTION_METADATA_KEY)
+    }
+
     /// Rows appended by an augmenter (see [`NodePlan::appends_samples`])
     /// reach only consumers that keep them: no data merge with a branch that lacks them. A sample
     /// filter removes the copies of the rows that it removes. A second appending augmenter copies the
