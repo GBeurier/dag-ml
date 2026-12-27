@@ -22,6 +22,8 @@
   classes of the rows.
 - The warning on pipelines that are not ranked, and the one on failed variants, name a step that
   several branches repeat once, with the names of the branches.
+- `recipe_keywords` also lists each metric that a recipe can name, with `metric` as its place, and says whether the
+  lowest or the highest value is the best.
 
 ### Stacks over sources that lack samples
 
@@ -29,6 +31,10 @@
 models of one source below a stack then get the `prediction_availability` contract of the graph, and
 `RuntimeDataProvider::source_presence` gives the samples that a source has when the run predicts new
 ones. A stack that also reads a model of other columns is refused.
+
+When an independent unit has several rows, and each row has one source, no row has a prediction of every
+source. The final model of such a stack now reads, in each row of a unit, the mean prediction of the unit by
+each first model, or its most frequent class. Before, it read 0 for the sources of the other rows of the unit.
 
 ### Copies after an augmentation
 
