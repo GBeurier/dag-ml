@@ -20,7 +20,7 @@
 - **A search goes on with its trials when `train_params` of `finetune_params` repeats what the model has already**, written
   or by default. Another value is still another search.
 - `sources_read` gives the sources that the results of a graph read, also those that an operator names in
-  `OPERATOR_SOURCES_PARAM`, and `for_each_named_operator` the places of a
+  `OPERATOR_SOURCES_PARAM`. `a` and `a/z` are two sources. `for_each_named_operator` gives the places of a
   written recipe that name an operator.
 
 ### Views before a transfer, and removed targets in a chart
