@@ -243,6 +243,16 @@ fn stacking_weights_need_the_score_of_every_model() {
         error.contains("no validation `rmse` for model `model:b`"),
         "{error}"
     );
+    // Without a positive R², no model is worth more than another.
+    for scores in [[0.0, 0.0], [-0.2, -3.0]] {
+        let mut reports = [report(&models[0], 1.0), report(&models[1], 1.0)];
+        for (report, score) in reports.iter_mut().zip(scores) {
+            report.row_count = 2;
+            report.metrics = BTreeMap::from([("r2".to_string(), score)]);
+        }
+        let equal = stacking_model_weights(&blocks, &reports, "r2", None, None);
+        assert_eq!(equal.unwrap(), None);
+    }
 }
 
 #[test]
@@ -455,6 +465,14 @@ fn stacking_best_fold_uses_validation_score_only_and_stable_ties() {
         report.row_count = 2;
     }
     assert_eq!(request.selected_fold_id().unwrap().as_str(), "fold:0");
+    // Scores below zero: the best fold has nearly all the weight, as in the mean of the folds.
+    for (report, r2) in request.reports[1..].iter_mut().zip([-3.0, -1.0, -3.0]) {
+        report.metrics.insert("r2".into(), r2);
+    }
+    let weights = request.normalized_weights().unwrap();
+    for (weight, expected) in weights.iter().zip([5e-9, 1.0, 5e-9]) {
+        assert!((weight - expected).abs() < 2e-8, "{weights:?}");
+    }
     request.fold_ids.push(FoldId::new("fold:0").unwrap());
     assert!(request
         .selected_fold_id()

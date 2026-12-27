@@ -2469,7 +2469,7 @@ fn reduce_classification_folds(
     Ok((average, evidence))
 }
 
-fn validation_score_weights(scores: &[f64], objective: MetricObjective) -> Vec<f64> {
+pub(crate) fn validation_score_weights(scores: &[f64], objective: MetricObjective) -> Vec<f64> {
     let min = scores.iter().copied().fold(f64::INFINITY, f64::min);
     let max = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     if (max - min).abs() <= 1e-8 + 1e-5 * max.abs() {

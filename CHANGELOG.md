@@ -17,6 +17,20 @@
 - A parameter in `train_params` of a step and in `model_params` of its `finetune_params`. The search won, and the value
   of the step had no effect.
 
+### The choices of a stack
+
+- A stack on another stack gave other predictions from its bundle than the run did (up to 1.0 on targets with a standard
+  deviation of 1.7), when `test_aggregation` read the fold models of a stack that chooses or weighs its own models: these
+  models were chosen again with the scores of the outer folds. The bundle now keeps the scores of each choice
+  (`stack_choices`), and a prediction makes the choice of the fit.
+- The metric of the run ranks and weighs what a stack reads: `select`, a choice for each class, and `test_aggregation`.
+  They used RMSE or balanced accuracy when the run said R².
+- The weights of the folds in `test_aggregation: weighted_mean` are those of `w_avg`. R² below zero gave equal weights.
+- `train_params` of a step also win over a parameter that `finetune_params` searches in its trials, in the folds and in
+  the final model. The final model kept the last searched value.
+- The name of a residual model is that of its sum. The rows of its learner, which are corrections, had it.
+- `use_all_partitions: false` in `refit_params` is refused. It was left out without a word.
+
 ### The number of columns of each step, before a fit
 
 - `node_columns` follows the number of columns through a graph: a join adds, a branch of rows keeps the columns of its

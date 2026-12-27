@@ -758,6 +758,14 @@ fn complete_rank(
             execution_bundle.metadata.insert(FOLD_PARAMS.into(), params);
         }
     }
+    if input.request.options.refit {
+        let reports = &score_set.reports;
+        let choices = stack_choices(&effective_plan, &selected_ctx, reports, &selected_variant_id)?;
+        if !choices.is_empty() {
+            let choices = serde_json::to_value(choices)?;
+            execution_bundle.metadata.insert(STACK_CHOICES.into(), choices);
+        }
+    }
     let residual_gates = selected_ctx.residual_gate_records();
     if !residual_gates.is_empty() {
         execution_bundle.metadata.insert(

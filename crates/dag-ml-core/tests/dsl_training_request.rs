@@ -2920,6 +2920,42 @@ fn notices(request: &TrainingRequest) -> Vec<String> {
     warnings.map(|text| text.as_str().unwrap().into()).collect()
 }
 
+/// Without its own metric, a merge ranks and weighs the models, and the models of the folds, by
+/// the metric of the run.
+#[test]
+fn a_stack_ranks_and_weighs_by_the_metric_of_the_run() {
+    let read = |choice: &str, own: &str, run: &str| {
+        let dsl = STACK.replacen(
+            r#"{"merge": "predictions"}"#,
+            &format!(
+                r#"{{"merge": {{"predictions": [{{{choice}{own}}}], "test_aggregation": "best_fold"}}}}"#
+            ),
+            1,
+        );
+        let text = format!(
+            r#"{{"schema":"dag-ml.pipeline-dsl.v1","dsl":{dsl}{run},"generation":{{"profile":"ordered-python-v1","seed":null}}}}"#
+        );
+        let recipe = DslTrainingRecipe::from_json(&text).unwrap();
+        let request = compile_training_request(&recipe, &manifests(), &facts()).unwrap();
+        let node = request.graph.nodes.last().unwrap();
+        let metric = &node.metadata["selectors"][0]["metric"];
+        [metric, &node.metadata["stacking_test_metric"]].map(|name| name.as_str().unwrap().into())
+    };
+    let r2 = r#", "selection": {"metric": "r2"}"#;
+    for choice in [
+        r#""select": "best""#,
+        r#""select": {"fold_candidates_top_k": 1}"#,
+        r#""select": {"diverse_fold_candidates": {"max_per_class": 1, "preferred_classes": []}}"#,
+        r#""select": "all", "aggregate": "weighted_mean""#,
+    ] {
+        let found: [String; 2] = read(choice, "", "");
+        assert_eq!(found, ["rmse", "rmse"], "{choice}");
+        assert_eq!(read(choice, "", r2), ["r2", "r2"], "{choice}");
+        let own = read(choice, r#", "metric": "mae""#, r2);
+        assert_eq!(own, ["mae", "r2"], "{choice}");
+    }
+}
+
 #[test]
 fn a_stack_reads_the_models_that_its_merge_chooses() {
     let models = [("far", 0, 0.5), ("flat", 1, 60.0), ("near", 1, 0.5)];
@@ -6178,6 +6214,21 @@ fn compile_residual(dsl: &str) -> Result<TrainingRequest> {
     )
 }
 
+/// The rows of its learner are corrections, which are not on the scale of the target.
+#[test]
+fn the_name_of_a_residual_model_is_that_of_its_sum() {
+    let dsl = format!("[{}]", residual_step(r#", "name": "corrected""#));
+    let nodes = compile_residual(&dsl).unwrap().graph.nodes;
+    let named = nodes
+        .iter()
+        .filter(|node| node.metadata.contains_key("dsl_name"));
+    let named = named.map(|node| (node.kind.clone(), &node.metadata["dsl_name"]));
+    assert_eq!(
+        named.collect::<Vec<_>>(),
+        [(NodeKind::PredictionJoin, &json!("corrected"))]
+    );
+}
+
 /// A residual model by hand. Two alternating halves of the fitted rows give the
 /// out-of-fold base predictions, and the gate of `auto`.
 struct ByHand {
@@ -8385,6 +8436,47 @@ fn a_dictionary_with_other_keys_than_names_is_one_parameter() {
     );
 }
 
+/// The `train_params` of the step win over those that its search tries: the trials have the
+/// searched value, and the folds and the final model that of the step.
+#[test]
+fn a_training_parameter_of_the_step_wins_over_the_searched_one() {
+    let step = |own: &str| {
+        format!(
+            r#"[{{"model": {{"class": "toy:ridge", "params": {{"alpha": 1.0, "feature": 1}}}}{own},
+        "finetune_params": {{"sampler": "grid", "model_params": {{"feature": [0, 1]}}, "train_params": {{"alpha": [0.1]}}}}}}]"#
+        )
+    };
+    for (own, alpha) in [("", 0.1), (r#", "train_params": {"alpha": 30.0}"#, 30.0)] {
+        let run = try_finetune(&step(own), &three_folds(), &[], f64::INFINITY, &[], |_| {});
+        let run = run.unwrap();
+        let outer = materialized_folds(&run.request);
+        let mut oof = BTreeMap::new();
+        for (index, search) in run.outcome.fold_searches.iter().enumerate() {
+            assert_eq!(search.params.contains_key("alpha"), own.is_empty());
+            let trials = search.trials.iter();
+            assert!(trials
+                .clone()
+                .all(|trial| trial.params["alpha"] == json!(0.1)));
+            let feature = search.params["feature"].as_u64().unwrap() as usize;
+            if let Some(fold) = outer.get(index) {
+                let folds = other_folds(&outer, index);
+                for (trial, feature) in trials.zip([0, 1]) {
+                    let score = expected_trial(&config(false, feature, 0.1), &folds);
+                    assert_close(trial.score.unwrap(), score);
+                }
+                oof.extend(expected_oof(
+                    &config(false, feature, alpha),
+                    &vec![fold.clone()],
+                ));
+            } else {
+                let plan = &run.outcome.effective_plan.node_plans[&search.node_id];
+                assert_eq!(plan.params["alpha"], json!(alpha));
+            }
+        }
+        assert_same_oof(&run.oof(run.selected_ordinal()), &oof);
+    }
+}
+
 #[test]
 fn the_trials_and_the_final_model_can_have_their_own_parameters() {
     let step = r#"[{"model": {"class": "toy:ridge", "params": {"alpha": 1.0, "feature": 1}},
@@ -8544,6 +8636,22 @@ fn the_parameters_beside_a_model_reach_its_fits() {
     assert_eq!(
         json!(params),
         json!({"method_id": "ridge", "alpha": 2.0, "tol": 5.0})
+    );
+}
+
+/// The final model learns from every row: `true` changes nothing, and `false` cannot be followed.
+#[test]
+fn a_refit_on_a_part_of_the_rows_is_refused() {
+    let compile = |asked: bool| {
+        let dsl = json!([{"model": "toy:ridge", "refit_params": {"use_all_partitions": asked}}]);
+        let recipe = recipe(&dsl.to_string(), r#""seed":null"#);
+        compile_training_request(&recipe, &manifests(), &facts())
+    };
+    compile(true).unwrap();
+    let refused = compile(false).unwrap_err().to_string();
+    assert!(
+        refused.contains("no parameter `use_all_partitions`"),
+        "{refused}"
     );
 }
 

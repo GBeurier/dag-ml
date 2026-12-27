@@ -1302,6 +1302,7 @@ pub(crate) fn apply_stacking_prediction_aggregations(
     let mut order = Vec::new();
     let mut reduced = BTreeMap::new();
     for selector in &selectors {
+        selection.reads_scores |= selector.reads_scores();
         let branch = selector.branch.as_deref();
         let mut by_suffix: BTreeMap<String, Vec<(&String, &PredictionInputSpec)>> = BTreeMap::new();
         for (key, spec) in prediction_inputs.iter() {
@@ -1617,33 +1618,15 @@ impl StackingFoldSelectionRequest {
         Ok(self.fold_ids[best].clone())
     }
 
-    /// Objective-aware fold weights in the declared fold order. The weights are equal when no
-    /// fold has a score or no score of a maximized metric is positive.
+    /// The weight of each fold, in the declared fold order: the same as in the weighted mean of the
+    /// validation rows. The weights are equal when no fold has a score.
     pub fn normalized_weights(&self) -> Result<Vec<f64>> {
         let objective = ranking_objective(&self.metric)?;
-        let scores = self.fold_scores()?.unwrap_or_default();
-        let mut weights: Vec<f64> = match objective {
-            crate::selection::MetricObjective::Maximize => {
-                scores.iter().map(|score| score.max(0.0)).collect()
-            }
-            crate::selection::MetricObjective::Minimize => {
-                if scores.iter().any(|score| *score < 0.0) {
-                    return Err(DagMlError::RuntimeValidation(
-                        "stacking error metrics cannot be negative".into(),
-                    ));
-                }
-                scores.iter().map(|score| 1.0 / (score + 1e-10)).collect()
-            }
-        };
+        let scores = self.fold_scores()?;
+        let scores = scores.unwrap_or_else(|| vec![1.0; self.fold_ids.len()]);
+        let weights = crate::metrics::validation_score_weights(&scores, objective);
         let total: f64 = weights.iter().sum();
-        if total > 0.0 {
-            for weight in &mut weights {
-                *weight /= total;
-            }
-        } else {
-            weights = vec![1.0 / self.fold_ids.len() as f64; self.fold_ids.len()];
-        }
-        Ok(weights)
+        Ok(weights.iter().map(|weight| weight / total).collect())
     }
 }
 

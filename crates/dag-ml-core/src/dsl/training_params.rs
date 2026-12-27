@@ -2,7 +2,10 @@
 use super::*;
 
 /// Settings that change no fit: a model always learns from all the rows that it receives.
-pub(super) const WITHOUT_EFFECT: [&str; 2] = ["verbose", "use_all_partitions"];
+pub(super) fn without_effect(name: &str, value: &serde_json::Value) -> bool {
+    // `false` cannot be followed: the final model learns from every training row.
+    name == "verbose" || (name == "use_all_partitions" && *value == true)
+}
 
 /// Give `train_params` to every fit of the model. They win over the same parameter of
 /// the operator.
@@ -12,7 +15,7 @@ pub(super) fn apply_train_params(
     params: &mut BTreeMap<String, serde_json::Value>,
 ) {
     for (name, value) in std::mem::take(train) {
-        if WITHOUT_EFFECT.contains(&name.as_str()) {
+        if without_effect(&name, &value) {
             continue;
         }
         let own = operator.get_mut("params");

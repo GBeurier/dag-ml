@@ -369,10 +369,12 @@ impl FoldSearcher<'_> {
             trial.params = options.trial_params.clone();
             trial.params.extend(tried);
         }
+        let mut params = names(done.result.selected_params);
+        params.retain(|name, _| !options.step_params.contains(name));
         let search = FoldSearch {
             fold_id,
             node_id: node.clone(),
-            params: names(done.result.selected_params),
+            params,
             score: score.expect("the winner has a score"),
             optimizer: search.optimizer_descriptor,
             trials: done.records,
