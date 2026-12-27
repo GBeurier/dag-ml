@@ -1418,11 +1418,12 @@ fn a_host_reads_the_exclude_steps_before_the_models() {
 #[test]
 fn the_charts_of_a_recipe_leave_its_training() {
     let steps = json!([
-        "chart_2d", {"fold_site": null}, {"split": {"class": "toy:folds"}}, "fold_chart",
+        {"chart_2d": {"renderer": "toy:draw"}}, {"fold_site": null}, {"split": {"class": "toy:folds"}}, "fold_chart",
         "toy:scale", {"y_chart": {}}, {"model": "toy:ridge"}
     ]);
     let written = recipe(&steps.to_string(), r#""seed":null"#);
     let charts = written.charts().unwrap();
+    assert_eq!(charts[0].renderer.as_ref().unwrap().name(), "toy:draw");
     let shown = charts.iter().map(|chart| {
         let column = chart.column.as_deref();
         (chart.keyword.as_str(), chart.chart, column)
@@ -1444,6 +1445,7 @@ fn the_charts_of_a_recipe_leave_its_training() {
             json!(["fold", "spectra_chart"]),
             "there is no chart of this name",
         ),
+        (json!([{"chart_2d": {"renderer": ""}}]), "renderer"),
         (
             json!([{"chart_2d": {"max_rows": 3}}]),
             "no option `max_rows`",
