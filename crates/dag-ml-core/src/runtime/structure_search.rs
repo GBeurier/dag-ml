@@ -45,6 +45,23 @@ pub struct StructureSearchOutcome {
     summary: serde_json::Value,
 }
 
+/// The names that the recipe of a search gives to the parameters of its trials.
+pub struct TrialNames {
+    named: StepChoices,
+    tuning: DslTuningOptions,
+}
+
+impl TrialNames {
+    /// The parameters of a trial, under the names of the recipe.
+    pub fn written(
+        &self,
+        mut params: BTreeMap<String, serde_json::Value>,
+    ) -> BTreeMap<String, serde_json::Value> {
+        name_steps(&mut params, &self.named);
+        self.tuning.in_written_names(params)
+    }
+}
+
 impl<'a> StructureSearch<'a> {
     /// `request` is compiled from `recipe`, which holds `tuning`, and has its folds.
     pub fn new(request: &'a TrainingRequest, recipe: &DslTrainingRecipe) -> Result<Self> {
@@ -153,6 +170,14 @@ impl<'a> StructureSearch<'a> {
         &self.structures
     }
 
+    /// How the recipe names the parameters of a trial.
+    pub fn trial_names(&self) -> TrialNames {
+        TrialNames {
+            named: self.named.clone(),
+            tuning: self.tuning.clone(),
+        }
+    }
+
     /// The plan of all the structures, for the controllers of the host.
     pub fn plan(&self) -> &ExecutionPlan {
         &self.plan
@@ -210,13 +235,10 @@ impl<'a> StructureSearch<'a> {
         winner.request_fingerprint = winner.compute_fingerprint()?;
         winner.validate()?;
 
-        let mut best_params = result.selected_params;
-        name_steps(&mut best_params, &self.named);
-        let best_params = self.tuning.in_written_names(best_params);
+        let names = self.trial_names();
+        let best_params = names.written(result.selected_params);
         for trial in &mut records {
-            trial.params = self
-                .tuning
-                .in_written_names(std::mem::take(&mut trial.params));
+            trial.params = names.written(std::mem::take(&mut trial.params));
         }
         let count = |status| {
             records
@@ -392,11 +414,6 @@ pub(super) fn run_trials(
     })
 }
 
-/// Whether the operator itself ended its trial, with the exception `TrialPruned` of Optuna.
-pub fn stops_trial(error: &str) -> bool {
-    error.contains("TrialPruned")
-}
-
 /// Records each trial between the optimiser and the scheduler.
 struct Trials<'a> {
     source: &'a mut dyn HostHpoProposalSource,
@@ -463,9 +480,7 @@ impl Trials<'_> {
                 HostHpoTerminalTrial::Complete { evidence } => self.tell(index, evidence.score)?,
                 HostHpoTerminalTrial::Pruned { .. } => self.pruned(index)?,
                 HostHpoTerminalTrial::Failed { error, .. } => {
-                    if !stops_trial(error) {
-                        self.failures.push(error.clone());
-                    }
+                    self.failures.push(error.clone());
                     self.fail(index, error)?;
                 }
             }
@@ -520,9 +535,7 @@ impl HostHpoProposalSource for Trials<'_> {
         }
         let choices = describe(&self.records.last().expect("a planned trial").choices);
         if let DagMlError::OperatorFailure { summary, .. } = &error {
-            if !stops_trial(summary) {
-                self.failures.push(format!("{choices} ({summary})"));
-            }
+            self.failures.push(format!("{choices} ({summary})"));
         }
         error_in(error, format_args!("trial {index} ({choices})"))
     }
@@ -542,11 +555,7 @@ impl HostHpoProposalSource for Trials<'_> {
     }
 
     fn fail(&mut self, index: u32, error: &str) -> Result<()> {
-        let status = match stops_trial(error) {
-            true => VariantStatus::Pruned,
-            false => VariantStatus::Failed,
-        };
-        self.close(status, None);
+        self.close(VariantStatus::Failed, None);
         self.source.fail(index, error)
     }
 }

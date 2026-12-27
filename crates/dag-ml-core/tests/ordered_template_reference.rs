@@ -5,7 +5,7 @@ use dag_ml_core::generation::template::{
     OrderedTemplate, TemplateSpec, TemplateValue, ORDERED_PYTHON_V1,
 };
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// Equal types, and equal numbers up to the last digits of `ln`, `exp` and `cos`.
 fn same(left: &Value, right: &Value) -> bool {
@@ -35,6 +35,29 @@ struct Case {
     #[serde(default)]
     estimate: usize,
     values: Option<Vec<Value>>,
+}
+
+/// The candidates that a transfer compares belong to its step, not to the variants of the recipe.
+#[test]
+fn a_choice_beside_the_candidates_of_a_transfer_leaves_them_whole() {
+    let candidates = json!({"_or_": ["snv", "msc"]});
+    let step = |top_k: Value| json!([{"auto_transfer_preproc": {"top_k": top_k, "preprocessing_spec": candidates}}, "ridge"]);
+    let template = OrderedTemplate::compile(TemplateSpec {
+        profile: ORDERED_PYTHON_V1.into(),
+        template: serde_json::from_value(step(json!({"_or_": [1, 2]}))).unwrap(),
+        constraint_key: None,
+        seed: None,
+        entropy: 0,
+    });
+    let page = serde_json::to_value(template.unwrap().page(0, None).unwrap()).unwrap();
+    let variants = page["variants"].as_array().unwrap();
+    let got = Vec::from_iter(variants.iter().map(|variant| variant["value"].clone()));
+    assert_eq!(got, [step(json!(1)), step(json!(2))]);
+    let choices = |variant: &Value| variant["choices"].as_array().unwrap().len();
+    assert!(
+        variants.iter().all(|variant| choices(variant) == 1),
+        "{page}"
+    );
 }
 
 #[test]

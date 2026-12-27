@@ -39,7 +39,20 @@ const WEIGHTED_CLASSES: &str = "the weighted mean counts the models equally, bec
 const RESIDUAL: &str = "a stack cannot read a residual model";
 const MEAN_ENDS: &str = "the mean of the branches ends a recipe; for a model on the predictions, write `merge: predictions` before it";
 const MEAN_READS: &str = "a mean reads one or more models in each branch of a plain `branch` just before it, no stack and no other data";
+const NO_MODEL: &str = "no model comes before this merge";
 const OPEN_MERGE: &str = "write one model after this merge, or `merge: mean`";
+
+/// The choice `{"previous": {...}}`: every model that the merge can reach, with the stacks and
+/// the models that they read already. After a branch, these are the models of the branch.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviousModels {
+    #[serde(default)]
+    exclude_classes: Vec<String>,
+    /// Whether the stacks are read too.
+    #[serde(default = "default_true")]
+    stacks: bool,
+}
 
 type Metadata = BTreeMap<String, serde_json::Value>;
 /// The models that each model reads.
@@ -49,6 +62,7 @@ pub(super) type Reads = BTreeMap<NodeId, Vec<NodeId>>;
 struct StackModel<'a> {
     id: NodeId,
     name: String,
+    class: String,
     /// The innermost branch of the model.
     branch: Option<String>,
     /// The further prediction ports of its step.
@@ -213,6 +227,7 @@ impl<'a> StackLowering<'a> {
                     self.models.push(StackModel {
                         id: step.id.clone(),
                         name,
+                        class: class_name(&step.operator).unwrap_or_default().to_string(),
                         branch: None,
                         ports: &mut step.prediction_output_ports,
                         read: false,
@@ -309,6 +324,7 @@ impl<'a> StackLowering<'a> {
                     self.models.push(StackModel {
                         id: step.id.clone(),
                         name,
+                        class: class_name(&step.operator).unwrap_or_default().to_string(),
                         branch: None,
                         ports: &mut step.prediction_output_ports,
                         read: false,
@@ -413,6 +429,9 @@ impl<'a> StackLowering<'a> {
         if classifies && classes.is_empty() && !rows.is_empty() {
             return Err(refuse(path, "merge", CLASSES));
         }
+        if self.models.is_empty() {
+            return Err(refuse(path, "merge", NO_MODEL));
+        }
         step.inner_cv = self.inner_folds(step.inner_cv.take())?;
         let offered = (first..self.models.len()).filter(|index| !self.models[*index].read);
         let offered = offered.collect::<Vec<_>>();
@@ -423,6 +442,11 @@ impl<'a> StackLowering<'a> {
                 self.told.push(format!("{path}: {WEIGHTED_CLASSES}"));
             }
             complete_selector(selector, classifies, self.metric, path)?;
+            let previous = selector.select.as_ref();
+            if let Some(previous) = previous.and_then(|select| select.get("previous")) {
+                let reach = if of_branch { first } else { 0 };
+                selector.select = Some(self.previous_models(previous, reach, path)?);
+            }
             let mut models = self.selected(selector, &offered);
             // A named branch can feed several models: another one may have read it before.
             if models.is_empty() && selector.branch.is_some() {
@@ -445,7 +469,7 @@ impl<'a> StackLowering<'a> {
             chosen.extend(&offered);
         }
         if chosen.is_empty() {
-            return Err(refuse(path, "merge", "no model comes before this merge"));
+            return Err(refuse(path, "merge", NO_MODEL));
         }
         // A stack that this one could read, but does not, stays a final model with its own scores.
         for index in offered {
@@ -502,6 +526,28 @@ impl<'a> StackLowering<'a> {
             let _ = (step.metadata.entry(key.clone())).or_insert_with(|| value.clone());
         }
         Ok(rules)
+    }
+
+    /// The models from `reach` on that a choice `previous` keeps, as `{"models": [node ids]}`.
+    fn previous_models(
+        &self,
+        previous: &serde_json::Value,
+        reach: usize,
+        path: &str,
+    ) -> Result<serde_json::Value> {
+        let previous = PreviousModels::deserialize(previous)
+            .map_err(|error| refuse(path, "previous", error.to_string()))?;
+        // A class of Methods has one name in the hosts and one in the recipes: `PLSRegression`
+        // and `pls_regression`.
+        let plain = |class: &str| class.replace('_', "").to_lowercase();
+        let excluded = previous.exclude_classes.iter().map(|class| plain(class));
+        let excluded = excluded.collect::<BTreeSet<_>>();
+        let kept = self.models[reach..].iter().filter(|model| {
+            (previous.stacks || !self.sources.contains_key(&model.id))
+                && !excluded.contains(&plain(&model.class))
+        });
+        let kept = kept.map(|model| &model.id).collect::<Vec<_>>();
+        Ok(serde_json::json!({ "models": kept }))
     }
 
     /// The models that a selector chooses from: the listed ones, or those of its branch

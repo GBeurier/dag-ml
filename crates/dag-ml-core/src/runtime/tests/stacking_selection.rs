@@ -407,6 +407,62 @@ fn the_models_of_each_class_are_ranked_by_the_mean_of_their_folds() {
     );
 }
 
+/// A mean over other folds, or over a fold twice, compares nothing: no ranking and no weight.
+#[test]
+fn a_model_has_one_score_in_each_fold() {
+    let nodes = ["model:a", "model:b"].map(|id| NodeId::new(id).unwrap());
+    let outcomes = |scores: &[(&str, &str, f64)], folds: &[&str]| {
+        let reports = scores.iter().map(|(producer, fold, rmse)| {
+            json!({"producer_node": producer, "partition": "validation", "fold_id": fold,
+                "level": "sample", "row_count": 1, "target_width": 1, "metrics": {"rmse": rmse}})
+        });
+        let request: StackingProducerSelectionRequest = serde_json::from_value(json!({
+            "producer_nodes": nodes, "select": {"top_k": 1}, "metric": "rmse", "fold_ids": folds,
+            "producer_classes": {"model:a": "Ridge", "model:b": "Ridge"},
+            "reports": reports.collect::<Vec<_>>(),
+        }))
+        .unwrap();
+        let of_class = StackingProducerSelectionRequest {
+            select: json!({"per_class": {"top_k": 1}}),
+            ..request.clone()
+        };
+        let scope = request.fold_ids.iter().cloned().collect::<BTreeSet<_>>();
+        let weights = stacking_weights_for_reports(
+            nodes.iter().map(|node| (node, None)),
+            request.reports.iter().map(StackingWeightReport::from),
+            "rmse",
+            (!scope.is_empty()).then_some(&scope),
+            None,
+        );
+        let best = weights.map(|weights| {
+            let weights = weights.unwrap();
+            vec![nodes[usize::from(weights[1] > weights[0])].clone()]
+        });
+        let selected = [request, of_class].map(|request| request.selected_producer_nodes());
+        selected.into_iter().chain([best]).collect::<Vec<_>>()
+    };
+    let (a, b) = ("model:a", "model:b");
+    let whole = [
+        (a, "f0", 1.0),
+        (a, "f1", 4.0),
+        (b, "f0", 2.0),
+        (b, "f1", 2.0),
+    ];
+    let twice = [&whole[..], &[(a, "f0", 0.0)]].concat();
+    let missing = [&whole[..1], &whole[2..]].concat();
+    for folds in [&["f0", "f1"][..], &[]] {
+        for chosen in outcomes(&whole, folds) {
+            assert_eq!(chosen.unwrap(), [nodes[1].clone()]);
+        }
+        for (scores, detail) in [(&twice, "two validation"), (&missing, "in every fold")] {
+            for refused in outcomes(scores, folds) {
+                let refused = refused.unwrap_err().to_string();
+                assert!(refused.contains(detail) && refused.contains(a), "{refused}");
+            }
+        }
+    }
+}
+
 #[test]
 fn stacking_selection_ignores_test_scores_and_rejects_duplicate_producers() {
     let mut request: StackingProducerSelectionRequest = serde_json::from_value(json!({
@@ -629,6 +685,30 @@ fn stacking_selection_uses_the_direction_of_every_known_metric() {
                 request.select = select;
                 assert!(request.selected_producer_nodes().is_err(), "{metric}");
             }
+        }
+    }
+    // Zero is a score: the best error there is, and a poor R2.
+    for (metric, scores, winner) in [
+        ("rmse", [0.0, 0.8], "model:a"),
+        ("rmse", [0.8, 0.0], "model:b"),
+        ("r2", [0.0, 0.8], "model:b"),
+        ("r2", [0.8, 0.0], "model:a"),
+    ] {
+        for select in [
+            json!("best"),
+            json!({"top_k": 1}),
+            json!({"per_class": {"top_k": 1}}),
+        ] {
+            let mut request = request(metric, scores.map(Some));
+            for report in &mut request.reports {
+                report.row_count = 2;
+            }
+            let class = |node: &NodeId| (node.clone(), "Ridge".to_string());
+            request.producer_classes = request.producer_nodes.iter().map(class).collect();
+            request.select = select.clone();
+            let selected = request.selected_producer_nodes().unwrap();
+            let expected = [NodeId::new(winner).unwrap()];
+            assert_eq!(selected, expected, "{metric} {scores:?} {select}");
         }
     }
     // An unknown metric has no direction, and a signed bias ranks nothing.

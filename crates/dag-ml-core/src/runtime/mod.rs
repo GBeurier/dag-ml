@@ -105,7 +105,7 @@ pub use experimental_units::equal_unit_weights;
 pub(crate) use experimental_units::*;
 pub(crate) use fold_models::*;
 pub(crate) use fold_search::{only_variant, FoldSearcher, FoldSearches};
-pub use fold_search::{FoldSearch, ScopeOptimizer};
+pub use fold_search::{FoldSearch, KeptTrials, ScopeHost, ScopeOptimizer};
 pub use host_hpo::*;
 pub use host_hpo_structural::*;
 pub use interval_objective::{IntervalMetric, IntervalObjective};
@@ -945,8 +945,20 @@ impl RunContext {
         &mut self,
         selection_metric: RegressionMetricKind,
     ) -> Result<()> {
+        if let Some(outcome) = self.test_ensembles(selection_metric)? {
+            self.score_collector.extend(outcome.reports);
+            self.test_ensemble_blocks.extend(outcome.oof_averages);
+            self.fold_weights.extend(outcome.fold_weights);
+        }
+        Ok(())
+    }
+
+    fn test_ensembles(
+        &self,
+        selection_metric: RegressionMetricKind,
+    ) -> Result<Option<crate::metrics::CrossFoldValidation>> {
         if self.target_domain_policy.is_some() {
-            return Ok(());
+            return Ok(None);
         }
         let allowed = |fold: &Option<FoldId>| {
             self.validation_scoring_fold_ids
@@ -989,11 +1001,7 @@ impl RunContext {
                 "only a training outcome leaves out test rows without a prediction".into(),
             ));
         }
-        let outcome = self.with_unit_scores(outcome)?;
-        self.score_collector.extend(outcome.reports);
-        self.test_ensemble_blocks.extend(outcome.oof_averages);
-        self.fold_weights.extend(outcome.fold_weights);
-        Ok(())
+        self.with_unit_scores(outcome).map(Some)
     }
 
     /// Score in-sample CV fold ensembles without affecting OOF selection.
@@ -1001,8 +1009,20 @@ impl RunContext {
         &mut self,
         selection_metric: RegressionMetricKind,
     ) -> Result<()> {
+        if let Some(outcome) = self.train_ensembles(selection_metric)? {
+            self.score_collector.extend(outcome.reports);
+            self.train_ensemble_blocks.extend(outcome.oof_averages);
+            self.fold_weights.extend(outcome.fold_weights);
+        }
+        Ok(())
+    }
+
+    fn train_ensembles(
+        &self,
+        selection_metric: RegressionMetricKind,
+    ) -> Result<Option<crate::metrics::CrossFoldValidation>> {
         if self.target_domain_policy.is_some() {
-            return Ok(());
+            return Ok(None);
         }
         // A stack also fits its base models on folds inside each training part.
         let allowed = |fold: &Option<FoldId>| {
@@ -1027,11 +1047,52 @@ impl RunContext {
             ScoreMetrics::Typed(&self.training_score_kinds),
             &|node| self.unpredicted.is_partial(node),
         )?;
-        let outcome = self.with_unit_scores(outcome)?;
-        self.score_collector.extend(outcome.reports);
-        self.train_ensemble_blocks.extend(outcome.oof_averages);
-        self.fold_weights.extend(outcome.fold_weights);
-        Ok(())
+        self.with_unit_scores(outcome).map(Some)
+    }
+
+    /// The scores of the training rows and of the test rows of this cross-validation, with their
+    /// predictions. They describe a variant that the run does not choose, so a score that cannot
+    /// be computed is left out and stops nothing.
+    fn measured(
+        &mut self,
+        plan: &ExecutionPlan,
+        results: &mut [NodeResult],
+        selection_metric: RegressionMetricKind,
+        variant_id: &VariantId,
+        variant_label: Option<String>,
+    ) -> MeasuredVariant {
+        let complete = self.leave_out_failed_rows(plan, results.iter_mut()).is_ok();
+        let keep = |partition: &PredictionPartition| match partition {
+            PredictionPartition::Train => true,
+            PredictionPartition::Test => complete,
+            _ => false,
+        };
+        let mut reports = self.score_collector.clone();
+        let mut averages = Vec::new();
+        let train = self.train_ensembles(selection_metric);
+        let test = self.test_ensembles(selection_metric);
+        for outcome in [train, test].into_iter().filter_map(Result::ok).flatten() {
+            reports.extend(outcome.reports);
+            averages.extend(outcome.oof_averages);
+        }
+        reports.retain(|report| {
+            let metric = selection_metric.name();
+            keep(&report.partition) && !report.undefined_metrics.contains_key(metric)
+        });
+        for report in &mut reports {
+            report.variant_id = Some(variant_id.clone());
+            report.variant_label = variant_label.clone();
+        }
+        retain_metric_families(&self.training_score_kinds, &mut reports);
+        let predictions = capture_scored_predictions(variant_id, variant_label, self, keep);
+        MeasuredVariant {
+            reports,
+            predictions: VariantValidationPredictions {
+                oof_average: None,
+                oof_averages: averages,
+                ..predictions
+            },
+        }
     }
 
     /// The scores by independent unit beside those of the rows.
@@ -1102,6 +1163,8 @@ pub struct VariantSelection {
     /// values the scalar reports were computed from, exposed per sample — analogous to the additive
     /// OOF-average block surfacing; no leakage validator is relaxed.
     pub variant_validation_predictions: Vec<VariantValidationPredictions>,
+    /// What each variant gives on its training rows and on the test rows. No choice reads it.
+    pub measured: Vec<MeasuredVariant>,
     /// The variants that are not ranked: an operator failed, or they have a score for fewer rows
     /// than another one.
     pub failed: FailedVariants,
@@ -1225,6 +1288,14 @@ pub struct VariantValidationPredictions {
     /// Every per-producer OOF average. A graph with independent terminal models
     /// can produce several averages for one operator variant.
     pub oof_averages: Vec<OofAverageBlock>,
+}
+
+/// The scores of a variant on the training rows and on the test rows of its folds, with their
+/// predictions: the same fields, whose `oof_averages` are the means of the folds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeasuredVariant {
+    pub reports: Vec<RegressionMetricReport>,
+    pub predictions: VariantValidationPredictions,
 }
 
 /// Pick the best variant of a multi-variant plan by its cross-validation score, natively.
@@ -1890,6 +1961,7 @@ where
     // variant's per-sample prediction rows (not just its scalar CV score). Captured per variant; the
     // caller filters to the other variants when publishing the selected context.
     let mut variant_validation_predictions: Vec<VariantValidationPredictions> = Vec::new();
+    let mut measured = Vec::new();
     // Tracks whether ANY variant emitted scores at all (host targets present), so an empty candidate
     // set can be told apart from "scoring genuinely off" (no targets) — see the post-loop branch.
     let mut any_scores_seen = false;
@@ -1914,7 +1986,8 @@ where
         let clock = CallClock::start();
         let results = run_single_variant_fit_cv(&variant_plan, &mut ctx)
             .map_err(|error| error_in_variant(error, variant, &variant_plan, models));
-        let Some(results) = comparison.record(results, clock, variant, &variant_plan, models)?
+        let Some(mut results) =
+            comparison.record(results, clock, variant, &variant_plan, models)?
         else {
             continue;
         };
@@ -2048,6 +2121,13 @@ where
         if let Some(policy) = &ctx.target_domain_policy {
             crate::target_domain::validate_candidate_domains(&variant_validation_reports, policy)?;
         }
+        measured.push(ctx.measured(
+            &variant_plan,
+            &mut results,
+            selection_metric,
+            &variant.variant_id,
+            variant_label,
+        ));
         if let Some(fits) = retained.as_deref_mut() {
             fits.consider(candidate.as_ref(), selection_metric, ctx, results)?;
         }
@@ -2098,6 +2178,7 @@ where
             selected_variant_id,
             validation_reports: variant_validation_reports,
             variant_validation_predictions,
+            measured,
             failed,
             variant_records,
         },

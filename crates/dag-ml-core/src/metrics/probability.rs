@@ -103,4 +103,22 @@ mod tests {
         let expected = (1.0 + 2.0 * (2.0 / 4.0) + 2.0 / 3.0) / 4.0;
         assert!((auc - expected).abs() < 1e-15, "{auc}");
     }
+
+    /// The same rows with scikit-learn: `roc_auc_score` of each class with rows, weighted.
+    #[test]
+    fn a_class_without_rows_has_no_part_in_the_auc() {
+        let rows = [
+            ([0.8, 0.1, 0.1], 3.0),
+            ([0.7, 0.2, 0.1], 3.0),
+            ([0.1, 0.8, 0.1], 7.0),
+            ([0.48, 0.42, 0.1], 7.0),
+        ];
+        let pairs = rows.iter().map(|(row, label)| (row.as_slice(), *label));
+        let pairs = pairs.collect::<Vec<_>>();
+        let auc = |rows| probability_score("roc_auc", &[3.0, 7.0, 10.0], rows);
+        assert_eq!(auc(&pairs), Some(1.0));
+        // Each of the two classes wins 3 of its 4 pairs.
+        let wrong = [pairs[0], (pairs[1].0, 7.0), pairs[2], (pairs[3].0, 3.0)];
+        assert_eq!(auc(&wrong), Some(0.75));
+    }
 }

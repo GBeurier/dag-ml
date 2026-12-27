@@ -52,7 +52,7 @@ fn a_key_without_effect_is_accepted() {
         ),
         // These two options do not change a fit.
         (
-            json!([{"model": "Ridge", "refit_params": {"verbose": 1, "use_all_partitions": true}}]),
+            json!([{"model": "Ridge", "refit_params": {"use_all_partitions": true}}]),
             json!([ridge]),
         ),
         // nirs4all 1.10.0 ignores a key beside `class`, unlike a key beside `model`.
@@ -92,7 +92,7 @@ fn a_key_without_effect_is_accepted() {
             json!([{"branch": [["SNV"], ["MSC"]]}, {"merge": "features"}, ridge]),
         ),
         (
-            json!([models, {"merge": "predictions", "id": "merge:unused", "on_missing": "drop"}, ridge]),
+            json!([models, {"merge": "predictions", "id": "merge:unused"}, ridge]),
             json!([models, {"merge": "predictions"}, ridge]),
         ),
         (
@@ -101,6 +101,19 @@ fn a_key_without_effect_is_accepted() {
         ),
     ] {
         assert_eq!(canonical(recipe.clone()), canonical(same), "{recipe}");
+    }
+}
+
+/// The final model learns from every training row, so an option that asks for fewer is not ignored.
+#[test]
+fn a_final_model_on_some_partitions_is_refused() {
+    for all in [json!(false), json!(1), json!(null)] {
+        let step = json!({"model": "Ridge", "refit_params": {"use_all_partitions": all}});
+        let error = parse(json!([step])).unwrap_err().to_string();
+        assert!(
+            error.contains("`use_all_partitions` is true or absent"),
+            "{error}"
+        );
     }
 }
 
@@ -1159,6 +1172,64 @@ fn a_merge_without_a_branch_or_of_an_unknown_mode_is_refused() {
     );
     let typo = refused(json!([{"branch": [["SNV"], ["MSC"]]}, {"merge": "faetures"}, "Ridge"]));
     assert!(typo.contains("merge mode `faetures`"), "{typo}");
+}
+
+#[test]
+fn a_merge_reads_the_named_branches_and_refuses_a_choice_that_it_cannot_make() {
+    let features = |merge: serde_json::Value| {
+        let steps = json!([{"branch": [["SNV"], ["MSC"], ["Detrend"]]}, {"merge": merge}, {"model": "Lasso"}]);
+        let compiled = compile(steps);
+        let joins = |node: &&NodeSpec| node.kind == NodeKind::FeatureJoin;
+        let join = compiled.graph.nodes.iter().find(joins).unwrap();
+        let ports = join.ports.inputs.iter().map(|port| port.name.clone());
+        ports.collect::<Vec<_>>()
+    };
+    let named = features(json!({"features": {"branches": [2, 1]}}));
+    assert_eq!(named, ["branch_2_x", "branch_1_x"]);
+    let every = ["branch_0_x", "branch_1_x", "branch_2_x"];
+    for all in [json!({"features": true}), json!({"features": "all"})] {
+        assert_eq!(features(all), every);
+    }
+
+    let models =
+        json!({"branch": [[{"model": "PLSRegression"}, {"model": "SVR"}], [{"model": "Ridge"}]]});
+    let stack = |merge: serde_json::Value| json!([models, {"merge": merge}, {"model": "Lasso"}]);
+    let select = |select: serde_json::Value| json!({"predictions": [{"branch": 0, "select": select, "metric": "rmse"}]});
+    assert_eq!(
+        compile(stack(json!({"predictions": true}))),
+        compile(stack(json!({"predictions": "all"})))
+    );
+    for (merge, expected) in [
+        (json!(123), "must be a mode, true or a mapping"),
+        (json!({"predictions": []}), "a non-empty list of branches"),
+        (
+            json!({"features": "all", "output_as": "table"}),
+            "output_as `table`",
+        ),
+        (
+            json!({"features": "all", "on_missing": "invalid"}),
+            "write `error`, `warn` or `skip`",
+        ),
+        (select(json!("worst")), "unsupported select mode `worst`"),
+        (select(json!({"top": 1})), "supports only `top_k`"),
+        (
+            select(json!({"top_k": "1"})),
+            "top_k must be a positive integer",
+        ),
+        (
+            select(json!({"top_k": -1})),
+            "top_k must be a positive integer",
+        ),
+        (select(json!({"top_k": 0})), "top_k must be positive"),
+        (select(json!([1])), "1 is no model before this merge"),
+    ] {
+        let compiled =
+            parse(stack(merge)).and_then(|spec| compile_pipeline_dsl_with_generation(&spec));
+        let error = compiled.unwrap_err().to_string();
+        assert!(error.contains(expected), "{expected}: {error}");
+    }
+    let nothing = compile_error(json!([{"concat_transform": []}, {"model": "Ridge"}]));
+    assert!(nothing.contains("has no branches"), "{nothing}");
 }
 
 #[test]

@@ -38,14 +38,20 @@ impl PhaseScope {
     /// Name the fold in the failure of an operator, or stop outside cross-validation.
     fn operator_error(&self, error: DagMlError) -> DagMlError {
         match (error, &self.fold_id) {
-            (DagMlError::OperatorFailure { message, summary }, Some(fold))
-                if self.phase == Phase::FitCv =>
-            {
+            (
+                DagMlError::OperatorFailure {
+                    message,
+                    summary,
+                    pruned,
+                },
+                Some(fold),
+            ) if self.phase == Phase::FitCv => {
                 let (error, fold) = (summary.trim_end_matches('.'), fold.as_str());
                 let fold = fold.trim_start_matches("fold").trim_start_matches(':');
                 DagMlError::OperatorFailure {
                     message,
                     summary: format!("{error}, fold {fold}"),
+                    pruned,
                 }
             }
             (error, _) => error.outside_cross_validation(),

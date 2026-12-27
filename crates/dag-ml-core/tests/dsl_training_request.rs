@@ -1485,6 +1485,11 @@ fn the_charts_of_a_recipe_leave_its_training() {
         panic!("one chart")
     };
     assert!(chart.include_excluded && chart.highlight_excluded);
+    // The targets do not change with the columns, so this chart can stand after them.
+    let after =
+        json!([{"exclude": "toy:tall"}, "toy:scale", {"y_chart": {"highlight_excluded": true}}]);
+    let charts = recipe(&after.to_string(), r#""seed":null"#).charts();
+    assert!(charts.unwrap()[0].highlight_excluded);
 }
 
 /// The nodes that each chart shows, for each pipeline, with the short names of a sweep.
@@ -1572,7 +1577,31 @@ fn the_host_replaces_the_step_of_a_transfer() {
     let written = read(json!([split, "toy:scale", {"y_processing": "toy:cut"}, step, ridge]));
     let found = written.host_needs().unwrap().transfer.unwrap();
     assert_eq!(found.options, json!({"top_k": 2}));
-    assert_eq!(found.before, [json!("toy:scale")]);
+    assert_eq!(found.views, [[json!("toy:scale")]]);
+    let views = |action: &str| {
+        let more = json!({"feature_augmentation": ["toy:a", ["toy:b", "toy:c"]], "action": action});
+        let steps = json!(["toy:scale", more, more, "toy:cut", step, ridge]);
+        json!(read(steps).host_needs().unwrap().transfer.unwrap().views)
+    };
+    let view = |steps: &[&str]| {
+        let nested = |name: &&str| match *name {
+            "b" => json!(["toy:b", "toy:c"]),
+            name => json!(format!("toy:{name}")),
+        };
+        let steps = steps.iter().map(nested);
+        steps.chain([json!("toy:cut")]).collect::<Vec<_>>()
+    };
+    let (raw, a, b) = (
+        view(&["scale"]),
+        view(&["scale", "a"]),
+        view(&["scale", "b"]),
+    );
+    let twice = [["a", "a"], ["b", "a"], ["a", "b"], ["b", "b"]];
+    let twice = twice.map(|[one, two]| view(&["scale", one, two]));
+    let [aa, ba, ab, bb] = &twice;
+    assert_eq!(views("extend"), json!([raw, a, b]));
+    assert_eq!(views("replace"), json!(twice));
+    assert_eq!(views("add"), json!([raw, a, b, a, aa, ba, b, ab, bb]));
     let chosen = [json!({"_or_": [["toy:scale"], []]})];
     let left = json!(written.with_transfer_steps(&chosen).unwrap().dsl);
     let expected = json!([split, "toy:scale", {"y_processing": "toy:cut"}, chosen[0], ridge]);
@@ -1591,6 +1620,10 @@ fn the_host_replaces_the_step_of_a_transfer() {
         ),
         (
             json!([{"exclude": "toy:outliers"}, step, ridge]),
+            "after plain steps only",
+        ),
+        (
+            json!([{"feature_augmentation": [{"_or_": ["toy:a", "toy:b"]}]}, step, ridge]),
             "after plain steps only",
         ),
     ] {
@@ -1995,6 +2028,10 @@ fn each_written_model_has_a_refit_of_its_best_variant() {
     let mut expected = BTreeSet::from_iter(order[..3].iter().copied());
     expected.extend([best(&scores, &[0, 2, 3]), 1]);
     assert_eq!(chosen, expected);
+    // A choice of one model or two before another model: each of the three has its fit.
+    let moved =
+        json!([{"_or_": [[ridge(0, 0.5)], [ridge(0, 0.5), ridge(0, 30.0)]]}, ridge(1, 0.5)]);
+    assert_eq!(refitted(moved, 1).0, BTreeSet::from([0, 1, 2]));
     // A model in each branch, and one model with choices.
     let branch = json!([{"branch": [["toy:scale", ridge(1, 0.5)], [ridge(0, 0.5)]]}]);
     assert_eq!(refitted(branch, 1).0, BTreeSet::from([0, 1]));
@@ -2618,6 +2655,166 @@ fn the_choices_of_a_branch_leave_the_models_of_the_others_as_they_are() {
     }
 }
 
+/// The parameter `opt` or the value of alpha of each candidate.
+fn candidates(steps: Value) -> Vec<Value> {
+    let request = compile_sites(&steps.to_string(), &facts()).unwrap();
+    let models = request.graph.nodes.iter();
+    let models = models.filter(|node| node.kind == NodeKind::Model);
+    let read = |node: &NodeSpec| {
+        node.params
+            .get("opt")
+            .unwrap_or(&node.params["alpha"])
+            .clone()
+    };
+    models.map(read).collect()
+}
+
+fn model_of(alpha: f64) -> Value {
+    json!({"model": {"class": "toy:ridge", "params": {"feature": 0, "alpha": alpha}}})
+}
+
+#[test]
+fn a_choice_that_moves_a_model_does_not_make_it_a_second_candidate() {
+    let (a, b, c) = (model_of(1.0), model_of(2.0), model_of(3.0));
+    let choice = json!({"_or_": [[a], [a, b]]});
+    let branches = json!([{"branch": {"p": [choice], "q": [c]}}]);
+    assert_eq!(candidates(branches), [1.0, 3.0, 2.0]);
+    assert_eq!(candidates(json!([choice, c])), [1.0, 3.0, 2.0]);
+    // Two models that the recipe writes are two, also when they are equal.
+    let equal = json!([{"branch": {"p": [{"_or_": [[a], [a, a]]}], "q": [a]}}]);
+    assert_eq!(candidates(equal), [1.0, 1.0, 1.0]);
+}
+
+#[test]
+fn a_choice_between_folds_is_refused_with_several_models_too() {
+    let folds = |count: usize| json!({"split": "kfold", "n_splits": count});
+    let split = json!({"_or_": [folds(2), folds(4)]});
+    for models in [vec![model_of(1.0)], vec![model_of(1.0), model_of(2.0)]] {
+        let steps = [vec![split.clone()], models].concat();
+        let refused = compile_sites(&json!(steps).to_string(), &facts()).unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("the choices give different folds"),
+            "{refused}"
+        );
+    }
+}
+
+/// The ids of the nodes are not values: a parameter with the text of one stays as written.
+#[test]
+fn a_parameter_that_looks_like_the_id_of_a_node_is_a_value() {
+    for text in ["model:compat.0", "compat.0", "other"] {
+        let opt = json!([text, {"node": 0}]);
+        let model = json!({"model": {"class": "toy:ridge", "params":
+            {"feature": 0, "alpha": 1.0, "opt": {"_or_": opt}}}});
+        assert_eq!(
+            candidates(json!([model])),
+            [json!(text), json!({"node": 0})]
+        );
+        let found = candidates(json!([model, model_of(2.0)]));
+        assert_eq!(found, [json!(text), json!(2.0), json!({"node": 0})]);
+    }
+}
+
+/// The names and the classes are those of the models of each pipeline, however they are written.
+#[test]
+fn a_stack_chooses_its_models_by_name_and_by_class() {
+    let named = |name: &str, model: Value| json!({"name": name, "model": model});
+    let line = |alpha: f64| model_of(alpha)["model"].clone();
+    let stack = |name: &str| named(name, json!("toy:stack_mean"));
+    let read = |before: Vec<Value>, select: Value| {
+        let merge = json!({"merge": {"predictions": [{"select": select}]}});
+        let steps = json!([before, vec![merge, stack("last")]].concat());
+        compile_sites(&steps.to_string(), &facts()).map(|request| {
+            let name = |id: &NodeId| {
+                let node = request.graph.nodes.iter().find(|node| node.id == *id);
+                node.unwrap().metadata["dsl_name"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            };
+            let last = request
+                .graph
+                .nodes
+                .iter()
+                .find(|node| node.metadata.get("dsl_name") == Some(&json!("last")));
+            let last = &last.unwrap().id;
+            let edges = request
+                .graph
+                .edges
+                .iter()
+                .filter(|edge| edge.target.node_id == *last && edge.contract.requires_oof);
+            edges
+                .map(|edge| name(&edge.source.node_id))
+                .collect::<Vec<_>>()
+        })
+    };
+    let models = vec![
+        named("a", line(1.0)),
+        named("b", line(2.0)),
+        named("m", json!("toy:stack_mean")),
+    ];
+    let every = json!({"previous": {}});
+    assert_eq!(
+        read(models.clone(), every.clone()).unwrap(),
+        ["a", "b", "m"]
+    );
+    let some = json!({"names": ["b", "x"], "strict": false});
+    assert_eq!(read(models.clone(), some).unwrap(), ["b"]);
+    for class in ["ridge", "Ridge"] {
+        let others = json!({"previous": {"exclude_classes": [class]}});
+        assert_eq!(read(models.clone(), others).unwrap(), ["m"]);
+    }
+    // A second level reads the first one, and its models again.
+    let merge = json!({"merge": "predictions"});
+    let two = [models.clone(), vec![merge, stack("first")]].concat();
+    assert_eq!(
+        read(two.clone(), every.clone()).unwrap(),
+        ["a", "b", "m", "first"]
+    );
+    let apart = json!({"previous": {"stacks": false}});
+    assert_eq!(read(two.clone(), apart).unwrap(), ["a", "b", "m"]);
+    assert_eq!(read(two, json!("all")).unwrap(), ["first"]);
+    // After a branch, the models of the branch.
+    let branch = json!({"branch": {"p": [models[1]], "q": [models[2]]}});
+    assert_eq!(
+        read(vec![models[0].clone(), branch], every).unwrap(),
+        ["b", "m"]
+    );
+    for (select, word) in [
+        (
+            json!({"names": ["x"], "strict": true}),
+            "is no model before this merge",
+        ),
+        (
+            json!({"names": ["x"], "strict": false}),
+            "reads no model before the merge",
+        ),
+        (json!({"previous": {"classes": []}}), "exclude_classes"),
+        (json!({"names": ["a"], "loose": true}), "loose"),
+    ] {
+        let refused = read(models.clone(), select).unwrap_err().to_string();
+        assert!(refused.contains(word), "{refused}");
+    }
+}
+
+/// The branch that a merge names is a value, and its choices are no steps.
+#[test]
+fn a_merge_can_choose_its_branch() {
+    let run = |branch: Value| {
+        let other = json!({"class": "toy:ridge", "params": {"feature": 1, "alpha": 2.0}});
+        let branches = json!({"branch": {"p": [model_of(1.0)], "q": [{"model": other}]}});
+        let merge = json!({"merge": {"predictions": [{"branch": branch}]}});
+        let steps = json!([branches, merge, {"model": "toy:stack_mean"}]);
+        train(compile(&steps.to_string()).unwrap(), &facts())
+    };
+    let both = run(json!({"_or_": ["p", "q"]}));
+    for (ordinal, name) in ["p", "q"].into_iter().enumerate() {
+        assert_same_oof(&both.oof(ordinal), &run(json!(name)).oof(0));
+    }
+}
+
 /// Branches with one line on `feature` each and a final line on the predictions of
 /// one branch, by hand.
 struct StackByHand<'a> {
@@ -3157,6 +3354,8 @@ fn a_stack_reads_the_models_that_its_merge_chooses() {
     // More models than the branch has.
     let request = compile(&dsl(json!([{"branch": "b", "select": {"top_k": 9}}]), 0)).unwrap();
     assert!(notices(&request)[0].contains("the branch has fewer models: all are read"));
+    let none = compile(&dsl(json!([{"branch": "b", "select": []}]), 0)).unwrap_err();
+    assert!(none.to_string().contains("reads no model"), "{none}");
 
     // Folds that would separate the rows of one sample.
     let split = r#"[{"split": "toy:blocks", "params": {"block": 2}, "ignore_repetition": true}, {"model": "toy:ridge"}]"#;
@@ -5002,7 +5201,11 @@ fn a_sample_augmentation_refuses_what_it_does_not_do() {
             "give only one of `target_size`, `max_factor`, `ref_percentage`",
         ),
         (step(r#", "balance": 3"#), "`balance`: invalid type"),
-        (step(r#", "balance": "y", "bins": 1"#), "`bins` must be at least 2, got 1"),
+        (step(r#", "balance": "y", "bins": 1"#), "`bins` must be from 2 to 1000, got 1"),
+        (
+            step(r#", "balance": "y", "bins": 1001"#),
+            "`bins` must be from 2 to 1000, got 1001",
+        ),
         (
             step(r#", "balance": "y", "binning_strategy": "kmeans""#),
             "`binning_strategy` must be `equal_width` or `quantile`, got \"kmeans\"",
@@ -6749,6 +6952,26 @@ const MODELS: &str = r#"[
 ]"#;
 
 #[test]
+fn the_words_of_a_search_are_read_in_any_case_and_with_spaces() {
+    let read = |engine: &str, direction: &str, sampler: &str, pruner: &str| {
+        let fields = serde_json::json!({"engine": engine, "direction": direction,
+            "sampler": sampler, "pruner": pruner, "space": {"model.alpha": [0.1, 2.0]}});
+        serde_json::from_value::<DslTuningOptions>(fields)
+    };
+    let written = read(" N4M ", "MINIMIZE", " RANDOM ", " HyperBand ").unwrap();
+    assert_eq!(
+        written,
+        read("n4m", "minimize", "random", "hyperband").unwrap()
+    );
+    let (sampler, pruner) = written.optimizer().unwrap();
+    assert_eq!(
+        (sampler, pruner),
+        (HpoSampler::Random, HpoPruner::Hyperband)
+    );
+    assert!(read("n4 m", "minimize", "random", "none").is_err());
+}
+
+#[test]
 fn binary_is_the_ternary_sampler_of_methods() {
     let sampler = |text: &str| {
         let options = serde_json::from_str::<DslTuningOptions>(text).unwrap();
@@ -6865,6 +7088,10 @@ fn a_tuning_that_cannot_run_is_refused_at_the_recipe() {
         (
             &format!(r#""force_params":{{"model.alpha":7.0}},{space}"#),
             "key `model.alpha`: 7.0 is not one of the choices",
+        ),
+        (
+            &format!(r#""force_params":{{"model.beta":0.1}},{space}"#),
+            "key `model.beta`: this parameter is not searched",
         ),
         (
             r#""space":{"model.alpha":{"type":"float","low":0.0,"high":1.0,"when":{"model.feature":2}},"model.feature":[0,1]}"#,
@@ -7360,6 +7587,73 @@ fn try_finetune(
     try_train_with(request, facts, changed, Some(&optimizer))
 }
 
+type Shelf = Arc<Mutex<BTreeMap<String, HostHpoCheckpoint>>>;
+
+/// Keeps the trials of each scope on a shelf.
+struct KeepingHost(Vec<f64>, Shelf);
+
+struct KeptScope(String, Shelf);
+
+impl HostHpoProgress for KeptScope {
+    fn checkpoint(&mut self, trials: &HostHpoCheckpoint, _: HostHpoSearchStatus) -> Result<bool> {
+        let mut shelf = self.1.lock().unwrap();
+        shelf.insert(self.0.clone(), trials.clone());
+        Ok(true)
+    }
+}
+
+impl ScopeHost for KeepingHost {
+    fn optimizer(
+        &self,
+        _: &DslTuningOptions,
+        _: &ExecutionPlan,
+        _: &NodeId,
+    ) -> Result<Box<dyn HostHpoProposalSource>> {
+        Ok(Box::new(Alphas {
+            trials: self.0.clone(),
+            prune_above: f64::INFINITY,
+        }))
+    }
+
+    fn trials(&self, scope: &str) -> Result<Option<KeptTrials>> {
+        Ok(Some(KeptTrials {
+            finished: self.1.lock().unwrap().get(scope).cloned(),
+            progress: Box::new(KeptScope(scope.into(), self.1.clone())),
+        }))
+    }
+}
+
+#[test]
+fn the_searches_of_the_folds_go_on_with_more_trials() {
+    let facts = three_folds();
+    let run = |alphas: &[f64], shelf: &Shelf| {
+        let search =
+            json!({"n_trials": alphas.len(), "model_params": {"alpha": [0.05, 2.0, 40.0]}});
+        let steps = scaled_ridge(&format!(r#""finetune_params": {search}"#));
+        let written = recipe(&steps, r#""seed":null"#);
+        let request = compile_search(&written, &facts).unwrap();
+        let host = KeepingHost(alphas.to_vec(), shelf.clone());
+        try_train_with(request, &facts, &[], Some(&host)).unwrap()
+    };
+    let alphas = [40.0, 0.05, 2.0];
+    let shelf = Shelf::default();
+    run(&alphas[..2], &shelf);
+    assert_eq!(shelf.lock().unwrap().len(), 4);
+    let (resumed, whole) = (run(&alphas, &shelf), run(&alphas, &Shelf::default()));
+    let known = |run: &Run| {
+        let searches = run.outcome.fold_searches.iter();
+        let trials = searches.flat_map(|search| &search.trials);
+        trials
+            .map(|one| (one.params.clone(), one.score))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(known(&resumed), known(&whole));
+    // Two trials of each search are those of the shelf.
+    let trials = resumed.outcome.fold_searches.iter();
+    let trials = trials.flat_map(|search| &search.trials);
+    assert_eq!(trials.filter(|one| one.elapsed_ns.is_some()).count(), 4);
+}
+
 /// The other folds, without the rows outside the training rows of fold `outer`.
 fn other_folds(folds: &Folds, outer: usize) -> Folds {
     let inside = |rows: &[SampleId]| {
@@ -7828,6 +8122,15 @@ fn a_search_in_each_fold_that_cannot_run_is_refused_before_any_fit() {
         (
             format!(r#""engine": "n4m", "train_params": {{"alpha": [1.0]}}, {space}"#),
             "`alpha` is in `model_params` and in `train_params`",
+        ),
+        (
+            r#""model_params": {"solver": {"tol": [1.0]}, "solver__tol": [2.0]}"#.into(),
+            "`solver__tol` is written twice, inside its object and alone",
+        ),
+        (
+            r#""model_params": {"solver__tol": 1.0, "alpha": [1.0], "solver": {"tol": [2.0]}}"#
+                .into(),
+            "`solver__tol` is written twice, inside its object and alone",
         ),
         (
             format!(r#""engine": "n4m", "train_params": {{"epochs": 3}}, {space}"#),
@@ -8512,6 +8815,16 @@ fn read_search(options: &str) -> Value {
         .clone()
 }
 
+/// As four choices, a trial would get the text `float`.
+#[test]
+fn a_range_with_another_item_is_refused() {
+    let step = json!({"model": "toy:ridge",
+        "finetune_params": {"model_params": {"alpha": ["float", 0.1, 1.0, "log"]}}});
+    let asked = recipe(&json!([step]).to_string(), r#""seed":null"#);
+    let error = compile_search(&asked, &facts()).unwrap_err().to_string();
+    assert!(error.contains("a range has two numbers"), "{error}");
+}
+
 #[test]
 fn the_forms_of_the_searched_values_have_one_meaning() {
     let space = |values: &str| {
@@ -8531,6 +8844,10 @@ fn the_forms_of_the_searched_values_have_one_meaning() {
     assert_eq!(
         space(r#"["int", 1, 4]"#),
         json!({"type": "int", "low": 1, "high": 4, "log": false})
+    );
+    assert_eq!(
+        space(r#"["int", 1, 7, 2]"#),
+        json!({"type": "int", "low": 1, "high": 7, "step": 2, "log": false})
     );
     // Two or three values without a type are values.
     assert_eq!(space("[1, 4]"), json!([1, 4]));
@@ -8847,7 +9164,7 @@ fn a_refit_on_a_part_of_the_rows_is_refused() {
     compile(true).unwrap();
     let refused = compile(false).unwrap_err().to_string();
     assert!(
-        refused.contains("no parameter `use_all_partitions`"),
+        refused.contains("`use_all_partitions` is true or absent"),
         "{refused}"
     );
 }

@@ -16,7 +16,7 @@ use crate::training::PredictionKind;
 
 /// Node metadata key of a model whose parameters are searched in each scope.
 /// The graph signs it. A pipeline that is lowered has the place of the search there.
-pub(super) const FINETUNE_METADATA_KEY: &str = "dsl_finetune_params";
+pub(crate) const FINETUNE_METADATA_KEY: &str = "dsl_finetune_params";
 const KEY: &str = "finetune_params";
 const OWN_FOLDS: &str = "the search uses the folds of the recipe; remove `inner_cv`";
 
@@ -52,6 +52,18 @@ pub enum DslFinetuneApproach {
     Single,
 }
 
+/// The options that this search has in common with `tuning`.
+pub(super) const SEARCH_KEYS: [&str; 9] = [
+    "engine",
+    "sampler",
+    "pruner",
+    "seed",
+    "metric",
+    "direction",
+    "n_trials",
+    "phases",
+    "force_params",
+];
 /// The seed of the held out rows of a search without a seed.
 const HOLDOUT_SEED: u32 = 42;
 /// The keys of an object that describes values. Another object holds parameters.
@@ -88,33 +100,37 @@ fn at_step(path: &str) -> impl Fn(DagMlError) -> DagMlError + '_ {
 }
 
 /// Sort `params` into the searched ones and those with one value. The parameters
-/// inside another are written `<outer>__<inner>`.
+/// inside another are written `<outer>__<inner>`. The error is the name of one written twice.
 fn sort_params(
     prefix: &str,
     params: serde_json::Map<String, serde_json::Value>,
     space: &mut serde_json::Map<String, serde_json::Value>,
     fixed: &mut BTreeMap<String, serde_json::Value>,
-) {
+) -> std::result::Result<(), String> {
     for (name, value) in params {
         let name = format!("{prefix}{name}");
+        let path = format!("{MODEL_PATH_PREFIX}{name}");
+        // A dictionary whose keys are not names, such as weights by class number, and a number
+        // that JSON does not have.
+        let one = value.get("dict").is_some_and(serde_json::Value::is_array)
+            || value.get("float").is_some_and(serde_json::Value::is_string);
+        let nested = |inner: &serde_json::Map<_, _>| {
+            !one && !VALUE_KEYS.iter().any(|key| inner.contains_key(*key))
+        };
         match value {
-            // A dictionary whose keys are not names, such as weights by class number.
-            value if value.get("dict").is_some_and(serde_json::Value::is_array) => {
-                fixed.insert(name, value);
+            serde_json::Value::Object(inner) if nested(&inner) => {
+                sort_params(&format!("{name}__"), inner, space, fixed)?;
             }
-            serde_json::Value::Object(inner)
-                if !VALUE_KEYS.iter().any(|key| inner.contains_key(*key)) =>
-            {
-                sort_params(&format!("{name}__"), inner, space, fixed);
-            }
-            value if value.is_array() || value.is_object() => {
-                space.insert(format!("{MODEL_PATH_PREFIX}{name}"), value);
+            _ if space.contains_key(&path) || fixed.contains_key(&name) => return Err(name),
+            value if !one && (value.is_array() || value.is_object()) => {
+                space.insert(path, value);
             }
             value => {
                 fixed.insert(name, value);
             }
         }
     }
+    Ok(())
 }
 
 impl DslFinetuneOptions {
@@ -179,14 +195,18 @@ impl DslFinetuneOptions {
         };
         let (model_params, train_params) = (params("model_params")?, params("train_params")?);
         let (mut space, mut fixed) = (serde_json::Map::new(), BTreeMap::new());
-        sort_params("", model_params, &mut space, &mut fixed);
+        let twice = |name: String| {
+            let detail = format!("`{name}` is written twice, inside its object and alone");
+            refuse_finetune(path, detail)
+        };
+        sort_params("", model_params, &mut space, &mut fixed).map_err(twice)?;
         // The winner keeps the searched training parameters. The others serve the trials.
         let (mut searched, mut trial_params) = (serde_json::Map::new(), BTreeMap::new());
         let (whole, train_params) = train_params.into_iter().partition(|(_, value)| {
             let keys = value.as_object();
             keys.is_some_and(|keys| !VALUE_KEYS.iter().any(|key| keys.contains_key(*key)))
         });
-        sort_params("", train_params, &mut searched, &mut trial_params);
+        sort_params("", train_params, &mut searched, &mut trial_params).map_err(twice)?;
         // The model gets a dictionary as the recipe writes it.
         trial_params.extend::<serde_json::Map<_, _>>(whole);
         let names = searched.keys().map(|path| searched_name(path).to_string());
@@ -202,31 +222,22 @@ impl DslFinetuneOptions {
         if space.is_empty() {
             return refuse("write the searched parameters in `model_params`".into());
         }
-        // Text on the screen changes no number.
+        // Text on the screen of the search. That of a fit is in `train_params`.
         fields.remove("verbose");
-        trial_params.remove("verbose");
         if let Some(serde_json::Value::Object(forced)) = fields.get_mut("force_params") {
             let forced_params = std::mem::take(forced).into_iter();
             *forced = forced_params
                 .map(|(name, value)| (format!("{MODEL_PATH_PREFIX}{name}"), value))
                 .collect();
         }
-        let known = [
-            "engine",
-            "sampler",
-            "pruner",
-            "seed",
-            "metric",
-            "direction",
-            "n_trials",
-            "phases",
-            "force_params",
-        ];
-        if let Some(key) = fields.keys().find(|key| !known.contains(&key.as_str())) {
+        if let Some(key) = fields
+            .keys()
+            .find(|key| !SEARCH_KEYS.contains(&key.as_str()))
+        {
             let detail = match key.as_str() {
                 "sample" => "write `sampler`",
                 "n_jobs" => "write `n_jobs` in the options of the run; its workers share the folds, and the trials of a search follow each other",
-                "storage" | "study_name" => "remove it; the result and the workspace keep the trials of each search",
+                "storage" | "study_name" | "resume" => "the host keeps the trials, and takes this option out of the recipe",
                 _ => "is not available here",
             };
             return Err(unsupported(path, KEY, format!("`{key}`: {detail}")));

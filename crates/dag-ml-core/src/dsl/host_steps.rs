@@ -108,8 +108,53 @@ impl DslExcludeStep {
 pub struct DslTransferStep {
     /// The options of the recipe. Null when it has none.
     pub options: serde_json::Value,
-    /// The steps on the features before it, which the compared rows go through.
-    pub before: Vec<serde_json::Value>,
+    /// The steps on the features before it, which the compared rows go through: a list for each
+    /// view that `feature_augmentation` made, or only one. The next steps change each view alone.
+    pub views: Vec<Vec<serde_json::Value>>,
+}
+
+/// The steps of each view after these steps, or the first step that is not a plain one.
+fn views(
+    steps: Vec<&serde_json::Value>,
+) -> std::result::Result<Vec<Vec<serde_json::Value>>, &serde_json::Value> {
+    let plain =
+        |step: &serde_json::Value| step.is_string() || step.is_array() || step["class"].is_string();
+    let none = |step: &&serde_json::Value| step.is_null() || **step == serde_json::json!([]);
+    let mut views = vec![Vec::new()];
+    for step in steps {
+        let Some(operators) = step.get("feature_augmentation") else {
+            if !plain(step) {
+                return Err(step);
+            }
+            views.iter_mut().for_each(|view| view.push(step.clone()));
+            continue;
+        };
+        let operators = operators
+            .as_array()
+            .map_or(vec![operators], |list| list.iter().collect());
+        if operators.iter().any(|one| !none(one) && !plain(one)) {
+            return Err(step);
+        }
+        let parents = if step["action"] == "extend" {
+            1
+        } else {
+            views.len()
+        };
+        let mut made: Vec<Vec<_>> = Vec::new();
+        for operator in operators.iter().filter(|one| !none(one)) {
+            for view in &views[..parents] {
+                let view = [view.as_slice(), &[(*operator).clone()]].concat();
+                if step["action"] != "extend" || !views.contains(&view) && !made.contains(&view) {
+                    made.push(view);
+                }
+            }
+        }
+        if step["action"] == "replace" && !operators.iter().any(none) {
+            views.clear();
+        }
+        views.extend(made);
+    }
+    Ok(views)
 }
 
 /// Whether `key` is written somewhere in `value`.
@@ -143,16 +188,13 @@ fn transfer_step(steps: &[serde_json::Value]) -> Result<Option<(usize, DslTransf
             .any(|key| step.get(key).is_some());
         !step.is_null() && !other && chart_word(step).is_none()
     });
-    let before = on_features.cloned().collect::<Vec<_>>();
-    let plain =
-        |step: &serde_json::Value| step.is_string() || step.is_array() || step["class"].is_string();
-    if let Some(step) = before.iter().find(|step| !plain(step)) {
+    let views = views(on_features.collect()).map_err(|step| {
         let detail =
             format!("it compares its candidates after plain steps only; write it before {step}");
-        return Err(refuse(detail));
-    }
+        refuse(detail)
+    })?;
     let options = options.clone();
-    Ok(Some((place, DslTransferStep { options, before })))
+    Ok(Some((place, DslTransferStep { options, views })))
 }
 
 /// The values of `key`, wherever a generator put them.

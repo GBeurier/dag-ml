@@ -7,18 +7,18 @@
 
 use super::declared_validation::folds_under_a_splitter;
 use super::finetune::{admit_searches, attach, refuse_unsearchable_folds, search_of};
-use super::group_choices::{choose_in_each_group, many_variants};
-use super::source_chains::{is_of_one_source, own_source, steps_without_names, SourceChains};
+use super::group_choices::{choose_in_each_group, keep_branch_steps_together, many_variants};
+use super::source_chains::{own_source, SourceChains};
 use super::source_presence::{mark_models_of_sources, sign_presence};
 use super::split_groups::{
     GroupValues, GROUP_KEYS, GROUP_VALUES_PARAM, GROUP_VALUE_KEYS, IGNORE_REPETITION,
 };
 use super::split_steps::{steps_before, write_split_steps};
 use super::training_finals::split_finals;
-use super::training_params::apply_train_params;
+use super::training_params::{apply_train_params, take_verbose, VERBOSE};
 use super::training_stack::{StackLowering, SAMPLE_CLASSES};
 use super::tuning_names::with_score_rows;
-use super::written_steps::{mark_pipeline, remove_marks};
+use super::written_steps::{mark_pipeline, remove_marks, text_without_names};
 use super::*;
 use crate::fold_rules::{bind_fold_rule, seed_fold_rule, FOLD_RULES};
 
@@ -288,9 +288,11 @@ impl DslTrainingRecipe {
 
     fn template(&self) -> Result<OrderedTemplate> {
         let options = &self.generation;
+        let mut template = self.dsl.clone();
+        keep_branch_steps_together(&mut template);
         OrderedTemplate::compile_recipe(TemplateSpec {
             profile: options.profile.clone(),
-            template: self.dsl.clone(),
+            template,
             constraint_key: None,
             seed: options.seed,
             entropy: options.entropy.unwrap_or(1),
@@ -310,6 +312,39 @@ impl TrainingDataFacts {
         crate::canonical::parse_typed_json(json)
             .map_err(|error| DagMlError::CampaignValidation(error.to_string()))?;
         Ok(serde_json::from_str(json)?)
+    }
+
+    /// The facts of these sources without a dataset.
+    pub(super) fn without_rows(sources: &[String], task: TrainingTask) -> Self {
+        let joined_sources = if sources.len() > 1 { sources } else { &[] };
+        Self {
+            envelope: ExternalDataPlanEnvelope {
+                schema_version: 1,
+                schema_fingerprint: String::new(),
+                plan_fingerprint: String::new(),
+                relation_fingerprint: None,
+                data_content_fingerprint: None,
+                target_content_fingerprint: None,
+                coordinator_relations: Some(SampleRelationSet::default()),
+                predict_cohort: None,
+            },
+            relations: SampleRelationSet::default(),
+            feature_set_id: "columns".into(),
+            source_ids: sources.to_vec(),
+            joined_sources: joined_sources.to_vec(),
+            presence_columns: false,
+            absent_samples: BTreeMap::new(),
+            copied_rows: false,
+            repetition_step: None,
+            applied_steps: Vec::new(),
+            targets: Vec::new(),
+            task,
+            input_sample_ids: None,
+            declared_folds: Vec::new(),
+            declared_fold_ids: Vec::new(),
+            refit_scope: RefitScope::FullTrain,
+            sample_classes: BTreeMap::new(),
+        }
     }
 }
 
@@ -624,36 +659,8 @@ pub fn compile_recipe_graph(
     admit: &mut AdmitOperator<'_>,
 ) -> Result<DslRecipeGraph> {
     let mut recipe = recipe.clone().without_row_steps()?.with_searched_steps()?;
-    let several = sources.len() > 1;
-    let joined_sources = if several { sources } else { &[] };
-    let data = TrainingDataFacts {
-        envelope: ExternalDataPlanEnvelope {
-            schema_version: 1,
-            schema_fingerprint: String::new(),
-            plan_fingerprint: String::new(),
-            relation_fingerprint: None,
-            data_content_fingerprint: None,
-            target_content_fingerprint: None,
-            coordinator_relations: Some(SampleRelationSet::default()),
-            predict_cohort: None,
-        },
-        relations: SampleRelationSet::default(),
-        feature_set_id: "columns".into(),
-        source_ids: sources.to_vec(),
-        joined_sources: joined_sources.to_vec(),
-        presence_columns: several && recipe.host_needs()?.fills_missing_sources,
-        absent_samples: BTreeMap::new(),
-        copied_rows: false,
-        repetition_step: None,
-        applied_steps: Vec::new(),
-        targets: Vec::new(),
-        task,
-        input_sample_ids: None,
-        declared_folds: Vec::new(),
-        declared_fold_ids: Vec::new(),
-        refit_scope: RefitScope::FullTrain,
-        sample_classes: BTreeMap::new(),
-    };
+    let mut data = TrainingDataFacts::without_rows(sources, task);
+    data.presence_columns = sources.len() > 1 && recipe.host_needs()?.fills_missing_sources;
     let lowered = lower_recipe(&mut recipe, &registry_of(manifests)?, &data, admit)?;
     Ok(DslRecipeGraph {
         graph: lowered.compiled.graph,
@@ -927,7 +934,8 @@ fn lower_recipe(
     let mut choices = Vec::with_capacity(page.variants.len());
     let mut written_models = Vec::with_capacity(page.variants.len());
     let mut notices = Vec::new();
-    let mut known = BTreeSet::new();
+    // The place of each final model among those of the recipe.
+    let mut known = BTreeMap::new();
     for variant in &page.variants {
         let path = if page.total_count == 1 {
             "dsl".to_string()
@@ -953,15 +961,28 @@ fn lower_recipe(
         }
         // The final models of one variant share its choices.
         let choice = whole_numbers(serde_json::to_value(&variant.choices)?);
+        // A model that the recipe writes twice stays two.
+        let mut texts = Vec::with_capacity(finals.len());
+        for spec in &finals {
+            let text = text_without_names(spec)?;
+            let copy = texts.iter().filter(|(other, _)| *other == text).count();
+            texts.push((text, copy));
+        }
         let several = finals.len() > 1;
-        for (written_model, spec) in finals.into_iter().enumerate() {
-            // The choices of a branch or of a source leave the models of the others as they are.
-            let place = (!is_of_one_source(&spec.steps)).then_some(written_model);
-            if (several || place.is_none())
-                && !known.insert((place, steps_without_names(&spec.steps)?))
-            {
-                continue;
-            }
+        let taken = texts.iter().filter_map(|text| known.get(text));
+        let mut taken = taken.copied().collect::<BTreeSet<usize>>();
+        for (spec, text) in finals.into_iter().zip(texts) {
+            let written_model = match known.get(&text) {
+                // The choices of a branch or of a source leave the models of the others as they are.
+                Some(_) if several => continue,
+                Some(model) => *model,
+                // It takes the place of a model that this variant does not have, or a new one.
+                None => {
+                    let model = (0..).find(|model| taken.insert(*model)).expect("no end");
+                    known.insert(text, model);
+                    model
+                }
+            };
             choices.push(choice.clone());
             written_models.push(written_model);
             survivors.push((variant.index, spec));
@@ -1273,9 +1294,10 @@ fn lower_survivor(
             ));
         }
     }
-    for_each_operator(&mut spec.steps, path, &mut |path, _, step| {
+    for_each_operator(&mut spec.steps, path, &mut |path, _, mut step| {
         if let Some(train) = step.train {
-            apply_train_params(train, step.operator, step.params);
+            let metadata = step.metadata.as_deref_mut();
+            apply_train_params(train, step.operator, step.params, metadata);
         }
         bind_operator(step.operator, step.params, step.inferred, registry, path)
     })?;
@@ -1424,9 +1446,15 @@ fn lower_survivor(
             }
             let warm_start = step.metadata.as_deref().is_some_and(has_warm_start);
             let source = own_source(sources, step.metadata.as_deref());
+            let mut verbose = take_verbose(step.metadata.as_deref_mut());
+            searched.extend(
+                verbose
+                    .iter_mut()
+                    .map(|value| (VERBOSE, DslSearchedParameter::Value(value))),
+            );
             if kind == NodeKind::Model {
                 let trial = trial_params.iter_mut().flat_map(|params| params.iter_mut());
-                let refit = step.metadata.take().and_then(refit_params_mut);
+                let refit = step.metadata.as_deref_mut().and_then(refit_params_mut);
                 let refit = refit.into_iter().flat_map(|params| params.iter_mut());
                 searched.extend(
                     trial
@@ -1446,7 +1474,18 @@ fn lower_survivor(
                 split_after_steps: false,
                 warm_start,
                 source,
-            })
+            })?;
+            // The owner has written the parameter of an operator whose fits can say more.
+            if step.params.contains_key(VERBOSE) {
+                step.params
+                    .extend(verbose.map(|value| (VERBOSE.to_string(), value)));
+            } else {
+                if let Some(place) = own {
+                    finetune[place].1.trial_params.remove(VERBOSE);
+                }
+                step.metadata.map(drop_refit_verbose);
+            }
+            Ok(())
         })?;
         admit_searches(&finetune, spec, path)?;
         for_each_operator(&mut spec.steps, path, &mut |path, _, step| {

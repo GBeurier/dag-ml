@@ -347,6 +347,20 @@ impl SequentialScheduler {
                     candidate,
                 ))
             })();
+            let manifest = match &evaluated {
+                Err(DagMlError::OperatorFailure { pruned: true, .. }) => {
+                    provider.generated_view_manifest_on_failure()?
+                }
+                _ => None,
+            };
+            let evaluated = pruned_by_operator(
+                evaluated,
+                plan,
+                trial_index,
+                &params,
+                manifest,
+                &mut operator_failure,
+            );
             let evaluated = match evaluated {
                 Ok(result) => result,
                 Err(error) => {
@@ -921,6 +935,14 @@ impl SequentialScheduler {
                         "host HPO candidate worker returned no result".into(),
                     ))
                 });
+                let evaluated = pruned_by_operator(
+                    evaluated,
+                    plan,
+                    trial_index,
+                    &pending_params[&trial_index],
+                    None,
+                    &mut operator_failure,
+                );
                 let evaluated = evaluated.map(|outcome| match outcome {
                     HostHpoEvaluation::Complete(mut evidence, candidate) => {
                         if let Some(manifest) = &batch_manifest {

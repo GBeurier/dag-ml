@@ -213,6 +213,8 @@ pub enum DagMlError {
         message: String,
         /// Type and first line of the error of the operator, with the fold.
         summary: String,
+        /// The operator ended its trial of a search: the trial is pruned, not failed.
+        pruned: bool,
     },
 
     /// A host stopped the run. Nothing of it is a result.
@@ -251,7 +253,16 @@ impl DagMlError {
         Self::OperatorFailure {
             message: message.into(),
             summary: error.lines().next().unwrap_or(error).to_string(),
+            pruned: false,
         }
+    }
+
+    /// The same failure of an operator, which ended its trial of a search on purpose.
+    pub fn that_prunes(mut self) -> Self {
+        if let Self::OperatorFailure { pruned, .. } = &mut self {
+            *pruned = true;
+        }
+        self
     }
 
     /// The same error as a failure of the operator, when `error` gives its cause.
@@ -372,7 +383,9 @@ impl DagMlError {
             | Self::HostHpoPredecessorRefused(detail) => {
                 context.insert("detail".to_string(), json!(detail));
             }
-            Self::OperatorFailure { message, summary } => {
+            Self::OperatorFailure {
+                message, summary, ..
+            } => {
                 context.insert("detail".to_string(), json!(message));
                 context.insert("error".to_string(), json!(summary));
             }

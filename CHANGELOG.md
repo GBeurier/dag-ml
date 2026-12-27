@@ -4,9 +4,40 @@
 
 - `tuning` searches a stack: each model with a `name` has its parameters, `<name>.<parameter>`, as the steps before it. A
   recipe with several models was refused.
-- An operator that raises `TrialPruned` of Optuna ends its trial: the trial is `pruned`, without a score, and the search
-  goes on.
 - A recipe can name an operator with `function`, as with `class`, with its `params` and `train_params`.
+
+### Views before a transfer, and removed targets in a chart
+
+- **`DslTransferStep` has `views` in place of `before`**: the steps of each view that a `feature_augmentation` before the
+  transfer makes, so that a host compares the candidates on each view alone.
+- `y_chart` accepts `highlight_excluded`.
+
+### Groups of the training rows
+
+- A test sample that is in two groups does not join them: the training rows keep their groups. A test specimen measured
+  in two batches made one group of both batches, and a split by group could then be refused.
+
+### Rows and scores of the variants that are not chosen
+
+- `fold_predictions` of a training outcome holds the training and test rows of each fold for every variant, with their
+  scores. It held them for the chosen variant only. No selection reads them.
+
+### Searches of `finetune_params`
+
+- A trial that its operator ends counts as pruned: `OperatorFailure::pruned` says so. Another failure still counts as
+  failed.
+- `StructureSearch::trial_names` gives the names of the recipe for the parameters of a trial, before the search ends.
+- `engine` and `direction` of a search are read in any case and with spaces around them, as `sampler` and `pruner` are,
+  and so are the names of the searched parameters with spaces around them. `"engine": "N4M"` was refused.
+- The searches of the folds can keep their trials and continue: `ScopeHost::trials` gives the `KeptTrials` of one search.
+- `verbose` of `train_params` is a parameter of the operators whose owner writes it at the admission of the step. It was
+  dropped everywhere. The owner of the others leaves it out, as before.
+- `tuning`: a name such as `model__alpha` reaches the model inside a model also when `_or_` offers several of them. It was
+  given to the outer model, which has no `alpha`.
+- `NativePredictionRow::pooled_rmse` gives the error of all the known values of a row, over all its targets.
+- `["int", 1, 7, 2]` in a search is a range with a step. Its four items were choices, so a trial got the text `int`.
+- `["float", 0.1, 1.0, "log"]` is refused, with the form to write. A trial got the text `float`.
+- `bins` of a balanced augmentation above 1000 is refused, as one below 2.
 - `PortablePredictorPackage::with_output` accepts a model that a mean or a residual model reads. It was refused with
   "the pipeline has no model".
 - A model that a merge of predictions does not name is not trained, with a notice, also outside of a branch. It was a
@@ -23,6 +54,12 @@
 
 - `{"branch": {"_or_": [...]}}` takes single steps too, as `"SNV"` or `{"class": ...}`: each one is a branch. It was
   refused as an unknown step keyword. A list of steps is one branch, as before.
+- A choice of one or two models before another model, or in a branch before it, does not make this other model a second
+  candidate, and each model keeps its own fit on all the rows. A choice between numbers of folds is refused with several
+  models too: the scores of the first one were kept. A parameter with the text of a node id stays as written.
+- `{"_or_": [...]}` in a branch works with single steps for a recipe whose task nobody declares. The task comes from the
+  models that are trained: a classifier that no merge reads does not refuse a regression.
+- `{"merge": {"sources": "concat"}}` after steps on the sources is the step of the join in the numbers of columns.
 - When several branches have choices, each model is a candidate once: branches with three and two choices give five
   candidates. They gave twelve, with the same models several times in the ranking.
 
@@ -34,8 +71,12 @@
 
 ### Recipes that are now refused
 
+- `on_missing` of a merge with another word than `error`, `warn` or `skip`. A merge of features read it as `error`.
 - A parameter in `train_params` of a step and in `model_params` of its `finetune_params`. The search won, and the value
   of the step had no effect.
+- A parameter that `model_params` of a search writes twice, as `{"solver": {"tol": [...]}, "solver__tol": [...]}`. One
+  of the two values had no effect.
+- `use_all_partitions` of `refit_params` with another value than `true`, which had no effect.
 
 ### The choices of a stack
 
@@ -46,6 +87,12 @@
 - `{"select": {"per_class": {"top_k": 2}}}` keeps the best models of each class, and `top_k` takes an optional
   `ascending`. They replace `fold_candidates_top_k` and `diverse_fold_candidates`, which ranked each fold of each model:
   one good fold was enough, and one model could take two places. A model now has the mean of its folds.
+- `{"select": {"previous": {"exclude_classes": ["Ridge"], "stacks": false}}}` reads every model that the merge can reach,
+  after a branch those of the branch, with the models that a stack before it reads already. `{"select": {"names": [...],
+  "strict": false}}` leaves out the names that no model has. Both read the models of each generated pipeline.
+- A ranking or a weight needs exactly one score of each model in each fold. Without `fold_ids`, a model with fewer folds
+  was ranked by those that it had, and a second score of a fold counted too. `stacking_weights_for_reports` returns a
+  `Result`: a model without a score in each fold had the weight of its other folds, or zero.
 - The metric of the run ranks and weighs what a stack reads: `select`, a choice for each class, and `test_aggregation`.
   They used RMSE or balanced accuracy when the run said R².
 - The weights of the folds in `test_aggregation: weighted_mean` are those of `w_avg`. R² below zero gave equal weights.
@@ -338,7 +385,7 @@ Neither it nor `variation_scope` of `sample_augmentation` was accepted. The scop
 `SampleAugmentation::variation_scope`, for each augmenter that does not write it: the host applies
 it, because an augmenter can have no parameter of this name. `force_layout: 2d` of a model is in the parameters of its node, for a network
 that would get its rows in another shape. `finetune_params` says what to write in the place of
-`sample`, `n_jobs`, `study_name` and `storage`. `class_vocabulary::valid_probability_row` is
+`sample` and `n_jobs`. `class_vocabulary::valid_probability_row` is
 public: a host reads the probabilities of a classifier with the rule of the scores.
 
 ### Copies in the dataset

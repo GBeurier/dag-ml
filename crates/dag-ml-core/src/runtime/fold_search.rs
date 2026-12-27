@@ -8,18 +8,61 @@ use std::sync::Arc;
 use super::grid_search::GridProposals;
 use super::structure_search::{run_trials, search_request, StepChoices};
 use super::*;
+use crate::dsl::finetune::FINETUNE_METADATA_KEY;
 use crate::dsl::searched_name;
-use crate::dsl::{refusal_detail, refuse_finetune, DslFinetuneOptions, DslTuningOptions};
+use crate::dsl::{
+    refusal_detail, refuse_finetune, DslFinetuneOptions, DslTuningOptions,
+    DSL_TRAINING_RECIPE_METADATA_KEY,
+};
 use crate::generation::variant_from_choices;
 use crate::plan::{prune_plan_to_active, RefitScope};
 use crate::split::scope_folds;
 use crate::{FoldAssignment, SampleRelationSet, TrainingRequest};
 
-/// A new optimiser for one search over the model `NodeId` of the plan, whose folds
-/// are the inner folds. Each worker of a run calls it for the folds that it computes.
-pub type ScopeOptimizer<'a> = dyn Fn(&DslTuningOptions, &ExecutionPlan, &NodeId) -> Result<Box<dyn HostHpoProposalSource>>
-    + Sync
-    + 'a;
+/// What a host gives to the searches of a training. Each worker of a run calls it for the folds
+/// that it computes.
+pub trait ScopeHost: Sync {
+    /// A new optimiser for one search over the model `NodeId` of the plan, whose folds are the
+    /// inner folds.
+    fn optimizer(
+        &self,
+        options: &DslTuningOptions,
+        plan: &ExecutionPlan,
+        node: &NodeId,
+    ) -> Result<Box<dyn HostHpoProposalSource>>;
+
+    /// The keeper of the finished trials of one search. `scope` names the search: its variant,
+    /// its model and its fold.
+    fn trials(&self, _scope: &str) -> Result<Option<KeptTrials>> {
+        Ok(None)
+    }
+}
+
+impl<F> ScopeHost for F
+where
+    F: Fn(&DslTuningOptions, &ExecutionPlan, &NodeId) -> Result<Box<dyn HostHpoProposalSource>>
+        + Sync,
+{
+    fn optimizer(
+        &self,
+        options: &DslTuningOptions,
+        plan: &ExecutionPlan,
+        node: &NodeId,
+    ) -> Result<Box<dyn HostHpoProposalSource>> {
+        self(options, plan, node)
+    }
+}
+
+/// A host without a keeper is a function that makes the optimisers.
+pub type ScopeOptimizer<'a> = dyn ScopeHost + 'a;
+
+/// The finished trials of one search that another run continues, and their keeper.
+pub struct KeptTrials {
+    /// The trials of the run before. The search does not fit them again.
+    pub finished: Option<HostHpoCheckpoint>,
+    /// Receives all the finished trials after each new one.
+    pub progress: Box<dyn HostHpoProgress>,
+}
 
 /// What the search of one scope chose, for display. The parameters are also in the
 /// signed lineage, as a fingerprint.
@@ -349,13 +392,33 @@ impl FoldSearcher<'_> {
             .collect();
         let mut source: Box<dyn HostHpoProposalSource> = match grid {
             Some(grid) => Box::new(grid),
-            None => (self.optimizer)(&options.search, &study, node)?,
+            None => self.optimizer.optimizer(&options.search, &study, node)?,
         };
+        let fold = fold_id.as_ref().map_or("final", |fold| fold.as_str());
+        let scope = format!("{fold} {node} {}", variant.variant_id);
+        let mut kept = self.optimizer.trials(&scope)?;
+        let data = stable_json_fingerprint(&self.request.data_identities)?;
+        let checkpoint = kept.as_mut().map(|kept| {
+            let options = HostHpoResumeOptions {
+                data_fingerprint: data,
+                checkpoint: kept.finished.take(),
+            };
+            let progress: &mut dyn HostHpoProgress = kept.progress.as_mut();
+            (options, progress)
+        });
         let controllers = self.controllers;
         let source = source.as_mut();
         let named = StepChoices::new();
-        let mut done = run_trials(&study, controllers, provider, &search, source, &named, None)
-            .map_err(|error| error_in(error, format_args!("{place}")))?;
+        let mut done = run_trials(
+            &study,
+            controllers,
+            provider,
+            &search,
+            source,
+            &named,
+            checkpoint,
+        )
+        .map_err(|error| error_in(error, format_args!("{place}")))?;
         let warning = done.warning.map(|warning| format!("In {place}, {warning}"));
         let score = done.records[done.result.selected_trial_index as usize].score;
         // The search is that of one step: its parameters need no `model.`.
@@ -393,6 +456,21 @@ fn scope_plan(
     trial_params: &BTreeMap<String, serde_json::Value>,
 ) -> Result<ExecutionPlan> {
     let mut study = plan.clone();
+    study.id = "plan:search".into();
+    // The recipe, its ids and the options of the search hold `n_trials`, which the kept trials
+    // of the same search can have lower. No trial reads them.
+    let graph = &mut study.graph_plan.graph;
+    graph.id = "graph:search".into();
+    for node in &mut graph.nodes {
+        node.metadata.remove(FINETUNE_METADATA_KEY);
+    }
+    if let Some(source) = graph.metadata.get_mut("training_operator_source_dsl") {
+        *source = serde_json::Value::Null;
+    }
+    study.campaign.id = "campaign:search".into();
+    let metadata = &mut study.campaign.metadata;
+    metadata.remove(DSL_TRAINING_RECIPE_METADATA_KEY);
+    study.graph_fingerprint = stable_json_fingerprint(&study.graph_plan.graph)?;
     for (id, node) in &mut study.node_plans {
         node.params = variant.effective_params_for_node(id, &node.params)?;
         if id == searched {

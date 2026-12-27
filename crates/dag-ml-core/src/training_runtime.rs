@@ -244,8 +244,8 @@ impl std::ops::Deref for NodeTimings {
     }
 }
 
-/// The scored predictions behind the reports of an outcome: every partition of the
-/// selected variant, validation only for the others. Then the test predictions of the
+/// The scored predictions behind the reports of an outcome, for every variant: one entry for the
+/// validation rows of a variant that is not selected and one for its other rows. Then the test predictions of the
 /// selected variant that have no score, because no test row has a target. Never part of
 /// the fingerprint.
 #[derive(Clone, Debug, Default, PartialEq)]
