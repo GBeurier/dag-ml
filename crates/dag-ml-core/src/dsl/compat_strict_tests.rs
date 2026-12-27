@@ -92,7 +92,7 @@ fn a_key_without_effect_is_accepted() {
             json!([{"branch": [["SNV"], ["MSC"]]}, {"merge": "features"}, ridge]),
         ),
         (
-            json!([models, {"merge": "predictions", "id": "merge:unused", "on_missing": "drop"}, ridge]),
+            json!([models, {"merge": "predictions", "id": "merge:unused"}, ridge]),
             json!([models, {"merge": "predictions"}, ridge]),
         ),
         (
