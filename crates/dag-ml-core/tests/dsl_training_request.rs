@@ -7723,6 +7723,12 @@ fn a_search_in_each_fold_that_cannot_run_is_refused_before_any_fit() {
     refused(&one, &two, "fold `fold:declared:0` leaves one declared fold to search on; declare at least three folds");
     let alone = declaring(&[(&[4, 5, 6, 7], &[0, 1, 2, 3])]);
     refused(&one, &alone, "leaves no declared fold to search on");
+    let twice = scaled_ridge(&format!(r#""train_params": {{"alpha": 0.5}}, {search}"#));
+    refused(
+        &twice,
+        &three_folds(),
+        "`alpha` is in `train_params` of the step and in `model_params` of its search: keep one",
+    );
     let halves = one.replacen(
         '[',
         r#"[{"split": "toy:blocks", "params": {"block": 4}}, "#,
