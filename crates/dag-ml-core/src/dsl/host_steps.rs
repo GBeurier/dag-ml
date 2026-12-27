@@ -248,11 +248,12 @@ impl DslTrainingRecipe {
         })
     }
 
-    /// The recipe with the first of its two splitters only, whose folds give the test rows.
+    /// The recipe without the splitter of its folds. The first of two splitters stays: its folds give
+    /// the test rows.
     pub fn without_fold_split(mut self) -> Result<Self> {
         let dsl = serde_json::to_value(&self.dsl)?;
         let steps = steps_mut(&mut self.dsl).map_or(&mut [][..], Vec::as_mut_slice);
-        if let Some(place) = splitters(recipe_steps(&dsl)).get(1) {
+        if let Some(place) = splitters(recipe_steps(&dsl)).last() {
             steps[*place] = TemplateValue::Null;
         }
         Ok(self)
