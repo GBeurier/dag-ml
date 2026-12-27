@@ -1984,16 +1984,16 @@ fn each_written_model_has_a_refit_of_its_best_variant() {
             .unwrap()
     };
     let alphas = |feature: usize| json!({"_or_": [ridge(feature, 0.5), ridge(feature, 30.0), ridge(feature, 90.0)]});
-    // Two models with three choices of the first one: variants 0, 2, 4 and 1, 3, 5.
+    // Two models with three choices of the first one: variants 0, 2, 3, and 1 for the other model.
     let (chosen, scores) = refitted(json!([alphas(0), ridge(1, 0.5)]), 1);
-    let expected = [best(&scores, &[0, 2, 4]), best(&scores, &[1, 3, 5])];
+    let expected = [best(&scores, &[0, 2, 3]), 1];
     assert_eq!(chosen, BTreeSet::from(expected));
     // `top_k` adds the best pipelines of the recipe to them.
     let (chosen, scores) = refitted(json!([alphas(1), ridge(0, 90.0)]), 3);
-    let mut order = Vec::from_iter(0..6);
+    let mut order = Vec::from_iter(0..4);
     order.sort_by(|left, right| scores[*left].total_cmp(&scores[*right]));
     let mut expected = BTreeSet::from_iter(order[..3].iter().copied());
-    expected.extend([best(&scores, &[0, 2, 4]), best(&scores, &[1, 3, 5])]);
+    expected.extend([best(&scores, &[0, 2, 3]), 1]);
     assert_eq!(chosen, expected);
     // A model in each branch, and one model with choices.
     let branch = json!([{"branch": [["toy:scale", ridge(1, 0.5)], [ridge(0, 0.5)]]}]);
@@ -3343,18 +3343,13 @@ fn each_final_model_has_its_scores_and_its_rank() {
             json!([branch, merge, last(1)]),
         ],
     );
-    // Two choices with two final models each.
+    // Two choices with two final models each: the last one is the same in both.
     let run = assert_finals(
         json!([{"_or_": [first, second]}, third]),
-        &[
-            json!([first]),
-            json!([third]),
-            json!([second]),
-            json!([third]),
-        ],
+        &[json!([first]), json!([third]), json!([second])],
     );
     let record = &run.request.campaign.metadata[DSL_SURVIVORS_METADATA_KEY];
-    assert_eq!(record["total_count"], json!(4));
+    assert_eq!(record["total_count"], json!(3));
     assert_eq!(run.trained_pipeline(), run.selected_ordinal() / 2);
     assert_eq!(record["choices"][0], record["choices"][1]);
     assert_ne!(record["choices"][1], record["choices"][2]);
@@ -6910,7 +6905,18 @@ fn a_tuning_that_cannot_run_is_refused_at_the_recipe() {
     let error = compile_search(&searching(stack, space), &facts())
         .unwrap_err()
         .to_string();
-    assert!(error.contains("this one has 3"), "{error}");
+    assert!(
+        error.contains("the pipeline has 3 models: give a `name`"),
+        "{error}"
+    );
+    // The mean of two models is no model.
+    let mean = stack.replace(
+        r#"{"merge": "predictions"}, {"model": "toy:stack_mean"}"#,
+        r#"{"merge": "mean"}"#,
+    );
+    let error = compile_search(&searching(&mean, space), &facts());
+    let error = error.unwrap_err().to_string();
+    assert!(error.contains("one last model"), "{error}");
 
     // A field of the Python SDK only, a range written as text and no trial.
     for text in [
@@ -8088,6 +8094,67 @@ fn a_grid_with_fewer_trials_than_points_says_so() {
     assert_eq!(outcome.variant_records.len(), 2);
     let warning = "the grid has 3 points and `n_trials` is 2: the other points were not tried";
     assert_eq!(outcome.warnings, [warning]);
+}
+
+/// The two base models, a step of one branch and the last model, each by its name.
+#[test]
+fn a_search_tunes_each_named_model_of_a_stack() {
+    let stack = |last: Value| {
+        let ridge = |name: &str, feature: usize| json!({"name": name, "model": {"class": "toy:ridge", "params": {"feature": feature, "alpha": 1.0}}});
+        let scaler = json!({"name": "scaler", "class": "toy:scale", "params": {"power": 1}});
+        json!([
+            {"branch": {"near": [scaler, ridge("a", 0)], "far": [ridge("b", 1)]}},
+            {"merge": "predictions"},
+            {"name": "last", "model": {"class": "toy:stack_mean", "params": last}},
+        ])
+        .to_string()
+    };
+    let space = r#""sampler":"grid","space":{"a.alpha":[0.1,2.0],"b__alpha":[0.5,9.0],"scaler.power":[0,1]}"#;
+    let run = search_grid(&stack(json!({})), space, &facts());
+    let records = &run.outcome.variant_records;
+    assert_eq!(records.len(), 8);
+    let score = |alpha: f64, other: f64, scaled: bool| {
+        let folds = alternating();
+        let scores = folds.iter().map(|fold| {
+            let fold = vec![fold.clone()];
+            let first = expected_oof(&config(scaled, 0, alpha), &fold);
+            let second = expected_oof(&config(false, 1, other), &fold);
+            let mean = |(id, value): (&SampleId, &f64)| (id.clone(), (value + second[id]) / 2.0);
+            rmse(&first.iter().map(mean).collect())
+        });
+        scores.sum::<f64>() / 2.0
+    };
+    for record in records {
+        let value = |name: &str| record.params[name].as_f64().unwrap();
+        let expected = score(
+            value("a.alpha"),
+            value("b__alpha"),
+            value("scaler.power") == 1.0,
+        );
+        assert_close(record.score.unwrap(), expected);
+    }
+    let scores = |run: &Run| {
+        let scores = run.outcome.variant_records.iter();
+        scores.map(|one| one.score.unwrap()).collect::<Vec<_>>()
+    };
+    let both = r#""sampler":"grid","space":{"last.column":[0,1]}"#;
+    let both = scores(&search_grid(&stack(json!({"column": 0})), both, &facts()));
+    let one = r#""sampler":"grid","space":{"a.alpha":[1.0]}"#;
+    for column in [0, 1] {
+        let alone = search_grid(&stack(json!({"column": column})), one, &facts());
+        assert_close(both[column], scores(&alone)[0]);
+    }
+    assert_ne!(both[0], both[1]);
+}
+
+#[test]
+fn a_recipe_names_an_operator_with_function_as_with_class() {
+    let ridge = r#"{"function": "toy:ridge", "params": {"feature": 1, "alpha": 0.5}}"#;
+    let run = train(
+        compile(&format!(r#"["toy:scale", {{"model": {ridge}}}]"#)).unwrap(),
+        &facts(),
+    );
+    assert_run_is_sound(&run, &[config(true, 1, 0.5)], &alternating());
 }
 
 #[test]

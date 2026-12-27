@@ -204,35 +204,32 @@ pub(super) fn host_hpo_candidate(
     } else {
         plan.clone()
     };
-    if let Some(catalogue) = &request.structural_catalogue {
+    if request.structural_catalogue.is_some() {
         let target = request.target_for_plan(&candidate_plan)?;
         let mut producers = BTreeSet::from([target.clone()]);
-        if catalogue.schema_version == 2 {
-            // Nested late-fusion execution retains native branch scores as
-            // evidence. Admit only the selected signed graph's upstream
-            // closure; host_hpo_score still requires the sink objective.
-            loop {
-                let before = producers.len();
-                for edge in &candidate_plan.graph_plan.graph.edges {
-                    if producers.contains(&edge.target.node_id)
-                        && candidate_plan.node_plans.contains_key(&edge.source.node_id)
-                    {
-                        producers.insert(edge.source.node_id.clone());
-                    }
-                }
-                if producers.len() == before {
-                    break;
+        // The models that the scored one reads keep their scores as evidence.
+        // host_hpo_score still requires those of the scored model.
+        loop {
+            let before = producers.len();
+            for edge in &candidate_plan.graph_plan.graph.edges {
+                if producers.contains(&edge.target.node_id)
+                    && candidate_plan.node_plans.contains_key(&edge.source.node_id)
+                {
+                    producers.insert(edge.source.node_id.clone());
                 }
             }
-            producers.retain(|id| {
-                candidate_plan.node_plans.get(id).is_some_and(|node| {
-                    node.kind == NodeKind::Model
-                        && node
-                            .controller_capabilities
-                            .contains(&ControllerCapability::EmitsPredictions)
-                })
-            });
+            if producers.len() == before {
+                break;
+            }
         }
+        producers.retain(|id| {
+            candidate_plan.node_plans.get(id).is_some_and(|node| {
+                node.kind == NodeKind::Model
+                    && node
+                        .controller_capabilities
+                        .contains(&ControllerCapability::EmitsPredictions)
+            })
+        });
         if trial
             .scores
             .reports

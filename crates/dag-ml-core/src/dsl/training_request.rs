@@ -1621,11 +1621,13 @@ pub(super) fn bind_operator(
     path: &str,
 ) -> Result<()> {
     if let Some(object) = operator.as_object() {
-        let Some((reference_key, reference)) = ["class", "ref"].into_iter().find_map(|key| {
-            let reference = object.get(key)?.as_str()?;
-            registered_reference(registry, reference)?;
-            Some((key, reference.to_string()))
-        }) else {
+        let Some((reference_key, reference)) =
+            ["class", "function", "ref"].into_iter().find_map(|key| {
+                let reference = object.get(key)?.as_str()?;
+                registered_reference(registry, reference)?;
+                Some((key, reference.to_string()))
+            })
+        else {
             return Ok(());
         };
         for (key, value) in object {

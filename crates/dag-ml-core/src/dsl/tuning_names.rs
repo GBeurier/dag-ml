@@ -59,8 +59,15 @@ impl<'a> DslStepNames<'a> {
                 names.extend(fields.get("name").and_then(serde_json::Value::as_str));
             });
         }
-        let mut models = steps.iter().filter(|step| step.get(MODEL).is_some());
-        let model = models.next().filter(|_| models.next().is_none());
+        let mut inside = 0;
+        for step in steps {
+            for_each_step(step, &mut |fields| {
+                inside += usize::from(fields.contains_key(MODEL));
+            });
+        }
+        // The models of a stack have their own names.
+        let model = steps.iter().find(|step| step.get(MODEL).is_some());
+        let model = model.filter(|_| inside == 1);
         let wraps = model.is_some_and(|step| step.pointer("/model/params/model").is_some());
         let model = model.and_then(|step| step.get("name")?.as_str());
         Self {

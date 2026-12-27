@@ -455,6 +455,37 @@ mod tests {
         assert!(fold.iter().all(|(copy, value)| expected[copy] == *value));
     }
 
+    /// 3000 copies between the node and two other augmenters: each expects 1000, with a deviation of 26.
+    #[test]
+    fn a_random_choice_is_balanced_and_follows_its_seed() {
+        let chosen = |seed: u64| {
+            let gain = serde_json::json!({"operator": "toy:gain", "params": {}});
+            let options = serde_json::json!({"seed": seed, "augmenters": [gain, gain]});
+            let names = (0..300).map(|row| format!("s{row}")).collect::<Vec<_>>();
+            let ids = names.iter().map(|id| SampleId::new(id.as_str()).unwrap());
+            let ids = ids.collect::<Vec<_>>();
+            let rows = BalanceRows::default();
+            let runs = step(options, 10).runs(&BTreeMap::new(), &ids, &rows, &[false; 3]);
+            let runs = runs.unwrap().into_iter();
+            let mut chosen = Vec::new();
+            for (at, run) in runs.enumerate() {
+                assert_eq!(run.origins.len(), 1, "copy {at}");
+                chosen.push(run.augmenter);
+            }
+            chosen
+        };
+        let (first, other) = (chosen(42), chosen(43));
+        for chosen in [&first, &other] {
+            assert_eq!(chosen.len(), 3000);
+            for augmenter in 0..3 {
+                let count = chosen.iter().filter(|one| **one == augmenter).count();
+                assert!((900..=1100).contains(&count), "{augmenter}: {count}");
+            }
+        }
+        assert_eq!(first, chosen(42));
+        assert_ne!(first, other);
+    }
+
     #[test]
     fn each_step_augmenter_and_copy_has_its_own_seed() {
         let all = serde_json::json!({"selection": "all"});

@@ -500,12 +500,21 @@ impl DslTuningOptions {
                 });
                 Ok(())
             })?;
-            if models != 1 {
+            use PipelineDslStep::{Chart, MergeModel, Model};
+            let mut steps = structure.steps.iter().rev();
+            let last = steps.find(|step| !matches!(step, Chart(_)));
+            if models == 0 || models > 1 && !matches!(last, Some(Model(_) | MergeModel(_))) {
                 return Err(refuse(
                     "dsl",
                     "tuning",
-                    format!("a search needs one model in each structure; this one has {models}"),
+                    format!("a search needs one last model in each structure; this one has {models} models, and no single one reads the predictions of the others"),
                 ));
+            }
+            let mut paths = self.space.keys();
+            let unnamed = paths.find(|path| models > 1 && path.starts_with(MODEL_PATH_PREFIX));
+            if let Some(path) = unnamed {
+                let detail = format!("the pipeline has {models} models: give a `name` to the model, and write `<name of the model>.<parameter>`");
+                return Err(refuse("tuning.space", self.written_name(path), detail));
             }
         }
         match unread.first() {

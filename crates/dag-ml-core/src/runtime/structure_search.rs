@@ -392,6 +392,11 @@ pub(super) fn run_trials(
     })
 }
 
+/// Whether the operator itself ended its trial, with the exception `TrialPruned` of Optuna.
+pub fn stops_trial(error: &str) -> bool {
+    error.contains("TrialPruned")
+}
+
 /// Records each trial between the optimiser and the scheduler.
 struct Trials<'a> {
     source: &'a mut dyn HostHpoProposalSource,
@@ -458,7 +463,9 @@ impl Trials<'_> {
                 HostHpoTerminalTrial::Complete { evidence } => self.tell(index, evidence.score)?,
                 HostHpoTerminalTrial::Pruned { .. } => self.pruned(index)?,
                 HostHpoTerminalTrial::Failed { error, .. } => {
-                    self.failures.push(error.clone());
+                    if !stops_trial(error) {
+                        self.failures.push(error.clone());
+                    }
                     self.fail(index, error)?;
                 }
             }
@@ -513,7 +520,9 @@ impl HostHpoProposalSource for Trials<'_> {
         }
         let choices = describe(&self.records.last().expect("a planned trial").choices);
         if let DagMlError::OperatorFailure { summary, .. } = &error {
-            self.failures.push(format!("{choices} ({summary})"));
+            if !stops_trial(summary) {
+                self.failures.push(format!("{choices} ({summary})"));
+            }
         }
         error_in(error, format_args!("trial {index} ({choices})"))
     }
@@ -533,7 +542,11 @@ impl HostHpoProposalSource for Trials<'_> {
     }
 
     fn fail(&mut self, index: u32, error: &str) -> Result<()> {
-        self.close(VariantStatus::Failed, None);
+        let status = match stops_trial(error) {
+            true => VariantStatus::Pruned,
+            false => VariantStatus::Failed,
+        };
+        self.close(status, None);
         self.source.fail(index, error)
     }
 }

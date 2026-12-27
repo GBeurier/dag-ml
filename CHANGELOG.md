@@ -2,6 +2,11 @@
 
 ## [0.13.0] - Unreleased
 
+- `tuning` searches a stack: each model with a `name` has its parameters, `<name>.<parameter>`, as the steps before it. A
+  recipe with several models was refused.
+- An operator that raises `TrialPruned` of Optuna ends its trial: the trial is `pruned`, without a score, and the search
+  goes on.
+- A recipe can name an operator with `function`, as with `class`, with its `params` and `train_params`.
 - `PortablePredictorPackage::with_output` accepts a model that a mean or a residual model reads. It was refused with
   "the pipeline has no model".
 - A model that a merge of predictions does not name is not trained, with a notice, also outside of a branch. It was a
