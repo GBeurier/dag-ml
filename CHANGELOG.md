@@ -466,6 +466,9 @@ a file or a cut of the target into classes, gives it back in `applied_steps` of 
 facts: it has no node, and the signed recipe keeps it. `DslTrainingRecipe::trained_pipeline`
 gives the number of the pipeline that a trained graph comes from.
 
+`DslHostNeeds::target_source` is the position of the source that a transfer step fits against, so the host
+knows which other source the recipe reads. It takes the place of `reads_target_source`.
+
 It also gives the `exclude` steps before the first model, each a `DslExcludeStep` with its
 filters and its mode. A host whose filters read the metadata alone can remove their rows
 before the folds, and gives the step back in `applied_steps`.
