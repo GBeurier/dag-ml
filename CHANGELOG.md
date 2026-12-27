@@ -17,6 +17,9 @@
   `leave_one_out`, `leave_one_group_out` and `shuffle_split`, with the options of scikit-learn: `n_splits`,
   `shuffle`, `n_repeats`, `test_size` and `random_state`. Without `shuffle`, the folds are those of scikit-learn.
   With it, the seed is that of the step or of the run, and the request records it. The rows of a group stay together.
+- `group_kfold` and `leave_one_group_out` run when each declared group has one sample, with the folds of scikit-learn.
+  They are refused only without a declared group.
+- `stratified_kfold` warns when a class has fewer samples than folds, and gives each class with its count.
 - `split_reads_classes` says that the host must give the class of each sample, with `set_sample_classes`.
 
 ### Stacks, empty branches and messages
