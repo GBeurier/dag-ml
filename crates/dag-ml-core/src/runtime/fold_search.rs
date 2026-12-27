@@ -454,9 +454,6 @@ fn scope_plan(
     trial_params: &BTreeMap<String, serde_json::Value>,
 ) -> Result<ExecutionPlan> {
     let mut study = plan.clone();
-    for (id, node) in &mut study.node_plans {
-        node.params = variant.effective_params_for_node(id, &node.params)?;
-        if id == searched {
     study.id = "plan:search".into();
     // The recipe, its ids and the options of the search hold `n_trials`, which the kept trials
     // of the same search can have lower. No trial reads them.
@@ -472,6 +469,9 @@ fn scope_plan(
     let metadata = &mut study.campaign.metadata;
     metadata.remove(DSL_TRAINING_RECIPE_METADATA_KEY);
     study.graph_fingerprint = stable_json_fingerprint(&study.graph_plan.graph)?;
+    for (id, node) in &mut study.node_plans {
+        node.params = variant.effective_params_for_node(id, &node.params)?;
+        if id == searched {
             node.params.extend(trial_params.clone());
         }
         node.params_fingerprint = stable_json_fingerprint(&node.params)?;
