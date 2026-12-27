@@ -96,6 +96,7 @@ mod stacking;
 mod stacking_features;
 mod structure_search;
 mod task;
+mod unit_features;
 
 pub use artifact::*;
 pub use data_provider_bootstrap::*;
@@ -127,6 +128,7 @@ pub use stacking::{
 pub use stacking_features::*;
 pub use structure_search::*;
 pub use task::*;
+pub(crate) use unit_features::one_prediction_per_unit;
 
 pub struct BundleReplayExecution<'a> {
     pub plan: &'a ExecutionPlan,
@@ -1317,7 +1319,12 @@ where
         run_id,
         root_seed,
         selection_metric,
-        Some((score_target, score_target_port, score_target_level)),
+        Some(ScoreTarget {
+            node: score_target,
+            port: score_target_port,
+            level: score_target_level,
+            uncompared: &BTreeSet::new(),
+        }),
         None,
         &mut |plan, ctx| run_single_variant_fit_cv(plan, ctx).map(|()| Vec::new()),
     )
@@ -1819,6 +1826,17 @@ fn refuse_undefined_score(
     )))
 }
 
+/// The prediction that ranks a variant.
+#[derive(Clone, Copy)]
+pub(crate) struct ScoreTarget<'a> {
+    pub(crate) node: &'a NodeId,
+    pub(crate) port: Option<&'a str>,
+    pub(crate) level: PredictionLevel,
+    /// The rows that another variant does not predict: the comparison leaves them out, and the
+    /// reports count them.
+    pub(crate) uncompared: &'a BTreeSet<SampleId>,
+}
+
 /// Score each variant on its own plan. Selection-only callers discard the live
 /// contexts. Execution retains at most the requested refit quota while scoring.
 #[allow(clippy::too_many_arguments)]
@@ -1828,14 +1846,14 @@ pub(crate) fn rank_cv_plans<F>(
     run_id: &RunId,
     root_seed: Option<u64>,
     selection_metric: RegressionMetricKind,
-    score_target: Option<(&NodeId, Option<&str>, PredictionLevel)>,
+    score_target: Option<ScoreTarget<'_>>,
     mut retained: Option<&mut crate::cv_refit::RetainedCv>,
     run_single_variant_fit_cv: &mut F,
 ) -> Result<Option<VariantSelectionOutcome>>
 where
     F: FnMut(&ExecutionPlan, &mut RunContext) -> Result<Vec<NodeResult>>,
 {
-    if let Some((target, _, _)) = score_target {
+    if let Some(ScoreTarget { node: target, .. }) = score_target {
         if !plan.node_plans.contains_key(target) {
             return Err(DagMlError::RuntimeValidation(format!(
                 "native SELECT score target `{target}` is absent from plan"
@@ -1897,7 +1915,7 @@ where
         ctx.collect_cross_fold_validation_scores_for_target(
             partition_mode,
             selection_metric,
-            score_target.map(|(node, _, _)| node),
+            score_target.map(|target| target.node),
         )?;
         if !ctx.score_collector.is_empty() {
             any_scores_seen = true;
@@ -1928,12 +1946,13 @@ where
             .iter()
             .filter(|report| {
                 report.partition == PredictionPartition::Validation
-                    && score_target.is_none_or(|(target, target_port, level)| {
-                        &report.producer_node == target
-                            && target_port
+                    && score_target.is_none_or(|target| {
+                        &report.producer_node == target.node
+                            && target
+                                .port
                                 .is_none_or(|port| report.producer_port.as_deref() == Some(port))
-                            && report.level == level
-                            && (level != PredictionLevel::Group
+                            && report.level == target.level
+                            && (target.level != PredictionLevel::Group
                                 || report.grouping_key
                                     == variant_plan.campaign.aggregation_policy.grouping_key)
                     })
@@ -1950,6 +1969,41 @@ where
         if let [report] = avg_reports.as_slice() {
             refuse_undefined_score(report, selection_metric, variant)?;
         }
+        let on_common_rows = match (score_target, avg_reports.as_slice()) {
+            (Some(target), [report]) if !target.uncompared.is_empty() => {
+                let mut average = ctx.oof_average_blocks.iter().filter(|average| {
+                    let own = &average.predictions;
+                    own.level == PredictionLevel::Sample
+                        && own.producer_node == report.producer_node
+                        && own.producer_port == report.producer_port
+                        && own.fold_id == report.fold_id
+                });
+                let average = average.next().ok_or_else(|| {
+                    DagMlError::OofValidation(format!(
+                        "variant `{}` has no prediction to compare on the common rows",
+                        variant.variant_id
+                    ))
+                })?;
+                let binary =
+                    ScoreMetrics::Typed(&ctx.training_score_kinds).binary_targets(target.node);
+                let units = Some(&ctx.global_oof_aggregation);
+                let units = units.filter(|_| target.level != PredictionLevel::Sample);
+                let report = score_without_rows(
+                    average,
+                    target.uncompared,
+                    selection_metric,
+                    binary,
+                    units,
+                )?;
+                refuse_undefined_score(&report, selection_metric, variant)?;
+                Some(report)
+            }
+            _ => None,
+        };
+        let avg_reports = match &on_common_rows {
+            Some(report) => vec![report],
+            None => avg_reports,
+        };
         let candidate = match avg_reports.as_slice() {
             [] => None,
             _ if models.len() > 1 => Some(pooled_operator_candidate_score(

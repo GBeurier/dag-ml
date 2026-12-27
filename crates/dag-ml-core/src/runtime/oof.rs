@@ -489,6 +489,7 @@ pub(crate) fn available_oof_input(
     )?;
     let presence = signed.presence(source, requested)?;
     input = expand_available_prediction_input(&signed, source, input, requested, &presence)?;
+    input = one_prediction_per_unit(plan, input, None)?;
     // A fold with no present validation samples has no probability block. Its
     // participation is still independently proven by the exact signed mask.
     input.fold_ids = folds
@@ -654,9 +655,15 @@ pub(crate) fn collect_available_off_fold_prediction_input(
             },
         ),
     };
+    let spec = expand_available_prediction_input(&signed, source, spec, &requested, &presence)?;
+    let cohort = match scope.phase {
+        Phase::Predict => provider.predict_cohort(binding, scope.phase)?,
+        _ => provider.cv_test_cohort(binding)?,
+    };
+    let relations = cohort.as_ref().map(|cohort| &cohort.relations);
     Ok(Some(CollectedPredictionInput {
         handle,
-        spec: expand_available_prediction_input(&signed, source, spec, &requested, &presence)?,
+        spec: one_prediction_per_unit(plan, spec, relations)?,
     }))
 }
 

@@ -825,6 +825,20 @@ fn add_probability_scores(
     }
 }
 
+/// The report of an average over folds, with the metrics that read its class probabilities.
+pub(crate) fn score_average_block(
+    average: &OofAverageBlock,
+    metrics: &[RegressionMetricKind],
+    binary_targets: bool,
+) -> Result<RegressionMetricReport> {
+    let (predictions, targets) = (&average.predictions, &average.y_true);
+    let mut report = score_aggregate_block(predictions, targets, metrics, binary_targets)?;
+    if let Some(probabilities) = &average.classification_probabilities {
+        add_probability_scores(&mut report, probabilities, targets, metrics);
+    }
+    Ok(report)
+}
+
 pub fn score_regression_aggregated_block(
     predictions: &AggregatedPredictionBlock,
     targets: &RegressionTargetBlock,

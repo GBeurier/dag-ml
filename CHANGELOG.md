@@ -2,6 +2,14 @@
 
 ## [0.13.0] - Unreleased
 
+### Folds that a recipe names by a word
+
+- `{"split": "kfold"}` needs no splitter of a host. The words are `kfold`, `stratified_kfold`, `group_kfold`,
+  `leave_one_out`, `leave_one_group_out` and `shuffle_split`, with the options of scikit-learn: `n_splits`,
+  `shuffle`, `n_repeats`, `test_size` and `random_state`. Without `shuffle`, the folds are those of scikit-learn.
+  With it, the seed is that of the step or of the run, and the request records it. The rows of a group stay together.
+- `split_reads_classes` says that the host must give the class of each sample, with `set_sample_classes`.
+
 ### Stacks, empty branches and messages
 
 - `finetune_params` on the last model of a stack searches its parameters. In each outer fold, the
@@ -14,6 +22,28 @@
   classes of the rows.
 - The warning on pipelines that are not ranked, and the one on failed variants, name a step that
   several branches repeat once, with the names of the branches.
+- `recipe_keywords` also lists each metric that a recipe can name, with `metric` as its place, and says whether the
+  lowest or the highest value is the best.
+
+### Pipelines scored on different rows
+
+- When the pipelines of a choice do not predict the same training rows, the choice compares them on the
+  rows that all of them predict, and a notice gives their number. Each reported score still counts every row of
+  its pipeline. When fewer than half of the rows of the fullest pipeline are common, the pipeline with the
+  fewest rows leaves the comparison with a warning, and the rule starts again. Before, the pipeline with
+  the most rows won over better ones. `common_rows` gives the same rule to a host that ranks several runs, and
+  `UNCOMPARED_ROWS` in the diagnostics names the rows that the choice did not read.
+
+### A base model as the output of a package
+
+`PortablePredictorPackage::with_output` names a model whose predictions another model reads as the output.
+The package keeps the recipe, the scores and the fitted states of the run, and `run_output_bindings` keeps its outputs.
+
+### Rules on the rows of a dataset
+
+`DslDatasetRows` gives the decisions of a recipe on the rows of a training in their order: rows without a
+target or a group, rows that stay together, folds from a list and the rows of the test. A host edits its data and
+calls it. `take_first_steps` takes the first step of a source out of a recipe.
 
 ### Stacks over sources that lack samples
 
@@ -21,6 +51,10 @@
 models of one source below a stack then get the `prediction_availability` contract of the graph, and
 `RuntimeDataProvider::source_presence` gives the samples that a source has when the run predicts new
 ones. A stack that also reads a model of other columns is refused.
+
+When an independent unit has several rows, and each row has one source, no row has a prediction of every
+source. The final model of such a stack now reads, in each row of a unit, the mean prediction of the unit by
+each first model, or its most frequent class. Before, it read 0 for the sources of the other rows of the unit.
 
 ### Copies after an augmentation
 
@@ -62,8 +96,7 @@ first one. Before, only the best model of the recipe was refitted.
 A recipe with one model for each group was refused when a fold had validation rows of a group and
 no training row of it. The fold now leaves these rows out: the other rows give the scores, and
 the final model of the group learns from its rows. A warning gives the number of rows that no
-fold predicts, and `UNPREDICTED_ROWS` in the diagnostics of the outcome repeats it. In a choice,
-a pipeline scored on fewer rows than another one is not ranked, and a warning names it. A
+fold predicts, and `UNPREDICTED_ROWS` in the diagnostics of the outcome repeats it. A
 recipe whose folds predict no row at all, or whose group model has `finetune_params`, is refused.
 
 ### A model on each source

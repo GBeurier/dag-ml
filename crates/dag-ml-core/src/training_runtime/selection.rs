@@ -312,6 +312,87 @@ fn source_output_node(plan: &ExecutionPlan, source_index: u64) -> Result<&crate:
     }
 }
 
+fn source_index_of(union: &ExecutionPlan, producer: &NodeId) -> Result<u64> {
+    let mut nodes = union.graph_plan.graph.nodes.iter();
+    let node = nodes.find(|node| &node.id == producer);
+    let index = node.and_then(|node| node.metadata.get("source_index"));
+    index.and_then(serde_json::Value::as_u64).ok_or_else(|| {
+        DagMlError::RuntimeValidation("operator selection producer has no source index".into())
+    })
+}
+
+/// The rows on which the variants of a run are compared, by the rule of
+/// [`common_rows`](crate::common_rows::common_rows).
+#[derive(Clone, Debug, Default)]
+pub(super) struct ComparedVariants {
+    /// The training rows that a compared variant does not predict.
+    uncompared: BTreeSet<SampleId>,
+    /// The place of the variants that leave the comparison, the fullest first, and their number
+    /// of rows without a score.
+    left_out: BTreeMap<VariantId, (usize, usize)>,
+}
+
+impl ComparedVariants {
+    pub(super) fn of(
+        plan: &ExecutionPlan,
+        producer: &NodeId,
+        unpredicted: &crate::dsl::UnpredictedRows,
+    ) -> Result<Self> {
+        if unpredicted.scored(producer).is_none() {
+            return Ok(Self::default());
+        }
+        let Some((union, models)) = crate::training::training_operator_union_plan(plan)? else {
+            return Ok(Self::default());
+        };
+        let source_index = source_index_of(&union, producer)?;
+        let scored = union.variants.iter().map(|variant| {
+            let candidate =
+                crate::runtime::pruned_plan_for_operator_models(&union, &models, variant)?;
+            let target = source_output_node(&candidate, source_index)?;
+            Ok(unpredicted.scored(&target.id).unwrap_or_default())
+        });
+        let scored = scored.collect::<Result<Vec<_>>>()?;
+        let Some(common) = crate::common_rows::common_rows(&scored) else {
+            return Ok(Self::default());
+        };
+        let all = unpredicted.validated();
+        let mut others = Vec::new();
+        for rows in common.left_out.iter().map(|place| &scored[*place]) {
+            if !others.contains(&rows) {
+                others.push(rows);
+            }
+        }
+        others.sort_by_key(|rows| all.len() - rows.len());
+        let left_out = common.left_out.iter().map(|place| {
+            let rows = &scored[*place];
+            let order = others.iter().take_while(|other| **other != rows).count();
+            let id = union.variants[*place].variant_id.clone();
+            (id, (order + 1, all.len() - rows.len()))
+        });
+        let kept = scored.iter().enumerate();
+        let kept = kept.filter(|(place, _)| !common.left_out.contains(place));
+        let compared = kept.flat_map(|(_, rows)| rows).cloned();
+        let compared = compared.collect::<BTreeSet<_>>();
+        Ok(Self {
+            uncompared: compared.difference(&common.rows).cloned().collect(),
+            left_out: left_out.collect(),
+        })
+    }
+
+    fn place(&self, variant: &VariantId) -> (usize, usize) {
+        self.left_out.get(variant).copied().unwrap_or_default()
+    }
+
+    /// The rows that the choice of `selected` did not read.
+    pub(super) fn uncompared(&self, selected: &VariantId) -> &BTreeSet<SampleId> {
+        static EVERY_ROW: BTreeSet<SampleId> = BTreeSet::new();
+        match self.place(selected) {
+            (0, _) => &self.uncompared,
+            _ => &EVERY_ROW,
+        }
+    }
+}
+
 /// Reuse the native OOF scorer for each compiler-pruned candidate. Selection
 /// remains a full native ranking of the one explicitly signed output source.
 // Keep the explicit native selection coordinates together at this boundary.
@@ -325,7 +406,7 @@ fn select_training_variants<F>(
     port: &str,
     level: PredictionLevel,
     retained: &mut crate::cv_refit::RetainedCv,
-    unpredicted: &crate::dsl::UnpredictedRows,
+    compared: &ComparedVariants,
     mut fit: F,
 ) -> Result<Option<VariantSelectionOutcome>>
 where
@@ -338,44 +419,35 @@ where
             run_id,
             Some(seed),
             metric,
-            Some((producer, Some(port), level)),
+            Some(crate::runtime::ScoreTarget {
+                node: producer,
+                port: Some(port),
+                level,
+                uncompared: &compared.uncompared,
+            }),
             Some(retained),
             &mut fit,
         );
     };
-    let source_index = union
-        .graph_plan
-        .graph
-        .nodes
-        .iter()
-        .find(|node| &node.id == producer)
-        .and_then(|node| node.metadata.get("source_index"))
-        .and_then(serde_json::Value::as_u64)
-        .ok_or_else(|| {
-            DagMlError::RuntimeValidation("operator selection producer has no source index".into())
-        })?;
+    let source_index = source_index_of(&union, producer)?;
     let declaration_order =
         crate::selection::ties_follow_declaration(&union.graph_plan.graph.metadata);
     if declaration_order {
         retained.ties_in_declaration_order();
     }
-    let mut candidates = Vec::new();
+    let every_row = BTreeSet::new();
+    let mut scored = Vec::new();
     let mut reports = Vec::new();
     let mut predictions = Vec::new();
     let mut comparison = crate::runtime::Comparison::new(union.variants.len());
-    let populations = unpredicted.populations();
-    // The place of the scored rows of each candidate in `populations`.
-    let mut places = Vec::new();
     for variant in &union.variants {
         let candidate = crate::runtime::pruned_plan_for_operator_models(&union, &models, variant)?;
         let target = source_output_node(&candidate, source_index)?;
         let written = target.metadata.get(crate::dsl::WRITTEN_MODEL_METADATA_KEY);
-        let missing = unpredicted.rows(&target.id);
-        let place = populations.iter().position(|rows| *rows == missing);
-        let place = place.expect("the population of each merge");
+        let (place, missing) = compared.place(&variant.variant_id);
         retained.next_group(crate::cv_refit::CandidateGroup {
             written_model: written.and_then(serde_json::Value::as_u64),
-            scored_rows: place,
+            left_out: place,
         });
         let clock = crate::runtime::CallClock::start();
         let result = crate::runtime::rank_cv_plans(
@@ -384,11 +456,15 @@ where
             run_id,
             Some(seed),
             metric,
-            Some((
-                &target.id,
-                Some(crate::training::terminal_port(target, port)),
+            Some(crate::runtime::ScoreTarget {
+                node: &target.id,
+                port: Some(crate::training::terminal_port(target, port)),
                 level,
-            )),
+                uncompared: match place {
+                    0 => &compared.uncompared,
+                    _ => &every_row,
+                },
+            }),
             Some(retained),
             &mut fit,
         );
@@ -402,31 +478,26 @@ where
         let Some(result) = comparison.record(result, clock, variant, &candidate, &models)? else {
             continue;
         };
-        places.push((place, variant));
-        candidates.push(crate::selection::CandidateScore {
+        let candidate = crate::selection::CandidateScore {
             candidate_id: variant.variant_id.to_string(),
             metrics: BTreeMap::from([(metric.name().to_string(), result.decision.selected_score)]),
             metadata: BTreeMap::new(),
-        });
+        };
+        scored.push((place, missing, variant, candidate));
         reports.extend(result.selection.validation_reports);
         predictions.extend(result.selection.variant_validation_predictions);
     }
-    // Scores over other rows do not compare: the candidates with the most rows are ranked.
-    let best = places.iter().map(|(place, _)| *place).min();
-    let mut ranked = Vec::with_capacity(candidates.len());
-    for (candidate, (place, variant)) in candidates.into_iter().zip(places) {
-        if Some(place) == best {
-            ranked.push(candidate);
-            continue;
+    // When every compared candidate failed, the fullest of the other ones are ranked.
+    let first = scored.iter().map(|(place, ..)| *place).min();
+    let mut candidates = Vec::with_capacity(scored.len());
+    for (place, missing, variant, candidate) in scored {
+        if Some(place) == first {
+            candidates.push(candidate);
+        } else {
+            let reason = crate::common_rows::not_compared(missing, "variants");
+            comparison.leave_out(variant, reason);
         }
-        let count = populations[place].len();
-        let s = if count == 1 { "" } else { "s" };
-        let reason = format!(
-            "no prediction for {count} training row{s} in cross-validation: its score does not compare with those of the ranked variants"
-        );
-        comparison.leave_out(variant, reason);
     }
-    let candidates = ranked;
     let (failed, variant_records) = comparison.close(candidates.len())?;
     let decision = crate::selection::rank_candidates(
         &SelectionPolicy {

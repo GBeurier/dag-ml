@@ -28,6 +28,8 @@ pub(crate) struct UnpredictedRows {
     /// The nodes of these groups, which a fold does not fit.
     unfitted: BTreeSet<(FoldId, NodeId)>,
     merges: BTreeMap<NodeId, UnfittedGroups>,
+    /// The rows that the folds validate, when there is such a merge.
+    validated: BTreeSet<SampleId>,
 }
 
 impl UnpredictedRows {
@@ -100,6 +102,8 @@ impl UnpredictedRows {
                 return Err(refuse(merge.id.as_str(), column, detail));
             }
             found.merges.insert(merge.id.clone(), groups);
+            let validated = folds.iter().flat_map(|fold| &fold.validation_sample_ids);
+            found.validated.extend(validated.cloned());
         }
         Ok(found)
     }
@@ -128,18 +132,17 @@ impl UnpredictedRows {
         rows.cloned().collect()
     }
 
-    /// The sets of training rows that a pipeline of the request cannot predict, the smallest
-    /// first. The scores of two pipelines compare when they miss the same rows.
-    pub(crate) fn populations(&self) -> Vec<BTreeSet<SampleId>> {
-        let mut found = vec![BTreeSet::new()];
-        for merge in self.merges.keys() {
-            let rows = self.rows(merge);
-            if !found.contains(&rows) {
-                found.push(rows);
-            }
-        }
-        found.sort_by_key(BTreeSet::len);
-        found
+    /// The rows that the folds validate, when a pipeline of the request cannot predict them all.
+    pub(crate) fn validated(&self) -> &BTreeSet<SampleId> {
+        &self.validated
+    }
+
+    /// The rows with a score in the pipeline that ends with `node`, or nothing when every
+    /// pipeline of the request predicts all rows.
+    pub(crate) fn scored(&self, node: &NodeId) -> Option<BTreeSet<SampleId>> {
+        let missing = self.rows(node);
+        let scored = self.validated.iter().filter(|row| !missing.contains(*row));
+        (!self.merges.is_empty()).then(|| scored.cloned().collect())
     }
 
     /// What the user must know about the scores of the pipeline that ends with `node`.

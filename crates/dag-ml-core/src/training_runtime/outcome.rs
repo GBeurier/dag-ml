@@ -102,7 +102,9 @@ impl TrainingOutcome {
                         .ranked_candidates
                         .iter()
                         .any(|candidate| candidate.candidate_id == variant.variant_id.as_str())
-                }) && !unranked.iter().any(|one| one.variant_id == variant.variant_id)
+                }) && !unranked
+                    .iter()
+                    .any(|one| one.variant_id == variant.variant_id)
             {
                 return contract_error(
                     "training outcome variant OOF averages must identify a unique non-selected variant",
@@ -488,6 +490,7 @@ impl TrainingOutcome {
             conformal_calibration: self.conformal_calibration.clone(),
             conformal_calibration_replay: self.conformal_calibration_replay.clone(),
             output_bindings,
+            run_output_bindings: Vec::new(),
             predictor_node_ids,
             training_influence: self.training_influence.clone(),
             data_identities: self.data_identities.clone(),
@@ -1068,8 +1071,7 @@ impl TrainingOutcome {
                 let candidate =
                     crate::runtime::pruned_plan_for_operator_models(union, models, variant)?;
                 let node = source_output_node(&candidate, source_index)?;
-                let port =
-                    crate::training::terminal_port(node, &selected_output.binding.port_name);
+                let port = crate::training::terminal_port(node, &selected_output.binding.port_name);
                 source_producers.insert(
                     variant.variant_id.clone(),
                     (node.id.clone(), port.to_string()),
@@ -1164,14 +1166,24 @@ impl TrainingOutcome {
         }
         // Candidates follow the declared variant order, which breaks ties when
         // the signed graph asks for it.
+        let uncompared = self.diagnostics.get(crate::common_rows::UNCOMPARED_ROWS);
+        let uncompared = uncompared
+            .map(BTreeSet::<SampleId>::deserialize)
+            .transpose()?;
         let candidates = self
             .effective_plan
             .variants
             .iter()
-            // A variant with a score for fewer rows than another one is not ranked.
+            // A variant that leaves the comparison is not ranked.
             .filter(|variant| !failed.contains(&variant.variant_id))
             .filter_map(|variant| reports_by_variant.remove_entry(&variant.variant_id))
-            .map(|(variant_id, report)| report.into_candidate_score(variant_id.as_str()))
+            .map(|(variant_id, report)| {
+                let report = match &uncompared {
+                    Some(left) => self.compared_report(decision, &variant_id, report, left)?,
+                    None => report,
+                };
+                report.into_candidate_score(variant_id.as_str())
+            })
             .collect::<Result<Vec<_>>>()?;
         let reconstructed = crate::selection::rank_candidates(
             &SelectionPolicy {
@@ -1200,6 +1212,50 @@ impl TrainingOutcome {
             );
         }
         Ok(())
+    }
+
+    /// The score that ranks a variant when the comparison leaves the rows `left` out. A score by
+    /// independent unit needs the relations of the data, which an outcome does not hold: it is
+    /// the one of the decision.
+    fn compared_report(
+        &self,
+        decision: &SelectionDecision,
+        variant_id: &VariantId,
+        mut report: RegressionMetricReport,
+        left: &BTreeSet<SampleId>,
+    ) -> Result<RegressionMetricReport> {
+        if report.level != PredictionLevel::Sample {
+            let mut ranked = decision.ranked_candidates.iter();
+            let own = ranked.find(|one| one.candidate_id == variant_id.as_str());
+            let name = decision.metric_name.clone();
+            report.metrics.extend(own.map(|own| (name, own.score)));
+            return Ok(report);
+        }
+        let mut others = self.variant_oof_averages.iter();
+        let averages = match *variant_id == self.selected_variant_id {
+            true => Some(&self.oof_averages),
+            false => others
+                .find(|other| other.variant_id == *variant_id)
+                .map(|other| &other.oof_averages),
+        };
+        let mut averages = averages.into_iter().flatten();
+        let average = averages.find(|average| {
+            let own = &average.predictions;
+            own.level == report.level
+                && own.producer_node == report.producer_node
+                && own.producer_port == report.producer_port
+                && own.fold_id == report.fold_id
+        });
+        let (Some(average), Some(metric)) = (
+            average,
+            RegressionMetricKind::from_name(&decision.metric_name),
+        ) else {
+            return contract_error("a compared variant has no predictions for the common rows");
+        };
+        let kinds = self.validation_score_kinds()?;
+        let binary = crate::runtime::ScoreMetrics::Typed(&kinds)
+            .binary_targets(&average.predictions.producer_node);
+        crate::runtime::score_without_rows(average, left, metric, binary, None)
     }
 
     fn validate_refit(&self) -> Result<()> {

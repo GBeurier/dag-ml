@@ -11,6 +11,7 @@ pub mod campaign;
 pub mod canonical;
 pub mod chain_effect;
 pub mod class_vocabulary;
+pub mod common_rows;
 pub use class_vocabulary::{
     classification_training_scopes, operator_classification, validate_class_vocabulary_plan,
     validate_classification_block, ClassVocabulary,
@@ -29,6 +30,8 @@ pub mod estimator_role;
 pub use estimator_role::{EstimatorRole, ESTIMATOR_METHOD_PARAM};
 pub mod fold;
 pub mod fold_hpo;
+mod fold_rules;
+pub use fold_rules::{set_sample_classes, split_reads_classes, FOLD_RULES_CONTROLLER};
 pub mod generation;
 pub mod graph;
 pub mod hpo;
@@ -72,6 +75,7 @@ pub use bundle::*;
 pub use campaign::*;
 pub use canonical::*;
 pub use chain_effect::*;
+pub use common_rows::*;
 pub use conformal::*;
 pub use conformal_runtime::*;
 pub use controller::*;
