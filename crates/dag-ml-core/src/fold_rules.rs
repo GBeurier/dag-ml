@@ -402,7 +402,9 @@ impl Elements {
         blocks: &BTreeMap<SampleId, GroupId>,
         ranked: bool,
     ) -> Result<Self> {
-        if ranked && blocks.is_empty() {
+        // Without declared groups, a host can give each sample its own name as its group.
+        let own = |(sample, block): (&SampleId, &GroupId)| sample.as_str() == block.as_str();
+        if ranked && blocks.iter().all(own) {
             return Err(invalid(
                 "the split leaves groups out, and the dataset declares no group: write `group_by` beside `split` with the name of a metadata column, or a split without groups, as `kfold` or `leave_one_out`",
             ));
@@ -432,7 +434,6 @@ impl Elements {
             }
             members[place].push(row);
         }
-        // A host can give each sample a group of its own.
         let alone = !ranked && members.len() == samples.len();
         let name = if alone { "samples" } else { "groups" };
         Ok(Self { members, name })

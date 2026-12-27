@@ -11,7 +11,10 @@ fn rows(count: usize, groups: &Value) -> (Vec<SampleId>, SampleRelationSet) {
     let records = samples.iter().enumerate().map(|(row, sample)| {
         let observation = ObservationId::new(format!("o{row}")).unwrap();
         let mut record = SampleRelation::new(observation, sample.clone());
-        let group = groups.get(row).map(|group| GroupId::new(group.to_string()));
+        let group = groups.get(row).map(|group| match group.as_str() {
+            Some(name) => GroupId::new(name),
+            None => GroupId::new(group.to_string()),
+        });
         record.group_id = group.transpose().unwrap();
         record
     });
@@ -107,6 +110,12 @@ fn a_refusal_names_what_to_change() {
             9,
             &none,
             "write `group_by`",
+        ),
+        (
+            json!({"kind": "group_kfold", "n_splits": 3}),
+            4,
+            &json!(["s0", "s1", "s2", "s3"]),
+            "the dataset declares no group",
         ),
         (
             json!({"kind": "stratified_kfold"}),
