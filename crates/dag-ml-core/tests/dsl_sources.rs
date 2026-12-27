@@ -154,6 +154,58 @@ fn a_merge_chooses_and_stacks_the_sources() {
     assert_eq!(join[DSL_SOURCES_METADATA_KEY], json!(["mir", "nir"]));
 }
 
+/// A source counts as read unless every way from it to a result ends before.
+#[test]
+fn a_result_reads_the_sources_that_reach_it() {
+    let read = |steps: Value, own: Option<Value>| {
+        let mut graph = compile_for(steps, &["nir", "mir"]).unwrap().graph;
+        // The owner of an operator can name its sources.
+        let model = graph.nodes.iter_mut().rfind(|n| n.kind == NodeKind::Model);
+        let params = &mut model.unwrap().params;
+        params.extend(own.map(|own| (OPERATOR_SOURCES_PARAM.to_string(), own)));
+        let sources = ["nir", "mir"].map(String::from);
+        let read = sources_read(&graph, &sources).into_iter();
+        read.map(str::to_owned).collect::<Vec<_>>()
+    };
+    let views = json!({"feature_augmentation": [SCALE]});
+    let replaced = json!({"feature_augmentation": [SCALE, SCALE], "action": "replace"});
+    let beside = json!({"concat_transform": [SCALE, SCALE]});
+    let merge = |sources: Value| json!({"merge": {"sources": sources}});
+    let (one, all) = (merge(json!(["nir"])), merge(json!("concat")));
+    let apart =
+        json!({"branch": {"by_source": true, "steps": {"nir": [ridge()], "mir": [ridge()]}}});
+    let of_nir = json!({"merge": {"predictions": [{"branch": "nir"}]}});
+    let tag = json!({"tag": {"tall": "toy:tall"}});
+    let own = || Some(json!(["nir"]));
+    for (steps, named) in [
+        (json!([one, ridge()]), None),
+        (json!([views, SCALE, one, ridge()]), None),
+        (json!([views, apart, of_nir, ridge()]), None),
+        (json!([ridge()]), own()),
+        (json!([views, SCALE, ridge()]), own()),
+    ] {
+        assert_eq!(read(steps.clone(), named), ["nir"], "{steps}");
+    }
+    for (steps, named) in [
+        (json!([ridge()]), None),
+        (json!([views, ridge()]), None),
+        (json!([views, apart, {"merge": "mean"}]), None),
+        (
+            json!([views, apart, {"merge": "predictions"}, ridge()]),
+            None,
+        ),
+        // The views of the joined columns are of both, whatever their names are.
+        (json!([all, replaced, beside, SCALE, ridge()]), None),
+        (json!([all, replaced, beside, SCALE, ridge()]), own()),
+        // The scaler reads the joined columns, and the tag those of every source.
+        (json!([all, SCALE, ridge()]), own()),
+        (json!([tag, one, ridge()]), None),
+        (json!([tag, ridge()]), own()),
+    ] {
+        assert_eq!(read(steps.clone(), named), ["mir", "nir"], "{steps}");
+    }
+}
+
 #[test]
 fn a_named_branch_by_source_follows_the_order_of_the_dataset() {
     let steps = |lists: Value| json!([SCALE, {"branch": {"by_source": true, "steps": lists}}, {"merge": "concat"}, ridge()]);
