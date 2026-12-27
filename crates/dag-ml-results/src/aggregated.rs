@@ -505,6 +505,31 @@ mod tests {
         assert_eq!(scores(1, "test")["specificity"], json!(2.0 / 3.0));
         assert!(scores(0, "val")["roc_auc"].is_null());
         assert_eq!(scores(0, "val")["specificity"], json!(2.0 / 3.0));
+        // Without probabilities a row keeps the score of its run, and another row gets none.
+        let mut stored = classes.clone();
+        for (row, role) in stored.predictions.iter_mut().zip(["val", "test"]) {
+            (row.y_proba, row.y_proba_shape) = (Vec::new(), Vec::new());
+            row.scores = serde_json::from_value(json!({"val": {}, "test": {}})).unwrap();
+            if role == "val" {
+                row.scores[role]["roc_auc"] = json!(0.875);
+            }
+        }
+        stored.add_further_scores();
+        assert_eq!(stored.predictions[0].scores["val"]["roc_auc"], json!(0.875));
+        assert!(stored.predictions[1].scores["test"]["roc_auc"].is_null());
+    }
+
+    #[test]
+    fn the_pooled_error_counts_the_known_values_of_all_targets() {
+        // Errors 2 and 6 among six values. The mean of the errors of the targets is another score.
+        let mut row = view("regression", [0.0; 5], [0.0; 5], None).predictions[0].clone();
+        (row.y_true, row.target_width) = (vec![10.0, 20.0, 30.0, 40.0, 50.0, 60.0], 2);
+        row.y_pred = vec![12.0, 20.0, 30.0, 40.0, 50.0, 66.0];
+        assert_eq!(row.pooled_rmse(), Some((40.0_f64 / 6.0).sqrt()));
+        row.y_true_mask = Some(vec![true, true, false, true, true, false]);
+        assert_eq!(row.pooled_rmse(), Some(1.0));
+        (row.y_true, row.y_pred) = (Vec::new(), Vec::new());
+        assert_eq!(row.pooled_rmse(), None);
     }
 
     #[test]
