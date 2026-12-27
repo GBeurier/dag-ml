@@ -238,6 +238,18 @@ fn entirely_absent_source_has_features_only_and_requires_paired_masks() {
     let mut invalid_placeholder = input.clone();
     invalid_placeholder.values[0][0] = 1.0;
     assert!(invalid_placeholder.validate_feature_availability().is_err());
+    let mut missing_masks = input.clone();
+    missing_masks.feature_validity_masks = None;
+    assert!(missing_masks.validate_feature_availability().is_err());
+    let mut changed_presence = input.clone();
+    changed_presence.source_presence.as_mut().unwrap()[0] = true;
+    assert!(changed_presence.validate_feature_availability().is_err());
+    let mut no_number = changed_presence.clone();
+    no_number.feature_validity_masks.as_mut().unwrap()[0] = vec![true, true];
+    no_number.values[0] = vec![0.4, 0.6];
+    no_number.validate_feature_availability().unwrap();
+    no_number.values[0][1] = f64::NAN;
+    assert!(no_number.validate_feature_availability().is_err());
     let mut target_mask_instead_of_presence = input;
     target_mask_instead_of_presence
         .feature_validity_masks
@@ -285,6 +297,45 @@ fn regression_predictions_do_not_use_heldout_label_validity_as_feature_presence(
         input.feature_validity_masks,
         Some(vec![vec![true, true]; 2])
     );
+}
+
+/// A controller that reports other observed targets than the data that were accepted would be
+/// scored on them.
+#[test]
+fn a_controller_cannot_change_the_observed_targets_nor_their_names() {
+    let mut signed = signed(false);
+    signed.target_validity_masks[1][1] = false;
+    let plan = build_signed(&base_plan(), &signed).unwrap();
+    let report = |names: [&str; 2], masks: Option<[[bool; 2]; 2]>| {
+        let result = json!({
+            "node_id": "model:base.a",
+            "regression_targets": [{
+                "level": "sample", "values": [[1.0, 2.0], [3.0, 0.0]], "target_names": names,
+                "unit_ids": [{"level": "sample", "id": "s1"}, {"level": "sample", "id": "s2"}],
+                "validity_masks": masks
+            }],
+            "lineage": {
+                "record_id": "lineage:targets", "run_id": "run:targets", "node_id": "model:base.a",
+                "phase": "FIT_CV", "controller_id": "controller:model", "controller_version": "1",
+                "params_fingerprint": "f"
+            }
+        });
+        validate_available_target_masks(&plan, &serde_json::from_value(result).unwrap())
+    };
+    let observed = [[true, true], [true, false]];
+    report(["y", "z"], Some(observed)).unwrap();
+    for (names, masks, words) in [
+        (["y", "z"], None, "differs from its original"),
+        (
+            ["y", "z"],
+            Some([[true, false]; 2]),
+            "differs from its original",
+        ),
+        (["y", "other"], Some(observed), "target names disagree"),
+    ] {
+        let error = report(names, masks).unwrap_err().to_string();
+        assert!(error.contains(words), "{error}");
+    }
 }
 
 #[test]

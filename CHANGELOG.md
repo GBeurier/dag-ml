@@ -46,6 +46,9 @@
 
 - A parameter in `train_params` of a step and in `model_params` of its `finetune_params`. The search won, and the value
   of the step had no effect.
+- A parameter that `model_params` of a search writes twice, as `{"solver": {"tol": [...]}, "solver__tol": [...]}`. One
+  of the two values had no effect.
+- `use_all_partitions` of `refit_params` with another value than `true`, which had no effect.
 
 ### The choices of a stack
 
