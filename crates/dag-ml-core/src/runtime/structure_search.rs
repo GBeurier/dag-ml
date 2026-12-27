@@ -65,11 +65,12 @@ impl<'a> StructureSearch<'a> {
         let intervals = steps.intervals();
         if let (Some(own), Some(split)) = (&intervals, &mut campaign.split_invocation) {
             // Each trial predicts the calibration rows. The winner keeps the folds of the
-            // request, where they are in no part.
+            // request, where they are in no part when other rows score the trials.
             let folds = split.fold_set.iter_mut().flat_map(|set| &mut set.folds);
             for fold in folds {
-                let rows = own.calibration_sample_ids.iter().cloned();
-                fold.validation_sample_ids.extend(rows);
+                let known = &mut fold.validation_sample_ids;
+                known.retain(|id| !own.calibration_sample_ids.contains(id));
+                known.extend(own.calibration_sample_ids.iter().cloned());
             }
         }
         campaign.metadata.remove(DSL_TRAINING_RECIPE_METADATA_KEY);

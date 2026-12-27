@@ -25,6 +25,26 @@
 - `recipe_keywords` also lists each metric that a recipe can name, with `metric` as its place, and says whether the
   lowest or the highest value is the best.
 
+### Pipelines scored on different rows
+
+- When the pipelines of a choice do not predict the same training rows, the choice compares them on the
+  rows that all of them predict, and a notice gives their number. Each reported score still counts every row of
+  its pipeline. When fewer than half of the rows of the fullest pipeline are common, the pipeline with the
+  fewest rows leaves the comparison with a warning, and the rule starts again. Before, the pipeline with
+  the most rows won over better ones. `common_rows` gives the same rule to a host that ranks several runs, and
+  `UNCOMPARED_ROWS` in the diagnostics names the rows that the choice did not read.
+
+### A base model as the output of a package
+
+`PortablePredictorPackage::with_output` names a model whose predictions another model reads as the output.
+The package keeps the recipe, the scores and the fitted states of the run, and `run_output_bindings` keeps its outputs.
+
+### Rules on the rows of a dataset
+
+`DslDatasetRows` gives the decisions of a recipe on the rows of a training in their order: rows without a
+target or a group, rows that stay together, folds from a list and the rows of the test. A host edits its data and
+calls it. `take_first_steps` takes the first step of a source out of a recipe.
+
 ### Stacks over sources that lack samples
 
 `TrainingDataFacts::absent_samples` names the training samples that each joined source lacks. The
@@ -40,6 +60,13 @@ each first model, or its most frequent class. Before, it read 0 for the sources 
 
 A plan with a sample filter after an augmenter that appends rows was refused. The filter now removes
 the copies of the rows that it removes, and names them in `removed_sample_ids`.
+
+### `merge: all` after branches that hold only a model
+
+Each branch gives its columns to `merge: all`, as in nirs4all 1.10.0: two branches with one model each, on
+5 columns, give 5 + 5 + 2 columns. When no branch had a step, the next model read 5 + 2 columns, and 15 + 2
+with a step between the merge and the model. These recipes give other numbers. A recipe with a step in one
+of its branches does not change, nor one without a branch.
 
 ### Steps after `merge: all`
 
@@ -69,8 +96,7 @@ first one. Before, only the best model of the recipe was refitted.
 A recipe with one model for each group was refused when a fold had validation rows of a group and
 no training row of it. The fold now leaves these rows out: the other rows give the scores, and
 the final model of the group learns from its rows. A warning gives the number of rows that no
-fold predicts, and `UNPREDICTED_ROWS` in the diagnostics of the outcome repeats it. In a choice,
-a pipeline scored on fewer rows than another one is not ranked, and a warning names it. A
+fold predicts, and `UNPREDICTED_ROWS` in the diagnostics of the outcome repeats it. A
 recipe whose folds predict no row at all, or whose group model has `finetune_params`, is refused.
 
 ### A model on each source
@@ -306,8 +332,25 @@ that is trained on other data.
 `conformal_abs_coverage_gap`, `conformal_missed_rate` or `conformal_observed_coverage`. Each trial
 predicts the training rows of `calibration_sample_ids`, which no model learns from, takes from them the
 radius of the `coverage` (0.9), measures the intervals on `score_sample_ids`, and drops the
-calibrator. The calibration rows are in no score of the results. `HostHpoSearchRequest::intervals`
+calibrator. The calibration rows are then in no score of the results. `HostHpoSearchRequest::intervals`
 carries the objective.
+
+The two widths read the calibration rows alone, so they need no `score_sample_ids`: the calibration
+rows are then the validation rows of the only fold. With `score_sample_ids`, a warning says that these
+rows do not take part in the choice. A warning also says that the coverage gap, the missed rate and the
+observed coverage rank the draw of the score rows, since every trial has the asked coverage by
+construction. `DslTuningOptions::rows_notice` says which rows chose the parameters.
+
+### Words for the steps of a recipe
+
+`step_words` gives one text for each step of a recipe, `variant_changes` what a variant changes from the
+first one (`step 3 (ridge): alpha 10, was 0.1`), and `step_text` the steps before a model of a graph on one
+line (`detrend>[snv | msc>detrend]>scale`). They come from nirs4all-core, with the same texts.
+
+### Independent samples
+
+`independent_samples` counts the rows that share no sample, origin, group or unit, directly or through
+other rows.
 
 ### Weights of the folds
 

@@ -390,9 +390,17 @@ impl RuntimeController for Operator {
             },
         };
         if method == "join" {
-            let handles = task.input_handles.values().map(|handle| handle.handle);
+            let handles = task.input_handles.values();
+            let handles = handles.filter(|handle| handle.kind == HandleKind::Data);
+            let handles = handles.map(|handle| handle.handle);
             let mut joined = Rows::new();
             let columns = node.kind == NodeKind::FeatureJoin;
+            // A branch without a step gives the columns of the dataset.
+            for _ in &node.data_bindings {
+                for (id, row) in features() {
+                    joined.entry(id).or_default().extend(row);
+                }
+            }
             for handle in handles.collect::<BTreeSet<_>>() {
                 for (id, row) in self.lab.tables.lock().unwrap()[handle as usize - 1].clone() {
                     let known = joined.entry(id).or_default();
@@ -3088,6 +3096,17 @@ fn a_final_model_learns_from_features_beside_the_predictions() {
             });
             assert_same_oof(&run.oof(0), &expected);
         }
+    }
+    // `merge: all` reads the features of each branch, also of one that holds only a model.
+    for column in 0..6 {
+        let dsl = json!([{"branch": [[ridge(1)], [ridge(0)]]}, {"merge": "all"}, last(column)]);
+        let run = train(compile_sites(&dsl.to_string(), &facts()).unwrap(), &facts());
+        let expected = stacked_by_hand(&alternating(), column, |_, folds| {
+            let mut table = beside(&features(), features());
+            predictions(&mut table, folds);
+            table
+        });
+        assert_same_oof(&run.oof(0), &expected);
     }
     // The features of the branches, whose steps learn from the training rows, then the
     // predictions of the models. The original features come first, without the scale of the branches.
@@ -5836,10 +5855,75 @@ fn a_group_absent_from_one_fold_is_predicted_by_the_others() {
     assert_same_oof(&run.oof(0), &predictable(&run));
 }
 
-/// Its score reads fewer rows, so it does not compare with the one of a model for all the rows.
+/// Both recipes predict means, so the errors come by hand: 0.7 for the rows 2 and 6 of `A 1` and
+/// 5.1 for its row 3, 9.8 and 5.15 for `B`, and 1.15 and 5.125 for the single model. No fold
+/// predicts the rows 1 and 5 of `Lot é`, which are the hard ones of the single model: the groups
+/// are better on all their rows, and the single model is on the six common rows.
 #[test]
-fn a_pipeline_scored_on_fewer_rows_is_not_ranked() {
-    let facts = site_folds(&LOST, SITES);
+fn pipelines_are_compared_on_the_rows_that_all_of_them_predict() {
+    let places = ["B", "Lot é", "A 1", "A 1", "B", "Lot é", "A 1", "B"];
+    let facts = site_folds(&LOST, places);
+    let mean = |errors: &[f64]| {
+        let squares = errors.iter().map(|error| error * error).sum::<f64>();
+        (squares / errors.len() as f64).sqrt()
+    };
+    let common = [2.95, 7.15, 4.425, 5.05, 0.75, 4.675];
+    let every = [&common[..], &[2.95 - 9.875, 4.1 + 5.125]].concat();
+    let own = mean(&[5.7, 7.6, 4.4, 3.6, 1.2, 4.65]);
+    let (all, common) = (mean(&every), mean(&common));
+    assert!(common < own && own < all);
+    let close = |left: f64, right: f64| assert!((left - right).abs() < 1e-6, "{left} {right}");
+    let groups_dsl = group_models("").replace("0.5", "1e9");
+    let ridge = r#"[{"model": {"class": "toy:ridge", "params": {"alpha": 1e9}}}]"#;
+    for order in [[0, 1], [1, 0]] {
+        let choices = [groups_dsl.as_str(), ridge];
+        let [first, second] = order.map(|index| choices[index]);
+        let dsl = format!(r#"[{{"_or_": [{first}, {second}]}}]"#);
+        let run = train(compile_sites(&dsl, &facts).unwrap(), &facts);
+        let groups = order.iter().position(|index| *index == 0).unwrap();
+        assert_eq!(run.selected_ordinal(), 1 - groups);
+        let (scores, variants) = (run.scores(), run.variants());
+        close(scores[variants[groups].as_str()], own);
+        close(scores[variants[1 - groups].as_str()], common);
+        // The score that the user reads counts the eight rows.
+        close(rmse(&run.oof(1 - groups)), all);
+        let mut reports = run.outcome.score_set.reports.iter();
+        let report = reports.find(|report| {
+            report.variant_id.as_ref() == Some(&variants[1 - groups])
+                && (report.fold_id.as_ref()).is_some_and(|fold| fold.as_str() == "avg")
+        });
+        close(report.unwrap().metrics["rmse"], all);
+        let left = &run.outcome.diagnostics["uncompared_rows"];
+        assert_eq!(*left, json!([sample(1), sample(5)]));
+        assert!(run.outcome.score_set.failed_variants.is_empty());
+        let mut warnings = run.outcome.warnings.iter();
+        assert!(!warnings.any(|text| text.starts_with("Not ranked")));
+        run.outcome.validate().unwrap();
+        // The outcome refuses a ranking that its predictions do not give.
+        let mut other = run.outcome.clone();
+        other.diagnostics.remove("uncompared_rows");
+        other.outcome_fingerprint = other.compute_fingerprint().unwrap();
+        let refused = other.validate().unwrap_err().to_string();
+        assert!(
+            refused.contains("ranking reconstructed from scores"),
+            "{refused}"
+        );
+    }
+}
+
+/// The five rows of `Lot é` are validated together, so no fold has a model for them. The three other
+/// rows are fewer than half of the eight rows of the single model.
+#[test]
+fn a_pipeline_scored_on_fewer_than_half_of_the_rows_leaves_the_comparison() {
+    let folds: [FoldRows; 3] = [
+        (&[5, 6, 7], &[0, 1, 2, 3, 4]),
+        (&[0, 1, 2, 3, 4, 6, 7], &[5]),
+        (&[0, 1, 2, 3, 4, 5], &[6, 7]),
+    ];
+    let facts = site_folds(
+        &folds,
+        ["Lot é", "Lot é", "Lot é", "Lot é", "Lot é", "B", "B", "B"],
+    );
     // This model predicts one mean, so its score is the worse one.
     let ridge = r#"{"model": {"class": "toy:ridge", "params": {"alpha": 1e9}}}"#;
     for order in [[0, 1], [1, 0]] {
@@ -5851,7 +5935,12 @@ fn a_pipeline_scored_on_fewer_rows_is_not_ranked() {
         let scores = run.scores();
         let variants = run.variants();
         assert_eq!(run.selected_ordinal(), 1 - groups);
-        assert!(rmse(&run.oof(groups)) < scores[variants[1 - groups].as_str()]);
+        assert_eq!(run.oof(groups).len(), 3);
+        assert_close(
+            scores[variants[1 - groups].as_str()],
+            rmse(&run.oof(1 - groups)),
+        );
+        assert!(!run.outcome.diagnostics.contains_key("uncompared_rows"));
         let [left_out] = run.outcome.score_set.failed_variants.as_slice() else {
             panic!("one variant is not ranked");
         };
@@ -5859,10 +5948,10 @@ fn a_pipeline_scored_on_fewer_rows_is_not_ranked() {
         let warnings = &run.outcome.warnings;
         let said = |text: &&String| {
             text.starts_with("Not ranked: ")
-                && text.contains("no prediction for 2 training rows in cross-validation")
+                && text.contains("no prediction for 5 training rows in cross-validation")
         };
         assert_eq!(warnings.iter().filter(said).count(), 1, "{warnings:?}");
-        // The model of the three groups comes once, with their names.
+        // The model of the two groups comes once, with their names.
         let said = warnings.iter().find(said).unwrap();
         assert_eq!(said.matches("toy:ridge").count(), 1, "{said}");
         assert!(said.contains(" in the branches `"), "{said}");
@@ -7992,12 +8081,13 @@ fn the_intervals_of_a_temporary_calibrator_choose_the_parameters() {
     let (train, calibration, scored) = (rows(&[0, 3, 6]), rows(&[1, 4, 7]), rows(&[2, 5]));
     let trials = [(0, 40.0), (0, 0.1), (0, 2.0)];
     // The residuals of the plain model, which learns from the training rows only.
-    let residuals = |alpha: f64, rows: &[SampleId]| {
-        let folds = vec![(train.clone(), rows.to_vec())];
+    let residuals_of = |train: &[SampleId], alpha: f64, rows: &[SampleId]| {
+        let folds = vec![(train.to_vec(), rows.to_vec())];
         let held = expected_oof(&config(true, 1, alpha), &folds);
         let residuals = held.iter().map(|(id, value)| (value - targets()[id]).abs());
         residuals.collect::<Vec<_>>()
     };
+    let residuals = |alpha: f64, rows: &[SampleId]| residuals_of(&train, alpha, rows);
     let tuning = |metric: &str| {
         format!(
             r#""metric":"{metric}","coverage":0.5,"calibration_sample_ids":{},"score_sample_ids":{},{ALPHA}"#,
@@ -8062,6 +8152,46 @@ fn the_intervals_of_a_temporary_calibrator_choose_the_parameters() {
         }
         let folds = run.outcome.effective_plan.fold_set.as_ref().unwrap();
         assert_eq!(folds.folds[0].validation_sample_ids, scored);
+
+        // The search obeys, and says what the metric does not see.
+        let told = notices(&run.request);
+        match metric {
+            "conformal_interval_score" | "conformal_mean_interval_score" => {
+                assert!(told.is_empty(), "{told:?}");
+            }
+            "conformal_mean_width" | "conformal_median_width" => {
+                assert!(
+                    told[0].contains("the 2 score rows do not take part"),
+                    "{told:?}"
+                );
+            }
+            _ => assert!(
+                told[0].contains("ranks the draw of the score rows"),
+                "{told:?}"
+            ),
+        }
+    }
+
+    // The width needs no score rows: the calibration rows validate the only fold, and all the
+    // others train.
+    let others = rows(&[0, 2, 3, 5, 6]);
+    for metric in ["conformal_mean_width", "conformal_median_width"] {
+        let listed = format!(r#""score_sample_ids":{},"#, json!(scored));
+        let tuning = tuning(metric).replace(&listed, "");
+        assert!(!tuning.contains("score_sample_ids"));
+        let (run, _) = search(NAMED, &tuning, &trials, f64::INFINITY, &facts()).unwrap();
+        for (record, (_, alpha)) in run.outcome.variant_records.iter().zip(trials) {
+            let mut order = residuals_of(&others, alpha, &calibration);
+            order.sort_by(f64::total_cmp);
+            assert_close(record.score.unwrap(), 2.0 * order[1]);
+        }
+        assert!(notices(&run.request).is_empty());
+        for (.., learned) in run.lab.fits.lock().unwrap().iter() {
+            assert_eq!(*learned, others);
+        }
+        let folds = run.outcome.effective_plan.fold_set.as_ref().unwrap();
+        assert_eq!(folds.folds[0].fold_id.as_str(), "calibration_data");
+        assert_eq!(folds.folds[0].validation_sample_ids, calibration);
     }
 
     let refused = |tuning: String, facts: &TrainingDataFacts, words: &str| {
@@ -8078,6 +8208,13 @@ fn the_intervals_of_a_temporary_calibrator_choose_the_parameters() {
     };
     let width = "conformal_mean_width";
     for (tuning, words) in [
+        (
+            format!(
+                r#""metric":"conformal_interval_score","coverage":0.5,"calibration_sample_ids":{},{ALPHA}"#,
+                json!(calibration)
+            ),
+            "write both `calibration_sample_ids` and `score_sample_ids`",
+        ),
         (parts("rmse", 0.5, &[1]), "only a metric of the intervals"),
         (parts(width, 0.9, &[1, 4, 7]), "needs 9 independent"),
         (parts(width, 1.5, &[1, 4, 7]), "key `coverage`"),

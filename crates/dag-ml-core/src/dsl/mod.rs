@@ -43,20 +43,24 @@ mod compat_exclude;
 mod compat_helpers;
 mod compat_residual;
 mod compiler;
+mod dataset_rows;
 mod dataset_rules;
 mod declared_validation;
 mod fanout;
 mod finetune;
+mod first_steps;
 mod generation;
 mod group_choices;
 mod host_steps;
 mod keywords;
+mod listed_folds;
 mod missing_values;
 mod refit_params;
 mod source_chains;
 mod source_presence;
 mod split_groups;
 mod split_steps;
+mod step_text;
 mod training_finals;
 mod training_params;
 mod training_refit;
@@ -70,6 +74,7 @@ mod tuning_values;
 mod types;
 mod unplaced_rows;
 mod unpredicted_rows;
+mod variant_changes;
 
 // `types`, `compiler`, and `fanout` carry the public DSL surface (the
 // `PipelineDsl*` types, the `compile_*`/`parse_*`/`lower_*`/`resolve_*` entry
@@ -81,24 +86,29 @@ pub use compat_branch::{ROW_MARK_FLAGGED, ROW_MARK_KEPT};
 pub use compat_exclude::*;
 pub use compat_helpers::repetition_step;
 pub use compiler::*;
+pub use dataset_rows::{inner_folds_warning, DslDatasetRows, HeldOutRows, TEST_SPLIT_UNUSED};
 pub use dataset_rules::DslDatasetRule;
 pub use declared_validation::{DeclaredValidation, ValidationChoice, ValidationRows};
 pub use fanout::*;
 pub use finetune::DslFinetuneOptions;
+pub use first_steps::take_first_steps;
 pub use host_steps::{DslExcludeStep, DslHostNeeds, DslTransferStep};
 pub use keywords::{recipe_keywords, RecipeKeyword};
+pub use listed_folds::DslListedFolds;
 pub use missing_values::{missing_value_fill, FILL_MISSING_PARAM};
 pub use source_chains::{DSL_SOURCES_METADATA_KEY, DSL_STACK_METADATA_KEY, DSL_VIEWS_METADATA_KEY};
 pub use split_groups::{GroupValue, GroupValues, GROUP_VALUES_PARAM};
 pub use split_steps::SPLIT_STEPS_PARAM;
+pub use step_text::step_text;
 pub use training_refit::{DslRankedRefit, DslRefit};
 pub use training_request::*;
 pub(crate) use training_stack::refuse_unstackable_folds;
-pub use training_task::{RecipeTask, TargetReading};
+pub use training_task::{RecipeTask, TargetReading, TARGET_UNITS_LEFT_OUT};
 pub use tuning::*;
 pub use tuning_names::DslStepNames;
 pub use types::*;
-pub use unplaced_rows::MetadataBranch;
+pub use unplaced_rows::{MetadataBranch, UnplacedRows};
+pub use variant_changes::{step_words, variant_changes};
 
 // The operator-variant content-fingerprint contract (Phase 5) is part of the PUBLIC surface so the
 // dag-ml-py binding can expose the SAME canonicalization to the nirs4all host (one codepath, two

@@ -656,3 +656,39 @@ fn a_stack_signs_the_samples_that_each_source_lacks() {
     let mean = compile(json!([{"merge": "mean"}]), each).unwrap().graph;
     assert!(!mean.metadata.contains_key("prediction_availability"));
 }
+
+/// The steps before a model on one line. The sides of a pair of brackets read the same columns.
+#[test]
+fn the_steps_before_a_model_are_one_line() {
+    let ridge = json!({"model": {"class": "toy:ridge", "params": {"alpha": 0.5}}});
+    let scale = json!({"name": "scale", "class": "toy:scale"});
+    let center = json!({"name": "center", "class": "toy:scale"});
+    let sides = |one: Value, other: Value| json!({"branch": {"a": one, "b": other}});
+    let joined = json!({"merge": "features"});
+    let views = json!({"feature_augmentation": [center], "action": "add"});
+    for (dsl, expected) in [
+        (json!([ridge]), ""),
+        (json!([center, scale, ridge]), "center>scale"),
+        (
+            json!([scale, views, scale, ridge]),
+            "scale>[passthrough | center]>scale",
+        ),
+        (
+            json!([sides(json!([center]), json!([scale])), joined, scale, ridge]),
+            "[center | scale]>scale",
+        ),
+        // Two steps that the recipe writes stay two.
+        (
+            json!([sides(json!([scale, center]), json!([scale])), joined, ridge]),
+            "[scale>center | scale]",
+        ),
+    ] {
+        let graph = compile_for(dsl.clone(), &[]).unwrap().graph;
+        let last = graph.nodes.iter().find(|node| node.kind == NodeKind::Model);
+        let last = last.unwrap();
+        let before = graph.nodes.iter().map(|node| &node.id);
+        let before = before.filter(|id| **id != last.id).collect();
+        let name = |node: &NodeSpec| Some(node.metadata.get("dsl_name")?.as_str()?.to_owned());
+        assert_eq!(step_text(&graph, last, &before, &name), expected, "{dsl}");
+    }
+}
