@@ -20,7 +20,10 @@
 ### Rows and scores of the variants that are not chosen
 
 - `fold_predictions` of a training outcome holds the training and test rows of each fold for every variant, with their
-  scores. It held them for the chosen variant only. No selection reads them.
+  scores. It held them for the chosen variant only. No selection reads them. The predictions of test rows without a target
+  are the `unscored` of each variant.
+- `fold_weights` in the diagnostics of a training outcome has the weights of every variant, by its identifier. It had
+  those of the chosen variant.
 
 ### Searches of `finetune_params`
 

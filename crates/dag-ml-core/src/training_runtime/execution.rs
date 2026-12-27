@@ -1012,8 +1012,14 @@ fn complete_rank(
         holdout,
         outcome_fingerprint: zero_fingerprint(),
     };
-    if !selected_ctx.fold_weights.is_empty() {
-        let weights = serde_json::to_value(&selected_ctx.fold_weights)?;
+    let weights = measured
+        .iter()
+        .map(|variant| (&variant.predictions.variant_id, &variant.fold_weights));
+    let selected = (&outcome.selected_variant_id, &selected_ctx.fold_weights);
+    let mut weights = weights.chain([selected]).collect::<BTreeMap<_, _>>();
+    weights.retain(|_, weights| !weights.is_empty());
+    if !weights.is_empty() {
+        let weights = serde_json::to_value(&weights)?;
         let key = crate::metrics::FOLD_WEIGHTS.to_string();
         outcome.diagnostics.insert(key, weights);
     }
@@ -1028,17 +1034,7 @@ fn complete_rank(
         &selected_ctx,
         |_| true,
     ));
-    let unscored = selected_ctx.prediction_store.blocks().iter().filter(|block| {
-        let mut truths = selected_ctx.regression_target_records.iter();
-        block.partition == PredictionPartition::Test
-            && !truths.any(|truth| {
-                truth.producer_node == block.producer_node
-                    && truth.partition == block.partition
-                    && truth.fold_id == block.fold_id
-            })
-    });
-    let unscored = unscored.cloned().collect();
-    outcome.fold_predictions = FoldPredictions(fold_predictions, unscored);
+    outcome.fold_predictions = FoldPredictions(fold_predictions);
     outcome.validate()?;
     *input.artifact_store = staged_artifact_store;
     Ok(outcome)
