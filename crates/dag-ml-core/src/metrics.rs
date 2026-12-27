@@ -2916,6 +2916,80 @@ mod tests {
         assert_training_emission_family(&all_metrics.reports, PredictionKind::ClassLabel);
     }
 
+    /// Each fold ranks its own rows perfectly, and the second one gives higher probabilities:
+    /// the rows of all the folds together have another AUC than the mean of the folds.
+    #[test]
+    fn the_auc_of_the_folds_ranks_their_rows_together() {
+        let node = NodeId::new("model:a").unwrap();
+        let folds = [("fold:0", [0.1, 0.2]), ("fold:1", [0.6, 0.7])];
+        let folds = folds.map(|(fold, of_seven)| {
+            let fold_id = Some(FoldId::new(fold).unwrap());
+            let ids = [3, 7].map(|class| format!("{fold}.{class}"));
+            let sample_ids = ids.iter().map(|id| sid(id)).collect::<Vec<_>>();
+            let predictions = PredictionBlock {
+                prediction_id: None,
+                producer_node: node.clone(),
+                producer_port: None,
+                partition: PredictionPartition::Validation,
+                fold_id: fold_id.clone(),
+                sample_ids: sample_ids.clone(),
+                values: vec![vec![3.0]; 2],
+                target_names: vec!["class".into()],
+            };
+            // No row has the class 10.
+            let row = |seven: f64| vec![0.9 - seven, seven, 0.1];
+            let probabilities = ClassificationProbabilityBlock {
+                point_is_class_label: false,
+                producer_node: node.clone(),
+                producer_port: None,
+                partition: PredictionPartition::Validation,
+                fold_id: fold_id.clone(),
+                sample_ids,
+                class_labels: vec![3.0, 7.0, 10.0],
+                values: of_seven.map(row).to_vec(),
+            };
+            let targets = RegressionTargetRecord {
+                producer_node: node.clone(),
+                producer_port: None,
+                variant_id: None,
+                partition: PredictionPartition::Validation,
+                fold_id,
+                block: RegressionTargetBlock {
+                    validity_masks: None,
+                    level: PredictionLevel::Sample,
+                    unit_ids: ids.iter().map(|id| sample_unit(id)).collect(),
+                    values: vec![vec![3.0], vec![7.0]],
+                    target_names: vec!["class".into()],
+                },
+            };
+            (predictions, probabilities, targets)
+        });
+        let auc = |folds: &[(
+            PredictionBlock,
+            ClassificationProbabilityBlock,
+            RegressionTargetRecord,
+        )]| {
+            let found = cross_fold_validation_reports_with_probabilities(
+                &folds.iter().map(|fold| fold.0.clone()).collect::<Vec<_>>(),
+                &folds.iter().map(|fold| fold.1.clone()).collect::<Vec<_>>(),
+                &folds.iter().map(|fold| fold.2.clone()).collect::<Vec<_>>(),
+                &[RegressionMetricKind::Accuracy, RegressionMetricKind::RocAuc],
+                FoldPartitionMode::Partition,
+            );
+            found.unwrap().reports[0].metrics["roc_auc"]
+        };
+        for fold in &folds {
+            let (_, probabilities, targets) = fold;
+            let rows = probabilities.values.iter().map(Vec::as_slice);
+            let rows = rows.zip(targets.block.values.iter().map(|value| value[0]));
+            let rows = rows.collect::<Vec<_>>();
+            let alone = probability_score("roc_auc", &probabilities.class_labels, &rows);
+            assert_eq!(alone, Some(1.0));
+        }
+        // For each of the two classes, 3 of the 4 pairs of rows are in the right order.
+        assert_close(auc(&folds), 0.75);
+    }
+
     /// Two targets of a validation fold. `truth` gives the values of the second one.
     fn fold_report(
         rows: usize,
