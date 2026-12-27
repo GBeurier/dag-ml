@@ -44,24 +44,33 @@ impl PythonRandom {
         }
     }
 
-    /// `numpy.random.RandomState(seed).permutation(n)`, which scikit-learn shuffles with.
-    pub(crate) fn numpy_permutation(seed: u32, n: usize) -> Vec<usize> {
-        let mut stream = Self {
+    /// `numpy.random.RandomState(seed)`, which scikit-learn draws from.
+    pub(crate) fn numpy(seed: u32) -> Self {
+        Self {
             state: state_from_word(seed),
             position: STATE_WORDS,
             cached_gauss: None,
-        };
-        let mut order = (0..n).collect::<Vec<_>>();
-        for last in (1..n).rev() {
+        }
+    }
+
+    /// `RandomState.shuffle(items)`.
+    pub(crate) fn numpy_shuffle<T>(&mut self, items: &mut [T]) {
+        for last in (1..items.len()).rev() {
             let mask = u32::MAX >> (last as u32).leading_zeros();
             let drawn = loop {
-                let drawn = (stream.next_word() & mask) as usize;
+                let drawn = (self.next_word() & mask) as usize;
                 if drawn <= last {
                     break drawn;
                 }
             };
-            order.swap(last, drawn);
+            items.swap(last, drawn);
         }
+    }
+
+    /// `RandomState(seed).permutation(n)`.
+    pub(crate) fn numpy_permutation(seed: u32, n: usize) -> Vec<usize> {
+        let mut order = (0..n).collect::<Vec<_>>();
+        Self::numpy(seed).numpy_shuffle(&mut order);
         order
     }
 

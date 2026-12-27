@@ -14,6 +14,8 @@ use std::sync::{Arc, Mutex};
 
 #[path = "dsl_training_request/fold_models.rs"]
 mod fold_models;
+#[path = "dsl_training_request/fold_words.rs"]
+mod fold_words;
 #[path = "dsl_training_request/run_units.rs"]
 mod run_units;
 #[path = "dsl_training_request/unit_weights.rs"]

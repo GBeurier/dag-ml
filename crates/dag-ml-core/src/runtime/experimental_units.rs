@@ -396,6 +396,12 @@ impl ExperimentalUnits {
         Ok(task)
     }
 
+    /// The training rows, each with its unit.
+    pub(crate) fn names(&self) -> impl Iterator<Item = (&SampleId, &str)> {
+        let units = self.independent_unit_ids.iter().map(String::as_str);
+        self.sample_ids.iter().zip(units)
+    }
+
     pub(crate) fn class_labels(&self) -> Option<Vec<f64>> {
         (self.task_type == "classification").then(|| {
             let mut labels = self

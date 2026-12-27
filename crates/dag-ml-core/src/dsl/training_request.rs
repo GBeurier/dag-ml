@@ -19,6 +19,7 @@ use super::training_params::apply_train_params;
 use super::training_stack::{StackLowering, SAMPLE_CLASSES};
 use super::tuning_names::with_score_rows;
 use super::*;
+use crate::fold_rules::{bind_fold_rule, seed_fold_rule, FOLD_RULES};
 
 use crate::campaign::stable_json_fingerprint;
 use crate::controller::{ControllerCapability, ControllerManifest};
@@ -763,6 +764,9 @@ pub fn compile_training_request_with_charts(
         &sample_ids,
         data,
     )?);
+    if let Some(split) = &mut campaign.split_invocation {
+        seed_fold_rule(split, seed)?;
+    }
     if scored.is_some() {
         let split = campaign.split_invocation.as_mut().expect("written above");
         split.refit_scope = crate::plan::RefitScope::HoldoutTrain;
@@ -1239,7 +1243,17 @@ fn lower_survivor(
             let detail = "the option says what one row for each group is: write `group_by` too";
             return Err(refuse(path, GROUP_VALUE_KEYS[0], detail));
         }
-        if split.fold_set.is_none() {
+        let own = split.fold_set.is_none()
+            && bind_fold_rule(split).map_err(|error| refuse(path, "split", error.to_string()))?;
+        if own {
+            let word = split.params["kind"].as_str().map(str::to_string);
+            name_campaign_split(split, &word.unwrap_or_default());
+            if values.is_some() {
+                let detail =
+                    "the folds of this word read no features and no target: remove the option";
+                return Err(refuse(path, GROUP_VALUE_KEYS[0], detail));
+            }
+        } else if split.fold_set.is_none() {
             let operator = bind_split_controller(split, registry)?;
             let before = match canonical {
                 true => Some(Vec::new()),
@@ -2143,6 +2157,15 @@ fn declared_fold_set(
     })
 }
 
+/// The lowering derives the id from the reference; fold ids repeat it.
+fn name_campaign_split(split: &mut SplitInvocation, reference: &str) {
+    if split.id == format!("split:{}", sanitize_generation_label(reference))
+        || split.id == "split:compat"
+    {
+        split.id = CONTROLLER_SPLIT_ID.to_string();
+    }
+}
+
 /// Resolve a split step to its registered controller and return its reference.
 /// DAG-ML computes the fold set later, from the row indices that this
 /// controller returns.
@@ -2186,7 +2209,10 @@ fn bind_split_controller(
         refuse(
             "dsl",
             "split",
-            format!("no registered splitter has the name `{reference}`"),
+            format!(
+                "no registered splitter has the name `{reference}`. Without a library, write {}",
+                FOLD_RULES.map(|rule| format!("`{rule}`")).join(", ")
+            ),
         )
     })?;
     if let Some(id) = registered_reference(registry, &reference) {
@@ -2194,12 +2220,7 @@ fn bind_split_controller(
         bind_method_id(&mut split.params, id, "dsl.split")?;
     }
     split.controller_id = Some(manifest.controller_id);
-    // The lowering derives the id from the reference; fold ids repeat it.
-    if split.id == format!("split:{}", sanitize_generation_label(&reference))
-        || split.id == "split:compat"
-    {
-        split.id = CONTROLLER_SPLIT_ID.to_string();
-    }
+    name_campaign_split(split, &reference);
     Ok(serde_json::json!(reference))
 }
 

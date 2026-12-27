@@ -96,6 +96,7 @@ mod stacking;
 mod stacking_features;
 mod structure_search;
 mod task;
+mod unit_features;
 
 pub use artifact::*;
 pub use data_provider_bootstrap::*;
@@ -127,6 +128,7 @@ pub use stacking::{
 pub use stacking_features::*;
 pub use structure_search::*;
 pub use task::*;
+pub(crate) use unit_features::one_prediction_per_unit;
 
 pub struct BundleReplayExecution<'a> {
     pub plan: &'a ExecutionPlan,

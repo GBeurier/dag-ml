@@ -30,6 +30,8 @@ pub mod estimator_role;
 pub use estimator_role::{EstimatorRole, ESTIMATOR_METHOD_PARAM};
 pub mod fold;
 pub mod fold_hpo;
+mod fold_rules;
+pub use fold_rules::{set_sample_classes, split_reads_classes, FOLD_RULES_CONTROLLER};
 pub mod generation;
 pub mod graph;
 pub mod hpo;
