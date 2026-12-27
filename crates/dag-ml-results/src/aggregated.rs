@@ -384,7 +384,9 @@ impl AggregationUnits {
             values: predicted.to_vec(),
             target_names: row.target_names.clone(),
         };
-        Ok(score_regression_prediction_block(&block, &truth, &metrics)?.metrics)
+        let mut report = score_regression_prediction_block(&block, &truth, &metrics)?;
+        report.withhold_undefined_fold_r2(&truth);
+        Ok(report.metrics)
     }
 }
 
@@ -598,6 +600,27 @@ mod tests {
         one.unit_by_sample.remove("a3");
         let error = far.aggregate(&one).unwrap_err().to_string();
         assert!(error.contains("the row `a3` has no unit"), "{error}");
+    }
+
+    /// The scans of one sample have different targets, so the R2 of the fold has a value for them.
+    #[test]
+    fn one_sample_has_an_error_and_no_r2() {
+        let mut scans = view(
+            "regression",
+            [1.0, 5.0, 1.0, 1.0, 5.0],
+            [1.0, 4.0, 2.0, 6.0, 5.0],
+            None,
+        );
+        scans.predictions[0].scores["val"]["r2"] = json!(0.5);
+        let mut one = units(RowReduction::Mean, false);
+        for unit in one.unit_by_sample.values_mut() {
+            *unit = "a".into();
+        }
+        scans.aggregate(&one).unwrap();
+        let scores = &scans.predictions[2].scores["val"];
+        // The means are 3.6 and 2.6.
+        assert!((scores["rmse"].as_f64().unwrap() - 1.0).abs() < 1e-12);
+        assert!(scores.get("r2").is_none(), "{scores}");
     }
 
     /// The scans `a1` and `b0` have no `fat`, and no scan of `b` has a `dry`. The missing cells

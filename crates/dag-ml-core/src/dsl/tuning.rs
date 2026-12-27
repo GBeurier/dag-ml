@@ -69,7 +69,11 @@ pub struct DslTuningOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub n_trials: Option<NonZeroU32>,
     /// Consecutive parts of the search, each with its sampler.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "phases",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub phases: Vec<DslTuningPhase>,
     /// The parameters of the first trial. The optimiser proposes the others.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -98,7 +102,7 @@ pub struct DslTuningOptions {
 #[serde(deny_unknown_fields)]
 pub struct DslTuningPhase {
     pub n_trials: NonZeroU32,
-    /// Absent: `tpe`.
+    /// Absent: `tpe`. `auto` is that of a whole search.
     #[serde(
         default,
         deserialize_with = "name",
@@ -139,6 +143,24 @@ fn name<'de, D: serde::Deserializer<'de>>(
     Ok(name.map(|name| name.trim().to_lowercase()))
 }
 
+/// An empty list would run a search without phases, and a list is no phase.
+fn phases<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Vec<DslTuningPhase>, D::Error> {
+    use serde::de::Error;
+    let phases = Vec::<serde_json::Map<_, _>>::deserialize(deserializer)?;
+    if phases.is_empty() {
+        return Err(D::Error::custom(
+            "`phases` is empty; write one, or remove `phases`",
+        ));
+    }
+    let phases = phases.into_iter().map(serde_json::Value::Object);
+    let phases = phases.map(serde_json::from_value);
+    phases
+        .collect::<serde_json::Result<_>>()
+        .map_err(D::Error::custom)
+}
+
 const N4M_SAMPLERS: [&str; 11] = [
     "auto", "grid", "binary", "tpe", "random", "sobol", "lhs", "ga", "pso", "cmaes", "gp_ei",
 ];
@@ -155,18 +177,22 @@ const OPTUNA_PRUNERS: [&str; 4] = ["none", "median", "successive_halving", "hype
 impl DslTuningOptions {
     /// The sampler of the whole search, or of its first phase.
     pub fn sampler(&self) -> &str {
-        let first = self.phases.first().map(|phase| &phase.sampler);
-        match first.unwrap_or(&self.sampler).as_deref() {
-            None | Some("auto") => {
-                let lists = self.space.values().all(|values| values.choices().is_some());
-                let grid = self.engine == DslTuningEngine::Optuna && self.phases.is_empty();
-                if grid && lists {
-                    "grid"
-                } else {
-                    "tpe"
-                }
-            }
-            Some(name) => self.sampler_name(name),
+        match self.phases.first() {
+            Some(phase) => self.phase_sampler(phase),
+            None => self.named_sampler(self.sampler.as_deref().unwrap_or(AUTO)),
+        }
+    }
+
+    pub fn phase_sampler<'a>(&self, phase: &'a DslTuningPhase) -> &'a str {
+        self.named_sampler(phase.sampler.as_deref().unwrap_or("tpe"))
+    }
+
+    fn named_sampler<'a>(&self, name: &'a str) -> &'a str {
+        let lists = || self.space.values().all(|values| values.choices().is_some());
+        match name {
+            AUTO if self.engine == DslTuningEngine::Optuna && lists() => GRID,
+            AUTO => "tpe",
+            name => self.sampler_name(name),
         }
     }
 
@@ -366,16 +392,13 @@ impl DslTuningOptions {
                 space?;
             }
             DslTuningEngine::Optuna => {
+                known(self.pruner(), "pruner", &OPTUNA_PRUNERS)?;
                 let samplers = self.phases.iter().map(|phase| self.phase_sampler(phase));
                 for sampler in samplers.chain([self.sampler()]) {
                     known(sampler, "sampler", &OPTUNA_SAMPLERS)?;
-                }
-                known(self.pruner(), "pruner", &OPTUNA_PRUNERS)?;
-                let mut ranges = self.space.iter();
-                let range = ranges.find(|(_, values)| values.choices().is_none());
-                if let (GRID, Some((path, _))) = (self.sampler(), range) {
-                    let detail = "the grid of `optuna` takes lists of values; write a list, or use `engine: n4m`";
-                    return Err(refuse("tuning.space", self.written_name(path), detail));
+                    if sampler == GRID {
+                        self.admit_points()?;
+                    }
                 }
             }
         }
@@ -446,19 +469,17 @@ impl DslTuningOptions {
                 ));
             }
         }
+        self.admit_points()
+    }
+
+    /// A grid needs a finite number of values.
+    fn admit_points(&self) -> Result<()> {
         for (path, values) in &self.space {
             values
                 .grid()
                 .map_err(|detail| refuse("tuning.space", self.written_name(path), detail))?;
         }
         Ok(())
-    }
-
-    fn phase_sampler<'a>(&self, phase: &'a DslTuningPhase) -> &'a str {
-        match phase.sampler.as_deref() {
-            None | Some("auto") => "tpe",
-            Some(name) => self.sampler_name(name),
-        }
     }
 
     /// Check each structure, then that a step has each searched parameter.
@@ -505,6 +526,7 @@ impl DslTuningOptions {
 }
 
 const GRID: &str = "grid";
+const AUTO: &str = "auto";
 
 /// The parameter of a step that `path` names: `model.<parameter>` for the model,
 /// or `<name>.<parameter>` with the `name` of the step.

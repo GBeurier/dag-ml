@@ -1,8 +1,15 @@
 # Changelog
 
-## [0.13.0] - A model that a merge of predictions does not name is not trained, with a notice, also outside of a branch. It was a
+## [0.13.0] - Unreleased
+
+- A model that a merge of predictions does not name is not trained, with a notice, also outside of a branch. It was a
   final model that could win over the stack. Give it a recipe of its own to compare both.
-- Unreleased
+- The scores by sample of a validation fold with one sample have no R2, as those by row. It was 0 or 1.
+- `finetune_params`: with the engine `optuna`, a phase can be a `grid`, on whole numbers and ranges with a `step` too, and
+  the `auto` of a phase is that of a whole search. `eval_mode` accepts `avg`, and `approach`, `eval_mode` and `direction`
+  ignore the case. An empty nested dictionary adds no parameter. An empty list of `phases` is refused.
+- The branches of a list can have names: `[{"name": "a", "steps": [...]}, ...]`. A generated branch of one operator with
+  `class` or `model` stays one step; its keys were read as the names of branches.
 
 ### The samples that a model has seen
 

@@ -564,7 +564,7 @@ impl RegressionMetricReport {
     /// Remove the R2 of a validation fold in which the truth of a target has no variance, as with
     /// one scored row. Its value would only tell whether the predictions are exact. The R2 of
     /// several targets is the mean of theirs, so it is undefined with one of them.
-    pub(crate) fn withhold_undefined_fold_r2(&mut self, targets: &RegressionTargetBlock) {
+    pub fn withhold_undefined_fold_r2(&mut self, targets: &RegressionTargetBlock) {
         if self.partition != PredictionPartition::Validation {
             return;
         }

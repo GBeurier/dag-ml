@@ -787,6 +787,12 @@ fn merge_all_reads_the_columns_of_every_branch_also_unchanged_ones() {
     }
     let three =
         json!([[{"model": "PLSRegression"}], ["SNV", {"model": "Ridge"}], [{"model": "SVR"}]]);
+    let recipe = json!([{"branch": three}, {"merge": "vote"}, {"model": "Lasso"}]);
+    let error = parse(recipe).unwrap_err().to_string();
+    assert!(
+        error.contains("unsupported nirs4all merge mode `vote`"),
+        "{error}"
+    );
     let recipe = json!([{"branch": three}, {"merge": "all"}, {"model": "Lasso"}]);
     let svr = "prediction SVR";
     let expected = ["data SNV", "data raw", "data raw", pls, ridge, svr];
@@ -1643,6 +1649,24 @@ fn consecutive_branch_steps_are_nested() {
     .unwrap_err()
     .to_string();
     assert!(error.contains("only feature transforms"), "{error}");
+}
+
+/// Each branch of a list can have a name, as those of an object.
+#[test]
+fn the_branches_of_a_list_can_have_names() {
+    let stack = |branch: serde_json::Value| {
+        let steps = json!([{"branch": branch}, {"merge": "predictions"}, {"model": "Ridge"}]);
+        compile(steps).graph
+    };
+    let named = |key: &str| {
+        json!([
+            {key: "a", "steps": ["SNV", {"model": "PLS"}]},
+            {key: "z", "steps": ["MSC", {"model": "Ridge"}]},
+        ])
+    };
+    let mapping = json!({"a": ["SNV", {"model": "PLS"}], "z": ["MSC", {"model": "Ridge"}]});
+    assert_eq!(stack(named("name")), stack(mapping));
+    assert_eq!(stack(named("name")), stack(named("id")));
 }
 
 /// Version 0.12.1 chained the choices: `SNV > MSC`, and gave the model the raw input. The page

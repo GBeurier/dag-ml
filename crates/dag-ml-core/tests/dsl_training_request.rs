@@ -2552,6 +2552,15 @@ fn a_generated_branch_keeps_its_steps_together() {
         (of_kind(NodeKind::Transform), of_kind(NodeKind::Model)),
         (4, 2)
     );
+    // An operator alone is a list of one step, and its keys are no names of branches.
+    let generated = |first: &str, second: &str| {
+        let branch = format!(r#"{{"branch": {{"_or_": [{first}, {second}]}}}}"#);
+        compile(&format!(r#"[{branch}, {{"model": "toy:ridge"}}]"#))
+    };
+    let scale = |x: i64| format!(r#"{{"class": "toy:scale", "params": {{"x": {x}}}}}"#);
+    let alone = generated(&scale(2), &scale(3)).unwrap();
+    let listed = generated(&format!("[{}]", scale(2)), &format!("[{}]", scale(3)));
+    assert_eq!(alone.graph, listed.unwrap().graph);
 }
 
 /// Branches with one line on `feature` each and a final line on the predictions of
@@ -6654,6 +6663,46 @@ fn binary_is_the_ternary_sampler_of_methods() {
     }
 }
 
+/// `auto` of a phase is that of a whole search: a grid for lists, else `tpe`.
+#[test]
+fn the_phases_of_a_search_name_their_samplers() {
+    let options = |phases: &str, alpha: &str| {
+        serde_json::from_str::<DslTuningOptions>(&format!(
+            r#"{{"engine": "optuna", "phases": {phases}, "space": {{"model.alpha": {alpha}}}}}"#
+        ))
+    };
+    let samplers = |alpha: &str| {
+        let phases = r#"[{"n_trials": 1, "sampler": "auto"}, {"n_trials": 2}, {"n_trials": 1, "sampler": "Random"}]"#;
+        let options = options(phases, alpha).unwrap();
+        let samplers = options.phases.iter();
+        let samplers = samplers.map(|phase| options.phase_sampler(phase).to_owned());
+        samplers.collect::<Vec<_>>()
+    };
+    assert_eq!(samplers("[0.1, 2.0]"), ["grid", "tpe", "random"]);
+    let range = r#"{"type": "float", "low": 0.1, "high": 2.0}"#;
+    assert_eq!(samplers(range), ["tpe", "tpe", "random"]);
+    let refused = |phases: &str| options(phases, "[0.1]").unwrap_err().to_string();
+    assert!(refused("[]").contains("`phases` is empty"));
+    assert!(refused(r#"[[2, "random"]]"#).contains("expected a map"));
+
+    // A grid tries the points of whole numbers and of steps, in the first phase or in another.
+    for phases in [
+        r#""sampler":"grid""#,
+        r#""phases":[{"n_trials":1,"sampler":"random"},{"n_trials":2,"sampler":"grid"}]"#,
+    ] {
+        let run = |alpha: &str| {
+            let tuning = format!(r#""engine":"optuna",{phases},"space":{{"model.alpha":{alpha}}}"#);
+            compile_search(&searching(MODELS, &tuning), &facts()).map(|_| ())
+        };
+        run(r#"{"type":"float","low":0.0,"high":1.0,"step":0.5}"#).unwrap();
+        let error = run(r#"{"type":"float","low":0.0,"high":1.0}"#).unwrap_err();
+        assert!(
+            error.to_string().contains("a grid needs the `step`"),
+            "{error}"
+        );
+    }
+}
+
 #[test]
 fn a_tuning_that_cannot_run_is_refused_at_the_recipe() {
     let space = r#""space":{"model.alpha":[0.1,2.0]}"#;
@@ -7806,6 +7855,14 @@ fn the_request_signs_the_search_of_its_model() {
     // The default metric of the task is written, and null is not a value.
     let written = request(r#""metric": "rmse", "sampler": null, "approach": "grouped","#);
     assert_eq!(signed.graph, written.graph);
+    // `avg` is the mean, capitals count for nothing, and a group without values searches nothing.
+    let written = request(r#""eval_mode": "Avg", "approach": "Grouped", "direction": "MINIMIZE","#);
+    assert_eq!(signed.graph, written.graph);
+    let space = r#""finetune_params": {"model_params": {"alpha": [0.1, 2.0], "solver": {}}}"#;
+    let empty = compile_search(&recipe(&scaled_ridge(space), r#""seed":null"#), &facts());
+    let none = space.replace(r#", "solver": {}"#, "");
+    let none = compile_search(&recipe(&scaled_ridge(&none), r#""seed":null"#), &facts());
+    assert_eq!(empty.unwrap().graph, none.unwrap().graph);
     let plain = compile(&scaled_ridge(r#""finetune_params": null"#)).unwrap();
     assert!(plain
         .graph

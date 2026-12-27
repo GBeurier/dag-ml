@@ -99,7 +99,7 @@ fn sort_params(
                 fixed.insert(name, value);
             }
             serde_json::Value::Object(inner)
-                if !inner.is_empty() && !VALUE_KEYS.iter().any(|key| inner.contains_key(*key)) =>
+                if !VALUE_KEYS.iter().any(|key| inner.contains_key(*key)) =>
             {
                 sort_params(&format!("{name}__"), inner, space, fixed);
             }
@@ -147,9 +147,14 @@ impl DslFinetuneOptions {
             return refuse("write an object with `model_params`".into());
         };
         fields.retain(|_, value| !value.is_null());
+        for key in ["approach", "eval_mode", "direction"] {
+            if let Some(serde_json::Value::String(name)) = fields.get_mut(key) {
+                *name = name.trim().to_lowercase();
+            }
+        }
         let text = |key: &str| fields.get(key).and_then(serde_json::Value::as_str);
         let eval_mode = match (fields.contains_key("eval_mode"), text("eval_mode")) {
-            (false, _) | (_, Some("mean")) => HostHpoFoldReduction::Mean,
+            (false, _) | (_, Some("mean" | "avg")) => HostHpoFoldReduction::Mean,
             (_, Some("best")) => HostHpoFoldReduction::Best,
             _ => return refuse("`eval_mode`: write `best` or `mean`".into()),
         };

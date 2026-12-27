@@ -1056,14 +1056,7 @@ impl CompatDslLowerer {
                 .iter()
                 .enumerate()
                 .map(|(index, value)| {
-                    let id = compat_branch_id(value, "branch_", index);
-                    Ok(PipelineDslBranch {
-                        id,
-                        selector: None,
-                        metadata: BTreeMap::new(),
-                        steps: self
-                            .lower_pipeline_fragment(value, &format!("{path}.branch[{index}]"))?,
-                    })
+                    self.lower_named_branch(value, index, &format!("{path}.branch[{index}]"))
                 })
                 .collect::<Result<Vec<_>>>()?,
             serde_json::Value::Object(branch_object) => {
@@ -1158,12 +1151,13 @@ impl CompatDslLowerer {
                 };
                 warn_unread_keys(
                     object,
-                    &[body, "id", "selector", "metadata"],
+                    &[body, "id", "name", "selector", "metadata"],
                     path,
                     "named branch",
                 )?;
                 let id = object
                     .get("id")
+                    .or_else(|| object.get("name"))
                     .and_then(serde_json::Value::as_str)
                     .map(|id| sanitize_branch_id(id, index))
                     .unwrap_or_else(|| format!("branch_{index}"));
