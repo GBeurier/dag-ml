@@ -103,7 +103,7 @@ fn sort_params(
         let one = value.get("dict").is_some_and(serde_json::Value::is_array)
             || value.get("float").is_some_and(serde_json::Value::is_string);
         let nested = |inner: &serde_json::Map<_, _>| {
-            !one && !inner.is_empty() && !VALUE_KEYS.iter().any(|key| inner.contains_key(*key))
+            !one && !VALUE_KEYS.iter().any(|key| inner.contains_key(*key))
         };
         match value {
             serde_json::Value::Object(inner) if nested(&inner) => {

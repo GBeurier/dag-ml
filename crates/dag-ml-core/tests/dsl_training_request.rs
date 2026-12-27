@@ -9017,7 +9017,7 @@ fn a_refit_on_a_part_of_the_rows_is_refused() {
     compile(true).unwrap();
     let refused = compile(false).unwrap_err().to_string();
     assert!(
-        refused.contains("no parameter `use_all_partitions`"),
+        refused.contains("`use_all_partitions` is true or absent"),
         "{refused}"
     );
 }

@@ -52,7 +52,7 @@ fn a_key_without_effect_is_accepted() {
         ),
         // These two options do not change a fit.
         (
-            json!([{"model": "Ridge", "refit_params": {"verbose": 1, "use_all_partitions": true}}]),
+            json!([{"model": "Ridge", "refit_params": {"use_all_partitions": true}}]),
             json!([ridge]),
         ),
         // nirs4all 1.10.0 ignores a key beside `class`, unlike a key beside `model`.
