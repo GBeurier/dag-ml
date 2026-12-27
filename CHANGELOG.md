@@ -51,6 +51,10 @@
   fewest rows leaves the comparison with a warning, and the rule starts again. Before, the pipeline with
   the most rows won over better ones. `common_rows` gives the same rule to a host that ranks several runs, and
   `UNCOMPARED_ROWS` in the diagnostics names the rows that the choice did not read.
+- `NativeResultsView::aggregate` of `dag-ml-results` takes rows with missing target values. Each target of a unit
+  is the mean, the median or the vote of its known values, and a unit without one has no true value for this
+  target. The scores are those of a target with missing values elsewhere: each target on its own cells, then their
+  mean. It was refused. `GroupedPredictions::rows` gives the rows kept in each group.
 
 ### A base model as the output of a package
 

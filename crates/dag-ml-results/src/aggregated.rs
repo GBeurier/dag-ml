@@ -94,7 +94,7 @@ impl NativeResultsView {
     pub fn aggregate(&mut self, units: &AggregationUnits) -> Result<()> {
         let mut added: Vec<NativePredictionRow> = Vec::new();
         for row in scored_rows(&self.predictions)? {
-            if row.arrays_present && !row.y_true.is_empty() {
+            if row.arrays_present && !row.y_true.is_empty() && !row.is_unscored_test() {
                 added.push(units.row(row)?);
             }
         }
@@ -171,9 +171,6 @@ impl AggregationUnits {
 
     fn row(&self, row: &NativePredictionRow) -> Result<NativePredictionRow> {
         let invalid = |error| validation(format!("aggregation by `{}`: {error}", self.by));
-        if row.y_true_mask.is_some() {
-            return Err(invalid("a target value is missing".to_string()));
-        }
         let mut names: Vec<&String> = Vec::new();
         let mut place = BTreeMap::new();
         let mut groups = Vec::with_capacity(row.sample_indices.len());
@@ -200,21 +197,36 @@ impl AggregationUnits {
         });
         let method = json!(self.method);
         let mut columns = Vec::with_capacity(width);
+        // For each target, whether the units have a true value. Empty when no value is missing.
+        let mut masks = Vec::with_capacity(width);
         for target in 0..width {
             let column = |values: &[f64]| -> Vec<f64> {
                 values.iter().skip(target).step_by(width).copied().collect()
             };
+            let known = row.y_true_mask.as_ref().map(|mask| {
+                let known = mask.iter().skip(target).step_by(width);
+                known.copied().collect::<Vec<_>>()
+            });
+            let (predicted, truth) = (column(&row.y_pred), column(&row.y_true));
             let reduced = aggregate_prediction_groups(
-                &column(&row.y_pred),
+                &predicted,
                 &groups,
-                Some(&column(&row.y_true)),
+                known.is_none().then_some(&truth),
                 probabilities,
                 method.as_str().unwrap_or_default(),
                 Some(classes),
                 self.exclude_outliers.then_some(OUTLIER_LEVEL),
                 None,
             );
-            columns.push(reduced.map_err(|error| invalid(error.to_string()))?);
+            let mut reduced = reduced.map_err(|error| invalid(error.to_string()))?;
+            if let Some(known) = &known {
+                let truth = self.known_truth(&truth, known, &reduced.rows, classes);
+                let truth = truth.map_err(|error| invalid(error.to_string()))?;
+                masks.push(truth.iter().map(Option::is_some).collect::<Vec<_>>());
+                let truth = truth.into_iter().map(Option::unwrap_or_default);
+                reduced.truth = Some(truth.collect());
+            }
+            columns.push(reduced);
         }
         let rows = |cell: &dyn Fn(usize, usize) -> f64| -> Vec<Vec<f64>> {
             let units = 0..names.len();
@@ -228,7 +240,12 @@ impl AggregationUnits {
             .map(|column| column.truth.as_deref().unwrap_or_default());
         let truth = truth.collect::<Vec<_>>();
         let truth = rows(&|target, unit| truth[target][unit]);
-        let scores = self.scores(row, classes, &predicted, &truth);
+        let mask = (!masks.is_empty()).then(|| {
+            let units = 0..names.len();
+            let mask = units.map(|unit| masks.iter().map(|known| known[unit]).collect());
+            mask.collect::<Vec<Vec<bool>>>()
+        });
+        let scores = self.scores(row, classes, &predicted, &truth, mask.clone());
         let scores = scores.map_err(|error| invalid(error.to_string()))?;
         let mut sizes = vec![0; names.len()];
         groups.iter().for_each(|unit| sizes[*unit] += 1);
@@ -246,6 +263,7 @@ impl AggregationUnits {
             sample_indices: first,
             sample_ids: Some(names.into_iter().cloned().collect()),
             y_true: truth.concat(),
+            y_true_mask: mask.map(|mask| mask.concat()),
             y_pred: predicted.concat(),
             y_proba,
             y_true_shape: shape.clone(),
@@ -283,6 +301,44 @@ impl AggregationUnits {
         Ok(made)
     }
 
+    /// The true value of each unit for one target, from its `rows` with a `known` value.
+    fn known_truth(
+        &self,
+        truth: &[f64],
+        known: &[bool],
+        rows: &[Vec<usize>],
+        classes: bool,
+    ) -> dag_ml_core::Result<Vec<Option<f64>>> {
+        let known = |rows: &Vec<usize>| {
+            let rows = rows.iter().filter(|row| known[**row]);
+            rows.map(|row| truth[*row]).collect::<Vec<_>>()
+        };
+        let units = rows.iter().map(known).collect::<Vec<_>>();
+        let seen = units.iter().filter(|values| !values.is_empty());
+        let groups = seen.enumerate();
+        let groups = groups.flat_map(|(unit, values)| values.iter().map(move |_| unit));
+        let groups = groups.collect::<Vec<_>>();
+        let values = units.concat();
+        let method = json!(self.method);
+        let method = method.as_str().unwrap_or_default();
+        let reduced = aggregate_prediction_groups(
+            &values,
+            &groups,
+            Some(&values),
+            None,
+            method,
+            Some(classes),
+            None,
+            None,
+        )?;
+        let mut reduced = reduced.truth.into_iter().flatten();
+        let truth = units.iter().map(|values| match values.is_empty() {
+            true => None,
+            false => reduced.next(),
+        });
+        Ok(truth.collect())
+    }
+
     /// The metrics of the aggregated row, over the units.
     fn scores(
         &self,
@@ -290,6 +346,7 @@ impl AggregationUnits {
         classes: bool,
         predicted: &[Vec<f64>],
         truth: &[Vec<f64>],
+        validity_masks: Option<Vec<Vec<bool>>>,
     ) -> dag_ml_core::Result<BTreeMap<String, f64>> {
         let given = row
             .scores
@@ -314,7 +371,7 @@ impl AggregationUnits {
             level: PredictionLevel::Sample,
             unit_ids: units.collect(),
             values: truth.to_vec(),
-            validity_masks: None,
+            validity_masks,
             target_names: row.target_names.clone(),
         };
         let block = PredictionBlock {
@@ -541,6 +598,44 @@ mod tests {
         one.unit_by_sample.remove("a3");
         let error = far.aggregate(&one).unwrap_err().to_string();
         assert!(error.contains("the row `a3` has no unit"), "{error}");
+    }
+
+    /// The scans `a1` and `b0` have no `fat`, and no scan of `b` has a `dry`. The missing cells
+    /// hold numbers that would change every score.
+    #[test]
+    fn each_target_of_a_unit_counts_its_known_values() {
+        let mut scans = view("regression", [0.0; 5], [0.0; 5], None);
+        let two = |fat: [f64; 5], dry: [f64; 5]| {
+            let cells = fat.into_iter().zip(dry);
+            cells.flat_map(|(fat, dry)| [fat, dry]).collect::<Vec<_>>()
+        };
+        for row in &mut scans.predictions {
+            row.target_width = 2;
+            row.target_names = ["fat", "dry"].map(String::from).into();
+            (row.y_true_shape, row.y_pred_shape) = (vec![5, 2], vec![5, 2]);
+            // In the order of the rows: a0 b0 a1 a2 b1.
+            row.y_true = two([1.0, 99.0, 99.0, 2.0, 5.0], [7.0, 99.0, 7.0, 7.0, 99.0]);
+            row.y_pred = two([1.0, 4.0, 2.0, 6.0, 5.0], [8.0, 1.0, 8.0, 8.0, 1.0]);
+            let known = two([1.0, 0.0, 0.0, 1.0, 1.0], [1.0, 0.0, 1.0, 1.0, 0.0]);
+            row.y_true_mask = Some(known.iter().map(|cell| *cell == 1.0).collect());
+        }
+        scans.aggregate(&units(RowReduction::Mean, false)).unwrap();
+        let row = &scans.predictions[2];
+        assert_eq!(row.y_true, [1.5, 7.0, 5.0, 0.0]);
+        assert_eq!(row.y_true_mask, Some(vec![true, true, true, false]));
+        assert_eq!(row.y_pred, [3.0, 8.0, 4.5, 1.0]);
+        // Errors of 1.5 and 0.5 for `fat`, and of 1 for the one known `dry`.
+        let fat = (1.5_f64.powi(2) / 2.0 + 0.5_f64.powi(2) / 2.0).sqrt();
+        for (name, score) in [
+            ("rmse:fat", fat),
+            ("rmse:dry", 1.0),
+            ("rmse", (fat + 1.0) / 2.0),
+            ("mae", 1.0),
+        ] {
+            let found = row.scores["val"][name].as_f64().unwrap();
+            assert!((found - score).abs() < 1e-12, "{name}: {found}");
+        }
+        assert_eq!(row.val_score, row.scores["val"]["rmse"].as_f64());
     }
 
     #[test]
