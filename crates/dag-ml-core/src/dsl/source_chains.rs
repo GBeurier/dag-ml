@@ -764,17 +764,15 @@ pub(super) fn own_source(
     Some((source_of(sources, read)?, sources.len()))
 }
 
-/// Whether these columns are of this source: a view has the name of its source before a slash.
-fn is_of_source(name: &str, columns: &str) -> bool {
-    let rest = columns.strip_prefix(name);
-    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-}
-
-/// The position of the source of these columns.
-fn source_of(sources: &[String], columns: &str) -> Option<usize> {
+/// The position of the source of these columns: a view has the name of its source before a slash.
+pub(super) fn source_of(sources: &[String], columns: &str) -> Option<usize> {
+    let is_own = |name: &str| {
+        let rest = columns.strip_prefix(name);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
     let found = sources.iter().enumerate();
     found
-        .filter(|(_, name)| is_of_source(name, columns))
+        .filter(|(_, name)| is_own(name))
         .max_by_key(|(_, name)| name.len())
         .map(|(index, _)| index)
 }
@@ -804,8 +802,7 @@ pub fn sources_read<'a>(graph: &GraphSpec, sources: &'a [String]) -> BTreeSet<&'
         if joined.is_none() || !is_known {
             let names = named.and_then(|named| named.as_array());
             for columns in names.into_iter().flatten().filter_map(|name| name.as_str()) {
-                let of = sources.iter().filter(|name| is_of_source(name, columns));
-                read.extend(of.map(String::as_str));
+                read.extend(source_of(sources, columns).map(|at| sources[at].as_str()));
             }
         }
         let before = || edges.iter().filter(|edge| edge.target.node_id == node.id);

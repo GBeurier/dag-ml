@@ -2,10 +2,12 @@
 
 ## [0.13.0] - Unreleased
 
+- `NativePredictionRow` has `scored_rows`, the fingerprint of the samples and their true values in a view without arrays.
 - A merge that chooses sources leaves out the steps before it on the other sources: nothing reads them. A recipe then needs
   only the rows of the chosen sources.
 - The notice and the warning about recipes with other predicted rows no longer say "training rows in cross-validation": a
   ranking by the test rows has them too.
+- The warning about a splitter that reads no groups says that the folds do not use them: a model can.
 - `tuning` searches a stack: each model with a `name` has its parameters, `<name>.<parameter>`, as the steps before it. A
   recipe with several models was refused.
 - A recipe can name an operator with `function`, as with `class`, with its `params` and `train_params`.
@@ -20,7 +22,7 @@
 - **A search goes on with its trials when `train_params` of `finetune_params` repeats what the model has already**, written
   or by default. Another value is still another search.
 - `sources_read` gives the sources that the results of a graph read, also those that an operator names in
-  `OPERATOR_SOURCES_PARAM`, and `for_each_named_operator` the places of a
+  `OPERATOR_SOURCES_PARAM`. `a` and `a/z` are two sources. `for_each_named_operator` gives the places of a
   written recipe that name an operator.
 
 ### Views before a transfer, and removed targets in a chart

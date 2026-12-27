@@ -117,6 +117,10 @@ pub struct NativePredictionRow {
     pub weights: Vec<f64>,
     /// Whether the row carries direct prediction arrays.
     pub arrays_present: bool,
+    /// Only in a view whose arrays were left out: the fingerprint of the samples and of their
+    /// true values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scored_rows: Option<String>,
     /// Optional validation score.
     pub val_score: Option<f64>,
     /// Optional test score.
@@ -842,6 +846,7 @@ fn read_prediction_row(
         y_proba_shape,
         weights: required_list_f64(batch, "weights", row)?,
         arrays_present,
+        scored_rows: None,
         val_score: optional_f64_column(batch, "val_score", row)?,
         test_score: optional_f64_column(batch, "test_score", row)?,
         train_score: optional_f64_column(batch, "train_score", row)?,

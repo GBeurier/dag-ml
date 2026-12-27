@@ -156,7 +156,7 @@ impl DslDatasetRows<'_> {
         }
         let groups = self.groups.iter().collect::<BTreeSet<_>>().len();
         Some(format!(
-            "The {groups} 'groups' of the dataset are not used: {} reads no groups, so rows of one \
+            "The {groups} 'groups' of the dataset are not used for the folds: {} reads no groups, so rows of one \
              group can be in both the training and the validation part of a fold. To keep each group \
              in one part, use a splitter that reads groups, such as GroupKFold, or write `group_by` \
              beside `split`.{}",
@@ -359,7 +359,8 @@ mod tests {
     fn groups_that_no_splitter_reads_are_told_with_their_test_rows() {
         let mut rows = rows(["x", "x", "y", "y", "z", "z"]);
         let told = rows.unread_groups(&["KFold"]).unwrap();
-        assert!(told.starts_with("The 3 'groups' of the dataset are not used: KFold reads"));
+        assert!(told
+            .starts_with("The 3 'groups' of the dataset are not used for the folds: KFold reads"));
         assert!(told.contains("1 of these groups have 1 of the 1 test rows"));
         let column = ["site".to_string()];
         rows.group_columns = &column;

@@ -206,6 +206,25 @@ fn a_result_reads_the_sources_that_reach_it() {
     }
 }
 
+/// The name of a source can begin with another one and a slash, as the name of a view does.
+#[test]
+fn a_source_with_a_slash_in_its_name_is_no_other_one() {
+    let names = ["a/z", "a"];
+    let views = json!({"feature_augmentation": [SCALE]});
+    for name in names {
+        let one = json!({"merge": {"sources": [name]}});
+        let graph = compile_for(json!([views, one, ridge()]), &names);
+        let read = sources_read(&graph.unwrap().graph, &names.map(String::from)).len();
+        assert_eq!(read, 1, "{name}");
+        let mut graph = compile_for(json!([ridge()]), &names).unwrap().graph;
+        let model = graph.nodes.iter_mut().rfind(|n| n.kind == NodeKind::Model);
+        let own = (OPERATOR_SOURCES_PARAM.to_string(), json!([name]));
+        model.unwrap().params.extend([own]);
+        let sources = names.map(String::from);
+        assert_eq!(sources_read(&graph, &sources), BTreeSet::from([name]));
+    }
+}
+
 #[test]
 fn a_named_branch_by_source_follows_the_order_of_the_dataset() {
     let steps = |lists: Value| json!([SCALE, {"branch": {"by_source": true, "steps": lists}}, {"merge": "concat"}, ridge()]);
