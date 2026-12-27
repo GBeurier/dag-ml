@@ -8,6 +8,12 @@
   `training_influence` has the rows that a selection scored for a single candidate too, which chose nothing, and each
   host had to leave them out itself.
 
+### The choices of a stack
+
+- The metric of the run ranks and weighs what a stack reads: `select`, a choice for each class, and `test_aggregation`.
+  They used RMSE or balanced accuracy when the run said R².
+- The weights of the folds in `test_aggregation: weighted_mean` are those of `w_avg`. R² below zero gave equal weights.
+
 ### The number of columns of each step, before a fit
 
 - `node_columns` follows the number of columns through a graph: a join adds, a branch of rows keeps the columns of its

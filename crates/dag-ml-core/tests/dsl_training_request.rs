@@ -2919,6 +2919,42 @@ fn notices(request: &TrainingRequest) -> Vec<String> {
     warnings.map(|text| text.as_str().unwrap().into()).collect()
 }
 
+/// Without its own metric, a merge ranks and weighs the models, and the models of the folds, by
+/// the metric of the run.
+#[test]
+fn a_stack_ranks_and_weighs_by_the_metric_of_the_run() {
+    let read = |choice: &str, own: &str, run: &str| {
+        let dsl = STACK.replacen(
+            r#"{"merge": "predictions"}"#,
+            &format!(
+                r#"{{"merge": {{"predictions": [{{{choice}{own}}}], "test_aggregation": "best_fold"}}}}"#
+            ),
+            1,
+        );
+        let text = format!(
+            r#"{{"schema":"dag-ml.pipeline-dsl.v1","dsl":{dsl}{run},"generation":{{"profile":"ordered-python-v1","seed":null}}}}"#
+        );
+        let recipe = DslTrainingRecipe::from_json(&text).unwrap();
+        let request = compile_training_request(&recipe, &manifests(), &facts()).unwrap();
+        let node = request.graph.nodes.last().unwrap();
+        let metric = &node.metadata["selectors"][0]["metric"];
+        [metric, &node.metadata["stacking_test_metric"]].map(|name| name.as_str().unwrap().into())
+    };
+    let r2 = r#", "selection": {"metric": "r2"}"#;
+    for choice in [
+        r#""select": "best""#,
+        r#""select": {"fold_candidates_top_k": 1}"#,
+        r#""select": {"diverse_fold_candidates": {"max_per_class": 1, "preferred_classes": []}}"#,
+        r#""select": "all", "aggregate": "weighted_mean""#,
+    ] {
+        let found: [String; 2] = read(choice, "", "");
+        assert_eq!(found, ["rmse", "rmse"], "{choice}");
+        assert_eq!(read(choice, "", r2), ["r2", "r2"], "{choice}");
+        let own = read(choice, r#", "metric": "mae""#, r2);
+        assert_eq!(own, ["mae", "r2"], "{choice}");
+    }
+}
+
 #[test]
 fn a_stack_reads_the_models_that_its_merge_chooses() {
     let models = [("far", 0, 0.5), ("flat", 1, 60.0), ("near", 1, 0.5)];

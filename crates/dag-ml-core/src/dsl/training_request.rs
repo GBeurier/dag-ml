@@ -615,6 +615,7 @@ pub fn compile_training_request_with_charts(
 
     let in_groups = choose_in_each_group(&mut recipe.dsl, data, "dsl")?;
     let recipe = &recipe;
+    let metric = ranking_metric(recipe, default_metric(data.task))?;
     let page = expand(recipe)?;
     let mut survivors = Vec::with_capacity(page.variants.len());
     let mut choices = Vec::with_capacity(page.variants.len());
@@ -633,7 +634,7 @@ pub fn compile_training_request_with_charts(
             &registry,
             data,
             &path,
-            recipe.tuning.as_ref(),
+            (metric, recipe.tuning.as_ref()),
             admit,
             &mut found,
         )?;
@@ -834,7 +835,7 @@ pub fn compile_training_request_with_charts(
         "output:prediction"
     };
     let options = training_options(
-        recipe,
+        (recipe, metric),
         data,
         &output,
         output_id,
@@ -1052,7 +1053,7 @@ fn lower_survivor(
     registry: &ControllerRegistry,
     data: &TrainingDataFacts,
     path: &str,
-    tuning: Option<&DslTuningOptions>,
+    (metric, tuning): (RegressionMetricKind, Option<&DslTuningOptions>),
     admit: &mut AdmitOperator<'_>,
     notices: &mut Vec<String>,
 ) -> Result<Vec<PipelineDslSpec>> {
@@ -1224,7 +1225,7 @@ fn lower_survivor(
         let marks = [partition, (key.into(), column.into())];
         merge.metadata.extend(marks);
     }
-    let mut stack = StackLowering::new(data, spec.inner_cv.is_some());
+    let mut stack = StackLowering::new(data, metric, spec.inner_cv.is_some());
     stack.lower(&mut spec.steps, path, false)?;
     notices.extend(stack.notices());
     let finals = stack.finals().filter(|_| !has_group_models);
@@ -2378,7 +2379,7 @@ fn ranking_metric(
 }
 
 fn training_options(
-    recipe: &DslTrainingRecipe,
+    (recipe, metric): (&DslTrainingRecipe, RegressionMetricKind),
     data: &TrainingDataFacts,
     (output_node, output_port): &(NodeId, String),
     output_id: &str,
@@ -2389,7 +2390,6 @@ fn training_options(
         TrainingTask::Regression => "regression_point",
         TrainingTask::Classification => "class_label",
     };
-    let metric = ranking_metric(recipe, default_metric(data.task))?;
     let targets = &data.targets;
     let refit = recipe.refit.top_k() > 0;
     Ok(serde_json::from_value(serde_json::json!({
