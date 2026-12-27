@@ -2,6 +2,12 @@
 
 ## [0.13.0] - Unreleased
 
+### Views before a transfer, and removed targets in a chart
+
+- **`DslTransferStep` has `views` in place of `before`**: the steps of each view that a `feature_augmentation` before the
+  transfer makes, so that a host compares the candidates on each view alone.
+- `y_chart` accepts `highlight_excluded`.
+
 ### Rows and scores of the variants that are not chosen
 
 - `fold_predictions` of a training outcome holds the training and test rows of each fold for every variant, with their
