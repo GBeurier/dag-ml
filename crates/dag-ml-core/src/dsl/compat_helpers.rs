@@ -1058,6 +1058,13 @@ pub(crate) fn compat_merge(
             PipelineDslMergeOutput::Predictions if followed => PipelineDslMergeOutput::Features,
             output => output,
         });
+    let on_missing: Option<String> = compat_merge_field(object, inner, &["on_missing"], path)?;
+    let known = [None, Some("error"), Some("warn"), Some("skip")];
+    if !known.contains(&on_missing.as_deref()) {
+        return Err(DagMlError::GraphValidation(format!(
+            "{path}: on_missing: write `error`, `warn` or `skip`"
+        )));
+    }
     Ok(CompatMerge {
         include_original_data: compat_merge_field(
             object,
@@ -1066,7 +1073,7 @@ pub(crate) fn compat_merge(
             path,
         )?
         .unwrap_or(mode == "predictions_plus_original" || reads_undivided_data),
-        on_missing: compat_merge_field(object, inner, &["on_missing"], path)?,
+        on_missing,
         mode: match mode.as_str() {
             "mean" | "average" => "fusion".into(),
             "proba_mean" => "fusion_proba_mean".into(),

@@ -44,6 +44,7 @@
 
 ### Recipes that are now refused
 
+- `on_missing` of a merge with another word than `error`, `warn` or `skip`. A merge of features read it as `error`.
 - A parameter in `train_params` of a step and in `model_params` of its `finetune_params`. The search won, and the value
   of the step had no effect.
 - A parameter that `model_params` of a search writes twice, as `{"solver": {"tol": [...]}, "solver__tol": [...]}`. One

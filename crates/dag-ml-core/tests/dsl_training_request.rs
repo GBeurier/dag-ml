@@ -3157,6 +3157,8 @@ fn a_stack_reads_the_models_that_its_merge_chooses() {
     // More models than the branch has.
     let request = compile(&dsl(json!([{"branch": "b", "select": {"top_k": 9}}]), 0)).unwrap();
     assert!(notices(&request)[0].contains("the branch has fewer models: all are read"));
+    let none = compile(&dsl(json!([{"branch": "b", "select": []}]), 0)).unwrap_err();
+    assert!(none.to_string().contains("reads no model"), "{none}");
 
     // Folds that would separate the rows of one sample.
     let split = r#"[{"split": "toy:blocks", "params": {"block": 2}, "ignore_repetition": true}, {"model": "toy:ridge"}]"#;

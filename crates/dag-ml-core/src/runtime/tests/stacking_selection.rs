@@ -631,6 +631,30 @@ fn stacking_selection_uses_the_direction_of_every_known_metric() {
             }
         }
     }
+    // Zero is a score: the best error there is, and a poor R2.
+    for (metric, scores, winner) in [
+        ("rmse", [0.0, 0.8], "model:a"),
+        ("rmse", [0.8, 0.0], "model:b"),
+        ("r2", [0.0, 0.8], "model:b"),
+        ("r2", [0.8, 0.0], "model:a"),
+    ] {
+        for select in [
+            json!("best"),
+            json!({"top_k": 1}),
+            json!({"per_class": {"top_k": 1}}),
+        ] {
+            let mut request = request(metric, scores.map(Some));
+            for report in &mut request.reports {
+                report.row_count = 2;
+            }
+            let class = |node: &NodeId| (node.clone(), "Ridge".to_string());
+            request.producer_classes = request.producer_nodes.iter().map(class).collect();
+            request.select = select.clone();
+            let selected = request.selected_producer_nodes().unwrap();
+            let expected = [NodeId::new(winner).unwrap()];
+            assert_eq!(selected, expected, "{metric} {scores:?} {select}");
+        }
+    }
     // An unknown metric has no direction, and a signed bias ranks nothing.
     for metric in ["custom", "bias"] {
         let error = request(metric, [Some(0.2), Some(0.9)])
