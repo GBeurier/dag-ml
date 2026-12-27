@@ -1485,6 +1485,11 @@ fn the_charts_of_a_recipe_leave_its_training() {
         panic!("one chart")
     };
     assert!(chart.include_excluded && chart.highlight_excluded);
+    // The targets do not change with the columns, so this chart can stand after them.
+    let after =
+        json!([{"exclude": "toy:tall"}, "toy:scale", {"y_chart": {"highlight_excluded": true}}]);
+    let charts = recipe(&after.to_string(), r#""seed":null"#).charts();
+    assert!(charts.unwrap()[0].highlight_excluded);
 }
 
 /// The nodes that each chart shows, for each pipeline, with the short names of a sweep.
