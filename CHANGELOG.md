@@ -2,6 +2,8 @@
 
 ## [0.13.0] - Unreleased
 
+- A merge that chooses sources leaves out the steps before it on the other sources: nothing reads them. A recipe then needs
+  only the rows of the chosen sources.
 - `tuning` searches a stack: each model with a `name` has its parameters, `<name>.<parameter>`, as the steps before it. A
   recipe with several models was refused.
 - A recipe can name an operator with `function`, as with `class`, with its `params` and `train_params`.

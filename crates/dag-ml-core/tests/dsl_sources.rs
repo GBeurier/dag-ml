@@ -136,14 +136,13 @@ fn a_merge_joins_the_sources_before_the_next_step() {
     assert_eq!(nodes[3], "t2(t0*)[]");
 }
 
-/// The steps after the merge read the chosen sources alone, in the written order.
+/// The steps before and after the merge read the chosen sources alone, in the written order.
 #[test]
 fn a_merge_chooses_and_stacks_the_sources() {
     let merge = |sources: Value| json!({"merge": {"sources": sources}});
     let nodes = graph(json!([SCALE, merge(json!(["mir"])), SCALE, ridge()]));
-    assert_eq!(nodes[1], "t0__mir(data)[mir]");
-    let read = nodes.iter().filter(|node| node.contains("nir"));
-    assert_eq!(read.count(), 2, "{nodes:?}");
+    assert!(nodes[0].ends_with("(data)[mir]"), "{nodes:?}");
+    assert!(!nodes.concat().contains("nir"), "{nodes:?}");
     let steps = json!({"nir": [SCALE], "mir": [SCALE]});
     let branch = json!({"branch": {"by_source": true, "steps": steps}});
     let turned = merge(json!({"strategy": "stack", "sources": ["mir", 0], "output_name": "pair"}));

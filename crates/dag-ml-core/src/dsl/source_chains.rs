@@ -135,6 +135,16 @@ impl<'a> SourceChains<'a> {
                 run.push(step);
                 continue;
             }
+            match &step {
+                PipelineDslStep::Merge(merge)
+                    if merge.merge_mode == "sources" && !run.is_empty() =>
+                {
+                    // Nothing reads the steps of the sources that the merge leaves out.
+                    let read = self.source_merge(merge, &path)?;
+                    alone.retain(|stream| read.position(stream.source).is_some());
+                }
+                _ => {}
+            }
             self.flush(&mut run, alone, &mut out)?;
             let after_branch = matches!(out.last(), Some(PipelineDslStep::Branch(_)));
             match &mut step {
