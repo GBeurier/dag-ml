@@ -5,6 +5,7 @@
 - `tuning` searches a stack: each model with a `name` has its parameters, `<name>.<parameter>`, as the steps before it. A
   recipe with several models was refused.
 - A recipe can name an operator with `function`, as with `class`, with its `params` and `train_params`.
+- The position of a branch in a merge works after a branch by source or by metadata whose `steps` have names. It was refused.
 
 ### Trials of another search, and the sources of a model
 

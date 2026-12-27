@@ -1338,8 +1338,14 @@ pub(crate) fn name_merged_branch_positions(values: &mut [serde_json::Value]) {
     let mut names: Option<Vec<String>> = None;
     for value in values {
         if let Some(branches) = value.get("branch") {
-            names = branches
-                .as_object()
+            let groups = |branches: &&serde_json::Map<String, serde_json::Value>| {
+                branches.keys().any(|key| key.starts_with("by_"))
+            };
+            let named = branches.as_object();
+            // The branches of groups or sources have their names below `steps`.
+            names = named
+                .filter(groups)
+                .map_or(named, |branches| branches.get("steps")?.as_object())
                 .filter(|branches| !branches.contains_key("branches"))
                 .map(|branches| branches.keys().cloned().collect());
         }

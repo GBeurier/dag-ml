@@ -2031,3 +2031,23 @@ fn each_filter_of_a_tag_is_a_step() {
         assert!(refused.to_string().contains(detail), "{refused}");
     }
 }
+
+#[test]
+fn a_branch_position_after_groups_or_sources_reads_the_names_of_their_steps() {
+    let branch_of = |branch: serde_json::Value| {
+        let merge = json!({"merge": {"predictions": [{"branch": 1}]}});
+        let mut steps = [json!({ "branch": branch }), merge];
+        super::compat_helpers::name_merged_branch_positions(&mut steps);
+        steps[1]["merge"]["predictions"][0]["branch"].clone()
+    };
+    let chains = json!({"nir": ["a"], "mir": ["b"]});
+    assert_eq!(branch_of(chains.clone()), "mir");
+    for groups in [json!({"by_source": true}), json!({"by_metadata": "site"})] {
+        let mut groups = groups;
+        groups["steps"] = chains.clone();
+        assert_eq!(branch_of(groups.clone()), "mir");
+        // One chain for all of them: the names come with the data.
+        groups["steps"] = json!(["a"]);
+        assert_eq!(branch_of(groups), 1);
+    }
+}
