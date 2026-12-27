@@ -1431,7 +1431,7 @@ fn compat_prediction_selectors(
     };
     // Without a branch to close, a list names the models before the merge.
     if let (None, Some(names)) = (branch, value.as_array()) {
-        let models = compat_model_ids(names, before, &path)?;
+        let models = compat_model_ids(names, true, before, &path)?;
         return Ok(vec![selector(None, models)]);
     }
     Ok(compat_merge_branches(value, branch, &path)?
@@ -1441,9 +1441,10 @@ fn compat_prediction_selectors(
         .collect())
 }
 /// The models that `names` lists, in that order, as `{"models": [node ids]}`. Models that share a
-/// name are all read.
+/// name are all read. Without `strict`, a name that no model has is left out.
 fn compat_model_ids(
     names: &[serde_json::Value],
+    strict: bool,
     steps: &[PipelineDslStep],
     path: &str,
 ) -> Result<serde_json::Value> {
@@ -1453,6 +1454,9 @@ fn compat_model_ids(
     for name in names {
         let named = models.iter().filter(|(model, _)| name == model.as_str());
         let named = named.map(|(_, id)| *id).collect::<Vec<_>>();
+        if named.is_empty() && !strict {
+            continue;
+        }
         if named.is_empty() || named.iter().any(|id| ids.contains(id)) {
             let detail = ["is listed twice", "is no model before this merge"];
             let known = models.iter().map(|(name, _)| name.as_str());
@@ -1492,10 +1496,14 @@ pub(crate) fn model_name(
     operator: &serde_json::Value,
     metadata: &BTreeMap<String, serde_json::Value>,
 ) -> String {
-    let class = operator.get("class").unwrap_or(operator).as_str();
-    let class = class.and_then(|class| class.rsplit(['.', ':']).next());
     let given = metadata.get("dsl_name").and_then(|name| name.as_str());
-    given.or(class).unwrap_or(id.as_str()).to_string()
+    let name = given.or_else(|| class_name(operator));
+    name.unwrap_or(id.as_str()).to_string()
+}
+/// The last part of the class of an operator.
+pub(crate) fn class_name(operator: &serde_json::Value) -> Option<&str> {
+    let class = operator.get("class").unwrap_or(operator).as_str();
+    class.and_then(|class| class.rsplit(['.', ':']).next())
 }
 /// One `{branch, select, metric, aggregate, weight_metric, proba}` entry. Without `branch` it reads
 /// the models of every branch, or else those before the merge; names are those of any earlier model.
@@ -1551,9 +1559,21 @@ fn compat_prediction_selector(
         .get("select")
         .cloned()
         .unwrap_or_else(|| "all".into());
+    let at = format!("{path}.select");
+    // `{"names": [...], "strict": false}` leaves out the names that no model has.
+    let mut strict = true;
+    if let Some(written) = select
+        .as_object()
+        .filter(|select| select.contains_key("names"))
+    {
+        refuse_unread_keys(written, &["names", "strict"], &at, "a choice by name")?;
+        strict = optional_object_field(written, "strict")?.unwrap_or(true);
+        let names: Vec<String> = optional_object_field(written, "names")?.unwrap_or_default();
+        select = names.into();
+    }
     if let Some(names) = select.as_array() {
         let named = if branch_id.is_some() { models } else { before };
-        select = compat_model_ids(names, named, &format!("{path}.select"))?;
+        select = compat_model_ids(names, strict, named, &at)?;
     }
     let top_k = select.get("top_k").and_then(serde_json::Value::as_u64);
     let models = prediction_count(models);
