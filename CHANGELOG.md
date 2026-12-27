@@ -2,6 +2,14 @@
 
 ## [0.13.0] - Unreleased
 
+### Folds that a recipe names by a word
+
+- `{"split": "kfold"}` needs no splitter of a host. The words are `kfold`, `stratified_kfold`, `group_kfold`,
+  `leave_one_out`, `leave_one_group_out` and `shuffle_split`, with the options of scikit-learn: `n_splits`,
+  `shuffle`, `n_repeats`, `test_size` and `random_state`. Without `shuffle`, the folds are those of scikit-learn.
+  With it, the seed is that of the step or of the run, and the request records it. The rows of a group stay together.
+- `split_reads_classes` says that the host must give the class of each sample, with `set_sample_classes`.
+
 ### Stacks, empty branches and messages
 
 - `finetune_params` on the last model of a stack searches its parameters. In each outer fold, the
