@@ -554,9 +554,9 @@ fn an_option_beside_split_is_no_parameter_of_the_splitter() {
     }
 }
 
-/// The scope of the step is the one of each augmenter that has none.
+/// It stays an option of the step: an augmenter can have no parameter of this name.
 #[test]
-fn a_step_gives_its_variation_scope_to_its_augmenters() {
+fn a_step_keeps_its_variation_scope() {
     let node = |options: serde_json::Value| {
         let mut step = json!({"transformers": [
             {"class": "toy:gain", "params": {"variation_scope": "sample"}}, "toy:noise",
@@ -567,15 +567,13 @@ fn a_step_gives_its_variation_scope_to_its_augmenters() {
         let PipelineDslStep::SampleAugmentation(step) = &spec.steps[0] else {
             panic!("an augmentation")
         };
-        let others = &step.params["sample_augmentation_v1"]["augmenters"][0]["params"];
-        Ok::<_, DagMlError>((step.params.get("variation_scope").cloned(), others.clone()))
+        let options = &step.params["sample_augmentation_v1"];
+        assert_eq!(options["augmenters"][0]["params"], json!({}));
+        Ok::<_, DagMlError>(options.get("variation_scope").cloned())
     };
-    let (first, second) = node(json!({"variation_scope": "batch"})).unwrap();
-    assert_eq!(
-        (first, second),
-        (Some(json!("sample")), json!({"variation_scope": "batch"}))
-    );
-    assert_eq!(node(json!({})).unwrap().1, json!({}));
+    let batch = node(json!({"variation_scope": "batch"})).unwrap();
+    assert_eq!(batch, Some(json!("batch")));
+    assert_eq!(node(json!({})).unwrap(), None);
     let error = node(json!({"variation_scope": "fold"})).unwrap_err();
     assert!(error.to_string().contains("must be `sample` or `batch`"));
 }

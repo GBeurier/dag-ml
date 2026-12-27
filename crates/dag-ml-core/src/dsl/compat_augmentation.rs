@@ -23,6 +23,16 @@ pub enum AugmentationSelection {
     All,
 }
 
+/// The rows of one run of an augmenter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VariationScope {
+    /// One row, with a seed of its own.
+    Sample,
+    /// All the rows of a copy.
+    Batch,
+}
+
 /// How `balance: y` cuts a numeric target. Methods computes the intervals from the
 /// training rows of each fit.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -82,6 +92,9 @@ pub struct SampleAugmentation {
     pub seed: u64,
     pub selection: AugmentationSelection,
     pub count: Option<usize>,
+    /// For each augmenter that does not write its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variation_scope: Option<VariationScope>,
     /// `y` or a metadata column: the rows of each of its values get copies up to one size.
     pub balance: Option<String>,
     /// One of `target_size`, `max_factor` and `ref_percentage`, with its value.
@@ -108,10 +121,8 @@ const OPTIONS: [&str; 5] = [
     "count",
     "selection",
     "random_state",
-    VARIATION_SCOPE,
+    "variation_scope",
 ];
-/// The parameter of an augmenter that the step gives to each one that does not write it.
-const VARIATION_SCOPE: &str = "variation_scope";
 const BALANCE: [&str; 4] = ["balance", "target_size", "max_factor", "ref_percentage"];
 const INTERVALS: [&str; 3] = ["bins", "binning_strategy", "bin_balancing"];
 
@@ -353,16 +364,19 @@ impl CompatDslLowerer {
             Ok(intervals)
         });
         let balance = given("balance").map(String::deserialize).transpose();
-        let scope = given(VARIATION_SCOPE).cloned();
-        if let Some(value) = scope.as_ref().filter(|v| **v != "sample" && **v != "batch") {
-            let detail = format!(": `{VARIATION_SCOPE}` must be `sample` or `batch`, got {value}");
-            return Err(invalid(&detail));
-        }
-        let mut options = SampleAugmentation {
+        let scope = given("variation_scope").map(VariationScope::deserialize);
+        let variation_scope = scope.transpose().map_err(|_| {
+            let value = &options["variation_scope"];
+            invalid(&format!(
+                ": `variation_scope` must be `sample` or `batch`, got {value}"
+            ))
+        })?;
+        let options = SampleAugmentation {
             step: self.augmentation_counter,
             seed: number("random_state")?.unwrap_or(self.root_seed),
             selection: selection.unwrap_or_default(),
             count: number("count")?.map(|count| count as usize),
+            variation_scope,
             balance: balance.map_err(|error| invalid(&format!(": `balance`: {error}")))?,
             size: sizes.pop(),
             intervals: intervals.transpose()?,
@@ -377,17 +391,6 @@ impl CompatDslLowerer {
             Some(compat_augmentation_shape("sample", object)?),
             path,
         )?;
-        if let Some(scope) = scope {
-            // The parameters of the first one are still in its reference.
-            let own = first["params"].get(VARIATION_SCOPE).cloned();
-            let own = own.map(|own| (VARIATION_SCOPE.to_string(), own));
-            step.params.extend(own);
-            let others = options.augmenters.iter_mut().map(|other| &mut other.params);
-            for params in std::iter::once(&mut step.params).chain(others) {
-                let own = params.entry(VARIATION_SCOPE.into());
-                own.or_insert_with(|| scope.clone());
-            }
-        }
         step.params
             .insert(SAMPLE_AUGMENTATION_PARAM.into(), serde_json::json!(options));
         Ok(step)

@@ -256,8 +256,9 @@ it as `FILL_MISSING_PARAM`. It had no effect.
 
 `ignore_repetition`, beside `split`, is an option of the step and no parameter of its splitter. It
 has no effect, and a warning says so: the rows of one sample stay in one part of each fold.
-`variation_scope` of `sample_augmentation` is the one of each augmenter that does not write it.
-Both were refused. `force_layout: 2d` of a model is in the parameters of its node, for a network
+Neither it nor `variation_scope` of `sample_augmentation` was accepted. The scope is
+`SampleAugmentation::variation_scope`, for each augmenter that does not write it: the host applies
+it, because an augmenter can have no parameter of this name. `force_layout: 2d` of a model is in the parameters of its node, for a network
 that would get its rows in another shape. `finetune_params` says what to write in the place of
 `sample`, `n_jobs`, `study_name` and `storage`. `class_vocabulary::valid_probability_row` is
 public: a host reads the probabilities of a classifier with the rule of the scores.
