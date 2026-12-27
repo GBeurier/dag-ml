@@ -22,6 +22,10 @@ models of one source below a stack then get the `prediction_availability` contra
 `RuntimeDataProvider::source_presence` gives the samples that a source has when the run predicts new
 ones. A stack that also reads a model of other columns is refused.
 
+When an independent unit has several rows, and each row has one source, no row has a prediction of every
+source. The final model of such a stack now reads, in each row of a unit, the mean prediction of the unit by
+each first model, or its most frequent class. Before, it read 0 for the sources of the other rows of the unit.
+
 ### Copies after an augmentation
 
 A plan with a sample filter after an augmenter that appends rows was refused. The filter now removes
