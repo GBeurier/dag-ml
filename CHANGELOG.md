@@ -2,12 +2,24 @@
 
 ## [0.13.0] - Unreleased
 
+### New rows of a stack whose sources have their own rows
+
+- A prediction joins the rows of each unit that the new rows name, as the training does. When they stood in the
+  relations of the envelope without a cohort beside them, each row was predicted alone, with wrong values. A row without
+  a unit is now refused, and a new row never takes the unit of the training row that has its name.
+- A prediction runs only the nodes that the asked outputs read. A model of one source, asked alone, does not need the
+  units that the final model of its stack needs.
+- `ExecutionPlan::joins_rows_of_units` says whether the prediction of a row reads the other rows of its unit.
+
 ### Folds that a recipe names by a word
 
 - `{"split": "kfold"}` needs no splitter of a host. The words are `kfold`, `stratified_kfold`, `group_kfold`,
   `leave_one_out`, `leave_one_group_out` and `shuffle_split`, with the options of scikit-learn: `n_splits`,
   `shuffle`, `n_repeats`, `test_size` and `random_state`. Without `shuffle`, the folds are those of scikit-learn.
   With it, the seed is that of the step or of the run, and the request records it. The rows of a group stay together.
+- `group_kfold` and `leave_one_group_out` run when each declared group has one sample, with the folds of scikit-learn.
+  They are refused only without a declared group.
+- `stratified_kfold` warns when a class has fewer samples than folds, and gives each class with its count.
 - `split_reads_classes` says that the host must give the class of each sample, with `set_sample_classes`.
 
 ### Stacks, empty branches and messages

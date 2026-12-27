@@ -11,7 +11,10 @@ fn rows(count: usize, groups: &Value) -> (Vec<SampleId>, SampleRelationSet) {
     let records = samples.iter().enumerate().map(|(row, sample)| {
         let observation = ObservationId::new(format!("o{row}")).unwrap();
         let mut record = SampleRelation::new(observation, sample.clone());
-        let group = groups.get(row).map(|group| GroupId::new(group.to_string()));
+        let group = groups.get(row).map(|group| match group.as_str() {
+            Some(name) => GroupId::new(name),
+            None => GroupId::new(group.to_string()),
+        });
         record.group_id = group.transpose().unwrap();
         record
     });
@@ -109,6 +112,12 @@ fn a_refusal_names_what_to_change() {
             "write `group_by`",
         ),
         (
+            json!({"kind": "group_kfold", "n_splits": 3}),
+            4,
+            &json!(["s0", "s1", "s2", "s3"]),
+            "the dataset declares no group",
+        ),
+        (
             json!({"kind": "stratified_kfold"}),
             9,
             &none,
@@ -132,9 +141,85 @@ fn a_refusal_names_what_to_change() {
     }
     let (samples, relations) = rows(6, &none);
     let classes = json!({"s0": "a", "s1": "b", "s2": "a", "s3": "b", "s4": "a", "s5": "c"});
+    let alone = json!([1, 2, 3, 4]);
+    for (rule, expected) in [
+        (
+            json!({"kind": "kfold"}),
+            "5 folds, and the training data has 4 samples",
+        ),
+        (
+            json!({"kind": "group_kfold"}),
+            "5 folds, and the training data has 4 groups",
+        ),
+    ] {
+        let found = refusal(rule, 4, &alone);
+        assert!(found.contains(expected), "{found}");
+    }
     let rule = params(json!({"kind": "stratified_kfold", "n_splits": 4}));
     let error = folds_of(&rule, &samples, &relations, Some(&classes)).unwrap_err();
     assert!(error
         .to_string()
         .contains("the largest class has 3 members"));
+}
+
+/// `GroupKFold(3)` and `LeaveOneGroupOut()` of scikit-learn 1.9.1 on four rows of the groups 4, 3, 2
+/// and 1.
+#[test]
+fn groups_of_one_sample_give_the_folds_of_scikit_learn() {
+    let (samples, relations) = rows(4, &json!([4, 3, 2, 1]));
+    for (rule, expected) in [
+        (
+            json!({"kind": "group_kfold", "n_splits": 3}),
+            json!([[0, 3], [1], [2]]),
+        ),
+        (
+            json!({"kind": "leave_one_group_out"}),
+            json!([[3], [2], [1], [0]]),
+        ),
+    ] {
+        let folds = folds_of(&params(rule), &samples, &relations, None).unwrap();
+        let held = folds.iter().map(|fold| &fold.validation);
+        assert_eq!(json!(held.collect::<Vec<_>>()), expected);
+    }
+}
+
+#[test]
+fn a_class_with_fewer_members_than_folds_is_told() {
+    let campaign = |n_splits: usize, groups: Value| {
+        let (samples, relations) = rows(7, &groups);
+        let classes = ["a", "a", "a", "b", "b", "b", "c"];
+        let classes = samples.iter().map(ToString::to_string).zip(classes);
+        let classes = json!(classes.collect::<BTreeMap<_, _>>());
+        let rule = json!({"kind": "stratified_kfold", "n_splits": n_splits});
+        let folds = folds_of(&params(rule.clone()), &samples, &relations, Some(&classes));
+        let folds = folds.unwrap().into_iter().enumerate().map(|(index, fold)| {
+            let ids = |rows: Vec<usize>| rows.into_iter().map(|row| samples[row].clone());
+            json!({"fold_id": format!("f{index}"), "metadata": {},
+                "train_sample_ids": ids(fold.train).collect::<Vec<_>>(),
+                "validation_sample_ids": ids(fold.validation).collect::<Vec<_>>()})
+        });
+        let split = json!({"id": "split:rows", "controller_id": FOLD_RULES_CONTROLLER, "params": rule,
+            "leakage_policy": {}, "fold_set": {"id": "split:rows", "sample_ids": samples,
+                "folds": folds.collect::<Vec<_>>(), "sample_groups": relations.split_blocks().unwrap()}});
+        let campaign = json!({"id": "campaign:rows", "leakage_policy": {}, "aggregation_policy": {},
+            "split_invocation": split, "metadata": {SAMPLE_CLASSES: classes}});
+        serde_json::from_value::<CampaignSpec>(campaign).unwrap()
+    };
+    let told = |n_splits, groups| fold_warning(&campaign(n_splits, groups)).unwrap();
+    let text = told(3, Value::Null).unwrap();
+    assert!(
+        text.contains("makes 3 folds, and some classes have fewer samples"),
+        "{text}"
+    );
+    assert!(text.ends_with(": `c` has 1"), "{text}");
+    let text = told(2, json!([1, 1, 2, 3, 3, 4, 5])).unwrap();
+    assert!(
+        text.ends_with(": `c` has 1") && text.contains("fewer groups"),
+        "{text}"
+    );
+    let own = |mut campaign: CampaignSpec| {
+        campaign.split_invocation.as_mut().unwrap().params = params(json!({"kind": "kfold"}));
+        fold_warning(&campaign).unwrap()
+    };
+    assert_eq!(own(campaign(3, Value::Null)), None);
 }

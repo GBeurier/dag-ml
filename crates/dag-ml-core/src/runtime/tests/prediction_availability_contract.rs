@@ -584,3 +584,149 @@ fn off_fold_absence_uses_the_separately_attested_test_or_predict_cohort() {
         );
     }
 }
+
+/// The rows to predict name their units themselves, beside a cohort or as the relations of the
+/// envelope. A name of the training is another row there.
+#[test]
+fn new_rows_are_joined_by_their_own_units_and_a_row_without_one_is_refused() {
+    struct NewRows {
+        relations: SampleRelationSet,
+        beside: bool,
+    }
+    impl RuntimeDataProvider for NewRows {
+        fn materialize(&self, _request: &DataMaterializationRequest) -> Result<HandleRef> {
+            Err(DagMlError::RuntimeValidation("unexpected data".into()))
+        }
+        fn make_view(&self, _request: &DataViewRequest) -> Result<HandleRef> {
+            Err(DagMlError::RuntimeValidation("unexpected view".into()))
+        }
+        fn coordinator_relations(
+            &self,
+            _binding: &crate::data::DataBinding,
+        ) -> Result<Option<SampleRelationSet>> {
+            Ok(Some(self.relations.clone()))
+        }
+        fn predict_cohort(
+            &self,
+            _binding: &crate::data::DataBinding,
+            _phase: Phase,
+        ) -> Result<Option<PredictCohort>> {
+            let cohort = PredictCohort::from_relations(
+                PredictCohortRole::Inference,
+                self.relations.clone(),
+                vec!["y".into(), "z".into()],
+                "a".repeat(64),
+                None,
+            );
+            self.beside.then_some(cohort).transpose()
+        }
+        fn source_presence(
+            &self,
+            _binding: &crate::data::DataBinding,
+            _phase: Phase,
+            _source: &str,
+        ) -> Result<Option<Vec<(SampleId, bool)>>> {
+            let rows = self.relations.records.iter();
+            let rows = rows.map(|row| (row.sample_id.clone(), row.sample_id.as_str() != "n3"));
+            Ok(Some(rows.collect()))
+        }
+    }
+    let signed = signed(false);
+    let mut plan = build_signed(&base_plan(), &signed).unwrap();
+    let ids = signed.sample_ids.clone();
+    plan.graph_plan.graph.metadata.insert(
+        "experimental_unit".into(),
+        json!({
+            "schema_version": 1, "sample_ids": ids,
+            "independent_unit_ids": ids.iter().enumerate().map(|(row, _)| format!("unit{}", row / 2)).collect::<Vec<_>>(),
+            "fit_influence_policy": "equal_sample_influence", "task_type": "regression",
+            "target_names": ["y", "z"], "target_values": vec![vec![1.0, 1.0]; ids.len()]
+        }),
+    );
+    let edge = plan.graph_plan.graph.edges[0].clone();
+    let source = plan.node_plans.get_mut(&edge.source.node_id).unwrap();
+    source
+        .data_bindings
+        .push(data_binding(&edge.source.node_id));
+    assert!(!plan.joins_rows_of_units(&edge.source.node_id).unwrap());
+    assert!(plan.joins_rows_of_units(&edge.target.node_id).unwrap());
+
+    // `s1` and `s2` are one unit in the training, and two here.
+    let rows = [
+        ("s1", "x", [2.0, 20.0]),
+        ("n2", "x", [4.0, 40.0]),
+        ("s2", "y", [7.0, 70.0]),
+        ("n3", "y", [0.0, 0.0]),
+    ];
+    let relations = |lost: Option<&str>| SampleRelationSet {
+        records: rows
+            .iter()
+            .map(|(id, unit, _)| {
+                let mut row = SampleRelation::new(
+                    ObservationId::new(format!("obs:{id}")).unwrap(),
+                    SampleId::new(*id).unwrap(),
+                );
+                if lost != Some(id) {
+                    row.metadata
+                        .insert("independent_unit_id".into(), json!(unit));
+                }
+                row
+            })
+            .collect(),
+    };
+    let mut ctx = RunContext::new(RunId::new("run:units.predict").unwrap(), Some(19));
+    let predicted = rows.iter().filter(|(id, ..)| *id != "n3");
+    ctx.prediction_store
+        .append(PredictionBlock {
+            prediction_id: None,
+            producer_node: edge.source.node_id.clone(),
+            producer_port: Some(edge.source.port_name.clone()),
+            partition: PredictionPartition::Final,
+            fold_id: None,
+            sample_ids: predicted
+                .clone()
+                .map(|(id, ..)| SampleId::new(*id).unwrap())
+                .collect(),
+            values: predicted.map(|(.., values)| values.to_vec()).collect(),
+            target_names: signed.target_names.clone(),
+        })
+        .unwrap();
+    let scope = PhaseScope {
+        phase: Phase::Predict,
+        variant_id: None,
+        variant: None,
+        fold_id: None,
+        seed_root: Some(19),
+    };
+    let read = |provider: &NewRows| {
+        let resources = PhaseScopeResources {
+            data_provider: Some(provider),
+            ..Default::default()
+        };
+        collect_available_off_fold_prediction_input(&plan, &edge, &ctx, &scope, &resources)
+    };
+    for beside in [true, false] {
+        let relations_of = |lost| NewRows {
+            relations: relations(lost),
+            beside,
+        };
+        let input = read(&relations_of(None)).unwrap().unwrap().spec;
+        let values = input.sample_ids.iter().zip(&input.values);
+        let values = values.map(|(id, row)| (id.as_str(), row.clone()));
+        assert_eq!(
+            values.collect::<BTreeMap<_, _>>(),
+            BTreeMap::from([
+                ("s1", vec![3.0, 30.0]),
+                ("n2", vec![3.0, 30.0]),
+                ("s2", vec![7.0, 70.0]),
+                ("n3", vec![7.0, 70.0]),
+            ])
+        );
+        assert_eq!(input.source_presence, Some(vec![true; 4]));
+        let refused = read(&relations_of(Some("s1"))).err().unwrap().to_string();
+        assert!(
+            refused.contains("1 of 4 rows name no unit, as `s1`"),
+            "{refused}"
+        );
+    }
+}

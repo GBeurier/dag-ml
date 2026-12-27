@@ -14,10 +14,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 
 use crate::generation::python_random::PythonRandom;
-use crate::plan::SplitInvocation;
+use crate::plan::{CampaignSpec, SplitInvocation};
 use crate::{
-    group_ranks, ControllerId, DagMlError, Result, SampleId, SampleRelationSet, SplitFoldIndices,
-    TrainingRequest,
+    group_ranks, ControllerId, DagMlError, GroupId, Result, SampleId, SampleRelationSet,
+    SplitFoldIndices, TrainingRequest,
 };
 
 /// The controller of a split whose folds DAG-ML makes. No host registers it.
@@ -269,7 +269,7 @@ fn folds_of(
         rule,
         FoldRule::GroupKFold { .. } | FoldRule::LeaveOneGroupOut {}
     );
-    let elements = Elements::of(samples, relations, grouped)?;
+    let elements = Elements::of(samples, &relations.split_blocks()?, grouped)?;
     let count = elements.members.len();
     let held = match rule {
         FoldRule::KFold {
@@ -357,6 +357,37 @@ fn folds_of(
     Ok(folds.collect())
 }
 
+/// What the user of a campaign should know of its folds: the classes that have fewer members than
+/// `stratified_kfold` makes folds.
+pub(crate) fn fold_warning(campaign: &CampaignSpec) -> Result<Option<String>> {
+    let split = campaign.split_invocation.as_ref();
+    let Some(split) = split.filter(|split| is_fold_rule(split)) else {
+        return Ok(None);
+    };
+    let (FoldRule::StratifiedKFold { n_splits, .. }, Some(folds)) =
+        (FoldRule::read(&split.params)?, &split.fold_set)
+    else {
+        return Ok(None);
+    };
+    let elements = Elements::of(&folds.sample_ids, &folds.sample_groups, false)?;
+    let mut counts = BTreeMap::<String, usize>::new();
+    for class in elements.classes(&folds.sample_ids, campaign.metadata.get(SAMPLE_CLASSES))? {
+        *counts.entry(class).or_default() += 1;
+    }
+    counts.retain(|_, count| *count < n_splits);
+    if counts.is_empty() {
+        return Ok(None);
+    }
+    let rare = counts
+        .iter()
+        .map(|(class, count)| format!("`{class}` has {count}"));
+    Ok(Some(format!(
+        "`stratified_kfold` makes {n_splits} folds, and some classes have fewer {}, so some folds validate none of them: {}",
+        elements.name,
+        rare.collect::<Vec<_>>().join(", ")
+    )))
+}
+
 /// The rows that stay together, as one element each.
 struct Elements {
     members: Vec<Vec<usize>>,
@@ -366,12 +397,16 @@ struct Elements {
 
 impl Elements {
     /// In the order of their first rows, or `ranked` by the names of the groups.
-    fn of(samples: &[SampleId], relations: &SampleRelationSet, ranked: bool) -> Result<Self> {
-        let blocks = relations.split_blocks()?;
-        // A host can give each sample without a group a group of its own.
-        if ranked && blocks.values().collect::<BTreeSet<_>>().len() == blocks.len() {
+    fn of(
+        samples: &[SampleId],
+        blocks: &BTreeMap<SampleId, GroupId>,
+        ranked: bool,
+    ) -> Result<Self> {
+        // Without declared groups, a host can give each sample its own name as its group.
+        let own = |(sample, block): (&SampleId, &GroupId)| sample.as_str() == block.as_str();
+        if ranked && blocks.iter().all(own) {
             return Err(invalid(
-                "the split leaves groups out, and no two training samples share a group: write `group_by` beside `split` with the name of a metadata column, or a split without groups, as `kfold` or `leave_one_out`",
+                "the split leaves groups out, and the dataset declares no group: write `group_by` beside `split` with the name of a metadata column, or a split without groups, as `kfold` or `leave_one_out`",
             ));
         }
         if blocks.is_empty() {
@@ -399,10 +434,9 @@ impl Elements {
             }
             members[place].push(row);
         }
-        Ok(Self {
-            members,
-            name: "groups",
-        })
+        let alone = !ranked && members.len() == samples.len();
+        let name = if alone { "samples" } else { "groups" };
+        Ok(Self { members, name })
     }
 
     fn enough_for(&self, folds: usize) -> Result<()> {
