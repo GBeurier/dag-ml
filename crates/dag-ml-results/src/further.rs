@@ -58,6 +58,25 @@ impl NativeResultsView {
     }
 }
 
+impl NativePredictionRow {
+    /// The root of the mean squared error over the known values of all targets together: the
+    /// RMSECV of a validation row. The `rmse` of several targets is the mean of theirs. `None`
+    /// without arrays.
+    pub fn pooled_rmse(&self) -> Option<f64> {
+        let units = self.independent_units.as_ref().map(unit_cells);
+        let (truth, mask, predicted) = match &units {
+            Some((truth, mask, predicted)) => (truth, Some(mask), predicted),
+            None => (&self.y_true, self.y_true_mask.as_ref(), &self.y_pred),
+        };
+        let cells = truth.iter().zip(predicted).enumerate();
+        let known = cells.filter(|(cell, _)| mask.is_none_or(|mask| mask[*cell]));
+        let squares = known.map(|(_, (truth, predicted))| (truth - predicted).powi(2));
+        let squares = squares.collect::<Vec<_>>();
+        let mean = squares.iter().sum::<f64>() / squares.len() as f64;
+        (!squares.is_empty()).then(|| mean.sqrt())
+    }
+}
+
 /// The units of a row with one prediction for each of them.
 fn by(row: &NativePredictionRow) -> Option<String> {
     row.aggregation
