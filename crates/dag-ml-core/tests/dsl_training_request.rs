@@ -1572,7 +1572,31 @@ fn the_host_replaces_the_step_of_a_transfer() {
     let written = read(json!([split, "toy:scale", {"y_processing": "toy:cut"}, step, ridge]));
     let found = written.host_needs().unwrap().transfer.unwrap();
     assert_eq!(found.options, json!({"top_k": 2}));
-    assert_eq!(found.before, [json!("toy:scale")]);
+    assert_eq!(found.views, [[json!("toy:scale")]]);
+    let views = |action: &str| {
+        let more = json!({"feature_augmentation": ["toy:a", ["toy:b", "toy:c"]], "action": action});
+        let steps = json!(["toy:scale", more, more, "toy:cut", step, ridge]);
+        json!(read(steps).host_needs().unwrap().transfer.unwrap().views)
+    };
+    let view = |steps: &[&str]| {
+        let nested = |name: &&str| match *name {
+            "b" => json!(["toy:b", "toy:c"]),
+            name => json!(format!("toy:{name}")),
+        };
+        let steps = steps.iter().map(nested);
+        steps.chain([json!("toy:cut")]).collect::<Vec<_>>()
+    };
+    let (raw, a, b) = (
+        view(&["scale"]),
+        view(&["scale", "a"]),
+        view(&["scale", "b"]),
+    );
+    let twice = [["a", "a"], ["b", "a"], ["a", "b"], ["b", "b"]];
+    let twice = twice.map(|[one, two]| view(&["scale", one, two]));
+    let [aa, ba, ab, bb] = &twice;
+    assert_eq!(views("extend"), json!([raw, a, b]));
+    assert_eq!(views("replace"), json!(twice));
+    assert_eq!(views("add"), json!([raw, a, b, a, aa, ba, b, ab, bb]));
     let chosen = [json!({"_or_": [["toy:scale"], []]})];
     let left = json!(written.with_transfer_steps(&chosen).unwrap().dsl);
     let expected = json!([split, "toy:scale", {"y_processing": "toy:cut"}, chosen[0], ridge]);
@@ -1591,6 +1615,10 @@ fn the_host_replaces_the_step_of_a_transfer() {
         ),
         (
             json!([{"exclude": "toy:outliers"}, step, ridge]),
+            "after plain steps only",
+        ),
+        (
+            json!([{"feature_augmentation": [{"_or_": ["toy:a", "toy:b"]}]}, step, ridge]),
             "after plain steps only",
         ),
     ] {
