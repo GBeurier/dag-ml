@@ -1805,8 +1805,8 @@ pub struct CrossFoldValidation {
     pub fold_weights: Vec<FoldWeights>,
 }
 
-/// Key of the diagnostics of a training outcome with the [`FoldWeights`] of its selected
-/// variant. A run without `w_avg` predictions of its own does not have it.
+/// Key of the diagnostics of a training outcome with the [`FoldWeights`] of each of its
+/// variants, by their identifiers. A run without `w_avg` predictions of its own does not have it.
 pub const FOLD_WEIGHTS: &str = "fold_weights";
 
 /// The part of each fold in one `w_avg`, by its validation score. They sum to 1.

@@ -1068,12 +1068,13 @@ impl RunContext {
             _ => false,
         };
         let mut reports = self.score_collector.clone();
-        let mut averages = Vec::new();
+        let (mut averages, mut fold_weights) = (Vec::new(), Vec::new());
         let train = self.train_ensembles(selection_metric);
         let test = self.test_ensembles(selection_metric);
         for outcome in [train, test].into_iter().filter_map(Result::ok).flatten() {
             reports.extend(outcome.reports);
             averages.extend(outcome.oof_averages);
+            fold_weights.extend(outcome.fold_weights);
         }
         reports.retain(|report| {
             let metric = selection_metric.name();
@@ -1092,6 +1093,7 @@ impl RunContext {
                 oof_averages: averages,
                 ..predictions
             },
+            fold_weights,
         }
     }
 
@@ -1279,6 +1281,8 @@ pub struct VariantValidationPredictions {
     /// The id-matched y_true blocks for [`predictions`](Self::predictions), one per prediction block in
     /// the SAME order.
     pub regression_targets: Vec<RegressionTargetBlock>,
+    /// The predictions of test rows that have no score, because none of them has a target.
+    pub unscored: Vec<PredictionBlock>,
     /// Matching validation distributions, keyed by producer, port and fold.
     pub classification_probabilities: Vec<ClassificationProbabilityBlock>,
     /// The per-sample cross-fold OOF AVERAGE block (+ id-matched y_true), if the variant produced one
@@ -1296,6 +1300,8 @@ pub struct VariantValidationPredictions {
 pub struct MeasuredVariant {
     pub reports: Vec<RegressionMetricReport>,
     pub predictions: VariantValidationPredictions,
+    /// The part of each fold in the averages `w_avg`.
+    pub fold_weights: Vec<crate::metrics::FoldWeights>,
 }
 
 /// Pick the best variant of a multi-variant plan by its cross-validation score, natively.
@@ -2336,6 +2342,7 @@ pub(crate) fn capture_scored_predictions(
 ) -> VariantValidationPredictions {
     let mut predictions = Vec::new();
     let mut regression_targets = Vec::new();
+    let mut unscored = Vec::new();
     for block in ctx.prediction_store.blocks() {
         if !keep(&block.partition) {
             continue;
@@ -2346,6 +2353,9 @@ pub(crate) fn capture_scored_predictions(
                 && record.partition == block.partition
                 && record.fold_id == block.fold_id
         }) else {
+            if block.partition == PredictionPartition::Test {
+                unscored.push(block.clone());
+            }
             continue;
         };
         predictions.push(block.clone());
@@ -2359,6 +2369,7 @@ pub(crate) fn capture_scored_predictions(
         variant_label,
         predictions,
         regression_targets,
+        unscored,
         classification_probabilities: ctx
             .classification_probability_blocks
             .iter()
