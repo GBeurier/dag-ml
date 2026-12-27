@@ -2303,13 +2303,14 @@ impl PortablePredictorPackage {
         }
         let mut nodes = self.template.graph.nodes.iter();
         let node = nodes.find(|node| node.id == *node_id && node.kind == NodeKind::Model);
-        let ports = node.map(|node| {
-            let ports = node.ports.outputs.iter();
-            Vec::from_iter(ports.filter(|port| port.kind == PortKind::Prediction))
+        // A classifier has a second port, for the probabilities that a stack reads.
+        let answers = node.is_some_and(|node| {
+            let mut ports = node.ports.outputs.iter();
+            ports.any(|port| port.kind == PortKind::Prediction && port.name == output.port_name)
         });
-        let Some([port]) = ports.as_deref() else {
+        if !answers {
             return contract_error(format!("the pipeline has no model `{node_id}`"));
-        };
+        }
         let mut package = self.clone();
         package.run_output_bindings = Vec::new();
         package.output_bindings = vec![output.clone()];
@@ -2318,7 +2319,6 @@ impl PortablePredictorPackage {
             let mut binding = output.clone();
             binding.binding_id = format!("output:{node_id}");
             binding.node_id = node_id.clone();
-            binding.port_name = port.name.clone();
             binding.binding_fingerprint = binding.compute_fingerprint()?;
             package.output_bindings = vec![binding];
         }
