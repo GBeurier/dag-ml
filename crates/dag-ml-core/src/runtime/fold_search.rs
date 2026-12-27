@@ -10,7 +10,10 @@ use super::structure_search::{run_trials, search_request, StepChoices};
 use super::*;
 use crate::dsl::finetune::FINETUNE_METADATA_KEY;
 use crate::dsl::searched_name;
-use crate::dsl::{refusal_detail, refuse_finetune, DslFinetuneOptions, DslTuningOptions};
+use crate::dsl::{
+    refusal_detail, refuse_finetune, DslFinetuneOptions, DslTuningOptions,
+    DSL_TRAINING_RECIPE_METADATA_KEY,
+};
 use crate::generation::variant_from_choices;
 use crate::plan::{prune_plan_to_active, RefitScope};
 use crate::split::scope_folds;
@@ -391,9 +394,6 @@ impl FoldSearcher<'_> {
             Some(grid) => Box::new(grid),
             None => self.optimizer.optimizer(&options.search, &study, node)?,
         };
-        let controllers = self.controllers;
-        let source = source.as_mut();
-        let named = StepChoices::new();
         let fold = fold_id.as_ref().map_or("final", |fold| fold.as_str());
         let scope = format!("{fold} {node} {}", variant.variant_id);
         let mut kept = self.optimizer.trials(&scope)?;
@@ -406,6 +406,9 @@ impl FoldSearcher<'_> {
             let progress: &mut dyn HostHpoProgress = kept.progress.as_mut();
             (options, progress)
         });
+        let controllers = self.controllers;
+        let source = source.as_mut();
+        let named = StepChoices::new();
         let mut done = run_trials(
             &study,
             controllers,

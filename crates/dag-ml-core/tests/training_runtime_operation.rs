@@ -206,6 +206,7 @@ struct CallState {
     auxiliary_class_decisions: bool,
     predict_class_decisions: bool,
     emit_extra_fit_cv_partitions: Mutex<bool>,
+    train_targets: Mutex<bool>,
     emit_explicit_model_ports: Mutex<bool>,
     predict_sample_ids: Mutex<Option<Vec<SampleId>>>,
     refit_sample_ids: Mutex<Option<Vec<SampleId>>>,
@@ -670,17 +671,18 @@ impl RuntimeController for TrainingController {
         let score_this_producer =
             is_model || (self.emits_predictions && *self.state.score_auxiliary.lock().unwrap());
         let regression_targets = if score_this_producer && task.phase == Phase::FitCv {
-            vec![RegressionTargetBlock {
+            let mut measured = vec![sample_ids.clone()];
+            if *self.state.train_targets.lock().unwrap() {
+                measured.extend(task.data_views["data:x"].sample_ids.clone());
+            }
+            let block = |ids: Vec<SampleId>| RegressionTargetBlock {
                 validity_masks: None,
                 level: PredictionLevel::Sample,
-                unit_ids: sample_ids
-                    .iter()
-                    .cloned()
-                    .map(PredictionUnitId::Sample)
-                    .collect(),
-                values: sample_ids.iter().map(|_| vec![0.0]).collect(),
+                values: ids.iter().map(|_| vec![0.0]).collect(),
+                unit_ids: ids.into_iter().map(PredictionUnitId::Sample).collect(),
                 target_names: vec![self.prediction_name.clone()],
-            }]
+            };
+            measured.into_iter().map(block).collect()
         } else {
             Vec::new()
         };
@@ -1753,8 +1755,11 @@ fn an_outcome_holds_the_scored_predictions_of_every_variant_and_fold_in_memory()
     let fixture = fixture(true, false);
     let mut store = InMemoryArtifactStore::new();
     let state = Arc::new(CallState::default());
+    *state.emit_extra_fit_cv_partitions.lock().unwrap() = true;
+    *state.train_targets.lock().unwrap() = true;
     let outcome = run(&fixture, state, &provider(&fixture), &mut store).unwrap();
     let mut folds = BTreeSet::new();
+    let mut trained = BTreeSet::new();
     for variant in &outcome.fold_predictions.0 {
         assert_eq!(variant.predictions.len(), variant.regression_targets.len());
         for (block, truth) in variant.predictions.iter().zip(&variant.regression_targets) {
@@ -1773,14 +1778,19 @@ fn an_outcome_holds_the_scored_predictions_of_every_variant_and_fold_in_memory()
             let squares = pairs.map(|(predicted, truth)| (predicted - truth).powi(2));
             let rmse = (squares.sum::<f64>() / block.values.len() as f64).sqrt();
             assert!((report.unwrap().metrics["rmse"] - rmse).abs() < 1e-12);
-            if block.partition == PredictionPartition::Validation {
-                folds.insert((variant.variant_id.clone(), block.fold_id.clone()));
-            }
+            let key = (variant.variant_id.clone(), block.fold_id.clone());
+            match block.partition {
+                PredictionPartition::Validation => folds.insert(key),
+                PredictionPartition::Train => trained.insert(key),
+                _ => false,
+            };
         }
     }
     let variants = fixture.request.project().unwrap().plan.variants.len();
     assert!(variants > 1);
     assert_eq!(folds.len(), variants * 2);
+    // The training rows too, of the variants that are not chosen as of the chosen one.
+    assert_eq!(trained, folds);
     // The stored and signed outcome does not change.
     let stored = serde_json::to_value(&outcome).unwrap();
     assert!(stored.get("fold_predictions").is_none());

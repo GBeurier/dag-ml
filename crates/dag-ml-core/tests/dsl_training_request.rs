@@ -7197,6 +7197,73 @@ fn try_finetune(
     try_train_with(request, facts, changed, Some(&optimizer))
 }
 
+type Shelf = Arc<Mutex<BTreeMap<String, HostHpoCheckpoint>>>;
+
+/// Keeps the trials of each scope on a shelf.
+struct KeepingHost(Vec<f64>, Shelf);
+
+struct KeptScope(String, Shelf);
+
+impl HostHpoProgress for KeptScope {
+    fn checkpoint(&mut self, trials: &HostHpoCheckpoint, _: HostHpoSearchStatus) -> Result<bool> {
+        let mut shelf = self.1.lock().unwrap();
+        shelf.insert(self.0.clone(), trials.clone());
+        Ok(true)
+    }
+}
+
+impl ScopeHost for KeepingHost {
+    fn optimizer(
+        &self,
+        _: &DslTuningOptions,
+        _: &ExecutionPlan,
+        _: &NodeId,
+    ) -> Result<Box<dyn HostHpoProposalSource>> {
+        Ok(Box::new(Alphas {
+            trials: self.0.clone(),
+            prune_above: f64::INFINITY,
+        }))
+    }
+
+    fn trials(&self, scope: &str) -> Result<Option<KeptTrials>> {
+        Ok(Some(KeptTrials {
+            finished: self.1.lock().unwrap().get(scope).cloned(),
+            progress: Box::new(KeptScope(scope.into(), self.1.clone())),
+        }))
+    }
+}
+
+#[test]
+fn the_searches_of_the_folds_go_on_with_more_trials() {
+    let facts = three_folds();
+    let run = |alphas: &[f64], shelf: &Shelf| {
+        let search =
+            json!({"n_trials": alphas.len(), "model_params": {"alpha": [0.05, 2.0, 40.0]}});
+        let steps = scaled_ridge(&format!(r#""finetune_params": {search}"#));
+        let written = recipe(&steps, r#""seed":null"#);
+        let request = compile_search(&written, &facts).unwrap();
+        let host = KeepingHost(alphas.to_vec(), shelf.clone());
+        try_train_with(request, &facts, &[], Some(&host)).unwrap()
+    };
+    let alphas = [40.0, 0.05, 2.0];
+    let shelf = Shelf::default();
+    run(&alphas[..2], &shelf);
+    assert_eq!(shelf.lock().unwrap().len(), 4);
+    let (resumed, whole) = (run(&alphas, &shelf), run(&alphas, &Shelf::default()));
+    let known = |run: &Run| {
+        let searches = run.outcome.fold_searches.iter();
+        let trials = searches.flat_map(|search| &search.trials);
+        trials
+            .map(|one| (one.params.clone(), one.score))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(known(&resumed), known(&whole));
+    // Two trials of each search are those of the shelf.
+    let trials = resumed.outcome.fold_searches.iter();
+    let trials = trials.flat_map(|search| &search.trials);
+    assert_eq!(trials.filter(|one| one.elapsed_ns.is_some()).count(), 4);
+}
+
 /// The other folds, without the rows outside the training rows of fold `outer`.
 fn other_folds(folds: &Folds, outer: usize) -> Folds {
     let inside = |rows: &[SampleId]| {

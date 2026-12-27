@@ -708,6 +708,11 @@ fn complete_rank(
                 }),
         );
     }
+    let mut measured = selection.selection.measured;
+    measured.retain(|variant| variant.predictions.variant_id != selected_variant_id);
+    for variant in &mut measured {
+        reports.append(&mut variant.reports);
+    }
     let score_set = ScoreSet {
         schema_version: SCORE_SET_SCHEMA_VERSION,
         plan_id: effective_plan.id.clone(),
@@ -1008,6 +1013,7 @@ fn complete_rank(
     let selected = &outcome.selected_variant_id;
     let mut fold_predictions = selection.selection.variant_validation_predictions;
     fold_predictions.retain(|variant| variant.variant_id != *selected);
+    fold_predictions.extend(measured.into_iter().map(|variant| variant.predictions));
     fold_predictions.push(capture_scored_predictions(
         selected,
         None,
