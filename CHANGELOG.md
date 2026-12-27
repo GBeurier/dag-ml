@@ -2,6 +2,14 @@
 
 ## [0.13.0] - Unreleased
 
+### The number of columns of each step, before a fit
+
+- `node_columns` follows the number of columns through a graph: a join adds, a branch of rows keeps the columns of its
+  parts, a stack counts the predictions. The host answers for each operator with a `ColumnCount`: an exact number, the
+  largest number, or unknown. DAG-ML knows no operator, and what nobody declares stays unknown.
+- `step_columns` gives one row for each step of a recipe, or one for each group of variants whose numbers differ.
+- `refused_everywhere` names the step that no pipeline can pass. A largest number refuses nothing.
+
 ### New rows of a stack whose sources have their own rows
 
 - A prediction joins the rows of each unit that the new rows name, as the training does. When they stood in the
@@ -10,6 +18,17 @@
 - A prediction runs only the nodes that the asked outputs read. A model of one source, asked alone, does not need the
   units that the final model of its stack needs.
 - `ExecutionPlan::joins_rows_of_units` says whether the prediction of a row reads the other rows of its unit.
+
+### Results of a stack with a single split
+
+- `linked_score_summaries` accepts a stack whose folds do not hold out each row once, as with one split. The folds
+  inside the refit counted as folds of the cross-validation, and the summary was refused with "primary metric must
+  cover the same folds in every partition".
+
+### One target for each independent unit
+
+- The refusal of an independent unit whose rows have different targets names the way that keeps these rows together:
+  `groups`. It advised to leave the units out, and the rows of one unit could then stand on both sides of a fold.
 
 ### Unread keys of the generators
 
