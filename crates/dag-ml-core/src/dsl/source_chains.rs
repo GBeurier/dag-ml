@@ -5,7 +5,7 @@
 //! metadata.
 
 use super::compat::FEATURE_AUGMENTATION_ACTION as ACTION;
-use super::training_request::refuse;
+use super::training_request::{refuse, DslRecipeGraph};
 use super::written_steps::copy_mark;
 use super::*;
 
@@ -134,6 +134,16 @@ impl<'a> SourceChains<'a> {
             if views || (is_x && !(alone.is_empty() && run.is_empty())) {
                 run.push(step);
                 continue;
+            }
+            match &step {
+                PipelineDslStep::Merge(merge)
+                    if merge.merge_mode == "sources" && !run.is_empty() =>
+                {
+                    // Nothing reads the steps of the sources that the merge leaves out.
+                    let read = self.source_merge(merge, &path)?;
+                    alone.retain(|stream| read.position(stream.source).is_some());
+                }
+                _ => {}
             }
             self.flush(&mut run, alone, &mut out)?;
             let after_branch = matches!(out.last(), Some(PipelineDslStep::Branch(_)));
@@ -746,14 +756,54 @@ pub(super) fn own_source(
     let [serde_json::Value::String(read)] = read.as_slice() else {
         return None;
     };
-    // A view has the name of its source before a slash.
+    Some((source_of(sources, read)?, sources.len()))
+}
+
+/// The position of the source of these columns: a view has the name of its source before a slash.
+fn source_of(sources: &[String], columns: &str) -> Option<usize> {
     let own = |name: &String| {
-        let rest = read.strip_prefix(name.as_str());
+        let rest = columns.strip_prefix(name.as_str());
         rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
     };
     let found = sources.iter().enumerate().filter(|(_, name)| own(name));
-    let (index, _) = found.max_by_key(|(_, name)| name.len())?;
-    Some((index, sources.len()))
+    found
+        .max_by_key(|(_, name)| name.len())
+        .map(|(index, _)| index)
+}
+
+impl DslRecipeGraph {
+    /// The sources that a final model or the models below it read, of the `sources` that made
+    /// this graph. A merge of sources, or of the predictions of some branches, can leave others.
+    pub fn sources_read<'a>(&self, sources: &'a [String]) -> BTreeSet<&'a str> {
+        let (nodes, edges) = (&self.graph.nodes, &self.graph.edges);
+        let is_last = |node: &&NodeSpec| {
+            let mut from = edges.iter().map(|edge| &edge.source.node_id);
+            node.kind == NodeKind::Model && !from.any(|id| *id == node.id)
+        };
+        let mut next = nodes.iter().filter(is_last).collect::<Vec<_>>();
+        let (mut seen, mut read) = (BTreeSet::new(), BTreeSet::new());
+        while let Some(node) = next.pop() {
+            if !seen.insert(&node.id) {
+                continue;
+            }
+            // The names of the last join before a model: the steps before it can read more.
+            let names = node.metadata.get(DSL_SOURCES_METADATA_KEY);
+            if let Some(names) = names.and_then(|names| names.as_array()) {
+                let names = names.iter().filter_map(|name| name.as_str());
+                read.extend(names.filter_map(|name| Some(&*sources[source_of(sources, name)?])));
+                continue;
+            }
+            let before = edges.iter().filter(|edge| edge.target.node_id == node.id);
+            let before = before
+                .map(|edge| &edge.source.node_id)
+                .collect::<BTreeSet<_>>();
+            if before.is_empty() {
+                return sources.iter().map(String::as_str).collect();
+            }
+            next.extend(nodes.iter().filter(|node| before.contains(&node.id)));
+        }
+        read
+    }
 }
 
 impl Chain {

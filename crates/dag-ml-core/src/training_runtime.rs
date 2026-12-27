@@ -245,14 +245,10 @@ impl std::ops::Deref for NodeTimings {
 }
 
 /// The scored predictions behind the reports of an outcome, for every variant: one entry for the
-/// validation rows of a variant that is not selected and one for its other rows. Then the test predictions of the
-/// selected variant that have no score, because no test row has a target. Never part of
+/// validation rows of a variant that is not selected and one for its other rows. Never part of
 /// the fingerprint.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct FoldPredictions(
-    pub Vec<crate::runtime::VariantValidationPredictions>,
-    pub Vec<PredictionBlock>,
-);
+pub struct FoldPredictions(pub Vec<crate::runtime::VariantValidationPredictions>);
 
 /// Test rows without a prediction that a warning names; the outcome lists all of them.
 const FAILED_ROWS_SHOWN: usize = 10;

@@ -7,6 +7,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -558,8 +559,9 @@ enum OwnerPayload {
     Graph(GraphSpec),
     Bundle(Box<ExecutionBundle>),
     Scores(ScoreSet),
-    Outcome(Box<TrainingOutcome>),
-    Predictor(Box<PortablePredictorPackage>),
+    // Several facets of one container have the same proof.
+    Outcome(Arc<TrainingOutcome>),
+    Predictor(Arc<PortablePredictorPackage>),
     InitialRefit(Box<InitialFullRefitPackage>),
     ChildRefit(Box<PortableRefitPackageV3>),
     Caches(BundlePredictionCachePayloadSet),
@@ -575,7 +577,7 @@ enum OwnerPayload {
 /// ```
 #[derive(Clone, Debug)]
 pub struct ValidatedOwnerArtifact {
-    bytes: Vec<u8>,
+    bytes: Arc<[u8]>,
     content_type: FacetContentType,
     identity: OwnerIdentity,
     raw_sha256: String,
@@ -593,8 +595,8 @@ impl ValidatedOwnerArtifact {
         let json = match &self.payload {
             _ if stand_beside(self.states()).is_ok() => return Ok(Cow::Borrowed(&self.bytes)),
             Bundle(value) => crate::stable_json::to_vec(value),
-            Outcome(value) => crate::stable_json::to_vec(value),
-            Predictor(value) => crate::stable_json::to_vec(value),
+            Outcome(value) => crate::stable_json::to_vec(&**value),
+            Predictor(value) => crate::stable_json::to_vec(&**value),
             InitialRefit(value) => crate::stable_json::to_vec(value),
             ChildRefit(value) => crate::stable_json::to_vec(value),
             Graph(_) | Scores(_) | Caches(_) | Plan(_) => return Ok(Cow::Borrowed(&self.bytes)),
@@ -708,27 +710,37 @@ pub fn validate_owner_facet_beside(
         return Ok(None);
     }
     let raw = typed(bytes)?;
+    // Only the fingerprint stays: the tree takes several times the memory of the text.
+    let signed = match content.id.as_str() {
+        // A training outcome has one identity: the owner fingerprint,
+        // which excludes the variable `node_timings` member.
+        FACET_TRAINING_OUTCOME => Some(crate::training_runtime::training_outcome_fingerprint(raw)),
+        FACET_PREDICTOR_PACKAGE | FACET_INITIAL_REFIT | FACET_REFIT_V3 => {
+            Some(raw.fingerprint_without("package_fingerprint"))
+        }
+        _ => {
+            drop(raw);
+            None
+        }
+    };
     let json = std::str::from_utf8(bytes).map_err(|cause| invalid_payload(cause.to_string()))?;
-    let (payload, version, profile, self_field) = match content.id.as_str() {
+    let (payload, version, profile) = match content.id.as_str() {
         FACET_GRAPH_SPEC => {
             let _: GraphSpec = strict_decode(json)?;
             (
                 OwnerPayload::Graph(GraphSpec::from_json(json)?),
                 1,
                 FACET_GRAPH_SPEC_PROFILE,
-                None,
             )
         }
         FACET_EXECUTION_BUNDLE => {
-            let read: ExecutionBundle = strict_decode(json)?;
-            stand_beside(&read.raw_artifact_payloads)?;
+            stand_beside(&strict_decode::<ExecutionBundle>(json)?.raw_artifact_payloads)?;
             let value = ExecutionBundle::from_json_beside(json, states)?;
             let version = value.schema_version;
             (
                 OwnerPayload::Bundle(Box::new(value)),
                 version,
                 FACET_EXECUTION_BUNDLE_PROFILE,
-                None,
             )
         }
         FACET_SCORE_SET => {
@@ -739,55 +751,59 @@ pub fn validate_owner_facet_beside(
                 OwnerPayload::Scores(value),
                 version,
                 FACET_SCORE_SET_PROFILE,
-                None,
             )
         }
         FACET_TRAINING_OUTCOME => {
-            let read: TrainingOutcome = strict_decode(json)?;
-            stand_beside(&read.execution_bundle.raw_artifact_payloads)?;
+            stand_beside(
+                &strict_decode::<TrainingOutcome>(json)?
+                    .execution_bundle
+                    .raw_artifact_payloads,
+            )?;
             let value = TrainingOutcome::from_json_beside(json, states)?;
             let version = value.schema_version;
             (
-                OwnerPayload::Outcome(Box::new(value)),
+                OwnerPayload::Outcome(Arc::new(value)),
                 version,
                 "dagml_tcv1",
-                Some("outcome_fingerprint"),
             )
         }
         FACET_PREDICTOR_PACKAGE => {
-            let read: PortablePredictorPackage = strict_decode(json)?;
-            stand_beside(&read.execution_bundle.raw_artifact_payloads)?;
+            stand_beside(
+                &strict_decode::<PortablePredictorPackage>(json)?
+                    .execution_bundle
+                    .raw_artifact_payloads,
+            )?;
             let value = PortablePredictorPackage::from_json_beside(json, states)?;
             let version = value.schema_version;
             (
-                OwnerPayload::Predictor(Box::new(value)),
+                OwnerPayload::Predictor(Arc::new(value)),
                 version,
                 "dagml_tcv1",
-                Some("package_fingerprint"),
             )
         }
         FACET_INITIAL_REFIT => {
-            let read: InitialFullRefitPackage = strict_decode(json)?;
-            stand_beside(&read.raw_artifact_payloads)?;
+            stand_beside(&strict_decode::<InitialFullRefitPackage>(json)?.raw_artifact_payloads)?;
             let value = InitialFullRefitPackage::from_json_beside(json, states)?;
             let version = value.schema_version;
             (
                 OwnerPayload::InitialRefit(Box::new(value)),
                 version,
                 "dagml_tcv1",
-                Some("package_fingerprint"),
             )
         }
         FACET_REFIT_V3 => {
-            let read: PortableRefitPackageV3 = strict_decode(json)?;
-            stand_beside(&read.outcome.execution_bundle.raw_artifact_payloads)?;
+            stand_beside(
+                &strict_decode::<PortableRefitPackageV3>(json)?
+                    .outcome
+                    .execution_bundle
+                    .raw_artifact_payloads,
+            )?;
             let value = PortableRefitPackageV3::from_json_beside(json, states)?;
             let version = value.schema_version;
             (
                 OwnerPayload::ChildRefit(Box::new(value)),
                 version,
                 "dagml_tcv1",
-                Some("package_fingerprint"),
             )
         }
         FACET_PREDICTION_CACHES => {
@@ -798,7 +814,6 @@ pub fn validate_owner_facet_beside(
                 OwnerPayload::Caches(value),
                 version,
                 FACET_PREDICTION_CACHES_PROFILE,
-                None,
             )
         }
         FACET_EXECUTION_PLAN => {
@@ -807,7 +822,6 @@ pub fn validate_owner_facet_beside(
                 OwnerPayload::Plan(Box::new(ExecutionPlan::from_json(json)?)),
                 1,
                 FACET_EXECUTION_PLAN_PROFILE,
-                None,
             )
         }
         _ => unreachable!("known content type matched above"),
@@ -817,30 +831,22 @@ pub fn validate_owner_facet_beside(
             "content type version is not the payload version that this version reads",
         ));
     }
-    let fingerprint = if profile != "dagml_tcv1" {
-        let projection = match &payload {
-            OwnerPayload::Graph(value) => serde_json::to_vec(value)?,
-            OwnerPayload::Bundle(value) => without_states(|| serde_json::to_vec(value))?,
-            OwnerPayload::Scores(value) => serde_json::to_vec(value)?,
-            OwnerPayload::Caches(value) => serde_json::to_vec(value)?,
-            OwnerPayload::Plan(value) => serde_json::to_vec(value)?,
-            _ => return Err(error("new facet profile lacks a typed owner projection")),
-        };
-        facet_domain(profile, content, typed(&projection)?)?
-    } else {
-        match (&payload, self_field) {
-            // A training outcome has one identity: the owner fingerprint,
-            // which excludes the variable `node_timings` member.
-            (OwnerPayload::Outcome(_), _) => {
-                crate::training_runtime::training_outcome_fingerprint(raw)
-            }
-            (_, Some(field)) => raw.fingerprint_without(field),
-            (_, None) => raw.fingerprint(),
+    let fingerprint = match signed {
+        Some(fingerprint) => fingerprint.map_err(|cause| error(cause.to_string()))?,
+        None => {
+            let projection = match &payload {
+                OwnerPayload::Graph(value) => serde_json::to_vec(value)?,
+                OwnerPayload::Bundle(value) => without_states(|| serde_json::to_vec(value))?,
+                OwnerPayload::Scores(value) => serde_json::to_vec(value)?,
+                OwnerPayload::Caches(value) => serde_json::to_vec(value)?,
+                OwnerPayload::Plan(value) => serde_json::to_vec(value)?,
+                _ => return Err(error("new facet profile lacks a typed owner projection")),
+            };
+            facet_domain(profile, content, typed(&projection)?)?
         }
-        .map_err(|cause| error(cause.to_string()))?
     };
     Ok(Some(ValidatedOwnerArtifact {
-        bytes: bytes.to_vec(),
+        bytes: bytes.into(),
         content_type: content.clone(),
         raw_sha256: facet_sha256(bytes),
         identity: OwnerIdentity {
@@ -1417,7 +1423,7 @@ impl ArtifactFacetExport {
         let storage = if let Some(path) = path {
             if self
                 .members
-                .insert(path.into(), proof.bytes.clone().into())
+                .insert(path.into(), StateBytes::from_owner(proof.bytes.clone()))
                 .is_some()
             {
                 return Err(error("duplicate builder member"));

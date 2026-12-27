@@ -2,9 +2,21 @@
 
 ## [0.13.0] - Unreleased
 
+- A merge that chooses sources leaves out the steps before it on the other sources: nothing reads them. A recipe then needs
+  only the rows of the chosen sources.
 - `tuning` searches a stack: each model with a `name` has its parameters, `<name>.<parameter>`, as the steps before it. A
   recipe with several models was refused.
 - A recipe can name an operator with `function`, as with `class`, with its `params` and `train_params`.
+- The position of a branch in a merge works after a branch by source or by metadata whose `steps` have names. It was refused.
+
+### Trials of another search, and the sources of a model
+
+- **A search refuses the finished trials of a search with other options** before any fit, and says what differs: the options
+  of the search, the recipe, the data or the folds. Trials of another `space`, `force_params` or `train_params` were
+  taken for its own, so the chosen parameters could be wrong. Only `n_trials` can change. A list with one more value is
+  another space.
+- `DslRecipeGraph::sources_read` gives the sources that the models read, and `for_each_named_operator` the places of a
+  written recipe that name an operator.
 
 ### Views before a transfer, and removed targets in a chart
 
@@ -20,7 +32,16 @@
 ### Rows and scores of the variants that are not chosen
 
 - `fold_predictions` of a training outcome holds the training and test rows of each fold for every variant, with their
-  scores. It held them for the chosen variant only. No selection reads them.
+  scores. It held them for the chosen variant only. No selection reads them. The predictions of test rows without a target
+  are the `unscored` of each variant.
+- `fold_weights` in the diagnostics of a training outcome has the weights of every variant, by its identifier. It had
+  those of the chosen variant.
+
+### Memory of a training with many variants
+
+- The outcome of a training, its fingerprint and the facets of a container keep one copy of its text or of its tree in
+  memory at a time. They kept up to four. The contents and the fingerprints are the same.
+- `NativeResultsView::into_value` gives the JSON value of the results and releases each row on its way.
 
 ### Searches of `finetune_params`
 
