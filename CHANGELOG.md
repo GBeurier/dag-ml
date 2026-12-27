@@ -3,7 +3,7 @@
 ## [0.13.0] - Unreleased
 
 - A generator in `model_params` now gives an example of how to write the choice in the parameters of the step.
-
+- A chart step can name the host operator that draws it with `renderer`.
 - `NativePredictionRow` has `scored_rows`, the fingerprint of the samples and their true values in a view without arrays.
 - A merge that chooses sources leaves out the steps before it on the other sources: nothing reads them. A recipe then needs
   only the rows of the chosen sources.
