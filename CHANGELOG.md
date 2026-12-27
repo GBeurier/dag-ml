@@ -299,8 +299,14 @@ that is trained on other data.
 `conformal_abs_coverage_gap`, `conformal_missed_rate` or `conformal_observed_coverage`. Each trial
 predicts the training rows of `calibration_sample_ids`, which no model learns from, takes from them the
 radius of the `coverage` (0.9), measures the intervals on `score_sample_ids`, and drops the
-calibrator. The calibration rows are in no score of the results. `HostHpoSearchRequest::intervals`
+calibrator. The calibration rows are then in no score of the results. `HostHpoSearchRequest::intervals`
 carries the objective.
+
+The two widths read the calibration rows alone, so they need no `score_sample_ids`: the calibration
+rows are then the validation rows of the only fold. With `score_sample_ids`, a warning says that these
+rows do not take part in the choice. A warning also says that the coverage gap, the missed rate and the
+observed coverage rank the draw of the score rows, since every trial has the asked coverage by
+construction. `DslTuningOptions::rows_notice` says which rows chose the parameters.
 
 ### Weights of the folds
 

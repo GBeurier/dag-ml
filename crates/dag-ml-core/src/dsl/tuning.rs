@@ -85,7 +85,8 @@ pub struct DslTuningOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coverage: Option<f64>,
     /// The training rows that calibrate the intervals of each trial, for a `conformal_...` metric.
-    /// No model learns from them, and they score nothing.
+    /// No model learns from them. They choose the trial with a metric of the width, which needs no
+    /// `score_sample_ids`, and are in no score of the results when other rows score the trials.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub calibration_sample_ids: Vec<SampleId>,
     /// The name of the recipe for each path that differs from it. The compiler fills it.
@@ -308,15 +309,23 @@ impl DslTuningOptions {
         {
             return refuse("direction", format!("`{name}` has the opposite objective"));
         }
+        let reads_score_rows = own.metric.reads_score_rows();
         for (key, missing) in [
-            ("score_sample_ids", self.score_sample_ids.is_empty()),
+            (
+                "score_sample_ids",
+                reads_score_rows && self.score_sample_ids.is_empty(),
+            ),
             (
                 "calibration_sample_ids",
                 self.calibration_sample_ids.is_empty(),
             ),
         ] {
             if missing {
-                return refuse(key, format!("`{name}` needs rows that calibrate the intervals of each trial and other rows that score them: write both `calibration_sample_ids` and `score_sample_ids`"));
+                let needs = match reads_score_rows {
+                    true => "needs rows that calibrate the intervals of each trial and other rows that score them: write both `calibration_sample_ids` and `score_sample_ids`",
+                    false => "needs rows that calibrate the intervals of each trial: write `calibration_sample_ids`",
+                };
+                return refuse(key, format!("`{name}` {needs}"));
             }
         }
         if self.pruner() != "none" {

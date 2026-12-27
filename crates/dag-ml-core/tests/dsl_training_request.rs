@@ -8009,12 +8009,13 @@ fn the_intervals_of_a_temporary_calibrator_choose_the_parameters() {
     let (train, calibration, scored) = (rows(&[0, 3, 6]), rows(&[1, 4, 7]), rows(&[2, 5]));
     let trials = [(0, 40.0), (0, 0.1), (0, 2.0)];
     // The residuals of the plain model, which learns from the training rows only.
-    let residuals = |alpha: f64, rows: &[SampleId]| {
-        let folds = vec![(train.clone(), rows.to_vec())];
+    let residuals_of = |train: &[SampleId], alpha: f64, rows: &[SampleId]| {
+        let folds = vec![(train.to_vec(), rows.to_vec())];
         let held = expected_oof(&config(true, 1, alpha), &folds);
         let residuals = held.iter().map(|(id, value)| (value - targets()[id]).abs());
         residuals.collect::<Vec<_>>()
     };
+    let residuals = |alpha: f64, rows: &[SampleId]| residuals_of(&train, alpha, rows);
     let tuning = |metric: &str| {
         format!(
             r#""metric":"{metric}","coverage":0.5,"calibration_sample_ids":{},"score_sample_ids":{},{ALPHA}"#,
@@ -8079,6 +8080,46 @@ fn the_intervals_of_a_temporary_calibrator_choose_the_parameters() {
         }
         let folds = run.outcome.effective_plan.fold_set.as_ref().unwrap();
         assert_eq!(folds.folds[0].validation_sample_ids, scored);
+
+        // The search obeys, and says what the metric does not see.
+        let told = notices(&run.request);
+        match metric {
+            "conformal_interval_score" | "conformal_mean_interval_score" => {
+                assert!(told.is_empty(), "{told:?}");
+            }
+            "conformal_mean_width" | "conformal_median_width" => {
+                assert!(
+                    told[0].contains("the 2 score rows do not take part"),
+                    "{told:?}"
+                );
+            }
+            _ => assert!(
+                told[0].contains("ranks the draw of the score rows"),
+                "{told:?}"
+            ),
+        }
+    }
+
+    // The width needs no score rows: the calibration rows validate the only fold, and all the
+    // others train.
+    let others = rows(&[0, 2, 3, 5, 6]);
+    for metric in ["conformal_mean_width", "conformal_median_width"] {
+        let listed = format!(r#""score_sample_ids":{},"#, json!(scored));
+        let tuning = tuning(metric).replace(&listed, "");
+        assert!(!tuning.contains("score_sample_ids"));
+        let (run, _) = search(NAMED, &tuning, &trials, f64::INFINITY, &facts()).unwrap();
+        for (record, (_, alpha)) in run.outcome.variant_records.iter().zip(trials) {
+            let mut order = residuals_of(&others, alpha, &calibration);
+            order.sort_by(f64::total_cmp);
+            assert_close(record.score.unwrap(), 2.0 * order[1]);
+        }
+        assert!(notices(&run.request).is_empty());
+        for (.., learned) in run.lab.fits.lock().unwrap().iter() {
+            assert_eq!(*learned, others);
+        }
+        let folds = run.outcome.effective_plan.fold_set.as_ref().unwrap();
+        assert_eq!(folds.folds[0].fold_id.as_str(), "calibration_data");
+        assert_eq!(folds.folds[0].validation_sample_ids, calibration);
     }
 
     let refused = |tuning: String, facts: &TrainingDataFacts, words: &str| {
@@ -8095,6 +8136,13 @@ fn the_intervals_of_a_temporary_calibrator_choose_the_parameters() {
     };
     let width = "conformal_mean_width";
     for (tuning, words) in [
+        (
+            format!(
+                r#""metric":"conformal_interval_score","coverage":0.5,"calibration_sample_ids":{},{ALPHA}"#,
+                json!(calibration)
+            ),
+            "write both `calibration_sample_ids` and `score_sample_ids`",
+        ),
         (parts("rmse", 0.5, &[1]), "only a metric of the intervals"),
         (parts(width, 0.9, &[1, 4, 7]), "needs 9 independent"),
         (parts(width, 1.5, &[1, 4, 7]), "key `coverage`"),

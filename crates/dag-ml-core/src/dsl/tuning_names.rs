@@ -15,6 +15,8 @@ use crate::split::SplitFoldIndices;
 
 /// The fold of the rows of `score_sample_ids`.
 const SCORE_FOLD: &str = "score_data";
+/// The fold of the rows of `calibration_sample_ids`, when they choose the trial alone.
+const CALIBRATION_FOLD: &str = "calibration_data";
 /// The head of the paths of the model.
 const MODEL: &str = "model";
 
@@ -136,6 +138,38 @@ impl DslTuningOptions {
         self.written.get(path).map_or(path, String::as_str)
     }
 
+    /// What the user must know about a metric of the intervals that the search obeys.
+    pub(super) fn interval_warnings(&self) -> Vec<String> {
+        let Some(own) = self.intervals() else {
+            return Vec::new();
+        };
+        let (name, scored) = (own.metric.name(), self.score_sample_ids.len());
+        let mut told = Vec::new();
+        if own.metric.ranks_the_draw() {
+            told.push(format!("tuning: `{name}`: a calibration gives every trial the coverage {}, so this metric ranks the draw of the score rows, not the models; the usual choice is `conformal_interval_score` or `conformal_mean_width`", own.coverage));
+        }
+        if !own.metric.reads_score_rows() && scored > 0 {
+            told.push(format!("tuning: `{name}` reads the calibration rows alone: the {scored} score rows do not take part in the choice, and no model learns from them"));
+        }
+        told
+    }
+
+    /// Which rows chose the parameters, when the search names them.
+    pub fn rows_notice(&self) -> Option<String> {
+        let (scored, calibration) = (
+            self.score_sample_ids.len(),
+            self.calibration_sample_ids.len(),
+        );
+        let Some(own) = self.intervals() else {
+            return (scored > 0).then(|| format!("{scored} rows scored the trials of the search; the final model does not learn from them"));
+        };
+        let chose = match own.metric.reads_score_rows() {
+            true => format!("{calibration} rows calibrated the intervals of each trial and {scored} rows scored them, and both chose the parameters"),
+            false => format!("{calibration} rows calibrated the intervals of each trial and chose the parameters"),
+        };
+        Some(format!("{chose}. The final model does not learn from them, and they cannot calibrate its intervals: give other rows to its calibration"))
+    }
+
     /// `params` under the names of the recipe.
     pub(crate) fn in_written_names(
         &self,
@@ -170,7 +204,8 @@ impl DslTrainingRecipe {
 }
 
 /// `data` with the rows of `score_sample_ids` as the validation rows of its only fold, and with
-/// those of `calibration_sample_ids` in neither part. None when the recipe names no such row.
+/// those of `calibration_sample_ids` in neither part. Without the first ones, the second ones
+/// validate. None when the recipe names no such row.
 pub(super) fn with_score_rows(
     recipe: &DslTrainingRecipe,
     data: &TrainingDataFacts,
@@ -178,19 +213,24 @@ pub(super) fn with_score_rows(
 ) -> Result<Option<TrainingDataFacts>> {
     let scored = recipe.tuning.iter().flat_map(|one| &one.score_sample_ids);
     let mut scored = scored.collect::<BTreeSet<_>>();
-    if scored.is_empty() {
-        return Ok(None);
-    }
-    let refuse = |detail: String| refuse("tuning", "score_sample_ids", detail);
+    let intervals = recipe.tuning.as_ref().and_then(DslTuningOptions::intervals);
+    let (key, fold) = match (scored.is_empty(), &intervals) {
+        (false, _) => ("score_sample_ids", SCORE_FOLD),
+        (true, Some(_)) => ("calibration_sample_ids", CALIBRATION_FOLD),
+        (true, None) => return Ok(None),
+    };
+    let refuse = |detail: String| refuse("tuning", key, detail);
     if !data.declared_folds.is_empty() {
         let detail = "the folds of the data score the trials; remove one of the two";
         return Err(refuse(detail.into()));
     }
-    let intervals = recipe.tuning.as_ref().and_then(DslTuningOptions::intervals);
-    let left_out = match &intervals {
+    let mut left_out = match &intervals {
         Some(own) => admit_calibration(own, &scored, data, sample_ids)?,
         None => BTreeSet::new(),
     };
+    if scored.is_empty() {
+        scored = std::mem::take(&mut left_out);
+    }
     let rows = sample_ids.iter().enumerate();
     let rows = rows.filter(|(_, id)| !left_out.contains(id));
     let (validation, train): (Vec<_>, Vec<_>) = rows.partition(|(_, id)| scored.remove(id));
@@ -204,7 +244,7 @@ pub(super) fn with_score_rows(
     }
     let places = |rows: Vec<(usize, &SampleId)>| rows.into_iter().map(|(place, _)| place).collect();
     let mut data = data.clone();
-    data.declared_fold_ids = vec![FoldId::new(SCORE_FOLD)?];
+    data.declared_fold_ids = vec![FoldId::new(fold)?];
     data.declared_folds = vec![SplitFoldIndices {
         train: places(train),
         validation: places(validation),

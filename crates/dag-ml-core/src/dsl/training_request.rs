@@ -749,8 +749,8 @@ pub fn compile_training_request_with_charts(
         keep_blocks_together(&mut campaign.leakage_policy, &data.relations);
     }
     if scored.is_some() && spec.split_invocation.is_some() {
-        let detail = "these rows score the trials; remove the splitter of the recipe";
-        return Err(refuse("tuning", "score_sample_ids", detail));
+        let detail = "the rows of `tuning` score the trials; remove the splitter of the recipe";
+        return Err(refuse("dsl", "split", detail));
     }
     if spec.split_invocation.is_some() {
         notices.extend(folds_under_a_splitter(data.declared_folds.len()));
@@ -815,6 +815,7 @@ pub fn compile_training_request_with_charts(
         "choices": choices,
     });
     let mut warnings = unmatched_constraint_members(&recipe.dsl);
+    warnings.extend(recipe.tuning.iter().flat_map(|one| one.interval_warnings()));
     warnings.extend(notices);
     if !warnings.is_empty() {
         survivors["warnings"] = serde_json::json!(warnings);
