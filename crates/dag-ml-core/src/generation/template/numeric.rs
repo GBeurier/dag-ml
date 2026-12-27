@@ -213,11 +213,13 @@ fn parse_range(spec: &Value) -> Result<Plan<'_>, String> {
             _ => return Err("Range array must be [from, to] or [from, to, step]".to_string()),
         }
     } else if let Some(fields) = spec.as_object() {
-        (
+        let numbers = (
             required_number(fields, "from", LABEL)?,
             required_number(fields, "to", LABEL)?,
             number_or(fields, "step", Num::Int(1), LABEL)?,
-        )
+        );
+        refuse_other_keys(fields, &["from", "to", "step"], LABEL)?;
+        numbers
     } else {
         return Err("Range specification must be array [from, to, step] or \
                     dict {'from': start, 'to': end, 'step': step}"
@@ -263,12 +265,14 @@ fn parse_log_range(spec: &Value) -> Result<Plan<'_>, String> {
         };
         (element(start)?, element(end)?, element(num)?, Num::Int(10))
     } else if let Some(fields) = spec.as_object() {
-        (
+        let numbers = (
             required_number(fields, "from", LABEL)?,
             required_number(fields, "to", LABEL)?,
             number_or(fields, "num", Num::Int(10), LABEL)?,
             number_or(fields, "base", Num::Int(10), LABEL)?,
-        )
+        );
+        refuse_other_keys(fields, &["from", "to", "num", "base"], LABEL)?;
+        numbers
     } else {
         return Err("Log range specification must be array [from, to, num] or \
                     dict {'from': start, 'to': end, 'num': n}"
@@ -322,6 +326,12 @@ fn parse_sample(spec: &Value) -> Result<Plan<'_>, String> {
     };
     let mut len = addressable(num, "Sample")?;
 
+    let read: &[&str] = match distribution {
+        "normal" | "gaussian" => &["distribution", "num", "mean", "std"],
+        "choice" => &["distribution", "num", "values"],
+        _ => &["distribution", "num", "from", "to"],
+    };
+    let label = distribution;
     let distribution = match distribution {
         "uniform" => {
             let low = number_or(fields, "from", Num::Int(0), distribution)?;
@@ -369,10 +379,22 @@ fn parse_sample(spec: &Value) -> Result<Plan<'_>, String> {
             ))
         }
     };
+    refuse_other_keys(fields, read, label)?;
     Ok(Plan {
         source: Source::Random(distribution),
         len,
     })
+}
+
+/// An unread key is a setting that the user believes in: `num` written `nun`.
+fn refuse_other_keys(fields: &Object, read: &[&str], label: &str) -> Result<(), String> {
+    match fields.keys().find(|key| !read.contains(&key.as_str())) {
+        None => Ok(()),
+        Some(key) => {
+            let read = read.join("`, `");
+            Err(format!("{label} does not read `{key}`; it takes `{read}`"))
+        }
+    }
 }
 
 fn required_number(fields: &Object, key: &str, label: &str) -> Result<Num, String> {
@@ -578,6 +600,10 @@ mod tests {
                 (json!([1, "2"]), "Range array elements must be numeric"),
                 (json!({"from": 1}), "missing required keys: {'to'}"),
                 (
+                    json!({"from": 1, "to": 5, "steps": 2}),
+                    "Range does not read `steps`; it takes `from`, `to`, `step`",
+                ),
+                (
                     json!({"from": 1, "to": 2, "step": null}),
                     "Range 'step' must be numeric",
                 ),
@@ -627,6 +653,10 @@ mod tests {
                 (json!([0, 10, 3]), "start and end must be positive"),
                 (json!([1, 10, 3.0]), "'num' must be a positive integer"),
                 (json!({"to": 10}), "missing required keys: {'from'}"),
+                (
+                    json!({"from": 1, "to": 10, "nun": 3}),
+                    "Log range does not read `nun`",
+                ),
                 (
                     json!({"from": 1, "to": 10, "base": 1}),
                     "'base' must be a positive number != 1",
@@ -703,6 +733,11 @@ mod tests {
                 ),
                 (json!({"distribution": 1}), "distribution must be a string"),
                 (json!({"num": -1}), "num must be a non-negative integer"),
+                (json!({"high": 3}), "uniform does not read `high`"),
+                (
+                    json!({"distribution": "normal", "from": 3}),
+                    "normal does not read `from`; it takes `distribution`, `num`, `mean`, `std`",
+                ),
                 (json!({"num": 2.0}), "num must be a non-negative integer"),
                 (json!({"from": "0"}), "uniform 'from' must be numeric"),
                 (
