@@ -7343,8 +7343,19 @@ fn a_search_that_stopped_continues_without_fitting_its_finished_trials_again() {
     let error = search_with(MODELS, &tuning, &other, 5.0, &facts, Some(&mut keeper));
     let error = error.err().unwrap().to_string();
     assert!(error.contains("other parameters for trial 0"), "{error}");
-    let error = search_with(MODELS, ALPHA, &trials, 5.0, &facts, Some(&mut keeper));
-    assert!(error.err().unwrap().to_string().contains("mismatch"));
+    // The first trials are also in the space of the last search.
+    let wider = tuning.replace("-1.0]", "-1.0,-2.0]");
+    let forced = format!(r#""force_params":{{"model.alpha":2.0}},{tuning}"#);
+    for options in [ALPHA, &wider, &forced] {
+        let error = search_with(MODELS, options, &trials, 5.0, &facts, Some(&mut keeper));
+        let error = error.err().unwrap().to_string();
+        assert!(error.contains("another search: other options"), "{error}");
+    }
+    let steps = MODELS.replacen(r#""alpha": 1.0"#, r#""alpha": 3.0"#, 1);
+    assert_ne!(steps, MODELS);
+    let error = search_with(&steps, &tuning, &trials, 5.0, &facts, Some(&mut keeper));
+    let error = error.err().unwrap().to_string();
+    assert!(error.contains("another search: another recipe"), "{error}");
 }
 
 /// The structures of [`MODELS`]: the scaler and the feature of the model.
@@ -7652,6 +7663,29 @@ fn the_searches_of_the_folds_go_on_with_more_trials() {
     let trials = resumed.outcome.fold_searches.iter();
     let trials = trials.flat_map(|search| &search.trials);
     assert_eq!(trials.filter(|one| one.elapsed_ns.is_some()).count(), 4);
+
+    // The finished trials are not those of a search with other options.
+    for other in [
+        json!({"model_params": {"alpha": [0.05, 2.0, 40.0, 50.0]}}),
+        json!({"model_params": {"alpha": [0.05, 2.0, 40.0], "feature": 0}}),
+        json!({"model_params": {"alpha": [0.05, 2.0, 40.0]}, "train_params": {"feature": 0}}),
+    ] {
+        let mut search = json!({"n_trials": 3});
+        search
+            .as_object_mut()
+            .unwrap()
+            .extend(other.as_object().unwrap().clone());
+        let steps = scaled_ridge(&format!(r#""finetune_params": {search}"#));
+        let request = compile_search(&recipe(&steps, r#""seed":null"#), &facts).unwrap();
+        let host = KeepingHost(alphas.to_vec(), shelf.clone());
+        let error = try_train_with(request, &facts, &[], Some(&host))
+            .err()
+            .unwrap();
+        assert!(
+            error.to_string().contains("belong to another search"),
+            "{search}: {error}"
+        );
+    }
 }
 
 /// The other folds, without the rows outside the training rows of fold `outer`.

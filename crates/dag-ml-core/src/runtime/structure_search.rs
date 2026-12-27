@@ -11,6 +11,9 @@ use crate::dsl::{
 use crate::realization_evidence::FailureStage;
 use crate::{ControllerRegistry, TrainingOutcome, TrainingRequest};
 
+/// The key of the options that the recipe writes, in the description that a checkpoint signs.
+pub(super) const WRITTEN_OPTIONS: &str = "written";
+
 /// The parameter of a proposal that names its structure by its `recipe_id`.
 pub const STRUCTURE_PARAMETER: &str = "structure";
 
@@ -135,7 +138,8 @@ impl<'a> StructureSearch<'a> {
         let grid = tuning.is_grid();
         let grid = grid.then(|| GridProposals::new(&tuning, structures));
         let grid = grid.transpose()?;
-        let search = search_request(&tuning, metric, target, grid.as_ref())?;
+        let written = serde_json::to_value(&tuning)?;
+        let search = search_request(&tuning, written, metric, target, grid.as_ref())?;
         Ok(Self {
             request,
             tuning,
@@ -257,6 +261,7 @@ impl<'a> StructureSearch<'a> {
             "n_trials": self.search.trial_budget,
             "note": "The search chose this model with its validation score, so that score is optimistic. Use test rows for an independent one.",
         });
+        self.search.optimizer_descriptor.remove(WRITTEN_OPTIONS);
         for (key, value) in self.search.optimizer_descriptor {
             summary[key] = value;
         }
@@ -284,9 +289,11 @@ impl StructureSearchOutcome {
 }
 
 /// The search of `tuning` options over the model `target`. A grid has no more
-/// trials than points.
+/// trials than points. `written` has all the options of the recipe: the trials of a checkpoint
+/// belong to these options, with any number of trials.
 pub(super) fn search_request(
     tuning: &DslTuningOptions,
+    mut written: serde_json::Value,
     metric: RegressionMetricKind,
     target: NodeId,
     grid: Option<&GridProposals>,
@@ -312,6 +319,11 @@ pub(super) fn search_request(
             .n_trials
             .map_or(grid.size(), |_| trials.min(grid.size()));
     }
+    if let Some(written) = written.as_object_mut() {
+        // The description has these with their defaults.
+        written.retain(|key, _| key != "n_trials" && optimizer.get(key).is_none());
+    }
+    optimizer[WRITTEN_OPTIONS] = written;
     let phases = tuning.phases.iter().map(|phase| phase.n_trials.get());
     Ok(HostHpoSearchRequest {
         target_node: target,

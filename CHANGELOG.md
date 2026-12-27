@@ -6,6 +6,15 @@
   recipe with several models was refused.
 - A recipe can name an operator with `function`, as with `class`, with its `params` and `train_params`.
 
+### Trials of another search, and the sources of a model
+
+- **A search refuses the finished trials of a search with other options** before any fit, and says what differs: the options
+  of the search, the recipe, the data or the folds. Trials of another `space`, `force_params` or `train_params` were
+  taken for its own, so the chosen parameters could be wrong. Only `n_trials` can change. A list with one more value is
+  another space.
+- `DslRecipeGraph::sources_read` gives the sources that the models read, and `for_each_named_operator` the places of a
+  written recipe that name an operator.
+
 ### Views before a transfer, and removed targets in a chart
 
 - **`DslTransferStep` has `views` in place of `before`**: the steps of each view that a `feature_augmentation` before the
