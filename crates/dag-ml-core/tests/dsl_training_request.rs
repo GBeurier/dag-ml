@@ -8710,6 +8710,16 @@ fn read_search(options: &str) -> Value {
         .clone()
 }
 
+/// As four choices, a trial would get the text `float`.
+#[test]
+fn a_range_with_another_item_is_refused() {
+    let step = json!({"model": "toy:ridge",
+        "finetune_params": {"model_params": {"alpha": ["float", 0.1, 1.0, "log"]}}});
+    let asked = recipe(&json!([step]).to_string(), r#""seed":null"#);
+    let error = compile_search(&asked, &facts()).unwrap_err().to_string();
+    assert!(error.contains("a range has two numbers"), "{error}");
+}
+
 #[test]
 fn the_forms_of_the_searched_values_have_one_meaning() {
     let space = |values: &str| {

@@ -26,6 +26,7 @@
   given to the outer model, which has no `alpha`.
 - `NativePredictionRow::pooled_rmse` gives the error of all the known values of a row, over all its targets.
 - `["int", 1, 7, 2]` in a search is a range with a step. Its four items were choices, so a trial got the text `int`.
+- `["float", 0.1, 1.0, "log"]` is refused, with the form to write. A trial got the text `float`.
 - `bins` of a balanced augmentation above 1000 is refused, as one below 2.
 - `PortablePredictorPackage::with_output` accepts a model that a mean or a residual model reads. It was refused with
   "the pipeline has no model".

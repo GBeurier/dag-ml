@@ -176,6 +176,14 @@ impl TryFrom<serde_json::Value> for DslTuningValues {
                 {
                     let names = ["type", "low", "high", "step"].map(String::from);
                     names.into_iter().zip(items).collect::<Fields>()
+                } else if word.and_then(range_word).is_some()
+                    && items.iter().any(serde_json::Value::is_number)
+                {
+                    let items = serde_json::Value::Array(items);
+                    return Err(format!(
+                        "a range has two numbers, and three for `int` with a step, not {items}: write {{type, low, high}}, \
+                         with the type `int_log` or `float_log` for a logarithmic one"
+                    ));
                 } else {
                     let typed = matches!(word, Some("categorical" | "bool")) && items.len() == 2;
                     return Ok(match items.last_mut() {
