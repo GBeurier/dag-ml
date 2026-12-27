@@ -2,6 +2,11 @@
 
 ## [0.13.0] - Unreleased
 
+### Groups of the training rows
+
+- A test sample that is in two groups does not join them: the training rows keep their groups. A test specimen measured
+  in two batches made one group of both batches, and a split by group could then be refused.
+
 ### Rows and scores of the variants that are not chosen
 
 - `fold_predictions` of a training outcome holds the training and test rows of each fold for every variant, with their
