@@ -14,6 +14,8 @@
   classes of the rows.
 - The warning on pipelines that are not ranked, and the one on failed variants, name a step that
   several branches repeat once, with the names of the branches.
+- `recipe_keywords` also lists each metric that a recipe can name, with `metric` as its place, and says whether the
+  lowest or the highest value is the best.
 
 ### Stacks over sources that lack samples
 

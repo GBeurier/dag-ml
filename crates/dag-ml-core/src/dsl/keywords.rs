@@ -7,7 +7,8 @@ use super::*;
 pub struct RecipeKeyword {
     pub name: &'static str,
     /// Where the word is written: `recipe`, `step`, `component`, `generator`, or
-    /// `<name> option` beside or inside the word of that name.
+    /// `<name> option` beside or inside the word of that name. `metric` is a value of the options
+    /// that name a score.
     pub place: &'static str,
     /// `supported`: a training recipe runs it. `alias`: another spelling, named in the text.
     /// `plan`: the graph compiler reads it, and a training recipe refuses it.
@@ -27,7 +28,20 @@ pub fn recipe_keywords() -> Vec<RecipeKeyword> {
             text: cell(),
         }
     };
-    KEYWORDS.trim().lines().map(row).collect()
+    let metrics = crate::metrics::score_metric_descriptors().filter_map(|metric| {
+        metric.native_selection?;
+        let text = match metric.objective? {
+            crate::MetricObjective::Minimize => "The lowest value is the best.",
+            crate::MetricObjective::Maximize => "The highest value is the best.",
+        };
+        Some(RecipeKeyword {
+            name: metric.canonical_name,
+            place: "metric",
+            status: "supported",
+            text,
+        })
+    });
+    KEYWORDS.trim().lines().map(row).chain(metrics).collect()
 }
 
 const KEYWORDS: &str = "
@@ -262,6 +276,21 @@ mod tests {
         for name in COMPAT_SELECTION_KEYS {
             assert!(names("generator option").contains(name), "{name}");
         }
+    }
+
+    #[test]
+    fn each_metric_says_which_value_is_the_best() {
+        let best = |name: &str| {
+            let mut metrics = recipe_keywords().into_iter();
+            let metric = metrics.find(|word| word.place == "metric" && word.name == name);
+            metric.unwrap().text
+        };
+        assert_eq!(best("rmse"), "The lowest value is the best.");
+        assert_eq!(best("r2"), "The highest value is the best.");
+        assert_eq!(
+            names("metric").len(),
+            crate::RegressionMetricKind::ALL.len()
+        );
     }
 
     #[test]
