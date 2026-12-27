@@ -1,7 +1,7 @@
 //! The `refit_params` of a model step: parameters that only the final model has. The
 //! cross-validation, and a search, keep the parameters of the step.
 
-use super::training_params::WITHOUT_EFFECT;
+use super::training_params::without_effect;
 use super::*;
 
 use crate::plan::{ExecutionPlan, NodePlan};
@@ -44,7 +44,7 @@ pub(crate) fn read_refit_params(
             ))
         }
     };
-    params.retain(|name, _| !WITHOUT_EFFECT.contains(&name.as_str()));
+    params.retain(|name, value| !without_effect(name, value));
     if let Some(fold) = read_warm_start(&mut params, path)? {
         metadata.insert(WARM_START_METADATA_KEY.into(), fold.into());
     }

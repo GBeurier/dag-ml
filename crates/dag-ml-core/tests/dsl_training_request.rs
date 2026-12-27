@@ -8631,6 +8631,22 @@ fn the_parameters_beside_a_model_reach_its_fits() {
     );
 }
 
+/// The final model learns from every row: `true` changes nothing, and `false` cannot be followed.
+#[test]
+fn a_refit_on_a_part_of_the_rows_is_refused() {
+    let compile = |asked: bool| {
+        let dsl = json!([{"model": "toy:ridge", "refit_params": {"use_all_partitions": asked}}]);
+        let recipe = recipe(&dsl.to_string(), r#""seed":null"#);
+        compile_training_request(&recipe, &manifests(), &facts())
+    };
+    compile(true).unwrap();
+    let refused = compile(false).unwrap_err().to_string();
+    assert!(
+        refused.contains("no parameter `use_all_partitions`"),
+        "{refused}"
+    );
+}
+
 /// The final model of a stack learns with them in the folds too.
 #[test]
 fn the_training_parameters_of_a_stack_reach_each_of_its_models() {
