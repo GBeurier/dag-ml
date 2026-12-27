@@ -19,6 +19,7 @@
 - The weights of the folds in `test_aggregation: weighted_mean` are those of `w_avg`. R² below zero gave equal weights.
 - `train_params` of a step also win over a parameter that `finetune_params` searches in its trials, in the folds and in
   the final model. The final model kept the last searched value.
+- The name of a residual model is that of its sum. The rows of its learner, which are corrections, had it.
 
 ### The number of columns of each step, before a fit
 

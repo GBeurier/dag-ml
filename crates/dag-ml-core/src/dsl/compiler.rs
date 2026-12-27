@@ -1883,6 +1883,7 @@ impl PipelineCompiler {
             for key in [
                 "source_index",
                 "refit_prediction_partition",
+                "dsl_name",
                 WRITTEN_MODEL_METADATA_KEY,
             ] {
                 if let Some(value) = learner.metadata.remove(key) {

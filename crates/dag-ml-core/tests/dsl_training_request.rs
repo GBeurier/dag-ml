@@ -6212,6 +6212,21 @@ fn compile_residual(dsl: &str) -> Result<TrainingRequest> {
     )
 }
 
+/// The rows of its learner are corrections, which are not on the scale of the target.
+#[test]
+fn the_name_of_a_residual_model_is_that_of_its_sum() {
+    let dsl = format!("[{}]", residual_step(r#", "name": "corrected""#));
+    let nodes = compile_residual(&dsl).unwrap().graph.nodes;
+    let named = nodes
+        .iter()
+        .filter(|node| node.metadata.contains_key("dsl_name"));
+    let named = named.map(|node| (node.kind.clone(), &node.metadata["dsl_name"]));
+    assert_eq!(
+        named.collect::<Vec<_>>(),
+        [(NodeKind::PredictionJoin, &json!("corrected"))]
+    );
+}
+
 /// A residual model by hand. Two alternating halves of the fitted rows give the
 /// out-of-fold base predictions, and the gate of `auto`.
 struct ByHand {
