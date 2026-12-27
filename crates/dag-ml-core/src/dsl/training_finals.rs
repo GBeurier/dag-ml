@@ -56,7 +56,7 @@ pub(super) fn split_finals(
 
 /// Remove the models outside of `kept`, the branches that hold none of them, and the steps
 /// after the last one, unless a merge reads the features of these steps.
-fn keep_models(
+pub(super) fn keep_models(
     steps: &mut Vec<PipelineDslStep>,
     kept: &BTreeSet<NodeId>,
     features_are_read: bool,
