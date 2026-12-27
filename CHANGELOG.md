@@ -2,6 +2,7 @@
 
 ## [0.13.0] - Unreleased
 
+- `NativePredictionRow` has `scored_rows`, the fingerprint of the samples and their true values in a view without arrays.
 - A merge that chooses sources leaves out the steps before it on the other sources: nothing reads them. A recipe then needs
   only the rows of the chosen sources.
 - The notice and the warning about recipes with other predicted rows no longer say "training rows in cross-validation": a
