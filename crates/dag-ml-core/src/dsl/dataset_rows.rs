@@ -65,7 +65,8 @@ impl DslDatasetRows<'_> {
         let of = |part| {
             let rows = self.ids.iter().zip(&self.partitions).enumerate();
             let rows = rows.filter(|(row, (_, own))| **own == part && !self.is_copy(*row));
-            rows.map(|(_, (id, _))| SampleId::new(*id)).collect::<Result<Vec<_>>>()
+            rows.map(|(_, (id, _))| SampleId::new(*id))
+                .collect::<Result<Vec<_>>>()
         };
         Ok(FoldAssignment {
             // The seeds of a fold come from its name.

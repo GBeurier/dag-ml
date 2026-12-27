@@ -15,6 +15,14 @@ fn reads_no_feature(step: &Value) -> bool {
         || chart_word(step).is_some()
 }
 
+/// Whether nothing is left in the steps of a source.
+fn is_empty(lane: &Value) -> bool {
+    match lane {
+        Value::Array(steps) => steps.iter().all(Value::is_null),
+        lane => lane.is_null(),
+    }
+}
+
 /// Take the first step out of these. An empty step keeps the place of the others.
 fn take_first(steps: &mut [Value]) -> Option<Value> {
     let mut steps = steps.iter_mut();
@@ -47,6 +55,9 @@ pub fn take_first_steps(
         Some(key) => &mut left[key],
         None => &mut left,
     };
+    let after = steps.as_array().into_iter().flatten().skip(place + 1);
+    let merged = after.filter(|step| !reads_no_feature(step)).take(1);
+    let merged = merged.into_iter().any(|step| step.get("merge").is_some());
     let step = &mut steps[place];
     let every = sources.iter().all(|source| named.contains(source));
     let shared = |step: Value| {
@@ -71,6 +82,11 @@ pub fn take_first_steps(
                     return refused(name, "its list in `by_source` has no step");
                 };
                 found.insert(name.to_string(), first);
+            }
+            // Without a merge, the next step reads the sources apart, as it does without a branch.
+            let mut lanes = lanes.values();
+            if !merged && lanes.all(is_empty) {
+                *step = Value::Null;
             }
         }
         Some(Value::Array(steps)) if every => {
@@ -113,6 +129,11 @@ mod tests {
             left,
             recipe(json!({"a": [null, "lib.Scaler"], "b": ["lib.SNV"]}))
         );
+        // The next step reads the sources apart, so the branch goes when nothing is left in it.
+        let apart = |step: Value| json!([step, {"model": "lib.Joint"}]);
+        let lanes = json!({"branch": {"by_source": true, "steps": {"a": ["lib.Summary"]}}});
+        let (_, left) = take_first_steps(&apart(lanes), &["a", "b"], &["a"]).unwrap();
+        assert_eq!(left, apart(Value::Null));
         let shared = json!([{"split": "lib.KFold"}, "lib.Summary", {"model": "lib.Ridge"}]);
         let error = take_first_steps(&shared, &["a", "b"], &["a"]).unwrap_err();
         assert!(
