@@ -171,7 +171,7 @@ def test_the_seal_changes_with_the_order_and_with_a_parameter() -> None:
         (
             {"model.gamma": "gamma"},
             "__recipe__",
-            "occur on at least one declared model",
+            "no step of a structure has the searched parameter `model.gamma`",
         ),
         ({"model.alpha": "alpha", "alpha": "alpha"}, "__recipe__", "bindings collide"),
     ],
