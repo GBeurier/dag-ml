@@ -161,7 +161,7 @@ def test_stacking_weights_scope_reports_by_port_variant_and_fold() -> None:
     assert dag_ml.stacking_weights(
         ["model:right", "model:left"], "rmse", reports, producer_ports=[None, "oof"], **scope
     ) == [1e10, 1.0 / (4.0 + 1e-10)]
-    with pytest.raises(ValueError, match="in every fold for model `model:missing`"):
+    with pytest.raises(dag_ml.DagMlValidationError, match="in every fold for model `model:missing`"):
         dag_ml.stacking_weights(["model:right", "model:missing"], "rmse", reports, **scope)
     assert dag_ml.stacking_weights(
         ["model:left"], "rmse", reports, producer_ports=["oof"], fold_ids=[]
