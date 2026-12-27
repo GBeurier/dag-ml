@@ -16,7 +16,7 @@ use crate::training::PredictionKind;
 
 /// Node metadata key of a model whose parameters are searched in each scope.
 /// The graph signs it. A pipeline that is lowered has the place of the search there.
-pub(super) const FINETUNE_METADATA_KEY: &str = "dsl_finetune_params";
+pub(crate) const FINETUNE_METADATA_KEY: &str = "dsl_finetune_params";
 const KEY: &str = "finetune_params";
 const OWN_FOLDS: &str = "the search uses the folds of the recipe; remove `inner_cv`";
 
@@ -214,7 +214,7 @@ impl DslFinetuneOptions {
             let detail = match key.as_str() {
                 "sample" => "write `sampler`",
                 "n_jobs" => "write `n_jobs` in the options of the run; its workers share the folds, and the trials of a search follow each other",
-                "storage" | "study_name" => "remove it; the result and the workspace keep the trials of each search",
+                "storage" | "study_name" | "resume" => "the host keeps the trials, and takes this option out of the recipe",
                 _ => "is not available here",
             };
             return Err(unsupported(path, KEY, format!("`{key}`: {detail}")));

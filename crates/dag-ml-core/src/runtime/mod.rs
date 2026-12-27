@@ -105,7 +105,7 @@ pub use experimental_units::equal_unit_weights;
 pub(crate) use experimental_units::*;
 pub(crate) use fold_models::*;
 pub(crate) use fold_search::{only_variant, FoldSearcher, FoldSearches};
-pub use fold_search::{FoldSearch, ScopeOptimizer};
+pub use fold_search::{FoldSearch, KeptTrials, ScopeHost, ScopeOptimizer};
 pub use host_hpo::*;
 pub use host_hpo_structural::*;
 pub use interval_objective::{IntervalMetric, IntervalObjective};

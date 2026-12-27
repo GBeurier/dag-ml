@@ -47,7 +47,7 @@ mod dataset_rows;
 mod dataset_rules;
 mod declared_validation;
 mod fanout;
-mod finetune;
+pub(crate) mod finetune;
 mod first_steps;
 mod generation;
 mod group_choices;

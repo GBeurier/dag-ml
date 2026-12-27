@@ -214,7 +214,10 @@ approach | finetune_params option | supported | `grouped`: inner folds. `single`
 eval_mode | finetune_params option | supported | Join the scores of the inner folds: `mean` or `best`.
 model_params | finetune_params option | supported | The searched parameters, each a list or a range. A number or a text is one value.
 train_params | finetune_params option | supported | As `model_params`. A number, a text or a dictionary serves the trials only.
-verbose | finetune_params option | supported | Text on the screen. It changes nothing.
+storage | finetune_params option | supported | The folder that keeps the finished trials.
+study_name | finetune_params option | supported | The name of the trials in `storage`.
+resume | finetune_params option | supported | Go on with the trials that `storage` has.
+verbose | finetune_params option | supported | Text of the search on the screen. It changes nothing. A network reads that of `train_params`.
 _or_ | generator | supported | One of several choices.
 _range_ | generator | supported | Numbers with a fixed step, end included: `[from, to, step]`.
 _log_range_ | generator | supported | Numbers with a fixed ratio: `[from, to, num]`.
