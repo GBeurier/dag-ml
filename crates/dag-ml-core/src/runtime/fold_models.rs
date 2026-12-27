@@ -179,6 +179,119 @@ pub(crate) fn fold_model_params(
     Ok(found)
 }
 
+/// The key, in the metadata of a bundle, of the scores by which its stacks choose their models.
+pub(crate) const STACK_CHOICES: &str = "stack_choices";
+/// One fit of a stack: its variant, its node, and its fold or the final fit.
+pub(crate) type StackFit = (Option<VariantId>, NodeId, Option<FoldId>);
+
+/// The scores that chose or weighed the models of a stack in one fit. The prediction with this fit
+/// makes the same choice.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct StackChoice {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fold_id: Option<FoldId>,
+    node_id: NodeId,
+    scores: Vec<RegressionMetricReport>,
+}
+
+/// The choices of the fold models that `folds_to_apply` names, and those of the final models on
+/// other folds than the outer ones, whose scores the bundle has.
+pub(crate) fn stack_choices(
+    plan: &ExecutionPlan,
+    ctx: &RunContext,
+    reports: &[RegressionMetricReport],
+    variant: &VariantId,
+) -> Result<Vec<StackChoice>> {
+    let applied = folds_to_apply(plan, reports, Some(variant))?;
+    let outer = plan.fold_set.as_ref().map(FoldSet::fold_ids);
+    let fits = ctx.ranking_folds.iter().filter(|((own, node, fold), on)| {
+        let needed = match fold {
+            Some(fold) => applied.get(fold).is_some_and(|nodes| nodes.contains(node)),
+            None => outer.as_ref() != Some(on),
+        };
+        needed && own.as_ref().is_none_or(|own| own == variant)
+    });
+    let choices = fits.map(|((_, node, fold), on)| {
+        let edges = plan.graph_plan.graph.edges.iter();
+        let edges = edges.filter(|edge| edge.target.node_id == *node);
+        let read = edges.map(|edge| &edge.source.node_id);
+        let read = read.collect::<BTreeSet<_>>();
+        let scores = ctx.score_collector.iter().filter(|report| {
+            report.partition == PredictionPartition::Validation
+                && read.contains(&report.producer_node)
+                && report
+                    .fold_id
+                    .as_ref()
+                    .is_some_and(|fold| on.contains(fold))
+                && report.variant_id.as_ref().is_none_or(|own| own == variant)
+        });
+        let scores = scores.cloned().map(|mut report| {
+            let metrics = ranking_metrics(plan, &report.producer_node);
+            report
+                .metrics
+                .retain(|name, _| metrics.contains(name.as_str()));
+            report
+        });
+        StackChoice {
+            fold_id: fold.clone(),
+            node_id: node.clone(),
+            scores: scores.collect(),
+        }
+    });
+    Ok(choices.collect())
+}
+
+/// Choose and weigh the models that a stack reads: in a fit by the scores of the run, and in a
+/// prediction by those of this fit.
+pub(crate) fn choose_stacked_models(
+    plan: &ExecutionPlan,
+    node: &NodePlan,
+    inputs: &mut BTreeMap<String, PredictionInputSpec>,
+    ctx: &mut RunContext,
+    scope: &PhaseScope,
+    resources: &PhaseScopeResources<'_>,
+) -> Result<StackingSelection> {
+    let nested = resources.nested_stacking.as_ref();
+    let folds = nested.map(|nested| &nested.inner.inner_fold_set);
+    let folds = folds.or(plan.fold_set.as_ref()).map(FoldSet::fold_ids);
+    let variant = scope.variant_id.as_ref();
+    if scope.phase == Phase::Predict || ctx.score_collector.is_empty() {
+        if let Some(scores) = ctx.stack_choices.get(&node.node_id) {
+            let folds = scores.iter().filter_map(|report| report.fold_id.clone());
+            let folds = folds.collect::<BTreeSet<_>>();
+            return apply_stacking_prediction_aggregations(
+                plan,
+                node,
+                inputs,
+                scores,
+                Some(&folds),
+                variant,
+            );
+        }
+    }
+    let scores = match ctx.score_collector.is_empty() {
+        true => &ctx.stacking_weight_scores,
+        false => &ctx.score_collector,
+    };
+    let selection = apply_stacking_prediction_aggregations(
+        plan,
+        node,
+        inputs,
+        scores,
+        folds.as_ref(),
+        variant,
+    )?;
+    if let (true, true, Some(folds)) = (scope.phase.is_training(), selection.reads_scores, folds) {
+        let fit = (
+            scope.variant_id.clone(),
+            node.node_id.clone(),
+            scope.fold_id.clone(),
+        );
+        ctx.ranking_folds.insert(fit, folds);
+    }
+    Ok(selection)
+}
+
 /// Predict with the models of the folds before the final models run. `run` predicts with the given
 /// plan, nodes and models in its own context.
 pub(crate) fn predict_folds(
@@ -213,6 +326,7 @@ pub(crate) fn predict_folds(
                 }
             }
             let mut own = ctx.of_fold();
+            own.import_choices(bundle, Some(fold))?;
             run(&mut own, &plan, nodes, models)?;
             ctx.take_fold(fold, own)?;
         }
@@ -267,6 +381,23 @@ pub(crate) fn fold_artifact_records(
 }
 
 impl RunContext {
+    /// The scores of a bundle, for the choices and the weights of its final stacks.
+    pub(crate) fn import_scores(&mut self, bundle: &ExecutionBundle) -> Result<()> {
+        let scores = bundle.scores.as_ref();
+        self.stacking_weight_scores = scores.map_or_else(Vec::new, |scores| scores.reports.clone());
+        self.import_choices(bundle, None)
+    }
+
+    /// The choices that the stacks made in one fold, or in the final fit.
+    fn import_choices(&mut self, bundle: &ExecutionBundle, fold: Option<&FoldId>) -> Result<()> {
+        let saved = bundle.metadata.get(STACK_CHOICES).cloned();
+        let saved = saved.map(serde_json::from_value::<Vec<StackChoice>>);
+        let saved = saved.transpose()?.unwrap_or_default().into_iter();
+        let own = saved.filter(|choice| choice.fold_id.as_ref() == fold);
+        self.stack_choices = own.map(|choice| (choice.node_id, choice.scores)).collect();
+        Ok(())
+    }
+
     /// Whether this task must return its fitted state, although it belongs to a fold.
     pub(crate) fn keeps_fold_model(
         &self,

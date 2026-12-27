@@ -6,6 +6,7 @@
 
 use super::compat::FEATURE_AUGMENTATION_ACTION as ACTION;
 use super::training_request::refuse;
+use super::written_steps::copy_mark;
 use super::*;
 
 /// The sources that a node reads, in the order of the dataset. A join has one entry for each
@@ -180,6 +181,7 @@ impl<'a> SourceChains<'a> {
                         }
                         let chains = self.read(alone);
                         out.extend(self.join_merged(chains, &read, &path)?);
+                        copy_mark(&merge.metadata, out.last_mut());
                     }
                     alone.clear();
                     continue;
@@ -495,6 +497,7 @@ impl<'a> SourceChains<'a> {
         } else {
             out.extend(self.join_merged(lists, &read, path)?);
         }
+        copy_mark(&merge.metadata, out.last_mut());
         Ok(true)
     }
 
@@ -755,17 +758,17 @@ pub(super) fn own_source(
     Some((index, sources.len()))
 }
 
-/// The steps of a final model of one source, without the names of the nodes. Two pipelines
-/// that differ in the choices of another source have the same ones: they are one candidate.
-/// None when the model is not one of [`SOURCE_MODELS_METADATA_KEY`].
-pub(super) fn steps_of_one_source(steps: &[PipelineDslStep]) -> Result<Option<String>> {
-    let by_source = steps.iter().any(|step| match step {
+/// Whether the final model is one of [`SOURCE_MODELS_METADATA_KEY`].
+pub(super) fn is_of_one_source(steps: &[PipelineDslStep]) -> bool {
+    steps.iter().any(|step| match step {
         PipelineDslStep::Branch(step) => step.metadata.contains_key(SOURCE_MODELS_METADATA_KEY),
         _ => false,
-    });
-    if !by_source {
-        return Ok(None);
-    }
+    })
+}
+
+/// The steps of a final model, without the names of the nodes. Two pipelines that differ in the
+/// choices of another branch or of another source have the same ones: they are one candidate.
+pub(super) fn steps_without_names(steps: &[PipelineDslStep]) -> Result<String> {
     let mut ids = BTreeMap::new();
     rewrite_branch_step_ids(&mut steps.to_vec(), "", &mut ids)?;
     let ids = ids.keys().map(NodeId::as_str).collect::<BTreeSet<_>>();
@@ -790,7 +793,7 @@ pub(super) fn steps_of_one_source(steps: &[PipelineDslStep]) -> Result<Option<St
     }
     let mut value = serde_json::to_value(steps)?;
     number(&mut value, &ids, &mut Vec::new());
-    Ok(Some(value.to_string()))
+    Ok(value.to_string())
 }
 
 impl Chain {

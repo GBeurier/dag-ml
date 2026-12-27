@@ -78,6 +78,8 @@ pub(crate) struct StackingSelection {
     pub(crate) reductions: BTreeMap<String, StackingReduction>,
     /// The unsuffixed input keys in column order, when the selectors decide it.
     pub(crate) order: Option<Vec<String>>,
+    /// Whether validation scores chose or weighed the models.
+    pub(crate) reads_scores: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

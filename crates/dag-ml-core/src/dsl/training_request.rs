@@ -8,7 +8,7 @@
 use super::declared_validation::folds_under_a_splitter;
 use super::finetune::{admit_searches, attach, refuse_unsearchable_folds, search_of};
 use super::group_choices::{choose_in_each_group, many_variants};
-use super::source_chains::{own_source, steps_of_one_source, SourceChains};
+use super::source_chains::{is_of_one_source, own_source, steps_without_names, SourceChains};
 use super::source_presence::{mark_models_of_sources, sign_presence};
 use super::split_groups::{
     GroupValues, GROUP_KEYS, GROUP_VALUES_PARAM, GROUP_VALUE_KEYS, IGNORE_REPETITION,
@@ -18,6 +18,7 @@ use super::training_finals::split_finals;
 use super::training_params::{apply_train_params, take_verbose, VERBOSE};
 use super::training_stack::{StackLowering, SAMPLE_CLASSES};
 use super::tuning_names::with_score_rows;
+use super::written_steps::{mark_pipeline, remove_marks};
 use super::*;
 use crate::fold_rules::{bind_fold_rule, seed_fold_rule, FOLD_RULES};
 
@@ -579,17 +580,103 @@ pub fn compile_training_request_with(
     data: &TrainingDataFacts,
     admit: &mut AdmitOperator<'_>,
 ) -> Result<TrainingRequest> {
-    Ok(compile_training_request_with_charts(recipe, manifests, data, admit)?.0)
+    Ok(compile_training_request_with_places(recipe, manifests, data, admit)?.0)
 }
 
-/// [`compile_training_request_with`], and the place of each of the `charts` of the recipe in
-/// each pipeline of the request, in the order of its choices.
-pub fn compile_training_request_with_charts(
+/// Where the steps and the charts of a recipe stand in the graph of its pipelines.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DslPlaces {
+    /// The place of each of the `charts` of the recipe in each pipeline, in the order of its
+    /// choices.
+    pub charts: Vec<Vec<DslChartPlace>>,
+    pub steps: DslNodeSteps,
+}
+
+/// The pipelines of a recipe in one graph, before anything is known of its rows.
+struct LoweredRecipe {
+    spec: PipelineDslSpec,
+    compiled: CompiledPipelineDsl,
+    places: DslPlaces,
+    page: TemplatePage,
+    /// The choices of each pipeline.
+    choices: Vec<serde_json::Value>,
+    notices: Vec<String>,
+    /// The pipelines are the choices of one generator.
+    sweep: bool,
+}
+
+/// The graph of a recipe that no dataset completes, as [`compile_recipe_graph`] gives it.
+pub struct DslRecipeGraph {
+    pub graph: GraphSpec,
+    pub steps: DslNodeSteps,
+    /// The choices of each pipeline.
+    pub choices: Vec<serde_json::Value>,
+}
+
+/// The graph of a recipe for these sources, without a dataset. The steps that act on the rows
+/// or on the target alone are left out, and so are the checks of the rows. A step whose columns
+/// depend on the rows is refused.
+pub fn compile_recipe_graph(
+    recipe: &DslTrainingRecipe,
+    manifests: &[ControllerManifest],
+    sources: &[String],
+    task: TrainingTask,
+    admit: &mut AdmitOperator<'_>,
+) -> Result<DslRecipeGraph> {
+    let mut recipe = recipe.clone().without_row_steps()?.with_searched_steps()?;
+    let several = sources.len() > 1;
+    let joined_sources = if several { sources } else { &[] };
+    let data = TrainingDataFacts {
+        envelope: ExternalDataPlanEnvelope {
+            schema_version: 1,
+            schema_fingerprint: String::new(),
+            plan_fingerprint: String::new(),
+            relation_fingerprint: None,
+            data_content_fingerprint: None,
+            target_content_fingerprint: None,
+            coordinator_relations: Some(SampleRelationSet::default()),
+            predict_cohort: None,
+        },
+        relations: SampleRelationSet::default(),
+        feature_set_id: "columns".into(),
+        source_ids: sources.to_vec(),
+        joined_sources: joined_sources.to_vec(),
+        presence_columns: several && recipe.host_needs()?.fills_missing_sources,
+        absent_samples: BTreeMap::new(),
+        copied_rows: false,
+        repetition_step: None,
+        applied_steps: Vec::new(),
+        targets: Vec::new(),
+        task,
+        input_sample_ids: None,
+        declared_folds: Vec::new(),
+        declared_fold_ids: Vec::new(),
+        refit_scope: RefitScope::FullTrain,
+        sample_classes: BTreeMap::new(),
+    };
+    let lowered = lower_recipe(&mut recipe, &registry_of(manifests)?, &data, admit)?;
+    Ok(DslRecipeGraph {
+        graph: lowered.compiled.graph,
+        steps: lowered.places.steps,
+        choices: lowered.choices,
+    })
+}
+
+fn registry_of(manifests: &[ControllerManifest]) -> Result<ControllerRegistry> {
+    let mut registry = ControllerRegistry::new();
+    for manifest in manifests {
+        registry.register(manifest.clone())?;
+    }
+    Ok(registry)
+}
+
+/// [`compile_training_request_with`], and the places of the steps and the charts of the recipe.
+pub fn compile_training_request_with_places(
     recipe: &DslTrainingRecipe,
     manifests: &[ControllerManifest],
     data: &TrainingDataFacts,
     admit: &mut AdmitOperator<'_>,
-) -> Result<(TrainingRequest, Vec<Vec<DslChartPlace>>)> {
+) -> Result<(TrainingRequest, DslPlaces)> {
     if recipe.schema != DSL_TRAINING_RECIPE_SCHEMA {
         return Err(refuse(
             "$",
@@ -608,89 +695,24 @@ pub fn compile_training_request_with_charts(
     let data = scored.as_ref().unwrap_or(data);
     let mut manifests = manifests.to_vec();
     manifests.sort_by(|left, right| left.controller_id.cmp(&right.controller_id));
-    let mut registry = ControllerRegistry::new();
-    for manifest in &manifests {
-        registry.register(manifest.clone())?;
-    }
-
-    let in_groups = choose_in_each_group(&mut recipe.dsl, data, "dsl")?;
-    let recipe = &recipe;
-    let page = expand(recipe)?;
-    let mut survivors = Vec::with_capacity(page.variants.len());
-    let mut choices = Vec::with_capacity(page.variants.len());
-    let mut written_models = Vec::with_capacity(page.variants.len());
-    let mut notices = Vec::new();
-    let mut of_one_source = BTreeSet::new();
-    for variant in &page.variants {
-        let path = if page.total_count == 1 {
-            "dsl".to_string()
-        } else {
-            format!("survivor[{}]", variant.index)
-        };
-        let mut found = Vec::new();
-        let finals = lower_survivor(
-            &variant.value,
-            &registry,
-            data,
-            &path,
-            recipe.tuning.as_ref(),
-            admit,
-            &mut found,
-        )?;
-        for notice in found {
-            // The variants of one recipe repeat its notices.
-            let notice = notice.replacen(&path, "dsl", 1);
-            if !notices.contains(&notice) {
-                notices.push(notice);
-            }
-        }
-        // The final models of one variant share its choices.
-        let choice = whole_numbers(serde_json::to_value(&variant.choices)?);
-        for (written_model, spec) in finals.into_iter().enumerate() {
-            // The choices of a source leave the models of the other sources as they are.
-            let known = steps_of_one_source(&spec.steps)?;
-            if known.is_some_and(|steps| !of_one_source.insert(steps)) {
-                continue;
-            }
-            choices.push(choice.clone());
-            written_models.push(written_model);
-            survivors.push((variant.index, spec));
-        }
-    }
-    if let Some(tuning) = &recipe.tuning {
-        tuning.admit_structures(survivors.iter_mut().map(|(_, spec)| spec))?;
-    }
-    if survivors.len() > MAX_SURVIVORS {
-        let count = survivors.len();
-        let detail = format!("{count} final models exceed the limit of {MAX_SURVIVORS}");
-        return Err(refuse("dsl", "generation", detail));
-    }
-    let count = survivors.len();
-    notices.extend(many_variants(count).filter(|_| in_groups));
-    let mut read_alone = BTreeSet::new();
-    for (index, (_, spec)) in survivors.iter_mut().enumerate() {
-        let path = format!("survivor[{index}]");
-        read_alone.extend(mark_models_of_sources(spec, &registry, data, &path)?);
-    }
-    // A search reads its structures from the source of a sweep, even one alone.
-    let sweep = survivors.len() > 1 || recipe.tuning.is_some();
-    let drawn = (!recipe.charts.is_empty()).then(|| survivors.clone());
-    let mut spec = join_survivors(survivors, &written_models, sweep, &registry, data)?;
-    sign_presence(&mut spec, &read_alone, data)?;
-    let places = drawn.map(|drawn| recipe.chart_places(&page, &drawn, &spec, &registry));
-    let places = places.transpose()?.unwrap_or_default();
-
-    let compile = |spec: &PipelineDslSpec| {
-        compile_pipeline_dsl_with_generation_and_controller_registry(spec, &registry)
-    };
-    let mut compiled = compile(&spec)?;
+    let registry = registry_of(&manifests)?;
+    let LoweredRecipe {
+        mut spec,
+        mut compiled,
+        places,
+        page,
+        choices,
+        mut notices,
+        sweep,
+    } = lower_recipe(&mut recipe, &registry, data, admit)?;
+    let (recipe, count) = (&recipe, choices.len());
     // The outputs of the request say what they predict. The models that others read are no
     // outputs, and no class metric scores their quantities.
     let mut edges = compiled.graph.edges.iter();
     if data.task == TrainingTask::Regression && edges.any(|edge| edge.contract.requires_oof) {
         let task = ("prediction_task".to_string(), "regression".into());
         spec.metadata.extend([task]);
-        compiled = compile(&spec)?;
+        compiled = compile_pipeline_dsl_with_generation_and_controller_registry(&spec, &registry)?;
     }
     refuse_unroutable_filters(&compiled.graph, &registry)?;
     let output = if sweep {
@@ -833,8 +855,9 @@ pub fn compile_training_request_with_charts(
     } else {
         "output:prediction"
     };
+    let metric = ranking_metric(recipe, default_metric(data.task))?;
     let options = training_options(
-        recipe,
+        (recipe, metric),
         data,
         &output,
         output_id,
@@ -887,6 +910,96 @@ pub fn compile_training_request_with_charts(
         request.validate()?;
     }
     Ok((request, places))
+}
+
+/// Expand the recipe, lower each pipeline and compile them in one graph.
+fn lower_recipe(
+    recipe: &mut DslTrainingRecipe,
+    registry: &ControllerRegistry,
+    data: &TrainingDataFacts,
+    admit: &mut AdmitOperator<'_>,
+) -> Result<LoweredRecipe> {
+    let in_groups = choose_in_each_group(&mut recipe.dsl, data, "dsl")?;
+    let recipe = &*recipe;
+    let metric = ranking_metric(recipe, default_metric(data.task))?;
+    let page = expand(recipe)?;
+    let mut survivors = Vec::with_capacity(page.variants.len());
+    let mut choices = Vec::with_capacity(page.variants.len());
+    let mut written_models = Vec::with_capacity(page.variants.len());
+    let mut notices = Vec::new();
+    let mut known = BTreeSet::new();
+    for variant in &page.variants {
+        let path = if page.total_count == 1 {
+            "dsl".to_string()
+        } else {
+            format!("survivor[{}]", variant.index)
+        };
+        let mut found = Vec::new();
+        let finals = lower_survivor(
+            &variant.value,
+            registry,
+            data,
+            &path,
+            (metric, recipe.tuning.as_ref()),
+            admit,
+            &mut found,
+        )?;
+        for notice in found {
+            // The variants of one recipe repeat its notices.
+            let notice = notice.replacen(&path, "dsl", 1);
+            if !notices.contains(&notice) {
+                notices.push(notice);
+            }
+        }
+        // The final models of one variant share its choices.
+        let choice = whole_numbers(serde_json::to_value(&variant.choices)?);
+        let several = finals.len() > 1;
+        for (written_model, spec) in finals.into_iter().enumerate() {
+            // The choices of a branch or of a source leave the models of the others as they are.
+            let place = (!is_of_one_source(&spec.steps)).then_some(written_model);
+            if (several || place.is_none())
+                && !known.insert((place, steps_without_names(&spec.steps)?))
+            {
+                continue;
+            }
+            choices.push(choice.clone());
+            written_models.push(written_model);
+            survivors.push((variant.index, spec));
+        }
+    }
+    if let Some(tuning) = &recipe.tuning {
+        tuning.admit_structures(survivors.iter_mut().map(|(_, spec)| spec))?;
+    }
+    if survivors.len() > MAX_SURVIVORS {
+        let count = survivors.len();
+        let detail = format!("{count} final models exceed the limit of {MAX_SURVIVORS}");
+        return Err(refuse("dsl", "generation", detail));
+    }
+    let count = survivors.len();
+    notices.extend(many_variants(count).filter(|_| in_groups));
+    let mut read_alone = BTreeSet::new();
+    for (index, (_, spec)) in survivors.iter_mut().enumerate() {
+        let path = format!("survivor[{index}]");
+        read_alone.extend(mark_models_of_sources(spec, registry, data, &path)?);
+    }
+    // A search reads its structures from the source of a sweep, even one alone.
+    let sweep = survivors.len() > 1 || recipe.tuning.is_some();
+    let mut spec = join_survivors(survivors, &written_models, sweep, registry, data)?;
+    sign_presence(&mut spec, &read_alone, data)?;
+    let mut compiled =
+        compile_pipeline_dsl_with_generation_and_controller_registry(&spec, registry)?;
+    let steps = DslNodeSteps::take(&mut compiled.graph, count)?;
+    remove_marks(&mut spec.steps);
+    let charts = recipe.chart_places(&page, &compiled.graph, &steps)?;
+    Ok(LoweredRecipe {
+        spec,
+        compiled,
+        places: DslPlaces { charts, steps },
+        page,
+        choices,
+        notices,
+        sweep,
+    })
 }
 
 /// Check the cohort and return the training samples in the caller's order.
@@ -1052,7 +1165,7 @@ fn lower_survivor(
     registry: &ControllerRegistry,
     data: &TrainingDataFacts,
     path: &str,
-    tuning: Option<&DslTuningOptions>,
+    (metric, tuning): (RegressionMetricKind, Option<&DslTuningOptions>),
     admit: &mut AdmitOperator<'_>,
     notices: &mut Vec<String>,
 ) -> Result<Vec<PipelineDslSpec>> {
@@ -1064,7 +1177,7 @@ fn lower_survivor(
     }
     let bytes = serde_json::to_vec(&raw)?;
     let (parsed, warnings) =
-        collect_compat_dsl_warnings(|| parse_pipeline_dsl_json_in_written_order(&bytes));
+        collect_compat_dsl_warnings(|| parse_pipeline_dsl_json_with_places(&bytes));
     let mut spec = parsed?;
     for [at, key, effect] in &warnings {
         // These settings are odd and clear: more models than the branch has, or folds that
@@ -1225,7 +1338,7 @@ fn lower_survivor(
         let marks = [partition, (key.into(), column.into())];
         merge.metadata.extend(marks);
     }
-    let mut stack = StackLowering::new(data, spec.inner_cv.is_some());
+    let mut stack = StackLowering::new(data, metric, spec.inner_cv.is_some());
     stack.lower(&mut spec.steps, path, false)?;
     notices.extend(stack.notices());
     let finals = stack.finals().filter(|_| !has_group_models);
@@ -1235,8 +1348,9 @@ fn lower_survivor(
     if let Some(split) = &mut spec.split_invocation {
         let grouped = GROUP_KEYS.map(|key| split.params.remove(key));
         let grouped = grouped.iter().flatten().any(|column| !column.is_null());
-        let mut records = data.relations.records.iter();
-        if grouped && records.all(|record| record.group_id.is_none()) {
+        let records = &data.relations.records;
+        if grouped && !records.is_empty() && records.iter().all(|record| record.group_id.is_none())
+        {
             let detail = "the training data has no groups from this column";
             return Err(refuse(path, GROUP_KEYS[0], detail));
         }
@@ -1679,7 +1793,7 @@ fn refuse_other_groups(
         for branch in &step.branches {
             refuse_other_groups(&branch.steps, data, &path)?;
         }
-        if step.mode != PipelineDslBranchMode::ByMetadata {
+        if step.mode != PipelineDslBranchMode::ByMetadata || data.relations.records.is_empty() {
             continue;
         }
         let groups = step
@@ -1926,6 +2040,7 @@ fn join_survivors(
             let model = serde_json::json!(written_models[index]);
             metadata.insert(WRITTEN_MODEL_METADATA_KEY.into(), model);
         }
+        mark_pipeline(&mut survivor.steps, index);
         branches.push(PipelineDslBranch {
             id: format!("survivor{index}"),
             selector: None,
@@ -2396,7 +2511,7 @@ fn ranking_metric(
 }
 
 fn training_options(
-    recipe: &DslTrainingRecipe,
+    (recipe, metric): (&DslTrainingRecipe, RegressionMetricKind),
     data: &TrainingDataFacts,
     (output_node, output_port): &(NodeId, String),
     output_id: &str,
@@ -2407,7 +2522,6 @@ fn training_options(
         TrainingTask::Regression => "regression_point",
         TrainingTask::Classification => "class_label",
     };
-    let metric = ranking_metric(recipe, default_metric(data.task))?;
     let targets = &data.targets;
     let refit = recipe.refit.top_k() > 0;
     Ok(serde_json::from_value(serde_json::json!({

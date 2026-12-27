@@ -1352,13 +1352,10 @@ fn merge_selectors_reject_top_k_above_scope() {
 #[test]
 fn merge_selectors_reject_an_empty_choice() {
     let cases = [
+        (serde_json::json!({"top_k": 0}), "top_k must be positive"),
         (
-            serde_json::json!({"fold_candidates_top_k": 0}),
-            "fold_candidates_top_k must be a positive integer",
-        ),
-        (
-            serde_json::json!({"diverse_fold_candidates": {"max_per_class": 0, "preferred_classes": ["Ridge"]}}),
-            "needs positive max_per_class",
+            serde_json::json!({"per_class": {"top_k": 0}}),
+            "per_class needs a positive top_k",
         ),
     ];
     for (select, reason) in cases {

@@ -51,7 +51,7 @@ pub fn prepare_host_hpo_checkpoint(
     }
     if checkpoint.schema_version != 1 || checkpoint.binding != binding {
         return Err(DagMlError::RuntimeValidation(
-            "host HPO checkpoint objective/graph/controller/data/fold binding mismatch".into(),
+            "the finished trials belong to a search of another recipe, other data or other folds: start a new search, or continue with the first recipe and data (host HPO checkpoint objective/graph/controller/data/fold binding mismatch)".into(),
         ));
     }
     let expected = checkpoint.fingerprint.clone();

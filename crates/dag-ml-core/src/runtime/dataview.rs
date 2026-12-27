@@ -533,6 +533,11 @@ impl NumericMatrix {
     }
 
     fn check(&self, label: &str, valid: impl Fn(f64) -> bool, found: &str) -> Result<()> {
+        if self.rows > 0 && self.cols == 0 && self.values.is_empty() {
+            return Err(DagMlError::RuntimeValidation(format!(
+                "numeric view {label} matrix has no column: the step before keeps none"
+            )));
+        }
         if self.rows == 0
             || self.cols == 0
             || self.rows.checked_mul(self.cols) != Some(self.values.len())

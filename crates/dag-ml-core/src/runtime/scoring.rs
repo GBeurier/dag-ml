@@ -931,7 +931,7 @@ pub(crate) fn apply_result_scoring(
 
 /// The metrics by which the consumers of `producer` rank or weight its predictions. A selection
 /// without a metric uses `rmse`.
-fn ranking_metrics(plan: &ExecutionPlan, producer: &NodeId) -> BTreeSet<&'static str> {
+pub(crate) fn ranking_metrics(plan: &ExecutionPlan, producer: &NodeId) -> BTreeSet<&'static str> {
     let graph = &plan.graph_plan.graph;
     let consumers = graph
         .edges

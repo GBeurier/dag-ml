@@ -397,6 +397,10 @@ pub(crate) fn metadata_groups(
     key: &str,
     relations: &crate::relation::SampleRelationSet,
 ) -> Result<Vec<serde_json::Value>> {
+    if relations.records.is_empty() {
+        let detail = format!("the groups of the branch are the values of this column in the rows: give the dataset, or write the steps of each value of `{key}`");
+        return Err(refuse("dsl", "by_metadata", detail));
+    }
     let mut values = Vec::with_capacity(relations.records.len());
     let mut missing = Vec::new();
     for record in &relations.records {

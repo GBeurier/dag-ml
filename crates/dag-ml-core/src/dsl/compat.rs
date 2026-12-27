@@ -2,6 +2,7 @@
 //! pipelines into a canonical [`PipelineDslSpec`].
 
 use super::training_params::read_fit_options;
+use super::written_steps::mark_written;
 use super::*;
 use crate::observability::emit_compat_dsl_warning;
 use crate::runtime::TEST_AGGREGATION;
@@ -51,6 +52,8 @@ pub(crate) struct CompatDslLowerer {
     metadata: BTreeMap<String, serde_json::Value>,
     /// Named branches keep their written order instead of the order of their names.
     written_branch_order: bool,
+    /// Each operator and join is marked with the place of its step.
+    places: bool,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CompatPlainOperatorKind {
@@ -65,6 +68,20 @@ impl CompatDslLowerer {
         Self {
             written_branch_order: true,
             ..Self::default()
+        }
+    }
+
+    pub(crate) fn with_places() -> Self {
+        Self {
+            places: true,
+            ..Self::in_written_branch_order()
+        }
+    }
+
+    /// Mark steps of the recipe itself with their place, when they have no mark.
+    pub(super) fn mark(&self, steps: &mut [PipelineDslStep], path: &str, at: usize) {
+        if self.places && path == "pipeline" {
+            mark_written(steps, at);
         }
     }
 
@@ -162,7 +179,7 @@ impl CompatDslLowerer {
                 }
             }
         }
-        nest_consecutive_branches(&mut canonical_values);
+        let nested = nest_consecutive_branches(&mut canonical_values);
         name_merged_branch_positions(&mut canonical_values);
         for value in &mut canonical_values {
             sort_objects(value, self.written_branch_order);
@@ -187,7 +204,17 @@ impl CompatDslLowerer {
                 Self::share_branch_continuation(&mut lowered, &origins, values, path)?;
                 origins.truncate(lowered.len());
             }
-            let (steps, consumed) = self.lower_value_at(values, index, path, &lowered)?;
+            let (mut steps, consumed) = self.lower_value_at(values, index, path, &lowered)?;
+            if let (Some(lists), [PipelineDslStep::Branch(branch)]) =
+                (nested.get(&index), steps.as_mut_slice())
+            {
+                for (branch, places) in branch.branches.iter_mut().zip(lists) {
+                    for (step, at) in branch.steps.iter_mut().zip(places) {
+                        self.mark(std::slice::from_mut(step), path, *at);
+                    }
+                }
+            }
+            self.mark(&mut steps, path, index + consumed - 1);
             if let [PipelineDslStep::Generator(generator)] = steps.as_slice() {
                 if !generator_step_has_prediction(generator) {
                     let mut scratch = self.clone();
@@ -1029,14 +1056,7 @@ impl CompatDslLowerer {
                 .iter()
                 .enumerate()
                 .map(|(index, value)| {
-                    let id = compat_branch_id(value, "branch_", index);
-                    Ok(PipelineDslBranch {
-                        id,
-                        selector: None,
-                        metadata: BTreeMap::new(),
-                        steps: self
-                            .lower_pipeline_fragment(value, &format!("{path}.branch[{index}]"))?,
-                    })
+                    self.lower_named_branch(value, index, &format!("{path}.branch[{index}]"))
                 })
                 .collect::<Result<Vec<_>>>()?,
             serde_json::Value::Object(branch_object) => {
@@ -1131,12 +1151,13 @@ impl CompatDslLowerer {
                 };
                 warn_unread_keys(
                     object,
-                    &[body, "id", "selector", "metadata"],
+                    &[body, "id", "name", "selector", "metadata"],
                     path,
                     "named branch",
                 )?;
                 let id = object
                     .get("id")
+                    .or_else(|| object.get("name"))
                     .and_then(serde_json::Value::as_str)
                     .map(|id| sanitize_branch_id(id, index))
                     .unwrap_or_else(|| format!("branch_{index}"));

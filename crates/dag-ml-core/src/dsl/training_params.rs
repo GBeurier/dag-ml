@@ -2,7 +2,10 @@
 use super::*;
 
 /// A setting that changes no fit: a model always learns from all the rows that it receives.
-pub(super) const WITHOUT_EFFECT: &str = "use_all_partitions";
+pub(super) fn without_effect(name: &str, value: &serde_json::Value) -> bool {
+    // `false` cannot be followed: the final model learns from every training row.
+    name == "use_all_partitions" && *value == true
+}
 
 /// The text that a fit writes on the screen. The owner of an operator says whether its fits
 /// have such an option; the others leave it out.
@@ -23,7 +26,7 @@ pub(super) fn apply_train_params(
         metadata.insert(VERBOSE_METADATA_KEY.into(), verbose);
     }
     for (name, value) in std::mem::take(train) {
-        if name == WITHOUT_EFFECT {
+        if without_effect(&name, &value) {
             continue;
         }
         let own = operator.get_mut("params");

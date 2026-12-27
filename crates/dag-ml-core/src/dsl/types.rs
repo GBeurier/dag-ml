@@ -660,6 +660,15 @@ pub struct PipelineDslMergeSelector {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, serde_json::Value>,
 }
+
+impl PipelineDslMergeSelector {
+    /// Whether the validation scores choose or weigh the models.
+    pub(crate) fn reads_scores(&self) -> bool {
+        let select = self.select.as_ref();
+        select.is_some_and(|select| select != "all" && select.get("models").is_none())
+            || self.aggregate.as_deref() == Some("weighted_mean")
+    }
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PipelineDslMergeModelStep {
     pub id: NodeId,

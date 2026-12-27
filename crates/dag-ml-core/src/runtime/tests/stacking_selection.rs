@@ -243,6 +243,16 @@ fn stacking_weights_need_the_score_of_every_model() {
         error.contains("no validation `rmse` for model `model:b`"),
         "{error}"
     );
+    // Without a positive R², no model is worth more than another.
+    for scores in [[0.0, 0.0], [-0.2, -3.0]] {
+        let mut reports = [report(&models[0], 1.0), report(&models[1], 1.0)];
+        for (report, score) in reports.iter_mut().zip(scores) {
+            report.row_count = 2;
+            report.metrics = BTreeMap::from([("r2".to_string(), score)]);
+        }
+        let equal = stacking_model_weights(&blocks, &reports, "r2", None, None);
+        assert_eq!(equal.unwrap(), None);
+    }
 }
 
 #[test]
@@ -269,7 +279,7 @@ fn stacking_fold_candidate_top_k_uses_only_inner_validation_scores() {
     meta_node.metadata.insert(
         "selectors".to_string(),
         json!([{
-            "select": {"fold_candidates_top_k": 1}, "metric": "rmse"
+            "select": {"top_k": 1}, "metric": "rmse"
         }]),
     );
     plan.graph_plan.graph.nodes.extend([second_node, meta_node]);
@@ -333,7 +343,7 @@ fn stacking_fold_candidate_top_k_uses_only_inner_validation_scores() {
 }
 
 #[test]
-fn stacking_diverse_fold_candidates_are_ranked_per_operator_class() {
+fn the_models_of_each_class_are_ranked_by_the_mean_of_their_folds() {
     let report = |producer_node: &str, fold_id: &str, rmse: f64| {
         json!({
             "producer_node": producer_node,
@@ -347,21 +357,22 @@ fn stacking_diverse_fold_candidates_are_ranked_per_operator_class() {
     };
     let mut request: StackingProducerSelectionRequest = serde_json::from_value(json!({
         "producer_nodes": ["model:ridge1", "model:ridge2", "model:pls"],
-        "select": {"diverse_fold_candidates": {
-            "max_per_class": 1,
-            "preferred_classes": ["Ridge"],
-        }},
+        "select": {"per_class": {"top_k": 1}},
         "metric": "rmse",
-        "fold_ids": ["fold:inner"],
+        "fold_ids": ["fold:0", "fold:1"],
         "producer_classes": {
             "model:ridge1": "Ridge",
             "model:ridge2": "Ridge",
             "model:pls": "PLSRegression",
         },
         "reports": [
-            report("model:ridge1", "fold:inner", 0.4),
-            report("model:ridge2", "fold:inner", 0.2),
-            report("model:pls", "fold:inner", 0.5),
+            // The best fold of all is one of `ridge1`, which is the worst on the other fold.
+            report("model:ridge1", "fold:0", 0.1),
+            report("model:ridge1", "fold:1", 0.9),
+            report("model:ridge2", "fold:0", 0.2),
+            report("model:ridge2", "fold:1", 0.3),
+            report("model:pls", "fold:0", 0.5),
+            report("model:pls", "fold:1", 0.4),
             report("model:ridge1", "fold:outer", 0.001),
         ],
     }))
@@ -373,7 +384,20 @@ fn stacking_diverse_fold_candidates_are_ranked_per_operator_class() {
             NodeId::new("model:pls").unwrap(),
         ]
     );
-    request.select["diverse_fold_candidates"]["ascending"] = json!(false);
+    let chosen = |select| {
+        let request = StackingProducerSelectionRequest {
+            select,
+            ..request.clone()
+        };
+        let nodes = request.selected_producer_nodes().unwrap();
+        nodes.iter().map(ToString::to_string).collect::<Vec<_>>()
+    };
+    // Two models, not the two best folds.
+    let two = json!({"top_k": 2});
+    assert_eq!(chosen(two), ["model:ridge2", "model:pls"]);
+    let worst = json!({"top_k": 1, "ascending": false});
+    assert_eq!(chosen(worst), ["model:ridge1"]);
+    request.select["per_class"]["ascending"] = json!(false);
     assert_eq!(
         request.selected_producer_nodes().unwrap(),
         vec![
@@ -455,6 +479,14 @@ fn stacking_best_fold_uses_validation_score_only_and_stable_ties() {
         report.row_count = 2;
     }
     assert_eq!(request.selected_fold_id().unwrap().as_str(), "fold:0");
+    // Scores below zero: the best fold has nearly all the weight, as in the mean of the folds.
+    for (report, r2) in request.reports[1..].iter_mut().zip([-3.0, -1.0, -3.0]) {
+        report.metrics.insert("r2".into(), r2);
+    }
+    let weights = request.normalized_weights().unwrap();
+    for (weight, expected) in weights.iter().zip([5e-9, 1.0, 5e-9]) {
+        assert!((weight - expected).abs() < 2e-8, "{weights:?}");
+    }
     request.fold_ids.push(FoldId::new("fold:0").unwrap());
     assert!(request
         .selected_fold_id()
@@ -501,7 +533,7 @@ fn stacking_never_ranks_or_weights_by_the_r2_of_a_one_row_fold() {
             for select in [
                 json!("best"),
                 json!({"top_k": 1}),
-                json!({"fold_candidates_top_k": 1}),
+                json!({"top_k": 1, "ascending": metric == "rmse"}),
                 json!("all"),
                 json!({"models": ["model:b"]}),
             ] {
@@ -591,7 +623,7 @@ fn stacking_selection_uses_the_direction_of_every_known_metric() {
             for select in [
                 json!("best"),
                 json!({"top_k": 1}),
-                json!({"fold_candidates_top_k": 1}),
+                json!({"top_k": 1, "ascending": metric == "rmse"}),
             ] {
                 let mut request = request(metric, scores);
                 request.select = select;

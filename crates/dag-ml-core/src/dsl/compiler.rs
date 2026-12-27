@@ -2,6 +2,7 @@
 //! into `NodeSpec`/`EdgeSpec`, building the campaign template, merge/branch
 //! wiring, validation, and the port/data-source helpers.
 
+use super::written_steps::mark_written;
 use super::*;
 use crate::runtime::STACKING_ORIGINAL_FEATURES_METADATA_KEY;
 
@@ -40,6 +41,16 @@ pub fn parse_pipeline_dsl_json(data: &[u8]) -> Result<PipelineDslSpec> {
 /// order, as nirs4all joins them.
 pub(crate) fn parse_pipeline_dsl_json_in_written_order(data: &[u8]) -> Result<PipelineDslSpec> {
     parse_dsl_json(data, CompatDslLowerer::in_written_branch_order())
+}
+/// [`parse_pipeline_dsl_json_in_written_order`], with the place of its step on each operator and
+/// join. See [`DslNodeSteps`].
+pub(crate) fn parse_pipeline_dsl_json_with_places(data: &[u8]) -> Result<PipelineDslSpec> {
+    let mut spec = parse_dsl_json(data, CompatDslLowerer::with_places())?;
+    for (at, step) in spec.steps.iter_mut().enumerate() {
+        // A canonical recipe has one step for each written one, and the others have their marks.
+        mark_written(std::slice::from_mut(step), at);
+    }
+    Ok(spec)
 }
 fn parse_dsl_json(data: &[u8], lowerer: CompatDslLowerer) -> Result<PipelineDslSpec> {
     match serde_json::from_slice::<PipelineDslSpec>(data) {
@@ -1883,6 +1894,7 @@ impl PipelineCompiler {
             for key in [
                 "source_index",
                 "refit_prediction_partition",
+                "dsl_name",
                 WRITTEN_MODEL_METADATA_KEY,
             ] {
                 if let Some(value) = learner.metadata.remove(key) {
@@ -2652,7 +2664,7 @@ pub(crate) fn validate_merge_selector_select(
     }
     let Some(object) = select.as_object() else {
         return Err(DagMlError::GraphValidation(format!(
-            "pipeline DSL merge `{merge_id}` selector {selector_index} select must be `all`, `best` or an object with `top_k`, `fold_candidates_top_k` or `models`"
+            "pipeline DSL merge `{merge_id}` selector {selector_index} select must be `all`, `best` or an object with `top_k`, `per_class` or `models`"
         )));
     };
     if object.len() == 1 && object.contains_key("models") {
@@ -2683,68 +2695,30 @@ pub(crate) fn validate_merge_selector_select(
         }
         return Ok(());
     }
-    if object.contains_key("fold_candidates_top_k") {
-        if object
-            .keys()
-            .any(|key| key != "fold_candidates_top_k" && key != "ascending")
-            || object
-                .get("ascending")
-                .is_some_and(|value| !value.is_boolean())
-            || object
-                .get("fold_candidates_top_k")
-                .and_then(|value| value.as_u64())
-                .is_none_or(|value| value == 0)
-        {
+    if object.contains_key("per_class") {
+        let rule = object["per_class"].as_object();
+        let rule = rule.filter(|rule| {
+            object.len() == 1
+                && rule.keys().all(|key| key == "top_k" || key == "ascending")
+                && rule.get("ascending").is_none_or(|value| value.is_boolean())
+                && rule.get("top_k").and_then(|top_k| top_k.as_u64()) > Some(0)
+        });
+        if rule.is_none() {
             return Err(DagMlError::GraphValidation(format!(
-                "pipeline DSL merge `{merge_id}` selector {selector_index} fold_candidates_top_k must be a positive integer with optional boolean ascending"
+                "pipeline DSL merge `{merge_id}` selector {selector_index} per_class needs a positive top_k, with an optional boolean ascending"
             )));
         }
-        return require_selector_metric(
-            merge_id,
-            selector_index,
-            selector,
-            "fold_candidates_top_k",
-        );
+        return require_selector_metric(merge_id, selector_index, selector, "per_class");
     }
-    if object.len() == 1 && object.contains_key("diverse_fold_candidates") {
-        let Some(diverse) = object["diverse_fold_candidates"].as_object() else {
-            return Err(DagMlError::GraphValidation(format!(
-                "pipeline DSL merge `{merge_id}` selector {selector_index} diverse_fold_candidates must be an object"
-            )));
-        };
-        let max_per_class = diverse
-            .get("max_per_class")
-            .and_then(|value| value.as_u64());
-        let preferred = diverse
-            .get("preferred_classes")
-            .and_then(|value| value.as_array());
-        if diverse
-            .keys()
-            .any(|key| key != "max_per_class" && key != "preferred_classes" && key != "ascending")
-            || max_per_class.is_none_or(|value| value == 0)
-            || diverse
-                .get("ascending")
-                .is_some_and(|value| !value.is_boolean())
-            || preferred.is_none_or(|values| {
-                values
-                    .iter()
-                    .any(|value| value.as_str().is_none_or(str::is_empty))
-            })
-        {
-            return Err(DagMlError::GraphValidation(format!(
-                "pipeline DSL merge `{merge_id}` selector {selector_index} diverse_fold_candidates needs positive max_per_class and preferred_classes strings"
-            )));
-        }
-        return require_selector_metric(
-            merge_id,
-            selector_index,
-            selector,
-            "diverse_fold_candidates",
-        );
-    }
-    if object.len() != 1 || !object.contains_key("top_k") {
+    let mut keys = object.keys();
+    if !object.contains_key("top_k")
+        || !keys.all(|key| key == "top_k" || key == "ascending")
+        || object
+            .get("ascending")
+            .is_some_and(|value| !value.is_boolean())
+    {
         return Err(DagMlError::GraphValidation(format!(
-            "pipeline DSL merge `{merge_id}` selector {selector_index} object select supports only `top_k` or `models`"
+            "pipeline DSL merge `{merge_id}` selector {selector_index} object select supports only `top_k` with an optional boolean `ascending`, `per_class` or `models`"
         )));
     }
     let Some(top_k) = object.get("top_k").and_then(|value| value.as_u64()) else {

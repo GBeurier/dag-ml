@@ -75,7 +75,7 @@ impl CompatDslLowerer {
             (None, None) => None,
         };
         let tag = tag.ok_or_else(|| {
-            invalid("by_tag needs the step of its tag before the branch, with its name: {\"tag\": {\"<name>\": <filter>}}. Only the split can stand between them")
+            invalid("by_tag needs the step of its tag before the branch, with its name: {\"tag\": {\"<name>\": <filter>}}. A filter without a name has the name of its class. Only the split can stand between them")
         })?;
         for at in splits {
             self.consume_side_effect_step(&values[at], &format!("{path}[{at}]"), false)?;
@@ -95,11 +95,13 @@ impl CompatDslLowerer {
         let filter = &tag["tag"];
         let tag = self.compat_operator_step(Some(&tag), "tag", filter, None, None, &tag_path)?;
         steps.push(PipelineDslStep::Tag(tag));
+        self.mark(&mut steps, path, index);
         let consumed = merge - index + 1;
         let Some(chains) = branch["steps"].as_object() else {
             // One chain for every row: the tag only annotates them.
             let at = format!("{at}.branch.steps");
             steps.extend(self.lower_row_chain(&branch["steps"], &at, None)?);
+            self.mark(&mut steps, path, position);
             return Ok(Some((steps, consumed)));
         };
         let mut branches = Vec::with_capacity(2);
@@ -127,7 +129,7 @@ impl CompatDslLowerer {
             metadata: label,
             branches,
         };
-        steps.extend(self.join_chains(branch, &format!("{path}[{merge}]"))?);
+        steps.extend(self.join_chains(branch, path, [position, merge])?);
         Ok(Some((steps, consumed)))
     }
 
@@ -170,7 +172,7 @@ impl CompatDslLowerer {
             return Err(DagMlError::GraphValidation(format!("{at}: a branch by metadata needs {{\"merge\": \"features\"}} or {{\"merge\": \"concat\"}} just after it, then one model. With one model for each group, the branch or {{\"merge\": \"concat\"}} is the last step")));
         }
         let ends = next.is_none_or(|merge| {
-            values[merge]["merge"] == "concat" && next_step_index(values, merge).is_none()
+            is_concat(&values[merge]["merge"]) && next_step_index(values, merge).is_none()
         });
         let id = sanitize_branch_id(column, 0);
         let chain = |id, selector, steps| PipelineDslBranch {
@@ -263,7 +265,7 @@ impl CompatDslLowerer {
             step.metadata.insert(template, true.into());
             step.branches.push(chain(id, None, steps));
         }
-        let steps = self.join_chains(step, &format!("{path}[{merge}]"))?;
+        let steps = self.join_chains(step, path, [index, merge])?;
         Ok((steps.into(), merge - index + 1))
     }
 
@@ -322,20 +324,25 @@ impl CompatDslLowerer {
     }
 
     /// The branch, then the join that puts the features or the predictions of the rows
-    /// of its chains together.
+    /// of its chains together, which are the values at these places.
     fn join_chains(
         &mut self,
         branch: PipelineDslBranchStep,
         path: &str,
+        [position, merge]: [usize; 2],
     ) -> Result<[PipelineDslStep; 2]> {
+        let at = &format!("{path}[{merge}]");
         let models = matches!(&branch.branches[..], [chain, ..] if is_model_chain(&chain.steps));
         let joined = if models { "predictions" } else { "features" };
         let concat = [("merge", "concat"), ("output_as", joined)];
         let concat = Object::from_iter(concat.map(|(key, value)| (key.to_string(), value.into())));
         let branch = PipelineDslStep::Branch(branch);
-        let join = compat_merge(&concat, std::slice::from_ref(&branch), true, path)?;
-        let join = self.lower_merge_step(&concat, join, path)?;
-        Ok([branch, PipelineDslStep::Merge(join)])
+        let join = compat_merge(&concat, std::slice::from_ref(&branch), true, at)?;
+        let join = self.lower_merge_step(&concat, join, at)?;
+        let mut steps = [branch, PipelineDslStep::Merge(join)];
+        self.mark(&mut steps[..1], path, position);
+        self.mark(&mut steps[1..], path, merge);
+        Ok(steps)
     }
 
     /// `group` is for a branch by metadata: whether the join of its chains ends the
@@ -467,6 +474,9 @@ pub(super) fn drop_small_groups(
             let Some((column, values)) = metadata_group(step, branch) else {
                 return true;
             };
+            if relations.records.is_empty() {
+                return true;
+            }
             let cells = relations.records.iter();
             let cells = cells.filter_map(|row| row.metadata.get(&column)?.cell_text());
             cells.filter(|cell| values.contains(cell)).count() as u64 >= least
@@ -551,12 +561,18 @@ fn source_branch(value: &serde_json::Value) -> Option<&Object> {
         .filter(|branch| branch.contains_key("steps"))
 }
 
+/// `concat`, also written `{"concat": true}`.
+fn is_concat(merge: &serde_json::Value) -> bool {
+    merge == "concat" || *merge == serde_json::json!({"concat": true})
+}
+
 /// `features` and `concat` both put the rows of the chains back together.
 fn joins_rows(step: &serde_json::Value) -> bool {
     step.as_object()
         .is_some_and(|step| refuse_unread_keys(step, &["merge"], "", "merge").is_ok())
         && (is_auto_merge(&step["merge"])
-            || matches!(step["merge"].as_str(), Some("features" | "concat")))
+            || is_concat(&step["merge"])
+            || step["merge"] == "features")
 }
 
 fn is_split(value: &serde_json::Value) -> bool {
@@ -567,9 +583,25 @@ fn is_split(value: &serde_json::Value) -> bool {
 /// The tag step without the filter `name`, when it names others.
 fn other_tags(step: &serde_json::Value, name: &serde_json::Value) -> Option<Object> {
     let mut step = step.as_object()?.clone();
+    if let Some(filters) = step.get_mut("tag")?.as_array_mut() {
+        filters.retain(|filter| !is_class_of(filter, name));
+        return (!filters.is_empty()).then_some(step);
+    }
     let filters = step.get_mut("tag")?.as_object_mut()?;
     filters.shift_remove(name.as_str()?)?;
     (!filters.is_empty()).then_some(step)
+}
+
+/// Whether `name` is the class of a filter without a name. `SpectralQualityFilter` is the class
+/// of the method `spectral_quality`.
+fn is_class_of(filter: &serde_json::Value, name: &serde_json::Value) -> bool {
+    let plain = |class: &str| {
+        let class = class.rsplit(['.', ':']).next().unwrap_or(class);
+        let class = class.replace('_', "").to_lowercase();
+        class.trim_end_matches("filter").to_string()
+    };
+    let class = compat_plain_operator_ref(filter).map(plain);
+    class.is_some() && class == name.as_str().map(plain)
 }
 
 /// The tag step with the filter `name` alone.
@@ -582,8 +614,16 @@ fn named_tag(step: &Object, name: &serde_json::Value) -> Option<Object> {
     if let Some(declared) = step["tag"].pointer("/params/tag_name") {
         return (declared == name).then_some(step);
     }
-    let filters = step["tag"].as_object()?;
-    let filter = filters.get(name.as_str()?)?.clone();
+    if is_class_of(&step["tag"], name) {
+        return Some(step);
+    }
+    let filter = match &step["tag"] {
+        serde_json::Value::Array(filters) => {
+            let mut filters = filters.iter().filter(|filter| is_class_of(filter, name));
+            filters.next().filter(|_| filters.next().is_none())?.clone()
+        }
+        tag => tag.as_object()?.get(name.as_str()?)?.clone(),
+    };
     step.insert("tag".to_string(), filter);
     Some(step)
 }

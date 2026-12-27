@@ -5,11 +5,12 @@
 //! Also the average, which ends in `merge: mean` and fits nothing after the branches.
 
 use super::training_finals::is_mean;
-use super::training_request::{default_metric, read_metric, refuse, two_inner_folds, unsupported};
+use super::training_request::{read_metric, refuse, two_inner_folds, unsupported};
 use super::*;
 
 use crate::fold::FoldAssignment;
 use crate::ids::SampleId;
+use crate::metrics::RegressionMetricKind;
 use crate::plan::ExecutionPlan;
 use crate::runtime::{
     nested_campaigns, NESTED_STACKING_EXECUTION_METADATA_KEY as EXECUTION,
@@ -59,6 +60,8 @@ struct StackModel<'a> {
 /// Completes each final model with its inner folds, its refit rule and its models.
 pub(super) struct StackLowering<'a> {
     data: &'a TrainingDataFacts,
+    /// The metric of the run, for each choice or weight without its own.
+    metric: RegressionMetricKind,
     /// The recipe declares the inner folds of every model.
     has_inner_cv: bool,
     /// The models before the current step, in written order.
@@ -81,9 +84,14 @@ pub(super) struct StackLowering<'a> {
 }
 
 impl<'a> StackLowering<'a> {
-    pub(super) fn new(data: &'a TrainingDataFacts, has_inner_cv: bool) -> Self {
+    pub(super) fn new(
+        data: &'a TrainingDataFacts,
+        metric: RegressionMetricKind,
+        has_inner_cv: bool,
+    ) -> Self {
         Self {
             data,
+            metric,
             has_inner_cv,
             models: Vec::new(),
             refused: None,
@@ -401,7 +409,8 @@ impl<'a> StackLowering<'a> {
         if let Some(refused) = self.refused.take() {
             return Err(refused);
         }
-        if classifies && classes.is_empty() {
+        let rows = &self.data.relations.records;
+        if classifies && classes.is_empty() && !rows.is_empty() {
             return Err(refuse(path, "merge", CLASSES));
         }
         step.inner_cv = self.inner_folds(step.inner_cv.take())?;
@@ -413,7 +422,7 @@ impl<'a> StackLowering<'a> {
                 selector.aggregate = Some("mean".into());
                 self.told.push(format!("{path}: {WEIGHTED_CLASSES}"));
             }
-            complete_selector(selector, classifies, path)?;
+            complete_selector(selector, classifies, self.metric, path)?;
             let mut models = self.selected(selector, &offered);
             // A named branch can feed several models: another one may have read it before.
             if models.is_empty() && selector.branch.is_some() {
@@ -438,10 +447,10 @@ impl<'a> StackLowering<'a> {
         if chosen.is_empty() {
             return Err(refuse(path, "merge", "no model comes before this merge"));
         }
-        // A model outside of the branch stays a final model, with its own scores.
-        for index in offered.into_iter().filter(|_| of_branch) {
-            if !chosen.contains(&index) {
-                let model = &mut self.models[index];
+        // A stack that this one could read, but does not, stays a final model with its own scores.
+        for index in offered {
+            let model = &mut self.models[index];
+            if !chosen.contains(&index) && (of_branch || !self.sources.contains_key(&model.id)) {
                 model.read = true;
                 let effect = "so this model is not trained";
                 let notice = format!("{path}: the merge does not read `{}`, {effect}", model.name);
@@ -477,8 +486,7 @@ impl<'a> StackLowering<'a> {
         if let Some(rule) = step.metadata.get(TEST_AGGREGATION) {
             rules.insert(TEST_AGGREGATION.into(), rule.clone());
             if rule != "mean" {
-                let metric = default_metric(self.data.task).name();
-                rules.insert(TEST_METRIC.into(), metric.into());
+                rules.insert(TEST_METRIC.into(), self.metric.name().into());
             }
         }
         // Each fold predicts the test rows too, with its own branch models.
@@ -648,6 +656,7 @@ fn separate_tables(steps: &mut Vec<PipelineDslStep>) -> Result<()> {
 fn complete_selector(
     selector: &mut PipelineDslMergeSelector,
     classifies: bool,
+    default: RegressionMetricKind,
     path: &str,
 ) -> Result<()> {
     let refused = |key: &str, detail: &str| Err(refuse(path, key, detail));
@@ -661,15 +670,7 @@ fn complete_selector(
         }
         _ => {}
     }
-    let select = selector.select.as_ref();
-    let ranks = select.is_some_and(|select| select != "all" && select.get("models").is_none());
-    if ranks || selector.aggregate.as_deref() == Some("weighted_mean") || selector.metric.is_some()
-    {
-        let task = if classifies {
-            TrainingTask::Classification
-        } else {
-            TrainingTask::Regression
-        };
+    if selector.reads_scores() || selector.metric.is_some() {
         let named = selector.metric.as_deref();
         let named = named.and_then(crate::metrics::describe_score_metric);
         let of_probabilities = named.filter(|metric| {
@@ -678,7 +679,7 @@ fn complete_selector(
         let metric = selector.metric.as_ref();
         selector.metric = Some(match of_probabilities {
             Some(metric) => metric.canonical_name.into(),
-            None => read_metric(path, "metric", metric, None, default_metric(task))?
+            None => read_metric(path, "metric", metric, None, default)?
                 .name()
                 .into(),
         });

@@ -2,8 +2,7 @@
 //! host takes them out of the recipe, and draws the rows that the step after each of them
 //! receives in the final fit.
 
-use super::generation::operator_generator_node_maps;
-use super::training_request::{unsupported, DslTrainingRecipe, SURVIVOR_GENERATOR_ID};
+use super::training_request::{unsupported, DslTrainingRecipe};
 use super::tuning_steps::steps_mut;
 use super::*;
 
@@ -35,8 +34,6 @@ const SPECTRA: &str = "spectra";
 const FOLDS: &str = "folds";
 const TARGETS: &str = "targets";
 const EXCLUSION: &str = "exclusion_chart";
-/// No chart: it only asks for the nodes of the steps before it.
-const STEPS: &str = "steps";
 /// `fold_<column>`: the folds, with the colours of a metadata column.
 const BY_COLUMN: &str = "fold_";
 /// The options of a chart: whether it shows the rows that `exclude` removed, and in a colour of
@@ -183,24 +180,12 @@ impl DslTrainingRecipe {
         Ok(charts)
     }
 
-    /// The place of each step in the recipe, from 1, and what to write in [`Self::charts`] to
-    /// know the nodes before the end of this step. No chart step is among them.
-    pub fn after_each_step(&self) -> Result<Vec<(usize, DslChartStep)>> {
+    /// The place in the recipe, from 1, of each step that is no chart.
+    pub fn step_places(&self) -> Result<Vec<usize>> {
         let dsl = serde_json::to_value(&self.dsl)?;
         let steps = recipe_steps(&dsl).iter().enumerate();
         let steps = steps.filter(|(_, step)| chart_word(step).is_none());
-        let after = steps.enumerate().map(|(before, (at, _))| {
-            let place = DslChartStep {
-                keyword: STEPS.into(),
-                chart: STEPS,
-                column: None,
-                include_excluded: false,
-                highlight_excluded: false,
-                before: before + 1,
-            };
-            (at + 1, place)
-        });
-        Ok(after.collect())
+        Ok(steps.map(|(at, _)| at + 1).collect())
     }
 
     /// The recipe without its chart steps, which is the one to train.
@@ -214,90 +199,51 @@ impl DslTrainingRecipe {
         self
     }
 
-    /// The place of each chart in `charts`, in the graph of each survivor.
+    /// The place of each chart in `charts`, in each pipeline of this graph.
     pub(super) fn chart_places(
         &self,
         page: &TemplatePage,
-        survivors: &[(usize, PipelineDslSpec)],
-        joined: &PipelineDslSpec,
-        registry: &ControllerRegistry,
+        graph: &GraphSpec,
+        steps: &DslNodeSteps,
     ) -> Result<Vec<Vec<DslChartPlace>>> {
-        let names = match joined.steps.as_slice() {
-            [PipelineDslStep::Generator(sweep)] if sweep.id.as_str() == SURVIVOR_GENERATOR_ID => {
-                Some(operator_generator_node_maps(sweep)?)
-            }
-            _ => None,
-        };
-        let mut every = Vec::with_capacity(survivors.len());
-        for (index, (variant, spec)) in survivors.iter().enumerate() {
-            let graph = compile_pipeline_dsl_with_controller_registry(spec, registry)?;
-            let mut variants = page.variants.iter();
-            let value = variants.find(|one| one.index == *variant);
-            let value = &value.expect("a survivor is one of the page").value;
-            let names = names
-                .as_ref()
-                .and_then(|names| names.get(&format!("{SURVIVOR_GENERATOR_ID}:choice{index}")));
-            let named = |id: &NodeId| match names {
-                Some(names) => names.get(id).cloned(),
-                None => Some(id.clone()),
-            };
-            let places = self.charts.iter().map(|chart| {
-                let place = match chart.place(value, &graph) {
-                    // A merge that needs the model after it: the nodes of both come next.
-                    Err(_) if chart.chart == STEPS => DslChartPlace::default(),
-                    place => place?,
-                };
-                Ok(DslChartPlace {
-                    shown: place.shown.iter().filter_map(named).collect(),
-                    before: place.before.iter().filter_map(named).collect(),
-                })
-            });
-            every.push(places.collect::<Result<_>>()?);
+        if self.charts.is_empty() {
+            return Ok(Vec::new());
         }
-        Ok(every)
+        for variant in &page.variants {
+            let mut charts = self.charts.iter();
+            charts.try_for_each(|chart| chart.admit(&variant.value))?;
+        }
+        let of_pipeline = |pipeline| {
+            let charts = self.charts.iter();
+            let places =
+                charts.map(|chart| chart.place(steps.before(pipeline, chart.before), graph));
+            places.collect()
+        };
+        Ok((0..steps.pipelines).map(of_pipeline).collect())
     }
 }
 
 impl DslChartStep {
-    /// The place of the chart in the graph of this pipeline.
-    fn place(&self, pipeline: &TemplateValue, graph: &GraphSpec) -> Result<DslChartPlace> {
+    /// The steps before the chart must be complete without the next one.
+    fn admit(&self, pipeline: &TemplateValue) -> Result<()> {
         let mut pipeline = pipeline.clone();
         if let Some(steps) = steps_mut(&mut pipeline) {
             steps.truncate(self.before);
             if steps.iter().all(|step| *step == TemplateValue::Null) {
-                return Ok(DslChartPlace::default());
+                return Ok(());
             }
         }
-        // The compiler numbers its nodes in the order of the steps, so the first steps alone
-        // have the same names as in the whole pipeline.
         let written = serde_json::to_vec(&pipeline)?;
         let (first, _) =
             collect_compat_dsl_warnings(|| parse_pipeline_dsl_json_in_written_order(&written));
-        let first = first.map_err(|error| {
+        first.map(|_| ()).map_err(|error| {
             let detail = format!("the steps before it are not complete without the next one, write the chart after that one: {error}");
             unsupported("dsl", &self.keyword, detail)
-        })?;
-        let first = step_ids(first.steps)?;
-        let from = |id: &NodeId| {
-            first.iter().any(|step| {
-                // A step on each source, in each branch or on each group has one node for each.
-                let rest = id.as_str().strip_prefix(step.as_str());
-                rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '_']))
-            })
-        };
-        let nodes = graph.nodes.iter().map(|node| &node.id);
-        let mut before = nodes
-            .filter(|id| from(id))
-            .cloned()
-            .collect::<BTreeSet<_>>();
-        loop {
-            let mut edges = graph.edges.iter();
-            let missing = edges.find(|edge| {
-                before.contains(&edge.target.node_id) && !before.contains(&edge.source.node_id)
-            });
-            let Some(edge) = missing else { break };
-            before.insert(edge.source.node_id.clone());
-        }
+        })
+    }
+
+    /// The place of the chart after these nodes.
+    fn place(&self, before: BTreeSet<NodeId>, graph: &GraphSpec) -> DslChartPlace {
         let data = graph.edges.iter();
         let data = data.filter(|edge| edge.contract.kind == PortKind::Data);
         let (left, within): (Vec<_>, Vec<_>) = data
@@ -315,31 +261,6 @@ impl DslChartStep {
         }
         let nodes = graph.nodes.iter().map(|node| &node.id);
         let shown = nodes.filter(|id| shown.contains(id)).cloned().collect();
-        Ok(DslChartPlace { shown, before })
+        DslChartPlace { shown, before }
     }
-}
-
-/// The names of the nodes that these steps give.
-fn step_ids(steps: Vec<PipelineDslStep>) -> Result<Vec<NodeId>> {
-    let one = PipelineDslGeneratorStep {
-        id: NodeId::new("steps")?,
-        mode: PipelineDslGeneratorMode::Or,
-        branches: vec![PipelineDslBranch {
-            id: "steps".into(),
-            selector: None,
-            metadata: BTreeMap::new(),
-            steps,
-        }],
-        stages: Vec::new(),
-        pick: None,
-        arrange: None,
-        then_pick: None,
-        then_arrange: None,
-        count: None,
-        constraints: None,
-        tail: Vec::new(),
-        metadata: BTreeMap::new(),
-    };
-    let names = operator_generator_node_maps(&one)?;
-    Ok(names.into_values().flatten().map(|(id, _)| id).collect())
 }

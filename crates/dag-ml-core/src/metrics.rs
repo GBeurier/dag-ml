@@ -564,7 +564,7 @@ impl RegressionMetricReport {
     /// Remove the R2 of a validation fold in which the truth of a target has no variance, as with
     /// one scored row. Its value would only tell whether the predictions are exact. The R2 of
     /// several targets is the mean of theirs, so it is undefined with one of them.
-    pub(crate) fn withhold_undefined_fold_r2(&mut self, targets: &RegressionTargetBlock) {
+    pub fn withhold_undefined_fold_r2(&mut self, targets: &RegressionTargetBlock) {
         if self.partition != PredictionPartition::Validation {
             return;
         }
@@ -2469,7 +2469,7 @@ fn reduce_classification_folds(
     Ok((average, evidence))
 }
 
-fn validation_score_weights(scores: &[f64], objective: MetricObjective) -> Vec<f64> {
+pub(crate) fn validation_score_weights(scores: &[f64], objective: MetricObjective) -> Vec<f64> {
     let min = scores.iter().copied().fold(f64::INFINITY, f64::min);
     let max = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     if (max - min).abs() <= 1e-8 + 1e-5 * max.abs() {

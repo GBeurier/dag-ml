@@ -318,6 +318,10 @@ pub struct RunContext {
     /// Training scores imported from an execution bundle for deterministic
     /// weighted stacking during a fresh PREDICT replay.
     pub(crate) stacking_weight_scores: Vec<RegressionMetricReport>,
+    /// The same for a stack that ranks its models on other folds.
+    pub(crate) stack_choices: BTreeMap<NodeId, Vec<RegressionMetricReport>>,
+    /// The folds whose scores chose or weighed the models of each stack, in each of its fits.
+    pub(crate) ranking_folds: BTreeMap<StackFit, BTreeSet<FoldId>>,
     /// Per-fold `y_true` records, kept so cross-fold ensembles (the OOF average) can be scored.
     pub regression_target_records: Vec<RegressionTargetRecord>,
     /// Class probability evidence, retained for class-aligned CV test ensembles.
@@ -624,6 +628,8 @@ impl RunContext {
             lineage: InMemoryLineageRecorder::new(),
             score_collector: Vec::new(),
             stacking_weight_scores: Vec::new(),
+            stack_choices: BTreeMap::new(),
+            ranking_folds: BTreeMap::new(),
             regression_target_records: Vec::new(),
             classification_probability_blocks: Vec::new(),
             oof_average_blocks: Vec::new(),

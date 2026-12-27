@@ -14,6 +14,26 @@
 - The searches of the folds can keep their trials and continue: `ScopeHost::trials` gives the `KeptTrials` of one search.
 - `verbose` of `train_params` is a parameter of the operators whose owner writes it at the admission of the step. It was
   dropped everywhere. The owner of the others leaves it out, as before.
+- `tuning`: a name such as `model__alpha` reaches the model inside a model also when `_or_` offers several of them. It was
+  given to the outer model, which has no `alpha`.
+- `PortablePredictorPackage::with_output` accepts a model that a mean or a residual model reads. It was refused with
+  "the pipeline has no model".
+- A model that a merge of predictions does not name is not trained, with a notice, also outside of a branch. It was a
+  final model that could win over the stack. Give it a recipe of its own to compare both.
+- A search that goes on with another recipe, other data or other folds is refused with a message that says so.
+- The scores by sample of a validation fold with one sample have no R2, as those by row. It was 0 or 1.
+- `finetune_params`: with the engine `optuna`, a phase can be a `grid`, on whole numbers and ranges with a `step` too, and
+  the `auto` of a phase is that of a whole search. `eval_mode` accepts `avg`, and `approach`, `eval_mode` and `direction`
+  ignore the case. An empty nested dictionary adds no parameter. An empty list of `phases` is refused.
+- The branches of a list can have names: `[{"name": "a", "steps": [...]}, ...]`. A generated branch of one operator with
+  `class` or `model` stays one step; its keys were read as the names of branches.
+
+### Choices of a branch
+
+- `{"branch": {"_or_": [...]}}` takes single steps too, as `"SNV"` or `{"class": ...}`: each one is a branch. It was
+  refused as an unknown step keyword. A list of steps is one branch, as before.
+- When several branches have choices, each model is a candidate once: branches with three and two choices give five
+  candidates. They gave twelve, with the same models several times in the ranking.
 
 ### The samples that a model has seen
 
@@ -21,12 +41,38 @@
   `training_influence` has the rows that a selection scored for a single candidate too, which chose nothing, and each
   host had to leave them out itself.
 
+### Recipes that are now refused
+
+- A parameter in `train_params` of a step and in `model_params` of its `finetune_params`. The search won, and the value
+  of the step had no effect.
+
+### The choices of a stack
+
+- A stack on another stack gave other predictions from its bundle than the run did (up to 1.0 on targets with a standard
+  deviation of 1.7), when `test_aggregation` read the fold models of a stack that chooses or weighs its own models: these
+  models were chosen again with the scores of the outer folds. The bundle now keeps the scores of each choice
+  (`stack_choices`), and a prediction makes the choice of the fit.
+- `{"select": {"per_class": {"top_k": 2}}}` keeps the best models of each class, and `top_k` takes an optional
+  `ascending`. They replace `fold_candidates_top_k` and `diverse_fold_candidates`, which ranked each fold of each model:
+  one good fold was enough, and one model could take two places. A model now has the mean of its folds.
+- The metric of the run ranks and weighs what a stack reads: `select`, a choice for each class, and `test_aggregation`.
+  They used RMSE or balanced accuracy when the run said R².
+- The weights of the folds in `test_aggregation: weighted_mean` are those of `w_avg`. R² below zero gave equal weights.
+- `train_params` of a step also win over a parameter that `finetune_params` searches in its trials, in the folds and in
+  the final model. The final model kept the last searched value.
+- The name of a residual model is that of its sum. The rows of its learner, which are corrections, had it.
+- `use_all_partitions: false` in `refit_params` is refused. It was left out without a word.
+
 ### The number of columns of each step, before a fit
 
 - `node_columns` follows the number of columns through a graph: a join adds, a branch of rows keeps the columns of its
   parts, a stack counts the predictions. The host answers for each operator with a `ColumnCount`: an exact number, the
   largest number, or unknown. DAG-ML knows no operator, and what nobody declares stays unknown.
-- `step_columns` gives one row for each step of a recipe, or one for each group of variants whose numbers differ.
+- `step_columns` gives one row for each step of a recipe, or one for each group of variants whose numbers differ. Each
+  node knows the step that wrote it (`DslNodeSteps`), after `feature_augmentation` and in a branch by rows too.
+- `compile_recipe_graph` gives the graph of a recipe from the names of its sources, without a dataset. It says nothing
+  of the rows, the groups or the targets. `compile_training_request_with_places` replaces
+  `compile_training_request_with_charts`, and `DslTrainingRecipe::step_places` replaces `after_each_step`.
 - `refused_everywhere` names the step that no pipeline can pass. A largest number refuses nothing.
 
 ### New rows of a stack whose sources have their own rows
@@ -252,7 +298,10 @@ scikit-learn, or the definitions of nirs4all 1.10 for `bias`, `sep`, `rpd`, `con
   `residual`, inside it or beside the `model` of its learner, and the names of samplers and pruners in any case.
 - A dictionary in the `train_params` of a search reaches the model as written, and the record of a trial
   has the training settings.
-- A `by_tag` branch reads one of several named filters of the `tag` step before it.
+- A `by_tag` branch reads one of several named filters of the `tag` step before it. A filter without a name has the
+  one of its class, as in 1.10 of the Python SDK: `{"by_tag": "SpectralQualityFilter"}`.
+- `{"merge": {"concat": true}}` puts the rows of a branch by metadata, by tag or by filter back together, as
+  `{"merge": "concat"}`.
 - A step that holds only `_comment` or `name` is refused by this name.
 - A join of the views of one source before its model had an ID with refused characters.
 
@@ -370,7 +419,7 @@ inside a choice or a branch.
 `DslTrainingRecipe::charts` lists the chart steps, such as `chart_2d`, `fold_chart`,
 `exclusion_chart` or `fold_<column>`: the chart, the metadata column of its colours, and whether it
 shows the rows that `exclude` removed. A chart can stand after any step.
-`compile_training_request_with_charts` gives, for each pipeline of the request, the nodes whose
+`compile_training_request_with_places` gives, for each pipeline of the request, the nodes whose
 output each chart shows and the nodes before it. `without_charts` gives the recipe to train, whose
 request is the one without charts.
 

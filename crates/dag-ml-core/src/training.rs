@@ -2312,14 +2312,18 @@ impl PortablePredictorPackage {
         }
         let mut nodes = self.template.graph.nodes.iter();
         let node = nodes.find(|node| node.id == *node_id && node.kind == NodeKind::Model);
-        // A classifier has a second port, for the probabilities that a stack reads.
-        let answers = node.is_some_and(|node| {
-            let mut ports = node.ports.outputs.iter();
-            ports.any(|port| port.kind == PortKind::Prediction && port.name == output.port_name)
-        });
-        if !answers {
-            return contract_error(format!("the pipeline has no model `{node_id}`"));
-        }
+        // A classifier has a second port, for the probabilities that a stack reads. The port of
+        // a mean or of a sum has a name of its own.
+        let ports = node.into_iter().flat_map(|node| &node.ports.outputs);
+        let mut ports = ports.filter(|port| port.kind == PortKind::Prediction);
+        let port_name = match ports.clone().find(|port| port.name == output.port_name) {
+            _ if output.node_id == *node_id => output.port_name.clone(),
+            Some(port) => port.name.clone(),
+            None => match ports.next() {
+                Some(first) => first.name.clone(),
+                None => return contract_error(format!("the pipeline has no model `{node_id}`")),
+            },
+        };
         let mut package = self.clone();
         package.run_output_bindings = Vec::new();
         package.output_bindings = vec![output.clone()];
@@ -2328,6 +2332,7 @@ impl PortablePredictorPackage {
             let mut binding = output.clone();
             binding.binding_id = format!("output:{node_id}");
             binding.node_id = node_id.clone();
+            binding.port_name = port_name;
             binding.binding_fingerprint = binding.compute_fingerprint()?;
             package.output_bindings = vec![binding];
         }
