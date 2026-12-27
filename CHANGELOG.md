@@ -7,6 +7,7 @@
   only the rows of the chosen sources.
 - The notice and the warning about recipes with other predicted rows no longer say "training rows in cross-validation": a
   ranking by the test rows has them too.
+- The warning about a splitter that reads no groups says that the folds do not use them: a model can.
 - `tuning` searches a stack: each model with a `name` has its parameters, `<name>.<parameter>`, as the steps before it. A
   recipe with several models was refused.
 - A recipe can name an operator with `function`, as with `class`, with its `params` and `train_params`.
