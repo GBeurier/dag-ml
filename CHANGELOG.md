@@ -33,6 +33,12 @@
 
 - `{"branch": {"_or_": [...]}}` takes single steps too, as `"SNV"` or `{"class": ...}`: each one is a branch. It was
   refused as an unknown step keyword. A list of steps is one branch, as before.
+- A choice of one or two models before another model, or in a branch before it, does not make this other model a second
+  candidate, and each model keeps its own fit on all the rows. A choice between numbers of folds is refused with several
+  models too: the scores of the first one were kept. A parameter with the text of a node id stays as written.
+- `{"_or_": [...]}` in a branch works with single steps for a recipe whose task nobody declares. The task comes from the
+  models that are trained: a classifier that no merge reads does not refuse a regression.
+- `{"merge": {"sources": "concat"}}` after steps on the sources is the step of the join in the numbers of columns.
 - When several branches have choices, each model is a candidate once: branches with three and two choices give five
   candidates. They gave twelve, with the same models several times in the ranking.
 
@@ -60,6 +66,12 @@
 - `{"select": {"per_class": {"top_k": 2}}}` keeps the best models of each class, and `top_k` takes an optional
   `ascending`. They replace `fold_candidates_top_k` and `diverse_fold_candidates`, which ranked each fold of each model:
   one good fold was enough, and one model could take two places. A model now has the mean of its folds.
+- `{"select": {"previous": {"exclude_classes": ["Ridge"], "stacks": false}}}` reads every model that the merge can reach,
+  after a branch those of the branch, with the models that a stack before it reads already. `{"select": {"names": [...],
+  "strict": false}}` leaves out the names that no model has. Both read the models of each generated pipeline.
+- A ranking or a weight needs exactly one score of each model in each fold. Without `fold_ids`, a model with fewer folds
+  was ranked by those that it had, and a second score of a fold counted too. `stacking_weights_for_reports` returns a
+  `Result`: a model without a score in each fold had the weight of its other folds, or zero.
 - The metric of the run ranks and weighs what a stack reads: `select`, a choice for each class, and `test_aggregation`.
   They used RMSE or balanced accuracy when the run said R².
 - The weights of the folds in `test_aggregation: weighted_mean` are those of `w_avg`. R² below zero gave equal weights.

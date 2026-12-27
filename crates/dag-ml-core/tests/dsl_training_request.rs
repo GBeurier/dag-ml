@@ -1984,17 +1984,21 @@ fn each_written_model_has_a_refit_of_its_best_variant() {
             .unwrap()
     };
     let alphas = |feature: usize| json!({"_or_": [ridge(feature, 0.5), ridge(feature, 30.0), ridge(feature, 90.0)]});
-    // Two models with three choices of the first one: variants 0, 2, 4 and 1, 3, 5.
+    // Two models with three choices of the first one: variants 0, 2, 3 and 1.
     let (chosen, scores) = refitted(json!([alphas(0), ridge(1, 0.5)]), 1);
-    let expected = [best(&scores, &[0, 2, 4]), best(&scores, &[1, 3, 5])];
+    let expected = [best(&scores, &[0, 2, 3]), 1];
     assert_eq!(chosen, BTreeSet::from(expected));
     // `top_k` adds the best pipelines of the recipe to them.
     let (chosen, scores) = refitted(json!([alphas(1), ridge(0, 90.0)]), 3);
-    let mut order = Vec::from_iter(0..6);
+    let mut order = Vec::from_iter(0..4);
     order.sort_by(|left, right| scores[*left].total_cmp(&scores[*right]));
     let mut expected = BTreeSet::from_iter(order[..3].iter().copied());
-    expected.extend([best(&scores, &[0, 2, 4]), best(&scores, &[1, 3, 5])]);
+    expected.extend([best(&scores, &[0, 2, 3]), 1]);
     assert_eq!(chosen, expected);
+    // A choice of one model or two before another model: each of the three has its fit.
+    let moved =
+        json!([{"_or_": [[ridge(0, 0.5)], [ridge(0, 0.5), ridge(0, 30.0)]]}, ridge(1, 0.5)]);
+    assert_eq!(refitted(moved, 1).0, BTreeSet::from([0, 1, 2]));
     // A model in each branch, and one model with choices.
     let branch = json!([{"branch": [["toy:scale", ridge(1, 0.5)], [ridge(0, 0.5)]]}]);
     assert_eq!(refitted(branch, 1).0, BTreeSet::from([0, 1]));
@@ -2615,6 +2619,166 @@ fn the_choices_of_a_branch_leave_the_models_of_the_others_as_they_are() {
     assert_eq!(scores.len(), 5);
     for (score, expected) in scores.into_iter().zip(sorted(expected.into())) {
         assert_close(score, expected);
+    }
+}
+
+/// The parameter `opt` or the value of alpha of each candidate.
+fn candidates(steps: Value) -> Vec<Value> {
+    let request = compile_sites(&steps.to_string(), &facts()).unwrap();
+    let models = request.graph.nodes.iter();
+    let models = models.filter(|node| node.kind == NodeKind::Model);
+    let read = |node: &NodeSpec| {
+        node.params
+            .get("opt")
+            .unwrap_or(&node.params["alpha"])
+            .clone()
+    };
+    models.map(read).collect()
+}
+
+fn model_of(alpha: f64) -> Value {
+    json!({"model": {"class": "toy:ridge", "params": {"feature": 0, "alpha": alpha}}})
+}
+
+#[test]
+fn a_choice_that_moves_a_model_does_not_make_it_a_second_candidate() {
+    let (a, b, c) = (model_of(1.0), model_of(2.0), model_of(3.0));
+    let choice = json!({"_or_": [[a], [a, b]]});
+    let branches = json!([{"branch": {"p": [choice], "q": [c]}}]);
+    assert_eq!(candidates(branches), [1.0, 3.0, 2.0]);
+    assert_eq!(candidates(json!([choice, c])), [1.0, 3.0, 2.0]);
+    // Two models that the recipe writes are two, also when they are equal.
+    let equal = json!([{"branch": {"p": [{"_or_": [[a], [a, a]]}], "q": [a]}}]);
+    assert_eq!(candidates(equal), [1.0, 1.0, 1.0]);
+}
+
+#[test]
+fn a_choice_between_folds_is_refused_with_several_models_too() {
+    let folds = |count: usize| json!({"split": "kfold", "n_splits": count});
+    let split = json!({"_or_": [folds(2), folds(4)]});
+    for models in [vec![model_of(1.0)], vec![model_of(1.0), model_of(2.0)]] {
+        let steps = [vec![split.clone()], models].concat();
+        let refused = compile_sites(&json!(steps).to_string(), &facts()).unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("the choices give different folds"),
+            "{refused}"
+        );
+    }
+}
+
+/// The ids of the nodes are not values: a parameter with the text of one stays as written.
+#[test]
+fn a_parameter_that_looks_like_the_id_of_a_node_is_a_value() {
+    for text in ["model:compat.0", "compat.0", "other"] {
+        let opt = json!([text, {"node": 0}]);
+        let model = json!({"model": {"class": "toy:ridge", "params":
+            {"feature": 0, "alpha": 1.0, "opt": {"_or_": opt}}}});
+        assert_eq!(
+            candidates(json!([model])),
+            [json!(text), json!({"node": 0})]
+        );
+        let found = candidates(json!([model, model_of(2.0)]));
+        assert_eq!(found, [json!(text), json!(2.0), json!({"node": 0})]);
+    }
+}
+
+/// The names and the classes are those of the models of each pipeline, however they are written.
+#[test]
+fn a_stack_chooses_its_models_by_name_and_by_class() {
+    let named = |name: &str, model: Value| json!({"name": name, "model": model});
+    let line = |alpha: f64| model_of(alpha)["model"].clone();
+    let stack = |name: &str| named(name, json!("toy:stack_mean"));
+    let read = |before: Vec<Value>, select: Value| {
+        let merge = json!({"merge": {"predictions": [{"select": select}]}});
+        let steps = json!([before, vec![merge, stack("last")]].concat());
+        compile_sites(&steps.to_string(), &facts()).map(|request| {
+            let name = |id: &NodeId| {
+                let node = request.graph.nodes.iter().find(|node| node.id == *id);
+                node.unwrap().metadata["dsl_name"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            };
+            let last = request
+                .graph
+                .nodes
+                .iter()
+                .find(|node| node.metadata.get("dsl_name") == Some(&json!("last")));
+            let last = &last.unwrap().id;
+            let edges = request
+                .graph
+                .edges
+                .iter()
+                .filter(|edge| edge.target.node_id == *last && edge.contract.requires_oof);
+            edges
+                .map(|edge| name(&edge.source.node_id))
+                .collect::<Vec<_>>()
+        })
+    };
+    let models = vec![
+        named("a", line(1.0)),
+        named("b", line(2.0)),
+        named("m", json!("toy:stack_mean")),
+    ];
+    let every = json!({"previous": {}});
+    assert_eq!(
+        read(models.clone(), every.clone()).unwrap(),
+        ["a", "b", "m"]
+    );
+    let some = json!({"names": ["b", "x"], "strict": false});
+    assert_eq!(read(models.clone(), some).unwrap(), ["b"]);
+    for class in ["ridge", "Ridge"] {
+        let others = json!({"previous": {"exclude_classes": [class]}});
+        assert_eq!(read(models.clone(), others).unwrap(), ["m"]);
+    }
+    // A second level reads the first one, and its models again.
+    let merge = json!({"merge": "predictions"});
+    let two = [models.clone(), vec![merge, stack("first")]].concat();
+    assert_eq!(
+        read(two.clone(), every.clone()).unwrap(),
+        ["a", "b", "m", "first"]
+    );
+    let apart = json!({"previous": {"stacks": false}});
+    assert_eq!(read(two.clone(), apart).unwrap(), ["a", "b", "m"]);
+    assert_eq!(read(two, json!("all")).unwrap(), ["first"]);
+    // After a branch, the models of the branch.
+    let branch = json!({"branch": {"p": [models[1]], "q": [models[2]]}});
+    assert_eq!(
+        read(vec![models[0].clone(), branch], every).unwrap(),
+        ["b", "m"]
+    );
+    for (select, word) in [
+        (
+            json!({"names": ["x"], "strict": true}),
+            "is no model before this merge",
+        ),
+        (
+            json!({"names": ["x"], "strict": false}),
+            "reads no model before the merge",
+        ),
+        (json!({"previous": {"classes": []}}), "exclude_classes"),
+        (json!({"names": ["a"], "loose": true}), "loose"),
+    ] {
+        let refused = read(models.clone(), select).unwrap_err().to_string();
+        assert!(refused.contains(word), "{refused}");
+    }
+}
+
+/// The branch that a merge names is a value, and its choices are no steps.
+#[test]
+fn a_merge_can_choose_its_branch() {
+    let run = |branch: Value| {
+        let other = json!({"class": "toy:ridge", "params": {"feature": 1, "alpha": 2.0}});
+        let branches = json!({"branch": {"p": [model_of(1.0)], "q": [{"model": other}]}});
+        let merge = json!({"merge": {"predictions": [{"branch": branch}]}});
+        let steps = json!([branches, merge, {"model": "toy:stack_mean"}]);
+        train(compile(&steps.to_string()).unwrap(), &facts())
+    };
+    let both = run(json!({"_or_": ["p", "q"]}));
+    for (ordinal, name) in ["p", "q"].into_iter().enumerate() {
+        assert_same_oof(&both.oof(ordinal), &run(json!(name)).oof(0));
     }
 }
 
@@ -3348,15 +3512,10 @@ fn each_final_model_has_its_scores_and_its_rank() {
     // Two choices with two final models each.
     let run = assert_finals(
         json!([{"_or_": [first, second]}, third]),
-        &[
-            json!([first]),
-            json!([third]),
-            json!([second]),
-            json!([third]),
-        ],
+        &[json!([first]), json!([third]), json!([second])],
     );
     let record = &run.request.campaign.metadata[DSL_SURVIVORS_METADATA_KEY];
-    assert_eq!(record["total_count"], json!(4));
+    assert_eq!(record["total_count"], json!(3));
     assert_eq!(run.trained_pipeline(), run.selected_ordinal() / 2);
     assert_eq!(record["choices"][0], record["choices"][1]);
     assert_ne!(record["choices"][1], record["choices"][2]);

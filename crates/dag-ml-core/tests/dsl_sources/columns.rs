@@ -296,6 +296,16 @@ fn of_widths(
 }
 
 #[test]
+fn a_merge_of_sources_is_the_step_that_joins_them() {
+    let scaled = step(json!({"same": true}));
+    let steps = json!([scaled, {"merge": {"sources": "concat"}}, ridge()]);
+    let found = of_widths(steps, &[("nir", 3), ("mir", 5)]).unwrap();
+    let steps = found.iter().map(|row| row.0).collect::<Vec<_>>();
+    assert_eq!(steps, [1, 1, 2, 3]);
+    assert_eq!(found[2].2, Exact(8));
+}
+
+#[test]
 fn widths_alone_say_nothing_of_the_rows() {
     let models = json!({"branch": [[ridge()], [ridge()]]});
     let stack = json!([models, {"merge": "predictions"}, ridge()]);
