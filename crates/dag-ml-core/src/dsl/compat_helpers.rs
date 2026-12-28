@@ -374,6 +374,7 @@ fn effect_of_unread(
         ("keep_in_oof" | "cascade_to_augmented", Some(true)) if excludes => None,
         ("keep_in_oof", _) if excludes => Some("the scores count every validation row, the ones that the filter flags too; remove the key"),
         ("cascade_to_augmented", _) if excludes => Some("a row that is left out never trains by a copy; remove the key"),
+        ("feature_widths", _) => Some("no column is added to fill a branch up to a width; add the zeros with a last step in the branch, or remove the key"),
         _ => Some("the key has no effect"),
     }
 }

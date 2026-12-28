@@ -188,6 +188,7 @@ pub fn prepare_host_hpo_topology_catalogue(
                     HostHpoParameterBinding {
                         node_id: id.clone(),
                         param_path: binding.param_path.clone(),
+                        copies: Vec::new(),
                     },
                 );
             }
@@ -295,6 +296,7 @@ mod tests {
                 vec![HostHpoParameterBinding {
                     node_id: NodeId::new("a0:early").unwrap(),
                     param_path: "alpha".into(),
+                    copies: Vec::new(),
                 }],
             ),
             (
@@ -304,6 +306,7 @@ mod tests {
                     .map(|n| HostHpoParameterBinding {
                         node_id: NodeId::new(format!("a{n}:source:0")).unwrap(),
                         param_path: "alpha".into(),
+                        copies: Vec::new(),
                     })
                     .collect(),
             ),
@@ -314,6 +317,7 @@ mod tests {
                     .map(|n| HostHpoParameterBinding {
                         node_id: NodeId::new(format!("a{n}:meta")).unwrap(),
                         param_path: "alpha".into(),
+                        copies: Vec::new(),
                     })
                     .collect(),
             ),
@@ -830,6 +834,7 @@ mod tests {
             .push(HostHpoParameterBinding {
                 node_id: NodeId::new("a1:source:1").unwrap(),
                 param_path: "alpha".into(),
+                copies: Vec::new(),
             });
         assert!(prepare(&dsl, &registry, ambiguous, sinks.clone()).is_err());
         let mut wrong = sinks.clone();

@@ -24,6 +24,15 @@ pub enum HostHpoFoldReduction {
 pub struct HostHpoParameterBinding {
     pub node_id: NodeId,
     pub param_path: String,
+    /// The other nodes of the same written step, one for each source or view. They take the value too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<NodeId>,
+}
+
+impl HostHpoParameterBinding {
+    pub(crate) fn nodes(&self) -> impl Iterator<Item = &NodeId> {
+        std::iter::once(&self.node_id).chain(&self.copies)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -314,22 +323,23 @@ impl HostHpoSearchRequest {
                     "host HPO parameter binding paths must be nonempty".into(),
                 ));
             }
-            if plan.node_plans.get(&binding.node_id).is_none_or(|node| {
-                !matches!(
-                    node.kind,
-                    NodeKind::Model | NodeKind::Transform | NodeKind::YTransform
-                ) || !node.supported_phases.contains(&Phase::FitCv)
-            }) {
-                return Err(DagMlError::RuntimeValidation(format!(
-                    "host HPO parameter binding `{path}` requires an existing FIT_CV model or transform node: `{}`",
-                    binding.node_id
-                )));
-            }
-            if !destinations.insert((&binding.node_id, &binding.param_path)) {
-                return Err(DagMlError::RuntimeValidation(format!(
-                    "host HPO parameter bindings collide at `{}.{}`",
-                    binding.node_id, binding.param_path
-                )));
+            for node_id in binding.nodes() {
+                if plan.node_plans.get(node_id).is_none_or(|node| {
+                    !matches!(
+                        node.kind,
+                        NodeKind::Model | NodeKind::Transform | NodeKind::YTransform
+                    ) || !node.supported_phases.contains(&Phase::FitCv)
+                }) {
+                    return Err(DagMlError::RuntimeValidation(format!(
+                        "host HPO parameter binding `{path}` requires an existing FIT_CV model or transform node: `{node_id}`"
+                    )));
+                }
+                if !destinations.insert((node_id, &binding.param_path)) {
+                    return Err(DagMlError::RuntimeValidation(format!(
+                        "host HPO parameter bindings collide at `{node_id}.{}`",
+                        binding.param_path
+                    )));
+                }
             }
         }
         Ok(())
@@ -373,10 +383,10 @@ impl HostHpoSearchRequest {
                     "host HPO proposed parameter `{path}` has no parameter binding"
                 ))
             })?;
-            grouped
-                .entry(binding.node_id.clone())
-                .or_default()
-                .insert(binding.param_path.clone(), value.clone());
+            for node_id in binding.nodes() {
+                let params = grouped.entry(node_id.clone()).or_default();
+                params.insert(binding.param_path.clone(), value.clone());
+            }
         }
         Ok(grouped
             .into_iter()

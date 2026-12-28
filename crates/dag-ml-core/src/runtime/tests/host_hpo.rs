@@ -2134,6 +2134,7 @@ fn host_hpo_bindings_validate_before_callbacks_and_preserve_legacy_wire() {
     let binding = |node: &str, path: &str| HostHpoParameterBinding {
         node_id: NodeId::new(node).unwrap(),
         param_path: path.into(),
+        copies: Vec::new(),
     };
     for bindings in [
         BTreeMap::from([("alpha".into(), binding("missing", "alpha"))]),
@@ -2331,6 +2332,7 @@ fn host_hpo_bindings_route_nested_stacking_and_resume_without_replaying() {
             HostHpoParameterBinding {
                 node_id: NodeId::new(node).unwrap(),
                 param_path: "alpha".into(),
+                copies: Vec::new(),
             },
         )
     })

@@ -126,14 +126,18 @@ pub fn prepare_host_hpo_structural_catalogue(
         let mut bindings = BTreeMap::new();
         for (path, local) in &parameter_paths {
             // A path can name another step than the last model, by the name of that step.
-            let node = if named_steps.contains(path) {
-                step_named_by(&candidate, path)?
+            let nodes = if named_steps.contains(path) {
+                nodes_named_by(&candidate, path)
             } else {
-                Some(*target)
+                vec![*target]
             };
-            if let Some(node) = node.filter(|node| crate::dsl::has_parameter(&node.params, local)) {
+            let has = |node: &&NodePlan| crate::dsl::has_parameter(&node.params, local);
+            let mut nodes = nodes.into_iter().filter(has).map(|node| &node.node_id);
+            if let Some(node_id) = nodes.next() {
+                let copies = nodes.cloned().collect::<Vec<_>>();
+                let ours = |id: &NodeId| id == node_id || copies.contains(id);
                 if bindings.values().any(|binding: &HostHpoParameterBinding| {
-                    binding.param_path == *local && binding.node_id == node.node_id
+                    binding.param_path == *local && binding.nodes().any(ours)
                 }) {
                     return Err(DagMlError::RuntimeValidation(
                         "structural HPO parameter bindings collide".into(),
@@ -143,8 +147,9 @@ pub fn prepare_host_hpo_structural_catalogue(
                 bindings.insert(
                     path.clone(),
                     HostHpoParameterBinding {
-                        node_id: node.node_id.clone(),
+                        node_id: node_id.clone(),
                         param_path: local.clone(),
+                        copies,
                     },
                 );
             }
@@ -194,16 +199,13 @@ fn names_step(path: &str, node: &crate::NodeSpec) -> bool {
         && crate::dsl::searched_parameter(path, &node.kind, Some(&node.metadata)).is_some()
 }
 
-/// The step of `plan` that `path` names.
-fn step_named_by<'a>(plan: &'a ExecutionPlan, path: &str) -> Result<Option<&'a NodePlan>> {
+/// The nodes of the step that `path` names: one for each source or view that it reads.
+fn nodes_named_by<'a>(plan: &'a ExecutionPlan, path: &str) -> Vec<&'a NodePlan> {
     let nodes = plan.graph_plan.graph.nodes.iter();
-    let mut named = nodes.filter(|node| names_step(path, node));
-    match (named.next(), named.next()) {
-        (_, Some(_)) => Err(DagMlError::RuntimeValidation(format!(
-            "two steps have the name in `{path}`; give each step its own `name`"
-        ))),
-        (node, None) => Ok(node.and_then(|node| plan.node_plans.get(&node.id))),
-    }
+    let named = nodes.filter(|node| names_step(path, node));
+    named
+        .filter_map(|node| plan.node_plans.get(&node.id))
+        .collect()
 }
 
 impl HostHpoStructuralCatalogue {
@@ -440,7 +442,7 @@ pub fn resolve_host_hpo_structural_winner(
     resolved.graph = candidate.graph_plan.graph;
     for node in &mut resolved.graph.nodes {
         for (path, binding) in &recipe.parameter_bindings {
-            if binding.node_id == node.id {
+            if binding.nodes().any(|id| *id == node.id) {
                 // A parameter whose condition is not met keeps the value of its step.
                 if let Some(value) = winner.params.get(path) {
                     node.params

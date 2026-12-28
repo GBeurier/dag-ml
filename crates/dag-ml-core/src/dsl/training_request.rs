@@ -17,6 +17,7 @@ use super::split_steps::{steps_before, write_split_steps};
 use super::training_finals::split_finals;
 use super::training_params::{apply_train_params, take_verbose, VERBOSE};
 use super::training_stack::{StackLowering, SAMPLE_CLASSES};
+use super::tuning::MODEL_PATH_PREFIX;
 use super::tuning_names::with_score_rows;
 use super::written_steps::{mark_pipeline, remove_marks, text_without_names};
 use super::*;
@@ -1300,7 +1301,18 @@ fn lower_survivor(
             ));
         }
     }
-    for_each_operator(&mut spec.steps, path, &mut |path, _, mut step| {
+    let mut searched = BTreeSet::new();
+    for_each_operator(&mut spec.steps, path, &mut |path, kind, mut step| {
+        // A step that runs on each source or view is still written once here.
+        for named in tuning.iter().flat_map(|tuning| tuning.space.keys()) {
+            let own = !named.starts_with(MODEL_PATH_PREFIX)
+                && searched_parameter(named, &kind, step.metadata.as_deref()).is_some();
+            if own && !searched.insert(named.clone()) {
+                let detail =
+                    format!("two steps have the name in `{named}`; give each step its own `name`");
+                return Err(refuse("tuning.space", named, detail));
+            }
+        }
         if let Some(train) = step.train {
             let metadata = step.metadata.as_deref_mut();
             apply_train_params(train, step.operator, step.params, metadata);

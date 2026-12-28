@@ -1035,6 +1035,25 @@ impl NestedFoldSet {
 }
 
 impl NestedCvSpec {
+    /// What the names of the folds say of the split, `of3` or `of3seed7`: two stacks can split one
+    /// outer fold in two ways. The usual two folds have the bare names.
+    fn split_name(&self) -> String {
+        let (n_splits, shuffled) = match self {
+            Self::KFold(spec) => (spec.n_splits, spec.shuffle.then_some(spec.seed)),
+            Self::StratifiedKFold(spec) => {
+                let spec = &spec.splitter;
+                (spec.n_splits, spec.shuffle.then_some(spec.seed))
+            }
+            Self::GroupKFold(spec) => (spec.n_splits, None),
+            Self::CapacityKFold(_) => return String::new(),
+        };
+        match shuffled {
+            Some(seed) => format!("of{n_splits}seed{}", seed.unwrap_or(0)),
+            None if n_splits == 2 => String::new(),
+            None => format!("of{n_splits}"),
+        }
+    }
+
     /// Validate the nested-CV policy's parameters independently of any outer fold.
     /// Mirrors the checks the splitters enforce (`n_splits >= 2`) so a malformed
     /// declaration is rejected at plan time rather than deferred to FIT_CV.
@@ -1143,8 +1162,9 @@ impl NestedCvSpec {
         // would collide in the prediction store. Namespace every assignment by
         // the explicit parent rather than relying on the fold-set id (which is
         // not carried by `PredictionBlock`).
+        let split = self.split_name();
         for fold in &mut inner.folds {
-            fold.fold_id = FoldId::new(format!("{}.inner.{}", outer.fold_id, fold.fold_id))?;
+            fold.fold_id = FoldId::new(format!("{}.inner.{}{split}", outer.fold_id, fold.fold_id))?;
         }
         let nested = NestedFoldSet {
             parent_outer_fold_id: outer.fold_id.clone(),

@@ -2,6 +2,9 @@
 
 ## [0.13.0] - Unreleased
 
+- A search on a named step sets its value on each source or view that the step reads. Two steps written with one name are still refused.
+- Two stacks side by side can have different `inner_cv`. The inner folds say how they were split, as `fold0.inner.fold1of3`; two
+  folds without shuffling keep `fold0.inner.fold1`.
 - One `tuning` searches a choice between a model and a stack. The named last model of a stack has its parameters in the space
   also when the models of the branches are written without a name.
 - `exclude`, `tag`, `concat_transform` or a join of columns can come before branches that end in their own stack. The run stopped

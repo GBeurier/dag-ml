@@ -391,6 +391,7 @@ impl FoldSearcher<'_> {
                 let binding = HostHpoParameterBinding {
                     node_id: node.clone(),
                     param_path: searched_name(path).into(),
+                    copies: Vec::new(),
                 };
                 (path.clone(), binding)
             })
