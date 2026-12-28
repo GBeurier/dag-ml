@@ -581,6 +581,24 @@ fn exact_member_map_refuses_mutated_or_extra_physical_bytes() {
 }
 
 #[test]
+fn a_package_cannot_borrow_the_outcomes_check_for_changed_influence() {
+    let (outcome, mut package) = source();
+    package.training_influence.entries.clear();
+    package.package_fingerprint = package.compute_fingerprint().unwrap();
+    let error = PortablePredictorPackage::from_record_beside(
+        &json!(outcome),
+        &json!(package),
+        &StatesBeside::new(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        package.validate().unwrap_err().to_string()
+    );
+    assert!(error.to_string().contains("requires at least one entry"));
+}
+
+#[test]
 fn owner_self_fingerprints_reject_raw_numeric_token_mutation() {
     let (mut outcome, _) = source();
     outcome.diagnostics.insert("integer-token".into(), json!(1));
@@ -593,6 +611,15 @@ fn owner_self_fingerprints_reject_raw_numeric_token_mutation() {
     );
     let mutated = bytes.replace("\"integer-token\":1", "\"integer-token\":1.0");
     assert_ne!(bytes, mutated);
+    let record = serde_json::from_str(&mutated).unwrap();
+    let error = TrainingOutcome::from_value_beside(&record, &StatesBeside::new()).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        TrainingOutcome::from_json(&mutated)
+            .unwrap_err()
+            .to_string()
+    );
+
     assert!(validate_owner_facet_bytes(
         &FacetContentType::new(FACET_TRAINING_OUTCOME, outcome.schema_version),
         mutated.as_bytes()

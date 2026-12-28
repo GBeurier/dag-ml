@@ -2375,15 +2375,56 @@ impl PortablePredictorPackage {
 
     /// [`Self::from_json`] of a text whose fitted states stand beside it.
     pub fn from_json_beside(json: &str, states: &StatesBeside) -> Result<Self> {
-        let raw_fingerprint = parse_typed_json(json)
-            .map(|typed| signed_form(typed, &["execution_bundle"]))
-            .and_then(|signed| signed.fingerprint_without("package_fingerprint"))
+        let typed = parse_typed_json(json).map_err(|error| {
+            DagMlError::RuntimeValidation(format!(
+                "portable predictor package is outside strict TCV1: {error}"
+            ))
+        })?;
+        Self::read_signed(
+            typed,
+            || serde_json::from_str(json),
+            states,
+            |_| false,
+            None,
+        )
+    }
+
+    /// The same contract in a structured record whose JSON has already been decoded.
+    pub fn from_record_beside(
+        outcome: &serde_json::Value,
+        value: &serde_json::Value,
+        states: &StatesBeside,
+    ) -> Result<(crate::TrainingOutcome, Self)> {
+        let outcome = crate::TrainingOutcome::from_value_beside(outcome, states)?;
+        let package = Self::read_signed(
+            crate::canonical::typed_serde_value(value),
+            // Preserve the line and column of a refusal in the record's JSON.
+            || {
+                Self::deserialize(value)
+                    .or_else(|_| serde_json::from_slice(&serde_json::to_vec(value)?))
+            },
+            states,
+            |written| written == value,
+            Some(&outcome.training_influence),
+        )?;
+        Ok((outcome, package))
+    }
+
+    pub(crate) fn read_signed(
+        typed: crate::canonical::TypedCanonicalValue,
+        read: impl FnOnce() -> serde_json::Result<Self>,
+        states: &StatesBeside,
+        same: impl FnOnce(&serde_json::Value) -> bool,
+        verified_influence: Option<&TrainingInfluenceManifest>,
+    ) -> Result<Self> {
+        let raw_fingerprint = signed_form(typed, &["execution_bundle"])
+            .fingerprint_without("package_fingerprint")
             .map_err(|error| {
                 DagMlError::RuntimeValidation(format!(
                     "portable predictor package is outside strict TCV1: {error}"
                 ))
             })?;
-        let mut package: Self = serde_json::from_str(json)?;
+        let mut package: Self = read()?;
         package.execution_bundle.attach_states(states);
         if package.package_fingerprint != raw_fingerprint {
             return contract_error(
@@ -2391,11 +2432,20 @@ impl PortablePredictorPackage {
                     .to_string(),
             );
         }
-        package.validate()?;
+        package.validate_content(same, verified_influence)?;
         Ok(package)
     }
 
     pub fn validate(&self) -> Result<()> {
+        self.validate_content(|_| false, None)
+    }
+
+    // The original fingerprint covers the typed projection too when the two agree.
+    fn validate_content(
+        &self,
+        same: impl FnOnce(&serde_json::Value) -> bool,
+        verified_influence: Option<&TrainingInfluenceManifest>,
+    ) -> Result<()> {
         if self
             .effective_plan
             .graph_plan
@@ -2707,7 +2757,10 @@ impl PortablePredictorPackage {
                     .to_string(),
             );
         }
-        self.training_influence.validate()?;
+        // A run signs the same manifest in both roots. Only an exact match shares its check.
+        if verified_influence != Some(&self.training_influence) {
+            self.training_influence.validate()?;
+        }
         if self.training_influence.manifest_fingerprint
             != self.training_outcome.training_influence_fingerprint
         {
@@ -2852,7 +2905,9 @@ impl PortablePredictorPackage {
                 "portable predictor package must not contain runtime handles".to_string(),
             );
         }
-        if self.package_fingerprint != self.compute_fingerprint()? {
+        let verified = same(&value);
+        drop(value);
+        if !verified && self.package_fingerprint != self.compute_fingerprint()? {
             return contract_error(
                 "portable predictor package fingerprint does not match TCV1 content".to_string(),
             );

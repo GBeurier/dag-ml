@@ -2,6 +2,7 @@
 
 ## [0.13.0] - Unreleased
 
+- Exporting a fitted predictor and opening its training evidence reuse the verified outcome and package.
 - Pooled classification scores include classes found only in validation. A model trained on class 1 that predicts four ones for 0, 1, 1, 1 has specificity 0.
 - A source name containing `prediction` no longer makes a stack reuse a source merge.
 - Searches read a pair of numbers in a tuple as a range. A list gives individual choices.
