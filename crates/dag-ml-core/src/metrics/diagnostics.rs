@@ -320,8 +320,15 @@ pub fn array_diagnostics(request: &Value, run: &Procedure) -> Result<Value, Stri
         .iter()
         .map(|f| vocabulary(&f["class_labels"]))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut labels = if declared.iter().all(|l| !l.is_empty()) {
-        let union = declared.iter().flatten().cloned().collect::<BTreeSet<_>>();
+    let actual = folds
+        .iter()
+        .map(|f| rows(&f["truth"]))
+        .collect::<Result<Vec<_>, _>>()?;
+    let labels = if declared.iter().all(|l| !l.is_empty()) {
+        let mut union = declared.iter().flatten().cloned().collect::<BTreeSet<_>>();
+        for value in actual.iter().flatten().flatten() {
+            union.insert(label(value)?);
+        }
         super::common_order(declared.iter().map(Vec::as_slice), union.len())
             .map_or_else(|| union.into_iter().collect(), <[_]>::to_vec)
     } else {
@@ -332,8 +339,7 @@ pub fn array_diagnostics(request: &Value, run: &Procedure) -> Result<Value, Stri
     };
     let mut truth = Vec::new();
     let mut predicted = Vec::new();
-    for (fold, names) in folds.iter().zip(declared) {
-        let actual = rows(&fold["truth"])?;
+    for ((fold, names), actual) in folds.iter().zip(declared).zip(actual) {
         let mut points = rows(&fold[key])?;
         if actual.len() != points.len() {
             return Err("Length mismatch between truth and predictions".into());
@@ -406,14 +412,6 @@ pub fn array_diagnostics(request: &Value, run: &Procedure) -> Result<Value, Stri
                 .ok_or("Missing RMSE")?,
         )));
     }
-    if !probabilities && !labels.is_empty() {
-        for value in truth.iter().flatten() {
-            let name = label(value)?;
-            if !labels.contains(&name) {
-                labels.push(name);
-            }
-        }
-    }
     let kind = if probabilities {
         "probabilities"
     } else {
@@ -438,10 +436,10 @@ mod tests {
     fn folds_use_the_complete_class_order() {
         let partial = json!({"truth":[0,1],"predicted":[1,1],"class_labels":[1]});
         let full = json!({"truth":[1],"predicted":[1],"class_labels":[0,1]});
-        for folds in [[&partial, &full], [&full, &partial]] {
+        for folds in [vec![&partial], vec![&partial, &full], vec![&full, &partial]] {
             let request = json!({"task":"classification","metric":"specificity","folds":folds});
             let error = array_diagnostics(&request, &|_, _, decisions| {
-                assert_eq!(decisions, [1., 1., 1.]);
+                assert_eq!(decisions, vec![1.; folds.len() + 1]);
                 Err("checked".into())
             })
             .unwrap_err();

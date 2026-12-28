@@ -2,6 +2,8 @@
 
 ## [0.13.0] - Unreleased
 
+- Pooled classification scores include classes found only in validation. A model trained on class 1 that predicts four ones for 0, 1, 1, 1 has specificity 0.
+
 - A `split` step can have a `name`, as every other step. It was given to the splitter as a parameter.
 - A search skips fixed `passthrough` steps before it resolves the names of the parameters.
 - A recipe step containing only `folds` now gives the same split as `{"split": {"folds": [...]}}` in every language.
