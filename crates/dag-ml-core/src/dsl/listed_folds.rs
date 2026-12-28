@@ -3,6 +3,25 @@
 use super::*;
 use crate::fold::FoldAssignment;
 use crate::ids::{FoldId, SampleId};
+use crate::template::TemplateValue;
+
+/// A list of folds is a splitter when it stands alone as a step. Leave operator parameters alone.
+pub(super) fn read_steps<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<TemplateValue, D::Error> {
+    let mut dsl = TemplateValue::deserialize(input)?;
+    for step in super::tuning_steps::steps_mut(&mut dsl)
+        .into_iter()
+        .flatten()
+    {
+        if matches!(step, TemplateValue::Object(fields) if fields.len() == 1 && fields.contains_key("folds"))
+        {
+            let folds = std::mem::replace(step, TemplateValue::Null);
+            *step = TemplateValue::Object([("split".into(), folds)].into());
+        }
+    }
+    Ok(dsl)
+}
 
 /// The training and validation rows of each fold.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -124,6 +143,24 @@ mod tests {
         assert_eq!(DslListedFolds::of_step(&file).unwrap(), None);
         let wrong = json!({"split": {"folds": [{"train": [0]}]}});
         assert!(DslListedFolds::of_step(&wrong).is_err());
+    }
+
+    #[test]
+    fn bare_listed_folds_are_a_split_only_as_a_step() {
+        let bare = json!({"folds":[{"train":[0,1],"val":[2,3]}]});
+        let model = json!({"model":{"class":"regressor","params":bare}});
+        let recipe = |step| {
+            DslTrainingRecipe::from_json(&json!({"schema":"recipe","dsl":[step,model]}).to_string())
+                .unwrap()
+        };
+        let short = recipe(bare.clone());
+        assert_eq!(short, recipe(json!({"split":bare})));
+        let split = short.host_needs().unwrap().split.unwrap();
+        assert_eq!(
+            DslListedFolds::of_step(&split).unwrap().unwrap().0,
+            vec![(vec![0, 1], vec![2, 3])]
+        );
+        assert_eq!(serde_json::to_value(short.dsl).unwrap()[1], model);
     }
 
     #[test]
