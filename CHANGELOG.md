@@ -2,6 +2,7 @@
 
 ## [0.13.0] - Unreleased
 
+- A search skips fixed `passthrough` steps before it resolves the names of the parameters.
 - `array_diagnostics` scores aligned arrays and validation folds with the supplied scalar procedures.
 - Ordered templates refuse opaque objects in a mixed choice before sampling.
 - A generator in `model_params` now gives an example of how to write the choice in the parameters of the step.

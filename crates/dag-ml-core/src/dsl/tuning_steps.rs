@@ -66,7 +66,23 @@ impl DslTrainingRecipe {
     /// The recipe with one path for each searched parameter, and with the structures of
     /// `tuning.space` in its pipeline.
     pub(super) fn with_searched_steps(self) -> Result<Self> {
-        let mut recipe = self.with_tuning_paths()?;
+        let mut recipe = self;
+        if recipe.tuning.is_some() {
+            if let Some(steps) = steps_mut(&mut recipe.dsl) {
+                steps.retain(|step| {
+                    let TemplateValue::Object(fields) = step else {
+                        return true;
+                    };
+                    !["step", "transform"]
+                        .iter()
+                        .filter_map(|key| fields.get(*key))
+                        .any(|value| {
+                            is_passthrough(&serde_json::to_value(value).unwrap_or_default())
+                        })
+                });
+            }
+        }
+        let mut recipe = recipe.with_tuning_paths()?;
         let space = recipe.tuning.iter().flat_map(|tuning| tuning.space.keys());
         let names = space.filter(|path| !path.contains('.'));
         let names = names.cloned().collect::<Vec<_>>();
@@ -132,4 +148,19 @@ impl DslTrainingRecipe {
         }
         Ok(recipe)
     }
+}
+
+#[test]
+fn a_search_skips_a_fixed_passthrough() {
+    let recipe = DslTrainingRecipe::from_json(
+        r#"{
+        "schema":"dag-ml.pipeline-dsl.v1",
+        "dsl":[{"name":"one","step":"passthrough"},{"name":"two","transform":null},
+               {"name":"three","step":{"kind":"passthrough"}},{"model":{"class":"lib.Ridge"}}],
+        "tuning":{"space":{"model.alpha":[1.0]}}
+    }"#,
+    )
+    .unwrap();
+    let mut recipe = recipe.with_searched_steps().unwrap();
+    assert_eq!(steps_mut(&mut recipe.dsl).unwrap().len(), 1);
 }
