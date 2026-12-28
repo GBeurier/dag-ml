@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 
 use crate::state_bytes::{without_states, FittedStates, StateBytes, StatesBeside};
 use crate::{
-    canonical::{deserialize_external_contract, parse_typed_json_bytes, TypedCanonicalValue},
+    canonical::{parse_typed_json_bytes, TypedCanonicalValue},
     ArtifactLoadMode, BundlePredictionCachePayloadSet, DagMlError, ExecutionBundle, ExecutionPlan,
     GraphSpec, InitialFullRefitPackage, PortablePredictorPackage, PortableRefitPackageV3, ScoreSet,
     TrainingOutcome,
@@ -539,19 +539,37 @@ impl ArtifactFacetGraph {
 // Strict parsing applies even to owner types whose historical parser accepts
 // unknown fields. Shape validation rejects serde's positional struct syntax.
 fn strict_decode<T: DeserializeOwned + Serialize>(json: &str) -> FacetResult<T> {
-    let value: T =
-        deserialize_external_contract(json, "owner facet", DagMlError::RuntimeValidation)?;
+    Ok(signed_root(json)?.0)
+}
+
+fn signed_root<T: DeserializeOwned + Serialize>(
+    json: &str,
+) -> FacetResult<(T, TypedCanonicalValue, bool)> {
+    let raw = crate::canonical::parse_typed_json(json).map_err(|error| {
+        DagMlError::RuntimeValidation(format!(
+            "owner facet is not a strict TCV1 JSON document: {error}"
+        ))
+    })?;
     let mut ignored = Vec::new();
     let mut decoder = serde_json::Deserializer::from_str(json);
-    let _: T = serde_ignored::deserialize(&mut decoder, |path| ignored.push(path.to_string()))?;
+    let value: T = serde_ignored::deserialize(&mut decoder, |path| ignored.push(path.to_string()))
+        .map_err(DagMlError::from)?;
     decoder.end()?;
+    let projection = serde_json::to_string(&value)?;
+    let same = projection == json;
+    if !same {
+        let projected = crate::canonical::parse_typed_json(&projection)
+            .map_err(|e| DagMlError::RuntimeValidation(format!("owner facet: {e}")))?;
+        crate::canonical::validate_external_container_shapes(&raw, &projected)
+            .map_err(|e| DagMlError::RuntimeValidation(format!("owner facet{e}")))?;
+    }
     if !ignored.is_empty() {
         return Err(error(format!(
             "unknown owner fields, written by a later version: {}",
             ignored.join(", ")
         )));
     }
-    Ok(value)
+    Ok((value, raw, same))
 }
 
 #[derive(Clone, Debug)]
@@ -577,10 +595,9 @@ enum OwnerPayload {
 /// ```
 #[derive(Clone, Debug)]
 pub struct ValidatedOwnerArtifact {
-    bytes: Arc<[u8]>,
+    bytes: StateBytes,
     content_type: FacetContentType,
     identity: OwnerIdentity,
-    raw_sha256: String,
     payload: OwnerPayload,
 }
 
@@ -617,7 +634,7 @@ impl ValidatedOwnerArtifact {
         &self.identity
     }
     pub fn raw_sha256(&self) -> &str {
-        &self.raw_sha256
+        self.bytes.sha256()
     }
     pub fn training_outcome(&self) -> Option<&TrainingOutcome> {
         match &self.payload {
@@ -709,20 +726,27 @@ pub fn validate_owner_facet_beside(
     ) {
         return Ok(None);
     }
+    if matches!(
+        content.id.as_str(),
+        FACET_TRAINING_OUTCOME | FACET_PREDICTOR_PACKAGE
+    ) {
+        let proof = training_root(&content.id, bytes, states, false, None)
+            .map_err(|e| typed(bytes).err().unwrap_or(e))?;
+        if proof.content_type != *content {
+            return Err(error(
+                "content type version is not the payload version that this version reads",
+            ));
+        }
+        return Ok(Some(proof));
+    }
     let raw = typed(bytes)?;
-    // Only the fingerprint stays: the tree takes several times the memory of the text.
     let signed = match content.id.as_str() {
-        // A training outcome has one identity: the owner fingerprint,
-        // which excludes the variable `node_timings` member.
-        FACET_TRAINING_OUTCOME => Some(crate::training_runtime::training_outcome_fingerprint(raw)),
-        FACET_PREDICTOR_PACKAGE | FACET_INITIAL_REFIT | FACET_REFIT_V3 => {
+        FACET_INITIAL_REFIT | FACET_REFIT_V3 => {
             Some(raw.fingerprint_without("package_fingerprint"))
         }
-        _ => {
-            drop(raw);
-            None
-        }
+        _ => None,
     };
+    drop(raw);
     let json = std::str::from_utf8(bytes).map_err(|cause| invalid_payload(cause.to_string()))?;
     let (payload, version, profile) = match content.id.as_str() {
         FACET_GRAPH_SPEC => {
@@ -751,34 +775,6 @@ pub fn validate_owner_facet_beside(
                 OwnerPayload::Scores(value),
                 version,
                 FACET_SCORE_SET_PROFILE,
-            )
-        }
-        FACET_TRAINING_OUTCOME => {
-            stand_beside(
-                &strict_decode::<TrainingOutcome>(json)?
-                    .execution_bundle
-                    .raw_artifact_payloads,
-            )?;
-            let value = TrainingOutcome::from_json_beside(json, states)?;
-            let version = value.schema_version;
-            (
-                OwnerPayload::Outcome(Arc::new(value)),
-                version,
-                "dagml_tcv1",
-            )
-        }
-        FACET_PREDICTOR_PACKAGE => {
-            stand_beside(
-                &strict_decode::<PortablePredictorPackage>(json)?
-                    .execution_bundle
-                    .raw_artifact_payloads,
-            )?;
-            let value = PortablePredictorPackage::from_json_beside(json, states)?;
-            let version = value.schema_version;
-            (
-                OwnerPayload::Predictor(Arc::new(value)),
-                version,
-                "dagml_tcv1",
             )
         }
         FACET_INITIAL_REFIT => {
@@ -845,19 +841,34 @@ pub fn validate_owner_facet_beside(
             facet_domain(profile, content, typed(&projection)?)?
         }
     };
-    Ok(Some(ValidatedOwnerArtifact {
-        bytes: bytes.into(),
+    Ok(Some(proof(
+        content,
+        bytes.to_vec().into(),
+        profile,
+        fingerprint,
+        payload,
+    )))
+}
+
+fn proof(
+    content: &FacetContentType,
+    bytes: StateBytes,
+    profile: &str,
+    fingerprint: String,
+    payload: OwnerPayload,
+) -> ValidatedOwnerArtifact {
+    ValidatedOwnerArtifact {
+        bytes,
         content_type: content.clone(),
-        raw_sha256: facet_sha256(bytes),
         identity: OwnerIdentity {
             owner: "dag-ml".into(),
             schema: content.id.clone(),
-            schema_version: version,
+            schema_version: content.version,
             fingerprint_profile: profile.into(),
             fingerprint,
         },
         payload,
-    }))
+    }
 }
 
 /// A container has the states as members, so the JSON of a facet does not repeat them.
@@ -1044,7 +1055,7 @@ fn matches_proof(artifact: &ArtifactFacet, proof: &ValidatedOwnerArtifact) -> Fa
         root_sha256: Some(raw),
     } = &artifact.storage
     {
-        if raw != &proof.raw_sha256 {
+        if raw != proof.raw_sha256() {
             return Err(mismatch("reference raw SHA mismatch"));
         }
     }
@@ -1169,16 +1180,17 @@ fn compare_link(
     use OwnerPayload::*;
     match link.relation {
         RecipeOf => {
-            if matches!(source.payload, Graph(_)) {
+            if let Graph(recipe) = &source.payload {
                 if let Some(graph) = graph_of(&target.payload) {
                     return Ok(FacetLinkVerdict::comparison(
-                        proof_identity_of_object(
-                            source,
-                            FACET_GRAPH_SPEC,
-                            1,
-                            graph,
-                            &FittedStates::new(),
-                        )?,
+                        recipe == graph
+                            || proof_identity_of_object(
+                                source,
+                                FACET_GRAPH_SPEC,
+                                1,
+                                graph,
+                                &FittedStates::new(),
+                            )?,
                         "compiled GraphSpec identity compared with owner target graph",
                     ));
                 }
@@ -1254,13 +1266,15 @@ fn compare_link(
         }
         Evaluates => {
             if let (Scores(scores), Outcome(outcome)) = (&source.payload, &target.payload) {
-                if !proof_identity_of_object(
-                    source,
-                    FACET_SCORE_SET,
-                    outcome.score_set.schema_version,
-                    &outcome.score_set,
-                    &FittedStates::new(),
-                )? || scores.plan_id != outcome.effective_plan.id
+                if scores != &outcome.score_set
+                    && !proof_identity_of_object(
+                        source,
+                        FACET_SCORE_SET,
+                        outcome.score_set.schema_version,
+                        &outcome.score_set,
+                        &FittedStates::new(),
+                    )?
+                    || scores.plan_id != outcome.effective_plan.id
                 {
                     return Ok(FacetLinkVerdict::comparison(
                         false,
@@ -1297,17 +1311,23 @@ fn compare_link(
                 let equal = match &source.payload {
                     Outcome(_) => Some(source.identity == target.identity),
                     Predictor(package) => Some(predictor_matches_outcome(outcome, package)?),
-                    Scores(_) => Some(proof_identity_of_object(
-                        source,
-                        FACET_SCORE_SET,
-                        outcome.score_set.schema_version,
-                        &outcome.score_set,
-                        &FittedStates::new(),
-                    )?),
-                    Caches(_) => Some(optional_caches_match(
-                        source,
-                        outcome.portable_prediction_caches.as_ref(),
-                    )?),
+                    Scores(scores) => Some(
+                        scores == &outcome.score_set
+                            || proof_identity_of_object(
+                                source,
+                                FACET_SCORE_SET,
+                                outcome.score_set.schema_version,
+                                &outcome.score_set,
+                                &FittedStates::new(),
+                            )?,
+                    ),
+                    Caches(caches) => Some(
+                        Some(caches) == outcome.portable_prediction_caches.as_ref()
+                            || optional_caches_match(
+                                source,
+                                outcome.portable_prediction_caches.as_ref(),
+                            )?,
+                    ),
                     _ => None,
                 };
                 if let Some(equal) = equal {
@@ -1423,7 +1443,7 @@ impl ArtifactFacetExport {
         let storage = if let Some(path) = path {
             if self
                 .members
-                .insert(path.into(), StateBytes::from_owner(proof.bytes.clone()))
+                .insert(path.into(), proof.bytes.clone())
                 .is_some()
             {
                 return Err(error("duplicate builder member"));
@@ -1434,7 +1454,7 @@ impl ArtifactFacetExport {
             }
         } else {
             ArtifactFacetStorage::Reference {
-                root_sha256: Some(proof.raw_sha256.clone()),
+                root_sha256: Some(proof.raw_sha256().to_owned()),
             }
         };
         self.graph.artifacts.push(ArtifactFacet {
@@ -1664,6 +1684,71 @@ pub fn validate_facet_members(
     validate_facet_state_members(artifact, proof, members)
 }
 
+/// Keep the signed bytes and the checked object together for archive assembly.
+fn signed_proof(
+    id: &str,
+    version: u32,
+    bytes: StateBytes,
+    fingerprint: String,
+    payload: OwnerPayload,
+) -> ValidatedOwnerArtifact {
+    proof(
+        &FacetContentType::new(id, version),
+        bytes,
+        "dagml_tcv1",
+        fingerprint,
+        payload,
+    )
+}
+
+fn training_proofs(
+    outcome: TrainingOutcome,
+    package: PortablePredictorPackage,
+) -> crate::Result<(ValidatedOwnerArtifact, ValidatedOwnerArtifact)> {
+    without_states(|| {
+        Ok((
+            signed_proof(
+                FACET_TRAINING_OUTCOME,
+                outcome.schema_version,
+                crate::stable_json::to_vec(&outcome)?.into(),
+                outcome.outcome_fingerprint.clone(),
+                OwnerPayload::Outcome(Arc::new(outcome)),
+            ),
+            signed_proof(
+                FACET_PREDICTOR_PACKAGE,
+                package.schema_version,
+                crate::stable_json::to_vec(&package)?.into(),
+                package.package_fingerprint.clone(),
+                OwnerPayload::Predictor(Arc::new(package)),
+            ),
+        ))
+    })
+}
+
+impl TrainingOutcome {
+    /// Export the package and retain both validation proofs for a writer in this process.
+    pub fn into_predictor_proofs(
+        self,
+        package_id: String,
+        mode: crate::FittedArtifactMode,
+        load: ArtifactLoadMode,
+    ) -> crate::Result<(ValidatedOwnerArtifact, ValidatedOwnerArtifact)> {
+        let package = self.to_portable_predictor_package(package_id, mode, load)?;
+        training_proofs(self, package)
+    }
+}
+
+/// Read the signed parts of a structured run record once and retain their owner proofs.
+pub fn training_proofs_from_record(
+    outcome: &serde_json::Value,
+    package: &serde_json::Value,
+    states: &StatesBeside,
+) -> crate::Result<(ValidatedOwnerArtifact, ValidatedOwnerArtifact)> {
+    let (outcome, package) =
+        PortablePredictorPackage::from_record_beside(outcome, package, states)?;
+    training_proofs(outcome, package)
+}
+
 /// Capture current owner objects directly after training/package export and
 /// before archive assembly. Original supplied bytes use the byte variant.
 pub fn build_training_artifact_facets(
@@ -1692,11 +1777,26 @@ pub fn build_training_artifact_facets_from_bytes(
     outcome_bytes: &[u8],
     package_bytes: &[u8],
 ) -> FacetResult<ArtifactFacetExport> {
-    let none = StatesBeside::new();
-    build_training_proofs(
-        trained_owner_proof(FACET_TRAINING_OUTCOME, outcome_bytes, &none)?,
-        trained_owner_proof(FACET_PREDICTOR_PACKAGE, package_bytes, &none)?,
-    )
+    let (outcome, package) =
+        trained_owner_proofs(outcome_bytes, package_bytes, &StatesBeside::new())?;
+    build_training_proofs(outcome, package)
+}
+
+/// Check a pair of signed roots with their common fitted states and training influence.
+pub fn trained_owner_proofs(
+    outcome: &[u8],
+    package: &[u8],
+    states: &StatesBeside,
+) -> FacetResult<(ValidatedOwnerArtifact, ValidatedOwnerArtifact)> {
+    let outcome = trained_owner_proof(FACET_TRAINING_OUTCOME, outcome, states)?;
+    let package = training_root(
+        FACET_PREDICTOR_PACKAGE,
+        package,
+        states,
+        true,
+        outcome.training_outcome(),
+    )?;
+    Ok((outcome, package))
 }
 
 /// The proof of the JSON of an outcome, of a predictor package or of a refit package.
@@ -1706,41 +1806,78 @@ pub fn trained_owner_proof(
     bytes: &[u8],
     states: &StatesBeside,
 ) -> FacetResult<ValidatedOwnerArtifact> {
-    // Read versions only after strict token/shape checks; known parsers remain
-    // the authority for supported schema versions and self-fingerprints.
+    if id != FACET_REFIT_V3 {
+        return training_root(id, bytes, states, true, None);
+    }
     let json = std::str::from_utf8(bytes).map_err(|cause| invalid_payload(cause.to_string()))?;
-    let version;
-    let without_text = match id {
+    let value: PortableRefitPackageV3 = strict_decode(json)?;
+    let held = &value.outcome.execution_bundle.raw_artifact_payloads;
+    if stand_beside(held).is_err() {
+        return owner_object(id, value.schema_version, &value, held);
+    }
+    validate_owner_facet_beside(
+        &FacetContentType::new(id, value.schema_version),
+        bytes,
+        states,
+    )?
+    .ok_or_else(|| unsupported_payload(id))
+}
+
+fn training_root(
+    id: &str,
+    bytes: &[u8],
+    states: &StatesBeside,
+    extract: bool,
+    outcome: Option<&TrainingOutcome>,
+) -> FacetResult<ValidatedOwnerArtifact> {
+    let json = std::str::from_utf8(bytes).map_err(|cause| invalid_payload(cause.to_string()))?;
+    // A strict decode checks the shape and unknown fields. When the typed projection
+    // is identical, the signature on the file also covers the decoded object.
+    match id {
         FACET_TRAINING_OUTCOME => {
-            let value: TrainingOutcome = strict_decode(json)?;
-            version = value.schema_version;
+            let (value, raw, same) = signed_root::<TrainingOutcome>(json)?;
             let held = &value.execution_bundle.raw_artifact_payloads;
-            stand_beside(held)
-                .is_err()
-                .then(|| owner_object(id, version, &value, held))
+            if let Err(error) = stand_beside(held) {
+                if !extract {
+                    return Err(error);
+                }
+                return owner_object(id, value.schema_version, &value, held);
+            }
+            let value = TrainingOutcome::read_signed(raw, || Ok(value), states, |_| same)?;
+            Ok(signed_proof(
+                id,
+                value.schema_version,
+                bytes.to_vec().into(),
+                value.outcome_fingerprint.clone(),
+                OwnerPayload::Outcome(Arc::new(value)),
+            ))
         }
         FACET_PREDICTOR_PACKAGE => {
-            let value: PortablePredictorPackage = strict_decode(json)?;
-            version = value.schema_version;
+            let (value, raw, same) = signed_root::<PortablePredictorPackage>(json)?;
             let held = &value.execution_bundle.raw_artifact_payloads;
-            stand_beside(held)
-                .is_err()
-                .then(|| owner_object(id, version, &value, held))
+            if let Err(error) = stand_beside(held) {
+                if !extract {
+                    return Err(error);
+                }
+                return owner_object(id, value.schema_version, &value, held);
+            }
+            let value = PortablePredictorPackage::read_signed(
+                raw,
+                || Ok(value),
+                states,
+                |_| same,
+                outcome.map(|o| &o.training_influence),
+            )?;
+            Ok(signed_proof(
+                id,
+                value.schema_version,
+                bytes.to_vec().into(),
+                value.package_fingerprint.clone(),
+                OwnerPayload::Predictor(Arc::new(value)),
+            ))
         }
-        FACET_REFIT_V3 => {
-            let value: PortableRefitPackageV3 = strict_decode(json)?;
-            version = value.schema_version;
-            let held = &value.outcome.execution_bundle.raw_artifact_payloads;
-            stand_beside(held)
-                .is_err()
-                .then(|| owner_object(id, version, &value, held))
-        }
-        _ => return Err(unsupported_payload(id)),
-    };
-    without_text.unwrap_or_else(|| {
-        validate_owner_facet_beside(&FacetContentType::new(id, version), bytes, states)?
-            .ok_or_else(|| unsupported_payload(id))
-    })
+        _ => Err(unsupported_payload(id)),
+    }
 }
 
 /// Export a standalone child from its validated refit proof without a parent link.
@@ -1780,6 +1917,26 @@ pub fn build_standalone_refit_proofs(
     Ok(export)
 }
 
+/// A companion comes directly from a validated outcome or package.
+fn companion<T: Serialize + Clone>(
+    id: &str,
+    version: u32,
+    profile: &str,
+    value: &T,
+    wrap: impl FnOnce(T) -> OwnerPayload,
+) -> FacetResult<ValidatedOwnerArtifact> {
+    let content = FacetContentType::new(id, version);
+    let bytes = without_states(|| crate::stable_json::to_vec(value))?;
+    let fingerprint = facet_domain(profile, &content, typed(&bytes)?)?;
+    Ok(proof(
+        &content,
+        bytes.into(),
+        profile,
+        fingerprint,
+        wrap(value.clone()),
+    ))
+}
+
 /// Export a training outcome and its matched package from validated proofs.
 pub fn build_training_proofs(
     outcome_proof: ValidatedOwnerArtifact,
@@ -1797,58 +1954,54 @@ pub fn build_training_proofs(
     let mut export = ArtifactFacetExport::new();
     use ArtifactFacetKind::*;
     use ArtifactFacetRelation::*;
-    export.add(
-        "recipe",
-        Recipe,
-        owner_object(
-            FACET_GRAPH_SPEC,
-            1,
-            &package.template.graph,
-            &FittedStates::new(),
-        )?,
-        Some("dagml/recipe.json"),
+    let graph = companion(
+        FACET_GRAPH_SPEC,
+        1,
+        FACET_GRAPH_SPEC_PROFILE,
+        &package.template.graph,
+        OwnerPayload::Graph,
     )?;
-    export.add(
-        "bundle",
-        Attachment,
-        owner_object(
-            FACET_EXECUTION_BUNDLE,
-            outcome.execution_bundle.schema_version,
-            &outcome.execution_bundle,
-            &outcome.execution_bundle.raw_artifact_payloads,
-        )?,
-        Some("dagml/run.json"),
+    export.add("recipe", Recipe, graph, Some("dagml/recipe.json"))?;
+    let bundle = &outcome.execution_bundle;
+    let bundle = companion(
+        FACET_EXECUTION_BUNDLE,
+        bundle.schema_version,
+        FACET_EXECUTION_BUNDLE_PROFILE,
+        bundle,
+        |b| OwnerPayload::Bundle(Box::new(b)),
     )?;
-    export.add(
-        "score",
-        Score,
-        owner_object(
-            FACET_SCORE_SET,
-            outcome.score_set.schema_version,
-            &outcome.score_set,
-            &FittedStates::new(),
-        )?,
-        Some("dagml/score.json"),
+    export.add("bundle", Attachment, bundle, Some("dagml/run.json"))?;
+    let score = &outcome.score_set;
+    let score = companion(
+        FACET_SCORE_SET,
+        score.schema_version,
+        FACET_SCORE_SET_PROFILE,
+        score,
+        OwnerPayload::Scores,
     )?;
+    export.add("score", Score, score, Some("dagml/score.json"))?;
     if let Some(caches) = &outcome.portable_prediction_caches {
+        let prediction = companion(
+            FACET_PREDICTION_CACHES,
+            caches.schema_version,
+            FACET_PREDICTION_CACHES_PROFILE,
+            caches,
+            OwnerPayload::Caches,
+        )?;
         export.add(
             "prediction",
             Prediction,
-            owner_object(
-                FACET_PREDICTION_CACHES,
-                caches.schema_version,
-                caches,
-                &FittedStates::new(),
-            )?,
+            prediction,
             Some("dagml/prediction.json"),
         )?;
         export.link(ProducedBy, "prediction", "run");
     }
-    let plan = owner_object(
+    let plan = companion(
         FACET_EXECUTION_PLAN,
         1,
+        FACET_EXECUTION_PLAN_PROFILE,
         &outcome.effective_plan,
-        &FittedStates::new(),
+        |p| OwnerPayload::Plan(Box::new(p)),
     )?;
     export.add("plan", Attachment, plan, Some("dagml/plan.json"))?;
     let raw = package.execution_bundle.raw_artifact_payloads.clone();

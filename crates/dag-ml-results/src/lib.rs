@@ -303,7 +303,7 @@ pub fn write_native_results(
     run_dir: impl AsRef<Path>,
     manifest: Value,
     score_set: Value,
-    mut predictions: Vec<NativePredictionRow>,
+    predictions: Vec<NativePredictionRow>,
 ) -> Result<()> {
     let run_dir = run_dir.as_ref();
     if !run_dir.is_dir() {
@@ -311,29 +311,12 @@ pub fn write_native_results(
             "native results run_dir must be an existing directory",
         ));
     }
-    validate_manifest(&manifest)?;
-    if !score_set.is_object() {
-        return Err(validation("score_set must be a JSON object"));
-    }
-    let expected_hash = required_string(
-        required_object(&manifest, "manifest")?,
-        "score_set_hash",
-        "manifest",
-    )?;
-    if score_set_hash(&score_set) != expected_hash {
-        return Err(validation(
-            "manifest score_set_hash does not match score_set",
-        ));
-    }
-    for row in &predictions {
-        validate_prediction_row(row)?;
-    }
-
-    let scored = aggregated::scored_rows(&predictions)?;
-    let count = scored.len();
-    if let Some(units) = score_links::validate(&manifest, &score_set, scored)? {
-        units.attach(&mut predictions[..count])?;
-    }
+    let mut results = NativeResultsView {
+        manifest,
+        score_set,
+        predictions,
+    };
+    let files = results.to_bytes()?;
     let reservation = run_dir.join(WRITER_RESERVATION_FILENAME);
     let mut reservation_file = OpenOptions::new()
         .write(true)
@@ -371,13 +354,9 @@ pub fn write_native_results(
     ];
 
     let result = (|| {
-        write_new_bytes(&temporary[0], canonical_json(&manifest).as_bytes())?;
-        write_new_bytes(&temporary[1], canonical_json(&score_set).as_bytes())?;
-        write_prediction_rows(
-            &temporary[2],
-            &predictions,
-            score_links::has_target_mask(&manifest),
-        )?;
+        for (path, bytes) in temporary.iter().zip(files) {
+            write_new_bytes(path, &bytes)?;
+        }
         publish_result_files(&temporary, &destinations)?;
         Ok(())
     })();
@@ -449,7 +428,47 @@ fn write_new_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn write_prediction_rows(path: &Path, rows: &[NativePredictionRow], masked: bool) -> Result<()> {
+impl NativeResultsView {
+    /// Validate a caller's results and encode the manifest, score set and predictions in order.
+    pub fn to_bytes(&mut self) -> Result<[Vec<u8>; 3]> {
+        validate_manifest(&self.manifest)?;
+        if !self.score_set.is_object() {
+            return Err(validation("score_set must be a JSON object"));
+        }
+        let expected = required_string(
+            required_object(&self.manifest, "manifest")?,
+            "score_set_hash",
+            "manifest",
+        )?;
+        let scores = canonical_json(&self.score_set).into_bytes();
+        if format!("{:x}", Sha256::digest(&scores)) != expected {
+            return Err(validation(
+                "manifest score_set_hash does not match score_set",
+            ));
+        }
+        for row in &self.predictions {
+            validate_prediction_row(row)?;
+        }
+        self.attach_independent_units()?;
+        self.encode(scores)
+    }
+
+    /// Encode the rows just produced by the coordinator, with their independent units attached.
+    pub fn encoded_results(&self) -> Result<[Vec<u8>; 3]> {
+        self.encode(canonical_json(&self.score_set).into_bytes())
+    }
+
+    fn encode(&self, scores: Vec<u8>) -> Result<[Vec<u8>; 3]> {
+        let masked = score_links::has_target_mask(&self.manifest);
+        Ok([
+            canonical_json(&self.manifest).into_bytes(),
+            scores,
+            prediction_bytes(&self.predictions, masked)?,
+        ])
+    }
+}
+
+fn prediction_bytes(rows: &[NativePredictionRow], masked: bool) -> Result<Vec<u8>> {
     let include_sample_ids = rows.is_empty() || rows.iter().all(|row| row.sample_ids.is_some());
     if !include_sample_ids && rows.iter().any(|row| row.sample_ids.is_some()) {
         return Err(validation(
@@ -573,9 +592,8 @@ fn write_prediction_rows(path: &Path, rows: &[NativePredictionRow], masked: bool
     let schema = Arc::new(Schema::new(fields));
     let batch = RecordBatch::try_new(Arc::clone(&schema), columns)
         .map_err(|error| validation(format!("native prediction projection is invalid: {error}")))?;
-    let file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    let durable_file = file.try_clone()?;
-    let mut writer = ArrowWriter::try_new(file, schema, None).map_err(|error| {
+    let mut file = Vec::new();
+    let mut writer = ArrowWriter::try_new(&mut file, schema, None).map_err(|error| {
         validation(format!(
             "predictions.parquet cannot be opened for writing: {error}"
         ))
@@ -586,8 +604,7 @@ fn write_prediction_rows(path: &Path, rows: &[NativePredictionRow], masked: bool
     writer
         .close()
         .map_err(|error| validation(format!("predictions.parquet cannot be finalized: {error}")))?;
-    durable_file.sync_all()?;
-    Ok(())
+    Ok(file)
 }
 
 fn list_field(name: &str, value_type: DataType) -> Field {

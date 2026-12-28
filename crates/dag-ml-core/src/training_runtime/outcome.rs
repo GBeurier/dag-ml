@@ -294,20 +294,43 @@ impl TrainingOutcome {
                 "training outcome is not strict TCV1 JSON: {error}"
             ))
         })?;
+        Self::read_signed(typed, || serde_json::from_str(json), states, |_| false)
+    }
+
+    /// The same contract in a structured record whose JSON has already been decoded.
+    pub fn from_value_beside(value: &serde_json::Value, states: &StatesBeside) -> Result<Self> {
+        Self::read_signed(
+            crate::canonical::typed_serde_value(value),
+            // Preserve the line and column of a refusal in the record's JSON.
+            || {
+                Self::deserialize(value)
+                    .or_else(|_| serde_json::from_slice(&serde_json::to_vec(value)?))
+            },
+            states,
+            |written| written == value,
+        )
+    }
+
+    pub(crate) fn read_signed(
+        typed: crate::canonical::TypedCanonicalValue,
+        read: impl FnOnce() -> serde_json::Result<Self>,
+        states: &StatesBeside,
+        same: impl FnOnce(&serde_json::Value) -> bool,
+    ) -> Result<Self> {
         let signed = signed_form(typed, &["execution_bundle"]);
         let raw_fingerprint = training_outcome_fingerprint(signed).map_err(|error| {
             DagMlError::CampaignValidation(format!(
                 "training outcome fingerprint preimage is invalid: {error}"
             ))
         })?;
-        let mut outcome: Self = serde_json::from_str(json)?;
+        let mut outcome: Self = read()?;
         outcome.execution_bundle.attach_states(states);
         if outcome.outcome_fingerprint != raw_fingerprint {
             return contract_error(
                 "training outcome fingerprint does not match original TCV1 JSON",
             );
         }
-        outcome.validate()?;
+        outcome.validate_content(same)?;
         Ok(outcome)
     }
 
@@ -422,7 +445,8 @@ impl TrainingOutcome {
         self.validated_reference()
     }
 
-    pub(crate) fn validated_reference(&self) -> Result<TrainingOutcomeRef> {
+    /// The cross-link of an outcome that has just passed validation.
+    pub fn validated_reference(&self) -> Result<TrainingOutcomeRef> {
         validate_sha256(
             "training outcome request",
             &self.training_request_fingerprint,
@@ -516,6 +540,11 @@ impl TrainingOutcome {
     }
 
     pub fn validate(&self) -> Result<()> {
+        self.validate_content(|_| false)
+    }
+
+    // The original fingerprint covers the typed projection too when the two agree.
+    fn validate_content(&self, same: impl FnOnce(&serde_json::Value) -> bool) -> Result<()> {
         crate::campaign::refuse_retired_wire_keys(
             &self.diagnostics,
             "training outcome diagnostics",
@@ -871,8 +900,9 @@ impl TrainingOutcome {
         if contains_runtime_handle(&portable) {
             return contract_error("training outcome must not contain runtime handles");
         }
+        let verified = same(&portable);
         drop(portable);
-        if self.outcome_fingerprint != self.compute_fingerprint()? {
+        if !verified && self.outcome_fingerprint != self.compute_fingerprint()? {
             return contract_error("training outcome fingerprint does not match TCV1 content");
         }
         Ok(())

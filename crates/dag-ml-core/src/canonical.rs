@@ -201,7 +201,7 @@ pub fn validate_typed_serde_value(value: &serde_json::Value) -> Result<(), Tcv1E
     tcv1_encode(&typed_serde_value(value)).map(|_| ())
 }
 
-fn typed_serde_value(value: &serde_json::Value) -> TypedCanonicalValue {
+pub(crate) fn typed_serde_value(value: &serde_json::Value) -> TypedCanonicalValue {
     match value {
         serde_json::Value::Null => TypedCanonicalValue::Null,
         serde_json::Value::Bool(value) => TypedCanonicalValue::Bool(*value),
@@ -722,7 +722,7 @@ impl<'a> Parser<'a> {
 ///
 /// The error starts with the path below this value. Only a refusal builds it:
 /// a numeric matrix has millions of accepted elements.
-fn validate_external_container_shapes(
+pub(crate) fn validate_external_container_shapes(
     raw: &TypedCanonicalValue,
     typed: &TypedCanonicalValue,
 ) -> std::result::Result<(), String> {
