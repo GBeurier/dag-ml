@@ -94,7 +94,9 @@ pub use declared_validation::{DeclaredValidation, ValidationChoice, ValidationRo
 pub use fanout::*;
 pub use finetune::DslFinetuneOptions;
 pub use first_steps::take_first_steps;
-pub use host_steps::{DslExcludeStep, DslHostNeeds, DslTransferStep};
+pub use host_steps::{
+    reads_predictions, stack_merge, DslExcludeStep, DslHostNeeds, DslTransferStep,
+};
 pub use keywords::{recipe_keywords, RecipeKeyword};
 pub use listed_folds::DslListedFolds;
 pub use missing_values::{missing_value_fill, FILL_MISSING_PARAM};

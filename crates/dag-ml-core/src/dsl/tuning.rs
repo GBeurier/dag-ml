@@ -283,6 +283,20 @@ impl DslTuningOptions {
         Ok(Some((&when.parameter, labels)))
     }
 
+    /// Ask for the parent choice first. An inactive child must not consume a draw.
+    pub fn is_active(
+        &self,
+        path: &str,
+        choice: impl FnOnce(&str) -> Result<Option<usize>>,
+    ) -> Result<bool> {
+        let Some((parent, labels)) = self.condition(path)? else {
+            return Ok(true);
+        };
+        let chosen =
+            choice(parent)?.and_then(|index| self.space[parent].labels().into_iter().nth(index));
+        Ok(chosen.is_some_and(|label| labels.contains(&label)))
+    }
+
     /// `params` without the parameters whose condition is not met.
     pub fn active(
         &self,
@@ -291,14 +305,11 @@ impl DslTuningOptions {
         loop {
             let mut inactive = None;
             for path in params.keys() {
-                let Some((parent, labels)) = self.condition(path)? else {
-                    continue;
-                };
-                let values = &self.space[parent];
-                let chosen = params
-                    .get(parent)
-                    .and_then(|value| values.labels().into_iter().nth(values.position(value)?));
-                if chosen.is_none_or(|label| !labels.contains(&label)) {
+                if !self.is_active(path, |parent| {
+                    Ok(params
+                        .get(parent)
+                        .and_then(|value| self.space[parent].position(value)))
+                })? {
                     inactive = Some(path.clone());
                 }
             }

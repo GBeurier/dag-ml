@@ -2,6 +2,9 @@
 
 ## [0.13.0] - Unreleased
 
+- A source name containing `prediction` no longer makes a stack reuse a source merge.
+- Searches read a pair of numbers in a tuple as a range. A list gives individual choices.
+
 - A `split` step can have a `name`, as every other step. It was given to the splitter as a parameter.
 - A search skips fixed `passthrough` steps before it resolves the names of the parameters.
 - A recipe step containing only `folds` now gives the same split as `{"split": {"folds": [...]}}` in every language.
