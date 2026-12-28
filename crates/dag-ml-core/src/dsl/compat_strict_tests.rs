@@ -33,6 +33,13 @@ fn canonical(value: serde_json::Value) -> serde_json::Value {
 }
 
 #[test]
+fn a_residual_step_refuses_extra_keys() {
+    let extra =
+        refusal(json!([{"residual":{"base":"Ridge","learner":"PLSRegression"},"unexpected":1}]));
+    assert_eq!(extra.key, "unexpected");
+}
+
+#[test]
 fn a_key_without_effect_is_accepted() {
     let ridge = json!({"model": "Ridge"});
     let models = json!({"branch": [[{"model": "PLSRegression"}], [{"model": "Ridge"}]]});

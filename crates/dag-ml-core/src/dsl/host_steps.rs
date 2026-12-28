@@ -222,9 +222,79 @@ fn splitters(steps: &[serde_json::Value]) -> Vec<usize> {
 }
 
 /// Whether a model learns from the predictions that this merge gives.
-fn reads_predictions(merge: &&serde_json::Value) -> bool {
-    let mode = merge.get("mode").unwrap_or(merge);
-    mode == "all" || mode == "mixed" || merge.to_string().contains("\"prediction")
+pub fn reads_predictions(merge: &serde_json::Value) -> bool {
+    let mode = merge
+        .get("mode")
+        .or_else(|| merge.get("strategy"))
+        .unwrap_or(merge);
+    matches!(mode.as_str(), Some("prediction" | "predictions"))
+        || ["prediction", "predictions", "selectors"]
+            .iter()
+            .any(|key| merge.get(key).is_some())
+}
+
+/// The merge immediately before a stack written by a host. Keep a prediction
+/// merge that already chooses its inputs. A feature or source merge stays before it.
+pub fn stack_merge(
+    previous: serde_json::Value,
+    after_branch: bool,
+    all_branches: bool,
+    entry: serde_json::Value,
+    aggregation: Option<&str>,
+) -> Result<(bool, serde_json::Value)> {
+    use serde_json::json;
+    if after_branch && !all_branches {
+        return Err(refuse("stack", "branch", "this stack reads only its own branch. Put it at the end of each branch or select all branches"));
+    }
+    let reuse = reads_predictions(&previous);
+    let mut merge =
+        if !reuse || previous == "predictions" || previous == json!({"predictions":"all"}) {
+            json!({"predictions":[entry]})
+        } else {
+            if entry != json!({"select":{"previous":{}}}) {
+                return Err(refuse(
+                    "stack",
+                    "merge",
+                    "this merge already chooses the models. Give the selection only once",
+                ));
+            }
+            previous
+        };
+    if let Some(rule) = aggregation {
+        if merge.is_string() {
+            merge = json!({"mode":merge});
+        }
+        merge["test_aggregation"] = rule.into();
+    }
+    Ok((reuse, merge))
+}
+
+#[test]
+fn a_stack_reuses_only_a_prediction_merge() {
+    use serde_json::json;
+    let previous = json!({"select":{"previous":{}}});
+    let source = json!({"sources":["prediction_bands"]});
+    let chosen = json!({"predictions":[{"branch":0}]});
+    assert_eq!(
+        stack_merge(source, false, false, previous.clone(), None).unwrap(),
+        (false, json!({"predictions":[previous]}))
+    );
+    assert_eq!(
+        stack_merge(
+            chosen.clone(),
+            false,
+            false,
+            previous.clone(),
+            Some("best_fold")
+        )
+        .unwrap(),
+        (
+            true,
+            json!({"predictions":[{"branch":0}],"test_aggregation":"best_fold"})
+        )
+    );
+    assert!(stack_merge(chosen, false, false, json!({"select":["Ridge"]}), None).is_err());
+    assert!(stack_merge(json!(null), true, false, previous, None).is_err());
 }
 
 fn averages_models(merge: &&serde_json::Value) -> bool {
@@ -285,7 +355,12 @@ impl DslTrainingRecipe {
             transfer: transfer_step(recipe_steps(&dsl))?.map(|(_, step)| step),
             searches: self.tuning.is_some() || !written(&dsl, "finetune_params").is_empty(),
             seeded: !written(&dsl, "root_seed").is_empty(),
-            stacks: written(&dsl, "merge").iter().any(reads_predictions),
+            stacks: written(&dsl, "merge").into_iter().any(|merge| {
+                matches!(
+                    merge.get("mode").unwrap_or(merge).as_str(),
+                    Some("all" | "mixed")
+                ) || reads_predictions(merge)
+            }),
             averages: written(&dsl, "merge").iter().any(averages_models),
             residual: !written(&dsl, "residual").is_empty(),
         })

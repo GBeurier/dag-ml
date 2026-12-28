@@ -1352,6 +1352,7 @@ fn merge_selectors_reject_top_k_above_scope() {
 #[test]
 fn merge_selectors_reject_an_empty_choice() {
     let cases = [
+        (serde_json::json!({"models":[]}), "models must be non-empty"),
         (serde_json::json!({"top_k": 0}), "top_k must be positive"),
         (
             serde_json::json!({"per_class": {"top_k": 0}}),
