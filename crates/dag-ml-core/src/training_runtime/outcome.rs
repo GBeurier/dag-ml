@@ -73,8 +73,13 @@ impl TrainingOutcome {
                 let further = kinds.further.iter();
                 SCORE_METRICS.iter().chain(further).copied().collect()
             };
-            let rescored =
-                crate::metrics::score_aggregate_block(predictions, targets, &metrics, binary)?;
+            let rescored = crate::metrics::score_aggregate_block(
+                predictions,
+                targets,
+                &metrics,
+                binary,
+                average.classification_probabilities.as_ref(),
+            )?;
             if !training_metric_maps_match(&rescored, report, kinds) {
                 return contract_error(
                     "training outcome CV ensemble values disagree with score report",
@@ -260,8 +265,13 @@ impl TrainingOutcome {
                 let further = kinds.further.iter();
                 SCORE_METRICS.iter().chain(further).copied().collect()
             };
-            let rescored =
-                crate::metrics::score_aggregate_block(predictions, targets, &metrics, binary)?;
+            let rescored = crate::metrics::score_aggregate_block(
+                predictions,
+                targets,
+                &metrics,
+                binary,
+                average.classification_probabilities.as_ref(),
+            )?;
             if !training_metric_maps_match(&rescored, report, kinds) {
                 return contract_error(
                     "training outcome OOF average values disagree with selected score report",

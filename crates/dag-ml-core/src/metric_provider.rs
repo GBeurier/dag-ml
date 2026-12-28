@@ -514,9 +514,10 @@ pub fn builtin_metric_registry() -> Result<MetricProviderRegistry> {
 pub(crate) fn evaluate_builtin_metric(
     metric: RegressionMetricKind,
     task: &MetricEvaluationTask,
+    classes: &[f64],
 ) -> Result<Option<(f64, Vec<MetricEvaluationValue>)>> {
     task.validate_fields()?;
-    let values = BuiltinMetricProvider { metric }.evaluate_values(task)?;
+    let values = BuiltinMetricProvider { metric }.evaluate_values(task, classes)?;
     if !metric.is_always_scored() && values.iter().any(|value| !value.value.is_finite()) {
         return Ok(None);
     }
@@ -530,7 +531,11 @@ struct BuiltinMetricProvider {
 }
 
 impl BuiltinMetricProvider {
-    fn evaluate_values(&self, task: &MetricEvaluationTask) -> Result<Vec<MetricEvaluationValue>> {
+    fn evaluate_values(
+        &self,
+        task: &MetricEvaluationTask,
+        classes: &[f64],
+    ) -> Result<Vec<MetricEvaluationValue>> {
         let expected_id = format!("dagml.metric.{}@1", self.metric.name());
         if task.metric.spec.metric_id != expected_id {
             return result_error(format!(
@@ -545,27 +550,32 @@ impl BuiltinMetricProvider {
             .map(Vec::as_slice)
             .collect::<Vec<_>>();
         let targets = task.targets.iter().map(Vec::as_slice).collect::<Vec<_>>();
-        let values =
-            compute_metric_per_target(self.metric, task.output_ids.len(), &predictions, &targets)
-                .into_iter()
-                .zip(&task.output_ids)
-                .map(|(value, output_id)| MetricEvaluationValue {
-                    unit_id: None,
-                    output_id: Some(output_id.clone()),
-                    value,
-                })
-                .collect();
+        let values = compute_metric_per_target(
+            self.metric,
+            task.output_ids.len(),
+            &predictions,
+            &targets,
+            classes,
+        )
+        .into_iter()
+        .zip(&task.output_ids)
+        .map(|(value, output_id)| MetricEvaluationValue {
+            unit_id: None,
+            output_id: Some(output_id.clone()),
+            value,
+        })
+        .collect();
         Ok(values)
     }
 
     fn evaluate_validated(&self, task: ValidatedMetricTask<'_>) -> Result<MetricEvaluationResult> {
-        MetricEvaluationResult::for_validated_task(task, self.evaluate_values(task.task)?)
+        MetricEvaluationResult::for_validated_task(task, self.evaluate_values(task.task, &[])?)
     }
 }
 
 impl MetricProvider for BuiltinMetricProvider {
     fn evaluate(&self, task: &MetricEvaluationTask) -> Result<MetricEvaluationResult> {
-        MetricEvaluationResult::for_task(task, self.evaluate_values(task)?)
+        MetricEvaluationResult::for_task(task, self.evaluate_values(task, &[])?)
     }
 }
 

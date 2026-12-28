@@ -37,7 +37,7 @@ impl ScoredRows<'_> {
                 .map(|cell| (self.truth[cell], self.predicted[cell]))
                 .unzip();
             let scores = match self.class_labels {
-                Some(labels) => class_scores(&truth, &predicted, labels.len() > 2),
+                Some(labels) => class_scores(&truth, &predicted, labels),
                 None => regression_scores(&truth, &predicted),
             };
             for (name, score) in scores {
@@ -153,10 +153,9 @@ struct ClassCount {
     predicted: f64,
 }
 
-/// The scores of one target of classes. The classes are those of the truth and of the
-/// predictions. Two of them have one specificity, that of the first; `multiclass` tells that the
-/// target has more, and then the specificity is the mean over the classes.
-pub(super) fn class_scores(truth: &[f64], predicted: &[f64], multiclass: bool) -> Scores {
+/// Scores use the observed and predicted classes. For specificity the model's
+/// class order also says which class is negative, or whether to use the mean.
+pub(super) fn class_scores(truth: &[f64], predicted: &[f64], labels: &[f64]) -> Scores {
     let mut classes = BTreeMap::<i64, ClassCount>::new();
     for (truth, predicted) in truth.iter().zip(predicted) {
         let (truth, predicted) = (truth.round() as i64, predicted.round() as i64);
@@ -194,10 +193,9 @@ pub(super) fn class_scores(truth: &[f64], predicted: &[f64], multiclass: bool) -
     let chance = products(|class| class.support, |class| class.predicted);
     let spread = |of: fn(&ClassCount) -> f64| count * count - products(of, of);
     let spread = (spread(|class| class.support) * spread(|class| class.predicted)).sqrt();
-    let mut of_two = classes.values();
-    let specificity = match (of_two.next(), of_two.next(), of_two.next()) {
-        // The rows of the first class that keep their class.
-        (Some(first), Some(_), None) if !multiclass => recall(first),
+    let specificity = match labels {
+        [first, _] => classes.get(&(first.round() as i64)).map_or(0., recall),
+        [] | [_] if classes.len() == 2 => recall(classes.first_key_value().unwrap().1),
         _ => mean(&specificity),
     };
     Scores::from([
@@ -285,10 +283,22 @@ mod tests {
     }
 
     #[test]
+    fn specificity_follows_the_declared_negative_class() {
+        let mut stored = rows(&[10., 10.], &[10., 10.], 1);
+        stored.class_labels = Some(&[10., 2.]);
+        assert_eq!(stored.further_scores()["specificity"], 1.);
+        stored.class_labels = Some(&[2., 10.]);
+        assert_eq!(stored.further_scores()["specificity"], 0.);
+    }
+
+    #[test]
     fn a_declared_third_class_makes_the_specificity_a_mean() {
         // Class 0 keeps 1 of its 2 rows. Class 1 keeps both of its rows.
         let (truth, predicted) = ([0.0, 0.0, 1.0, 1.0], [0.0, 1.0, 1.0, 1.0]);
-        assert_eq!(class_scores(&truth, &predicted, false)["specificity"], 0.5);
-        assert_eq!(class_scores(&truth, &predicted, true)["specificity"], 0.75);
+        assert_eq!(class_scores(&truth, &predicted, &[])["specificity"], 0.5);
+        assert_eq!(
+            class_scores(&truth, &predicted, &[0., 1., 2.])["specificity"],
+            0.75
+        );
     }
 }

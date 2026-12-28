@@ -2,6 +2,7 @@
 
 ## [0.13.0] - Unreleased
 
+- Binary specificity keeps the declared negative class across folds. Validation accepts a mix of one and two probability columns and aligns partial class lists in any fold order.
 - `array_diagnostics` scores aligned arrays and validation folds with the supplied scalar procedures.
 - Ordered templates refuse opaque objects in a mixed choice before sampling.
 - A generator in `model_params` now gives an example of how to write the choice in the parameters of the step.

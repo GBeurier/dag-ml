@@ -81,10 +81,10 @@ fn classify(
     predicted: &[Vec<Value>],
     kind: &str,
     names: &[Label],
-    multiclass: bool,
-    decisions_only: bool,
+    request: &Value,
     run: &Procedure,
 ) -> Result<Report, String> {
+    let decisions_only = request["decisions_only"] == true;
     let observed = truth.iter().map(label).collect::<Result<Vec<_>, _>>()?;
     let mut guesses = Vec::new();
     if kind == "labels" {
@@ -163,10 +163,23 @@ fn classify(
         }
         _ => return Err(format!("Unsupported prediction kind: {kind}")),
     };
-    let multiple = multiclass || names.len() > 2 || (kind != "labels" && codes.len() > 2);
+    let multiple = request["multiclass"] == true
+        || request["task"] == "multiclass_classification"
+        || names.len() > 2
+        || (kind != "labels" && codes.len() > 2);
+    let mut labels = run("labels", &truth, &decisions)?;
+    // The procedure leaves binary specificity undefined for a single class.
+    // It is all true negatives for column zero, otherwise there are no negatives.
+    if names.len() == 2 {
+        if let Some(binary) = labels.get_mut("specificity_binary").filter(|v| v.is_nan()) {
+            *binary = if truth[0] == 0. { 1. } else { 0. };
+        }
+    }
+    if request["include_scalars"] == true {
+        scores.extend(labels.clone());
+    }
     let mut report =
-        project_classification_diagnostics(run("labels", &truth, &decisions)?, multiple)
-            .map_err(|e| e.to_string())?;
+        project_classification_diagnostics(labels, multiple).map_err(|e| e.to_string())?;
     report.extend(scores);
     Ok(report)
 }
@@ -215,10 +228,18 @@ fn report(
             };
             reports.push(run("regression", &column(truth)?, &column(predicted)?)?);
         }
-        return reduce_regression_diagnostics(&reports, truth.len(), request["metric"].as_str())
-            .map_err(|e| e.to_string());
+        let mut scores =
+            reduce_regression_diagnostics(&reports, truth.len(), request["metric"].as_str())
+                .map_err(|e| e.to_string())?;
+        if request["include_scalars"] == true && width == 1 {
+            // The procedure also reports other conventions for spread. Only R²
+            // needs the sample-count rule of the reduction.
+            let mut scalars = reports.pop().unwrap();
+            scalars.remove("r2");
+            scores.extend(scalars);
+        }
+        return Ok(scores);
     }
-    let multiple = request["multiclass"] == true || request["task"] == "multiclass_classification";
     if (kind == "labels" && width != predicted[0].len()) || (kind != "labels" && width != 1) {
         return Err("Expected one class label per row".into());
     }
@@ -235,15 +256,7 @@ fn report(
                 .collect::<Vec<_>>();
             &column
         };
-        for (key, value) in classify(
-            &observed,
-            points,
-            kind,
-            names,
-            multiple,
-            request["decisions_only"] == true,
-            run,
-        )? {
+        for (key, value) in classify(&observed, points, kind, names, request, run)? {
             scores.entry(key).or_default().push(value);
         }
     }
@@ -255,6 +268,7 @@ fn report(
 
 /// Score paired arrays, or pool validation rows by label. The procedure receives the prediction
 /// kind, the observed column and the row-major predictions. Undefined scores keep their IEEE names.
+/// For a single target, `include_scalars` keeps the procedure's own measures alongside the report.
 pub fn array_diagnostics(request: &Value, run: &Procedure) -> Result<Value, String> {
     let task = request["task"].as_str().ok_or("Expected a task")?;
     if !matches!(
@@ -306,17 +320,16 @@ pub fn array_diagnostics(request: &Value, run: &Procedure) -> Result<Value, Stri
         .iter()
         .map(|f| vocabulary(&f["class_labels"]))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut labels = Vec::new();
-    if declared.iter().all(|l| !l.is_empty()) {
-        for name in declared.iter().flatten() {
-            if !labels.contains(name) {
-                labels.push(name.clone());
-            }
+    let mut labels = if declared.iter().all(|l| !l.is_empty()) {
+        let union = declared.iter().flatten().cloned().collect::<BTreeSet<_>>();
+        super::common_order(declared.iter().map(Vec::as_slice), union.len())
+            .map_or_else(|| union.into_iter().collect(), <[_]>::to_vec)
+    } else {
+        if probabilities && declared.iter().any(|l| !l.is_empty()) {
+            return Err("Probability folds must all supply class_labels or none".into());
         }
-    } else if probabilities && declared.iter().any(|l| !l.is_empty()) {
-        return Err("Probability folds must all supply class_labels or none".into());
-    }
-    let align = probabilities && declared.iter().any(|l| *l != labels);
+        Vec::new()
+    };
     let mut truth = Vec::new();
     let mut predicted = Vec::new();
     for (fold, names) in folds.iter().zip(declared) {
@@ -341,15 +354,17 @@ pub fn array_diagnostics(request: &Value, run: &Procedure) -> Result<Value, Stri
                 );
             }
         }
-        if align {
+        if probabilities && points[0].len() == 1 && (names.is_empty() || names.len() == 2) {
+            for row in &mut points {
+                row.insert(0, json!(1. - real(&row[0])?));
+            }
+        }
+        if probabilities && names != labels {
             let columns: Vec<_> = names
                 .iter()
                 .map(|l| labels.iter().position(|v| v == l).unwrap())
                 .collect();
             for row in &mut points {
-                if names.len() == 2 && row.len() == 1 {
-                    row.insert(0, json!(1. - real(&row[0])?));
-                }
                 if row.len() != names.len() {
                     return Err(
                         "Probability columns must match the unique class_labels of their fold"
@@ -417,6 +432,34 @@ mod tests {
     fn target_means_keep_pairwise_order() {
         let values = [1., 1e-16, 1e-16, 1e-16, 1e-16, 1e-16, 1e-16, 1e-16];
         assert_eq!(target_sum(&values), 1.0000000000000007);
+    }
+
+    #[test]
+    fn folds_use_the_complete_class_order() {
+        let partial = json!({"truth":[0,1],"predicted":[1,1],"class_labels":[1]});
+        let full = json!({"truth":[1],"predicted":[1],"class_labels":[0,1]});
+        for folds in [[&partial, &full], [&full, &partial]] {
+            let request = json!({"task":"classification","metric":"specificity","folds":folds});
+            let error = array_diagnostics(&request, &|_, _, decisions| {
+                assert_eq!(decisions, [1., 1., 1.]);
+                Err("checked".into())
+            })
+            .unwrap_err();
+            assert_eq!(error, "checked");
+        }
+    }
+
+    #[test]
+    fn folds_pool_one_and_two_binary_columns() {
+        let request = json!({"task":"classification","metric":"roc_auc","folds":[
+            {"truth":["a"],"probabilities":[0.3],"class_labels":["a","b"]},
+            {"truth":["b"],"probabilities":[[0.1,0.9]],"class_labels":["a","b"]}]});
+        let error = array_diagnostics(&request, &|_, _, values| {
+            assert_eq!(values, [0.7, 0.3, 0.1, 0.9]);
+            Err("checked".into())
+        })
+        .unwrap_err();
+        assert_eq!(error, "checked");
     }
 
     #[test]
