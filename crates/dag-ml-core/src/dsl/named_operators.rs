@@ -64,8 +64,8 @@ const GENERATORS: [&str; 9] = [
     "_requires_",
     "_exclude_",
 ];
-/// Free data, names, and the parameters of an operator.
-const CLOSED: [&str; 3] = ["params", "metadata", "name"];
+/// Free data, names, operator parameters and a renderer that runs only when drawing.
+const CLOSED: [&str; 4] = ["params", "metadata", "name", "renderer"];
 /// The step whose object has one operator for each name, beside a branch.
 const NAMED: [&str; 3] = ["branch", "tag", "concat_transform"];
 
@@ -141,6 +141,7 @@ mod tests {
                 {"class": "OP", "params": {"kind": "TEXT", "model": "TEXT"}},
                 {"split": "OP", "group_by": ["TEXT"], "split_params": {"by": "TEXT"}},
                 {"y_processing": ["OP", {"class": "OP"}]},
+                {"chart_2d": {"renderer": {"class": "TEXT", "params": {}}}},
                 {"tag": {"TEXT": "OP"}},
                 {"exclude": {"filters": ["OP"], "mode": "TEXT"}},
                 {"sample_augmentation": {"transformers": ["OP"], "balance": "TEXT"}},

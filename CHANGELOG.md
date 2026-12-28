@@ -2,6 +2,14 @@
 
 ## [0.13.0] - Unreleased
 
+- A `split` step can have a `name`, as every other step. It was given to the splitter as a parameter.
+- A search skips fixed `passthrough` steps before it resolves the names of the parameters.
+- A recipe step containing only `folds` now gives the same split as `{"split": {"folds": [...]}}` in every language.
+- Binary specificity keeps the declared negative class across folds. Validation accepts a mix of one and two probability columns and aligns partial class lists in any fold order.
+- `array_diagnostics` scores aligned arrays and validation folds with the supplied scalar procedures.
+- Ordered templates refuse opaque objects in a mixed choice before sampling.
+- A generator in `model_params` now gives an example of how to write the choice in the parameters of the step.
+- A chart step can name the host operator that draws it with `renderer`.
 - `NativePredictionRow` has `scored_rows`, the fingerprint of the samples and their true values in a view without arrays.
 - A merge that chooses sources leaves out the steps before it on the other sources: nothing reads them. A recipe then needs
   only the rows of the chosen sources.

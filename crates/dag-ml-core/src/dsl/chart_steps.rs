@@ -41,6 +41,40 @@ const BY_COLUMN: &str = "fold_";
 const INCLUDE: &str = "include_excluded";
 const HIGHLIGHT: &str = "highlight_excluded";
 
+/// A renderer by name, or an operator with the object of its host.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(
+    untagged,
+    deny_unknown_fields,
+    expecting = "the name of a renderer or a host operator"
+)]
+pub enum DslChartRenderer {
+    Name(#[serde(deserialize_with = "renderer_name")] String),
+    Operator {
+        #[serde(deserialize_with = "renderer_name")]
+        class: String,
+        params: BTreeMap<String, serde_json::Value>,
+    },
+}
+
+fn renderer_name<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<String, D::Error> {
+    let name = String::deserialize(input)?;
+    if name.trim().is_empty() {
+        return Err(serde::de::Error::custom("empty renderer name"));
+    }
+    Ok(name)
+}
+
+impl DslChartRenderer {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Name(name) | Self::Operator { class: name, .. } => name,
+        }
+    }
+}
+
 /// What one chart step draws.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct DslChartStep {
@@ -48,6 +82,9 @@ pub struct DslChartStep {
     pub keyword: String,
     /// The name of the chart, such as `spectra`.
     pub chart: &'static str,
+    /// The host draws the chart only when asked for a picture.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub renderer: Option<DslChartRenderer>,
     /// The metadata column that gives the colours.
     pub column: Option<String>,
     /// Shows the rows that the `exclude` steps before it removed.
@@ -144,8 +181,16 @@ impl DslTrainingRecipe {
                 SPECTRA | TARGETS => &[INCLUDE, HIGHLIGHT],
                 _ => &[],
             };
+            let mut renderer = None;
             let mut asked = [false; 2];
             for (name, value) in options.as_object().into_iter().flatten() {
+                if name == "renderer" {
+                    renderer = Some(
+                        DslChartRenderer::deserialize(value)
+                            .map_err(|_| refuse("give `renderer` the name of a host operator"))?,
+                    );
+                    continue;
+                }
                 let place = allowed.iter().position(|option| option == name);
                 let (Some(place), Some(value)) = (place, value.as_bool()) else {
                     return Err(refuse(&format!(
@@ -170,6 +215,7 @@ impl DslTrainingRecipe {
             charts.push(DslChartStep {
                 keyword: keyword.into(),
                 chart,
+                renderer,
                 column: column.map(String::from),
                 include_excluded,
                 highlight_excluded,

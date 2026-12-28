@@ -1418,11 +1418,12 @@ fn a_host_reads_the_exclude_steps_before_the_models() {
 #[test]
 fn the_charts_of_a_recipe_leave_its_training() {
     let steps = json!([
-        "chart_2d", {"fold_site": null}, {"split": {"class": "toy:folds"}}, "fold_chart",
+        {"chart_2d": {"renderer": "toy:draw"}}, {"fold_site": null}, {"split": {"class": "toy:folds"}}, "fold_chart",
         "toy:scale", {"y_chart": {}}, {"model": "toy:ridge"}
     ]);
     let written = recipe(&steps.to_string(), r#""seed":null"#);
     let charts = written.charts().unwrap();
+    assert_eq!(charts[0].renderer.as_ref().unwrap().name(), "toy:draw");
     let shown = charts.iter().map(|chart| {
         let column = chart.column.as_deref();
         (chart.keyword.as_str(), chart.chart, column)
@@ -1444,6 +1445,7 @@ fn the_charts_of_a_recipe_leave_its_training() {
             json!(["fold", "spectra_chart"]),
             "there is no chart of this name",
         ),
+        (json!([{"chart_2d": {"renderer": ""}}]), "renderer"),
         (
             json!([{"chart_2d": {"max_rows": 3}}]),
             "no option `max_rows`",
@@ -3486,6 +3488,10 @@ fn a_merge_of_features_reads_the_branches_that_it_names() {
             .count()
     };
     let branch = json!({"branch": [["toy:scale"], ["toy:scale", "toy:scale"], ["toy:scale"]]});
+    let alone = json!(["toy:scale", {"merge": "features"}, ridge(1)]);
+    assert!(compile_sites(&alone.to_string(), &facts()).is_err());
+    let invalid = json!([branch, {"merge": {"features": [0, 5]}}, ridge(1)]);
+    assert!(compile_sites(&invalid.to_string(), &facts()).is_err());
     for (named, kept) in [(json!([0, 1]), 3), (json!([2]), 1), (json!("all"), 4)] {
         let merge = json!({"merge": {"features": named}});
         let request = compiled(json!([branch, merge, ridge(1)]));
@@ -3498,6 +3504,16 @@ fn a_merge_of_features_reads_the_branches_that_it_names() {
             &run.oof(0),
             &train(compiled(json!(["toy:scale", ridge(1)])), &facts()).oof(0),
         );
+    }
+    let merge = json!({"merge": "features"});
+    let both = train(
+        compiled(json!([branch, merge, ridge(0), ridge(1)])),
+        &facts(),
+    );
+    assert_eq!(both.variants().len(), 2);
+    for column in 0..2 {
+        let one = train(compiled(json!([branch, merge, ridge(column)])), &facts());
+        assert_same_oof(&both.oof(column), &one.oof(0));
     }
     // The model of the first branch is not read: the branch gives the features that enter it.
     let branch = json!({"branch": [[ridge(0)], ["toy:scale", ridge(1)]]});
@@ -8191,6 +8207,16 @@ fn a_search_in_each_fold_that_cannot_run_is_refused_before_any_fit() {
         );
         assert!(error.to_string().contains(words), "{dsl}\n{error}\n{words}");
     };
+    for params in [
+        json!({"alpha": {"_range_": [1, 2]}}),
+        json!({"alpha": {"_or_": [1, 2]}}),
+        json!({"_grid_": {"alpha": [1, 2]}}),
+    ] {
+        let options = json!({"model_params": params});
+        let dsl = scaled_ridge(&format!(r#""finetune_params": {options}"#));
+        refused(&dsl, &three_folds(), "in the parameters of the step");
+        refused(&dsl, &three_folds(), r#""params": {"alpha": "#);
+    }
     let space = r#""model_params": {"alpha": [0.1, 2.0]}"#;
     for (options, words) in [
         (

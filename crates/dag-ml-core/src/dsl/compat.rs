@@ -2097,7 +2097,13 @@ impl CompatDslLowerer {
         let siblings = object.iter().filter(|(key, _)| {
             !matches!(
                 key.as_str(),
-                "split" | "id" | "controller_id" | "leakage_policy" | "fold_set" | "params"
+                "split"
+                    | "id"
+                    | "name"
+                    | "controller_id"
+                    | "leakage_policy"
+                    | "fold_set"
+                    | "params"
             )
         });
         for (key, value) in siblings
