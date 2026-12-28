@@ -690,7 +690,7 @@ pub fn score_regression_prediction_block(
     targets: &RegressionTargetBlock,
     metrics: &[RegressionMetricKind],
 ) -> Result<RegressionMetricReport> {
-    score_sample_block(predictions, targets, metrics, false)
+    score_sample_block(predictions, targets, metrics, false, None)
 }
 
 pub(crate) fn score_sample_block(
@@ -698,6 +698,7 @@ pub(crate) fn score_sample_block(
     targets: &RegressionTargetBlock,
     metrics: &[RegressionMetricKind],
     binary_targets: bool,
+    probabilities: Option<&ClassificationProbabilityBlock>,
 ) -> Result<RegressionMetricReport> {
     let width = validate_sample_prediction_block(predictions)?;
     let prediction_units = predictions
@@ -706,8 +707,9 @@ pub(crate) fn score_sample_block(
         .cloned()
         .map(PredictionUnitId::Sample)
         .collect::<Vec<_>>();
-    score_regression_rows(
+    let mut report = score_regression_rows(
         PredictionRows {
+            classes: probabilities.map_or(&[], |p| p.class_labels.as_slice()),
             level: PredictionLevel::Sample,
             unit_ids: &prediction_units,
             values: &predictions.values,
@@ -724,7 +726,11 @@ pub(crate) fn score_sample_block(
         targets,
         metrics,
         binary_targets,
-    )
+    )?;
+    if let Some(probabilities) = probabilities {
+        add_probability_scores(&mut report, probabilities, targets, metrics);
+    }
+    Ok(report)
 }
 
 /// Score the emitted numeric feature as usual, but use an attested complete
@@ -758,9 +764,7 @@ pub fn score_prediction_with_class_probabilities(
                 "hard decisions must belong to the attested class axis".to_string(),
             ));
         }
-        let mut report = score_regression_prediction_block(predictions, targets, metrics)?;
-        add_probability_scores(&mut report, probabilities, targets, metrics);
-        return Ok(report);
+        return score_sample_block(predictions, targets, metrics, false, Some(probabilities));
     }
     let by_sample = probabilities
         .sample_ids
@@ -785,13 +789,17 @@ pub fn score_prediction_with_class_probabilities(
         .copied()
         .filter(|metric| !metric.is_regression())
         .collect::<Vec<_>>();
-    let class_report =
-        score_regression_prediction_block(&label_block, targets, &classification_metrics)?;
+    let class_report = score_sample_block(
+        &label_block,
+        targets,
+        &classification_metrics,
+        false,
+        Some(probabilities),
+    )?;
     let mut report = score_regression_prediction_block(predictions, targets, metrics)?;
     for (metric, value) in class_report.metrics {
         report.metrics.insert(metric, value);
     }
-    add_probability_scores(&mut report, probabilities, targets, metrics);
     Ok(report)
 }
 
@@ -834,7 +842,13 @@ pub(crate) fn score_average_block(
     binary_targets: bool,
 ) -> Result<RegressionMetricReport> {
     let (predictions, targets) = (&average.predictions, &average.y_true);
-    let mut report = score_aggregate_block(predictions, targets, metrics, binary_targets)?;
+    let mut report = score_aggregate_block(
+        predictions,
+        targets,
+        metrics,
+        binary_targets,
+        average.classification_probabilities.as_ref(),
+    )?;
     if let Some(probabilities) = &average.classification_probabilities {
         add_probability_scores(&mut report, probabilities, targets, metrics);
     }
@@ -846,7 +860,7 @@ pub fn score_regression_aggregated_block(
     targets: &RegressionTargetBlock,
     metrics: &[RegressionMetricKind],
 ) -> Result<RegressionMetricReport> {
-    score_aggregate_block(predictions, targets, metrics, false)
+    score_aggregate_block(predictions, targets, metrics, false, None)
 }
 
 pub(crate) fn score_aggregate_block(
@@ -854,10 +868,12 @@ pub(crate) fn score_aggregate_block(
     targets: &RegressionTargetBlock,
     metrics: &[RegressionMetricKind],
     binary_targets: bool,
+    probabilities: Option<&ClassificationProbabilityBlock>,
 ) -> Result<RegressionMetricReport> {
     let width = predictions.validate_shape()?;
     score_regression_rows(
         PredictionRows {
+            classes: probabilities.map_or(&[], |p| p.class_labels.as_slice()),
             level: predictions.level,
             unit_ids: &predictions.unit_ids,
             values: &predictions.values,
@@ -1113,6 +1129,7 @@ struct PredictionReportOrigin {
 
 #[derive(Clone, Debug)]
 struct PredictionRows<'a> {
+    classes: &'a [f64],
     level: PredictionLevel,
     unit_ids: &'a [PredictionUnitId],
     values: &'a [Vec<f64>],
@@ -1278,7 +1295,9 @@ fn score_regression_rows(
             group_ids: None,
             task_fingerprint: String::new(),
         };
-        let Some((aggregate, components)) = evaluate_builtin_metric(*metric, &task)? else {
+        let Some((aggregate, components)) =
+            evaluate_builtin_metric(*metric, &task, predictions.classes)?
+        else {
             continue;
         };
         values.insert(metric.name().to_string(), aggregate);
@@ -1346,6 +1365,7 @@ pub(crate) fn score_independent_unit_block(
         }
         score_masked_regression_rows_with_grouping(
             PredictionRows {
+                classes: &[],
                 level: predictions.level,
                 unit_ids: &predictions.unit_ids,
                 values: &predictions.values,
@@ -1429,6 +1449,7 @@ fn score_masked_regression_rows_with_grouping(
         };
         let report = score_regression_rows(
             PredictionRows {
+                classes: predictions.classes,
                 level: predictions.level,
                 unit_ids: &unit_ids,
                 values: &observed_predictions,
@@ -1481,6 +1502,7 @@ pub(crate) fn compute_metric_per_target(
     width: usize,
     predictions: &[&[f64]],
     targets: &[&[f64]],
+    classes: &[f64],
 ) -> Vec<f64> {
     (0..width)
         .map(|target_idx| match metric {
@@ -1529,7 +1551,7 @@ pub(crate) fn compute_metric_per_target(
                     (column(predictions), column(targets));
                 let scores = match metric.is_regression() {
                     true => scores::regression_scores(&truth, &predicted),
-                    false => scores::class_scores(&truth, &predicted, false),
+                    false => scores::class_scores(&truth, &predicted, classes),
                 };
                 scores.get(metric.name()).copied().unwrap_or(f64::NAN)
             }
@@ -1972,7 +1994,7 @@ pub(crate) fn cross_fold_validation_reports_min_folds(
         reports.push(if let Some(probabilities) = probability_average.as_ref() {
             score_prediction_with_class_probabilities(&average, probabilities, &targets, &metrics)?
         } else {
-            score_sample_block(&average, &targets, &metrics, binary_targets)?
+            score_sample_block(&average, &targets, &metrics, binary_targets, None)?
         });
         oof_averages.push(oof_average_block(&average, &targets, probability_average));
     }
@@ -2228,11 +2250,13 @@ pub(crate) fn cross_fold_ensemble_reports(
                         .collect(),
                 });
             }
-            let mut report = score_sample_block(&average, &targets, &metrics, binary_targets)?;
-            if let Some(probabilities) = &evidence {
-                add_probability_scores(&mut report, probabilities, &targets, &metrics);
-            }
-            output.reports.push(report);
+            output.reports.push(score_sample_block(
+                &average,
+                &targets,
+                &metrics,
+                binary_targets,
+                evidence.as_ref(),
+            )?);
             output
                 .oof_averages
                 .push(oof_average_block(&average, &targets, evidence));
@@ -2272,6 +2296,16 @@ fn vote_by_target(
     }
     voted.target_names.clone_from(names);
     Ok((voted, None))
+}
+
+/// Use the complete models' class order when they agree, otherwise the sorted union.
+fn common_order<'a, T: PartialEq + 'a>(
+    folds: impl Iterator<Item = &'a [T]>,
+    width: usize,
+) -> Option<&'a [T]> {
+    let mut complete = folds.filter(|labels| labels.len() == width);
+    let first = complete.next()?;
+    complete.all(|labels| labels == first).then_some(first)
 }
 
 /// A sample that several folds predict gets the best class of its mean distribution, or the most
@@ -2455,6 +2489,15 @@ fn reduce_classification_folds(
     let evidence = if probabilities.is_empty() {
         None
     } else {
+        // Keep the vote and its tie break. Report binary probabilities in the
+        // models' order so the negative class stays the same after pooling.
+        let axes = probabilities.iter().map(|p| p.class_labels.as_slice());
+        if classes.len() == 2 && common_order(axes, 2).is_some_and(|axis| axis != classes) {
+            classes.swap(0, 1);
+            for row in &mut distributions {
+                row.swap(0, 1);
+            }
+        }
         let evidence = ClassificationProbabilityBlock {
             producer_node: average.producer_node.clone(),
             producer_port: average.producer_port.clone(),
@@ -2572,7 +2615,7 @@ mod tests {
     ) -> Vec<u64> {
         let predictions = predictions.iter().map(|row| &row[..]).collect::<Vec<_>>();
         let targets = targets.iter().map(|row| &row[..]).collect::<Vec<_>>();
-        compute_metric_per_target(kind, 2, &predictions, &targets)
+        compute_metric_per_target(kind, 2, &predictions, &targets, &[])
             .into_iter()
             .map(f64::to_bits)
             .collect()
@@ -2767,8 +2810,13 @@ mod tests {
             .map(|row| row.as_slice())
             .collect::<Vec<_>>();
         let target_rows = targets.iter().map(|row| row.as_slice()).collect::<Vec<_>>();
-        let scores =
-            compute_metric_per_target(RegressionMetricKind::F1, 1, &prediction_rows, &target_rows);
+        let scores = compute_metric_per_target(
+            RegressionMetricKind::F1,
+            1,
+            &prediction_rows,
+            &target_rows,
+            &[],
+        );
         assert_close(scores[0], 61.0 / 90.0);
         assert_eq!(
             RegressionMetricKind::F1.objective(),
@@ -4370,7 +4418,7 @@ mod tests {
             RegressionMetricKind::F1,
         ];
         let default = score_regression_prediction_block(&predictions, &targets, metrics).unwrap();
-        let report = score_sample_block(&predictions, &targets, metrics, true).unwrap();
+        let report = score_sample_block(&predictions, &targets, metrics, true, None).unwrap();
         // Each column predicts a constant, so one of its two recalls is zero.
         // The weighted F1 of each column is 3/4 of 6/7.
         assert_eq!(report.metrics, default.metrics);
@@ -4394,16 +4442,16 @@ mod tests {
         let candidate = report.into_candidate_score("candidate:binary").unwrap();
         assert_close(candidate.metrics["balanced_accuracy"], 0.5);
         predictions.values[3] = vec![1.0, 0.0];
-        let perfect = score_sample_block(&predictions, &targets, metrics, true).unwrap();
+        let perfect = score_sample_block(&predictions, &targets, metrics, true, None).unwrap();
         assert_close(perfect.metrics["balanced_accuracy"], 1.0);
         targets.target_names.swap(0, 1);
-        assert!(score_sample_block(&predictions, &targets, metrics, true).is_err());
+        assert!(score_sample_block(&predictions, &targets, metrics, true, None).is_err());
         targets.target_names.swap(0, 1);
         targets.values[0][0] = 2.0;
-        assert!(score_sample_block(&predictions, &targets, metrics, true).is_err());
+        assert!(score_sample_block(&predictions, &targets, metrics, true, None).is_err());
         targets.values[0][0] = 1.0;
         predictions.values[0][0] = 0.6;
-        assert!(score_sample_block(&predictions, &targets, metrics, true).is_err());
+        assert!(score_sample_block(&predictions, &targets, metrics, true, None).is_err());
     }
 
     #[test]
@@ -4434,7 +4482,7 @@ mod tests {
                 target_names: names.clone(),
             };
             let metrics = &[RegressionMetricKind::BalancedAccuracy];
-            score_sample_block(&predictions, &targets, metrics, true)
+            score_sample_block(&predictions, &targets, metrics, true, None)
                 .unwrap()
                 .metrics["balanced_accuracy"]
         };

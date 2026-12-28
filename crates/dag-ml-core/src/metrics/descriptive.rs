@@ -103,9 +103,9 @@ pub fn probability_class(mut values: impl ExactSizeIterator<Item = f64>) -> Resu
 }
 
 /// Name the descriptive hard-label scores. Weighted recall and balanced
-/// accuracy intentionally differ. Only a two-label union defines a single
-/// negative class. A declared multiclass task always uses one-vs-rest
-/// macro specificity, including folds with fewer observed classes.
+/// accuracy intentionally differ. A declared binary order also defines
+/// the negative class when only one class occurs. A declared multiclass
+/// task uses macro specificity even in folds with fewer observed classes.
 pub fn project_classification_diagnostics(
     mut report: BTreeMap<String, f64>,
     multiclass: bool,

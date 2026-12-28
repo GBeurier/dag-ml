@@ -851,7 +851,7 @@ pub(crate) fn apply_result_scoring(
                 if !probability_blocks.is_empty() || result.lineage.target_domain.is_some() {
                     return Err(DagMlError::RuntimeValidation("binary indicators require hard decisions without a probability or learned label axis".into()));
                 }
-                crate::metrics::score_sample_block(block, targets, &metrics, true)?
+                crate::metrics::score_sample_block(block, targets, &metrics, true, None)?
             } else if let Some(probabilities) = probability_blocks.first() {
                 score_prediction_with_class_probabilities(block, probabilities, targets, &metrics)?
             } else {
