@@ -540,6 +540,7 @@ fn an_option_beside_split_is_no_parameter_of_the_splitter() {
         parse(json!([step, {"model": "Ridge"}])).map(|spec| spec.split_invocation.unwrap().params)
     };
     let expected = split(json!({})).unwrap();
+    assert_eq!(split(json!({"name": "cut"})).unwrap(), expected);
     let shuffled = split(json!({"shuffle": true})).unwrap();
     assert_eq!(
         split(json!({"split_params": {"shuffle": true}})).unwrap(),
