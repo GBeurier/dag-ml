@@ -1035,23 +1035,25 @@ impl NestedFoldSet {
 }
 
 impl NestedCvSpec {
-    /// What the names of the folds say of the split, `of3` or `of3seed7`: two stacks can split one
-    /// outer fold in two ways. The usual two folds have the bare names.
+    /// What the names of the folds say of the split, such as `strat`, `of3` or `of3seed7`: two
+    /// stacks can split one outer fold in two ways. Two folds in order have the bare names.
     fn split_name(&self) -> String {
-        let (n_splits, shuffled) = match self {
-            Self::KFold(spec) => (spec.n_splits, spec.shuffle.then_some(spec.seed)),
+        let (kind, n_splits, seed) = match self {
+            Self::KFold(spec) => ("", spec.n_splits, spec.shuffle.then_some(spec.seed)),
             Self::StratifiedKFold(spec) => {
                 let spec = &spec.splitter;
-                (spec.n_splits, spec.shuffle.then_some(spec.seed))
+                ("strat", spec.n_splits, spec.shuffle.then_some(spec.seed))
             }
-            Self::GroupKFold(spec) => (spec.n_splits, None),
+            // Rows with groups take no other kind.
+            Self::GroupKFold(spec) => ("", spec.n_splits, None),
             Self::CapacityKFold(_) => return String::new(),
         };
-        match shuffled {
-            Some(seed) => format!("of{n_splits}seed{}", seed.unwrap_or(0)),
-            None if n_splits == 2 => String::new(),
-            None => format!("of{n_splits}"),
-        }
+        let count = match n_splits {
+            2 => String::new(),
+            _ => format!("of{n_splits}"),
+        };
+        let seed = seed.map(|seed| format!("seed{}", seed.unwrap_or(0)));
+        format!("{kind}{count}{}", seed.unwrap_or_default())
     }
 
     /// Validate the nested-CV policy's parameters independently of any outer fold.
@@ -2314,6 +2316,42 @@ mod tests {
             serde_json::from_value::<NestedCvSpec>(sv).unwrap(),
             stratified
         );
+    }
+
+    /// Two stacks that split one outer fold in two ways share no fold name.
+    #[test]
+    fn the_names_of_inner_folds_say_their_split() {
+        use serde_json::json;
+        let samples = (0..12)
+            .map(|index| sid(&format!("s{index:02}")))
+            .collect::<Vec<_>>();
+        let outer = KFoldSpec {
+            n_splits: 3,
+            shuffle: false,
+            seed: None,
+        }
+        .split("outer", &samples)
+        .unwrap();
+        let classes = samples.iter().enumerate();
+        let classes = classes.map(|(at, id)| (id.as_str(), ["A", "B"][at % 2]));
+        let strata = json!(classes.collect::<BTreeMap<_, _>>());
+        for (spec, name) in [
+            (json!({"kind": "kfold", "n_splits": 2}), "fold1"),
+            (json!({"kind": "kfold", "n_splits": 3}), "fold1of3"),
+            (
+                json!({"kind": "kfold", "n_splits": 2, "shuffle": true, "seed": 7}),
+                "fold1seed7",
+            ),
+            (
+                json!({"kind": "stratified_kfold", "n_splits": 2, "strata": strata}),
+                "fold1strat",
+            ),
+        ] {
+            let spec = serde_json::from_value::<NestedCvSpec>(spec).unwrap();
+            let nested = spec.build_nested_fold_set(&outer.folds[0], &BTreeMap::new());
+            let found = &nested.unwrap().inner_fold_set.folds[1].fold_id;
+            assert_eq!(found.as_str(), format!("fold0.inner.{name}"));
+        }
     }
 
     #[test]
