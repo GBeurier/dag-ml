@@ -76,6 +76,7 @@ pub(crate) const WRITTEN_MODEL_METADATA_KEY: &str = "written_model";
 pub struct DslTrainingRecipe {
     pub schema: String,
     /// Canonical or nirs4all-compatible DSL, with ordered generator keywords.
+    #[serde(deserialize_with = "listed_folds::read_steps")]
     pub dsl: TemplateValue,
     #[serde(default)]
     pub generation: DslGenerationOptions,
