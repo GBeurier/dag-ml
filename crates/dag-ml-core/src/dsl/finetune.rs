@@ -67,7 +67,9 @@ pub(super) const SEARCH_KEYS: [&str; 9] = [
 /// The seed of the held out rows of a search without a seed.
 const HOLDOUT_SEED: u32 = 42;
 /// The keys of an object that describes values. Another object holds parameters.
-const VALUE_KEYS: [&str; 6] = ["type", "min", "low", "choices", "values", "options"];
+const VALUE_KEYS: [&str; 7] = [
+    "type", "min", "low", "choices", "values", "options", "tuple",
+];
 
 pub(crate) fn refuse_finetune(path: &str, detail: impl Into<String>) -> DagMlError {
     refuse(path, KEY, detail)

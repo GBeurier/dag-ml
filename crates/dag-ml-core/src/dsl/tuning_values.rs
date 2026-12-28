@@ -124,6 +124,16 @@ fn read_length(value: Option<serde_json::Value>) -> std::result::Result<(u32, u3
     }
 }
 
+/// A tuple is a sequence of choices except at the position of a range.
+fn sequence(mut value: serde_json::Value) -> serde_json::Value {
+    if let Some(fields) = value.as_object_mut().filter(|fields| fields.len() == 1) {
+        if let Some(items) = fields.get_mut("tuple").filter(|items| items.is_array()) {
+            return items.take();
+        }
+    }
+    value
+}
+
 fn read_condition(fields: &mut Fields) -> std::result::Result<Option<DslTuningCondition>, String> {
     let (when, when_not) = (fields.remove("when"), fields.remove("when_not"));
     let (word, active, condition) = match (when, when_not) {
@@ -138,7 +148,7 @@ fn read_condition(fields: &mut Fields) -> std::result::Result<Option<DslTuningCo
     };
     let (parameter, choices) =
         one.ok_or_else(|| format!("`{word}` takes one parameter and its choices"))?;
-    let choices = match choices {
+    let choices = match sequence(choices) {
         serde_json::Value::Array(choices) => choices,
         choice => vec![choice],
     };
@@ -166,8 +176,16 @@ impl TryFrom<serde_json::Value> for DslTuningValues {
     type Error = String;
 
     fn try_from(value: serde_json::Value) -> std::result::Result<Self, String> {
+        // A host can distinguish a tuple from a list of choices. Only a numeric
+        // pair in a search position (including a tuple length) denotes a range.
+        let tuple = value.get("tuple").is_some();
+        let value = sequence(value);
         let mut fields = match value {
             serde_json::Value::Array(mut items) => {
+                if tuple && items.len() == 2 && items.iter().all(serde_json::Value::is_number) {
+                    let whole = items.iter().all(|v| !v.is_f64());
+                    items.insert(0, if whole { "int" } else { "float" }.into());
+                }
                 let word = items.first().and_then(serde_json::Value::as_str);
                 let numbers = items.iter().skip(1).all(serde_json::Value::is_number);
                 if matches!(items.len(), 3 | 4)
@@ -185,13 +203,13 @@ impl TryFrom<serde_json::Value> for DslTuningValues {
                          with the type `int_log` or `float_log` for a logarithmic one"
                     ));
                 } else {
-                    let typed = matches!(word, Some("categorical" | "bool")) && items.len() == 2;
-                    return Ok(match items.last_mut() {
-                        Some(serde_json::Value::Array(choices)) if typed => {
-                            std::mem::take(choices).into()
+                    if matches!(word, Some("categorical" | "bool")) && items.len() == 2 {
+                        items[1] = sequence(items[1].take());
+                        if let serde_json::Value::Array(choices) = &mut items[1] {
+                            return Ok(std::mem::take(choices).into());
                         }
-                        _ => items.into(),
-                    });
+                    }
+                    return Ok(items.into());
                 }
             }
             serde_json::Value::Object(fields) => fields,
@@ -207,7 +225,7 @@ impl TryFrom<serde_json::Value> for DslTuningValues {
         let domain = match kind.and_then(range_word) {
             Some((kind, log)) => DslTuningDomain::Range(read_range(&mut fields, kind, log)?),
             None if kind == Some("categorical") => {
-                match take(&mut fields, &["choices", "values", "options"])? {
+                match take(&mut fields, &["choices", "values", "options"])?.map(sequence) {
                     Some(serde_json::Value::Array(values)) => DslTuningDomain::Choices {
                         names: None,
                         values,
@@ -459,3 +477,35 @@ impl DslTuningValues {
 
 /// The most points of a grid.
 pub const MAX_GRID: usize = 100_000;
+
+#[test]
+fn a_pair_of_numbers_is_a_range_only_in_a_tuple() {
+    use serde_json::json;
+    let read = |value| DslTuningValues::try_from(value).unwrap();
+    assert_eq!(read(json!({"tuple":[1,6]})), read(json!(["int", 1, 6])));
+    assert_eq!(
+        read(json!({"tuple":[0.5,2]})),
+        read(json!(["float", 0.5, 2]))
+    );
+    assert_eq!(
+        read(json!({"tuple":[true,false]})),
+        read(json!([true, false]))
+    );
+    assert_eq!(
+        read(json!({"tuple":["int",1,6]})),
+        read(json!(["int", 1, 6]))
+    );
+    assert_eq!(
+        read(json!({"type":"categorical","choices":{"tuple":[1,6]}})),
+        read(json!([1, 6]))
+    );
+    assert_eq!(
+        read(json!({"tuple":["categorical",{"tuple":[1.0,6.0]}]})),
+        read(json!([1.0, 6.0]))
+    );
+    assert_eq!(read(json!([1, 6])).grid().unwrap(), [json!(1), json!(6)]);
+    let sorted = |length: serde_json::Value| {
+        read(json!({"type":"sorted_tuple","length":length,"low":0.0,"high":1.0}))
+    };
+    assert_eq!(sorted(json!({"tuple":[2,4]})), sorted(json!(["int", 2, 4])));
+}
