@@ -435,30 +435,33 @@ impl NativeResultsView {
         if !self.score_set.is_object() {
             return Err(validation("score_set must be a JSON object"));
         }
-        let expected = required_string(
-            required_object(&self.manifest, "manifest")?,
-            "score_set_hash",
-            "manifest",
-        )?;
-        let scores = canonical_json(&self.score_set).into_bytes();
-        if format!("{:x}", Sha256::digest(&scores)) != expected {
-            return Err(validation(
-                "manifest score_set_hash does not match score_set",
-            ));
-        }
         for row in &self.predictions {
             validate_prediction_row(row)?;
         }
         self.attach_independent_units()?;
-        self.encode(scores)
+        self.encoded_results()
     }
 
-    /// Encode the rows just produced by the coordinator, with their independent units attached.
-    pub fn encoded_results(&self) -> Result<[Vec<u8>; 3]> {
-        self.encode(canonical_json(&self.score_set).into_bytes())
-    }
-
-    fn encode(&self, scores: Vec<u8>) -> Result<[Vec<u8>; 3]> {
+    /// Encode the rows with their independent units attached. Sign a new run once,
+    /// or check that the scores still match the signature of an existing run.
+    pub fn encoded_results(&mut self) -> Result<[Vec<u8>; 3]> {
+        let scores = canonical_json(&self.score_set).into_bytes();
+        let hash = format!("{:x}", Sha256::digest(&scores));
+        let manifest = self
+            .manifest
+            .as_object_mut()
+            .ok_or_else(|| validation("manifest must be a JSON object"))?;
+        match manifest.get("score_set_hash") {
+            None => {
+                manifest.insert("score_set_hash".into(), Value::String(hash));
+            }
+            Some(expected) if *expected == hash => {}
+            Some(_) => {
+                return Err(validation(
+                    "manifest score_set_hash does not match score_set",
+                ))
+            }
+        }
         let masked = score_links::has_target_mask(&self.manifest);
         Ok([
             canonical_json(&self.manifest).into_bytes(),
@@ -2218,6 +2221,15 @@ mod tests {
     #[test]
     fn refuses_a_score_set_hash_mismatch() {
         let fixture = Fixture::new();
+        let mut view = read_native_results(fixture.path()).unwrap();
+        let bytes = view.to_bytes().unwrap();
+        view.manifest
+            .as_object_mut()
+            .unwrap()
+            .remove("score_set_hash");
+        assert_eq!(view.encoded_results().unwrap(), bytes);
+        view.score_set["extra"] = json!(true);
+        assert_validation(view.encoded_results(), "score_set_hash");
         fs::write(fixture.path().join("score_set.json"), r#"{"changed":true}"#)
             .expect("fixture score set should be writable");
 
