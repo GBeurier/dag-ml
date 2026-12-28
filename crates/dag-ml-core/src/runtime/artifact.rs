@@ -1166,6 +1166,11 @@ pub fn generated_sample_ids(
     origins: &[SampleId],
     mixing: Option<&[AugmentationMix]>,
 ) -> crate::Result<Vec<SampleId>> {
+    if mixing.is_some_and(|rows| rows.len() != origins.len()) {
+        return Err(DagMlError::RuntimeValidation(
+            "mixing count differs from parent count".into(),
+        ));
+    }
     let mut copies = BTreeMap::new();
     let rows = origins.iter().enumerate();
     rows.map(|(row, origin)| {

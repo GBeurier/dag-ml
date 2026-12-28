@@ -820,6 +820,20 @@ fn node_task_receipt_round_trips_and_refuses_an_unrelated_view() {
 }
 
 #[test]
+fn generated_sample_ids_require_one_mix_per_origin() {
+    let node = NodeId::new("mix").unwrap();
+    let ids = ["a", "b"].map(|id| SampleId::new(id).unwrap());
+    let mix = AugmentationMix {
+        partner: ids[1].clone(),
+        primary_weight: 0.5,
+    };
+    let rows = [mix.clone(), mix.clone(), mix];
+    for count in [1, 3] {
+        assert!(generated_sample_ids(&node, &ids, Some(&rows[..count])).is_err());
+    }
+}
+
+#[test]
 fn fit_observations_are_bound_to_the_ordered_training_view() {
     let mut task = fit_influence_validation_task(FitInfluenceTask::default());
     let ids = ["sample:a", "sample:b", "sample:c"].map(|id| SampleId::new(id).unwrap());
