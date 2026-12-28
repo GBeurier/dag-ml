@@ -31,8 +31,11 @@ fn for_each_step<'a>(
         }
         serde_json::Value::Object(fields) => {
             visit(fields);
-            let inner = fields.iter().filter(|(key, _)| {
-                !["params", "metadata", "train_params", "finetune_params"].contains(&key.as_str())
+            // A list is the steps of a branch with this name.
+            let inner = fields.iter().filter(|(key, value)| {
+                value.is_array()
+                    || !["params", "metadata", "train_params", "finetune_params"]
+                        .contains(&key.as_str())
             });
             inner.for_each(|(_, value)| for_each_step(value, visit));
         }
@@ -83,6 +86,9 @@ impl<'a> DslStepNames<'a> {
             Some(step) => wraps_a_model(&step[MODEL]),
             None => choices.into_iter().any(wraps_a_model),
         };
+        // A bare operator in a branch can be a model too.
+        let branches = steps.iter().any(|step| step.get("branch").is_some());
+        let model = model.filter(|_| !branches);
         let model = model.and_then(|step| step.get("name")?.as_str());
         Self {
             names,
@@ -349,6 +355,11 @@ mod tests {
             assert_eq!(fusion.path(path), path);
         }
         assert_eq!(ridge.path("model__alpha"), "model.alpha");
+        let branch = json!([{"branch": {"a": [{"class": "ridge"}]}}, {"name": "fusion", "model":
+            {"class": "fusion", "params": {"model": {"class": "ridge"}}}}]);
+        let branch = DslStepNames::of(&branch);
+        assert_eq!(branch.path("model__alpha"), "model.model__alpha");
+        assert_eq!(branch.path("fusion__model__alpha"), "fusion.model__alpha");
 
         // The choices of a step are models too, with or without a fusion among them.
         let inside = json!({"class": "fusion", "params": {"model": {"class": "ridge"}}});

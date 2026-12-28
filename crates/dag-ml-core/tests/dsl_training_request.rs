@@ -3365,6 +3365,24 @@ fn a_stack_reads_the_models_that_its_merge_chooses() {
     let kinds = request.graph.nodes.iter().map(|node| &node.kind);
     assert_eq!(kinds.filter(|kind| **kind == NodeKind::Model).count(), 5);
 
+    // The stack of a branch that the merge does not read, and the models that it reads.
+    let stacked = json!([step(models[1]), {"merge": "predictions"}, last]);
+    let mixed = json!([
+        {"branch": {"a": [step(models[0])], "b": stacked}},
+        {"merge": {"predictions": [{"branch": "a"}]}},
+        {"model": "toy:stack_mean"}
+    ]);
+    let request = compile(&mixed.to_string()).unwrap();
+    let told = notices(&request);
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(
+        told.iter()
+            .any(|text| text.contains("this stack is not trained")),
+        "{told:?}"
+    );
+    let kinds = request.graph.nodes.iter().map(|node| &node.kind);
+    assert_eq!(kinds.filter(|kind| **kind == NodeKind::Model).count(), 2);
+
     // More models than the branch has.
     let request = compile(&dsl(json!([{"branch": "b", "select": {"top_k": 9}}]), 0)).unwrap();
     assert!(notices(&request)[0].contains("the branch has fewer models: all are read"));
@@ -8563,6 +8581,80 @@ fn a_search_tunes_each_named_model_of_a_stack() {
         assert_close(both[column], scores(&alone)[0]);
     }
     assert_ne!(both[0], both[1]);
+    // The models of the branches can lack a name, and the key `model`.
+    let mut bare: Value = serde_json::from_str(&stack(json!({"column": 0}))).unwrap();
+    for (name, model) in [("near", 1), ("far", 0)] {
+        let step = &mut bare[0]["branch"][name][model];
+        *step = step["model"].take();
+    }
+    let space = r#""sampler":"grid","space":{"last.column":[0,1]}"#;
+    let bare = scores(&search_grid(&bare.to_string(), space, &facts()));
+    assert_eq!(bare, both);
+
+    // One search chooses between a model and a stack, each written as a list of steps.
+    let one = json!([{"name": "one", "model": {"class": "toy:ridge", "params": {"feature": 1, "alpha": 1.0}}}]);
+    let late: Value = serde_json::from_str(&stack(json!({}))).unwrap();
+    let choice = json!([{"_or_": [one, late]}]).to_string();
+    let space =
+        r#""sampler":"grid","n_trials":4,"space":{"one.alpha":[0.5,9.0],"a.alpha":[0.1,2.0]}"#;
+    let run = search_grid(&choice, space, &facts());
+    let records = &run.outcome.variant_records;
+    assert_eq!(records.len(), 4);
+    for record in records {
+        let expected = match record.params.get("one.alpha") {
+            Some(alpha) => {
+                let one = config(false, 1, alpha.as_f64().unwrap());
+                let folds = alternating();
+                let folds = folds.iter().map(|fold| vec![fold.clone()]);
+                folds
+                    .map(|fold| rmse(&expected_oof(&one, &fold)))
+                    .sum::<f64>()
+                    / 2.0
+            }
+            None => score(record.params["a.alpha"].as_f64().unwrap(), 1.0, true),
+        };
+        assert_close(record.score.unwrap(), expected);
+    }
+}
+
+/// `metadata` and `params` are fields of a step, and good names for the branch of a source.
+#[test]
+fn a_branch_with_the_name_of_a_field_is_a_branch_like_the_others() {
+    let recipe = |branch: &str, extra: &str| {
+        format!(
+            r#"[{{"branch": {{"a": ["toy:ridge"], "{branch}": [{{"name": "own", "model": {{"class": "toy:ridge", "params": {{"feature": 1, "alpha": 1.0}}}}{extra}}}]}}}}, {{"merge": "predictions"}}, {{"model": "toy:stack_mean"}}]"#
+        )
+    };
+    let space = r#""sampler":"grid","space":{"own.alpha":[0.5,9.0]}"#;
+    let inside = format!(", {}", finetune(&ALPHAS, r#""seed": 3,"#));
+    let of = |branch: &str| {
+        let whole = search_grid(&recipe(branch, ""), space, &facts());
+        let whole = whole.outcome.variant_records.iter();
+        let whole = whole.map(|one| one.score.unwrap()).collect::<Vec<_>>();
+        let dsl = recipe(branch, &inside);
+        let run = try_finetune(&dsl, &facts(), &ALPHAS, f64::INFINITY, &[], |_| {}).unwrap();
+        let folds = run.outcome.fold_searches.iter();
+        let folds = folds.map(|one| (one.fold_id.clone(), one.params.clone()));
+        (whole, folds.collect::<Vec<_>>())
+    };
+    let plain = of("b");
+    assert!(!plain.1.is_empty());
+    for branch in ["metadata", "params"] {
+        assert_eq!(of(branch), plain, "{branch}");
+    }
+
+    // Two branches in a row: each path has its model, whatever the names are.
+    let crossed = |name: &str| {
+        let dsl = format!(
+            r#"[{{"branch": {{"{name}": ["toy:scale"], "b": []}}}}, {{"branch": {{"c": [{{"model": {{"class": "toy:ridge", "params": {{"feature": 0, "alpha": 1.0}}}}}}], "d": [{{"model": {{"class": "toy:ridge", "params": {{"feature": 1, "alpha": 9.0}}}}}}]}}}}, {{"merge": "predictions"}}, {{"model": "toy:stack_mean"}}]"#
+        );
+        let request = compile(&dsl).unwrap();
+        let nodes = request.graph.nodes.iter();
+        nodes.filter(|node| node.kind == NodeKind::Model).count()
+    };
+    for name in ["a", "metadata", "mode", "selector"] {
+        assert_eq!(crossed(name), 5, "{name}");
+    }
 }
 
 #[test]

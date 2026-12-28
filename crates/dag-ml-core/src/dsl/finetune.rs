@@ -432,8 +432,9 @@ fn take_options(
                 found.push((path.to_string(), options, of_step));
             }
             for (key, value) in fields {
-                // The parameters of an operator and free text belong to others.
-                if !matches!(key.as_str(), "model" | "params" | "metadata") {
+                // The parameters of an operator and free text belong to others. A list is the
+                // steps of a branch with this name.
+                if value.is_array() || !matches!(key.as_str(), "model" | "params" | "metadata") {
                     take_options(value, &format!("{path}.{key}"), found)?;
                 }
             }

@@ -485,9 +485,9 @@ fn nested_stacking_then_residual_accepts_dependent_meta_models() {
     assert!(!upstream.base_node_ids.contains(&terminal.meta_node_id));
 }
 
-// `model:base.c` is no part of the first stack, and it reads the transform of the first stack.
+// `model:base.c` is no part of the first stack, and it reads the step on the data of the first stack.
 #[test]
-fn a_base_model_beside_a_stack_keeps_the_transform_that_both_read() {
+fn a_base_model_beside_a_stack_keeps_the_step_that_both_read() {
     let samples = ["s1", "s2", "s3", "s4", "s5", "s6"].map(|name| SampleId::new(name).unwrap());
     let spec = crate::fold::KFoldSpec {
         n_splits: 3,
@@ -544,15 +544,20 @@ fn a_base_model_beside_a_stack_keeps_the_transform_that_both_read() {
         };
         (graph.edges).push(edge((source, "pred"), ("model:top", target), contract));
     }
-    let plan = build_execution_plan("plan:beside", graph, plan.campaign, &manifests()).unwrap();
+    let mut plan = build_execution_plan("plan:beside", graph, plan.campaign, &manifests()).unwrap();
     let top = nested_stacking_campaign_plan(&plan).unwrap().unwrap();
     assert_eq!(top.meta_node_id.as_str(), "model:top");
-    assert_eq!(
-        own_base_node_ids(&plan, &top).unwrap(),
-        ["model:base.c", "transform:x"]
-            .map(|name| NodeId::new(name).unwrap())
-            .into()
-    );
+    let own = ["model:base.c", "transform:x"].map(|name| NodeId::new(name).unwrap());
+    for kind in [
+        NodeKind::Transform,
+        NodeKind::Exclude,
+        NodeKind::Tag,
+        NodeKind::FeatureJoin,
+    ] {
+        plan.node_plans.get_mut(&own[1]).unwrap().kind = kind;
+        let found = own_base_node_ids(&plan, &top).unwrap();
+        assert_eq!(found, own.clone().into());
+    }
 }
 
 #[test]

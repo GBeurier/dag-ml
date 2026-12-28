@@ -5551,6 +5551,39 @@ fn compat_named_branches_keep_option_like_names() {
 }
 
 #[test]
+fn branches_keep_the_names_that_the_user_wrote() {
+    let model = |alpha: f64| serde_json::json!([{"class": "Ridge", "params": {"alpha": alpha}}]);
+    let names = |branch: serde_json::Value, merge: serde_json::Value| {
+        let recipe = serde_json::json!([{"branch": branch}, {"merge": merge}, {"class": "Ridge"}]);
+        let spec = lower_nirs4all_compat_pipeline_dsl(&recipe)?;
+        let graph = compile_pipeline_dsl(&spec)?;
+        let models = graph
+            .nodes
+            .into_iter()
+            .filter(|n| n.kind == NodeKind::Model);
+        let named = models.filter_map(|node| {
+            let name = crate::runtime::branch_name(&node.metadata)?;
+            Some((name.to_string(), node.metadata["dsl_branch"].clone()))
+        });
+        Ok::<_, DagMlError>(named.collect::<BTreeMap<_, _>>())
+    };
+    let both = serde_json::json!({"snv+derivative": model(1.0), "snv_derivative": model(2.0)});
+    let expected = [
+        ("snv+derivative", "snv_derivative"),
+        ("snv_derivative", "snv_derivative_2"),
+    ];
+    let expected = expected.map(|(name, id)| (name.to_string(), serde_json::json!(id)));
+    let found = names(both, serde_json::json!("predictions")).unwrap();
+    assert_eq!(found, BTreeMap::from(expected));
+    // A branch inside another one has its own name.
+    let nested = serde_json::json!({
+        "vis nir": [{"branch": {"a": model(1.0), "b c": model(2.0)}}], "d": model(3.0)
+    });
+    let found = names(nested, serde_json::json!("predictions")).unwrap();
+    assert_eq!(found.keys().collect::<Vec<_>>(), ["a", "b c", "d"]);
+}
+
+#[test]
 fn compat_branch_object_refuses_misplaced_options_and_mixed_forms() {
     // An option value is not a step list: refuse it instead of dropping it or
     // lowering it as an operator alias.

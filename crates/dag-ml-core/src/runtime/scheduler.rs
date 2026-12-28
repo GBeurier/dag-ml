@@ -2946,7 +2946,7 @@ impl SequentialScheduler {
                 // outputs from this exact FoldSet, fold, phase and variant.
                 if resources.suppress_inner_cv
                     && scope.phase == Phase::FitCv
-                    && matches!(node_plan.kind, NodeKind::Transform | NodeKind::YTransform)
+                    && node_plan.kind.prepares_data()
                 {
                     let key = data_output_scope_key(node_id, &scope, &resources, plan);
                     if let Some(cached) = ctx.data_output_cache.get(&key) {

@@ -1052,13 +1052,9 @@ impl CompatDslLowerer {
         let selector = object.get("selector").cloned();
         let metadata = optional_object_field(object, "metadata")?.unwrap_or_default();
         let branches = match branch_value {
-            serde_json::Value::Array(values) => values
-                .iter()
-                .enumerate()
-                .map(|(index, value)| {
-                    self.lower_named_branch(value, index, &format!("{path}.branch[{index}]"))
-                })
-                .collect::<Result<Vec<_>>>()?,
+            serde_json::Value::Array(values) => {
+                self.lower_listed_branches(values, &format!("{path}.branch"))?
+            }
             serde_json::Value::Object(branch_object) => {
                 // Step options are read beside `branch`, never inside it, so
                 // an option-shaped value here would otherwise be lost.
@@ -1093,33 +1089,20 @@ impl CompatDslLowerer {
                             "{path}.branch mixes the `branches` list with named branch `{name}`: use one form, with an explicit `id` for each listed branch"
                         )));
                     }
-                    values
-                        .iter()
-                        .enumerate()
-                        .map(|(index, value)| {
-                            self.lower_named_branch(
-                                value,
-                                index,
-                                &format!("{path}.branch.branches[{index}]"),
-                            )
-                        })
-                        .collect::<Result<Vec<_>>>()?
+                    self.lower_listed_branches(values, &format!("{path}.branch.branches"))?
                 } else {
-                    branch_object
-                        .iter()
-                        .enumerate()
-                        .map(|(index, (key, value))| {
-                            Ok(PipelineDslBranch {
-                                id: sanitize_branch_id(key, index),
-                                selector: None,
-                                metadata: BTreeMap::new(),
-                                steps: self.lower_pipeline_fragment(
-                                    value,
-                                    &format!("{path}.branch.{key}"),
-                                )?,
-                            })
-                        })
-                        .collect::<Result<Vec<_>>>()?
+                    let mut branches = Vec::new();
+                    for (key, value) in branch_object {
+                        let (id, metadata) = named_branch(key, &branches);
+                        let at = format!("{path}.branch.{key}");
+                        branches.push(PipelineDslBranch {
+                            id,
+                            selector: None,
+                            metadata,
+                            steps: self.lower_pipeline_fragment(value, &at)?,
+                        });
+                    }
+                    branches
                 }
             }
             _ => {
@@ -1136,12 +1119,29 @@ impl CompatDslLowerer {
         })
     }
 
+    fn lower_listed_branches(
+        &mut self,
+        values: &[serde_json::Value],
+        path: &str,
+    ) -> Result<Vec<PipelineDslBranch>> {
+        let mut branches = Vec::new();
+        for (index, value) in values.iter().enumerate() {
+            branches.push(self.lower_named_branch(
+                value,
+                &branches,
+                &format!("{path}[{index}]"),
+            )?);
+        }
+        Ok(branches)
+    }
+
     fn lower_named_branch(
         &mut self,
         value: &serde_json::Value,
-        index: usize,
+        before: &[PipelineDslBranch],
         path: &str,
     ) -> Result<PipelineDslBranch> {
+        let index = before.len();
         if let Some(object) = value.as_object() {
             if object.contains_key("steps") || object.contains_key("pipeline") {
                 let body = if object.contains_key("steps") {
@@ -1155,14 +1155,14 @@ impl CompatDslLowerer {
                     path,
                     "named branch",
                 )?;
-                let id = object
-                    .get("id")
-                    .or_else(|| object.get("name"))
-                    .and_then(serde_json::Value::as_str)
-                    .map(|id| sanitize_branch_id(id, index))
-                    .unwrap_or_else(|| format!("branch_{index}"));
+                let name = object.get("id").or_else(|| object.get("name"));
+                let name = name.and_then(serde_json::Value::as_str);
+                let place = format!("branch_{index}");
+                let (id, written) = named_branch(name.unwrap_or(&place), before);
                 let selector = object.get("selector").cloned();
-                let metadata = optional_object_field(object, "metadata")?.unwrap_or_default();
+                let mut metadata: BTreeMap<_, _> =
+                    optional_object_field(object, "metadata")?.unwrap_or_default();
+                metadata.extend(written);
                 let steps_value = object
                     .get("steps")
                     .or_else(|| object.get("pipeline"))

@@ -349,7 +349,8 @@ impl<'a> StackLowering<'a> {
         }
         let models = self.models.iter().map(|model| &model.id);
         let models = models.chain(&self.tables).chain(&self.mean);
-        let trained = models.filter(|id| !self.left_out.contains_key(id));
+        let left_out = self.all_left_out();
+        let trained = models.filter(|id| !left_out.contains_key(id));
         let read = |id: &NodeId| self.sources.get(id).cloned().unwrap_or_default();
         let trained = trained.map(|id| (id.clone(), read(id))).collect();
         Some((
@@ -362,7 +363,30 @@ impl<'a> StackLowering<'a> {
 
     /// What the user must know about an unusual but valid choice.
     pub(super) fn notices(&self) -> impl Iterator<Item = String> + '_ {
-        self.left_out.values().chain(&self.told).cloned()
+        let left_out = self.all_left_out().into_values();
+        left_out.chain(self.told.iter().cloned())
+    }
+
+    /// The models that no merge chooses, and those that only such a stack reads.
+    fn all_left_out(&self) -> BTreeMap<&NodeId, String> {
+        let own = self.left_out.iter();
+        let mut left_out = own.map(|(id, told)| (id, told.clone())).collect();
+        if self.left_out.is_empty() {
+            return left_out;
+        }
+        for model in self.models.iter().rev() {
+            let readers = self.sources.iter();
+            let mut readers = readers.filter(|(_, read)| read.contains(&model.id));
+            let Some((first, _)) = readers.next() else {
+                continue;
+            };
+            let rest = readers.all(|(id, _)| left_out.contains_key(id));
+            if rest && left_out.contains_key(first) {
+                let told = format!("only `{first}` reads `{}`, and this stack is not trained, so this model is not trained", model.name);
+                left_out.entry(&model.id).or_insert(told);
+            }
+        }
+        left_out
     }
 
     fn unread(&self) -> impl Iterator<Item = &StackModel<'a>> {

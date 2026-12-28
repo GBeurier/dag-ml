@@ -2,6 +2,14 @@
 
 ## [0.13.0] - Unreleased
 
+- One `tuning` searches a choice between a model and a stack. The named last model of a stack has its parameters in the space
+  also when the models of the branches are written without a name.
+- `exclude`, `tag`, `concat_transform` or a join of columns can come before branches that end in their own stack. The run stopped
+  with "duplicate lineage record id".
+- RESULT-CHANGES Two branch steps in a row are crossed whatever their names. With a branch called `metadata`, `mode` or `selector`
+  the second step was read in another way, without a message. A search in such a branch works too.
+- A model that only an untrained stack reads is left out with it, and a notice says so.
+- Results keep the name of a branch as written, such as `snv+derivative`. Two branches whose names give the same id stay apart.
 - Generating sample IDs now refuses a mixing table with fewer or more rows than its parents.
 
 - Exporting a fitted predictor and opening its training evidence reuse the verified outcome and package.

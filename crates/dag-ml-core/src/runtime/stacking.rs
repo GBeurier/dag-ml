@@ -1162,12 +1162,8 @@ pub(crate) fn own_base_node_ids(
     dependent.extend(tails.into_iter().flat_map(|tail| tail.steps));
     let mut own = (nested.base_node_ids.difference(&dependent).cloned()).collect::<BTreeSet<_>>();
     let shared = dependency_closure(plan, &own);
-    own.extend(shared.into_iter().filter(|node_id| {
-        matches!(
-            plan.node_plans[node_id].kind,
-            NodeKind::Transform | NodeKind::YTransform
-        )
-    }));
+    let prepares = |node_id: &NodeId| plan.node_plans[node_id].kind.prepares_data();
+    own.extend(shared.into_iter().filter(prepares));
     Ok(own)
 }
 

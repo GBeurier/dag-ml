@@ -116,10 +116,11 @@ impl CompatDslLowerer {
                         "steps must hold the branches `{kept}` and `{flagged}`"
                     ))
                 })?;
+            let (id, metadata) = named_branch(name, &branches);
             branches.push(PipelineDslBranch {
-                id: sanitize_branch_id(name, branches.len()),
+                id,
                 selector: Some(serde_json::json!({ "tag": mark })),
-                metadata: BTreeMap::new(),
+                metadata,
                 steps: self.lower_row_chain(chain, &format!("{at}.branch.steps.{key}"), None)?,
             });
         }
@@ -299,11 +300,12 @@ impl CompatDslLowerer {
         }
         let mut branches = Vec::new();
         if let Some(chains) = branch["steps"].as_object() {
-            for (index, (name, chain)) in chains.iter().enumerate() {
+            for (name, chain) in chains {
+                let (id, metadata) = named_branch(name, &branches);
                 branches.push(PipelineDslBranch {
-                    id: sanitize_branch_id(name, index),
+                    id,
                     selector: Some(serde_json::json!({ "source": name })),
-                    metadata: BTreeMap::new(),
+                    metadata,
                     steps: self.lower_pipeline_fragment(chain, &format!("{at}.steps.{name}"))?,
                 });
             }

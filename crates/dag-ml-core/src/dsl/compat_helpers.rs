@@ -175,6 +175,8 @@ pub(crate) const COMPAT_STEP_KEYWORDS: [&str; 30] = [
 const REPETITION_STEPS: [&str; 2] = ["rep_to_sources", "rep_to_pp"];
 /// The repetition step of the recipe, in the metadata of the graph.
 pub(crate) const REPETITION_METADATA_KEY: &str = "dsl_repetition_step";
+/// The name of a branch as the user wrote it, when its id cannot hold this text.
+pub(crate) const BRANCH_NAME: &str = "dsl_branch_name";
 /// The setting for the samples that a source lacks, in the options of a merge of sources or
 /// beside `by_source`.
 pub(crate) const MISSING_SOURCES: &str = "missing_source_policy";
@@ -1263,9 +1265,10 @@ fn plain_branches(
                 .collect()
         }
         serde_json::Value::Object(bodies)
-            if !bodies.keys().any(|name| {
+            if !bodies.iter().any(|(name, body)| {
                 is_reserved_branch_name(name)
-                    || matches!(name.as_str(), "branches" | "mode" | "selector" | "metadata")
+                    || name == "branches"
+                    || !body.is_array() && matches!(name.as_str(), "mode" | "selector" | "metadata")
             }) =>
         {
             bodies
@@ -1400,8 +1403,8 @@ fn compat_merge_branch(
             .and_then(|position| usize::try_from(position).ok()),
         serde_json::Value::String(name) => bodies
             .iter()
-            .enumerate()
-            .position(|(index, body)| body.id == sanitize_branch_id(name, index)),
+            .position(|body| written_branch_name(body) == name)
+            .or_else(|| bodies.iter().position(|body| body.id == *name)),
         _ => None,
     };
     position
@@ -1775,6 +1778,26 @@ pub(crate) fn compat_branch_id(value: &serde_json::Value, kind: &str, index: usi
         .and_then(serde_json::Value::as_str)
         .map(|id| sanitize_branch_id(id, index))
         .unwrap_or_else(|| format!("{kind}{index}"))
+}
+/// A free id for the branch `name`, and the metadata that keep this name when the id is another text.
+pub(crate) fn named_branch(
+    name: &str,
+    before: &[PipelineDslBranch],
+) -> (String, BTreeMap<String, serde_json::Value>) {
+    let mut id = sanitize_branch_id(name, before.len());
+    let taken = |id: &str| before.iter().find(|branch| branch.id == id);
+    if taken(&id).is_some_and(|branch| written_branch_name(branch) != name) {
+        let mut free = (2..).map(|number| format!("{id}_{number}"));
+        id = free.find(|id| taken(id).is_none()).unwrap_or(id.clone());
+    }
+    let written = (id != name).then(|| (BRANCH_NAME.to_string(), name.into()));
+    (id, BTreeMap::from_iter(written))
+}
+/// The name of a branch as the user wrote it.
+fn written_branch_name(branch: &PipelineDslBranch) -> &str {
+    let name = branch.metadata.get(BRANCH_NAME);
+    name.and_then(serde_json::Value::as_str)
+        .unwrap_or(&branch.id)
 }
 pub(crate) fn sanitize_branch_id(input: &str, index: usize) -> String {
     if validate_branch_id(input).is_ok() {

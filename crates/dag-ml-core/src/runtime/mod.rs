@@ -1738,7 +1738,8 @@ pub fn branch_name(metadata: &BTreeMap<String, serde_json::Value>) -> Option<&st
     let choice = metadata.get("dsl_generator_choice");
     let branch = metadata.get("dsl_branch");
     let branch = branch.filter(|name| Some(*name) != choice);
-    group.or(branch.and_then(|name| name.as_str()))
+    let written = branch.and(metadata.get(crate::dsl::BRANCH_NAME));
+    group.or(written.or(branch).and_then(|name| name.as_str()))
 }
 
 /// A join of columns has no operator, and is no choice.

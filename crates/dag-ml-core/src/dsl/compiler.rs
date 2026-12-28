@@ -860,7 +860,9 @@ impl PipelineCompiler {
                     })?,
                 );
             }
-            for (key, value) in &extra_metadata {
+            // The name of an outer branch is not that of this one.
+            let outer = extra_metadata.iter().filter(|(key, _)| *key != BRANCH_NAME);
+            for (key, value) in outer {
                 branch_metadata
                     .entry(key.clone())
                     .or_insert_with(|| value.clone());
@@ -2232,6 +2234,9 @@ pub(crate) fn branch_context_metadata(
     }
     if let Some(selector) = &branch.selector {
         metadata.insert("dsl_branch_selector".to_string(), selector.clone());
+    }
+    if let Some(name) = branch.metadata.get(BRANCH_NAME) {
+        metadata.insert(BRANCH_NAME.to_string(), name.clone());
     }
     if !branch.metadata.is_empty() {
         metadata.insert(

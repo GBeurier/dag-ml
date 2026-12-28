@@ -40,6 +40,15 @@ impl NodeKind {
     pub fn is_data_refit_step(&self) -> bool {
         matches!(self, Self::Transform | Self::Exclude | Self::Augmentation)
     }
+
+    /// Whether the step only prepares data: the stacks that read it in one fold share its output.
+    pub(crate) fn prepares_data(&self) -> bool {
+        use NodeKind::{Exclude, FeatureJoin, SourceJoin, Tag, Transform, YTransform};
+        matches!(
+            self,
+            Transform | YTransform | Tag | Exclude | FeatureJoin | SourceJoin
+        )
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

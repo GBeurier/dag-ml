@@ -181,6 +181,15 @@ const N4M_PRUNERS: [&str; 5] = [
 const OPTUNA_SAMPLERS: [&str; 5] = ["auto", "grid", "tpe", "random", "cmaes"];
 const OPTUNA_PRUNERS: [&str; 4] = ["none", "median", "successive_halving", "hyperband"];
 
+/// The step that ends a recipe, without its charts. A choice can write its steps as one list.
+fn last_step(steps: &[PipelineDslStep]) -> Option<&PipelineDslStep> {
+    let mut steps = steps.iter().rev();
+    match steps.find(|step| !matches!(step, PipelineDslStep::Chart(_)))? {
+        PipelineDslStep::Sequential(list) => last_step(&list.steps),
+        step => Some(step),
+    }
+}
+
 impl DslTuningOptions {
     /// The sampler of the whole search, or of its first phase.
     pub fn sampler(&self) -> &str {
@@ -518,9 +527,8 @@ impl DslTuningOptions {
                 });
                 Ok(())
             })?;
-            use PipelineDslStep::{Chart, MergeModel, Model};
-            let mut steps = structure.steps.iter().rev();
-            let last = steps.find(|step| !matches!(step, Chart(_)));
+            use PipelineDslStep::{MergeModel, Model};
+            let last = last_step(&structure.steps);
             if models == 0 || models > 1 && !matches!(last, Some(Model(_) | MergeModel(_))) {
                 return Err(refuse(
                     "dsl",
