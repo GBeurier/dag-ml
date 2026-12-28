@@ -3586,16 +3586,13 @@ fn each_final_model_has_its_scores_and_its_rank() {
         "dsl.steps[1]: no model follows this step, so it changes no prediction and does not run";
     assert_eq!(notices(&run.request), [expected]);
     assert_eq!(run.request.graph.nodes.len(), 1);
-    for step in [
-        json!({"y_processing": "toy:scale"}),
-        json!({"exclude": "toy:tall"}),
-    ] {
-        let dsl = json!([first, step]).to_string();
-        let error = compile_sites(&dsl, &facts()).unwrap_err().to_string();
-        assert!(
-            error.contains("no model follows this step; write"),
-            "{error}"
-        );
+    for (key, operator) in [("y_processing", "toy:scale"), ("exclude", "toy:tall")] {
+        for value in [json!(operator), json!([operator])] {
+            let dsl = json!([first, {key: value}]).to_string();
+            let error = compile_sites(&dsl, &facts()).unwrap_err().to_string();
+            let message = format!("`{key}`: no model follows this step; write");
+            assert!(error.contains(&message), "{error}");
+        }
     }
 }
 
@@ -5212,6 +5209,8 @@ fn a_sample_augmentation_refuses_what_it_does_not_do() {
         )
     };
     for (steps, message) in [
+        (step(r#", "selection": "every""#), "`selection` must be `random` or `all`, got \"every\""),
+        (step(r#", "count": "2""#), "`count` must be a whole number of at least 0, got \"2\""),
         (step(r#", "selection": "rnd""#), "`selection` must be `random` or `all`, got \"rnd\""),
         (step(r#", "count": -1"#), "`count` must be a whole number of at least 0, got -1"),
         (step(r#", "count": 1.5"#), "`count` must be a whole number of at least 0, got 1.5"),
@@ -9404,5 +9403,53 @@ fn the_rules_on_a_dataset_have_one_order() {
         ),
         "ValidationRows TestSplit Transfer Groups ListedFolds SplitterGroups Task Repetitions \
          Excludes CutTarget"
+    );
+}
+
+#[test]
+fn unread_step_options_are_refused_by_name() {
+    let refused = |steps: Value, key: &str| {
+        let error = compile(&steps.to_string()).unwrap_err().to_string();
+        assert!(error.contains(&format!("`{key}`")), "{steps}: {error}");
+    };
+    let model = json!({"model": "toy:ridge"});
+    let before = |step: Value, key: &str| refused(json!([step, model]), key);
+    before(json!({"exclude": "toy:tall", "keep_oof": true}), "keep_oof");
+    before(json!({"tag": "toy:tall", "foo": 1}), "foo");
+    before(
+        json!({"feature_augmentation": ["toy:scale"], "mode": "replace"}),
+        "mode",
+    );
+    before(json!({"concat_transform": ["toy:scale"], "foo": 1}), "foo");
+    let mut noise = json!({"transformers": ["toy:noise"], "count": 1});
+    before(json!({"sample_augmentation": noise, "count": 3}), "count");
+    noise["seed"] = json!(3);
+    before(json!({"sample_augmentation": noise}), "seed");
+    before(
+        json!({"class": "toy:scale", "params": {"power": 1}, "param": {"power": 2}}),
+        "param",
+    );
+    before(
+        json!({"y_processing": "toy:scale", "exclude": "toy:tall"}),
+        "exclude",
+    );
+
+    for (key, value) in [
+        ("steps", json!(["toy:scale"])),
+        ("fit_on_all", json!(true)),
+        ("fill_value", json!(0.0)),
+    ] {
+        refused(json!([{"model": "toy:ridge", key: value}]), key);
+    }
+    let branch = json!([["toy:scale"], ["toy:scale"]]);
+    let merge = json!({"merge": "features"});
+    refused(json!([{"branch": branch, "foo": 1}, merge, model]), "foo");
+    refused(
+        json!([{"branch": branch, "parallel": true}, merge, model]),
+        "parallel",
+    );
+    refused(
+        json!([{"branch": branch}, {"merge": "features", "foo": 1}, model]),
+        "foo",
     );
 }

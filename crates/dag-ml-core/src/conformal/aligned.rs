@@ -800,6 +800,12 @@ mod tests {
         assert_eq!(metrics.mean_width, Some(2.0));
         assert_eq!(metrics.mean_interval_score, Some(f64::INFINITY));
         assert_eq!((metrics.n_missed_above, metrics.n_covered), (1, 1));
+        let row = serde_json::to_value(metrics).unwrap();
+        assert_eq!(row["mean_width"], 2.0);
+        assert_eq!(
+            row.get("mean_interval_score"),
+            Some(&serde_json::Value::Null)
+        );
 
         assert!(apply(&[], 0.5, Finite(1.0), None).unwrap().cells.is_empty());
     }
