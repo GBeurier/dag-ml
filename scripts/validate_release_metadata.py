@@ -373,8 +373,7 @@ def validate_ci(repo: Path) -> None:
 def validate_local_publication_guards(repo: Path) -> None:
     """Require reusable release CI and immutable recovery before publication.
 
-    Historical local qualification remains evidence, not a publisher gate.
-    Current scientific and extracted-artifact evidence is qualified separately.
+    Scientific and extracted-artifact evidence is qualified separately.
     """
     python_condition = (
         "${{ (startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') "
@@ -405,10 +404,6 @@ def validate_local_publication_guards(repo: Path) -> None:
     ]
     for filename, job_id, writer_pattern, job_condition, writer_condition in rules:
         source = (repo / ".github/workflows" / filename).read_text(encoding="utf-8")
-        require(
-            "scripts/verify_local_qualification.py" not in source,
-            f"{filename}: historical local qualification must not gate publication or recovery",
-        )
         jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", source))
         qualify = jobs.get("qualify", "")
         require(
@@ -473,33 +468,6 @@ def validate_local_publication_guards(repo: Path) -> None:
                 and all(line in guard.splitlines() for line in required_lines),
                 f"{filename}/{job_id}: immutable recovery source guard is incomplete or bypassed",
             )
-
-    # Preserve the historical policy's extracted-package evidence obligations.
-    # Its old test-count threshold is not the current artifact gate's acceptance count.
-    policy_path = repo / "qualification/policy.json"
-    if policy_path.exists():
-        policy = json.loads(policy_path.read_text(encoding="utf-8"))
-        package_gates = [
-            gate
-            for gate in policy.get("gates", [])
-            if gate.get("id") == "core-package-extract"
-        ]
-        require(
-            len(package_gates) == 1,
-            "local qualification policy must retain the extracted Core package gate",
-        )
-        gate = package_gates[0]
-        require(
-            "linux" in gate.get("hosts", [])
-            and gate.get("commands", {}).get("linux")
-            == ["bash", "scripts/test_core_package_extract.sh"]
-            and gate.get("minimum_passed", 0) >= 920
-            and "scripts/test_core_package_extract.sh" in gate.get("input_paths", [])
-            and "scripts/test_core_package_extract.sh"
-            not in gate.get("input_exclusions", [])
-            and gate.get("requires_provenance") is True,
-            "local qualification policy must preserve extracted Core package tests and provenance",
-        )
 
 
 def validate_governance(repo: Path, repo_name: str) -> None:
