@@ -1,3 +1,5 @@
+mod diagnostics;
+pub use diagnostics::array_diagnostics;
 mod descriptive;
 pub(crate) use descriptive::first_maximum;
 pub use descriptive::{

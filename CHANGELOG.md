@@ -2,6 +2,8 @@
 
 ## [0.13.0] - Unreleased
 
+- `array_diagnostics` scores aligned arrays and validation folds with the supplied scalar procedures.
+- Ordered templates refuse opaque objects in a mixed choice before sampling.
 - A generator in `model_params` now gives an example of how to write the choice in the parameters of the step.
 - A chart step can name the host operator that draws it with `renderer`.
 - `NativePredictionRow` has `scored_rows`, the fingerprint of the samples and their true values in a view without arrays.

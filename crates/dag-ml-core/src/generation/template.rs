@@ -510,6 +510,51 @@ const KEYWORDS: [&str; 8] = [
     "_cartesian_",
 ];
 
+/// The arguments of ordered-python-v1 for hosts with tuples and opaque objects.
+/// A tuple can stand for a sequence or a single choice. Only a constrained
+/// selection requires comparable objects. A plain choice can carry them unchanged.
+pub fn template_arguments(
+    fields: &std::collections::BTreeMap<String, (bool, bool, bool)>,
+) -> Result<std::collections::BTreeMap<&str, (&'static str, Option<bool>)>> {
+    // Each field reports a nonempty value, a sequence of lists and a tuple.
+    let constraint = |name: &str| matches!(name, "_mutex_" | "_requires_" | "_exclude_");
+    let constrained = (fields.contains_key("_or_") || fields.contains_key("_cartesian_"))
+        && fields
+            .iter()
+            .any(|(key, (present, _, _))| constraint(key) && *present);
+    let selects = fields.contains_key("_cartesian_")
+        || fields.contains_key("pick")
+        || fields.contains_key("arrange")
+        || fields.get("_or_").is_some_and(|(_, lists, _)| *lists);
+    let mut args = std::collections::BTreeMap::new();
+    for (field, (_, _, tuple)) in fields {
+        let key = field.as_str();
+        let kind = match key {
+            "_or_" | "pick" | "arrange" | "then_pick" | "then_arrange" | "_weights_" => "list",
+            name if constraint(name) => "groups",
+            "_range_" | "_log_range_" => {
+                if *tuple {
+                    let label = if key == "_range_" {
+                        "Range"
+                    } else {
+                        "Log range"
+                    };
+                    return Err(format!(
+                        "{label} specification must be an array or a mapping"
+                    ));
+                }
+                "numbers"
+            }
+            "_sample_" => "values",
+            "_cartesian_" => "array",
+            _ => continue,
+        };
+        let compared = constrained && (constraint(key) || matches!(key, "_or_" | "_cartesian_"));
+        args.insert(key, (kind, compared.then_some(selects)));
+    }
+    Ok(args)
+}
+
 pub(crate) fn modifier(keyword: &str, name: &str) -> bool {
     name == keyword
         || matches!(name, "count" | "_seed_" | "_tags_" | "_metadata_")
@@ -608,6 +653,14 @@ fn overlay(base: Plan, choices: Plan) -> Result<Plan> {
 impl Compiler {
     fn compile(&mut self, value: &Value) -> Result<Plan> {
         match value {
+            Value::Object(node)
+                if self
+                    .constraint_key
+                    .as_ref()
+                    .is_some_and(|key| node.contains_key(key)) =>
+            {
+                Ok(Plan::constant(value.clone()))
+            }
             Value::Object(node) => self.object(node),
             Value::Array(values) => {
                 let mut children = self.children(values)?;
@@ -657,6 +710,11 @@ impl Compiler {
                 if !self.estimate && !choices.mappings_only {
                     for i in 0..choices.len {
                         let (value, _) = choices.at(i)?;
+                        if self.constraint_key.as_ref().is_some_and(|key| {
+                            value.as_object().is_some_and(|node| node.contains_key(key))
+                        }) {
+                            return Err("Top-level '_or_' choices in a mixed dict must be dicts, not opaque objects".into());
+                        }
                         if !matches!(value, Value::Object(_)) {
                             let shown = match &value {
                                 Value::String(s) => s.clone(),
@@ -1007,4 +1065,17 @@ fn weighted(rng: &mut PythonRandom, n: usize, k: usize, weights: &[Value]) -> Re
         selected.push(available.remove(position).0);
     }
     Ok(selected)
+}
+
+#[cfg(test)]
+mod host_tests {
+    use super::*;
+    #[test]
+    fn opaque_choices_are_checked_before_sampling() {
+        let spec=serde_json::from_str(r#"{"profile":"ordered-python-v1","template":{"base":1,"_or_":[{"x":1},{"slot":0,"compare":1}]},"constraint_key":"compare","entropy":0}"#).unwrap();
+        assert!(OrderedTemplate::compile(spec)
+            .err()
+            .unwrap()
+            .contains("mixed dict"));
+    }
 }
