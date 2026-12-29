@@ -41,8 +41,8 @@ jobs:
           set -euo pipefail
           peer_repo="GBeurier/dag-ml-data"
           branch="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
-          # Use the qualified dag-ml-data 0.3.2 release unless an explicit peer branch exists.
-          ref="fa860b5a926cdd800b6748685c5f342c69bc6db3"
+          # Use the dag-ml-data 0.4.0 source unless an explicit peer branch exists.
+          ref="5dcd19b2f34097a833f9dfbfad6fc48024944b36"
           paired="false"
 
           if [ "$branch" != "main" ] && git ls-remote --exit-code --heads "https://github.com/${peer_repo}.git" "$branch" >/dev/null 2>&1; then
