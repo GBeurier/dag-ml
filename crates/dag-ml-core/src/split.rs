@@ -1,9 +1,9 @@
 //! Campaign splits produced by a split controller.
 //!
-//! The folds that a recipe names by a word, such as `kfold`, are made by
-//! [`fold_rules`](crate::fold_rules). Another split has a controller.
-//! A split controller (native native splitter or host controller) receives
-//! one [`SplitControllerTask`] over the attested training samples and returns
+//! DAG-ML makes folds for named recipe splits such as `kfold` through its
+//! built-in [`FOLD_RULES_CONTROLLER`](crate::FOLD_RULES_CONTROLLER).
+//! A native splitter or host controller receives one [`SplitControllerTask`]
+//! over the attested training samples and returns
 //! row indices into that task's ordered `sample_ids`. DAG-ML alone maps those
 //! indices to sample identities, derives the partition mode and validates the
 //! resulting [`FoldSet`] with the same fold, group, origin and repetition
