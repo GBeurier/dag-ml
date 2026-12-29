@@ -1362,6 +1362,22 @@ pub trait RuntimeController: Send + Sync {
 
     fn controller_id(&self) -> &ControllerId;
     fn invoke(&self, task: &NodeTask) -> Result<NodeResult>;
+    /// A controller serving several operators can declare which ones ignore the task seed.
+    fn trial_rng_policy(&self, node: &NodePlan) -> crate::RngPolicy {
+        node.rng_policy
+    }
+
+    /// Make the same handles readable in the next trial before the previous run is released.
+    /// Only controllers that keep data by run and variant need to bind them again.
+    fn share_trial_output(
+        &self,
+        _from: (&RunId, &VariantId),
+        _to: (&RunId, &VariantId),
+        _outputs: &BTreeMap<String, HandleRef>,
+    ) -> Result<()> {
+        Ok(())
+    }
+
     /// Retain transient buffers for this run and variant. Concurrent candidates
     /// share a run ID. Dropping the last context for one variant must not
     /// invalidate another variant's handles or retain abandoned fit buffers.

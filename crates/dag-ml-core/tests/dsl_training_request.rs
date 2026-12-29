@@ -137,6 +137,7 @@ fn scale_weighted(rows: &Rows, ids: &[SampleId], weights: &BTreeMap<SampleId, f6
 struct Lab {
     tables: Mutex<Vec<Rows>>,
     fits: Mutex<Vec<FitCall>>,
+    trial_scales: Mutex<BTreeMap<FoldId, Vec<u64>>>,
     lines: Mutex<BTreeMap<String, Line>>,
     /// The lines that wait for the final fit that starts from them.
     starts: Mutex<BTreeMap<(NodeId, Option<VariantId>), Line>>,
@@ -431,6 +432,15 @@ impl RuntimeController for Operator {
             return Ok(result);
         }
         if method == "scale" {
+            if task.run_id.as_str().starts_with("run:host_hpo:") {
+                self.lab
+                    .trial_scales
+                    .lock()
+                    .unwrap()
+                    .entry(task.fold_id.clone().unwrap())
+                    .or_default()
+                    .push(task.seed.unwrap());
+            }
             let mut fit = ids("data:x").expect("fit view");
             let mut rows = self.lab.rows(task);
             // The first node of a chain reads the tag node and takes its rows.
@@ -461,6 +471,11 @@ impl RuntimeController for Operator {
             }
             let rows = match params.get("power").and_then(Value::as_u64) {
                 Some(0) => rows,
+                _ if params.get("power") == Some(&json!("random"))
+                    && task.seed.unwrap() % 2 == 0 =>
+                {
+                    rows
+                }
                 _ => scale_weighted(&rows, &fit, &unit_weights::received(task)),
             };
             self.record(task, fit);
@@ -7816,6 +7831,77 @@ fn three_folds() -> TrainingDataFacts {
         (&[0, 2, 3, 5, 6], &[1, 4, 7]),
         (&[0, 1, 3, 4, 6, 7], &[2, 5]),
     ])
+}
+
+#[test]
+fn trial_preprocessing_respects_the_seed_of_each_fold() {
+    let facts = three_folds();
+    let alphas = &ALPHAS[..3];
+    let dsl = scaled_ridge(&finetune(alphas, ""));
+    let run = |dsl: &str, policy| {
+        try_finetune(dsl, &facts, alphas, f64::INFINITY, &[], |request| {
+            request
+                .controller_manifests
+                .iter_mut()
+                .find(|m| m.operator_kind == NodeKind::Transform)
+                .unwrap()
+                .rng_policy = policy;
+        })
+        .unwrap()
+    };
+    let random = dsl.replace(
+        r#""toy:scale""#,
+        r#"{"class":"toy:scale","params":{"power":"random"}}"#,
+    );
+    let seeded = run(&random, RngPolicy::UsesCoreSeed);
+    let shared = run(&dsl, RngPolicy::IgnoresSeed);
+    let every = seeded.lab.trial_scales.lock().unwrap();
+    let once = shared.lab.trial_scales.lock().unwrap();
+    // Two inner folds for each of the three outer folds, then three for the final model.
+    assert_eq!(every.len(), 9);
+    assert_eq!(once.len(), 9);
+    for (fold, seeds) in every.iter() {
+        assert_eq!(seeds.len(), alphas.len());
+        assert_eq!(once[fold], seeds[..1]);
+    }
+
+    // The seeded scaler uses the low bit to decide whether to scale.
+    let first = &every[&FoldId::new("fold:declared:0.inner.0").unwrap()];
+    assert_eq!(
+        first,
+        &[
+            8957689192182369947,
+            18222973542713072324,
+            16382804728096979616
+        ]
+    );
+    let folds = other_folds(&materialized_folds(&seeded.request), 0);
+    for (i, trial) in seeded.outcome.fold_searches[0].trials.iter().enumerate() {
+        let scores = folds.iter().enumerate().map(|(index, fold)| {
+            let id = FoldId::new(format!("fold:declared:0.inner.{index}")).unwrap();
+            let scaled = every[&id][i] % 2 == 1;
+            expected_trial(&config(scaled, 1, alphas[i]), &vec![fold.clone()])
+        });
+        assert_close(trial.score.unwrap(), scores.sum::<f64>() / 2.0);
+    }
+}
+
+#[test]
+fn trial_preprocessing_fits_each_searched_setting() {
+    let facts = facts();
+    let recipe = searching(NAMED, r#""sampler":"grid","space":{"scaler.power":[0,1]}"#);
+    let mut controllers = manifests();
+    controllers[0].rng_policy = RngPolicy::IgnoresSeed;
+    let request =
+        compile_training_request_with(&recipe, &controllers, &facts, &mut |_| Ok(())).unwrap();
+    let (lab, controllers, provider) = bench(&request, &facts);
+    StructureSearch::new(&request, &recipe)
+        .unwrap()
+        .run(&mut |_| unreachable!(), &controllers, &provider, None)
+        .unwrap();
+    let fits = lab.trial_scales.lock().unwrap();
+    assert_eq!(fits.len(), 2);
+    assert!(fits.values().all(|seeds| seeds.len() == 2));
 }
 
 #[test]

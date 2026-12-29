@@ -364,8 +364,9 @@ pub struct RunContext {
     /// `None` fold is the full-training refit weight.
     pub(crate) residual_gates:
         BTreeMap<(Option<VariantId>, Option<FoldId>), crate::residual::ResidualGateResult>,
-    /// Opaque data-edge results retained by exact scheduler scope for nested
-    /// learners whose OOF producer runs in a separate invocation.
+    /// Data steps whose inputs and parameters stay fixed across the trials of this search.
+    pub(crate) shared_trial_nodes: BTreeSet<NodeId>,
+    /// Opaque data-edge results retained by scheduler scope for nested learners and trials.
     pub(crate) data_output_cache: BTreeMap<DataOutputScopeKey, CachedDataOutput>,
     /// Explicitly selected terminal Data ports per model node. Only an initial
     /// full-refit capture or replay selects them; every other run requests none,
@@ -645,6 +646,7 @@ impl RunContext {
             mixed_columns: BTreeMap::new(),
             request_order: Vec::new(),
             residual_gates: BTreeMap::new(),
+            shared_trial_nodes: BTreeSet::new(),
             data_output_cache: BTreeMap::new(),
             terminal_data_outputs: BTreeMap::new(),
             terminal_procedures: BTreeMap::new(),

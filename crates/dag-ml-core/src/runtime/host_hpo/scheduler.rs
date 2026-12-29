@@ -196,6 +196,29 @@ impl SequentialScheduler {
                 status = HostHpoSearchStatus::Cancelled;
             }
         }
+        // Only a fixed graph with the same provider and controllers has common data.
+        let mut shared = BTreeSet::new();
+        if request.structural_catalogue.is_none()
+            && provider_factory.is_none()
+            && controller_factory.is_none()
+        {
+            let searched = request.parameter_bindings.values()
+                .flat_map(HostHpoParameterBinding::nodes)
+                .collect::<BTreeSet<_>>();
+            for id in &plan.graph_plan.topological_order {
+                let node = &plan.node_plans[id];
+                if node.kind.prepares_data()
+                    && !searched.contains(id)
+                    && node.input_nodes.iter().all(|input| shared.contains(input))
+                    && controllers.get(&node.controller_id).is_some_and(|controller| {
+                        controller.trial_rng_policy(node) == crate::RngPolicy::IgnoresSeed
+                    })
+                {
+                    shared.insert(id.clone());
+                }
+            }
+        }
+        let mut previous = None;
         let mut operator_failure = None;
         for trial_index in history_len..request.trial_budget {
             if status == HostHpoSearchStatus::Cancelled {
@@ -266,6 +289,22 @@ impl SequentialScheduler {
                     )
                 })?;
             let controllers = candidate_controllers.as_ref().unwrap_or(controllers);
+            context.shared_trial_nodes = shared;
+            // Transfer the cache while both trials hold their controllers' resources.
+            if let Some((run, resources, outputs)) = previous.take() {
+                context.retain_controller_resources(controllers, Some(&variant.variant_id))?;
+                let to = (&context.run_id, &variant.variant_id);
+                let outputs: BTreeMap<DataOutputScopeKey, CachedDataOutput> = outputs;
+                for ((id, phase, from, fold, set), output) in outputs {
+                    let controller = controllers.get(&plan.node_plans[&id].controller_id)
+                        .expect("shared controller");
+                    let from = (&run, from.as_ref().expect("trial"));
+                    controller.share_trial_output(from, to, &output.handles)?;
+                    let key = (id, phase, context.variant_id.clone(), fold, set);
+                    context.data_output_cache.insert(key, output);
+                }
+                drop(resources);
+            }
             let evaluated: Result<HostHpoEvaluation> = (|| {
                 if request.progressive_pruning {
                     let mut intermediates = Vec::new();
@@ -347,6 +386,12 @@ impl SequentialScheduler {
                     candidate,
                 ))
             })();
+            shared = context.shared_trial_nodes;
+            let mut outputs = context.data_output_cache;
+            outputs.retain(|(node, ..), _| shared.contains(node));
+            if !outputs.is_empty() {
+                previous = Some((context.run_id, context.run_resources, outputs));
+            }
             let manifest = match &evaluated {
                 Err(DagMlError::OperatorFailure { pruned: true, .. }) => {
                     provider.generated_view_manifest_on_failure()?

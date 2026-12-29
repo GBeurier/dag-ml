@@ -2942,11 +2942,12 @@ impl SequentialScheduler {
                     .node_plans
                     .get(node_id)
                     .expect("execution plan was validated");
-                // Sibling nested learners may share a fitted prefix. Reuse only
-                // outputs from this exact FoldSet, fold, phase and variant.
-                if resources.suppress_inner_cv
-                    && scope.phase == Phase::FitCv
-                    && node_plan.kind.prepares_data()
+                // A previous trial or a sibling nested learner may have fitted this prefix.
+                let shared = ctx.shared_trial_nodes.contains(node_id);
+                if shared
+                    || (resources.suppress_inner_cv
+                        && scope.phase == Phase::FitCv
+                        && node_plan.kind.prepares_data())
                 {
                     let key = data_output_scope_key(node_id, &scope, &resources, plan);
                     if let Some(cached) = ctx.data_output_cache.get(&key) {
@@ -3251,7 +3252,8 @@ impl SequentialScheduler {
                 collect_result_scores(ctx, plan, &result)?;
                 ctx.lineage.record(result.lineage.clone())?;
                 let data_views = derive_output_data_views(plan, &task, &result)?;
-                if !data_views.is_empty()
+                if shared
+                    || !data_views.is_empty()
                     || (resources.suppress_inner_cv && node_plan.kind == NodeKind::YTransform)
                 {
                     ctx.data_output_cache.insert(
