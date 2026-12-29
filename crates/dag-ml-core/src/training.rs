@@ -1115,6 +1115,13 @@ impl TrainingContractProjection {
                 );
             }
         }
+        if let Some((union, _)) = training_operator_union_plan(&self.plan)? {
+            if union.graph_plan.graph != self.plan.graph_plan.graph {
+                return contract_error(
+                    "operator training graph differs from its signed DSL compilation".to_string(),
+                );
+            }
+        }
         let expected_closure = predictor_closure(
             &self.plan,
             training_projection_roots(&self.plan, &self.outputs)?.iter(),
@@ -1128,11 +1135,11 @@ impl TrainingContractProjection {
     }
 }
 
+pub(crate) type OperatorUnion = (ExecutionPlan, Vec<crate::generation::OperatorVariantModel>);
+
 /// Reconstruct the closed operator-source graph from signed DSL metadata.
 /// The compiler, not host-provided active-node lists, defines all candidates.
-pub(crate) fn training_operator_union_plan(
-    plan: &ExecutionPlan,
-) -> Result<Option<(ExecutionPlan, Vec<crate::generation::OperatorVariantModel>)>> {
+pub(crate) fn training_operator_union_plan(plan: &ExecutionPlan) -> Result<Option<OperatorUnion>> {
     let Some(value) = plan
         .graph_plan
         .graph
@@ -1232,12 +1239,12 @@ fn training_projection_roots(
     plan: &ExecutionPlan,
     outputs: &[ResolvedTrainingOutput],
 ) -> Result<Vec<NodeId>> {
-    if let Some((union, _)) = training_operator_union_plan(plan)? {
-        if union.graph_plan.graph != plan.graph_plan.graph {
-            return contract_error(
-                "operator training graph differs from its signed DSL compilation".to_string(),
-            );
-        }
+    if plan
+        .graph_plan
+        .graph
+        .metadata
+        .contains_key("training_operator_source_dsl")
+    {
         let order = plan
             .graph_plan
             .graph
@@ -1377,16 +1384,17 @@ impl TrainingRequest {
             self.graph.clone(),
             self.campaign.clone(),
             &registry,
-        )?
-        .with_training_losses(self.training_losses.clone())?;
+        )?;
+        if !self.training_losses.is_empty() {
+            plan = plan.with_training_losses(self.training_losses.clone())?;
+        }
         if let Some((union, _)) = training_operator_union_plan(&plan)? {
             if union.graph_plan.graph != plan.graph_plan.graph {
                 return contract_error(
                     "operator source graph differs from its signed DSL compilation".to_string(),
                 );
             }
-            plan.variants = union.variants;
-            plan.validate()?;
+            plan = union;
         }
         validate_output_controllers(&plan, &outputs)?;
         validate_selection_output(&plan, &self.options, &outputs)?;
@@ -1398,16 +1406,14 @@ impl TrainingRequest {
         validate_scheduler_capabilities(&self.options.scheduler, &plan, &predictor_node_ids)?;
         validate_artifact_mode(&self.options.artifacts, &plan, &predictor_node_ids)?;
         validate_influence_requirements(self, &plan, &predictor_node_ids)?;
-        let projection = TrainingContractProjection {
+        Ok(TrainingContractProjection {
             request_id: self.request_id.clone(),
             request_fingerprint: self.request_fingerprint.clone(),
             plan,
             outputs,
             predictor_node_ids,
             parameters,
-        };
-        projection.validate()?;
-        Ok(projection)
+        })
     }
 }
 
@@ -3124,47 +3130,52 @@ pub(crate) fn predictor_closure<'a>(
     Ok(closure)
 }
 
-fn base_influence_kind(plan: &ExecutionPlan, node_id: &NodeId) -> Option<TrainingInfluenceKind> {
-    let node_plan = &plan.node_plans[node_id];
-    if matches!(
-        node_plan.fit_scope,
-        ControllerFitScope::Stateless | ControllerFitScope::InferenceOnly
-    ) {
-        return None;
-    }
+pub(crate) fn base_influence_kinds(
+    plan: &ExecutionPlan,
+) -> impl Fn(&NodeId) -> Option<TrainingInfluenceKind> + '_ {
     let oof_consumers = plan
         .graph_plan
         .graph
         .edges
         .iter()
         .filter(|edge| edge.contract.requires_oof)
-        .map(|edge| edge.target.node_id.clone())
+        .map(|edge| &edge.target.node_id)
         .collect::<BTreeSet<_>>();
-    Some(
-        if oof_consumers.contains(node_id)
-            || node_plan
-                .controller_capabilities
-                .contains(&ControllerCapability::TrainsAggregation)
-        {
-            TrainingInfluenceKind::TrainedMetaAggregation
-        } else if node_plan.kind == NodeKind::Model {
-            TrainingInfluenceKind::ModelFit
-        } else if node_plan.kind == NodeKind::Tuner {
-            TrainingInfluenceKind::HpoSelection
-        } else {
-            TrainingInfluenceKind::TransformFit
-        },
-    )
+    move |node_id| {
+        let node_plan = &plan.node_plans[node_id];
+        if matches!(
+            node_plan.fit_scope,
+            ControllerFitScope::Stateless | ControllerFitScope::InferenceOnly
+        ) {
+            return None;
+        }
+        Some(
+            if oof_consumers.contains(node_id)
+                || node_plan
+                    .controller_capabilities
+                    .contains(&ControllerCapability::TrainsAggregation)
+            {
+                TrainingInfluenceKind::TrainedMetaAggregation
+            } else if node_plan.kind == NodeKind::Model {
+                TrainingInfluenceKind::ModelFit
+            } else if node_plan.kind == NodeKind::Tuner {
+                TrainingInfluenceKind::HpoSelection
+            } else {
+                TrainingInfluenceKind::TransformFit
+            },
+        )
+    }
 }
 
 fn capability_influence_kinds(
     plan: &ExecutionPlan,
     node_id: &NodeId,
+    base: TrainingInfluenceKind,
 ) -> BTreeSet<TrainingInfluenceKind> {
     let capabilities = &plan.node_plans[node_id].controller_capabilities;
     let mut kinds = BTreeSet::new();
     if capabilities.contains(&ControllerCapability::PerformsInternalTuning)
-        && base_influence_kind(plan, node_id) != Some(TrainingInfluenceKind::HpoSelection)
+        && base != TrainingInfluenceKind::HpoSelection
     {
         kinds.insert(TrainingInfluenceKind::HpoSelection);
     }
@@ -3195,9 +3206,10 @@ fn expected_influence_coordinates(
         .cloned()
         .collect::<BTreeSet<_>>();
     let mut expected = BTreeMap::new();
+    let base_kind = base_influence_kinds(plan);
     for node_id in closure {
         let node_plan = &plan.node_plans[node_id];
-        let Some(base_kind) = base_influence_kind(plan, node_id) else {
+        let Some(base_kind) = base_kind(node_id) else {
             continue;
         };
         let mut scopes = Vec::<(String, BTreeSet<SampleId>)>::new();
@@ -3274,13 +3286,14 @@ fn validate_influence_requirements(
         .iter()
         .cloned()
         .collect::<BTreeSet<_>>();
+    let base_kind = base_influence_kinds(plan);
     let mut expected_slots = BTreeMap::<InfluenceCapabilitySlot, BTreeSet<SampleId>>::new();
     for node_id in closure {
         let node_plan = &plan.node_plans[node_id];
-        if base_influence_kind(plan, node_id).is_none() {
+        let Some(base) = base_kind(node_id) else {
             continue;
-        }
-        let kinds = capability_influence_kinds(plan, node_id);
+        };
+        let kinds = capability_influence_kinds(plan, node_id, base);
         if node_plan.supported_phases.contains(&Phase::FitCv) {
             match node_plan.fit_scope {
                 ControllerFitScope::FoldTrain => {
@@ -3841,6 +3854,7 @@ fn validate_package_base_influence(
     plan: &ExecutionPlan,
     closure: &BTreeSet<NodeId>,
 ) -> Result<()> {
+    let base_kind = base_influence_kinds(plan);
     let expected = closure
         .iter()
         .filter(|node_id| {
@@ -3848,7 +3862,7 @@ fn validate_package_base_influence(
                 .supported_phases
                 .contains(&Phase::FitCv)
         })
-        .filter_map(|node_id| base_influence_kind(plan, node_id).map(|kind| (node_id, kind)))
+        .filter_map(|node_id| base_kind(node_id).map(|kind| (node_id, kind)))
         .collect::<BTreeMap<_, _>>();
     let base_kinds = [
         TrainingInfluenceKind::TransformFit,

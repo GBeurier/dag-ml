@@ -264,7 +264,8 @@ impl UnitMaker<'_> {
 /// The units that no worker has started, in the order of the run.
 struct Waiting<'a> {
     plan: &'a ExecutionPlan,
-    union: Option<(ExecutionPlan, Vec<OperatorVariantModel>)>,
+    pruning: Option<Pruning<'a>>,
+    models: &'a [OperatorVariantModel],
     next: usize,
     current: Option<(Arc<ExecutionPlan>, VecDeque<UnitKey>)>,
 }
@@ -281,19 +282,12 @@ impl Waiting<'_> {
                     return Ok(Some((plan.clone(), key)));
                 }
             }
-            let (variants, index) = match &self.union {
-                Some((union, _)) => (&union.variants, self.next),
-                None => (&self.plan.variants, self.next),
-            };
-            let Some(variant) = variants.get(index) else {
+            let Some(variant) = self.plan.variants.get(self.next) else {
                 return Ok(None);
             };
-            let plan = match &self.union {
-                Some((union, models)) => pruned_plan_for_operator_models(union, models, variant)?,
-                None => ExecutionPlan {
-                    variants: vec![variant.clone()],
-                    ..self.plan.clone()
-                },
+            let plan = match &self.pruning {
+                Some(pruning) => pruning.candidate(self.models, variant)?,
+                None => self.plan.for_variant(variant),
             };
             let units = maker.folds(&plan)?.into_iter();
             let units = units.map(|fold| (variant.variant_id.clone(), fold));
@@ -406,7 +400,7 @@ pub(crate) struct Units<'a> {
 /// With one worker the thread of the run computes them when it needs them.
 pub(crate) fn with_units<T>(
     maker: &UnitMaker<'_>,
-    plan: &ExecutionPlan,
+    (plan, models): (&ExecutionPlan, &[OperatorVariantModel]),
     provider: &dyn RuntimeDataProvider,
     workers: usize,
     setup: Option<&WorkerSetup<'_>>,
@@ -414,11 +408,9 @@ pub(crate) fn with_units<T>(
     rank: impl FnOnce(&Units<'_>) -> Result<T>,
 ) -> Result<T> {
     let observer = Observer::current();
-    let union = crate::training::training_operator_union_plan(plan)?;
-    let candidates = union.as_ref().map_or(plan, |(union, _)| union);
     let folds = plan.fold_set.as_ref().map_or(1, |set| set.folds.len());
     if let Some(observer) = &observer {
-        observer.plan_folds(candidates.variants.len() * folds);
+        observer.plan_folds(plan.variants.len() * folds);
         observer.finish_folds(stored.map_or(0, |run| run.folds(folds)));
     }
     let mut units = Units {
@@ -439,7 +431,8 @@ pub(crate) fn with_units<T>(
     let pool = Arc::new(Pool::default());
     let waiting = Mutex::new(Waiting {
         plan,
-        union,
+        models,
+        pruning: (!models.is_empty()).then(|| Pruning::operators(plan, models).for_cv()),
         next: 0,
         current: None,
     });

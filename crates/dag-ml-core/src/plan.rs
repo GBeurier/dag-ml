@@ -285,8 +285,7 @@ pub struct GraphPlan {
 
 impl GraphPlan {
     pub fn from_graph(graph: GraphSpec) -> Result<Self> {
-        let topological_order = graph.topological_order()?;
-        let parallel_levels = graph.parallel_levels()?;
+        let (topological_order, parallel_levels) = graph.topology()?;
         Ok(Self {
             graph,
             topological_order,
@@ -395,7 +394,28 @@ pub struct PhaseExecutionSchedule {
     pub scopes: Vec<ExecutionScopePlan>,
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static VALIDATED_NODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl ExecutionPlan {
+    /// Isolate one parameter choice without copying the entire variant inventory.
+    pub(crate) fn for_variant(&self, variant: &VariantPlan) -> Self {
+        Self {
+            id: self.id.clone(),
+            graph_plan: self.graph_plan.clone(),
+            campaign: self.campaign.clone(),
+            node_plans: self.node_plans.clone(),
+            controller_manifests: self.controller_manifests.clone(),
+            variants: vec![variant.clone()],
+            fold_set: self.fold_set.clone(),
+            graph_fingerprint: self.graph_fingerprint.clone(),
+            campaign_fingerprint: self.campaign_fingerprint.clone(),
+            controller_fingerprint: self.controller_fingerprint.clone(),
+        }
+    }
+
     /// Whether scores on the folds chose the model: among several variants, by a tuner, or in a
     /// search before this training. `finetune_params` searches in the training rows of the model.
     pub(crate) fn chosen_by_score(&self) -> bool {
@@ -538,13 +558,14 @@ impl ExecutionPlan {
     }
 
     pub fn validate(&self) -> Result<()> {
-        self.graph_plan.graph.validate()?;
+        #[cfg(test)]
+        VALIDATED_NODES.set(VALIDATED_NODES.get() + self.node_plans.len());
+        let (order, levels) = self.graph_plan.graph.topology()?;
         self.campaign.validate()?;
         crate::target_domain::validate_domain_plan(self)?;
         // Retain the historical parallel-levels compatibility: an empty cached
         // level list is allowed (recomputed on demand), a present one must match.
-        if !self.graph_plan.parallel_levels.is_empty()
-            && self.graph_plan.parallel_levels != self.graph_plan.graph.parallel_levels()?
+        if !self.graph_plan.parallel_levels.is_empty() && self.graph_plan.parallel_levels != levels
         {
             return Err(DagMlError::Planning(
                 "graph plan parallel levels do not match graph".to_string(),
@@ -600,13 +621,12 @@ impl ExecutionPlan {
         // exactly the graph node-id set — no missing, extra or mis-keyed plan.
         // A bare length check is insufficient: it would accept a duplicated key
         // masking a missing node.
-        let graph_node_ids = self
-            .graph_plan
-            .graph
+        let graph = &self.graph_plan.graph;
+        let graph_nodes_by_id = graph
             .nodes
             .iter()
-            .map(|node| node.id.clone())
-            .collect::<BTreeSet<_>>();
+            .map(|node| (&node.id, node))
+            .collect::<BTreeMap<_, _>>();
         for (node_id, plan) in &self.node_plans {
             if node_id != &plan.node_id {
                 return Err(DagMlError::Planning(format!(
@@ -615,8 +635,7 @@ impl ExecutionPlan {
                 )));
             }
         }
-        let plan_node_ids = self.node_plans.keys().cloned().collect::<BTreeSet<_>>();
-        if plan_node_ids != graph_node_ids {
+        if !self.node_plans.keys().eq(graph_nodes_by_id.keys().copied()) {
             return Err(DagMlError::Planning(
                 "execution plan node_plans do not exactly cover the graph node-id set".to_string(),
             ));
@@ -626,19 +645,13 @@ impl ExecutionPlan {
         // order, so a forged or stale order cannot omit a node from phase
         // scheduling. Per-node validation below iterates `node_plans` directly
         // and therefore no longer depends on this order for completeness.
-        if self.graph_plan.topological_order != self.graph_plan.graph.topological_order()? {
+        if self.graph_plan.topological_order != order {
             return Err(DagMlError::Planning(
                 "execution plan topological_order does not match the graph".to_string(),
             ));
         }
 
-        let graph_nodes_by_id = self
-            .graph_plan
-            .graph
-            .nodes
-            .iter()
-            .map(|node| (node.id.clone(), node))
-            .collect::<BTreeMap<_, _>>();
+        let mut adjacent = adjacency(graph);
         for (node_id, plan) in &self.node_plans {
             let graph_node = graph_nodes_by_id
                 .get(node_id)
@@ -652,9 +665,8 @@ impl ExecutionPlan {
                     "node plan `{node_id}` kind does not match graph node kind"
                 )));
             }
-            if plan.input_nodes != self.graph_plan.graph.upstream_nodes(node_id)
-                || plan.output_nodes != self.graph_plan.graph.downstream_nodes(node_id)
-            {
+            let (inputs, outputs) = adjacent.remove(node_id).unwrap_or_default();
+            if plan.input_nodes != inputs || plan.output_nodes != outputs {
                 return Err(DagMlError::Planning(format!(
                     "node plan `{node_id}` input/output adjacency does not match the graph"
                 )));
@@ -891,8 +903,9 @@ impl ExecutionPlan {
                 "execution plan has no variants".to_string(),
             ));
         }
-        let canonical_variants =
+        let mut canonical_variants =
             enumerate_variants(&self.campaign.generation, self.campaign.root_seed)?;
+        canonical_variants.sort_unstable_by(|a, b| a.variant_id.cmp(&b.variant_id));
         let mut ids = BTreeSet::new();
         for variant in &self.variants {
             variant.validate()?;
@@ -1663,13 +1676,16 @@ pub fn build_execution_plan(
 
     let mut node_plans = BTreeMap::new();
     let mut controller_manifests = BTreeMap::new();
+    let graph = &graph_plan.graph;
+    let nodes = graph
+        .nodes
+        .iter()
+        .map(|node| (&node.id, node))
+        .collect::<BTreeMap<_, _>>();
+    let mut adjacent = adjacency(graph);
     for node_id in &graph_plan.topological_order {
-        let node = graph_plan
-            .graph
-            .nodes
-            .iter()
-            .find(|node| &node.id == node_id)
-            .expect("topological node exists");
+        let node = nodes[node_id];
+        let (input_nodes, output_nodes) = adjacent.remove(node_id).unwrap_or_default();
         let manifest = registry.resolve_for_node(node)?;
         let params = node.params.clone();
         let params_fingerprint = stable_json_fingerprint(&params)?;
@@ -1717,8 +1733,8 @@ pub fn build_execution_plan(
                 fit_scope: manifest.fit_scope,
                 rng_policy: manifest.rng_policy,
                 artifact_policy: manifest.artifact_policy,
-                input_nodes: graph_plan.graph.upstream_nodes(&node.id),
-                output_nodes: graph_plan.graph.downstream_nodes(&node.id),
+                input_nodes,
+                output_nodes,
                 shape_plan,
                 data_bindings,
                 params,
@@ -1754,6 +1770,24 @@ pub fn build_execution_plan(
     Ok(plan)
 }
 
+/// Sorted, distinct neighbours of each node with an edge. Several ports can
+/// connect the same pair of nodes.
+fn adjacency(graph: &GraphSpec) -> BTreeMap<&NodeId, (Vec<NodeId>, Vec<NodeId>)> {
+    let mut nodes = BTreeMap::<_, (Vec<_>, Vec<_>)>::new();
+    for edge in &graph.edges {
+        let (from, to) = (&edge.source.node_id, &edge.target.node_id);
+        nodes.entry(to).or_default().0.push(from.clone());
+        nodes.entry(from).or_default().1.push(to.clone());
+    }
+    for (inputs, outputs) in nodes.values_mut() {
+        for neighbours in [inputs, outputs] {
+            neighbours.sort_unstable();
+            neighbours.dedup();
+        }
+    }
+    nodes
+}
+
 fn validate_variant_identity(
     variant: &VariantPlan,
     root_seed: Option<u64>,
@@ -1768,12 +1802,13 @@ fn validate_variant_identity(
     let id = variant.variant_id.as_str();
     let mut base_choices = variant.choices.clone();
     let expected_fingerprint;
+    let base;
     if id.starts_with("variant:") {
-        let derived = crate::generation::variant_from_choices(base_choices.clone(), root_seed)?;
-        if *variant != derived {
+        base = crate::generation::variant_from_choices(base_choices, root_seed)?;
+        if *variant != base {
             return Err(invalid());
         }
-        expected_fingerprint = derived.fingerprint;
+        expected_fingerprint = base.fingerprint.clone();
     } else if let Some(index) = id.strip_prefix("host_hpo:trial:") {
         let trial_index = index.parse::<u32>().map_err(|_| invalid())?;
         if id != format!("host_hpo:trial:{trial_index:010}") {
@@ -1798,7 +1833,7 @@ fn validate_variant_identity(
         {
             return Err(invalid());
         }
-        let base = crate::generation::variant_from_choices(base_choices.clone(), root_seed)?;
+        base = crate::generation::variant_from_choices(base_choices, root_seed)?;
         expected_fingerprint =
             stable_json_fingerprint(&(&base.fingerprint, &variant.choices, objective))?;
         if variant.seed != base.seed {
@@ -1828,7 +1863,7 @@ fn validate_variant_identity(
         {
             return Err(invalid());
         }
-        let base = crate::generation::variant_from_choices(base_choices.clone(), root_seed)?;
+        base = crate::generation::variant_from_choices(base_choices, root_seed)?;
         expected_fingerprint = match namespace {
             Some(namespace) => stable_json_fingerprint(&(
                 base.fingerprint.as_str(),
@@ -1847,13 +1882,19 @@ fn validate_variant_identity(
     if variant.fingerprint != expected_fingerprint {
         return Err(invalid());
     }
-    let base = crate::generation::variant_from_choices(base_choices, root_seed)?;
     let operator_choice = !base.choices.is_empty()
         && base
             .choices
             .values()
             .all(|choice| choice.active_subsequence.is_some() && choice.param_overrides.is_empty());
-    if !canonical_variants.contains(&base) && !operator_choice {
+    let canonical = || {
+        let start = canonical_variants.partition_point(|v| v.variant_id < base.variant_id);
+        canonical_variants[start..]
+            .iter()
+            .take_while(|v| v.variant_id == base.variant_id)
+            .any(|v| v == &base)
+    };
+    if !operator_choice && !canonical() {
         return Err(DagMlError::Planning(format!(
             "variant `{}` is outside the campaign generation",
             variant.variant_id
@@ -1924,37 +1965,7 @@ fn validate_campaign_node_targets(graph: &GraphSpec, campaign: &CampaignSpec) ->
     Ok(())
 }
 
-/// Prune `plan` (a Mechanism-B operator-generator UNION plan, compiled as a STACKING graph:
-/// every choice's terminal model fans into `merge:generator_predictions -> model:meta`) down to a
-/// single operator-SELECT candidate: the one operator choice in `active_nodes` plus the prefix it
-/// shares with the other choices, with the generator merge + meta-model + every inactive choice
-/// physically removed (C Phase 4, #23).
-///
-/// `active_nodes` is the chosen choice's active set (`OperatorVariantModel::active_nodes[choice]`);
-/// `all_choice_nodes` is the union of EVERY choice's active set. The kept set is computed by
-/// structure, not by id-prefix matching:
-///
-/// 1. `shared_prefix` = the transitive ANCESTORS of `active_nodes` in the compiled graph (walked via
-///    [`GraphSpec::upstream_nodes`], graph.rs), MINUS `all_choice_nodes`. The subtraction is the
-///    crux: ancestors that are themselves choice nodes (this choice's own upstream operators) stay
-///    in via `active_nodes`, but a sibling choice's nodes are never pulled in, and — because the
-///    merge + meta sit DOWNSTREAM of the choice models, never upstream — they are never ancestors,
-///    so they are elided.
-/// 2. `keep` = `shared_prefix ∪ active_nodes`.
-/// 3. graph nodes/edges are filtered to `keep` (an edge survives only when BOTH endpoints are kept,
-///    which drops the now-dangling stacking edges into the elided merge).
-/// 4. a fresh [`GraphPlan::from_graph`] recomputes the topo order + parallel levels for the pruned
-///    graph, `node_plans` are filtered to `keep`, and EACH surviving node plan's
-///    `input_nodes`/`output_nodes` are REBUILT from the pruned graph (the scheduler reads
-///    `input_nodes` to decide handle forwarding — a stale entry would silently reintroduce an
-///    inactive edge).
-/// 5. `graph_fingerprint` is recomputed from the pruned graph; `variants` is set to exactly the
-///    SELECT candidate's variant; the result is `validate`d and then run through
-///    `validate_active_inputs` (Invariant P4-1).
-///
-/// The campaign is carried unchanged (its `shape_plans`/`data_bindings`/`generation` are validated
-/// per-object, not re-checked against the pruned node set), so the pruned candidate replays exactly
-/// the chosen operator sub-sequence with no stacking residue.
+/// Keep the active operators and their shared ancestors in a validated candidate plan.
 pub fn prune_plan_to_active(
     plan: &ExecutionPlan,
     active_nodes: &BTreeSet<NodeId>,
@@ -1962,121 +1973,179 @@ pub fn prune_plan_to_active(
     variant: &VariantPlan,
 ) -> Result<ExecutionPlan> {
     plan.validate()?;
-    variant.validate()?;
-    for node_id in active_nodes {
-        if !plan.node_plans.contains_key(node_id) {
-            return Err(DagMlError::Planning(format!(
-                "operator-SELECT prune: active node `{node_id}` is not in the union plan"
-            )));
-        }
-    }
-    if active_nodes.is_empty() {
-        return Err(DagMlError::Planning(
-            "operator-SELECT prune: active node set is empty".to_string(),
-        ));
-    }
-
-    // shared_prefix = transitive ancestors of the active nodes, MINUS every choice's active nodes
-    // (so sibling choices, the stacking merge, and the meta-model are all excluded).
-    let graph = &plan.graph_plan.graph;
-    let mut ancestors = BTreeSet::<NodeId>::new();
-    let mut stack: Vec<NodeId> = active_nodes.iter().cloned().collect();
-    while let Some(node_id) = stack.pop() {
-        for upstream in graph.upstream_nodes(&node_id) {
-            if ancestors.insert(upstream.clone()) {
-                stack.push(upstream);
-            }
-        }
-    }
-    let shared_prefix = ancestors
-        .into_iter()
-        .filter(|node_id| !all_choice_nodes.contains(node_id))
-        .collect::<BTreeSet<_>>();
-
-    let keep = shared_prefix
-        .iter()
-        .chain(active_nodes.iter())
-        .cloned()
-        .collect::<BTreeSet<_>>();
-
-    // Filter the graph to `keep`; an edge survives only when BOTH endpoints survive, which drops the
-    // dangling edges into the elided merge/meta-model.
-    let mut pruned_graph = graph.clone();
-    pruned_graph.nodes.retain(|node| keep.contains(&node.id));
-    pruned_graph
-        .edges
-        .retain(|edge| keep.contains(&edge.source.node_id) && keep.contains(&edge.target.node_id));
-
-    let graph_plan = GraphPlan::from_graph(pruned_graph)?;
-
-    // Filter node plans to `keep` and rebuild every surviving plan's input/output nodes from the
-    // pruned graph (the scheduler reads `input_nodes`; stale entries reintroduce inactive edges).
-    let mut node_plans = BTreeMap::new();
-    for (node_id, node_plan) in &plan.node_plans {
-        if !keep.contains(node_id) {
-            continue;
-        }
-        let mut pruned_node_plan = node_plan.clone();
-        pruned_node_plan.input_nodes = graph_plan.graph.upstream_nodes(node_id);
-        pruned_node_plan.output_nodes = graph_plan.graph.downstream_nodes(node_id);
-        node_plans.insert(node_id.clone(), pruned_node_plan);
-    }
-
-    let graph_fingerprint = stable_json_fingerprint(&graph_plan.graph)?;
-    let pruned = ExecutionPlan {
-        id: plan.id.clone(),
-        graph_plan,
-        campaign: plan.campaign.clone(),
-        node_plans,
-        controller_manifests: plan.controller_manifests.clone(),
-        variants: vec![variant.clone()],
-        fold_set: plan.fold_set.clone(),
-        graph_fingerprint,
-        campaign_fingerprint: plan.campaign_fingerprint.clone(),
-        controller_fingerprint: plan.controller_fingerprint.clone(),
-    };
-    pruned.validate()?;
-    validate_active_inputs(&pruned, graph)?;
-    Ok(pruned)
+    Pruning::new(plan, all_choice_nodes.iter().collect()).prune(active_nodes, variant)
 }
 
-/// Invariant P4-1: after an operator-SELECT prune, every kept node's edge-fed input port is still
-/// fed by exactly one surviving source.
-///
-/// The edge-driven scheduler / OOF traversals only ever see the surviving nodes+edges — the inactive
-/// choices, the merge, and the meta-model are physically gone — so the active-edge gate is otherwise
-/// IMPLICIT; this is the only residual check. It is strictly additive: it weakens no OOF/leakage
-/// validator.
-///
-/// For each input port of each kept node it compares the union graph's per-port edge count
-/// (`union_graph`) with the pruned graph's. A port that was edge-fed in the union but now has NO
-/// surviving source is DANGLING — its sole producer was pruned away, which is a malformed prune. A
-/// port with MORE THAN ONE surviving source is AMBIGUOUS. Ports that were never edge-fed in the union
-/// (graph-interface / data-binding inputs) carry no edge by design and are left alone.
-fn validate_active_inputs(plan: &ExecutionPlan, union_graph: &GraphSpec) -> Result<()> {
-    let pruned_graph = &plan.graph_plan.graph;
-    let kept: BTreeSet<&NodeId> = pruned_graph.nodes.iter().map(|node| &node.id).collect();
+/// Positions in the validated union. Preserve declaration order when taking a subgraph.
+pub(crate) struct Pruning<'a> {
+    plan: &'a ExecutionPlan,
+    choices: BTreeSet<&'a NodeId>,
+    nodes: BTreeMap<&'a NodeId, usize>,
+    incoming: BTreeMap<&'a NodeId, Vec<usize>>,
+    cv: Option<CampaignSpec>,
+}
 
-    let mut union_port_sources = BTreeMap::<(NodeId, String), usize>::new();
-    for edge in &union_graph.edges {
-        if !kept.contains(&edge.target.node_id) {
-            continue;
+impl<'a> Pruning<'a> {
+    pub(crate) fn new(plan: &'a ExecutionPlan, choices: BTreeSet<&'a NodeId>) -> Self {
+        let graph = &plan.graph_plan.graph;
+        let nodes = graph
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, node)| (&node.id, i))
+            .collect();
+        let mut incoming = BTreeMap::<_, Vec<_>>::new();
+        for (i, edge) in graph.edges.iter().enumerate() {
+            incoming.entry(&edge.target.node_id).or_default().push(i);
         }
-        *union_port_sources
-            .entry((edge.target.node_id.clone(), edge.target.port_name.clone()))
-            .or_insert(0) += 1;
-    }
-    let mut pruned_port_sources = BTreeMap::<(NodeId, String), usize>::new();
-    for edge in &pruned_graph.edges {
-        *pruned_port_sources
-            .entry((edge.target.node_id.clone(), edge.target.port_name.clone()))
-            .or_insert(0) += 1;
+        Self {
+            plan,
+            choices,
+            nodes,
+            incoming,
+            cv: None,
+        }
     }
 
-    for (key, union_count) in &union_port_sources {
-        let pruned_count = pruned_port_sources.get(key).copied().unwrap_or(0);
-        let (node_id, port_name) = key;
-        if *union_count >= 1 && pruned_count == 0 {
+    /// The signed recipe and inventory stay with the union and the refit. Only the
+    /// active nodes need bindings and shapes in the temporary plans of the folds.
+    pub(crate) fn for_cv(mut self) -> Self {
+        let mut campaign = self.plan.campaign.clone();
+        campaign.shape_plans.clear();
+        campaign.data_bindings.clear();
+        campaign
+            .metadata
+            .remove(crate::dsl::DSL_SURVIVORS_METADATA_KEY);
+        campaign
+            .metadata
+            .remove(crate::dsl::DSL_TRAINING_RECIPE_METADATA_KEY);
+        self.cv = Some(campaign);
+        self
+    }
+
+    pub(crate) fn prune(
+        &self,
+        active_nodes: &BTreeSet<NodeId>,
+        variant: &VariantPlan,
+    ) -> Result<ExecutionPlan> {
+        let plan = self.plan;
+        variant.validate()?;
+        for node_id in active_nodes {
+            if !plan.node_plans.contains_key(node_id) {
+                return Err(DagMlError::Planning(format!(
+                    "operator-SELECT prune: active node `{node_id}` is not in the union plan"
+                )));
+            }
+        }
+        if active_nodes.is_empty() {
+            return Err(DagMlError::Planning(
+                "operator-SELECT prune: active node set is empty".to_string(),
+            ));
+        }
+
+        let graph = &plan.graph_plan.graph;
+        let mut keep = active_nodes.iter().collect::<BTreeSet<_>>();
+        let mut stack = Vec::from_iter(keep.iter().copied());
+        while let Some(node) = stack.pop() {
+            for input in &plan.node_plans[node].input_nodes {
+                if keep.insert(input) {
+                    stack.push(input);
+                }
+            }
+        }
+        keep.retain(|id| active_nodes.contains(*id) || !self.choices.contains(*id));
+        let mut nodes = keep.iter().map(|id| self.nodes[id]).collect::<Vec<_>>();
+        nodes.sort_unstable();
+        // An inner search signs its parent campaign in the checkpoint.
+        let cv = self.cv.as_ref().filter(|_| {
+            !nodes.iter().any(|&i| {
+                graph.nodes[i]
+                    .metadata
+                    .contains_key(crate::dsl::finetune::FINETUNE_METADATA_KEY)
+            })
+        });
+        let mut incoming = keep
+            .iter()
+            .filter_map(|id| self.incoming.get(id))
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>();
+        incoming.sort_unstable();
+        let edges = incoming.iter().map(|i| &graph.edges[*i]);
+        let retained = edges
+            .clone()
+            .filter(|edge| keep.contains(&edge.source.node_id));
+        let metadata = graph
+            .metadata
+            .iter()
+            .filter(|(key, _)| cv.is_none() || *key != "training_operator_source_dsl");
+        let graph_plan = GraphPlan::from_graph(GraphSpec {
+            id: graph.id.clone(),
+            interface: graph.interface.clone(),
+            nodes: nodes.into_iter().map(|i| graph.nodes[i].clone()).collect(),
+            edges: retained.cloned().collect(),
+            search_space_fingerprint: graph.search_space_fingerprint.clone(),
+            metadata: metadata
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        })?;
+        let mut node_plans = BTreeMap::new();
+        let mut campaign = cv.unwrap_or(&plan.campaign).clone();
+        for &id in &keep {
+            let mut node = plan.node_plans[id].clone();
+            node.input_nodes.retain(|input| keep.contains(input));
+            node.output_nodes.retain(|output| keep.contains(output));
+            if cv.is_some() {
+                if let Some(shape) = &node.shape_plan {
+                    campaign.shape_plans.insert(id.clone(), shape.clone());
+                }
+                if !node.data_bindings.is_empty() {
+                    campaign
+                        .data_bindings
+                        .insert(id.clone(), node.data_bindings.clone());
+                }
+            }
+            node_plans.insert(id.clone(), node);
+        }
+        let campaign_fingerprint = match cv {
+            Some(_) => stable_json_fingerprint(&campaign)?,
+            None => plan.campaign_fingerprint.clone(),
+        };
+        let graph_fingerprint = stable_json_fingerprint(&graph_plan.graph)?;
+        let pruned = ExecutionPlan {
+            id: plan.id.clone(),
+            graph_plan,
+            campaign,
+            node_plans,
+            controller_manifests: plan.controller_manifests.clone(),
+            variants: vec![variant.clone()],
+            fold_set: plan.fold_set.clone(),
+            graph_fingerprint,
+            campaign_fingerprint,
+            controller_fingerprint: plan.controller_fingerprint.clone(),
+        };
+        pruned.validate()?;
+        validate_active_inputs(&pruned, edges)?;
+        Ok(pruned)
+    }
+}
+
+/// Each edge-fed port must still have exactly one source. Check even the
+/// ports for which pruning removed every incoming edge.
+fn validate_active_inputs<'a>(
+    plan: &ExecutionPlan,
+    incoming: impl Iterator<Item = &'a crate::graph::EdgeSpec>,
+) -> Result<()> {
+    let mut counts = BTreeMap::new();
+    for edge in incoming {
+        let key = (&edge.target.node_id, &edge.target.port_name);
+        let count = counts.entry(key).or_insert(0);
+        if plan.node_plans.contains_key(&edge.source.node_id) {
+            *count += 1;
+        }
+    }
+    for ((node_id, port_name), pruned_count) in counts {
+        if pruned_count == 0 {
             return Err(DagMlError::Planning(format!(
                 "operator-SELECT prune left node `{node_id}` required input port `{port_name}` with zero surviving sources (dangling): its producer was pruned away"
             )));

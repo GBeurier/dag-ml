@@ -60,7 +60,7 @@ pub(crate) use crate::oof::{
     StackingOofRefitPolicy,
 };
 pub(crate) use crate::phase::Phase;
-pub(crate) use crate::plan::{prune_plan_to_active, CampaignSpec, ExecutionPlan, NodePlan};
+pub(crate) use crate::plan::{CampaignSpec, ExecutionPlan, NodePlan, Pruning};
 pub(crate) use crate::policy::{
     AggregationPolicy, FitInfluencePolicy, PredictionLevel, ShapeDelta, ShapeDeltaKind,
 };
@@ -1420,7 +1420,7 @@ where
 /// compiles an operator generator as a STACKING graph (`choice -> merge:generator_predictions ->
 /// model:meta`), but operator `_or_` is SELECT, not stacking — so each candidate is the union pruned
 /// down to one choice's sub-sequence + the shared prefix, with the generator merge + meta-model +
-/// every inactive choice ELIDED (see [`prune_plan_to_active`]). The pruned candidate has exactly ONE
+/// every inactive choice ELIDED (see [`crate::plan::prune_plan_to_active`]). The pruned candidate has exactly ONE
 /// terminal producer, so the single-producer guard in the shared ranking loop is satisfied.
 ///
 /// `model` is the [`OperatorVariantModel`] lowered from the (single, flat) operator generator;
@@ -1543,8 +1543,33 @@ pub fn pruned_plan_for_operator_models(
     models: &[OperatorVariantModel],
     variant: &VariantPlan,
 ) -> Result<ExecutionPlan> {
+    let active = active_operator_nodes(models, variant)?;
+    union_plan.validate()?;
+    Pruning::operators(union_plan, models).prune(&active, variant)
+}
+
+impl<'a> Pruning<'a> {
+    pub(crate) fn operators(plan: &'a ExecutionPlan, models: &'a [OperatorVariantModel]) -> Self {
+        let choices = models
+            .iter()
+            .flat_map(|model| model.active_nodes.values().flatten());
+        Self::new(plan, choices.collect())
+    }
+
+    pub(crate) fn candidate(
+        &self,
+        models: &[OperatorVariantModel],
+        variant: &VariantPlan,
+    ) -> Result<ExecutionPlan> {
+        self.prune(&active_operator_nodes(models, variant)?, variant)
+    }
+}
+
+fn active_operator_nodes(
+    models: &[OperatorVariantModel],
+    variant: &VariantPlan,
+) -> Result<BTreeSet<NodeId>> {
     let mut active_nodes = BTreeSet::new();
-    let mut all_choice_nodes = BTreeSet::new();
     for model in models {
         let active_subsequence = operator_variant_active_subsequence(model, variant)?;
         active_nodes.extend(
@@ -1560,9 +1585,8 @@ pub fn pruned_plan_for_operator_models(
                 .iter()
                 .cloned(),
         );
-        all_choice_nodes.extend(model.active_nodes.values().flatten().cloned());
     }
-    prune_plan_to_active(union_plan, &active_nodes, &all_choice_nodes, variant)
+    Ok(active_nodes)
 }
 
 /// Route operator-SELECT from the operator-variant models lowered off a pipeline DSL
@@ -1973,14 +1997,17 @@ where
     // set can be told apart from "scoring genuinely off" (no targets) — see the post-loop branch.
     let mut any_scores_seen = false;
     let mut comparison = Comparison::new(variants.len());
+    let pruning = (!models.is_empty()).then(|| Pruning::operators(plan, models));
     for variant in variants {
-        let variant_plan = if models.is_empty() {
-            ExecutionPlan {
-                variants: vec![variant.clone()],
-                ..plan.clone()
-            }
+        let candidate;
+        let variant_plan = if let Some(pruning) = &pruning {
+            candidate = pruning.candidate(models, variant)?;
+            &candidate
+        } else if variants.len() == 1 {
+            plan
         } else {
-            pruned_plan_for_operator_models(plan, models, variant)?
+            candidate = plan.for_variant(variant);
+            &candidate
         };
         let variant_label = if let [model] = models {
             let key = operator_variant_active_subsequence(model, variant)?;
@@ -1991,10 +2018,9 @@ where
         let mut ctx = RunContext::new(run_id.clone(), root_seed);
         ctx.variant_id = Some(variant.variant_id.clone());
         let clock = CallClock::start();
-        let results = run_single_variant_fit_cv(&variant_plan, &mut ctx)
-            .map_err(|error| error_in_variant(error, variant, &variant_plan, models));
-        let Some(mut results) =
-            comparison.record(results, clock, variant, &variant_plan, models)?
+        let results = run_single_variant_fit_cv(variant_plan, &mut ctx)
+            .map_err(|error| error_in_variant(error, variant, variant_plan, models));
+        let Some(mut results) = comparison.record(results, clock, variant, variant_plan, models)?
         else {
             continue;
         };
@@ -2129,7 +2155,7 @@ where
             crate::target_domain::validate_candidate_domains(&variant_validation_reports, policy)?;
         }
         measured.push(ctx.measured(
-            &variant_plan,
+            variant_plan,
             &mut results,
             selection_metric,
             &variant.variant_id,

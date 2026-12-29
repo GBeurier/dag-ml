@@ -959,6 +959,12 @@ pub struct FailedVariant {
 impl ScoreSet {
     /// Validate the version, plan id, every report, and report-key uniqueness.
     pub fn validate(&self) -> Result<()> {
+        self.validated_reports().map(drop)
+    }
+
+    pub(crate) fn validated_reports(
+        &self,
+    ) -> Result<BTreeMap<ScoreReportKey, &RegressionMetricReport>> {
         if self.schema_version != SCORE_SET_SCHEMA_VERSION {
             return Err(DagMlError::OofValidation(format!(
                 "score set schema version {} is unsupported (current {SCORE_SET_SCHEMA_VERSION})",
@@ -979,7 +985,7 @@ impl ScoreSet {
                 )));
             }
         }
-        let mut seen: BTreeSet<ScoreReportKey> = BTreeSet::new();
+        let mut seen = BTreeMap::new();
         for report in &self.reports {
             report.validate()?;
             if let Some(metric) = &self.selection_metric {
@@ -1005,7 +1011,7 @@ impl ScoreSet {
                     "score set requires a non-empty producer_port on every report".into(),
                 ));
             }
-            if !seen.insert(report.key()) {
+            if seen.insert(report.key(), report).is_some() {
                 return Err(DagMlError::OofValidation(format!(
                     "score set has a duplicate report for node `{}` port {:?} partition {:?} fold {:?} level {:?}",
                     report.producer_node,
@@ -1016,7 +1022,7 @@ impl ScoreSet {
                 )));
             }
         }
-        Ok(())
+        Ok(seen)
     }
 }
 
@@ -3409,7 +3415,7 @@ mod tests {
             ),
         ]);
         let kinds = crate::runtime::TrainingScoreKinds {
-            outputs: kinds,
+            outputs: kinds.into(),
             ..Default::default()
         };
         let scoring = crate::runtime::ScoreMetrics::Typed(&kinds);

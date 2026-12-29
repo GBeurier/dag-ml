@@ -89,40 +89,32 @@ impl TrainingOutcome {
         Ok(())
     }
 
-    fn validate_oof_averages(&self, kinds: &crate::runtime::TrainingScoreKinds) -> Result<()> {
-        self.validate_oof_average_blocks(&self.oof_averages, &self.selected_variant_id, kinds)?;
-        let unranked = &self.score_set.failed_variants;
-        let mut variants = BTreeSet::new();
+    fn validate_oof_averages(
+        &self,
+        kinds: &crate::runtime::TrainingScoreKinds,
+        reports: &BTreeMap<crate::metrics::ScoreReportKey, &RegressionMetricReport>,
+    ) -> Result<()> {
+        self.validate_oof_average_blocks(&self.oof_averages, &self.selected_variant_id, kinds, reports)?;
+        let ranked = self.execution_bundle.selections.values()
+            .flat_map(|decision| &decision.ranked_candidates)
+            .map(|candidate| candidate.candidate_id.as_str());
+        let unranked = self.score_set.failed_variants.iter().map(|one| one.variant_id.as_str());
+        let mut remaining = ranked.chain(unranked).collect::<BTreeSet<_>>();
         for variant in &self.variant_oof_averages {
             if variant.variant_id == self.selected_variant_id
-                || !variants.insert(&variant.variant_id)
                 || variant.oof_averages.is_empty()
-                || !self.execution_bundle.selections.values().any(|decision| {
-                    decision
-                        .ranked_candidates
-                        .iter()
-                        .any(|candidate| candidate.candidate_id == variant.variant_id.as_str())
-                }) && !unranked
-                    .iter()
-                    .any(|one| one.variant_id == variant.variant_id)
+                || !remaining.remove(variant.variant_id.as_str())
             {
                 return contract_error(
                     "training outcome variant OOF averages must identify a unique non-selected variant",
                 );
             }
-            self.validate_oof_average_blocks(&variant.oof_averages, &variant.variant_id, kinds)?;
+            self.validate_oof_average_blocks(&variant.oof_averages, &variant.variant_id, kinds, reports)?;
         }
         Ok(())
     }
 
-    // Derive the declared scoring context once for this outcome validation.
-    fn validation_score_kinds(&self) -> Result<crate::runtime::TrainingScoreKinds> {
-        let union = crate::training::training_operator_union_plan(&self.effective_plan)?;
-        let graph = &union
-            .as_ref()
-            .map_or(&self.effective_plan, |(plan, _)| plan)
-            .graph_plan
-            .graph;
+    fn validation_score_kinds(&self, graph: &crate::graph::GraphSpec) -> Result<crate::runtime::TrainingScoreKinds> {
         let outputs = self
             .outputs
             .iter()
@@ -189,6 +181,7 @@ impl TrainingOutcome {
         averages: &[OofAverageBlock],
         variant_id: &VariantId,
         kinds: &crate::runtime::TrainingScoreKinds,
+        reports: &BTreeMap<crate::metrics::ScoreReportKey, &RegressionMetricReport>,
     ) -> Result<()> {
         let mut seen = BTreeSet::new();
         for average in averages {
@@ -216,28 +209,23 @@ impl TrainingOutcome {
                 );
             }
             let key = (
-                predictions.producer_node.clone(),
-                predictions.producer_port.clone(),
-                predictions.fold_id.clone(),
+                &predictions.producer_node,
+                &predictions.producer_port,
+                &predictions.fold_id,
                 predictions.level,
             );
             if !seen.insert(key) {
                 return contract_error("training outcome has duplicate OOF average blocks");
             }
-            let matching_reports = self
-                .score_set
-                .reports
-                .iter()
-                .filter(|report| {
-                    report.variant_id.as_ref() == Some(variant_id)
-                        && report.producer_node == predictions.producer_node
-                        && report.producer_port == predictions.producer_port
-                        && report.partition == predictions.partition
-                        && report.fold_id == predictions.fold_id
-                        && report.level == predictions.level
-                })
-                .collect::<Vec<_>>();
-            let [report] = matching_reports.as_slice() else {
+            let key = crate::metrics::ScoreReportKey {
+                producer_node: predictions.producer_node.clone(),
+                producer_port: predictions.producer_port.clone(),
+                variant_id: Some(variant_id.clone()),
+                partition: predictions.partition.clone(),
+                fold_id: predictions.fold_id.clone(),
+                level: predictions.level,
+            };
+            let Some(report) = reports.get(&key) else {
                 return contract_error(
                     "training outcome OOF average has no unique selected-variant score report",
                 );
@@ -536,17 +524,17 @@ impl TrainingOutcome {
     }
 
     pub fn validate(&self) -> Result<()> {
+        self.validate_content(|_| false)
+    }
+
+    // The original fingerprint covers the typed projection too when the two agree.
+    fn validate_content(&self, same: impl FnOnce(&serde_json::Value) -> bool) -> Result<()> {
         if self.schema_version != TRAINING_OUTCOME_SCHEMA_VERSION {
             return contract_error(format!(
                 "training outcome uses unsupported schema_version {}, expected {}",
                 self.schema_version, TRAINING_OUTCOME_SCHEMA_VERSION
             ));
         }
-        self.validate_content(|_| false)
-    }
-
-    // The original fingerprint covers the typed projection too when the two agree.
-    fn validate_content(&self, same: impl FnOnce(&serde_json::Value) -> bool) -> Result<()> {
         crate::campaign::refuse_retired_wire_keys(
             &self.diagnostics,
             "training outcome diagnostics",
@@ -614,10 +602,12 @@ impl TrainingOutcome {
         }
 
         self.validate_refit()?;
-        self.score_set.validate()?;
+        let reports = self.score_set.validated_reports()?;
         crate::target_domain::validate_domain_outcome(self)?;
-        let score_kinds = self.validation_score_kinds()?;
-        self.validate_oof_averages(&score_kinds)?;
+        let union = crate::training::training_operator_union_plan(&self.effective_plan)?;
+        let scoring_plan = union.as_ref().map_or(&self.effective_plan, |(plan, _)| plan);
+        let score_kinds = self.validation_score_kinds(&scoring_plan.graph_plan.graph)?;
+        self.validate_oof_averages(&score_kinds, &reports)?;
         self.validate_ensemble_averages(&score_kinds)?;
         if self.score_set.plan_id != self.effective_plan.id {
             return contract_error("training outcome score_set.plan_id does not match plan");
@@ -630,7 +620,7 @@ impl TrainingOutcome {
         {
             return contract_error("training outcome score_set has no report for selected variant");
         }
-        self.validate_selection_decision()?;
+        self.validate_selection_decision(union.as_ref(), &score_kinds)?;
 
         let closure = self.validate_outputs()?;
         let expected_predictor_execution_closure = self
@@ -645,9 +635,7 @@ impl TrainingOutcome {
             );
         }
         self.training_influence.validate()?;
-        if let Some((union, _)) =
-            crate::training::training_operator_union_plan(&self.effective_plan)?
-        {
+        if let Some((union, _)) = union {
             // SELECT genuinely fitted every union candidate; its signed influence
             // evidence includes those losers, whereas deployment artifacts do not.
             let selection_closure = union.node_plans.keys().cloned().collect();
@@ -935,7 +923,11 @@ impl TrainingOutcome {
         Ok(())
     }
 
-    fn validate_selection_decision(&self) -> Result<()> {
+    fn validate_selection_decision(
+        &self,
+        operator_union: Option<&crate::training::OperatorUnion>,
+        kinds: &crate::runtime::TrainingScoreKinds,
+    ) -> Result<()> {
         if self.selection_output_id.trim().is_empty() {
             return contract_error("training outcome selection_output_id is empty");
         }
@@ -981,9 +973,8 @@ impl TrainingOutcome {
             decision.objective,
             selected_output.binding.prediction_kind,
         )?;
-        let operator_union = crate::training::training_operator_union_plan(&self.effective_plan)?;
         let mut source_producers = BTreeMap::new();
-        if let Some((union, models)) = &operator_union {
+        if let Some((union, models)) = operator_union {
             let order = union
                 .graph_plan
                 .graph
@@ -1036,9 +1027,9 @@ impl TrainingOutcome {
                         "selected output has no signed source index".into(),
                     )
                 })?;
+            let pruning = crate::plan::Pruning::operators(union, models).for_cv();
             for variant in &union.variants {
-                let candidate =
-                    crate::runtime::pruned_plan_for_operator_models(union, models, variant)?;
+                let candidate = pruning.candidate(models, variant)?;
                 let node = source_output_node(&candidate, source_index)?;
                 let port = crate::training::terminal_port(node, &selected_output.binding.port_name);
                 source_producers.insert(
@@ -1053,7 +1044,7 @@ impl TrainingOutcome {
                 .ok_or_else(|| {
                     DagMlError::CampaignValidation("selected operator variant is absent".into())
                 })?;
-            let pruned = crate::runtime::pruned_plan_for_operator_models(union, models, selected)?;
+            let pruned = crate::plan::Pruning::operators(union, models).candidate(models, selected)?;
             if pruned.graph_plan != self.effective_plan.graph_plan
                 || union.variants != self.effective_plan.variants
             {
@@ -1061,7 +1052,6 @@ impl TrainingOutcome {
             }
         }
         let scoring_plan = operator_union
-            .as_ref()
             .map_or(&self.effective_plan, |(union, _)| union);
         let mut reports_by_variant = BTreeMap::<VariantId, _>::new();
         for report in self.score_set.reports.iter().filter(|report| {
@@ -1139,6 +1129,17 @@ impl TrainingOutcome {
         let uncompared = uncompared
             .map(BTreeSet::<SampleId>::deserialize)
             .transpose()?;
+        let mut averages = BTreeMap::new();
+        let mut ranked = BTreeMap::new();
+        if uncompared.is_some() {
+            averages.insert(&self.selected_variant_id, &self.oof_averages);
+            for other in &self.variant_oof_averages {
+                averages.insert(&other.variant_id, &other.oof_averages);
+            }
+            for candidate in &decision.ranked_candidates {
+                ranked.entry(candidate.candidate_id.as_str()).or_insert(candidate.score);
+            }
+        }
         let candidates = self
             .effective_plan
             .variants
@@ -1148,7 +1149,11 @@ impl TrainingOutcome {
             .filter_map(|variant| reports_by_variant.remove_entry(&variant.variant_id))
             .map(|(variant_id, report)| {
                 let report = match &uncompared {
-                    Some(left) => self.compared_report(decision, &variant_id, report, left)?,
+                    Some(left) => Self::compared_report(
+                        decision, report, left, kinds,
+                        averages.get(&variant_id).map_or(&[][..], |v| v.as_slice()),
+                        ranked.get(variant_id.as_str()).copied(),
+                    )?,
                     None => report,
                 };
                 report.into_candidate_score(variant_id.as_str())
@@ -1187,28 +1192,18 @@ impl TrainingOutcome {
     /// independent unit needs the relations of the data, which an outcome does not hold: it is
     /// the one of the decision.
     fn compared_report(
-        &self,
         decision: &SelectionDecision,
-        variant_id: &VariantId,
         mut report: RegressionMetricReport,
         left: &BTreeSet<SampleId>,
+        kinds: &crate::runtime::TrainingScoreKinds,
+        averages: &[OofAverageBlock],
+        score: Option<f64>,
     ) -> Result<RegressionMetricReport> {
         if report.level != PredictionLevel::Sample {
-            let mut ranked = decision.ranked_candidates.iter();
-            let own = ranked.find(|one| one.candidate_id == variant_id.as_str());
-            let name = decision.metric_name.clone();
-            report.metrics.extend(own.map(|own| (name, own.score)));
+            report.metrics.extend(score.map(|value| (decision.metric_name.clone(), value)));
             return Ok(report);
         }
-        let mut others = self.variant_oof_averages.iter();
-        let averages = match *variant_id == self.selected_variant_id {
-            true => Some(&self.oof_averages),
-            false => others
-                .find(|other| other.variant_id == *variant_id)
-                .map(|other| &other.oof_averages),
-        };
-        let mut averages = averages.into_iter().flatten();
-        let average = averages.find(|average| {
+        let average = averages.iter().find(|average| {
             let own = &average.predictions;
             own.level == report.level
                 && own.producer_node == report.producer_node
@@ -1221,8 +1216,7 @@ impl TrainingOutcome {
         ) else {
             return contract_error("a compared variant has no predictions for the common rows");
         };
-        let kinds = self.validation_score_kinds()?;
-        let binary = crate::runtime::ScoreMetrics::Typed(&kinds)
+        let binary = crate::runtime::ScoreMetrics::Typed(kinds)
             .binary_targets(&average.predictions.producer_node);
         crate::runtime::score_without_rows(average, left, metric, binary, None)
     }

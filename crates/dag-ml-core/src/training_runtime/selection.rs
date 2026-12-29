@@ -334,20 +334,19 @@ pub(super) struct ComparedVariants {
 
 impl ComparedVariants {
     pub(super) fn of(
-        plan: &ExecutionPlan,
+        union: &ExecutionPlan,
+        models: &[crate::generation::OperatorVariantModel],
         producer: &NodeId,
         unpredicted: &crate::dsl::UnpredictedRows,
     ) -> Result<Self> {
-        if unpredicted.scored(producer).is_none() {
+        if models.is_empty() || unpredicted.scored(producer).is_none() {
             return Ok(Self::default());
         }
-        let Some((union, models)) = crate::training::training_operator_union_plan(plan)? else {
-            return Ok(Self::default());
-        };
-        let source_index = source_index_of(&union, producer)?;
+        let source_index = source_index_of(union, producer)?;
+        let pruning = crate::plan::Pruning::operators(union, models).for_cv();
         let scored = union.variants.iter().map(|variant| {
             let candidate =
-                crate::runtime::pruned_plan_for_operator_models(&union, &models, variant)?;
+                pruning.candidate(models, variant)?;
             let target = source_output_node(&candidate, source_index)?;
             Ok(unpredicted.scored(&target.id).unwrap_or_default())
         });
@@ -398,7 +397,8 @@ impl ComparedVariants {
 // Keep the explicit native selection coordinates together at this boundary.
 #[allow(clippy::too_many_arguments)]
 fn select_training_variants<F>(
-    plan: &ExecutionPlan,
+    union: &ExecutionPlan,
+    models: &[crate::generation::OperatorVariantModel],
     run_id: &RunId,
     seed: u64,
     metric: RegressionMetricKind,
@@ -412,9 +412,9 @@ fn select_training_variants<F>(
 where
     F: FnMut(&ExecutionPlan, &mut RunContext) -> Result<Vec<NodeResult>>,
 {
-    let Some((union, models)) = crate::training::training_operator_union_plan(plan)? else {
+    if models.is_empty() {
         return crate::runtime::rank_cv_plans(
-            plan,
+            union,
             &[],
             run_id,
             Some(seed),
@@ -428,8 +428,9 @@ where
             Some(retained),
             &mut fit,
         );
-    };
-    let source_index = source_index_of(&union, producer)?;
+    }
+    let source_index = source_index_of(union, producer)?;
+    let pruning = crate::plan::Pruning::operators(union, models).for_cv();
     let declaration_order =
         crate::selection::ties_follow_declaration(&union.graph_plan.graph.metadata);
     if declaration_order {
@@ -442,7 +443,7 @@ where
     let mut measured = Vec::new();
     let mut comparison = crate::runtime::Comparison::new(union.variants.len());
     for variant in &union.variants {
-        let candidate = crate::runtime::pruned_plan_for_operator_models(&union, &models, variant)?;
+        let candidate = pruning.candidate(models, variant)?;
         let target = source_output_node(&candidate, source_index)?;
         let written = target.metadata.get(crate::dsl::WRITTEN_MODEL_METADATA_KEY);
         let (place, missing) = compared.place(&variant.variant_id);
@@ -476,7 +477,7 @@ where
                 )
             })
         });
-        let Some(result) = comparison.record(result, clock, variant, &candidate, &models)? else {
+        let Some(result) = comparison.record(result, clock, variant, &candidate, models)? else {
             continue;
         };
         let candidate = crate::selection::CandidateScore {

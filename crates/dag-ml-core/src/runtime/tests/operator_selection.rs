@@ -1,4 +1,5 @@
 use super::*;
+use crate::plan::prune_plan_to_active;
 
 // ===========================================================================================
 // C Phase 4 (EXECUTION) — native operator-level generators: prune_plan_to_active +
@@ -480,6 +481,27 @@ fn validate_active_inputs_rejects_a_dangling_prune() {
         error.contains("dangling") || error.contains("zero surviving sources"),
         "P4-1 must reject a dangling prune: {error}"
     );
+}
+
+#[test]
+fn operator_selection_validates_the_union_once() {
+    let (plan, model) = operator_select_union();
+    let mut nodes = plan.node_plans.len();
+    crate::plan::VALIDATED_NODES.set(0);
+    select_best_operator_variant_outcome_by_cv(
+        &plan,
+        &model,
+        &RunId::new("run:operator.select").unwrap(),
+        Some(7),
+        crate::metrics::RegressionMetricKind::Rmse,
+        |candidate, _| {
+            nodes += candidate.node_plans.len();
+            Ok(())
+        },
+    )
+    .unwrap();
+    // One validation of the union and one of each pruned graph.
+    assert_eq!(crate::plan::VALIDATED_NODES.get(), nodes);
 }
 
 #[test]

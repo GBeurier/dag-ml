@@ -90,6 +90,7 @@ type CandidateFit<'a> = dyn FnMut(&ExecutionPlan, &mut RunContext, Option<&mut F
 #[derive(Clone)]
 struct RankedVariants<'a> {
     projection: TrainingContractProjection,
+    union: Option<&'a crate::training::OperatorUnion>,
     training_influence: TrainingInfluenceManifest,
     selection: VariantSelectionOutcome,
     selection_metric: RegressionMetricKind,
@@ -298,9 +299,13 @@ fn execute_ranks(
         fold_models,
         unpredicted: unpredicted.clone(),
     };
-    let compared = ComparedVariants::of(&projection.plan, &selection_producer, &unpredicted)?;
+    let union = crate::training::training_operator_union_plan(&projection.plan)?;
+    let (candidates, models) = union
+        .as_ref()
+        .map_or((&projection.plan, &[][..]), |(plan, models)| (plan, models.as_slice()));
+    let compared = ComparedVariants::of(candidates, models, &selection_producer, &unpredicted)?;
     let mut select = |fit: &mut CandidateFit<'_>| {
-        select_training_variants(&projection.plan, &input.run_id, input.request.options.seed,
+        select_training_variants(candidates, models, &input.run_id, input.request.options.seed,
             selection_metric, &selection_producer, selection_producer_port.as_str(), metric_level,
             &mut retained, &compared, |plan, ctx| {
                 maker.prepare(ctx);
@@ -386,8 +391,7 @@ fn execute_ranks(
     } else {
         let stored = support.checkpoint;
         let stored = stored.map(|file| file.start(&support, input.request)).transpose()?;
-        let (plan, provider) = (&projection.plan, input.data_provider);
-        with_units(&maker, plan, provider, workers, support.worker, stored.as_ref(), |units| {
+        with_units(&maker, (candidates, models), input.data_provider, workers, support.worker, stored.as_ref(), |units| {
             select(&mut |plan, ctx, searches| {
                 let results = units.fit_cv(plan, ctx, searches)?;
                 score_one_fold(plan, ctx);
@@ -395,7 +399,7 @@ fn execute_ranks(
             })
         })?
     };
-    if crate::training::training_operator_union_plan(&projection.plan)?.is_none() {
+    if union.is_none() {
         validate_selection_report_levels(
             &selection.selection.validation_reports,
             &selection_producer,
@@ -416,6 +420,7 @@ fn execute_ranks(
     }
     let shared = RankedVariants {
         projection,
+        union: union.as_ref(),
         training_influence: runtime_training_influence,
         selection,
         selection_metric,
@@ -475,6 +480,7 @@ fn complete_rank(
 ) -> Result<TrainingOutcome> {
     let RankedVariants {
         mut projection,
+        union,
         training_influence: runtime_training_influence,
         selection,
         selection_metric,
@@ -508,9 +514,7 @@ fn complete_rank(
     decision.requested_rank = requested_rank;
     decision.validate()?;
     let selected_variant_id = VariantId::new(decision.selected_candidate_id.clone())?;
-    let mut effective_plan = if let Some((union, models)) =
-        crate::training::training_operator_union_plan(&projection.plan)?
-    {
+    let mut effective_plan = if let Some((union, models)) = union {
         let selected = union
             .variants
             .iter()
@@ -520,11 +524,10 @@ fn complete_rank(
                     "selected operator variant is absent from compiler inventory".into(),
                 )
             })?;
-        let mut pruned =
-            crate::runtime::pruned_plan_for_operator_models(&union, &models, selected)?;
+        let mut pruned = crate::plan::Pruning::operators(union, models).candidate(models, selected)?;
         // Full ranked IDs remain part of the signed replay identity, while the
         // actual executable graph and artifacts contain only selected operators.
-        pruned.variants = union.variants;
+        pruned.variants.clone_from(&union.variants);
         for output in &mut projection.outputs {
             let index = projection
                 .plan
@@ -1082,8 +1085,8 @@ pub(crate) fn stabilize_training_outcome_for_tcv1(
                 ))
             })?;
         normalized.execution_bundle.attach_states(&states);
-        // It signs and reads its text again.
-        normalized.validate()?;
+        // The fixed point above is the exact text that the fingerprint covers.
+        normalized.validate_content(|_| true)?;
         return Ok(normalized);
     }
     Err(DagMlError::CampaignValidation(

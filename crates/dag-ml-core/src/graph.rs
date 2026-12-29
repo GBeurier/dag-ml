@@ -214,6 +214,9 @@ pub struct GraphSpec {
     pub metadata: BTreeMap<String, serde_json::Value>,
 }
 
+type Adjacency = BTreeMap<NodeId, Vec<NodeId>>;
+type Indegree = BTreeMap<NodeId, usize>;
+
 impl GraphSpec {
     /// Parse the published object-only graph JSON representation and validate it.
     pub fn from_json(json: &str) -> Result<Self> {
@@ -224,6 +227,10 @@ impl GraphSpec {
     }
 
     pub fn validate(&self) -> Result<()> {
+        self.topological_order().map(drop)
+    }
+
+    fn checked_edges(&self) -> Result<(Adjacency, Indegree)> {
         crate::campaign::refuse_retired_wire_keys(&self.metadata, "graph metadata")?;
         if self.id.trim().is_empty() {
             return Err(DagMlError::GraphValidation(
@@ -392,59 +399,24 @@ impl GraphSpec {
                 .expect("target exists") += 1;
         }
 
-        ensure_acyclic(adjacency, indegree)
+        Ok((adjacency, indegree))
     }
 
     pub fn topological_order(&self) -> Result<Vec<NodeId>> {
-        self.validate()?;
-        let nodes = self
-            .nodes
-            .iter()
-            .map(|node| node.id.clone())
-            .collect::<BTreeSet<_>>();
-        let mut adjacency = nodes
-            .iter()
-            .cloned()
-            .map(|id| (id, Vec::new()))
-            .collect::<BTreeMap<_, _>>();
-        let mut indegree: BTreeMap<NodeId, usize> =
-            nodes.iter().cloned().map(|id| (id, 0usize)).collect();
-        for edge in &self.edges {
-            adjacency
-                .get_mut(&edge.source.node_id)
-                .expect("source exists after validate")
-                .push(edge.target.node_id.clone());
-            *indegree
-                .get_mut(&edge.target.node_id)
-                .expect("target exists after validate") += 1;
-        }
-        topological_order(adjacency, indegree)
+        let (adjacency, indegree) = self.checked_edges()?;
+        topological_order(&adjacency, indegree)
     }
 
     pub fn parallel_levels(&self) -> Result<Vec<Vec<NodeId>>> {
-        self.validate()?;
-        let nodes = self
-            .nodes
-            .iter()
-            .map(|node| node.id.clone())
-            .collect::<BTreeSet<_>>();
-        let mut adjacency = nodes
-            .iter()
-            .cloned()
-            .map(|id| (id, Vec::new()))
-            .collect::<BTreeMap<_, _>>();
-        let mut indegree: BTreeMap<NodeId, usize> =
-            nodes.iter().cloned().map(|id| (id, 0usize)).collect();
-        for edge in &self.edges {
-            adjacency
-                .get_mut(&edge.source.node_id)
-                .expect("source exists after validate")
-                .push(edge.target.node_id.clone());
-            *indegree
-                .get_mut(&edge.target.node_id)
-                .expect("target exists after validate") += 1;
-        }
-        topological_levels(adjacency, indegree)
+        let (adjacency, indegree) = self.checked_edges()?;
+        topological_levels(&adjacency, indegree)
+    }
+
+    pub(crate) fn topology(&self) -> Result<(Vec<NodeId>, Vec<Vec<NodeId>>)> {
+        let (adjacency, indegree) = self.checked_edges()?;
+        let order = topological_order(&adjacency, indegree.clone())?;
+        let levels = topological_levels(&adjacency, indegree)?;
+        Ok((order, levels))
     }
 
     pub fn upstream_nodes(&self, node_id: &NodeId) -> Vec<NodeId> {
@@ -745,17 +717,7 @@ fn is_identifier(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
 }
 
-fn ensure_acyclic(
-    adjacency: BTreeMap<NodeId, Vec<NodeId>>,
-    indegree: BTreeMap<NodeId, usize>,
-) -> Result<()> {
-    topological_order(adjacency, indegree).map(|_| ())
-}
-
-fn topological_order(
-    adjacency: BTreeMap<NodeId, Vec<NodeId>>,
-    mut indegree: BTreeMap<NodeId, usize>,
-) -> Result<Vec<NodeId>> {
+fn topological_order(adjacency: &Adjacency, mut indegree: Indegree) -> Result<Vec<NodeId>> {
     let mut queue = indegree
         .iter()
         .filter_map(|(id, degree)| (*degree == 0).then_some(id.clone()))
@@ -784,10 +746,7 @@ fn topological_order(
     }
 }
 
-fn topological_levels(
-    adjacency: BTreeMap<NodeId, Vec<NodeId>>,
-    mut indegree: BTreeMap<NodeId, usize>,
-) -> Result<Vec<Vec<NodeId>>> {
+fn topological_levels(adjacency: &Adjacency, mut indegree: Indegree) -> Result<Vec<Vec<NodeId>>> {
     let mut queue = indegree
         .iter()
         .filter_map(|(id, degree)| (*degree == 0).then_some(id.clone()))

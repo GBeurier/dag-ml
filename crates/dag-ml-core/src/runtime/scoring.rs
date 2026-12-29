@@ -66,10 +66,12 @@ fn with_further(
     stored.iter().copied().chain(further).collect()
 }
 
+type OutputKinds = BTreeMap<(NodeId, Option<String>), crate::training::PredictionKind>;
+
 /// Operation-local output kinds. None is admitted only for a sole declared prediction port.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TrainingScoreKinds {
-    pub(crate) outputs: BTreeMap<(NodeId, Option<String>), crate::training::PredictionKind>,
+    pub(crate) outputs: std::sync::Arc<OutputKinds>,
     pub(crate) binary_targets: Option<NodeId>,
     /// Metrics by which a stack ranks a producer. Its reports keep them for a later replay.
     pub(crate) ranking: BTreeSet<(NodeId, String)>,
@@ -172,8 +174,7 @@ pub(crate) fn bind_class_score_kind(
     port: &Option<String>,
 ) -> Result<()> {
     use crate::training::PredictionKind;
-    let kind = kinds
-        .outputs
+    let kind = std::sync::Arc::make_mut(&mut kinds.outputs)
         .entry((node.clone(), port.clone()))
         .or_insert(PredictionKind::ClassLabel);
     if *kind != PredictionKind::ClassLabel {
@@ -279,7 +280,7 @@ pub(crate) fn training_score_kinds(
         }
     }
     TrainingScoreKinds {
-        outputs: kinds,
+        outputs: kinds.into(),
         regression: graph
             .metadata
             .get("prediction_task")

@@ -4,6 +4,7 @@
 
 ### Recipes
 
+- Cross-validation reuses the shared graph when comparing operator choices, so large grids run faster.
 - Search fingerprints treat a whole number such as `8.0` and `8` alike. Choices keep their types when an operator receives them.
 - `compile_training_request` and the CLI command `compile-training-request` turn a `dag-ml.pipeline-dsl.v1` recipe and data facts into a signed training request. The input schema is `dsl_training_recipe.v1.schema.json`.
 - `compile_training_request_with` lets the host check operator parameters before signing. Use `compile_training_request_with_places` to locate chart inputs too.

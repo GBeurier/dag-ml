@@ -104,8 +104,9 @@ pub fn prepare_host_hpo_structural_catalogue(
     }
     let mut entries = Vec::with_capacity(variants.len());
     let mut covered = BTreeSet::new();
+    let pruning = Pruning::operators(&plan, &models);
     for variant in variants {
-        let candidate = pruned_plan_for_operator_models(&plan, &models, &variant)?;
+        let candidate = pruning.candidate(&models, &variant)?;
         crate::class_vocabulary::validate_class_vocabulary_plan(&candidate)?;
         let edges = &candidate.graph_plan.graph.edges;
         let feeds = |id: &NodeId| edges.iter().any(|edge| edge.source.node_id == *id);

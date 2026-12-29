@@ -73,8 +73,9 @@ pub fn prepare_host_hpo_topology_catalogue(
     let mut entries = Vec::with_capacity(variants.len());
     let mut covered_bindings = BTreeSet::new();
     let mut covered_sinks = BTreeSet::new();
+    let pruning = Pruning::operators(&plan, &models);
     for variant in variants {
-        let candidate = pruned_plan_for_operator_models(&plan, &models, &variant)?;
+        let candidate = pruning.candidate(&models, &variant)?;
         let choice = operator_variant_active_subsequence(model, &variant)?;
         let mapping = mappings
             .get(choice)

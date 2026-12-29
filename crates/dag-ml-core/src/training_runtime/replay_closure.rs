@@ -215,46 +215,13 @@ pub(crate) fn closure_predict_replayable(
     Ok(derive_replayable_phases_from_facts(true, &facts).contains(&Phase::Predict))
 }
 
-fn expected_base_influence_kind(
-    plan: &ExecutionPlan,
-    node_id: &NodeId,
-) -> Option<TrainingInfluenceKind> {
-    let node_plan = &plan.node_plans[node_id];
-    if matches!(
-        node_plan.fit_scope,
-        ControllerFitScope::Stateless | ControllerFitScope::InferenceOnly
-    ) {
-        return None;
-    }
-    let oof_consumer = plan
-        .graph_plan
-        .graph
-        .edges
-        .iter()
-        .any(|edge| edge.contract.requires_oof && edge.target.node_id == *node_id);
-    Some(
-        if oof_consumer
-            || node_plan
-                .controller_capabilities
-                .contains(&ControllerCapability::TrainsAggregation)
-        {
-            TrainingInfluenceKind::TrainedMetaAggregation
-        } else if node_plan.kind == NodeKind::Model {
-            TrainingInfluenceKind::ModelFit
-        } else if node_plan.kind == NodeKind::Tuner {
-            TrainingInfluenceKind::HpoSelection
-        } else {
-            TrainingInfluenceKind::TransformFit
-        },
-    )
-}
-
 fn validate_influence_against_closure(
     influence: &TrainingInfluenceManifest,
     plan: &ExecutionPlan,
     closure: &BTreeSet<NodeId>,
 ) -> Result<()> {
-    let mut actual_base = BTreeMap::<NodeId, BTreeSet<TrainingInfluenceKind>>::new();
+    let base = crate::training::base_influence_kinds(plan);
+    let mut actual_base = BTreeSet::new();
     for entry in &influence.entries {
         let Some(node_id) = &entry.node_id else {
             continue;
@@ -262,16 +229,12 @@ fn validate_influence_against_closure(
         if !closure.contains(node_id) {
             return contract_error("training influence node is outside predictor closure");
         }
-        if !influence_kind_allowed_by_node_role_or_capability(plan, node_id, entry.kind) {
+        if base(node_id) == Some(entry.kind) {
+            actual_base.insert(node_id);
+        } else if !influence_kind_allowed_by_capability(plan, node_id, entry.kind) {
             return contract_error(
                 "training influence kind is not allowed by node role or capability",
             );
-        }
-        if expected_base_influence_kind(plan, node_id) == Some(entry.kind) {
-            actual_base
-                .entry(node_id.clone())
-                .or_default()
-                .insert(entry.kind);
         }
     }
     let expected = closure
@@ -280,34 +243,22 @@ fn validate_influence_against_closure(
             plan.node_plans[*node_id]
                 .supported_phases
                 .contains(&Phase::FitCv)
-                && expected_base_influence_kind(plan, node_id).is_some()
+                && base(node_id).is_some()
         })
-        .cloned()
         .collect::<BTreeSet<_>>();
-    if actual_base.keys().cloned().collect::<BTreeSet<_>>() != expected {
+    if actual_base != expected {
         return contract_error(
             "training influence fitting nodes do not exactly match predictor closure",
         );
     }
-    for node_id in expected {
-        if actual_base[&node_id]
-            != BTreeSet::from([expected_base_influence_kind(plan, &node_id)
-                .expect("expected fitting nodes have a base influence kind")])
-        {
-            return contract_error("training influence fitting kind does not match node role");
-        }
-    }
     Ok(())
 }
 
-fn influence_kind_allowed_by_node_role_or_capability(
+fn influence_kind_allowed_by_capability(
     plan: &ExecutionPlan,
     node_id: &NodeId,
     kind: TrainingInfluenceKind,
 ) -> bool {
-    if expected_base_influence_kind(plan, node_id) == Some(kind) {
-        return true;
-    }
     let capabilities = &plan.node_plans[node_id].controller_capabilities;
     match kind {
         TrainingInfluenceKind::HpoSelection => {
