@@ -2,1379 +2,173 @@
 
 ## [0.13.0] - Unreleased
 
-- A search on a named step sets its value on each source or view that the step reads. Two steps written with one name are still refused.
-- Two stacks side by side can have different `inner_cv`. The inner folds say how they were split, as `fold0.inner.fold1of3`
-  or, by classes, `fold0.inner.fold1strat`; two other folds without shuffling keep `fold0.inner.fold1`.
-- One `tuning` searches a choice between a model and a stack. The named last model of a stack has its parameters in the space
-  also when the models of the branches are written without a name.
-- `exclude`, `tag`, `concat_transform` or a join of columns can come before branches that end in their own stack. The run stopped
-  with "duplicate lineage record id".
-- RESULT-CHANGES Two branch steps in a row are crossed whatever their names. With a branch called `metadata`, `mode` or `selector`
-  the second step was read in another way, without a message. A search in such a branch works too.
-- A model that only an untrained stack reads is left out with it, and a notice says so.
-- Results keep the name of a branch as written, such as `snv+derivative`. Two branches whose names give the same id stay apart.
-- Generating sample IDs now refuses a mixing table with fewer or more rows than its parents.
+### Recipes
+
+- `compile_training_request` and the CLI command `compile-training-request` turn a `dag-ml.pipeline-dsl.v1` recipe and data facts into a signed training request. The input schema is `dsl_training_recipe.v1.schema.json`.
+- `compile_training_request_with` lets the host check operator parameters before signing. Use `compile_training_request_with_places` to locate chart inputs too.
+- `compile_recipe_graph` builds a graph without loading rows. Use `node_columns` and `step_columns` to estimate widths before fitting.
+- `DslTrainingRecipe::host_needs` lists work for the host, including dataset rules, transfer preprocessing and file-based folds. Record completed steps in `applied_steps`.
+- `train_params` overrides model parameters in every fit. `refit_params` overrides settings for the final fit only.
+- `na_policy: replace` on a preprocessing or model step replaces missing features with `fill_value` during fitting and prediction. The default is zero.
+- `exclude` combines several filters with a shared `mode`. Use `tag` to mark rows without removing them.
+- `sample_augmentation` can balance copies by class, metadata group or numeric target interval. `random_state` makes the copies reproducible.
+- Filters after an augmentation remove the copies of excluded rows as well as the originals.
+- `rep_to_sources` and `rep_to_pp` put repeated scans side by side as sources or views. Place the step first or immediately after the split.
+
+### Folds and splits
+
+- `split` accepts `kfold`, `stratified_kfold`, `group_kfold`, `leave_one_out`, `leave_one_group_out` and `shuffle_split` without a host splitter.
+- A `folds` step can specify a single holdout or folds with overlapping validation sets. `declared_fold_ids` names folds supplied by the host.
+- With two splitters, the host uses the first to set aside test rows and the second to divide the remaining rows into folds.
+- A recipe splitter takes precedence over a fixed `val` partition, which takes precedence over dataset folds. With a splitter, `val` becomes the test set only if none is declared.
+- With no declared split, training alternates independent blocks between two folds. For group models it does this within each group.
+- `group_by` or `group` names the grouping columns. `group_features` and `group_target` specify how to represent each group to the splitter.
+- `refit_scope: fold_rows` limits the final fit to rows used by the split. `holdout_train` keeps the single validation fold out of the refit.
+- `TrainingRequest::count_units_once` gives each row weight `1/n` for a unit with `n` rows in a fit and scores one prediction per unit. It requires sample weights and a common target within each unit.
+
+### Search and selection
+
+- The `ordered-python-v1` template profile supports seeded draws, weighted choices, constraints and paged expansion. Equal choices keep distinct positions.
+- `common_rows` finds the rows predicted by every pipeline for ranking. If fewer than half the rows of the fullest pipeline overlap, the smallest set drops out and the comparison repeats.
+- Top-level `tuning` searches pipelines and named steps together on the same folds. `StructureSearch` ranks completed trials by mean fold score and breaks ties by trial order.
+- `execute_training_with_search` runs `finetune_params` inside each training fold and for the final fit. Several models can have searches, including a stack's base and final models.
+- Searches default to `n4m`. A Python host can use `engine: optuna`.
+- A numeric pair in a tuple denotes a range, while a list gives choices. Use `["int", 1, 7, 2]` for a stepped range and `float_log` for a logarithmic one.
+- `sampler: grid` visits each point once. Use `phases` to change samplers between trials.
+- `tuning.score_sample_ids` reserves rows for scoring instead of using folds. Neither the trials nor the final fit learn from those rows.
+- Interval objectives use `calibration_sample_ids` to set the radius at the requested `coverage`. Width alone needs no separate scoring rows.
+- A host can resume searches with `SearchCheckpoint` or `ScopeHost::trials`. Saved trials must match the recipe, data, folds and search settings apart from `n_trials`.
+- An operator failure or nonfinite prediction drops the whole variant from a comparison. Training stops if none succeed or if the refit fails.
+- `execute_ranked_training` refits the best variant of each final model and can return the `top_k` pipelines from one cross-validation.
+- `warm_start: true` with `warm_start_fold` starts the refit from that fold's weights. It requires a supported model without per-fold tuning or out-of-fold inputs.
+- `TrainingSupport` distributes folds or candidates across workers. `RunCheckpoint` saves finished folds for a matching run.
+- `observe_tasks` reports progress to a `RunListener`, which can stop a run before it produces an outcome.
+
+### Branches, stacks and merges
+
+- `by_source` applies separate steps to each instrument. A final model per source gives one candidate per source.
+- `merge_sources` and `merge.sources` join all or selected sources by `concat`, `stack` or `dict`. `missing_source_policy: zero_with_indicator` adds a presence column per source.
+- `by_metadata` supports a separate chain or model per group. `values` combines labels and `min_samples` sets the minimum group size.
+- `by_filter` and `by_tag` route kept and flagged rows through different transforms. `merge: concat` puts the rows back together.
+- Each source or metadata group can make its own generator choices.
+- For group models, `unpredicted_rows` counts validation rows skipped because no fold could fit their group. Group models with `finetune_params` need training rows in every fold.
+- `merge: predictions` trains the next model on out-of-fold predictions from the outer fold's training rows. Each stack can specify `inner_cv`.
+- Classification stacks use the second class probability for two classes and all class probabilities for more classes. Every training fold must contain every class.
+- Transforms between `merge: predictions` or `merge: all` and the final model learn from out-of-fold predictions.
+- Prediction selectors can name earlier models with `names` or choose from `previous`. A branch `top_k` above the number of models selects them all with a warning.
+- `merge: mean` ends a recipe with the mean prediction or the class with the highest mean probability. Each branch model contributes once.
+- `test_aggregation` predicts new rows with fold models using `mean`, `weighted_mean` or `best_fold`. Omitting it uses models fitted on all training rows.
+- For sources measured on different rows of one unit, a stack can use the unit's mean prediction or majority class from each source.
+- A final `residual` step fits a learner to the base model's out-of-fold errors and adds its correction scaled by `lam` and `gate`. This requires regression.
 
-- Exporting a fitted predictor and opening its training evidence reuse the verified outcome and package.
-- Pooled classification scores include classes found only in validation. A model trained on class 1 that predicts four ones for 0, 1, 1, 1 has specificity 0.
-- A source name containing `prediction` no longer makes a stack reuse a source merge.
-- Searches read a pair of numbers in a tuple as a range. A list gives individual choices.
-
-- A `split` step can have a `name`, as every other step. It was given to the splitter as a parameter.
-- A search skips fixed `passthrough` steps before it resolves the names of the parameters.
-- A recipe step containing only `folds` now gives the same split as `{"split": {"folds": [...]}}` in every language.
-- Binary specificity keeps the declared negative class across folds. Validation accepts a mix of one and two probability columns and aligns partial class lists in any fold order.
-- `array_diagnostics` scores aligned arrays and validation folds with the supplied scalar procedures.
-- Ordered templates refuse opaque objects in a mixed choice before sampling.
-- A generator in `model_params` now gives an example of how to write the choice in the parameters of the step.
-- A chart step can name the host operator that draws it with `renderer`.
-- `NativePredictionRow` has `scored_rows`, the fingerprint of the samples and their true values in a view without arrays.
-- A merge that chooses sources leaves out the steps before it on the other sources: nothing reads them. A recipe then needs
-  only the rows of the chosen sources.
-- The notice and the warning about recipes with other predicted rows no longer say "training rows in cross-validation": a
-  ranking by the test rows has them too.
-- The warning about a splitter that reads no groups says that the folds do not use them: a model can.
-- `tuning` searches a stack: each model with a `name` has its parameters, `<name>.<parameter>`, as the steps before it. A
-  recipe with several models was refused.
-- A recipe can name an operator with `function`, as with `class`, with its `params` and `train_params`.
-- The position of a branch in a merge works after a branch by source or by metadata whose `steps` have names. It was refused.
-
-### Trials of another search, and the sources of a model
-
-- **A search refuses the finished trials of a search with other options** before any fit, and says what differs: the options
-  of the search, the recipe, the data or the folds. Trials of another `space`, `force_params` or `train_params` were
-  taken for its own, so the chosen parameters could be wrong. Only `n_trials` can change. A list with one more value is
-  another space.
-- **A search goes on with its trials when `train_params` of `finetune_params` repeats what the model has already**, written
-  or by default. Another value is still another search.
-- `sources_read` gives the sources that the results of a graph read, also those that an operator names in
-  `OPERATOR_SOURCES_PARAM`. `a` and `a/z` are two sources. `for_each_named_operator` gives the places of a
-  written recipe that name an operator.
-
-### Views before a transfer, and removed targets in a chart
-
-- **`DslTransferStep` has `views` in place of `before`**: the steps of each view that a `feature_augmentation` before the
-  transfer makes, so that a host compares the candidates on each view alone.
-- `y_chart` accepts `highlight_excluded`.
-
-### Groups of the training rows
-
-- A test sample that is in two groups does not join them: the training rows keep their groups. A test specimen measured
-  in two batches made one group of both batches, and a split by group could then be refused.
-
-### Rows and scores of the variants that are not chosen
-
-- `fold_predictions` of a training outcome holds the training and test rows of each fold for every variant, with their
-  scores. It held them for the chosen variant only. No selection reads them. The predictions of test rows without a target
-  are the `unscored` of each variant.
-- `fold_weights` in the diagnostics of a training outcome has the weights of every variant, by its identifier. It had
-  those of the chosen variant.
-
-### Memory of a training with many variants
-
-- The outcome of a training, its fingerprint and the facets of a container keep one copy of its text or of its tree in
-  memory at a time. They kept up to four. The contents and the fingerprints are the same.
-- `NativeResultsView::into_value` gives the JSON value of the results and releases each row on its way.
-
-### Searches of `finetune_params`
-
-- A trial that its operator ends counts as pruned: `OperatorFailure::pruned` says so. Another failure still counts as
-  failed.
-- `StructureSearch::trial_names` gives the names of the recipe for the parameters of a trial, before the search ends.
-- `engine` and `direction` of a search are read in any case and with spaces around them, as `sampler` and `pruner` are,
-  and so are the names of the searched parameters with spaces around them. `"engine": "N4M"` was refused.
-- The searches of the folds can keep their trials and continue: `ScopeHost::trials` gives the `KeptTrials` of one search.
-- `verbose` of `train_params` is a parameter of the operators whose owner writes it at the admission of the step. It was
-  dropped everywhere. The owner of the others leaves it out, as before.
-- `tuning`: a name such as `model__alpha` reaches the model inside a model also when `_or_` offers several of them. It was
-  given to the outer model, which has no `alpha`.
-- `NativePredictionRow::pooled_rmse` gives the error of all the known values of a row, over all its targets.
-- `["int", 1, 7, 2]` in a search is a range with a step. Its four items were choices, so a trial got the text `int`.
-- `["float", 0.1, 1.0, "log"]` is refused, with the form to write. A trial got the text `float`.
-- `bins` of a balanced augmentation above 1000 is refused, as one below 2.
-- `PortablePredictorPackage::with_output` accepts a model that a mean or a residual model reads. It was refused with
-  "the pipeline has no model".
-- A model that a merge of predictions does not name is not trained, with a notice, also outside of a branch. It was a
-  final model that could win over the stack. Give it a recipe of its own to compare both.
-- A search that goes on with another recipe, other data or other folds is refused with a message that says so.
-- The scores by sample of a validation fold with one sample have no R2, as those by row. It was 0 or 1.
-- `finetune_params`: with the engine `optuna`, a phase can be a `grid`, on whole numbers and ranges with a `step` too, and
-  the `auto` of a phase is that of a whole search. `eval_mode` accepts `avg`, and `approach`, `eval_mode` and `direction`
-  ignore the case. An empty nested dictionary adds no parameter. An empty list of `phases` is refused.
-- The branches of a list can have names: `[{"name": "a", "steps": [...]}, ...]`. A generated branch of one operator with
-  `class` or `model` stays one step; its keys were read as the names of branches.
-
-### Choices of a branch
-
-- `{"branch": {"_or_": [...]}}` takes single steps too, as `"SNV"` or `{"class": ...}`: each one is a branch. It was
-  refused as an unknown step keyword. A list of steps is one branch, as before.
-- A choice of one or two models before another model, or in a branch before it, does not make this other model a second
-  candidate, and each model keeps its own fit on all the rows. A choice between numbers of folds is refused with several
-  models too: the scores of the first one were kept. A parameter with the text of a node id stays as written.
-- `{"_or_": [...]}` in a branch works with single steps for a recipe whose task nobody declares. The task comes from the
-  models that are trained: a classifier that no merge reads does not refuse a regression.
-- `{"merge": {"sources": "concat"}}` after steps on the sources is the step of the join in the numbers of columns.
-- When several branches have choices, each model is a candidate once: branches with three and two choices give five
-  candidates. They gave twelve, with the same models several times in the ranking.
-
-### The samples that a model has seen
-
-- `PortablePredictorPackage::influences` gives the fits that made the model and the selections that chose it.
-  `training_influence` has the rows that a selection scored for a single candidate too, which chose nothing, and each
-  host had to leave them out itself.
-
-### Recipes that are now refused
-
-- `on_missing` of a merge with another word than `error`, `warn` or `skip`. A merge of features read it as `error`.
-- A parameter in `train_params` of a step and in `model_params` of its `finetune_params`. The search won, and the value
-  of the step had no effect.
-- A parameter that `model_params` of a search writes twice, as `{"solver": {"tol": [...]}, "solver__tol": [...]}`. One
-  of the two values had no effect.
-- `use_all_partitions` of `refit_params` with another value than `true`, which had no effect.
-
-### The choices of a stack
-
-- A stack on another stack gave other predictions from its bundle than the run did (up to 1.0 on targets with a standard
-  deviation of 1.7), when `test_aggregation` read the fold models of a stack that chooses or weighs its own models: these
-  models were chosen again with the scores of the outer folds. The bundle now keeps the scores of each choice
-  (`stack_choices`), and a prediction makes the choice of the fit.
-- `{"select": {"per_class": {"top_k": 2}}}` keeps the best models of each class, and `top_k` takes an optional
-  `ascending`. They replace `fold_candidates_top_k` and `diverse_fold_candidates`, which ranked each fold of each model:
-  one good fold was enough, and one model could take two places. A model now has the mean of its folds.
-- `{"select": {"previous": {"exclude_classes": ["Ridge"], "stacks": false}}}` reads every model that the merge can reach,
-  after a branch those of the branch, with the models that a stack before it reads already. `{"select": {"names": [...],
-  "strict": false}}` leaves out the names that no model has. Both read the models of each generated pipeline.
-- A ranking or a weight needs exactly one score of each model in each fold. Without `fold_ids`, a model with fewer folds
-  was ranked by those that it had, and a second score of a fold counted too. `stacking_weights_for_reports` returns a
-  `Result`: a model without a score in each fold had the weight of its other folds, or zero.
-- The metric of the run ranks and weighs what a stack reads: `select`, a choice for each class, and `test_aggregation`.
-  They used RMSE or balanced accuracy when the run said R².
-- The weights of the folds in `test_aggregation: weighted_mean` are those of `w_avg`. R² below zero gave equal weights.
-- `train_params` of a step also win over a parameter that `finetune_params` searches in its trials, in the folds and in
-  the final model. The final model kept the last searched value.
-- The name of a residual model is that of its sum. The rows of its learner, which are corrections, had it.
-- `use_all_partitions: false` in `refit_params` is refused. It was left out without a word.
-
-### The number of columns of each step, before a fit
-
-- `node_columns` follows the number of columns through a graph: a join adds, a branch of rows keeps the columns of its
-  parts, a stack counts the predictions. The host answers for each operator with a `ColumnCount`: an exact number, the
-  largest number, or unknown. DAG-ML knows no operator, and what nobody declares stays unknown.
-- `step_columns` gives one row for each step of a recipe, or one for each group of variants whose numbers differ. Each
-  node knows the step that wrote it (`DslNodeSteps`), after `feature_augmentation` and in a branch by rows too.
-- `compile_recipe_graph` gives the graph of a recipe from the names of its sources, without a dataset. It says nothing
-  of the rows, the groups or the targets. `compile_training_request_with_places` replaces
-  `compile_training_request_with_charts`, and `DslTrainingRecipe::step_places` replaces `after_each_step`.
-- `refused_everywhere` names the step that no pipeline can pass. A largest number refuses nothing.
-
-### New rows of a stack whose sources have their own rows
-
-- A prediction joins the rows of each unit that the new rows name, as the training does. When they stood in the
-  relations of the envelope without a cohort beside them, each row was predicted alone, with wrong values. A row without
-  a unit is now refused, and a new row never takes the unit of the training row that has its name.
-- A prediction runs only the nodes that the asked outputs read. A model of one source, asked alone, does not need the
-  units that the final model of its stack needs.
-- `ExecutionPlan::joins_rows_of_units` says whether the prediction of a row reads the other rows of its unit.
-
-### Results of a stack with a single split
-
-- `linked_score_summaries` accepts a stack whose folds do not hold out each row once, as with one split. The folds
-  inside the refit counted as folds of the cross-validation, and the summary was refused with "primary metric must
-  cover the same folds in every partition".
-
-### One target for each independent unit
-
-- The refusal of an independent unit whose rows have different targets names the way that keeps these rows together:
-  `groups`. It advised to leave the units out, and the rows of one unit could then stand on both sides of a fold.
-
-### Unread keys of the generators
-
-- `_range_`, `_log_range_` and `_sample_` refuse a key that they do not read, such as `num` in a range or `nun` in a
-  log range, and name the keys that they take. The recipe ran with the default of the number that was meant.
-- A key beside `operations` in the long form of `concat_transform` is reported, as in each other step.
-
-### Folds that a recipe names by a word
-
-- `{"split": "kfold"}` needs no splitter of a host. The words are `kfold`, `stratified_kfold`, `group_kfold`,
-  `leave_one_out`, `leave_one_group_out` and `shuffle_split`, with the options of scikit-learn: `n_splits`,
-  `shuffle`, `n_repeats`, `test_size` and `random_state`. Without `shuffle`, the folds are those of scikit-learn.
-  With it, the seed is that of the step or of the run, and the request records it. The rows of a group stay together.
-- `group_kfold` and `leave_one_group_out` run when each declared group has one sample, with the folds of scikit-learn.
-  They are refused only without a declared group.
-- `stratified_kfold` warns when a class has fewer samples than folds, and gives each class with its count.
-- `split_reads_classes` says that the host must give the class of each sample, with `set_sample_classes`.
-
-### Stacks, empty branches and messages
-
-- `finetune_params` on the last model of a stack searches its parameters. In each outer fold, the
-  trials fit it on out-of-fold predictions made from the training rows of this fold only. The step
-  was refused.
-- A branch without steps, `{"raw": []}`, gives the features as they are. It was refused without a
-  merge after it.
-- A mean of classifiers whose fold has no training row of a class is refused before any fit, with
-  the names of the fold and of the class. `DslHostNeeds::averages` tells the host to give the
-  classes of the rows.
-- The warning on pipelines that are not ranked, and the one on failed variants, name a step that
-  several branches repeat once, with the names of the branches.
-- `recipe_keywords` also lists each metric that a recipe can name, with `metric` as its place, and says whether the
-  lowest or the highest value is the best.
-
-### Pipelines scored on different rows
-
-- When the pipelines of a choice do not predict the same training rows, the choice compares them on the
-  rows that all of them predict, and a notice gives their number. Each reported score still counts every row of
-  its pipeline. When fewer than half of the rows of the fullest pipeline are common, the pipeline with the
-  fewest rows leaves the comparison with a warning, and the rule starts again. Before, the pipeline with
-  the most rows won over better ones. `common_rows` gives the same rule to a host that ranks several runs, and
-  `UNCOMPARED_ROWS` in the diagnostics names the rows that the choice did not read.
-- `NativeResultsView::aggregate` of `dag-ml-results` takes rows with missing target values. Each target of a unit
-  is the mean, the median or the vote of its known values, and a unit without one has no true value for this
-  target. The scores are those of a target with missing values elsewhere: each target on its own cells, then their
-  mean. It was refused. `GroupedPredictions::rows` gives the rows kept in each group.
-
-### A base model as the output of a package
-
-`PortablePredictorPackage::with_output` names a model whose predictions another model reads as the output.
-The package keeps the recipe, the scores and the fitted states of the run, and `run_output_bindings` keeps its outputs.
-
-### Rules on the rows of a dataset
-
-`DslDatasetRows` gives the decisions of a recipe on the rows of a training in their order: rows without a
-target or a group, rows that stay together, folds from a list and the rows of the test. A host edits its data and
-calls it. `take_first_steps` takes the first step of a source out of a recipe.
-
-### Stacks over sources that lack samples
-
-`TrainingDataFacts::absent_samples` names the training samples that each joined source lacks. The
-models of one source below a stack then get the `prediction_availability` contract of the graph, and
-`RuntimeDataProvider::source_presence` gives the samples that a source has when the run predicts new
-ones. A stack that also reads a model of other columns is refused.
-
-When an independent unit has several rows, and each row has one source, no row has a prediction of every
-source. The final model of such a stack now reads, in each row of a unit, the mean prediction of the unit by
-each first model, or its most frequent class. Before, it read 0 for the sources of the other rows of the unit.
-
-### Copies after an augmentation
-
-A plan with a sample filter after an augmenter that appends rows was refused. The filter now removes
-the copies of the rows that it removes, and names them in `removed_sample_ids`.
-
-### `merge: all` after branches that hold only a model
-
-Each branch gives its columns to `merge: all`, as in nirs4all 1.10.0: two branches with one model each, on
-5 columns, give 5 + 5 + 2 columns. When no branch had a step, the next model read 5 + 2 columns, and 15 + 2
-with a step between the merge and the model. These recipes give other numbers. A recipe with a step in one
-of its branches does not change, nor one without a branch.
-
-### Steps after `merge: all`
-
-A residual model, or a step before the final model, can follow `merge: all`: it reads the features and
-the predictions of the branches. Before, only one model just after the merge could.
-
-### Options and scores
-
-- The branches of a list are named `branch_0`, `branch_1`, as in nirs4all 1.10. They were `choice0`, `choice1`.
-- `action: replace` of `feature_augmentation` drops the earlier views. They stayed in the input of the model.
-- `group_features` and `group_target` of a split: `GroupValues` in the parameter `group_values_v1`.
-- `by_source` reads `target_policy: complete`, the rule of every model.
-- A merge names a branch also when a model that reads the branches stands between them.
-- A training of two or three samples is accepted. Four were needed.
-- The models below a stack of regressors have the metrics of a regression. They also had those of classes.
-
-### A final model for each written model
-
-`execute_ranked_training` refits the best variant of each final model that the recipe writes: one
-after the other, in the branches of a branch without a merge, or in each source. The variants of
-a choice stay candidates: the best one is refitted, or the `top_k` best pipelines of the recipe.
-The other models come as `RankedTraining`, with their rank. The validation rows still choose the
-first one. Before, only the best model of the recipe was refitted.
-
-### A group without a training row in a fold
-
-A recipe with one model for each group was refused when a fold had validation rows of a group and
-no training row of it. The fold now leaves these rows out: the other rows give the scores, and
-the final model of the group learns from its rows. A warning gives the number of rows that no
-fold predicts, and `UNPREDICTED_ROWS` in the diagnostics of the outcome repeats it. A
-recipe whose folds predict no row at all, or whose group model has `finetune_params`, is refused.
-
-### A model on each source
-
-A branch by source with a model at the end of each list, without a merge or with `merge: auto`,
-`true` or `concat` as the last step, gives one candidate for each source, which reads this source
-alone. It was refused. One model just after a branch by source without a merge is the model of
-each list. A choice in the list of a source gives candidates of this source only: the models of
-the other sources are not repeated.
-
-### A choice in each group
-
-A choice inside a branch by metadata was refused, and one inside a branch by source gave the same
-operator to every source. Each group now chooses for itself: the choices of the groups are
-combined, as those of two steps are, and the best combination is the final model. More than 100
-variants come with a notice that gives their number.
-
-### Grouped samples without folds
-
-A recipe without a splitter on samples that share a group, an independent unit or an origin was
-refused. Two folds now alternate over these groups, as they do over the samples without groups,
-and the final model learns from every training sample.
-`KFoldSpec::split_blocks_in_input_order` makes the folds.
-With one model for each group of a branch, they alternate inside each of these groups.
-
-### The order of the rules on a dataset
-
-`DslHostNeeds::dataset_rules` lists the rules of a recipe that change its dataset before the
-training, in the order that every host applies: validation rows, test rows, transfer, groups,
-folds, task, repetitions, `exclude` and the cut of the target.
-
-### Two splitters
-
-`DslHostNeeds::test_split` is the first of two splitters before the models. A host applies it with
-`DslTrainingRecipe::without_fold_split`: the rows that it holds out are the test rows, and the
-second splitter makes the folds of the others. Such a recipe was refused.
-`DslHostNeeds::compares` says whether a recipe has choices or a search.
-
-### `finetune_params` of any model
-
-A model with `finetune_params` can be in a branch, before another model, below a stack or a mean,
-or in a branch by metadata, and several models can have a search. A model below a stack is also
-fitted inside the training rows of each outer fold: each of these fits has its own search, on its
-own training rows. `FoldSearch::fold_id` can then name such an inner fold. The final model of a
-stack and a residual model have no search. Before, only one model at the end of a recipe had one.
-
-### Steps between a merge of predictions and the final model
-
-Steps after `merge: predictions` read the predictions as features: a scaler or a projection and
-then one or more models, or the base and the learner of a residual model. The merge becomes a
-`prediction_join` node with a data output. It has the inner folds of a stack, and the steps after it
-run in the outer fold, so they learn from predictions of rows that the branch models did not see.
-A controller of this node kind receives `stacking_features` and returns the table. Before, a step
-there was refused. `exclude`, an augmentation and a search of the final model stay refused after it.
-
-`{"merge": {"branch": "auto"}}` is read as `{"merge": "auto"}`, as the reference of the SDK says.
-
-### Forms of a branch and parameters of a fit
-
-- The `train_params` of a residual model reach its learner, and those of the final model of a stack
-  reach this model. They were stored and not used, without a word.
-- `{"branch": {"_or_": [[a, b], [c]]}}` chooses between the steps `a, b` and the step `c` of one
-  branch. The training route read `a` and `b` as two branches.
-- A branch without steps gives the features that enter the branches. It was refused.
-- The steps of a branch by metadata can transform the target before the model of each group.
-
-### A model after any branch without models
-
-A model after an open branch is copied into each branch when no branch has a model of its own. The
-steps can transform the target, exclude rows, or join a nested branch or several sources. Before,
-only transforms could precede it.
-
-### More means of models
-
-`merge: mean` counts every model of its branches once: a branch can have several models, and can
-`exclude` rows that its models do not learn from. A model before the branch is another final
-model.
 ### Metrics
 
-Every metric of nirs4all 1.10 is a metric of DAG-ML: it selects models, ranks the rows of a result
-and is in the scores that a reader computes from the stored predictions. The values are those of
-scikit-learn, or the definitions of nirs4all 1.10 for `bias`, `sep`, `rpd`, `consistency`, `nrmse`,
-`nmse` and `nmae`. A metric without a value is absent. `bias` has no direction, so it selects nothing.
-
-### Forms of a recipe
-
-- A `by_metadata` branch takes `values`, the values of the column that each group joins, and
-  `min_samples`, the training rows that a group needs. `MetadataBranch::leaves_out` receives the number
-  of training rows of each value.
-- A merge of sources takes `stack`, `dict` and a list of sources. `DSL_STACK_METADATA_KEY` names the
-  array of a stack on its join. `output_name` is a label. `weights` is refused.
-- `split_params` beside `split`, `name` beside `branch`, `train_params` of a residual step beside
-  `residual`, inside it or beside the `model` of its learner, and the names of samplers and pruners in any case.
-- A dictionary in the `train_params` of a search reaches the model as written, and the record of a trial
-  has the training settings.
-- A `by_tag` branch reads one of several named filters of the `tag` step before it. A filter without a name has the
-  one of its class, as in 1.10 of the Python SDK: `{"by_tag": "SpectralQualityFilter"}`.
-- `{"merge": {"concat": true}}` puts the rows of a branch by metadata, by tag or by filter back together, as
-  `{"merge": "concat"}`.
-- A step that holds only `_comment` or `name` is refused by this name.
-- A join of the views of one source before its model had an ID with refused characters.
-
-### Fitted states as bytes
-
-A fitted state stays bytes from the controller that exports it to the one that reads it:
-`StateBytes` shares one memory between the outcome, the package and the replay, and computes its
-SHA-256 once. `export_artifact_payload` returns it and `hydrate_artifact_payload` receives it. In
-JSON a state is base64 instead of a list of numbers, so the execution bundle is version 3, the
-initial refit package version 2 and the bundle of a target refit version 4. The signed content of
-these contracts leaves the bytes out, because the signed record of each state has its SHA-256
-and its size. `without_states` writes a contract without them, for a host that keeps the bytes
-beside its JSON, and `from_json_beside` reads it. The roots of the facets of an archive do not
-repeat the states, which are its binary members. Bundles of version 2 and their archives are
-still read, and keep their fingerprints.
-
-### New rows read by the models of the folds
-
-With `"test_aggregation"` in its merge, a stack reads new rows with the base models of the folds:
-`mean`, `weighted_mean` by their validation scores, or `best_fold`. Without the key, it reads them
-with the base models fitted on all the training rows, as before. The scores of the
-cross-validation do not change. The bundle has the models that the rule reads, and their records
-have a `fold_id`, which the list of the state members of an archive repeats. `NodeTask` has
-`keep_fold_model` in FIT_CV when the controller must return its fitted state. A fit without folds
-refuses the key.
-These models keep the parameters that their fold chose, or that `refit_params` replaces in the final
-model: `fold_model_params` in the metadata of the bundle has them. The steps and the residual model
-that follow the merge read the same predictions.
-
-### Missing values
-
-A cell of the features can be NaN, which is a missing value: numeric views, the rows of a
-prediction and their fingerprint accept it. An infinite value and a missing target stay refused.
-`na_policy: replace`, beside a `preprocessing` or a `model`, puts `fill_value` (default 0) in the
-place of each missing value that the step reads, in its fits and in its predictions. The node has
-it as `FILL_MISSING_PARAM`. It had no effect.
-
-### Options of a step
-
-`ignore_repetition`, beside `split`, is an option of the step and no parameter of its splitter. It
-has no effect, and a warning says so: the rows of one sample stay in one part of each fold.
-Neither it nor `variation_scope` of `sample_augmentation` was accepted. The scope is
-`SampleAugmentation::variation_scope`, for each augmenter that does not write it: the host applies
-it, because an augmenter can have no parameter of this name. `force_layout: 2d` of a model is in the parameters of its node, for a network
-that would get its rows in another shape. `finetune_params` says what to write in the place of
-`sample` and `n_jobs`. `class_vocabulary::valid_probability_row` is
-public: a host reads the probabilities of a classifier with the rule of the scores.
-
-### Copies in the dataset
-
-`TrainingDataFacts::copied_rows` says that the dataset has copies of some training rows. They are
-in no relation and in no fold, and the data provider adds them to each fit of the row that they
-copy.
-
-### One class in the training rows
-
-A classifier runs when its training rows have one class. It then predicts this class. It was
-refused, as a vocabulary needed two classes. The results read its only probability as the one of
-this class, and not as the one of the second class of two.
-
-### Independent units that count once
-
-`TrainingRequest::count_units_once` takes the `independent_unit_id` of the sample relations
-and signs an `experimental_unit` descriptor. Each row of a unit then weighs 1/n in every fit,
-where n counts the rows of the unit in this fit, and the reports, the selection and the search
-read one prediction for each unit: the mean of its rows, or the majority class. A controller
-that learns from the rows and has no `supports_sample_weights` is refused by its name, and so
-is a unit with two target values. The averages `avg` and `w_avg` over the folds have their
-scores by unit too, for the validation, training and test rows. `NativeResultsView` reads
-them with `attach_independent_units` and `show_unit_scores`.
-
-### Parameters of the models of a stack and of a search
-
-- `train_params` of the model above a stack, and of the learner of a residual model, now reach
-  it in the folds, in the inner folds and in the search. Before, only the final fit had them, so
-  the validation scores were those of another model.
-- A search with a condition (`when`) can choose other parameters in a fold than for the final
-  model. Such a run was refused with `training outcome lineage does not match node plan`.
-- Groups whose names are decimal numbers are ordered as numbers, as whole numbers are: `2.5`
-  comes before `10.0`. The folds of a splitter by groups are then those of scikit-learn.
-- `failure_warning` is public: a host that runs several recipes uses the same sentence.
-
-### The validation that a dataset declares
-
-A recipe with a splitter runs on data that declare folds: the splitter wins, and a warning gives
-the number of folds. It was refused. `DslHostNeeds::validation` says what the rows are that a
-dataset keeps for the validation: one fixed fold without a splitter, and otherwise test rows, or
-unused rows when the dataset has its own test rows. `refit_scope` of `TrainingDataFacts` keeps the
-validation rows of the only declared fold out of the final model.
-
-### A predictor that is opened once
-
-`OpenPredictor` checks the plan of a loaded predictor and gives its fitted states to their
-controllers once. `predict` then answers for each batch of rows, and `replay` signs the same
-answer as a `TrainingReplayOutcome`. Each batch still checks its request, its rows, their
-targets and the names of the rows that come back. `close` releases the states.
-`execute_loaded_predictor_replay` opens, replays one batch and closes. A controller must keep
-a state until it is released, because several batches read it.
-
-### Rows that watch a training
-
-`watching_share` reads `validation_split` and `patience` of a model, and `watching_rows` draws
-the training rows that watch its fit: with a seed, by class for a classifier, and with the
-rows of one sample, origin or group on the same side.
-
-### Step of a transfer
-
-`DslHostNeeds::transfer` holds the options of `auto_transfer_preproc` and the steps before
-it. The host chooses the steps, and `DslTrainingRecipe::with_transfer_steps` writes them in
-its place. `DslHostNeeds::splits` says whether a step of the recipe makes the folds, also one
-inside a choice or a branch.
-
-### Charts of a recipe
-
-`DslTrainingRecipe::charts` lists the chart steps, such as `chart_2d`, `fold_chart`,
-`exclusion_chart` or `fold_<column>`: the chart, the metadata column of its colours, and whether it
-shows the rows that `exclude` removed. A chart can stand after any step.
-`compile_training_request_with_places` gives, for each pipeline of the request, the nodes whose
-output each chart shows and the nodes before it. `without_charts` gives the recipe to train, whose
-request is the one without charts.
-
-### Names and rows of a search
-
-`tuning.space`, `tuning.force_params` and `when` take the names that a user writes: `alpha`,
-`ridge__alpha` and `ridge.alpha` are one parameter of a pipeline whose model is `ridge`. The
-trials, the best parameters and the refusals show the written name. Two names of one
-parameter are refused. When the model has a parameter `model`, as a fusion that ends with a
-ridge, `model__alpha` is in this one. `DslStepNames` gives the path of a name. `StructureSearch::new` takes
-the recipe in place of its `tuning`.
-
-`tuning.score_sample_ids` names the training rows that score the trials. No trial and no
-final model learns from them. They take the place of the folds, so a splitter or declared
-folds beside them are refused. `DslTrainingRecipe::for_other_rows` removes them from a recipe
-that is trained on other data.
-
-`tuning.metric` can be a measure of the prediction intervals: `conformal_mean_width`,
-`conformal_median_width`, `conformal_mean_interval_score` (also `conformal_interval_score`),
-`conformal_abs_coverage_gap`, `conformal_missed_rate` or `conformal_observed_coverage`. Each trial
-predicts the training rows of `calibration_sample_ids`, which no model learns from, takes from them the
-radius of the `coverage` (0.9), measures the intervals on `score_sample_ids`, and drops the
-calibrator. The calibration rows are then in no score of the results. `HostHpoSearchRequest::intervals`
-carries the objective.
-
-The two widths read the calibration rows alone, so they need no `score_sample_ids`: the calibration
-rows are then the validation rows of the only fold. With `score_sample_ids`, a warning says that these
-rows do not take part in the choice. A warning also says that the coverage gap, the missed rate and the
-observed coverage rank the draw of the score rows, since every trial has the asked coverage by
-construction. `DslTuningOptions::rows_notice` says which rows chose the parameters.
-
-### Words for the steps of a recipe
-
-`step_words` gives one text for each step of a recipe, `variant_changes` what a variant changes from the
-first one (`step 3 (ridge): alpha 10, was 0.1`), and `step_text` the steps before a model of a graph on one
-line (`detrend>[snv | msc>detrend]>scale`). They come from nirs4all-core, with the same texts.
-
-### Independent samples
-
-`independent_samples` counts the rows that share no sample, origin, group or unit, directly or through
-other rows.
-
-### Weights of the folds
-
-`diagnostics.fold_weights` of a training outcome (`FoldWeights`) gives the part of each fold in the
-`w_avg` predictions of the train and test rows. They sum to 1.
-
-### Workers, stop and resume of a training
-
-`execute_ranked_training` takes a `TrainingSupport`. Its `workers` compute the folds of the
-candidates in threads, one fold each, or one candidate each when a step reads out-of-fold
-predictions. The run then takes their results in its usual order, so the scores, the ranking,
-the lineage and the signed outcome are those of one worker. `worker` prepares each thread
-for the host. The parallel scheduler of a signed request uses the same workers. The refit and
-the trials of a structure search stay on the thread of the run.
-
-`RunCheckpoint` is a file that keeps each finished fold. A training that finds it takes the
-finished folds from there and computes the others. Another recipe, seed, dataset, set of
-folds or library version is refused, with the difference in the message. A line that a crash
-cut is dropped, and a damaged file is refused.
-
-`observe_tasks` calls a `RunListener` after each finished task, with the node, the phase, the
-variant, the fold and the number of finished folds, and asks it whether to stop. A stopped
-run gives `DagMlError::RunStopped`, code `run_stopped`, and no outcome.
-
-`RuntimeDataProvider` requires `Sync`, `ScopeOptimizer` is a `Fn + Sync`, and
-`RuntimeController` has `take_notes` and `record_notes` for what a call says beside its
-result. `NativeTrainingScheduler` is gone.
-
-### Word of a transfer search
-
-`recipe_keywords` lists `auto_transfer_preproc` and its options. The host replaces this step by
-the steps that it chooses, before DAG-ML reads the recipe.
-
-### Time of a run
-
-A run checks its folds once and not at each step of the plan. With 2,000 rows this was
-about a quarter of the time of a run.
-
-### Training average of a base model
-
-The averages `avg` and `w_avg` of a base model of a stack over the training rows read the
-models of the folds of the run only. They also held the models of the folds inside each
-training part. No choice reads these averages.
-
-### Task of a recipe
-
-`DslTrainingRecipe::task` gives the task that the models of a recipe learn: a regressor
-learns the measured values, and a classifier the classes. When no model says it, the metric that
-ranks the models does. A task that the dataset declares
-wins, and a recipe that contradicts it is refused. In a choice between regressors and
-classifiers without a declared task, `nearest_class` says that a regressor predicts the
-nearest class. A classification can have several targets, but for a stack of classifiers.
-
-### Steps before a split
-
-The steps before a splitter are in `split_steps_v1` of its parameters, bound to their
-operators: the host gives the splitter the spectra after them. `split_after_steps` is now
-true only when these steps are no single chain. Choices that give different folds are
-refused, because their scores do not compare. A split can stand between a tag and its branch.
-
-### Models between a branch and its merge
-
-`{"branch": [["A"], ["B"]]}, {"model": M}, {"merge": "features"}, {"model": N}` runs `M` in
-each branch, as an output of its own, and `N` on the joined features. A choice can hold a
-model with `finetune_params` and a model without a search. A merge of classifiers ranks
-their models by `roc_auc`, `log_loss` or another metric of the class probabilities. A row
-without a target is left out of these two scores.
-
-In `finetune_params`, a parameter `{"dict": [[0, 1], [1, 40]]}` is one value: a dictionary
-whose keys are not names, such as class weights.
-
-### Rows of a training outcome
-
-A `TrainingOutcome` in memory has `fold_predictions`: the scored predictions, targets
-and class probabilities of each variant and fold, with every partition of the selected
-variant. The stored and signed outcome is unchanged and does not hold them.
-
-With an external test cohort, a stack of the training DSL also predicts the test rows
-in each fold, each time with the branch models of that fold.
-
-`FoldPredictions` compares its values with `==`: an outcome in memory differs from the
-same outcome read from its JSON, which has none.
-
-### What a recipe needs from its host
-
-`DslTrainingRecipe::host_needs` names the parts of a recipe that need something from
-outside: the step with the splitter or a file of folds, the first step on the target, a
-search, a stack, a residual model. A host that applied a step itself, such as the folds of
-a file or a cut of the target into classes, gives it back in `applied_steps` of the data
-facts: it has no node, and the signed recipe keeps it. `DslTrainingRecipe::trained_pipeline`
-gives the number of the pipeline that a trained graph comes from.
-
-`DslHostNeeds::target_source` is the position of the source that a transfer step fits against, so the host
-knows which other source the recipe reads. It takes the place of `reads_target_source`.
-
-It also gives the `exclude` steps before the first model, each a `DslExcludeStep` with its
-filters and its mode. A host whose filters read the metadata alone can remove their rows
-before the folds, and gives the step back in `applied_steps`.
-
-When a splitter gives rows to no fold, the final model does not learn from them either. The
-split has `refit_scope: fold_rows`, and a warning gives their number.
-
-A node that cannot compute a test row lists it in `rows_without_prediction` of its result,
-with the reason, and gives any value for it. The run goes on with the same data. At the end
-these rows leave the test predictions and scores of the outcome, which lists them in
-`test_rows_without_prediction`, with a warning.
-
-The group of a row in a branch by metadata is the same for `1`, `1.0` and `"1"`: a whole number
-in a column of floats loses its `.0`, as in the text of IO.
-
-When the test rows have no value for one target, they still have the scores of the other
-targets, and the mean is over these. Before, the scorer refused such a report.
-
-**Breaking:** `refit` has no list form and no `ranking`, which was always `rmsecv`, and
-`approach: individual` of a search is `single`. `SplitInvocation::refit_sample_ids` and
-`ExecutionPlan::refit_sample_ids` give a `Vec`.
-
-### Views
-
-- A training recipe keeps the views of `feature_augmentation` apart: the next steps read
-  each view alone, with a state for each, until a model or a merge joins them. `action`
-  tells which views an operator reads: `add` every one, `extend` the first one. After
-  `replace`, the earlier views reach the model as they are. The three actions gave one
-  graph, in which the next step read the joined columns. The joins name their columns in
-  `dsl_views` of their metadata, for the nodes that read them.
-
-### Order of the groups
-
-- `group_codes` of a split task sorts groups named by whole numbers as numbers: 2 comes before
-  10. They sorted as text, so `GroupKFold` put groups of one size in other folds than
-  scikit-learn does with the same numbers. `group_ranks` is this order. Folds of groups with
-  other names do not change.
-
-### Repetitions
-
-- A training recipe accepts `rep_to_sources` and `rep_to_pp` as its first step, or just after
-  the split. `repetition_step` gives the step to the host, which puts the repetitions of each
-  sample side by side and names the step in `repetition_step` of the data facts.
-- `NativeResultsView::aggregate` adds one row beside each scored row, with one prediction and
-  one target for each sample of repeated rows: `mean`, `median` or `vote`, with or without
-  the outliers. The new rows have `aggregation`, with their level, and a fold name that ends
-  in `_agg`. Summaries and selections do not read them. `source_fold` gives the fold of the
-  row that such a row aggregates.
-- A branch by a metadata column that the data does not have names the columns that exist.
-
-### Refusal of a training recipe
-
-`DagMlError::is_unsupported` is true when the recipe is valid and this version does not
-run it, and false when the recipe is wrong. `TrainingRecipeRefusal` holds the same answer
-in `unsupported`. A recipe with two splitters, and a filter or a merge after an augmentation that
-adds rows, are of the first kind. `DEFAULT_ROOT_SEED` is public: the one seed of a run
-without a seed.
-
-A training outcome checks each part once. A run of 2,000 rows spent most of its time in
-repeated checks of the same scores.
-
-### Recipe generators
-
-`resolve_presets` replaces the `_preset_` names of a template, and
-`unmatched_constraint_members` names the members of `_mutex_`, `_requires_` and
-`_exclude_` that match no choice. A training request records these in
-`dsl_survivors.warnings`. `recipe_keywords` publishes the words of the recipe
-language with their place, status and a short text.
-`OrderedTemplate::compile_recipe` and `estimate_recipe` are public.
-`DslTrainingRecipe::pipeline(index)` gives the recipe of one generated pipeline alone.
-
-A `_chain_` with `count` in a training recipe keeps its first choices under the
-seed of the run. That seed made it a random draw. A `_seed_` beside `_chain_` still
-does.
-
-### Several sources
-
-The data facts of a training recipe name the sources whose columns stand side by side
-in the one matrix of the request: `joined_sources`. A transform then reads each source
-alone, and learns from it alone, until a merge of sources, a merge of features or the
-model joins them. `{"branch": {"by_source": true, "steps": ...}}` gives one list of steps
-for every source, or one list for each source by its name. `merge` with `sources` and
-`merge_sources` join the sources before the next step. A node that reads some sources has
-their names in the metadata entry `dsl_sources`, one for each data input. With one source
-the graph is the one of the same steps without a branch.
-
-`missing_source_policy`, beside `by_source` or in the options of `sources` of a merge, says what
-a source gives for the samples that it lacks: `error`, or `zero_with_indicator` for zeros and one
-more column for each source. The host does it, and writes `presence_columns` in the data facts;
-`fills_missing_sources` of `DslHostNeeds` asks for it.
-
-### Names of samples
-
-**Breaking:** the name of a sample, observation, group, repetition or target is any
-text of 1 to 128 characters, not blank, without control characters: `Blé dur 12`,
-`Lot 1 é/1`. It is compared byte for byte and never changed, so `Lot 1` and `Lot 1 `
-are two names. The IDs of nodes, folds, controllers, variants, runs and artifacts
-keep the letters of ASCII, digits, `_`, `-`, `.` and `:`. The JSON schemas say the
-same, with the aggregation schemas of versions 1 and 2. Version 0.12 refuses an
-archive with a new name; names that were valid keep their bytes and fingerprints.
-
-### Cross-validation and refit
-
-Data edges now carry the separately attested external test cohort through
-transforms and feature joins alongside fold training and validation.
-Controllers can predict the held-out rows with each fitted fold model
-without a refit. Only validation contributes to model selection.
-
-The payload of `execute_cv_refit` (CV then refit in Python) and of
-`execute_phase_in_process` has `node_timings`: the time of every controller call,
-with its node, phase, variant and fold, for all the variants. The bundle of the CLI
-does not have it.
-
-When a variant of a search fails, the message ends with the ID of the variant and its
-parameters. The kind of the error is the same.
-
-A search goes on without a variant whose operator fails in a fold of the
-cross-validation, for example 35 components with 20 bands. The variant is left out
-as a whole: no score, average or prediction. The host says that the operator failed:
-`raise dag_ml.OperatorFailure(...) from error` in a Python callback, the code
-`operator_failure` in the error frame of a process adapter, the status
-`DAG_ML_STATUS_OPERATOR_FAILURE` (3) of `invoke` in the C ABI, an `Error` with
-`code: "operator_failure"` in JavaScript. A model with a prediction that is not finite,
-even for one row, failed too; JSON hosts write it as `null`. A host tuning search goes
-on after such a trial. Every other error stops the run, and so do a failed refit, a
-search with one variant and one without a scored variant (first error).
-`ScoreSet.failed_variants` lists the variants with their choices and errors, and a
-sentence is in the `warnings` of `TrainingOutcome` and of the Python results. The
-metadata of a CLI bundle have it too. The seeds and the IDs that depend on the
-position of a variant are those of the search as it was written.
-
-`TrainingOutcome.variant_records` and the Python results have one record for each
-variant of a comparison: its ID, its choices with the operators and the parameters,
-`scored` or `failed`, and the time of its cross-validation. The metadata of a CLI
-bundle have the records without the time. The IDs, seeds, scores and fingerprints of a
-training outcome are the same as before. The message about a failed variant does not
-name the joins of columns any more, and writes a label between quotes.
-
-A training recipe can have `tuning` beside `dsl`: one search over the generated
-pipelines and the numeric parameters of their models, with the names of the Python
-SDK. `compile_training_request_with` checks it, and `StructureSearch` runs it with an
-optimiser of the host: the same folds for each trial, the mean of the fold scores, no
-failed or pruned trial in the ranking, the first trial for a tie. The ordinary training
-then fits the winner. `variant_records` has one record for each trial, with its `score`
-and the new status `pruned`, and `diagnostics.tuning` a signed summary.
-`compile_training_request` and `dag-ml-cli compile-training-request` refuse such a
-recipe: they have no optimiser. A recipe without `tuning` keeps its request and its
-fingerprints.
-
-A model step of a training recipe can have `finetune_params`, with the names of the
-Python SDK: one search of its parameters for each outer fold, on inner folds of the
-training rows of that fold, and one for the final model. Each outer fold is fitted with
-its own winner, so its score did not take part in the choice. `execute_training_with_search`
-takes one optimiser for each search from the host; `execute_training` refuses such a
-request. `TrainingOutcome.fold_searches` has the winner and the trials of each search,
-outside the fingerprint.
-
-A search without `engine` uses `n4m`, the optimiser of Methods. `engine: optuna` leaves the
-proposals to a Python host. The recorded recipe names the engine, and the result also the
-sampler and the seed. `sampler: grid` tries each point once and needs no optimiser.
-`binary` is the sampler `ternary` of Methods. The
-options `phases` and `force_params`, choices of any type, the short forms
-`["int", 1, 20]` and `["float_log", 0.001, 10]`, `sorted_tuple`, `when` and `when_not`
-are those of the Python SDK. `tuning` can change the parameters of any named step, or
-the step itself. `finetune_params` takes `train_params`, and `approach: single` for one
-fold drawn as `ShuffleSplit` of scikit-learn. `refit_params` in a
-model step are the parameters of the final model only.
-
-**Breaking:** `DslOperatorBinding` has a new field `searched`: each parameter of the
-operator that a search or `refit_params` changes, with its values.
-`StructureSearch::run` takes a function that makes the optimiser, called only when
-the search needs one, and an optional `SearchCheckpoint` to continue a search that
-stopped. `VariantRecord.params` and `FoldSearch.optimizer` are new.
-
-A training recipe with `branch`, `merge: predictions` and one model is a stack: in
-each fold the final model learns from predictions of the training rows by branch
-models that did not see them, on two inner folds that keep groups whole. The refit
-reads the predictions of the outer folds when they hold out every row once
-(`stacking_refit_oof: outer_or_inner_v1`), else those of two inner folds. The columns
-follow the written order of the branches. **Breaking:** the request of such a recipe
-changes, and before the final model learned from the rows that it was scored on.
-A stack after a branch by filter, tag or metadata, and an augmentation before a stack
-are refused.
-After a splitter, a stack or a residual model whose samples each have their own group
-stopped with "grouped samples require a group-aware inner CV policy"; it now runs.
-
-The branch models of a stack can be classifiers: the final model learns from their
-class probabilities, never from class numbers. With two classes it reads the
-probability of the second one, with more classes all of them, in the order of the
-classes. Each branch model has a further prediction port `proba` for them.
-`TrainingDataFacts` has the optional field `sample_classes`, the class of each training
-sample, and a stack of classifiers needs it. Rows without groups go to the two inner
-folds class by class, so other names of the classes give the same folds. A recipe is
-refused before any fit when a fold, or one of its inner folds, trains without a class.
-
-A stack can be a branch model of another stack, or be followed by `merge: predictions`
-and one model: each fit makes two inner folds of its own training rows, at every level.
-Rows that are too few for that are refused before any fit. `merge: mean` over a branch
-that is a stack is refused.
-
-The entries of `merge: {"predictions": [...]}` choose models: `branch` with `select` as
-`best`, `{"top_k": 2}` or a list of model names, and `aggregate`. An entry without `branch`
-names models anywhere before the merge, so a stack needs no branch. A choice by score uses
-the inner folds of the training rows. A model of the branch that no entry reads is not
-trained, and a notice says so.
-
-`merge: all`, or `include_original: true`, gives the final model the features beside the
-predictions: the original features, those of the branches, then one column for each
-prediction. The node has `stacking_original_features: true` and reads them at its data port
-`x`; the port `x_original` of the other stacks only gives the rows and their targets.
-
-**Breaking:** a merge of features with `include_original` puts the original features first,
-as the Python SDK does. They came after those of the branches, which changes a model that
-depends on the order of its columns, such as a random forest.
-
-A branch that `merge: {"features": [0, 1]}` does not name does not run, and a notice says so.
-It stopped the recipe with "training needs exactly one terminal model".
-
-A second stack may read a base model that its first stack does not read, after a common step
-such as a scaler. The run stopped, because that model did not receive the output of the step.
-
-Each model that no later step reads is a final model, with its own scores and rank:
-`[PLS, Ridge]` gives two pipelines, and so do two models after one merge or a residual
-model after another model. The best one is refitted. A step after the last model changes
-nothing: a notice says so, and `y_processing` or `exclude` there is refused.
-
-`merge: mean`, or `average`, ends a training recipe: the output is the mean of the
-models of the branches, one each, and nothing is fitted after them. For classifiers it is
-the class with the highest mean probability, also written `proba_mean`.
-The mean, and the joined models of a branch by metadata, also give class probabilities
-beside their classes, for the scores that read them and for new rows. The class of a mean is
-the one that names its column, no longer the number of the column: the classes 3 and 7 stay
-3 and 7.
-`{"predictions": "all", "aggregate": "mean"}` is the same merge. An `aggregate` that a
-merge does not read is now refused; it was ignored with a warning. `weighted_mean` over all
-branches, and a step after the mean are refused.
-
-`fit_on_all: true`, `keep_in_oof: false` and `cascade_to_augmented: false` are refused with
-the reason of each: a step learns from training rows only, a score counts every validation
-row, and an excluded row never trains by a copy. The opposite values say what runs anyway
-and are accepted.
-
-With one fold, a training whose structure was chosen by a search on that fold no longer
-has `holdout.independent_test: true`. The searches of the Python SDK change too.
-
-The CLI and Python executor retain the original fold results used to rank
-variants. Each selected variant continues to refit in its own run context,
-so stochastic models publish the same predictions that determined selection.
-Without validation scores, an operator sweep still fits and refits all its
-operators. Native training also keeps the original parameter or operator execution when an
-explicit rank is requested. Reconstructed HPO studies still have to match
-their recorded validation evidence.
-
-The Rust `RuntimeController::retain_run_resources` hook now receives an
-optional variant ID alongside the run ID. Controllers that retain feature
-buffers across phases must scope their leases to both identifiers so that
-discarded variants can release their buffers while the winners remain live.
-
-The file of `--node-results-output` now also lists the results of the variants
-that were not selected.
-
-`cv_scores` and `cv_fold_count` of a model that feeds a stack count the folds of the
-cross-validation, no longer the inner folds that serve the stack.
-
-### Copies of training rows
-
-**Breaking:** the step `{"sample_augmentation": ...}` of a recipe reads its options and
-refuses the others. The mapping has `transformers` (one augmenter or several), `count`,
-`selection` (`random` or `all`), `random_state`, and `balance` with one of `target_size`,
-`max_factor` or `ref_percentage`. One augmenter alone is a list of one.
-The step is one node with the parameter `sample_augmentation_v1`; a host admits each
-augmenter by its path. An option beside a single augmenter was a parameter of the
-augmenter; it is refused. The step `{"kind": "sample_augmentation"}` is unchanged.
-
-`SampleAugmentation::runs` says which original gives each copy, with which augmenter and
-which seed. The seed depends on the sample, on the number of the copy and on the place of
-the augmenter and of the step; the order of the rows and the fold do not change it. The
-fit observation of an augmenter names the original of each copy in `origins`; without it,
-there is one copy of each original, as before. A recipe can have several steps, and each
-one copies the originals only.
-
-`balance: y` or `balance: <metadata column>` counts the training rows of each fit and adds
-copies of the small groups. Each original of a group gets the same number of copies, or one
-more. Without a size, a group gets as many rows as the largest one has.
-
-`balance: y` also takes a numeric target: `bins`, `binning_strategy` (`equal_width` or
-`quantile`) and `bin_balancing` (`sample` or `value`). The host gives the interval of each
-row; `BalanceRows` holds it. **Breaking:** `SampleAugmentation::runs` takes a
-`BalanceRows` in place of the labels. The base seed of an augmenter can be its
-`random_state`, for an operator of a host library.
-
-### Refit of a recipe
-
-**Breaking:** `refit` of a training recipe is a `DslRefit`: `true`, `false`, or
-`{"top_k": 3}`, which refits the three best pipelines after one
-cross-validation. `execute_ranked_training` gives the outcome of the winner and one for each
-other rank, with its own bundle. When fewer pipelines have a score, all of them are
-refitted, and a warning gives the two numbers.
-
-### Options beside an operator
-
-A training recipe reads these keys beside an operator. It refused them, or ignored
-`train_params`.
-
-- `train_params`: parameters of every fit of the model, over those of the operator.
-- `refit_params`: parameters of its final fit only. `"warm_start": true` with
-  `"warm_start_fold": "fold1"` starts this fit from the model that the fold learned.
-- `fit_inputs`: the same as `fit_inputs` in `params`.
-- `force_layout`: `2d` only, the table that every operator receives.
-- `group_by`, or `group`, beside `split`: the metadata columns of the groups that a fold
-  must not separate. `DslTrainingRecipe::split_groups` gives the names, and the host
-  declares the groups in the relations of the data. Before, the splitter received the key
-  as a parameter of its own.
-
-`recipe_keywords` lists them, with the options of `sample_augmentation`.
-
-The owner of a splitter now decides if it can come after other steps, with
-`DslOperatorBinding::split_after_steps`: a splitter that reads no features gives the same
-folds there.
-
-### Final model from the weights of a fold
-
-`"refit_params": {"warm_start": true, "warm_start_fold": "fold1"}` names one fold.
-`NodeTask::warm_start_fold` gives it to the FIT_CV task of this fold and to the REFIT task of
-the same model, and the controller carries the fitted state from one to the other.
-`DslOperatorBinding::warm_start` asks the owner to refuse an operator that cannot continue a fit.
-A fold that does not exist, a recipe without folds, a model of a stack that reads out-of-fold
-predictions, and `finetune_params` in each fold are refused, with what to write.
-
-### Values for each source
-
-`DslOperatorBinding::source` gives the position of the source that a step reads and the number of
-sources, so that its owner can read one value for each source.
-
-### Several tags in one step
-
-`{"tag": [filter, filter]}` and `{"tag": {"name": filter, "other": filter}}` are one step for each
-filter. Each one learns from the same rows, because a tag removes none.
-
-### Weighted mean of class probabilities
-
-`aggregate: weighted_mean` over classifiers counts the models equally, because class probabilities
-have no validation score, and a warning says it. It was refused.
-
-### Test rows without a score
-
-`FoldPredictions` has a second field, the test predictions of the selected variant that no
-target scores. The Python results keep such a `test` row: its `y_true_mask` is false for
-every value, and it has no test score.
-
-### Optional ONNX graph admission
-
-Enable the `onnx-linear` feature on `dag-ml-core` to inspect one closed
-float32 point regression profile. The graph contains an ONNX ML
-`LinearRegressor` optionally preceded by a `Scaler`. The two operators
-preserve physical row order. Inspection checks graph structure, tensor
-shapes, fitted attributes and the profile's exact encoding. The caller
-supplies inference. The default build has no protobuf dependency from
-this feature.
-
-### Single precision class probabilities
-
-Rows of a classifier that returns `float32` probabilities sum to one only
-within `float32` rounding. They are accepted up to 0.000345, the value above
-which `log_loss` of scikit-learn warns, and so are their means over folds and repetitions. Version 0.12.1
-refused them from 0.000001, and from 0.00000001 for a source that some samples
-lack. One limit applies to every row, because a mean of `float32` rows is no
-longer a `float32` value.
-
-### Class probabilities in replays
-
-Replay outcomes V3 carry the class probabilities that a classifier controller
-returns, in an optional `classification_probabilities` list. Replays of other
-models keep their bytes and fingerprints.
-
-### Prediction and score references
-
-Multi-target binary classification can declare its hard decisions through the
-graph's `classification_report`. Balanced accuracy, accuracy and weighted F1
-are the means of the target scores.
-Each linked result retains its sample and target axes, component scores
-and hard decisions. See [binary indicator classification](docs/contracts/README.md#binary-indicator-classification).
-A refit that runs apart from cross-validation, and the selection between candidates, use the same score.
-
-A graph can declare a regression with the metadata `prediction_task:
-"regression"`. Its score set then holds no accuracy, balanced accuracy or F1.
-The other scores keep their values. Without the declaration nothing changes.
-See [declared regression](docs/contracts/README.md#declared-regression).
-
-Native results V2 support an optional `dag-ml.score-links.v1` profile.
-Each displayed score links to an exact report, including untagged summaries.
-Rust callers constructing `NativePredictionRow` literals must set
-`score_links`. Use `None` with an unlinked manifest. Existing unlinked
-directories retain their original representation.
-
-For partially observed targets, `dag-ml.score-links.v2` stores a flattened
-`y_true_mask` alongside the truth array in row-major order. Each false bit
-marks a missing observation whose storage value is positive zero. Restore
-missingness before display or analysis. Dense rows in the same file carry
-an empty mask list. Set `NativePredictionRow::y_true_mask` to `None` on
-dense rows. Validation fingerprints include the observation pattern.
-
-An artifact-only REFIT can include `refit_lineage` with the
-`dag-ml.refit-lineage.v1` schema. The execution record identifies one
-controller, producer, variant and artifact backed by linked validation
-observations. Its run ID identifies the original execution context and may
-differ from the enclosing storage ID. A REFIT that produced a measured
-final or test report uses the ordinary output links instead. Lineage alone
-does not attest to the bytes or behavior of an external host archive.
-
-`read_native_results_bytes` reads the three result files from memory, and
-refuses a compressed `predictions.parquet` when `compression` is false. The Cargo feature `compression` of `dag-ml-results`, on by default, reads compressed Parquet files; without it the crate builds for browsers.
-
-### Model inputs and folds
-
-In the compatibility DSL, a shared terminal estimator after a duplication
-branch of transforms now consumes each branch output. Earlier builds could
-leave the preprocessing disconnected and fit the estimator on the original
-input. Re-run affected recipes before relying on their scores or fitted
-models. Existing archives still describe the graphs that were actually
-executed. Explicit feature joins retain their declared semantics.
-
-Nested stacking controllers can opt into `stacking_features: ordered_v1`.
-DAG-ML checks sample coverage, partitions and column order and sends
-coordinates referencing the original inputs. Rust callers constructing
-`NodeTask` literals must provide the new `stacking_features` map. Existing
-serialized tasks without the field still decode with an empty map.
-For reduced sources the ordered map includes the fitted members, their
-ports, target axes and weights. Preserve each fold's map with its fitted
-estimator. Selecting the members again from final reports can change the
-input to the next estimator. Python exposes the same aligned reductions
-and metric weights used by the scheduler.
-
-Other Rust types have new fields: `point_is_class_label` in
-`ClassificationProbabilityBlock`; `descriptive_regression` and
-`diagnostic_operand` in `ScoreMetricDescriptor`; `classification_probabilities`
-in `OofAverageBlock`, `VariantValidationPredictions`, `TrainingReplayOutcome`
-and `PortableRefitReplayOutcomeV3`; `independent_units` in
-`NativePredictionRow`. `DagMlError` and `ConformalError` have new variants.
-Complete your struct literals and `match` expressions.
-
-The CLI and R binding can now plan interleaved folds in input order or
-balanced group folds with caller-supplied tie order. Keep the materialized
-fold set for replay. The existing sorted split API is unchanged. The R and
-MATLAB bindings also expose graph compilation through the existing C ABI.
-
-A fold set labelled with its blocks of related samples is now admitted again
-when a block joins several groups, or when only some samples have a group. The
-refusal named a sample that has one group "in relations" and another "in fold set".
-
-### Ordered search templates
-
-The [ordered-python-v1 profile](docs/ORDERED_TEMPLATES.md) expands ordered
-JSON with seeded draws, weighted choices, exclusions and paged results.
-Every occurrence has an independent ordinal, even when values coincide.
-Python, the CLI, R, WebAssembly and MATLAB/Octave use the same Rust plan.
-
-The nirs4all-compatible structural lowering no longer loses a search or a
-selection. It refuses them with the typed `validation/compat_dsl_refused` error,
-code `(0, 7)`, which names the JSON path and the key: for example a sibling
-`_or_` with `param` beside `model`, which trained one model with its default
-value, or a selection of transforms that a following model would drop. Expand
-these recipes with the ordered template first. A second operator in one step, a
-generator inside a model and `refit_params` that change the final model are
-refused too. A key beside `model`, such as `n_components`, is now a parameter of
-the model, as in `nirs4all.run`; it used to be ignored. A key that has no effect
-is still accepted, now with a warning in the log. A single step that is an option of an
-`_or_`, a branch or a `step` now runs its own `_range_`, like the same step in a
-list.
-
-Structural parameter grids now use the generator rules of the ordered template,
-so both routes give the same variants. A recipe changes in these cases:
-
-- `_requires_` needs every other member of its group, and `_exclude_` removes
-  exactly the listed set.
-- Ranges accept floating bounds and `{from, to, step}`. Log ranges accept
-  `{from, to, num, base}`. A range no longer loses its last value to the
-  rounding of its sums: `[0, 30, 0.1]` has 301 values instead of 300.
-- `_grid_` expands generators inside its parameter lists.
-
-Samples joined by a group, an independent unit (`independent_unit_id`) or an
-origin (`io.origin_id`) now form one block that folds and nested folds keep
-together. Declared groups used to hide a unit or an origin that spanned several
-groups. `SampleRelationSet::split_blocks` gives the blocks, and `group_id` keeps
-the declared labels. Folds that separate a block are refused. An external test
-cohort may share a group with training, but not a unit or an origin.
-
-Merges use exactly the branches and the data that the recipe declares:
-
-- `merge: "all"` after a branch step joins the features and the predictions of
-  every branch. It no longer adds the original data. Write
-  `predictions_plus_original` for that. Without a branch step, or after branches
-  that change no column, a model that follows still reads the predictions and the
-  original data once. Such branches hold models, target transforms, tags, filters
-  or sample augmentations, or a generator that ends in models. With a transform
-  between this merge and the model, the merged features still hold the data of
-  each branch and the original data, as before.
-- `merge: true` after a branch step joins the features of the branches, as
-  `merge: "features"` does. In 0.12.1, a model that follows branches of models read
-  their out-of-fold predictions: write `merge: "predictions"` for this stack.
-- `top_k` above the number of models of a branch reads all its models, with a
-  warning. `compile_training_request` refuses it, as it refuses every key that
-  the lowering reports. A selection on a branch that holds an `_or_` of models applies to
-  these models. It used to be ignored.
-- Feature branches stay connected when a model follows a merge of features and
-  predictions. Earlier builds could fit this model on the original data.
-- Selections and lists of branches inside `merge` are kept or refused, never
-  dropped.
-- A branch position in a merge follows the written order of the branches in every
-  host. It used to follow the sorted names of named branches.
-- Models and charts after an unmerged branch of transforms run in every branch.
-- A generator of transforms applies to every step that follows it.
-- Consecutive `branch` steps of transforms are nested, and
-  `{"branch": {"_or_": [...]}}` has one branch per choice. The models used to
-  read the original data, or data of another choice.
-
-A canonical step refuses a generator keyword such as `_or_`: it used to drop the
-search and fit one model. Branch options such as `by_metadata`, `by_source` or `parallel`, and names that start
-with `_`, cannot be branch names. `by_filter`, `by_tag` and `by_metadata` need `steps`: see the next sections.
-
-### Branches by filter and by tag
-
-`{"branch": {"by_filter": F, "names": [a, b], "steps": {a: [...], b: [...]}}}`
-followed by `merge: "features"` or `"concat"` sends the rows that the filter `F`
-keeps to one chain of transforms and the rows that it flags to the other, then
-joins the rows. `{"tag": {name: F}}` followed by `by_tag: name` and `values` gives
-the same graph: a `tag` node with the operator `F`, a branch view with the tag
-`kept` or `flagged` on every node of a chain, and a feature join. One list of
-`steps` gives the tag and one chain for all rows.
-
-`compile_training_request` accepts these branches. It refuses, with its name, a
-filter whose controller needs `y` or emits no artifact, because it could not
-choose the branch of new rows. The choices of a generator may repeat a branch view.
-
-### `feature_augmentation` of nirs4all
-
-**Breaking:** `{"feature_augmentation": [A, [B, C]]}` gives the columns that enter the
-step, then those of `A` and those of `B` then `C`, as in the Python SDK of nirs4all: a
-feature join, with `extend`, `add` or `replace` as `action`. It was one `augmentation`
-node with the whole list as its operator. A canonical step
-`{"kind": "feature_augmentation", "operator": ...}` keeps this meaning.
-`concat_transform` accepts `{"operations": [...]}` and a single operator.
-
-### Choices of `_cartesian_` that are all null
-
-`{"_cartesian_": [{"_or_": [null, A]}, {"_or_": [null, B]}]}` runs: the combination without a
-step is the reference of the others. It was refused with "sequential step has no child steps".
-### Steps on the target
-
-A list under `y_processing` holds several operations, one node each, in sequence. A
-controller of the kind `y_transform` may name the same operators as a transform: the short
-form `{"class": ...}`, without the keyword of a step, stays a transform and is no longer
-ambiguous. `compile_training_request` refuses a `y_processing` that no model follows.
-
-### Several filters in `exclude`
-
-`{"exclude": [A, B], "mode": "any"}` is one node: its operator is the first filter, and its
-parameter `combined_filters_v1` (`CombinedFilters`) holds the mode and the others. Each one
-goes to the owner of the operators with its own parameters. The controller fits every filter
-on the rows that enter the node and joins their marks with `FilterMode::join`. `mode` beside
-one filter is accepted and changes nothing; it was given to the filter as a parameter.
-
-### Branches by metadata
-
-`{"branch": {"by_metadata": "site", "steps": [...]}}` followed by
-`merge: "features"` or `"concat"` gives one chain of transforms to each text of the
-column `site`, then joins the rows for the next step. The groups are those of the
-training rows. A cell can be a text, a number or a truth value.
-`DslTrainingRecipe::metadata_branches` tells which rows no branch takes, so the host can
-leave them out: those without a value, and those of a group without a branch. `steps` can also be an object with one list for each group; its names
-must be exactly these groups. Each node of a chain has a branch view with the
-selector `{"metadata": {"site": "<text>"}}`; the host reads it to route the rows.
-
-`compile_training_request` accepts these branches, also before a residual model. It
-refuses a column that the training rows do not have, a row without a value, a held-out row of another group, and a choice inside the branch.
-
-With a model at the end of each list and the branch as the last step, or `merge: "concat"`
-after it, each group has its own model, a regressor or a classifier. The joined
-predictions, each row once, give the scores and the output. `execute_training` refuses, before any fit, folds where a group has no
-training row. A search is refused.
-
-Two values that give the same identifier, such as `Site A` and `Site-A`, are now two
-branches with a short hash in their names. They used to stop the fan-out. The other
-names are unchanged, as are the requests without `by_metadata`.
-
-### Tied trials of a native search
-
-A native search whose best score is reached by several trials now finishes and
-selects the earliest of these trials. It used to stop with "native HPO incumbent
-score is tied", for example when TPE proposed the same parameters twice. A score
-that differs from the evidence of its trial is still refused.
-
-### Declared folds of a training request
-
-`compile_training_request` accepts one declared fold, and folds that validate a row several times or never; one fold ranks the variants on its validation rows. The optional `declared_fold_ids` of the data facts names the folds in the request and the results.
-
-### R2 of validation folds with one row or a constant truth
-
-The R2 of one row is undefined. It used to be 1.0 for an exact prediction and
-0.0 otherwise, so a search with leave-one-out folds that reduced the R2 of the
-folds gave every candidate 0.0 and kept the first one. DAG-ML now refuses to
-search, prune, rank or weight by the `r2` of a validation fold with fewer than
-two rows. The message names the fold and its size, and proposes `rmse` or the
-pooled out-of-fold score. This also holds for the reports of earlier versions,
-for example when a stored stack ranks or weights its models by them.
-
-Runs that only report `r2`, or select by the pooled out-of-fold `r2`, still
-complete with the same selection. The reports of such small folds no longer hold
-`r2` or its per-target values, and score summaries then hold no `val` mean of
-`r2`. When a run selects by `r2`, the `w_avg` ensemble of its train or test
-predictions then gives every fold the same weight.
-
-The same rule holds for a fold of several rows whose true values are all equal, for
-example when all spectra of one specimen are held out together. Its R2 was also 1.0 or
-0.0. The true values are only known when a fold is scored, so a search refuses such a
-fold when it scores the first candidate, not before the first trial. With several
-targets, one constant target leaves the mean R2 of the fold undefined. Direct scoring
-functions keep their values.
-
-### Model weights
-
-`proba_mean` places the columns of a classifier that never saw some class by
-class name. The names keep the order of the full class list. It used to assume that the last classes were missing, which gave a
-wrong average when another class was missing. Models without class names must
-now have every class. `weighted_mean` refuses a model that has no validation
-score for the declared metric. It used to leave this model out of the mean, or
-to compute a plain mean when no model had a score. Class probabilities have no
-such score: their models still count equally.
-
-A stack that selects its best models or folds refuses a metric that some
-candidate does not report in every fold. It used to keep the first declared
-model without a message, for example with `auc` or `log_loss`. These two metrics
-are now computed for classifiers that give their class probabilities, and each
-known metric ranks in its own direction.
-
-### Training requests from a DSL recipe
-
-`compile_training_request` and the `compile-training-request` command turn a
-`dag-ml.pipeline-dsl.v1` recipe and attested data facts into a signed
-`TrainingRequest`. Each generated pipeline is one variant, in generator order,
-with repetitions kept. A tied score goes to the first one. A `_grid_` or `_zip_`
-beside an operator with `params` keeps the fixed values it does not sweep. Recipes that the
-request cannot represent are refused with `validation/training_recipe_refused`,
-code `(0, 8)`. See [the training contracts](docs/TRAINING_CONTRACTS.md#from-a-dsl-recipe-to-a-training-request).
-
-`compile_training_request_with` submits each operator to its owner before the
-request is signed. The owner can type, complete or refuse the parameters, so `4`
-and `4.0` give one request. The request records the recipe in
-`campaign.metadata.dsl_training_recipe`. A key that nothing reads is refused, for
-example `refit_scope` outside `split_invocation`. In a canonical recipe or step, this
-includes a key with a null, false or empty value: `fit_intercept: false` beside
-`params` used to leave the default intercept. A recipe with `pipeline`
-follows the same rule in `leakage_policy`, `aggregation_policy`, `input`, `output`,
-`inner_cv` and the parameters of splits that give their folds.
-
-This route joins the columns of named branches in their written order, as
-nirs4all does. A step such as Savitzky-Golay after the merge depends on it. The
-direct lowering still sorts the names of the branches, as in 0.12.1.
-
-Operator sweeps in signed training now accept variants that contain an inner
-stack, and a split controller may serve several graph inputs that read the same
-data view.
-
-The compatibility DSL now keeps `params` written beside `split` and a
-`fold_set` written inside it. Both were dropped, so the host used its default
-number of folds. Contradictory values are refused.
-
-A stack, or a residual model, that follows a shared step such as SNV or a scaling
-trains with a signed request. The prediction cache found no data for its models and
-stopped the run after the cross-validation.
-
-`{"residual": {"base", "learner", "lam", "gate", "rli_threshold"}}` as the last step
-gives the graph that the Python SDK builds: the learner fits `y` minus the out-of-fold
-predictions of the base, and the output is `base + lam * gate * learner`. The training
-request adds two inner folds when the recipe declares none, group folds when rows
-depend on each other. The bundle keeps the calibrated gate for predictions from the
-stored model. The preparation of X or of the target and other final models may come before. A
-classification, a search inside the step (`finetune_space`), a residual model inside
-another one or a step after it is refused. It needs a stateless `prediction_join`
-controller, and `consumes_oof_predictions` on the controller of the learner.
-
-### Standalone regression predictions
-
-The typed standalone prediction record preserves sample labels, target order
-and optional host-declared marginal split calibration. The owner derives finite
-ranks and checks supplied endpoints using the declared binary64 arithmetic.
-Existing package conformal records keep their own decimal convention.
-
-### Aligned conformal arrays
-
-The Rust and Python APIs accept aligned regression arrays for marginal
-single-target or simultaneous joint-max calibration, application and
-evaluation. Fixed strata retain their own scores in cohort order. An unseen
-stratum is an error. Endpoints follow binary64 arithmetic: one beyond its range
-is infinite, and so are the widths and scores that need it. `unit_keys` names
-the specimen of each row. Its rows, such as repeated scans, then give one score,
-the largest, and the rank counts specimens. The
-general score quantile accepts signed scores. Absolute residual radii
-remain non-negative. `calibrate_scores` calibrates any non-negative row score.
-With `class_scores` and `class_sets` it gives prediction sets of classes, whose
-score is the total probability of the more probable classes. `covered_rows` and
-`covered_units` measure the coverage of whole specimens, and
-`minimum_conformal_sample_count` gives the smallest calibration with a finite
-radius. See [ADR-20](docs/adr/ADR-20-conformal-calibration-ownership.md).
-
-### Class decisions of the folds
-
-The score of one fold uses the decisions of the classifier. It used to take the
-class of the highest probability, which can differ, for example for
-`SVC(probability=True)`. The average of repeated folds still takes the class of
-the mean probability, but its predicted values are now classes instead of means
-of class numbers. A host may also send class decisions without probabilities. The
-validation rows `avg` and `w_avg` are then votes, and the result tables accept them
-without probabilities. They also accept the rows of the final model without
-probabilities. Every other row of a mean-probability output needs them. When a host
-sends probabilities for some folds only, all folds of this output vote. This was an error.
-
-### Prediction diagnostics
-
-The score catalogue now identifies the aligned operand and ranking objective
-for each supported score and alias. The Python binding exposes the catalogue,
-a checked first-maximum decision for class probabilities, descriptive
-per-target reductions and a validation report plan. Pooled diagnostics and
-means across complete folds remain separate from the selection scores. In the
-reduction of grouped predictions, `outlier_threshold` excludes no row when the
-classes are declared or their probabilities are given: the distance between two
-class numbers has no meaning.
+- Regression selection adds measures including `sep`, `rpd`, `nrmse`, `pearson_r` and `spearman_r`. `bias` is descriptive only.
+- Classification selection adds `specificity`, `precision`, `recall` and F1 variants. `roc_auc` and `log_loss` use class probabilities.
+- A classifier can train on a single class. Its one probability column refers to that class.
+- `classification_report` averages accuracy, balanced accuracy and weighted F1 across binary targets.
+- `prediction_task: regression` omits classification scores from a graph's reports.
+- `array_diagnostics` scores aligned arrays and validation folds with caller-supplied procedures.
+- Rust and Python support conformal regression intervals for one target or simultaneous coverage across targets. With `unit_keys`, each specimen contributes its largest error.
+- `calibrate_scores`, `class_scores` and `class_sets` support conformal class sets in Rust.
+
+### Results and predictions
+
+- `variant_records` reports choices, status and timing. `ScoreSet.failed_variants` records failed candidates and their errors.
+- In memory, `fold_predictions` contains training, validation and test predictions for every scored variant, even for test rows without targets. The signed JSON omits these arrays.
+- `diagnostics.fold_weights` gives each variant's fold contributions to `w_avg`.
+- `test_rows_without_prediction` lists test rows a controller could not compute. Scores omit these rows.
+- `NativeResultsView::aggregate` adds sample means, medians or votes over observed values. These rows do not affect selection.
+- `PortablePredictorPackage::with_output` exposes a base model as an output. `influences` identifies fits and selections that contributed to it.
+- `OpenPredictor` loads fitted states once for repeated `predict` and `replay` calls. Call `close` to release them.
+- Replay outcomes v3 can carry `classification_probabilities`.
+- Standalone prediction records support classification and regression with optional regression intervals.
+
+### Formats and bindings
+
+- Sample, observation, group, repetition and target names accept 1 to 128 Unicode characters, including spaces. Blank names and control characters are refused.
+- Native results v2 can link scores to reports with `dag-ml.score-links.v1`. `dag-ml.score-links.v2` adds `y_true_mask` and `dag-ml.score-links.v3` adds independent units.
+- A false bit in `y_true_mask` marks an unobserved target stored as positive zero. Restore missing values before analysis.
+- `dag-ml.refit-lineage.v1` links a refit that produced only an artifact to its validation evidence.
+- `read_native_results_bytes` reads results from memory. Keep the default `compression` feature to read compressed `predictions.parquet`.
+- The optional `onnx-linear` feature checks float32 ONNX `LinearRegressor` graphs with an optional `Scaler`. The caller runs inference.
+- Python, R, WebAssembly, MATLAB/Octave and the CLI can expand ordered templates.
+- The CLI's `--node-results-output` includes unselected variants.
+- To report an operator failure, return `DAG_ML_STATUS_OPERATOR_FAILURE` (3) from C `invoke`, raise Python `OperatorFailure` or send `operator_failure` from JavaScript or a process adapter.
+
+### Removed or renamed
+
+- Replace `select.fold_candidates_top_k` with `select.top_k` and `select.diverse_fold_candidates` with `select.per_class.top_k`. Both accept `ascending` alongside `top_k`.
+- Update references to unnamed list branches from `choice0` or `branch0` to `branch_0`, or supply `name` or `id`.
+- Branch names cannot begin with `_` or use `by`, `by_tag`, `by_filter`, `by_metadata`, `by_source`, `parallel`, `n_jobs`, `target_policy` or `missing_source_policy`. Give routing options their own `steps`.
+- Put each operator in its own step. A step containing only `name` or `_comment` is refused.
+- Direct graph compilation rejects searches and selections it cannot preserve, including `_or_` beside `model` with `param` and generators inside a model or canonical step. Expand them with `ordered-python-v1` first.
+- Signed training rejects unread keys even when false, null or empty. Put operator options inside `params` and `refit_scope` inside `split_invocation`.
+- For signed training, replace `generation_strategy`, `generation_dimensions`, `generation_constraints`, `max_variants`, `variants` and `generators` with ordered generators.
+- Signed training takes inputs from data facts. Use graph compilation for explicit `data_bindings` and `model_input`.
+- Replace a `tuner` step or step-level `tuning` with model `finetune_params` or top-level `tuning`. Choose one search form and use `compile_training_request_with` with a host optimizer.
+- In `finetune_params`, use `sampler` for `sample` and `approach: single` for `individual`. Move `n_jobs`, `storage`, `study_name` and `resume` to the host.
+- Give searched steps unique names and each parameter one spelling. Remove duplicate paths such as `{"solver": {"tol": ...}}` and `solver__tol`, including conflicts between `model_params` and `train_params`.
+- Put generator expressions in step `params` outside `finetune_params`. Omit `phases` instead of supplying an empty list.
+- `refit` accepts a boolean or an object with positive `top_k`. Replace lists and `ranking` with a single refit setting and choose the metric under `selection`.
+- Write `refit_params` as an object on a model only. Omit `use_all_partitions` or set it to `true`.
+- Remove `fit_on_all: true`, `keep_in_oof: false` and `cascade_to_augmented: false` from training recipes. Validation rows stay in scores and excluded originals cannot train through copies.
+- `force_layout` accepts only `2d`. Use a numeric `fill_value` only with `na_policy: replace` on `preprocessing` or `model`.
+- In `sample_augmentation`, put augmenters under `transformers` and their parameters inside each operator. Unknown step options are refused.
+- Balanced augmentation takes at most one of `target_size`, `max_factor` and `ref_percentage`. Keep `bins` between 2 and 1000.
+- `_range_`, `_log_range_`, `_sample_` and the `operations` form of `concat_transform` reject unknown options. Use `step` for linear ranges and `num` for log ranges.
+- A split cannot give conflicting parameters or different folds across candidates. Remove `ignore_repetition` because it cannot separate scans of one sample.
+- A training recipe rejects `y_processing` or `exclude` after the last model. Move them before the model they affect.
+- Remove unused `aggregate` settings and choose predictions through either `predictions` or `selectors`. Automatic merges require a preceding branch.
+- Source merges reject `weights`, `preserve_source_info: false` and `on_incompatible` values other than `error`. Use `concat` for sources of unequal width.
+- Use only `error`, `warn` or `skip` for merge `on_missing`. Stacks require `error` for missing predictions.
+- Use `weighted_mean` within a prediction selector and the same metric for `metric` and `weight_metric`. For a terminal mean over all branches, use `merge: mean`.
+- Ranking or weighting stack members requires exactly one validation score per model and fold for the chosen metric. Classifiers with incomplete probability columns must name their classes.
+- Folds that separate linked samples are refused. An external test set may share a group with training, but may not share an origin or independent unit.
+- Execution bundles write `execution_bundle.v3.schema.json` in place of v2. Initial full-refit packages move from v1 to v2 and the bundle inside `portable_refit_package.v3.schema.json` moves from v3 to v4.
+- JSON fitted states use base64 in place of byte lists. Readers accept the preceding versions, and `without_states` and `from_json_beside` support separate binary storage.
+- Rust `export_artifact_payload` returns `Option<StateBytes>` inside its result and `hydrate_artifact_payload` takes `&StateBytes`. Keep states alive until the controller releases them.
+- Use `FittedStates` for `raw_artifact_payloads` and `raw_model_payloads`. Facet exports, validation, calibration and prediction take member maps of `StateBytes`.
+- Rust hosts need a `Sync` implementation of `RuntimeDataProvider`. `RuntimeController::retain_run_resources` takes an optional variant ID after the run ID.
+- `SplitInvocation::refit_sample_ids` and `ExecutionPlan::refit_sample_ids` return `Option<Vec<SampleId>>` in place of a borrowed slice.
+- `generated_sample_id` takes a fourth argument, the zero-based copy number. `generated_sample_ids` requires one mixing entry per parent when supplied.
+- `finalize_variant_scores` takes a final `failed_variants` vector. Pass an empty vector if all variants succeeded.
+- `PipelineDslGeneratorConstraints.requires` and `exclude` take `Vec<Vec<String>>` in place of fixed pairs. Add `sources` to `PipelineDslMergeStep` literals.
+- Add `stacking_features`, `keep_fold_model` and `warm_start_fold` to `NodeTask` literals and `rows_without_prediction` to `NodeResult`.
+- Add `fold_id` to `RefitArtifactRecord` and `FacetStateMember` and `run_output_bindings` to `PortablePredictorPackage`.
+- Add `fold_predictions`, `fold_searches`, `test_rows_without_prediction` and `variant_records` to `TrainingOutcome` and `failed_variants` to `ScoreSet`.
+- Add `failed` and `variant_records` to `ResolvedRefitVariant` and `VariantSelection`. The latter also needs `measured`.
+- Add `intervals` to `HostHpoSearchRequest` and `copies` to `HostHpoParameterBinding`.
+- Add `classification_probabilities` to `OofAverageBlock`, `VariantValidationPredictions`, `TrainingReplayOutcome` and `PortableRefitReplayOutcomeV3`. `VariantValidationPredictions` also needs `unscored`.
+- Supply `point_is_class_label` in `ClassificationProbabilityBlock`, `fold_weights` in `CrossFoldValidation` and `descriptive_regression` and `diagnostic_operand` in `ScoreMetricDescriptor`.
+- `NativePredictionRow` literals need `aggregation`, `independent_units`, `score_links`, `scored_rows` and `y_true_mask`. Use `None` for absent fields.
+- Extend exhaustive Rust matches for `DagMlError`, `ConformalError`, `RegressionMetricKind` and `RefitScope::FoldRows`.
+
+### Results that change
+
+- A model after an unmerged transform branch reads each branch's output because the compiler keeps preprocessing connected. Refit affected recipes that previously used raw inputs.
+- Consecutive branches combine their choices even when a branch is named `metadata`, `mode` or `selector`, because those names can identify step lists.
+- `merge: true` after duplication joins features because the merge follows the branch kind. Use `merge: predictions` to keep stacking models.
+- After a branch, `merge: all` uses each branch's features once, so two model-only branches on five columns give 12 columns instead of 7 directly or 17 with an intervening transform. Use `predictions_plus_original` for predictions and one copy of the input.
+- Branch positions in a merge follow written order because sorting branch names could select the wrong inputs.
+- `include_original` puts original columns first in a feature merge, so models sensitive to column order can change.
+- Shorthand `feature_augmentation` can change model inputs because later steps fit each view separately until a join. `add` transforms every view, `extend` the first and `replace` drops earlier views.
+- A parameter beside `model` can change the fit because it overrides the same key in `params` and was previously ignored.
+- `split` uses adjacent `params` and an embedded `fold_set`, so the splitter's defaults no longer replace the requested folds.
+- Related samples stay in one block because a declared group no longer hides a shared origin or experimental unit.
+- Numeric group names sort by value, so `2` precedes `10` and equal-sized groups can move between folds.
+- Structural grids follow the ordered template rules, so `_requires_` needs every dependency and `_exclude_` removes only the exact set.
+- `_grid_` and `_zip_` can produce more candidates because they expand generators inside parameter lists.
+- `_range_: [0, 30, 0.1]` gives 301 values instead of 300 because rounding no longer drops the endpoint.
+- Stack selection ranks models by their mean fold score because a single model could previously take several places with individual folds.
+- Negative `r2` scores can give different weights because `normalized_weights` uses the `w_avg` rule instead of clipping each score to zero.
+- Fold `r2` is absent for a single row or a constant target because the variance is zero. The previous values were 1.0 for exact predictions and 0.0 otherwise.
+- Search, pruning, ranking and stack weights reject undefined fold `r2` because those scores cannot distinguish candidates. Use `rmse` or pooled out-of-fold `r2`.
+- A classifier's fold score uses its decision because the class with the highest probability can differ. Repeated folds use the class of the mean probability or vote when some folds supply decisions alone.
+- `proba_mean` aligns columns by class name because a missing class can occur anywhere in the class list.
+- Probability sums allow an error of about 0.000345 instead of 0.000001 or 0.00000001 for partially available sources, to allow `float32` rounding.
+- Cross-validation retains the fit that determined the rank because repeating a stochastic fit could publish different predictions.
+- Native searches break score ties in favor of the earliest trial because several trials can reach the same optimum.
 
 ## [0.12.1] - 2026-12-19
 
