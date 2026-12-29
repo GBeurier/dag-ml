@@ -323,7 +323,7 @@ pub(super) fn search_request(
         // The description has these with their defaults.
         written.retain(|key, _| key != "n_trials" && optimizer.get(key).is_none());
     }
-    optimizer[WRITTEN_OPTIONS] = written;
+    optimizer[WRITTEN_OPTIONS] = crate::dsl::whole_numbers(written);
     let phases = tuning.phases.iter().map(|phase| phase.n_trials.get());
     Ok(HostHpoSearchRequest {
         target_node: target,
@@ -570,4 +570,33 @@ impl HostHpoProposalSource for Trials<'_> {
         self.close(VariantStatus::Failed, None);
         self.source.fail(index, error)
     }
+}
+
+#[test]
+fn search_signs_whole_numbers_without_changing_the_choices_or_ranges() {
+    use serde_json::json;
+    let signed = |choice: serde_json::Value, range: serde_json::Value| {
+        let options: DslTuningOptions = serde_json::from_value(json!({
+            "space": {"x": [choice], "y": range}, "force_params": {"x": choice}
+        }))
+        .unwrap();
+        let written = serde_json::to_value(&options).unwrap();
+        let request = search_request(
+            &options,
+            written,
+            RegressionMetricKind::Rmse,
+            NodeId::new("model").unwrap(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(options.space["x"].choices().unwrap(), &[choice]);
+        request.optimizer_descriptor
+    };
+    let integers = signed(json!(8), json!({"tuple":[1,3]}));
+    assert_eq!(
+        integers,
+        signed(json!(8.0), json!({"type":"int","low":1.0,"high":3.0}))
+    );
+    assert_ne!(integers, signed(json!(8.5), json!({"tuple":[1,3]})));
+    assert_ne!(integers, signed(json!(8), json!({"tuple":[1.0,3.0]})));
 }

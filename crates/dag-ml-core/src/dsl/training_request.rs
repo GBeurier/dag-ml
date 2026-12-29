@@ -1134,7 +1134,7 @@ fn admit_data(data: &TrainingDataFacts) -> Result<Vec<SampleId>> {
 
 /// Hosts write a whole number as `4` or `4.0`. The recorded recipe and choices
 /// are not executed, so both spellings must give one request.
-pub(super) fn whole_numbers(value: serde_json::Value) -> serde_json::Value {
+pub(crate) fn whole_numbers(value: serde_json::Value) -> serde_json::Value {
     use serde_json::Value;
     match value {
         Value::Array(items) => Value::Array(items.into_iter().map(whole_numbers).collect()),
