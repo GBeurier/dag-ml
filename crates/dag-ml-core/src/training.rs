@@ -2493,20 +2493,6 @@ impl PortablePredictorPackage {
         }
         self.execution_bundle
             .validate_against_plan(&self.effective_plan)?;
-        crate::training_runtime::validate_oof_cache_namespaces(
-            &self.effective_plan,
-            &self.data_identities,
-            &self
-                .execution_bundle
-                .selected_variant_id
-                .clone()
-                .ok_or_else(|| {
-                    DagMlError::RuntimeValidation(
-                        "predictor package has no selected variant".into(),
-                    )
-                })?,
-            &self.execution_bundle,
-        )?;
         if let Some(state) = &self.execution_bundle.native_fold_hpo_state {
             if state.provenance.data_identities_fingerprint
                 != tcv1_fingerprint(&self.data_identities, "fold HPO package data identities")?
@@ -2870,6 +2856,22 @@ impl PortablePredictorPackage {
                     .to_string(),
             );
         }
+        // Derive cache namespaces only after the package's data identities are
+        // cross-linked to the bundle, outcome, and influence.
+        crate::training_runtime::validate_oof_cache_namespaces(
+            &self.effective_plan,
+            &self.data_identities,
+            &self
+                .execution_bundle
+                .selected_variant_id
+                .clone()
+                .ok_or_else(|| {
+                    DagMlError::RuntimeValidation(
+                        "predictor package has no selected variant".into(),
+                    )
+                })?,
+            &self.execution_bundle,
+        )?;
         validate_package_artifact_bindings(self)?;
         // A portable package is a deployable predictor, so it must independently
         // prove PREDICT replayability from its own plan/closure/retained artifacts
@@ -5653,6 +5655,21 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("data identity content"));
+
+        let mut cache_drift = package();
+        cache_drift.execution_bundle.prediction_caches[0].cache_namespace_fingerprints[0] =
+            "f".repeat(64);
+        cache_drift.training_outcome.execution_bundle_fingerprint = tcv1_fingerprint(
+            &cache_drift.execution_bundle,
+            "portable predictor execution bundle",
+        )
+        .unwrap();
+        cache_drift.package_fingerprint = cache_drift.compute_fingerprint().unwrap();
+        assert!(cache_drift
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("prediction cache namespaces differ from effective training inputs"));
 
         let mut bundle_drift = package();
         bundle_drift
