@@ -12,6 +12,7 @@
 - `train_params` overrides model parameters in every fit. `refit_params` overrides settings for the final fit only.
 - `na_policy: replace` on a preprocessing or model step replaces missing features with `fill_value` during fitting and prediction. The default is zero.
 - `exclude` combines several filters with a shared `mode`. Use `tag` to mark rows without removing them.
+- A training row without a target takes no part in a run, with a splitter, with declared folds or without folds. A warning counts these rows.
 - `sample_augmentation` can balance copies by class, metadata group or numeric target interval. `random_state` makes the copies reproducible.
 - Filters after an augmentation remove the copies of excluded rows as well as the originals.
 - `rep_to_sources` and `rep_to_pp` put repeated scans side by side as sources or views. Place the step first or immediately after the split.

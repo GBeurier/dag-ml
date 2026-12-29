@@ -64,14 +64,11 @@ pub struct UnplacedRows {
 }
 
 impl DslDatasetRows<'_> {
-    /// The training rows without a value for a target, with the reason. Without folds, a fit
-    /// leaves out a row without any target by itself, but a model of several targets needs all
-    /// of them.
-    fn unmeasured(&self, folds: bool) -> impl Iterator<Item = (String, String)> + '_ {
+    /// The training rows without a value for a target, with the reason. They teach nothing, a
+    /// step that reads only the spectra included.
+    fn unmeasured(&self) -> impl Iterator<Item = (String, String)> + '_ {
         let rows = self.ids.iter().zip(&self.targets).enumerate();
-        let rows = rows.filter(move |(row, (_, (known, all)))| {
-            self.trains(*row) && known < all && (folds || *all > 1)
-        });
+        let rows = rows.filter(|(row, (_, (known, all)))| self.trains(*row) && known < all);
         rows.map(|(_, (id, (known, _)))| {
             let reason = match known {
                 0 => "without a target",
@@ -102,10 +99,17 @@ impl DslTrainingRecipe {
         metadata: &dyn Fn(&str) -> Option<&'a [serde_json::Value]>,
     ) -> Result<UnplacedRows> {
         let dsl = serde_json::to_value(&self.dsl)?;
-        // A fold validates the rows that a splitter puts in it.
-        let folds = has(&dsl, "split") || has(&dsl, "split_invocation");
         let mut found = UnplacedRows::default();
-        found.training.extend(rows.unmeasured(folds));
+        // Like the test rows, those that score the trials count for the targets that they have.
+        let held = self.tuning.iter().flat_map(|tuning| {
+            let scored = tuning.score_sample_ids.iter();
+            scored.chain(&tuning.calibration_sample_ids)
+        });
+        let held: BTreeSet<_> = held.map(|id| id.as_str()).collect();
+        let unmeasured = rows.unmeasured();
+        found
+            .training
+            .extend(unmeasured.filter(|(id, _)| !held.contains(id.as_str())));
         if !has(&dsl, "by_metadata") {
             return Ok(found);
         }
@@ -194,25 +198,22 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// One target is left to the fit when there are no folds. Several targets need whole rows.
     #[test]
     fn the_rows_without_all_their_targets_are_named() {
-        let of = |targets: [(usize, usize); 4], folds| {
+        let of = |targets: [(usize, usize); 4]| {
             let rows = DslDatasetRows {
                 ids: vec!["a", "b", "c", "d"],
                 partitions: vec!["train", "train", "train", "test"],
                 targets: targets.into(),
                 ..DslDatasetRows::default()
             };
-            let ids = rows.unmeasured(folds).map(|(id, _)| id);
+            let ids = rows.unmeasured().map(|(id, _)| id);
             ids.collect::<Vec<_>>()
         };
         let one = [(1, 1), (0, 1), (1, 1), (0, 1)];
         let two = [(2, 2), (1, 2), (0, 2), (1, 2)];
-        assert_eq!(of(one, true), ["b"]);
-        assert!(of(one, false).is_empty());
-        assert_eq!(of(two, true), ["b", "c"]);
-        assert_eq!(of(two, false), ["b", "c"]);
+        assert_eq!(of(one), ["b"]);
+        assert_eq!(of(two), ["b", "c"]);
     }
 
     #[test]
