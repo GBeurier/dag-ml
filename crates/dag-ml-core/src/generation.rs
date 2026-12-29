@@ -821,13 +821,8 @@ mod tests {
         assert_eq!(left[0].choices["window"].label, "short");
     }
 
-    /// Phase 2 byte-identity gate for the additive `active_subsequence` / `variant_label` fields.
-    ///
-    /// The committed example specs/fixtures carry NEITHER new field, so `skip_serializing_if =
-    /// "Option::is_none"` must keep them invisible: the structs round-trip to byte-identical JSON
-    /// and produce byte-identical fingerprints (`generation_spec_fingerprint` /
-    /// `stable_json_fingerprint`) as before the struct change. The fingerprints are pinned to the
-    /// values produced before the fields existed, proving pure additivity / zero behavior change.
+    /// Absent variant fields must stay out of the serialized records and their
+    /// fingerprints. Each fingerprint is pinned to the fixture's schema version.
     #[cfg(dag_ml_workspace_contract_fixtures)]
     #[test]
     fn additive_variant_fields_are_invisible_when_absent() {
@@ -848,11 +843,12 @@ mod tests {
             "8d10bce07876d936ab6a62f13063a8d241c967a1578b6d2295a43c26275edf47"
         );
 
-        // `examples/fixtures/score_set.json` — a ScoreSet whose reports carry no variant_label
-        // (one report carries a variant_id, none carry variant_label).
+        // ScoreSet v2 adds producer_port to each report. One report carries
+        // a variant_id and none carry variant_label.
         let score_set: crate::metrics::ScoreSet =
             serde_json::from_str(include_str!("../../../examples/fixtures/score_set.json"))
                 .unwrap();
+        assert_eq!(score_set.schema_version, 2);
         let score_set_serialized = serde_json::to_string(&score_set).unwrap();
         assert!(
             !score_set_serialized.contains("variant_label"),
@@ -860,7 +856,7 @@ mod tests {
         );
         assert_eq!(
             stable_json_fingerprint(&score_set).unwrap(),
-            "e99fa78d79ef2a2b99927276cfaf4c265210abf3cf8b3575477355264fda4a9d"
+            "4f5016f245f6f14d88e749cd888d90e03634a30831a2a92226e7058350bc75f9"
         );
     }
 
