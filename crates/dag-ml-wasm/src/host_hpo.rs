@@ -20,7 +20,11 @@ fn decode_host_hpo_argument<T: serde::de::DeserializeOwned + serde::Serialize>(
     deserialize_external_contract(raw, label, CoreDagMlError::RuntimeValidation)
         .map_err(|error| match error {
             CoreDagMlError::Serialization(error) => {
-                CoreDagMlError::RuntimeValidation(format!("{label}: {error}"))
+                // Worker failures can persist this diagnostic in a checkpoint fingerprint.
+                let message = error.to_string();
+                let location = format!(" at line {} column {}", error.line(), error.column());
+                let detail = message.strip_suffix(&location).unwrap_or(&message);
+                CoreDagMlError::RuntimeValidation(format!("{label}: {detail}"))
             }
             other => other,
         })

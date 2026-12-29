@@ -622,13 +622,17 @@ add('raw-ingress-valid-resume-asymmetry', 'resume', 'preserve owner serial and p
 add('raw-ingress-typed-worker-failure-diagnostic-identity', 'worker', 'typed category and failed checkpoint identity', 'hpo-argument', async () => {
   const mutateTask=raw=>raw.replace('"trial_index":1','"trial_index":1.0');
   const current=await exercise({parallel:true,mutateTask});
+  const reformatted=await exercise({parallel:true,mutateTask:raw=>mutateTask(raw).replace('{','{\n  ')});
   const previous=baselineDag ? await exercise({parallel:true,mutateTask,dagModule:baselineDag}) : null;
-  return {current,previous};
-}, ({current,previous}) => {
+  return {current,reformatted,previous};
+}, ({current,reformatted,previous}) => {
   assert.equal(current.error,null); assert.equal(current.outcome.checkpoint.trials[1].state,'failed');
   const error=current.outcome.checkpoint.trials[1].error;
   assert.match(error,/host HPO worker task/); assert.match(error,/invalid type/); assert.doesNotMatch(error,/at line \d+ column \d+/);
   assert.equal(current.events.filter(e=>e.operation==='fail' && e.trial_index===1).length,1);
+  assert.equal(reformatted.error,null);
+  assert.equal(reformatted.outcome.checkpoint.trials[1].error,error);
+  assert.equal(reformatted.outcome.checkpoint.fingerprint,current.outcome.checkpoint.fingerprint);
   if (previous) {
     assert.equal(previous.outcome.checkpoint.trials[1].state,'failed');
     assert.match(previous.outcome.checkpoint.trials[1].error,/serialization error/);
