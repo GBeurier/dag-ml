@@ -452,6 +452,7 @@ impl Trials<'_> {
         search: &HostHpoSearchRequest,
         finished: &HostHpoCheckpoint,
     ) -> Result<()> {
+        let mut previous = None;
         for trial in &finished.trials {
             let index = trial.trial_index();
             let folds = plan.fold_set.iter().flat_map(|set| &set.folds);
@@ -474,10 +475,16 @@ impl Trials<'_> {
                      that depends on `n_trials`. Search again without the checkpoint"
                 )));
             }
-            self.candidate_planned(
+            let candidate = host_hpo_candidate_plan(
+                plan,
+                search,
                 index,
-                &host_hpo_candidate_plan(plan, search, index, params, None)?,
+                params,
+                &finished.binding.objective_fingerprint,
+                previous.take(),
             )?;
+            self.candidate_planned(index, &candidate)?;
+            previous = Some(candidate);
             if search.progressive_pruning {
                 let mut seen = BTreeMap::new();
                 for (step, (fold, score)) in folds.zip(scores).enumerate() {

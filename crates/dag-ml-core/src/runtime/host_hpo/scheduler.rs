@@ -152,6 +152,7 @@ impl SequentialScheduler {
             .as_ref()
             .map(|(options, _)| prepare_host_hpo_checkpoint(plan, request, options))
             .transpose()?;
+        let request_fingerprint = stable_json_fingerprint(request)?;
         let mut trials = checkpoint
             .as_ref()
             .map(|checkpoint| {
@@ -181,7 +182,7 @@ impl SequentialScheduler {
             .unwrap_or_default();
         let mut candidates = trials
             .iter()
-            .map(|trial| host_hpo_candidate(plan, request, trial))
+            .map(|trial| host_hpo_candidate(plan, request, trial, &request_fingerprint))
             .collect::<Result<Vec<_>>>()?;
         let history_len = checkpoint
             .as_ref()
@@ -219,6 +220,7 @@ impl SequentialScheduler {
             }
         }
         let mut previous = None;
+        let mut reusable_plan = None;
         let mut operator_failure = None;
         for trial_index in history_len..request.trial_budget {
             if status == HostHpoSearchStatus::Cancelled {
@@ -237,7 +239,8 @@ impl SequentialScheduler {
                 &params,
                 checkpoint
                     .as_ref()
-                    .map(|saved| saved.binding.objective_fingerprint.as_str()),
+                    .map_or(&request_fingerprint, |saved| &saved.binding.objective_fingerprint),
+                reusable_plan.take(),
             )
             .and_then(|candidate_plan| {
                 proposals.candidate_planned(trial_index, &candidate_plan)?;
@@ -250,7 +253,7 @@ impl SequentialScheduler {
                     error,
                 )
             })?;
-            let variant = candidate_plan.variants[0].clone();
+            let variant = &candidate_plan.variants[0];
             let mut context = RunContext::new(
                 RunId::new(format!("run:host_hpo:{trial_index}")).map_err(|error| {
                     proposals.stage_failure(
@@ -352,7 +355,7 @@ impl SequentialScheduler {
                         }));
                     }
                 } else {
-                    self.execute_campaign_phase_with_data_provider(
+                    self.execute_validated_campaign_phase(
                         &candidate_plan,
                         controllers,
                         provider,
@@ -386,6 +389,7 @@ impl SequentialScheduler {
                     candidate,
                 ))
             })();
+            reusable_plan = Some(candidate_plan);
             shared = context.shared_trial_nodes;
             let mut outputs = context.data_output_cache;
             outputs.retain(|(node, ..), _| shared.contains(node));
@@ -428,7 +432,7 @@ impl SequentialScheduler {
                         prepared.trials.push(HostHpoTerminalTrial::Failed {
                             trial_index,
                             params: params.clone(),
-                            variant_id: variant.variant_id.clone(),
+                            variant_id: context.variant_id.expect("trial variant"),
                             error: error.to_string(),
                             generated_view_manifest: provider
                                 .generated_view_manifest_on_failure()?,
@@ -471,7 +475,7 @@ impl SequentialScheduler {
                         None
                     };
                 proposals.pruned(trial_index)?;
-                pruned_trials.push(evidence.clone());
+                pruned_trials.push(evidence);
                 if let (Some(checkpoint), Some((_, progress))) = (&mut checkpoint, &mut durable) {
                     *checkpoint = prospective.expect("durable search prepared terminal trial");
                     if !progress.checkpoint(checkpoint, status)?
@@ -504,7 +508,7 @@ impl SequentialScheduler {
                 };
             proposals.tell(trial_index, evidence.score)?;
             candidates.push(candidate);
-            trials.push(evidence.clone());
+            trials.push(evidence);
             if let (Some(checkpoint), Some((_, progress))) = (&mut checkpoint, &mut durable) {
                 *checkpoint = prospective.expect("durable search prepared terminal trial");
                 if !progress.checkpoint(checkpoint, status)?
@@ -556,10 +560,10 @@ impl SequentialScheduler {
             result: Some(HostHpoSearchResult {
                 profile: "host_optimizer_search_v1".into(),
                 portable: false,
-                request_fingerprint: stable_json_fingerprint(request)?,
+                request_fingerprint,
                 graph_fingerprint: plan.graph_fingerprint.clone(),
                 controller_fingerprint: plan.controller_fingerprint.clone(),
-                campaign_fingerprint: stable_json_fingerprint(&plan.campaign)?,
+                campaign_fingerprint: plan.campaign_fingerprint.clone(),
                 fold_set_fingerprint: stable_json_fingerprint(folds)?,
                 selected_trial_index: winner.trial_index,
                 selected_params: winner.params.clone(),
@@ -725,6 +729,7 @@ impl SequentialScheduler {
             .as_ref()
             .map(|(options, _)| prepare_host_hpo_checkpoint(plan, request, options))
             .transpose()?;
+        let request_fingerprint = stable_json_fingerprint(request)?;
         let mut trials = checkpoint
             .as_ref()
             .map(|saved| {
@@ -759,7 +764,7 @@ impl SequentialScheduler {
             .unwrap_or_default();
         let mut candidates = trials
             .iter()
-            .map(|trial| host_hpo_candidate(plan, request, trial))
+            .map(|trial| host_hpo_candidate(plan, request, trial, &request_fingerprint))
             .collect::<Result<Vec<_>>>()?;
         let mut next = checkpoint
             .as_ref()
@@ -794,7 +799,8 @@ impl SequentialScheduler {
                     &params,
                     checkpoint
                         .as_ref()
-                        .map(|saved| saved.binding.objective_fingerprint.as_str()),
+                        .map_or(&request_fingerprint, |saved| &saved.binding.objective_fingerprint),
+                    None,
                 )
                 .and_then(|candidate_plan| {
                     proposals.candidate_planned(next, &candidate_plan)?;
@@ -894,7 +900,7 @@ impl SequentialScheduler {
                                     }));
                                 }
                             } else {
-                                self.execute_campaign_phase_with_data_provider(&candidate_plan,
+                                self.execute_validated_campaign_phase(&candidate_plan,
                                     &controllers, provider.as_ref(), &mut context, Phase::FitCv)?;
                             }
                             context.collect_cross_fold_validation_scores_for_target(plan_oof_partition_mode(plan), request.metric, Some(&request.target_node))?;
@@ -1135,10 +1141,10 @@ impl SequentialScheduler {
             result: Some(HostHpoSearchResult {
                 profile: "host_optimizer_search_v1".into(),
                 portable: false,
-                request_fingerprint: stable_json_fingerprint(request)?,
+                request_fingerprint,
                 graph_fingerprint: plan.graph_fingerprint.clone(),
                 controller_fingerprint: plan.controller_fingerprint.clone(),
-                campaign_fingerprint: stable_json_fingerprint(&plan.campaign)?,
+                campaign_fingerprint: plan.campaign_fingerprint.clone(),
                 fold_set_fingerprint: stable_json_fingerprint(folds)?,
                 selected_trial_index: winner.trial_index,
                 selected_params: winner.params.clone(),

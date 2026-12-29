@@ -35,7 +35,7 @@
 - `common_rows` finds the rows predicted by every pipeline for ranking. If fewer than half the rows of the fullest pipeline overlap, the smallest set drops out and the comparison repeats.
 - Top-level `tuning` searches pipelines and named steps together on the same folds. `StructureSearch` ranks completed trials by mean fold score and breaks ties by trial order.
 - `execute_training_with_search` runs `finetune_params` inside each training fold and for the final fit. Several models can have searches, including a stack's base and final models.
-- Trials of `finetune_params` reuse preprocessing once per inner fold when the steps ignore the seed and their inputs and parameters stay fixed.
+- Trials of `finetune_params` share the validated plan and score predictions directly. They reuse preprocessing once per inner fold when the steps ignore the seed and their inputs and parameters stay fixed.
 - Searches default to `n4m`. A Python host can use `engine: optuna`.
 - A numeric pair in a tuple denotes a range, while a list gives choices. Use `["int", 1, 7, 2]` for a stepped range and `float_log` for a logarithmic one.
 - `sampler: grid` visits each point once. Use `phases` to change samplers between trials.

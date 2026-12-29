@@ -403,15 +403,16 @@ impl FoldSearcher<'_> {
         let fold = fold_id.as_ref().map_or("final", |fold| fold.as_str());
         let scope = format!("{fold} {node} {}", variant.variant_id);
         let mut kept = self.optimizer.trials(&scope)?;
-        let data = stable_json_fingerprint(&self.request.data_identities)?;
-        let checkpoint = kept.as_mut().map(|kept| {
+        let checkpoint = if let Some(kept) = &mut kept {
             let options = HostHpoResumeOptions {
-                data_fingerprint: data,
+                data_fingerprint: stable_json_fingerprint(&self.request.data_identities)?,
                 checkpoint: kept.finished.take(),
             };
             let progress: &mut dyn HostHpoProgress = kept.progress.as_mut();
-            (options, progress)
-        });
+            Some((options, progress))
+        } else {
+            None
+        };
         let controllers = self.controllers;
         let source = source.as_mut();
         let named = StepChoices::new();

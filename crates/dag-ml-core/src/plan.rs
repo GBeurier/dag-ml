@@ -915,8 +915,24 @@ impl ExecutionPlan {
                     variant.variant_id
                 )));
             }
-            validate_variant_identity(variant, self.campaign.root_seed, &canonical_variants)?;
+            if variant.fingerprint
+                != variant_fingerprint(variant, self.campaign.root_seed, &canonical_variants)?
+            {
+                return Err(invalid_variant(variant));
+            }
         }
+        Ok(())
+    }
+
+    /// Only the variant changes in a validated study. Check its choices and seed
+    /// against the study's base and sign it with the same rule used on replay.
+    pub(crate) fn sign_trial(&mut self, base: &VariantPlan) -> Result<()> {
+        crate::target_domain::validate_domain_plan(self)?;
+        validate_generation_override_targets(&self.graph_plan.graph, &self.variants)?;
+        let trial = &mut self.variants[0];
+        trial.validate()?;
+        trial.fingerprint =
+            variant_fingerprint(trial, self.campaign.root_seed, std::slice::from_ref(base))?;
         Ok(())
     }
 
@@ -1788,17 +1804,19 @@ fn adjacency(graph: &GraphSpec) -> BTreeMap<&NodeId, (Vec<NodeId>, Vec<NodeId>)>
     nodes
 }
 
-fn validate_variant_identity(
+fn invalid_variant(variant: &VariantPlan) -> DagMlError {
+    DagMlError::Planning(format!(
+        "variant `{}` identity, fingerprint or seed differs from its choices",
+        variant.variant_id
+    ))
+}
+
+fn variant_fingerprint(
     variant: &VariantPlan,
     root_seed: Option<u64>,
     canonical_variants: &[VariantPlan],
-) -> Result<()> {
-    let invalid = || {
-        DagMlError::Planning(format!(
-            "variant `{}` identity, fingerprint or seed differs from its choices",
-            variant.variant_id
-        ))
-    };
+) -> Result<String> {
+    let invalid = || invalid_variant(variant);
     let id = variant.variant_id.as_str();
     let mut base_choices = variant.choices.clone();
     let expected_fingerprint;
@@ -1879,9 +1897,6 @@ fn validate_variant_identity(
             return Err(invalid());
         }
     }
-    if variant.fingerprint != expected_fingerprint {
-        return Err(invalid());
-    }
     let operator_choice = !base.choices.is_empty()
         && base
             .choices
@@ -1900,7 +1915,7 @@ fn validate_variant_identity(
             variant.variant_id
         )));
     }
-    Ok(())
+    Ok(expected_fingerprint)
 }
 
 fn validate_search_space_fingerprint(graph: &GraphSpec, campaign: &CampaignSpec) -> Result<()> {

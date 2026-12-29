@@ -82,18 +82,19 @@ pub struct MetricEvaluationScope {
     pub level: PredictionLevel,
 }
 
-impl MetricEvaluationScope {
-    fn validate(&self) -> Result<()> {
-        for (label, value) in [
-            ("metric producer_port", self.producer_port.as_deref()),
-            ("metric prediction_id", self.prediction_id.as_deref()),
-        ] {
-            if let Some(value) = value {
-                validate_token(label, value)?;
-            }
+pub(crate) fn validate_metric_scope(
+    producer_port: Option<&str>,
+    prediction_id: Option<&str>,
+) -> Result<()> {
+    for (label, value) in [
+        ("metric producer_port", producer_port),
+        ("metric prediction_id", prediction_id),
+    ] {
+        if let Some(value) = value {
+            validate_token(label, value)?;
         }
-        Ok(())
     }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -191,7 +192,10 @@ impl MetricEvaluationTask {
             self.prediction_kind,
             self.scope.level,
         )?;
-        self.scope.validate()?;
+        validate_metric_scope(
+            self.scope.producer_port.as_deref(),
+            self.scope.prediction_id.as_deref(),
+        )?;
         let row_count = self.unit_ids.len();
         if row_count == 0 {
             return task_error("metric evaluation task has no units");
@@ -391,7 +395,7 @@ impl MetricEvaluationResult {
         let value = match task.metric.spec.reduction {
             MetricReduction::Global => self.values[0].value,
             MetricReduction::Mean => {
-                self.values.iter().map(|value| value.value).sum::<f64>() / self.values.len() as f64
+                return metric_mean(self.values.iter().map(|value| value.value))
             }
             MetricReduction::Sum => self.values.iter().map(|value| value.value).sum(),
             MetricReduction::WeightedMean => {
@@ -409,11 +413,20 @@ impl MetricEvaluationResult {
                 weighted_sum / weights.iter().sum::<f64>()
             }
         };
-        if !value.is_finite() {
-            return result_error("metric reduction produced a non-finite value");
-        }
-        Ok(value)
+        finite_reduction(value)
     }
+}
+
+pub(crate) fn metric_mean(values: impl ExactSizeIterator<Item = f64>) -> Result<f64> {
+    let count = values.len();
+    finite_reduction(values.sum::<f64>() / count as f64)
+}
+
+fn finite_reduction(value: f64) -> Result<f64> {
+    if !value.is_finite() {
+        return result_error("metric reduction produced a non-finite value");
+    }
+    Ok(value)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -509,33 +522,12 @@ pub fn builtin_metric_registry() -> Result<MetricProviderRegistry> {
     Ok(registry)
 }
 
-/// Score with a built-in metric. The task and its result end here: no signature. `None` when
-/// the metric has no value for these rows, for example the correlation of a constant.
-pub(crate) fn evaluate_builtin_metric(
-    metric: RegressionMetricKind,
-    task: &MetricEvaluationTask,
-    classes: &[f64],
-) -> Result<Option<(f64, Vec<MetricEvaluationValue>)>> {
-    task.validate_fields()?;
-    let values = BuiltinMetricProvider { metric }.evaluate_values(task, classes)?;
-    if !metric.is_always_scored() && values.iter().any(|value| !value.value.is_finite()) {
-        return Ok(None);
-    }
-    let result = MetricEvaluationResult::unvalidated_for_task(task, values);
-    validate_result_coverage(&result, task)?;
-    Ok(Some((result.reduce(task)?, result.values)))
-}
-
 struct BuiltinMetricProvider {
     metric: RegressionMetricKind,
 }
 
 impl BuiltinMetricProvider {
-    fn evaluate_values(
-        &self,
-        task: &MetricEvaluationTask,
-        classes: &[f64],
-    ) -> Result<Vec<MetricEvaluationValue>> {
+    fn evaluate_values(&self, task: &MetricEvaluationTask) -> Result<Vec<MetricEvaluationValue>> {
         let expected_id = format!("dagml.metric.{}@1", self.metric.name());
         if task.metric.spec.metric_id != expected_id {
             return result_error(format!(
@@ -555,7 +547,7 @@ impl BuiltinMetricProvider {
             task.output_ids.len(),
             &predictions,
             &targets,
-            classes,
+            &[],
         )
         .into_iter()
         .zip(&task.output_ids)
@@ -569,13 +561,13 @@ impl BuiltinMetricProvider {
     }
 
     fn evaluate_validated(&self, task: ValidatedMetricTask<'_>) -> Result<MetricEvaluationResult> {
-        MetricEvaluationResult::for_validated_task(task, self.evaluate_values(task.task, &[])?)
+        MetricEvaluationResult::for_validated_task(task, self.evaluate_values(task.task)?)
     }
 }
 
 impl MetricProvider for BuiltinMetricProvider {
     fn evaluate(&self, task: &MetricEvaluationTask) -> Result<MetricEvaluationResult> {
-        MetricEvaluationResult::for_task(task, self.evaluate_values(task, &[])?)
+        MetricEvaluationResult::for_task(task, self.evaluate_values(task)?)
     }
 }
 

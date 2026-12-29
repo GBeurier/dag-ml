@@ -349,36 +349,30 @@ impl HostHpoSearchRequest {
         &self,
         params: &BTreeMap<String, serde_json::Value>,
     ) -> Result<Vec<crate::generation::GenerationParamOverride>> {
-        if let Some(catalogue) = &self.structural_catalogue {
+        let (bindings, selector) = if let Some(catalogue) = &self.structural_catalogue {
             let recipe = catalogue.recipe(params)?;
-            let active = params
-                .iter()
-                .filter(|(path, _)| *path != &catalogue.selector_path)
-                .map(|(path, value)| (path.clone(), value.clone()))
-                .collect();
-            let mut routed = self.clone();
-            routed.structural_catalogue = None;
-            routed.target_node = recipe.target_node.clone();
-            routed.parameter_bindings = recipe.parameter_bindings.clone();
             if recipe.parameter_bindings.is_empty() {
                 return Ok(Vec::new());
             }
-            return routed.parameter_overrides(&active);
-        }
-        if params.is_empty() || params.keys().any(|key| key.trim().is_empty()) {
+            (&recipe.parameter_bindings, Some(&catalogue.selector_path))
+        } else {
+            (&self.parameter_bindings, None)
+        };
+        let active = params.iter().filter(|(path, _)| Some(*path) != selector);
+        if active.clone().next().is_none() || active.clone().any(|(key, _)| key.trim().is_empty()) {
             return Err(DagMlError::RuntimeValidation(
                 "host HPO proposal parameters must be nonempty".into(),
             ));
         }
-        if self.parameter_bindings.is_empty() {
+        if bindings.is_empty() {
             return Ok(vec![crate::generation::GenerationParamOverride {
                 node_id: self.target_node.clone(),
                 params: params.clone(),
             }]);
         }
         let mut grouped: BTreeMap<NodeId, BTreeMap<String, serde_json::Value>> = BTreeMap::new();
-        for (path, value) in params {
-            let binding = self.parameter_bindings.get(path).ok_or_else(|| {
+        for (path, value) in active {
+            let binding = bindings.get(path).ok_or_else(|| {
                 DagMlError::RuntimeValidation(format!(
                     "host HPO proposed parameter `{path}` has no parameter binding"
                 ))

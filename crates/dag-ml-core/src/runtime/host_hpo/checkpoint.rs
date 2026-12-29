@@ -99,7 +99,7 @@ pub fn prepare_host_hpo_checkpoint(
         } if params.is_empty() && error == "interrupted_before_native_evaluation");
         let (params, variant_id) = match trial {
             HostHpoTerminalTrial::Complete { evidence } => {
-                host_hpo_candidate(plan, request, evidence)?;
+                host_hpo_candidate(plan, request, evidence, &binding.objective_fingerprint)?;
                 (&evidence.params, &evidence.variant_id)
             }
             HostHpoTerminalTrial::Pruned { evidence } => {
@@ -200,6 +200,7 @@ pub(super) fn host_hpo_candidate(
     plan: &ExecutionPlan,
     request: &HostHpoSearchRequest,
     trial: &HostHpoTrialEvidence,
+    objective: &str,
 ) -> Result<crate::selection::CandidateScore> {
     if trial.trial_index >= request.trial_budget
         || trial.variant_id.as_str() != format!("host_hpo:trial:{:010}", trial.trial_index)
@@ -221,13 +222,13 @@ pub(super) fn host_hpo_candidate(
             "host HPO checkpoint score plan/variant mismatch".into(),
         ));
     }
+    let structural;
     let candidate_plan = if request.structural_catalogue.is_some() {
-        host_hpo_candidate_plan(plan, request, trial.trial_index, &trial.params, None)?
-    } else {
-        plan.clone()
-    };
-    if request.structural_catalogue.is_some() {
-        let target = request.target_for_plan(&candidate_plan)?;
+        structural = host_hpo_candidate_plan(
+            plan, request, trial.trial_index, &trial.params, objective, None,
+        )?;
+        let candidate_plan = &structural;
+        let target = request.target_for_plan(candidate_plan)?;
         let mut producers = BTreeSet::from([target.clone()]);
         // The models that the scored one reads keep their scores as evidence.
         // host_hpo_score still requires those of the scored model.
@@ -262,9 +263,12 @@ pub(super) fn host_hpo_candidate(
                 "structural HPO score producer is outside selected recipe".into(),
             ));
         }
-    }
+        candidate_plan
+    } else {
+        plan
+    };
     let (score, fold_scores, candidate) =
-        host_hpo_score(&candidate_plan, request, &trial.variant_id, &trial.scores)?;
+        host_hpo_score(candidate_plan, request, &trial.variant_id, &trial.scores)?;
     if !trial.score.is_finite()
         || score != trial.score
         || fold_scores != trial.objective_fold_scores

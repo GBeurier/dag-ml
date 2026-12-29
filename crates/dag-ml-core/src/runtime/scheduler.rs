@@ -1559,6 +1559,17 @@ impl SequentialScheduler {
         phase: Phase,
     ) -> Result<Vec<NodeResult>> {
         plan.validate()?;
+        self.execute_validated_campaign_phase(plan, controllers, data_provider, ctx, phase)
+    }
+
+    pub(super) fn execute_validated_campaign_phase(
+        &self,
+        plan: &ExecutionPlan,
+        controllers: &RuntimeControllerRegistry,
+        data_provider: &dyn RuntimeDataProvider,
+        ctx: &mut RunContext,
+        phase: Phase,
+    ) -> Result<Vec<NodeResult>> {
         if phase == Phase::FitCv {
             admit_plan_fold_set(plan, data_provider)?;
         }

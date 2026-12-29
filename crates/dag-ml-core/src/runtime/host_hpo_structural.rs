@@ -374,7 +374,7 @@ pub fn resolve_host_hpo_structural_winner(
         || result.request_fingerprint != stable_json_fingerprint(request)?
         || result.graph_fingerprint != plan.graph_fingerprint
         || result.controller_fingerprint != plan.controller_fingerprint
-        || result.campaign_fingerprint != stable_json_fingerprint(&plan.campaign)?
+        || result.campaign_fingerprint != plan.campaign_fingerprint
         || result.fold_set_fingerprint
             != stable_json_fingerprint(plan.fold_set.as_ref().ok_or_else(|| {
                 DagMlError::RuntimeValidation("structural winner lacks folds".into())
@@ -387,7 +387,9 @@ pub fn resolve_host_hpo_structural_winner(
     let candidates = result
         .trials
         .iter()
-        .map(|trial| super::host_hpo::host_hpo_candidate(&plan, request, trial))
+        .map(|trial| {
+            super::host_hpo::host_hpo_candidate(&plan, request, trial, &result.request_fingerprint)
+        })
         .collect::<Result<Vec<_>>>()?;
     let selected = select_candidate(
         &SelectionPolicy {

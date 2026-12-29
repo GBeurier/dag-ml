@@ -494,6 +494,7 @@ fn validate_restored_candidates(
     request: &HostHpoSearchRequest,
     restored: &HostHpoCaptureCheckpoint,
 ) -> Result<()> {
+    plan.validate()?;
     let objective = restored.checkpoint.binding.objective_fingerprint.as_str();
     let terminal = restored.attempts.iter().zip(&restored.checkpoint.trials);
     let mut bound = Vec::new();
@@ -518,7 +519,8 @@ fn validate_restored_candidates(
                 request,
                 attempt.trial_index,
                 params,
-                Some(objective),
+                objective,
+                None,
             )
             .and_then(|plan| candidate_evidence(&plan, params))
             .map_err(|error| host_hpo_predecessor_refused("candidate_identity", error))?;

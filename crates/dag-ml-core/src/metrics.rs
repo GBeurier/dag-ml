@@ -32,15 +32,11 @@ use crate::aggregation::{
 use crate::error::{DagMlError, Result};
 use crate::fold::{FoldPartitionMode, FoldSet};
 use crate::ids::{FoldId, NodeId, SampleId, VariantId};
-use crate::metric_provider::{
-    builtin_metric_reference, evaluate_builtin_metric, MetricEvaluationScope, MetricEvaluationTask,
-    MetricUnitId, METRIC_EVALUATION_TASK_SCHEMA_VERSION,
-};
+use crate::metric_provider::{metric_mean, validate_metric_scope};
 use crate::oof::{validate_producer_oof_coverage, PredictionBlock, PredictionPartition};
 use crate::policy::PredictionLevel;
 use crate::runtime::ClassificationProbabilityBlock;
 use crate::selection::{CandidateScore, MetricObjective};
-use crate::{LearningTaskKind, PredictionKind};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1215,75 +1211,34 @@ fn score_regression_rows(
         return score_masked_regression_rows(predictions, targets, metrics, target_names);
     }
     let metric_suffixes = target_metric_names(predictions.width, &target_names);
-    let provider_output_ids = (0..predictions.width)
-        .map(|index| format!("output:{index}"))
-        .collect::<Vec<_>>();
-    let metric_units = predictions
-        .unit_ids
-        .iter()
-        .map(MetricUnitId::from)
-        .collect::<Vec<_>>();
-    let prediction_values = aligned_predictions
-        .iter()
-        .map(|row| row.to_vec())
-        .collect::<Vec<_>>();
-    let target_values = aligned_targets
-        .iter()
-        .map(|row| row.to_vec())
-        .collect::<Vec<_>>();
-    let scope = MetricEvaluationScope {
-        producer_node: predictions.origin.producer_node.clone(),
-        producer_port: predictions.origin.producer_port.clone(),
-        prediction_id: predictions.origin.prediction_id.clone(),
-        variant_id: None,
-        partition: predictions.origin.partition.clone(),
-        fold_id: predictions.origin.fold_id.clone(),
-        level: predictions.level,
-    };
+    // The blocks are checked and aligned. All built-in point metrics score each
+    // target on these rows and take the mean. Probability scores come separately.
     let mut values = BTreeMap::new();
-    for metric in metrics {
-        // The scores of the distributions come with them, in `add_probability_scores`.
-        if metric.needs_probabilities() {
+    let mut point_metrics = metrics
+        .iter()
+        .filter(|metric| !metric.needs_probabilities())
+        .peekable();
+    if point_metrics.peek().is_some() {
+        validate_metric_scope(
+            predictions.origin.producer_port.as_deref(),
+            predictions.origin.prediction_id.as_deref(),
+        )?;
+    }
+    for &metric in point_metrics {
+        let components = compute_metric_per_target(
+            metric,
+            predictions.width,
+            &aligned_predictions,
+            &aligned_targets,
+            predictions.classes,
+        );
+        if !metric.is_always_scored() && components.iter().any(|value| !value.is_finite()) {
             continue;
         }
-        let (task_kind, prediction_kind) = match metric.is_regression() {
-            true => (
-                LearningTaskKind::Regression,
-                PredictionKind::RegressionPoint,
-            ),
-            false => (
-                LearningTaskKind::MulticlassClassification,
-                PredictionKind::ClassLabel,
-            ),
-        };
-        let task = MetricEvaluationTask {
-            schema_version: METRIC_EVALUATION_TASK_SCHEMA_VERSION,
-            request_id: format!(
-                "metric:{}:{}",
-                predictions.origin.producer_node,
-                metric.name()
-            ),
-            metric: builtin_metric_reference(*metric)?,
-            task_kind,
-            prediction_kind,
-            scope: scope.clone(),
-            unit_ids: metric_units.clone(),
-            predictions: prediction_values.clone(),
-            targets: target_values.clone(),
-            output_ids: provider_output_ids.clone(),
-            sample_weights: None,
-            missing_mask: None,
-            group_ids: None,
-            task_fingerprint: String::new(),
-        };
-        let Some((aggregate, components)) =
-            evaluate_builtin_metric(*metric, &task, predictions.classes)?
-        else {
-            continue;
-        };
+        let aggregate = metric_mean(components.iter().copied())?;
         values.insert(metric.name().to_string(), aggregate);
         for (component, suffix) in components.into_iter().zip(&metric_suffixes) {
-            values.insert(format!("{}:{suffix}", metric.name()), component.value);
+            values.insert(format!("{}:{suffix}", metric.name()), component);
         }
     }
 
@@ -1309,7 +1264,7 @@ fn score_regression_rows(
     Ok(report)
 }
 
-/// Slice observed cells in the coordinator, then reuse the same native metric providers.
+/// Slice observed cells in the coordinator, then score them with the same metrics.
 /// Each output is evaluated independently and the public scalar is their unweighted mean. An
 /// output that no external test row observes has no part in it.
 fn score_masked_regression_rows(
@@ -2583,7 +2538,9 @@ fn oof_average_block(
 mod tests {
     use super::*;
     use crate::ids::{FoldId, GroupId, NodeId, SampleId, TargetId};
+    use crate::metric_provider::builtin_metric_reference;
     use crate::oof::PredictionPartition;
+    use crate::PredictionKind;
 
     fn sid(value: &str) -> SampleId {
         SampleId::new(value).unwrap()
@@ -3995,7 +3952,7 @@ mod tests {
     }
 
     #[test]
-    fn provider_adapter_preserves_display_target_names_with_spaces() {
+    fn built_in_scores_allow_spaces_in_target_names_and_check_the_prediction_scope() {
         let predictions = PredictionBlock {
             prediction_id: None,
             producer_node: NodeId::new("model:pls").unwrap(),
@@ -4022,6 +3979,22 @@ mod tests {
         .unwrap();
         assert_close(report.metrics["rmse"], 1.0);
         assert_close(report.metrics["rmse:protein content"], 1.0);
+
+        let mut invalid = predictions;
+        invalid.producer_port = Some("invalid port".into());
+        let score = |block: &PredictionBlock| {
+            score_regression_prediction_block(block, &targets, &[RegressionMetricKind::Rmse])
+        };
+        assert!(score(&invalid)
+            .unwrap_err()
+            .to_string()
+            .contains("metric producer_port"));
+        invalid.producer_port = None;
+        invalid.values[0][0] = f64::MAX;
+        assert!(score(&invalid)
+            .unwrap_err()
+            .to_string()
+            .contains("metric reduction"));
     }
 
     #[test]

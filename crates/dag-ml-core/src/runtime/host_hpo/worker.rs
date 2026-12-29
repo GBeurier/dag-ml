@@ -31,7 +31,8 @@ fn host_hpo_worker_candidate_plan(
         request,
         trial_index,
         params,
-        Some(&checkpoint.binding.objective_fingerprint),
+        &checkpoint.binding.objective_fingerprint,
+        None,
     )
 }
 
@@ -40,42 +41,42 @@ pub(super) fn host_hpo_candidate_plan(
     request: &HostHpoSearchRequest,
     trial_index: u32,
     params: &BTreeMap<String, serde_json::Value>,
-    objective_fingerprint: Option<&str>,
+    objective_fingerprint: &str,
+    previous: Option<ExecutionPlan>,
 ) -> Result<ExecutionPlan> {
     let param_overrides = request.parameter_overrides(params)?;
-    let mut candidate_plan = match &request.structural_catalogue {
-        Some(catalogue) => catalogue.candidate_plan(plan, params)?,
-        None => plan.clone(),
+    // Only the host_hpo choice changes between trials on the same graph.
+    let new_graph = previous.is_none() || request.structural_catalogue.is_some();
+    let (mut candidate_plan, base, value) = match &request.structural_catalogue {
+        Some(catalogue) => {
+            let recipe = catalogue.recipe(params)?;
+            let value = serde_json::json!({"trial_index": trial_index,
+                "recipe_id": recipe.recipe_id,
+                "catalogue_fingerprint": catalogue.catalogue_fingerprint,
+                "objective_fingerprint": objective_fingerprint});
+            (catalogue.candidate_plan(plan, params)?, &recipe.variant, value)
+        }
+        None => {
+            let value = serde_json::json!({"trial_index": trial_index,
+                "objective_fingerprint": objective_fingerprint});
+            (previous.unwrap_or_else(|| plan.clone()), &plan.variants[0], value)
+        }
     };
-    let base_fingerprint = candidate_plan.variants[0].fingerprint.clone();
-    let objective_fingerprint = match objective_fingerprint {
-        Some(fingerprint) => fingerprint.to_owned(),
-        None => stable_json_fingerprint(request)?,
-    };
-    let mut variant = candidate_plan.variants[0].clone();
+    let variant = &mut candidate_plan.variants[0];
     variant.variant_id = VariantId::new(format!("host_hpo:trial:{trial_index:010}"))?;
     variant.choices.insert(
         "host_hpo".into(),
         GenerationChoice {
             label: format!("trial:{trial_index}"),
-            value: if let Some(catalogue) = &request.structural_catalogue {
-                serde_json::json!({"trial_index": trial_index,
-                    "recipe_id": catalogue.recipe(params)?.recipe_id,
-                    "catalogue_fingerprint": catalogue.catalogue_fingerprint,
-                    "objective_fingerprint": objective_fingerprint})
-            } else {
-                serde_json::json!({"trial_index": trial_index,
-                    "objective_fingerprint": objective_fingerprint})
-            },
+            value,
             param_overrides,
             active_subsequence: None,
         },
     );
-    variant.fingerprint =
-        stable_json_fingerprint(&(&base_fingerprint, &variant.choices, &objective_fingerprint))?;
-    candidate_plan.variants = vec![variant];
-    candidate_plan.validate()?;
-crate::class_vocabulary::validate_class_vocabulary_plan(&candidate_plan)?;
+    candidate_plan.sign_trial(base)?;
+    if new_graph {
+        crate::class_vocabulary::validate_class_vocabulary_plan(&candidate_plan)?;
+    }
     Ok(candidate_plan)
 }
 
@@ -106,7 +107,8 @@ fn validate_structural_worker_task(
         request,
         task.trial_index,
         &task.params,
-        Some(&host_hpo_objective_fingerprint(request)?),
+        &host_hpo_objective_fingerprint(request)?,
+        None,
     )?;
     if stable_json_fingerprint(&expected)? != stable_json_fingerprint(&task.candidate_plan)? {
         return Err(DagMlError::RuntimeValidation(
@@ -237,7 +239,7 @@ pub fn evaluate_host_hpo_worker_task(
     );
     context.variant_id = Some(variant.variant_id.clone());
     context.training_score_kinds = TrainingScoreKinds::searching(request.metric);
-    SequentialScheduler.execute_campaign_phase_with_data_provider(
+    SequentialScheduler.execute_validated_campaign_phase(
         &task.candidate_plan,
         controllers,
         provider,
@@ -492,6 +494,7 @@ pub fn complete_host_hpo_worker_window(
     progress: &mut dyn HostHpoProgress,
 ) -> Result<HostHpoSearchOutcome> {
     request.validate_browser_execution()?;
+    plan.validate()?;
     let expected_checkpoint = prepare_host_hpo_checkpoint(plan, request, options)?;
     if stable_json_fingerprint(&expected_checkpoint)?
         != stable_json_fingerprint(&window.checkpoint)?
@@ -566,7 +569,7 @@ pub fn complete_host_hpo_worker_window(
                         "browser HPO worker evidence proposal/variant mismatch".into(),
                     ));
                 }
-                host_hpo_candidate(plan, request, evidence)?;
+                host_hpo_candidate(plan, request, evidence, &window.checkpoint.binding.objective_fingerprint)?;
                 if request.progressive_pruning {
                     if fold_evidence.len()
                         != plan
@@ -785,7 +788,7 @@ pub fn complete_host_hpo_worker_window(
     } else {
         let candidates = trials
             .iter()
-            .map(|trial| host_hpo_candidate(plan, request, trial))
+            .map(|trial| host_hpo_candidate(plan, request, trial, &checkpoint.binding.objective_fingerprint))
             .collect::<Result<Vec<_>>>()?;
         let policy = SelectionPolicy {
             requested_rank: None,

@@ -674,8 +674,9 @@ mod tests {
                 evidence(&catalogue, 0, 0, early_score),
                 evidence(&catalogue, 1, 1, 1.0),
             ];
+            let request_fingerprint = stable_json_fingerprint(&request).unwrap();
             for trial in &trials {
-                host_hpo_candidate(&plan, &request, trial).unwrap();
+                host_hpo_candidate(&plan, &request, trial, &request_fingerprint).unwrap();
             }
             let options = HostHpoResumeOptions {
                 data_fingerprint: "cohort:exact".into(),
@@ -701,7 +702,7 @@ mod tests {
             let result = HostHpoSearchResult {
                 profile: "host_optimizer_search_v1".into(),
                 portable: false,
-                request_fingerprint: stable_json_fingerprint(&request).unwrap(),
+                request_fingerprint,
                 graph_fingerprint: plan.graph_fingerprint.clone(),
                 controller_fingerprint: plan.controller_fingerprint.clone(),
                 campaign_fingerprint: stable_json_fingerprint(&plan.campaign).unwrap(),
@@ -732,10 +733,15 @@ mod tests {
             ] {
                 let mut forged = result.clone();
                 forged.trials[1].scores.reports[0].producer_node = producer;
-                assert!(host_hpo_candidate(&plan, &request, &forged.trials[1])
-                    .unwrap_err()
-                    .to_string()
-                    .contains("outside selected recipe"));
+                assert!(host_hpo_candidate(
+                    &plan,
+                    &request,
+                    &forged.trials[1],
+                    &result.request_fingerprint
+                )
+                .unwrap_err()
+                .to_string()
+                .contains("outside selected recipe"));
                 assert!(resolve_host_hpo_structural_winner(&request, &forged, &template).is_err());
                 let checkpoint = options.checkpoint.as_mut().unwrap();
                 checkpoint.trials[1] = HostHpoTerminalTrial::Complete {
@@ -757,10 +763,15 @@ mod tests {
                 .scores
                 .reports
                 .retain(|report| report.producer_node != catalogue.entries[1].target_node);
-            assert!(host_hpo_candidate(&plan, &request, &missing_sink)
-                .unwrap_err()
-                .to_string()
-                .contains("exactly one native target OOF report"));
+            assert!(host_hpo_candidate(
+                &plan,
+                &request,
+                &missing_sink,
+                &result.request_fingerprint
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("exactly one native target OOF report"));
         }
     }
 
@@ -940,15 +951,17 @@ mod tests {
         let plan = plan(&catalogue, &registry);
         let request = request(catalogue.clone());
         let mut trial = evidence(&catalogue, 0, 0, 1.0);
-        super::super::super::host_hpo::host_hpo_candidate(&plan, &request, &trial).unwrap();
+        let objective = stable_json_fingerprint(&request).unwrap();
+        super::super::super::host_hpo::host_hpo_candidate(&plan, &request, &trial, &objective)
+            .unwrap();
         let mut foreign = trial.scores.reports[0].clone();
         foreign.producer_node = NodeId::new("foreign:model").unwrap();
         trial.scores.reports.push(foreign);
-        assert!(
-            super::super::super::host_hpo::host_hpo_candidate(&plan, &request, &trial)
-                .unwrap_err()
-                .to_string()
-                .contains("outside selected recipe")
-        );
+        assert!(super::super::super::host_hpo::host_hpo_candidate(
+            &plan, &request, &trial, &objective
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("outside selected recipe"));
     }
 }

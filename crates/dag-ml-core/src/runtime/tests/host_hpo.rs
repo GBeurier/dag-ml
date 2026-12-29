@@ -367,9 +367,11 @@ fn host_hpo_owns_budget_native_scores_and_selection_without_refit() {
         pruned: Vec::new(),
         intermediates: Vec::new(),
     };
+    crate::plan::VALIDATED_NODES.set(0);
     let result = SequentialScheduler
         .execute_host_hpo_search(&plan, &controllers, &provider, &request, &mut proposals)
         .unwrap();
+    assert_eq!(crate::plan::VALIDATED_NODES.get(), plan.node_plans.len());
     assert_eq!(proposals.asked, 3);
     assert_eq!(proposals.phases, vec![Some(0), Some(1), Some(1)]);
     assert_eq!(proposals.told, vec![(0, 3.0), (1, 1.0), (2, 2.0)]);
