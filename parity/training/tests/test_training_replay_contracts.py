@@ -33,11 +33,7 @@ BASE_PACK = ROOT / "docs" / "contracts" / "training_contract_conformance_pack.v1
 REPLAY_PACK = (
     ROOT / "docs" / "contracts" / "training_replay_contract_conformance_pack.v1.json"
 )
-LEGACY_AUTHORITY_SHA256 = {
-    "docs/contracts/replay_outcome.schema.json": "c57279e8c76e4e2467af0eca5eb59804a2f7bb97bec6cce9d8b23975f223c36a",
-    "examples/fixtures/estimator/replay_outcome_predict.v1.json": "037fad7f3cb907f3474cce4f51526538f2c4d6fcad3af93a320c6d282ce470c5",
-    "examples/fixtures/estimator/replay_outcome_class_probability.v1.json": "2bcb925b79f1766515c924697f7b5ff62ede396e10095e183a14baefdd622329",
-    "examples/fixtures/estimator/replay_outcome_explain.v1.json": "fe593f9bdd89ecfcffdb224435b0ce842f5a492a7b8045657ba22bfc63185db7",
+PROTOCOL_AUTHORITY_SHA256 = {
     "docs/contracts/aggregation_controller_task.schema.json": "42242b59bf380c4d006571bd2e8e6b1783bfcbfa57565edb4d890f711a37ea63",
     "docs/contracts/aggregation_controller_result.schema.json": "5986f6ef7383b08200acb37f92694819a94b93b93e4d374906f80a95c6e747e2",
     "docs/contracts/process_adapter_frame.schema.json": "210616154f82135d9fcae7e4685b23c2ff72773b895177656b0fbcd5248bea3e",
@@ -49,15 +45,15 @@ def _sha256(path: Path) -> str:
 
 
 def test_base_pack_remains_byte_current() -> None:
-    # Current W1 bytes and its 64 artifacts are pinned independently of D4.
+    # Current W1 bytes and its 68 artifacts are pinned independently of D4.
     pack = load_json(BASE_PACK)
     assert _sha256(BASE_PACK) == (
-        "cd05db9e63f44362e996372607cd4fb5cec3999519c9c7d418a0f3a453d34adb"
+        "3c1dabcacc96cac1a5296189932a3ba25a530473b7fd375d28d8141f47b87ae5"
     )
     assert pack["pack_checksum"] == (
-        "1df02e816de7f608c367426317728ab4380115c4201477cbfd681712c6590c67"
+        "9ae8b7a17d2d84c14daab7e82c2d244ea6edafda978afd308cb726fb5298b262"
     )
-    assert len(pack["artifacts"]) == 64
+    assert len(pack["artifacts"]) == 68
     assert all(
         _sha256(ROOT / artifact["path"]) == artifact["sha256"]
         for artifact in pack["artifacts"]
@@ -135,14 +131,14 @@ def test_normative_artifact_mutation_is_rejected_by_both_validators(
         production.validate_pack()
 
 
-def test_legacy_replay_and_protocol_authorities_remain_byte_current() -> None:
+def test_protocol_authorities_remain_byte_current() -> None:
     assert {
         relative_path: _sha256(ROOT / relative_path)
-        for relative_path in LEGACY_AUTHORITY_SHA256
-    } == LEGACY_AUTHORITY_SHA256
+        for relative_path in PROTOCOL_AUTHORITY_SHA256
+    } == PROTOCOL_AUTHORITY_SHA256
 
 
-def test_all_v2_roots_and_legacy_boundary_validate_offline() -> None:
+def test_current_roots_validate_offline() -> None:
     registry, schemas = base.build_local_schema_registry()
     production.validate_schema_contracts(schemas, registry)
 
@@ -263,7 +259,7 @@ def test_v1_non_empty_text_boundaries_match_both_replay_engines() -> None:
     )
 
 
-def test_score_set_v2_preserves_rust_v1_validation_boundaries() -> None:
+def test_score_set_matches_rust_validation_boundaries() -> None:
     outcome = load_json(FIXTURES / "training_outcome_port_explicit.v2.json")
     plan = outcome["effective_plan"]
     empty = {
@@ -274,16 +270,6 @@ def test_score_set_v2_preserves_rust_v1_validation_boundaries() -> None:
     }
     production.validate_score_set_v2(empty, plan, "empty.production")
     oracle.validate_score_set_v2(empty, plan, "empty.oracle")
-    registry, schemas = base.build_local_schema_registry()
-    # The historical V1 schema used minimum=1 rather than const=1. Runtime
-    # readers still reject V2 through their exact version constant.
-    base.validate_draft_2020_instance(
-        empty,
-        _v1_schema(schemas, "score_set.schema.json"),
-        registry,
-        "empty-v2-score-against-permissive-v1-schema",
-    )
-
     permissive = copy.deepcopy(outcome["score_set"])
     report = permissive["reports"][0]
     permissive["reports"] = [report]
@@ -332,15 +318,6 @@ def test_v1_schemas_remain_port_absent_and_v2_is_port_explicit() -> None:
         assert "producer_port" in v2["$defs"][name]["properties"]
         assert "producer_port" in v2["$defs"][name]["required"]
 
-    score_v1 = load_json(ROOT / "docs/contracts/score_set.schema.json")
-    score_v2 = load_json(ROOT / "docs/contracts/score_set.v2.schema.json")
-    report_v1 = copy.deepcopy(score_v1["$defs"]["regression_metric_report"])
-    report_v2 = copy.deepcopy(score_v2["$defs"]["regression_metric_report"])
-    report_v2["required"].remove("producer_port")
-    report_v2["properties"].pop("producer_port")
-    report_v2 = _without_independent_unit_report_extension(report_v2)
-    assert report_v2 == report_v1
-
     legacy_node_result = load_json(
         ROOT / "examples/fixtures/runtime/node_result_transform_scale.json"
     )
@@ -385,14 +362,6 @@ def test_all_v2_schema_families_preserve_v1_constraints_exactly() -> None:
             None,
         ),
         (
-            "prediction_cache_payload_set.schema.json",
-            "prediction_cache_payload_set.v2.schema.json",
-            None,
-        ),
-        ("score_set.schema.json", "score_set.v2.schema.json", None),
-        ("execution_bundle.schema.json", "execution_bundle.v2.schema.json", None),
-        ("training_outcome.schema.json", "training_outcome.v2.schema.json", None),
-        (
             "output_binding.schema.json",
             "bound_training_output.v2.schema.json",
             "/$defs/bound_output",
@@ -402,77 +371,6 @@ def test_all_v2_schema_families_preserve_v1_constraints_exactly() -> None:
         v1_document = load_json(ROOT / "docs/contracts" / v1_name)
         v2_document = load_json(ROOT / "docs/contracts" / v2_name)
         v1_root = _json_pointer(v1_document, v1_pointer) if v1_pointer else v1_document
-        if v2_name in {
-            "execution_bundle.v2.schema.json",
-            "training_outcome.v2.schema.json",
-        }:
-            # This additive evidence stays optional so existing V2 payloads
-            # retain their meaning, and non-null state uses the complete DTO.
-            field = "native_fold_hpo_state"
-            assert field not in v1_root["properties"]
-            assert field not in v2_document["required"]
-            assert v2_document["properties"][field]["anyOf"] == [
-                {
-                    "$ref": "https://github.com/GBeurier/dag-ml/schemas/native_fold_hpo_state.v1.schema.json"
-                },
-                {"type": "null"},
-            ]
-        if v2_name == "training_outcome.v2.schema.json":
-            v2_document = copy.deepcopy(v2_document)
-            # Version 3 of a bundle has the states in base64 or beside the JSON. The two others still read.
-            bundles = v2_document["properties"]["execution_bundle"].pop("oneOf")
-            assert [bundle["$ref"].rsplit("/", 1)[1] for bundle in bundles] == [
-                "execution_bundle.v2.schema.json",
-                "execution_bundle.v3.schema.json",
-            ]
-            v2_document["properties"]["execution_bundle"] = bundles[0]
-            # Optional native averages are separate evidence; legacy outputs
-            # and their constraints remain unchanged when these fields are absent.
-            block = v2_document["$defs"]["oof_average_block"]
-            assert block == {
-                "type": "object",
-                "additionalProperties": False,
-                "required": ["predictions", "y_true"],
-                "properties": {
-                    "predictions": {
-                        "$ref": "https://github.com/GBeurier/dag-ml/schemas/node_result.v2.schema.json#/$defs/aggregated_prediction_block"
-                    },
-                    "y_true": {
-                        "$ref": "https://github.com/GBeurier/dag-ml/schemas/node_result.v1.schema.json#/$defs/regression_target_block"
-                    },
-                },
-            }
-            for field in ("oof_averages", "ensemble_averages", "variant_oof_averages"):
-                assert field not in v1_root["properties"]
-                assert field not in v2_document["required"]
-                extension = v2_document["properties"].pop(field)
-                extension.pop("description")
-                expected = {
-                    "type": "array",
-                    "default": [],
-                    "items": {"$ref": "#/$defs/oof_average_block"},
-                }
-                if field == "variant_oof_averages":
-                    expected["items"] = {
-                        "type": "object",
-                        "additionalProperties": False,
-                        "required": ["variant_id", "oof_averages"],
-                        "properties": {
-                            "variant_id": {"$ref": "#/$defs/identifier"},
-                            "oof_averages": {
-                                "type": "array",
-                                "minItems": 1,
-                                "items": {"$ref": "#/$defs/oof_average_block"},
-                            },
-                        },
-                    }
-                assert extension == expected
-        bound_v2 = load_json(
-            ROOT / "docs/contracts/bound_training_output.v2.schema.json"
-        )
-        assert bound_v2["properties"]["refit_test_cohort"] == {
-            "$ref": "https://github.com/GBeurier/dag-ml/schemas/coordinator_data_plan_envelope.v2.schema.json#/$defs/predict_cohort"
-        }
         v1 = _normalize_v2_schema_delta(
             _dereference_schema(v1_root, v1_document, schemas, frozenset())
         )
@@ -506,13 +404,6 @@ def test_every_v2_positive_root_is_rejected_by_its_v1_schema() -> None:
             "aggregation_controller_result.schema.json",
             protocols["aggregation_result_unit"],
         ),
-        (
-            "prediction_cache_payload_set.schema.json",
-            outcome["portable_prediction_caches"],
-        ),
-        ("execution_bundle.schema.json", outcome["execution_bundle"]),
-        ("score_set.schema.json", outcome["score_set"]),
-        ("training_outcome.schema.json", outcome),
         ("bound_training_output.schema.json", multi_port["outputs"][0]),
         ("bound_training_output.schema.json", multi_port["outputs"][1]),
     ]
@@ -532,7 +423,7 @@ def test_v2_prediction_cache_namespace_fingerprints_are_required_and_non_empty()
     registry, schemas = base.build_local_schema_registry()
     outcome = load_json(FIXTURES / "training_outcome_port_explicit.v2.json")
     bundle_schema = schemas[
-        load_json(ROOT / "docs/contracts/execution_bundle.v2.schema.json")["$id"]
+        load_json(ROOT / "docs/contracts/execution_bundle.v3.schema.json")["$id"]
     ]
     payload_schema = schemas[
         load_json(ROOT / "docs/contracts/prediction_cache_payload_set.v2.schema.json")[
@@ -601,14 +492,6 @@ def test_v1_positive_roots_remain_accepted() -> None:
                 / "examples/fixtures/runtime/process_adapter_frame_result_transform_scale.json"
             ),
         ),
-        (
-            "prediction_cache_payload_set.schema.json",
-            source["portable_prediction_caches"],
-        ),
-        ("execution_bundle.schema.json", source["execution_bundle"]),
-        ("score_set.schema.json", source["score_set"]),
-        ("training_outcome.schema.json", source),
-        ("bound_training_output.schema.json", source["outputs"][0]),
         (
             "aggregation_controller_task.schema.json",
             _legacy_port_projection(protocols["aggregation_task_observation"]),
@@ -887,11 +770,6 @@ def _normalize_v2_schema_delta(value: Any) -> Any:
     if isinstance(value, list):
         return [_normalize_v2_schema_delta(member) for member in value]
     if not isinstance(value, dict):
-        if value in {
-            "dag-ml-json-prediction-blocks-v1",
-            "dag-ml-json-prediction-blocks-v2",
-        }:
-            return "dag-ml-json-prediction-blocks-vN"
         return value
     properties = value.get("properties", {})
     if (

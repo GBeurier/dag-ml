@@ -246,7 +246,8 @@ def validate_score_set_v2(
         {"selection_metric", "failed_variants"},
         label,
     )
-    require(score_set["schema_version"] == 2, f"{label}.schema_version must be 2")
+    version = score_set.get("schema_version")
+    require(version == 2, f"{label} score set version {version}, expected 2")
     require(score_set["plan_id"] == plan["id"], f"{label}.plan_id mismatch")
     reports = score_set["reports"]
     require(
@@ -485,24 +486,21 @@ def _validate_output_binding_for_replay(
 def validate_replay_bound_output(
     value: Any, plan: dict[str, Any], label: str = "BoundTrainingOutput"
 ) -> dict[str, Any]:
-    """Validate canonical v2 or unambiguous legacy bound prediction payloads."""
+    """Validate bound predictions and their producer ports."""
 
-    output = _exact_optional_keys(
+    output = _exact_keys(
         value,
         {
+            "schema_version",
             "binding",
             "predictions",
             "observation_predictions",
             "aggregated_predictions",
         },
-        {"schema_version"},
         label,
     )
-    if "schema_version" in output:
-        require(
-            output["schema_version"] == 2,
-            f"{label}.schema_version must be 2 when present",
-        )
+    version = output["schema_version"]
+    require(version == 2, f"{label} bound training output version {version}, expected 2")
     binding = _validate_output_binding_for_replay(
         output["binding"], plan, f"{label}.binding"
     )
@@ -561,16 +559,7 @@ def validate_replay_bound_output(
             block = _exact_optional_keys(
                 source_block, required[kind], optional[kind], block_label
             )
-            if output.get("schema_version") == 2:
-                require(
-                    "producer_port" in block,
-                    f"{block_label}.producer_port is required in v2",
-                )
-            else:
-                require(
-                    "producer_port" not in block,
-                    f"{block_label} legacy bound output must not contain producer_port",
-                )
+            require("producer_port" in block, f"{block_label}.producer_port is required in v2")
             if "prediction_id" in block:
                 _optional_non_empty_string(
                     block["prediction_id"], f"{block_label}.prediction_id"
@@ -1207,7 +1196,8 @@ def validate_replay_outcome(
     )
     validate_strict_json(outcome, label)
     require(not _contains_runtime_handle(outcome), f"{label} contains runtime handles")
-    require(outcome["schema_version"] == 1, f"{label}.schema_version must be 1")
+    version = outcome.get("schema_version")
+    require(version == 3, f"{label} training replay outcome version {version}, expected 3")
     for field in ("outcome_id", "run_id", "replay_request_id", "bundle_id"):
         _identifier(outcome[field], f"{label}.{field}")
     _non_blank(outcome["plan_id"], f"{label}.plan_id")
@@ -1287,11 +1277,6 @@ def validate_replay_outcome(
         for index, output in enumerate(outputs_value)
     ]
     _validate_output_cohort(outputs, envelope_fixture, f"{label}.current_cohort", plan)
-    for index, output in enumerate(outputs):
-        require(
-            output.get("schema_version") == 2,
-            f"{label}.outputs[{index}].schema_version must be 2 for public training replay",
-        )
     binding_ids = [output["binding"]["binding_id"] for output in outputs]
     require(
         binding_ids == sorted(set(binding_ids)),

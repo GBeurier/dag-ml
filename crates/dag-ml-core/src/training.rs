@@ -41,15 +41,10 @@ pub const CACHE_NAMESPACE_SCHEMA_ID: &str =
     "https://github.com/GBeurier/dag-ml/schemas/cache_namespace.v1.schema.json";
 /// V2 is the first package family permitted to carry closed conformal state.
 pub const PORTABLE_PREDICTOR_PACKAGE_SCHEMA_VERSION: u32 = 2;
-pub const LEGACY_PORTABLE_PREDICTOR_PACKAGE_SCHEMA_VERSION: u32 = 1;
-pub const MIN_READABLE_PORTABLE_PREDICTOR_PACKAGE_SCHEMA_VERSION: u32 = 1;
-/// Reserved Package V3 wire version.  It is intentionally not accepted by
-/// the V1/V2 reader until the complete Archive V3 execution path lands.
-pub const PORTABLE_PREDICTOR_PACKAGE_V3_SCHEMA_VERSION: u32 = 3;
 pub const PORTABLE_REFIT_RECIPE_SCHEMA_VERSION: u32 = 1;
 pub const PORTABLE_REFIT_PROVENANCE_SCHEMA_VERSION: u32 = 1;
 pub const PORTABLE_PREDICTOR_PACKAGE_SCHEMA_ID: &str =
-    "https://github.com/GBeurier/dag-ml/schemas/portable_predictor_package.v1.schema.json";
+    "https://github.com/GBeurier/dag-ml/schemas/portable_predictor_package.v2.schema.json";
 pub const OUTPUT_BINDING_SCHEMA_VERSION: u32 = 1;
 pub const TRAINING_INFLUENCE_MANIFEST_SCHEMA_VERSION: u32 = 1;
 pub const PARAMETER_PATCH_SCHEMA_VERSION: u32 = 1;
@@ -2417,6 +2412,10 @@ impl PortablePredictorPackage {
         same: impl FnOnce(&serde_json::Value) -> bool,
         verified_influence: Option<&TrainingInfluenceManifest>,
     ) -> Result<Self> {
+        typed.require_version(
+            "portable predictor package",
+            PORTABLE_PREDICTOR_PACKAGE_SCHEMA_VERSION,
+        )?;
         let raw_fingerprint = signed_form(typed, &["execution_bundle"])
             .fingerprint_without("package_fingerprint")
             .map_err(|error| {
@@ -2437,6 +2436,13 @@ impl PortablePredictorPackage {
     }
 
     pub fn validate(&self) -> Result<()> {
+        if self.schema_version != PORTABLE_PREDICTOR_PACKAGE_SCHEMA_VERSION {
+            return unsupported_version(
+                "portable predictor package",
+                self.schema_version,
+                PORTABLE_PREDICTOR_PACKAGE_SCHEMA_VERSION,
+            );
+        }
         self.validate_content(|_| false, None)
     }
 
@@ -2456,22 +2462,6 @@ impl PortablePredictorPackage {
             return contract_error("fold-local target domains currently require attached replay or a verified host archive; portable predictor package replay is not yet qualified".to_string());
         }
 
-        if self.schema_version < MIN_READABLE_PORTABLE_PREDICTOR_PACKAGE_SCHEMA_VERSION
-            || self.schema_version > PORTABLE_PREDICTOR_PACKAGE_SCHEMA_VERSION
-        {
-            return unsupported_version(
-                "portable predictor package",
-                self.schema_version,
-                PORTABLE_PREDICTOR_PACKAGE_SCHEMA_VERSION,
-            );
-        }
-        if self.schema_version == LEGACY_PORTABLE_PREDICTOR_PACKAGE_SCHEMA_VERSION
-            && (self.conformal_calibration.is_some() || self.conformal_calibration_replay.is_some())
-        {
-            return contract_error(
-                "portable predictor package V1 cannot carry conformal state; migrate to a published V2 package schema".to_string(),
-            );
-        }
         validate_identifier_text("portable predictor package_id", &self.package_id)?;
         validate_sha256(
             "portable predictor training request",
@@ -2512,9 +2502,8 @@ impl PortablePredictorPackage {
             &self.execution_bundle,
         )?;
         if let Some(state) = &self.execution_bundle.native_fold_hpo_state {
-            if self.schema_version != PORTABLE_PREDICTOR_PACKAGE_SCHEMA_VERSION
-                || state.provenance.data_identities_fingerprint
-                    != tcv1_fingerprint(&self.data_identities, "fold HPO package data identities")?
+            if state.provenance.data_identities_fingerprint
+                != tcv1_fingerprint(&self.data_identities, "fold HPO package data identities")?
                 || state.provenance.training_influence_fingerprint
                     != self.training_influence.manifest_fingerprint
                 || state.provenance.relation_fingerprint
@@ -2525,15 +2514,6 @@ impl PortablePredictorPackage {
                         .to_string(),
                 );
             }
-        }
-        if self.schema_version == PORTABLE_PREDICTOR_PACKAGE_SCHEMA_VERSION
-            && self.execution_bundle.schema_version
-                == crate::bundle::LEGACY_EXECUTION_BUNDLE_SCHEMA_VERSION
-        {
-            return contract_error(
-                "portable predictor package V2 requires an execution bundle V2 or later"
-                    .to_string(),
-            );
         }
         match (
             &self.conformal_calibration,
@@ -5411,21 +5391,8 @@ mod tests {
         .unwrap();
         let effective_plan: ExecutionPlan =
             serde_json::from_value(outcome["effective_plan"].clone()).unwrap();
-        let mut execution_bundle: ExecutionBundle =
+        let execution_bundle: ExecutionBundle =
             serde_json::from_value(outcome["execution_bundle"].clone()).unwrap();
-        // The checked-in fixture is an R1 outcome carrying a readable V1
-        // bundle.  This package fixture exercises the current V2 writer
-        // contract, whose additive fields are all absent/empty here.
-        execution_bundle.schema_version = crate::bundle::EXECUTION_BUNDLE_SCHEMA_VERSION;
-        if let Some(scores) = &mut execution_bundle.scores {
-            scores.schema_version = crate::metrics::SCORE_SET_SCHEMA_VERSION;
-            for report in &mut scores.reports {
-                report.producer_port = Some("oof".to_string());
-            }
-        }
-        for cache in &mut execution_bundle.prediction_caches {
-            cache.format = crate::bundle::BUNDLE_PREDICTION_CACHE_FORMAT.to_string();
-        }
         let output_bindings = outcome["outputs"]
             .as_array()
             .unwrap()
@@ -5441,24 +5408,8 @@ mod tests {
             template_fingerprint: zero_fingerprint(),
         };
         template.template_fingerprint = template.compute_fingerprint().unwrap();
-        let mut data_identities = execution_bundle
-            .data_requirements
-            .iter()
-            .map(|requirement| {
-                let mut identity = TrainingDataIdentity {
-                    requirement_key: requirement.key(),
-                    schema_fingerprint: requirement.schema_fingerprint.clone(),
-                    plan_fingerprint: requirement.plan_fingerprint.clone(),
-                    relation_fingerprint: requirement.relation_fingerprint.clone().unwrap(),
-                    data_content_fingerprint: "3".repeat(64),
-                    target_content_fingerprint: "4".repeat(64),
-                    identity_fingerprint: zero_fingerprint(),
-                };
-                identity.identity_fingerprint = identity.compute_fingerprint().unwrap();
-                identity
-            })
-            .collect::<Vec<_>>();
-        data_identities.sort_by(|left, right| left.requirement_key.cmp(&right.requirement_key));
+        let data_identities: Vec<TrainingDataIdentity> =
+            serde_json::from_value(outcome["data_identities"].clone()).unwrap();
         let closure = predictor_closure(
             &effective_plan,
             output_bindings.iter().map(|binding| &binding.node_id),

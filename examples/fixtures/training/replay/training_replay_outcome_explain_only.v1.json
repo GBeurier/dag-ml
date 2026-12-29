@@ -1,14 +1,14 @@
 {
-  "schema_version": 1,
+  "schema_version": 3,
   "outcome_id": "replay:outcome.explain-only",
   "run_id": "run:replay.explain",
   "source_training_outcome": {
     "outcome_id": "training:estimator.refit.explain",
-    "outcome_fingerprint": "ceae01c20a3e875b642be51638cf778ea07f682ab5427436e74e9924120e1dcf",
+    "outcome_fingerprint": "c8db1e73795cc281136499e7cf38988cf2b5e93063297482047b2c1ec78163db",
     "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
     "effective_plan_fingerprint": "27f7b32c42bc9289e24c6e8ff7b6414656d5768d8ecb7a7b6d4b3e0df722921b",
     "execution_bundle_id": "bundle:estimator.contract",
-    "execution_bundle_fingerprint": "5023df3d8339a04fccac5b0b2e7017f9adadc3a68ec29f97c022ea68682be1ef",
+    "execution_bundle_fingerprint": "d8db9039e8a5f062a6cdab19456bf2df0f8828d72c5a0b913fa155dc434f1ce7",
     "output_binding_fingerprints": [
       "c8d90368ab9e3a2a6ed03f729fdbda2521a42e429bd88d2334d86f6b55214c4f"
     ],
@@ -16,7 +16,7 @@
     "data_identities_fingerprint": "fcf7bfdd9e2252a130c1afd9744d12004f3bb22668c600864552bb3ff6d4b063"
   },
   "replay_request_id": "replay:request.explain",
-  "replay_request_fingerprint": "64b4e546f1440bd44336d4a48f8c6df87e2e02f0e55b3da1fa3482897d7390ad",
+  "replay_request_fingerprint": "1bb68ae3da4fcdd4a59ac25b17bddc1a88daa68aa0f217c36f005a94bef1f531",
   "input_data_identities": [
     {
       "requirement_key": "branch:b0.model:ridge.x",
@@ -169,5 +169,5 @@
   "diagnostics": {
     "contract_fixture": true
   },
-  "outcome_fingerprint": "70fdbde307e6290b50eb9c733255c4141e713a4784d5a8a7a247767c599d3e49"
+  "outcome_fingerprint": "45403523e8c640242af696db02639607df6d0749768ff38d624506cbbae4bb7b"
 }

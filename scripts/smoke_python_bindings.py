@@ -202,7 +202,7 @@ def main() -> None:
     if package["package_id"] != "predictor:package.fixture":
         raise SystemExit("portable package id drifted")
     if package["package_fingerprint"] != (
-        "7d5b7a33d90211de2676a43f45dd102d60910eec419a7daef427cc0fff228dd0"
+        "4e5e3a35b6a8d0e6d4ef1448b44abc83623caba5d01e008e20dc36613b84f819"
     ):
         raise SystemExit("portable package fingerprint drifted")
     if package["predictor_node_ids"] != [

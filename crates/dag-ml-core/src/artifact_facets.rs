@@ -610,7 +610,7 @@ impl ValidatedOwnerArtifact {
     pub fn complete_json(&self) -> FacetResult<Cow<'_, [u8]>> {
         use OwnerPayload::*;
         let json = match &self.payload {
-            _ if stand_beside(self.states()).is_ok() => return Ok(Cow::Borrowed(&self.bytes)),
+            _ if self.states().is_empty() => return Ok(Cow::Borrowed(&self.bytes)),
             Bundle(value) => crate::stable_json::to_vec(value),
             Outcome(value) => crate::stable_json::to_vec(&**value),
             Predictor(value) => crate::stable_json::to_vec(&**value),
@@ -873,12 +873,12 @@ fn proof(
 
 /// A container has the states as members, so the JSON of a facet does not repeat them.
 fn stand_beside(states: &FittedStates) -> FacetResult<()> {
-    match states.values().any(|state| !state.is_numbers()) {
-        true => Err(invalid_payload(
+    if !states.is_empty() {
+        return Err(invalid_payload(
             "the root of a facet holds fitted states as text: write it without them, and give each state its own member",
-        )),
-        false => Ok(()),
+        ));
     }
+    Ok(())
 }
 
 fn owner_object<T: Serialize>(
@@ -1812,7 +1812,7 @@ pub fn trained_owner_proof(
     let json = std::str::from_utf8(bytes).map_err(|cause| invalid_payload(cause.to_string()))?;
     let value: PortableRefitPackageV3 = strict_decode(json)?;
     let held = &value.outcome.execution_bundle.raw_artifact_payloads;
-    if stand_beside(held).is_err() {
+    if !held.is_empty() {
         return owner_object(id, value.schema_version, &value, held);
     }
     validate_owner_facet_beside(

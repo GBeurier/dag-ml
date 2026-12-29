@@ -21,8 +21,8 @@ AVERAGE_FIELDS = ("oof_averages", "ensemble_averages")
 class TrainingOutcomeV2AveragesSchemaTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.registry, cls.schemas = build_local_schema_registry(ROOT)
-        cls.schema = cls.schemas[BASE + "training_outcome.v2.schema.json"]
+        cls.registry, schemas = build_local_schema_registry(ROOT)
+        cls.schema = schemas[BASE + "training_outcome.v2.schema.json"]
         fixtures = ROOT / "examples/fixtures/training/replay"
         cls.outcome = json.loads(
             (fixtures / "training_outcome_port_explicit.v2.json").read_text()
@@ -41,10 +41,6 @@ class TrainingOutcomeV2AveragesSchemaTests(unittest.TestCase):
             with self.subTest(field=field):
                 self.assertNotIn(field, self.schema["required"])
                 self.assertEqual(self.schema["properties"][field]["default"], [])
-                self.assertNotIn(
-                    field,
-                    self.schemas[BASE + "training_outcome.v1.schema.json"]["properties"],
-                )
                 outcome = copy.deepcopy(self.outcome)
                 outcome[field] = copy.deepcopy(self.native_blocks[field])
                 validator.validate(outcome)

@@ -1320,6 +1320,7 @@ def _norm_prediction_block(source: Any) -> dict:
         [
             {"name": "prediction_id", "default": lambda: None},
             {"name": "producer_node"},
+            {"name": "producer_port"},
             {"name": "partition"},
             {"name": "fold_id"},
             {"name": "sample_ids", "transform": _L},
@@ -1335,6 +1336,7 @@ def _norm_observation_prediction_block(source: Any) -> dict:
         [
             {"name": "prediction_id", "default": lambda: None},
             {"name": "producer_node"},
+            {"name": "producer_port"},
             {"name": "partition"},
             {"name": "fold_id"},
             {"name": "observation_ids", "transform": _L},
@@ -1356,6 +1358,7 @@ def _norm_aggregated_prediction_block(source: Any) -> dict:
         [
             {"name": "prediction_id", "default": lambda: None},
             {"name": "producer_node"},
+            {"name": "producer_port"},
             {"name": "partition"},
             {"name": "fold_id"},
             {"name": "level"},
@@ -1373,6 +1376,7 @@ def _norm_bound_training_output(source: Any) -> dict:
     return _S(
         source,
         [
+            {"name": "schema_version"},
             {"name": "binding", "transform": _norm_output_binding},
             {
                 "name": "predictions",
@@ -1449,6 +1453,7 @@ def _norm_regression_metric_report(source: Any) -> dict:
             {"name": "target_domain", "skip": _skip_none, "transform": _norm_target_domain},
             {"name": "prediction_id", "default": lambda: None},
             {"name": "producer_node"},
+            {"name": "producer_port"},
             {"name": "variant_id", "skip": _skip_none},
             {"name": "variant_label", "skip": _skip_none},
             {"name": "partition"},
@@ -1483,7 +1488,7 @@ def _norm_score_set(source: Any) -> dict:
     return _S(
         source,
         [
-            {"name": "schema_version", "default": lambda: 1},
+            {"name": "schema_version"},
             {"name": "plan_id"},
             {"name": "selection_metric", "skip": _skip_none},
             {
@@ -1560,7 +1565,7 @@ def _norm_bundle_prediction_requirement(source: Any) -> dict:
             {"name": "consumer_node"},
             {"name": "target_port"},
             {"name": "partition"},
-            {"name": "prediction_level", "default": lambda: "sample"},
+            {"name": "prediction_level"},
             {"name": "fold_ids", "default": lambda: [], "transform": _L},
             {
                 "name": "unit_ids",
@@ -1581,7 +1586,7 @@ def _norm_cache_block_record(source: Any) -> dict:
         [
             {"name": "prediction_id", "default": lambda: None},
             {"name": "fold_id", "default": lambda: None},
-            {"name": "prediction_level", "default": lambda: "sample"},
+            {"name": "prediction_level"},
             {"name": "row_count"},
             {
                 "name": "unit_ids",
@@ -1601,9 +1606,10 @@ def _norm_bundle_prediction_cache_record(source: Any) -> dict:
         [
             {"name": "requirement_key"},
             {"name": "cache_id"},
+            {"name": "cache_namespace_fingerprints", "default": lambda: [], "skip": _skip_empty, "transform": _L},
             {"name": "format"},
             {"name": "partition"},
-            {"name": "prediction_level", "default": lambda: "sample"},
+            {"name": "prediction_level"},
             {"name": "fold_ids", "default": lambda: [], "transform": _L},
             {
                 "name": "unit_ids",
@@ -1632,9 +1638,10 @@ def _norm_prediction_cache_payload(source: Any) -> dict:
         [
             {"name": "requirement_key"},
             {"name": "cache_id"},
+            {"name": "cache_namespace_fingerprints", "default": lambda: [], "skip": _skip_empty, "transform": _L},
             {"name": "format"},
             {"name": "partition"},
-            {"name": "prediction_level", "default": lambda: "sample"},
+            {"name": "prediction_level"},
             {"name": "block_count"},
             {"name": "row_count"},
             {"name": "content_fingerprint"},
@@ -1662,7 +1669,7 @@ def _norm_prediction_cache_payload_set(source: Any) -> Any:
         source,
         [
             {"name": "bundle_id"},
-            {"name": "schema_version", "default": lambda: 1},
+            {"name": "schema_version"},
             {
                 "name": "caches",
                 "default": lambda: [],
@@ -1934,7 +1941,7 @@ def _norm_execution_bundle(source: Any) -> dict:
         source,
         [
             {"name": "bundle_id"},
-            {"name": "schema_version", "default": lambda: 1},
+            {"name": "schema_version"},
             {"name": "plan_id"},
             {"name": "graph_fingerprint"},
             {"name": "campaign_fingerprint"},

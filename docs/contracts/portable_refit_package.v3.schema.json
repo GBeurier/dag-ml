@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/GBeurier/dag-ml/schemas/portable_refit_package.v3.schema.json",
   "title": "DAG-ML PortableRefitPackage V3",
-  "description": "Closed full-refit child package. It is a new family: V1/V2 PortablePredictorPackage readers must refuse it. It contains fresh target-training evidence and refit artifacts only; parent CV scores, OOF caches, selection reports, conformal state and runtime handles are not representable.",
+  "description": "The child package contains fresh target-training evidence and refit artifacts. The execution bundle uses schema version 4.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "package_id", "outcome", "package_fingerprint"],
@@ -15,7 +15,6 @@
   "$defs": {
     "id": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.:-]+$"},
     "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-    "bytes": {"type": "array", "minItems": 1, "items": {"type": "integer", "minimum": 0, "maximum": 255}},
     "outcome": {
       "type": "object", "additionalProperties": false,
       "required": ["schema_version", "outcome_id", "run_id", "recipe", "provenance", "target_training_request", "effective_plan", "effective_plan_fingerprint", "selected_variant_id", "selected_variant_fingerprint", "output_bindings", "predictor_node_ids", "data_identities", "training_influence", "execution_bundle", "outcome_fingerprint"],
@@ -37,9 +36,9 @@
       "type": "object", "additionalProperties": false,
       "required": ["schema_version", "bundle_id", "effective_plan_fingerprint", "selected_variant_id", "refit_artifacts", "bundle_fingerprint"],
       "properties": {
-        "schema_version": {"enum": [3, 4]}, "bundle_id": {"$ref": "#/$defs/id"}, "effective_plan_fingerprint": {"$ref": "#/$defs/sha256"}, "selected_variant_id": {"$ref": "#/$defs/id"},
-        "refit_artifacts": {"type": "array", "minItems": 1, "items": {"$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/$defs/refit_artifact_record"}},
-        "raw_artifact_payloads": {"type": "object", "minProperties": 1, "description": "Version 3 has lists of numbers. In version 4: the bytes of each fitted state in base64. Absent when they stand beside this JSON, as members of an archive: the signed record of each state has its SHA-256 and its size, and no fingerprint covers this field.", "additionalProperties": {"oneOf": [{"$ref": "#/$defs/bytes"}, {"type": "string", "minLength": 4, "contentEncoding": "base64"}]}},
+        "schema_version": {"const": 4}, "bundle_id": {"$ref": "#/$defs/id"}, "effective_plan_fingerprint": {"$ref": "#/$defs/sha256"}, "selected_variant_id": {"$ref": "#/$defs/id"},
+        "refit_artifacts": {"type": "array", "minItems": 1, "items": {"$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v3.schema.json#/$defs/refit_artifact_record"}},
+        "raw_artifact_payloads": {"type": "object", "minProperties": 1, "description": "The bytes of each fitted state in base64. Absent when they stand beside this JSON, as members of an archive: the signed record of each state has its SHA-256 and its size, and no fingerprint covers this field.", "additionalProperties": {"type": "string", "minLength": 4, "contentEncoding": "base64"}},
         "bundle_fingerprint": {"$ref": "#/$defs/sha256"}
       }
     }

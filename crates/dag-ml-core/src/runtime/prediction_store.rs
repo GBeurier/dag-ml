@@ -243,10 +243,6 @@ pub trait RuntimePredictionCacheStore {
 pub const FILE_PREDICTION_CACHE_STORE_SCHEMA_VERSION: u32 = 1;
 pub const FILE_PREDICTION_CACHE_MANIFEST_FILE: &str = "prediction_cache_manifest.json";
 
-pub(crate) fn default_file_prediction_cache_store_schema_version() -> u32 {
-    FILE_PREDICTION_CACHE_STORE_SCHEMA_VERSION
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FilePredictionCacheEntry {
     pub requirement_key: String,
@@ -353,7 +349,6 @@ fn validate_runtime_cache_namespace_fingerprints(
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FilePredictionCacheManifest {
     pub bundle_id: BundleId,
-    #[serde(default = "default_file_prediction_cache_store_schema_version")]
     pub schema_version: u32,
     #[serde(default)]
     pub caches: Vec<FilePredictionCacheEntry>,

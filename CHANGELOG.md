@@ -86,6 +86,8 @@
 
 ### Formats and bindings
 
+- DAG-ML reads only the training, replay, refit, score and prediction cache formats written by 0.13. Use 0.13 to regenerate older records.
+
 - Sample, observation, group, repetition and target names accept 1 to 128 Unicode characters, including spaces. Blank names and control characters are refused.
 - Native results v2 can link scores to reports with `dag-ml.score-links.v1`. `dag-ml.score-links.v2` adds `y_true_mask` and `dag-ml.score-links.v3` adds independent units.
 - A false bit in `y_true_mask` marks an unobserved target stored as positive zero. Restore missing values before analysis.

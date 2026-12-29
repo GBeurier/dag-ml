@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "request_id": "replay:explain-selected",
-  "source_outcome_fingerprint": "6dc9f720d02cbe2ad38102403df617d7f7518626f8ba5b6a155dfdd7f85902c3",
+  "source_outcome_fingerprint": "85f60610c4e7e239c254d283b56fcef7698c24d9d8bbb07b2003549eec8c3e4d",
   "phase": "EXPLAIN",
   "data_envelope_keys": [
     "transform:snv.x"
@@ -9,5 +9,5 @@
   "output_binding_ids": [
     "output:a"
   ],
-  "request_fingerprint": "6b0bf7c58d0bbec59b9f369f5f8934fd33d5cc49b72c955426080512eb485a35"
+  "request_fingerprint": "0d522fac7b58305d717473970f066eac6ee161cd5dfa4d47903d5ec971f66d76"
 }

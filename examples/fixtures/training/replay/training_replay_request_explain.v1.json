@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "request_id": "replay:request.explain",
-  "source_outcome_fingerprint": "ceae01c20a3e875b642be51638cf778ea07f682ab5427436e74e9924120e1dcf",
+  "source_outcome_fingerprint": "c8db1e73795cc281136499e7cf38988cf2b5e93063297482047b2c1ec78163db",
   "phase": "EXPLAIN",
   "data_envelope_keys": [
     "branch:b0.model:ridge.x",
@@ -11,5 +11,5 @@
   "output_binding_ids": [
     "output:meta.final"
   ],
-  "request_fingerprint": "64b4e546f1440bd44336d4a48f8c6df87e2e02f0e55b3da1fa3482897d7390ad"
+  "request_fingerprint": "1bb68ae3da4fcdd4a59ac25b17bddc1a88daa68aa0f217c36f005a94bef1f531"
 }

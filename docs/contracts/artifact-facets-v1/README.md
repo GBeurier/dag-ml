@@ -50,13 +50,13 @@ Known owner content IDs and versions:
 | Content ID | Versions | Fingerprint profile |
 | --- | --- | --- |
 | `dagml.graph_spec` | 1 | `dagml.facet.graph-spec.tcv1.v1` |
-| `dagml.execution_bundle` | 1, 2 | `dagml.facet.execution-bundle.tcv1.v1` |
-| `dagml.score_set` | 1, 2 | `dagml.facet.score-set.tcv1.v1` |
-| `dagml.training_outcome` | 1, 2 | `dagml_tcv1`, excluding `outcome_fingerprint` |
-| `dagml.portable_predictor_package` | 1, 2 | `dagml_tcv1`, excluding `package_fingerprint` |
-| `dagml.initial_full_refit_package` | 1 | `dagml_tcv1`, excluding `package_fingerprint` |
+| `dagml.execution_bundle` | 3 | `dagml.facet.execution-bundle.tcv1.v1` |
+| `dagml.score_set` | 2 | `dagml.facet.score-set.tcv1.v1` |
+| `dagml.training_outcome` | 2 | `dagml_tcv1`, excluding `outcome_fingerprint` |
+| `dagml.portable_predictor_package` | 2 | `dagml_tcv1`, excluding `package_fingerprint` |
+| `dagml.initial_full_refit_package` | 2 | `dagml_tcv1`, excluding `package_fingerprint` |
 | `dagml.portable_refit_package` | 3 | `dagml_tcv1`, excluding `package_fingerprint` |
-| `dagml.prediction_cache_payload_set` | 1, 2 | `dagml.facet.prediction-cache-payload-set.tcv1.v1` |
+| `dagml.prediction_cache_payload_set` | 2 | `dagml.facet.prediction-cache-payload-set.tcv1.v1` |
 | `dagml.execution_plan` | 1 | `dagml.facet.execution-plan.tcv1.v1` |
 
 The identity schema is the content ID, and its version is the validated owner

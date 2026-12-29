@@ -1,6 +1,6 @@
 {
   "bundle_id": "bundle:generated.branch.merge.cv.refit",
-  "schema_version": 2,
+  "schema_version": 3,
   "plan_id": "plan:generated.branch.merge.cv.refit",
   "graph_fingerprint": "0a6253653e9edf0375d279026f22d1b0c0e389f367d8a9ad1fc84cf4c809f59b",
   "campaign_fingerprint": "d35b2864593b601569b0bddd45b3115515e907b3d2085cc2c3e25d2cc79162f4",

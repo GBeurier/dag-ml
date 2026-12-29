@@ -103,14 +103,7 @@
                     "minLength": 1
                   },
                   "scores": {
-                    "anyOf": [
-                      {
-                        "$ref": "https://github.com/GBeurier/dag-ml/schemas/score_set.v1.schema.json"
-                      },
-                      {
-                        "$ref": "score_set.v2.schema.json"
-                      }
-                    ]
+                    "$ref": "score_set.v2.schema.json"
                   },
                   "generated_view_manifest": {},
                   "score": {
@@ -162,14 +155,7 @@
                     "minLength": 1
                   },
                   "scores": {
-                    "anyOf": [
-                      {
-                        "$ref": "https://github.com/GBeurier/dag-ml/schemas/score_set.v1.schema.json"
-                      },
-                      {
-                        "$ref": "score_set.v2.schema.json"
-                      }
-                    ]
+                    "$ref": "score_set.v2.schema.json"
                   },
                   "generated_view_manifest": {},
                   "intermediate_scores": {

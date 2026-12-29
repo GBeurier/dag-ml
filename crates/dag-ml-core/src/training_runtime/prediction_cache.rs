@@ -320,9 +320,6 @@ pub(crate) fn validate_oof_cache_namespaces(
     bundle: &ExecutionBundle,
 ) -> Result<()> {
     for cache in &bundle.prediction_caches {
-        if cache.cache_namespace_fingerprints.is_empty() {
-            continue;
-        } // legacy unnamespaced caches
         let requirement = bundle
             .prediction_requirements
             .iter()
@@ -330,14 +327,13 @@ pub(crate) fn validate_oof_cache_namespaces(
             .ok_or_else(|| {
                 DagMlError::RuntimeValidation("namespaced cache has no OOF requirement".into())
             })?;
-        // Legacy packages kept the opaque namespace digest without its seed.
-        // New native outcomes retain the preimage's seed in signed metadata.
-        let Some(raw_seed) = bundle.metadata.get("oof_cache_namespace_seed") else {
-            continue;
-        };
-        let seed = raw_seed.as_u64().ok_or_else(|| {
-            DagMlError::RuntimeValidation("invalid OOF cache namespace seed".into())
-        })?;
+        let seed = bundle
+            .metadata
+            .get("oof_cache_namespace_seed")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| {
+                DagMlError::RuntimeValidation("missing or invalid OOF cache namespace seed".into())
+            })?;
         if cache.cache_namespace_fingerprints
             != oof_cache_namespace_fingerprints(
                 plan,

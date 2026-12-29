@@ -91,11 +91,6 @@ impl TrainingOutcome {
 
     fn validate_oof_averages(&self, kinds: &crate::runtime::TrainingScoreKinds) -> Result<()> {
         self.validate_oof_average_blocks(&self.oof_averages, &self.selected_variant_id, kinds)?;
-        if self.schema_version == LEGACY_TRAINING_OUTCOME_SCHEMA_VERSION
-            && !self.variant_oof_averages.is_empty()
-        {
-            return contract_error("training outcome V1 cannot carry variant OOF averages");
-        }
         let unranked = &self.score_set.failed_variants;
         let mut variants = BTreeSet::new();
         for variant in &self.variant_oof_averages {
@@ -317,6 +312,7 @@ impl TrainingOutcome {
         states: &StatesBeside,
         same: impl FnOnce(&serde_json::Value) -> bool,
     ) -> Result<Self> {
+        typed.require_version("training outcome", TRAINING_OUTCOME_SCHEMA_VERSION)?;
         let signed = signed_form(typed, &["execution_bundle"]);
         let raw_fingerprint = training_outcome_fingerprint(signed).map_err(|error| {
             DagMlError::CampaignValidation(format!(
@@ -540,6 +536,12 @@ impl TrainingOutcome {
     }
 
     pub fn validate(&self) -> Result<()> {
+        if self.schema_version != TRAINING_OUTCOME_SCHEMA_VERSION {
+            return contract_error(format!(
+                "training outcome uses unsupported schema_version {}, expected {}",
+                self.schema_version, TRAINING_OUTCOME_SCHEMA_VERSION
+            ));
+        }
         self.validate_content(|_| false)
     }
 
@@ -549,14 +551,6 @@ impl TrainingOutcome {
             &self.diagnostics,
             "training outcome diagnostics",
         )?;
-        if self.schema_version < MIN_READABLE_TRAINING_OUTCOME_SCHEMA_VERSION
-            || self.schema_version > TRAINING_OUTCOME_SCHEMA_VERSION
-        {
-            return contract_error(format!(
-                "training outcome schema_version {} is unsupported; maximum readable version is {}",
-                self.schema_version, TRAINING_OUTCOME_SCHEMA_VERSION
-            ));
-        }
         RunId::new(self.outcome_id.clone()).map_err(|error| {
             DagMlError::CampaignValidation(format!(
                 "training outcome_id is not a portable identifier: {error}"
@@ -625,14 +619,6 @@ impl TrainingOutcome {
         let score_kinds = self.validation_score_kinds()?;
         self.validate_oof_averages(&score_kinds)?;
         self.validate_ensemble_averages(&score_kinds)?;
-        self.validate_version_family()?;
-        if self.schema_version == LEGACY_TRAINING_OUTCOME_SCHEMA_VERSION
-            && (self.conformal_calibration.is_some() || self.conformal_calibration_replay.is_some())
-        {
-            return contract_error(
-                "training outcome V1 cannot carry conformal state; migrate to V2",
-            );
-        }
         if self.score_set.plan_id != self.effective_plan.id {
             return contract_error("training outcome score_set.plan_id does not match plan");
         }
@@ -730,7 +716,7 @@ impl TrainingOutcome {
             return contract_error("training outcome fold HPO state differs from execution bundle");
         }
         if let Some(state) = &self.native_fold_hpo_state {
-            if self.schema_version != TRAINING_OUTCOME_SCHEMA_VERSION || !self.refit.requested {
+            if !self.refit.requested {
                 return contract_error("native fold HPO requires V2 completed REFIT outcome");
             }
             if state.provenance.data_identities_fingerprint
@@ -904,66 +890,6 @@ impl TrainingOutcome {
         drop(portable);
         if !verified && self.outcome_fingerprint != self.compute_fingerprint()? {
             return contract_error("training outcome fingerprint does not match TCV1 content");
-        }
-        Ok(())
-    }
-
-    fn validate_version_family(&self) -> Result<()> {
-        let expected_score_version = match self.schema_version {
-            LEGACY_TRAINING_OUTCOME_SCHEMA_VERSION => LEGACY_SCORE_SET_SCHEMA_VERSION,
-            TRAINING_OUTCOME_SCHEMA_VERSION => SCORE_SET_SCHEMA_VERSION,
-            _ => unreachable!("training outcome schema_version was range-checked"),
-        };
-        if self.score_set.schema_version != expected_score_version {
-            return contract_error(format!(
-                "training outcome schema_version {} requires score_set schema_version {}, got {}",
-                self.schema_version, expected_score_version, self.score_set.schema_version
-            ));
-        }
-        let legacy = self.schema_version == LEGACY_TRAINING_OUTCOME_SCHEMA_VERSION;
-        let bundle_version = self.execution_bundle.schema_version;
-        if legacy != (bundle_version == LEGACY_EXECUTION_BUNDLE_SCHEMA_VERSION) {
-            return contract_error(format!(
-                "training outcome schema_version {} cannot have an execution_bundle of schema_version {bundle_version}",
-                self.schema_version,
-            ));
-        }
-        let expected_cache_version = match self.schema_version {
-            LEGACY_TRAINING_OUTCOME_SCHEMA_VERSION => {
-                LEGACY_PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION
-            }
-            TRAINING_OUTCOME_SCHEMA_VERSION => PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION,
-            _ => unreachable!("training outcome schema_version was range-checked"),
-        };
-        if let Some(caches) = &self.portable_prediction_caches {
-            if caches.schema_version != expected_cache_version {
-                return contract_error(format!(
-                    "training outcome schema_version {} requires prediction cache payload set schema_version {}, got {}",
-                    self.schema_version, expected_cache_version, caches.schema_version
-                ));
-            }
-        }
-        for output in &self.outputs {
-            match (self.schema_version, output.schema_version) {
-                (LEGACY_TRAINING_OUTCOME_SCHEMA_VERSION, None) => {}
-                (LEGACY_TRAINING_OUTCOME_SCHEMA_VERSION, Some(version)) => {
-                    return contract_error(format!(
-                        "training outcome V1 requires absent bound output schema_version, got {version}"
-                    ));
-                }
-                (TRAINING_OUTCOME_SCHEMA_VERSION, Some(BOUND_TRAINING_OUTPUT_SCHEMA_VERSION)) => {}
-                (TRAINING_OUTCOME_SCHEMA_VERSION, Some(version)) => {
-                    return contract_error(format!(
-                        "training outcome V2 requires bound output schema_version {BOUND_TRAINING_OUTPUT_SCHEMA_VERSION}, got {version}"
-                    ));
-                }
-                (TRAINING_OUTCOME_SCHEMA_VERSION, None) => {
-                    return contract_error(
-                        "training outcome V2 requires bound output schema_version",
-                    );
-                }
-                _ => unreachable!("training outcome schema_version was range-checked"),
-            }
         }
         Ok(())
     }
@@ -1343,10 +1269,7 @@ impl TrainingOutcome {
             previous = Some(output.binding.binding_id.as_str());
             output.validate_training_output(&self.effective_plan)?;
             if output.artifact_only || output.refit_test_cohort.is_some() {
-                if self.schema_version != TRAINING_OUTCOME_SCHEMA_VERSION
-                    || self.refit.status != TrainingRefitStatus::Completed
-                    || !self.refit.requested
-                {
+                if self.refit.status != TrainingRefitStatus::Completed || !self.refit.requested {
                     return contract_error(
                         "REFIT output fallback requires a completed V2 REFIT outcome",
                     );

@@ -517,9 +517,7 @@ Runtime prediction-cache stores must keep this proof attached after replay
 materialization. `PredictionCacheMaterializationRecord` therefore mirrors the
 validated `cache_namespace_fingerprints` from the bundle/cache record while the
 runtime handle is also derived from the same namespace fingerprints, cache
-content and replay request. A store may omit the field only for legacy payloads
-where the bundle cache record also has no namespace fingerprints; it must not
-silently drop fingerprints from a D10-enriched cache.
+content and replay request. Generic execution can omit this field when the cache was built without a training namespace.
 
 Bundle and payload validation also bind the shape of that proof before replay:
 when `cache_namespace_fingerprints` is non-empty, its length must match the
@@ -533,8 +531,7 @@ phase, variant, requirement key, cache id, namespace fingerprints and handle
 owner must match. This keeps the audit trail candidate/dataset/fold-specific
 even when a store implementation uses an opaque runtime handle internally. A
 D10-enriched cache, identified by non-empty namespace fingerprints, must be
-materialized with a concrete `variant_id`; legacy namespace-less payloads are
-the only variant-less compatibility case.
+materialized with a concrete `variant_id`.
 
 Persistent stores carry the same invariant before materialization. The
 file-backed store includes `cache_namespace_fingerprints` in both
@@ -581,7 +578,7 @@ does not infer semantics from their spelling.
 
 ## TrainingOutcome commitments
 
-Schema: `contracts/training_outcome.schema.json`
+Schema: `contracts/training_outcome.v2.schema.json`
 
 A native outcome carries the exact `training_request_fingerprint`, the complete
 sorted `data_identities` attested before execution, and the
@@ -662,7 +659,7 @@ closure fully supports `REFIT` derives `["REFIT"]` with no caches required.
 
 ## PortablePredictorPackage
 
-Schema: `contracts/portable_predictor_package.schema.json`
+Schema: `contracts/portable_predictor_package.v2.schema.json`
 
 The package cross-links:
 
@@ -1144,10 +1141,7 @@ JSON Schema `required` lists describe the canonical producer wire. Serde
 conveniences; they do not make a required canonical key optional. For
 self-fingerprinted TCV1 readers, the original JSON fingerprint is checked before
 and after typed decoding, so inserting a default cannot create a second valid
-encoding. Historical bundle cache records are the deliberate read-compatibility
-exception: an omitted `prediction_level` is read as `sample`, while every V1
-writer still emits `"prediction_level": "sample"` explicitly to preserve the
-published v0.2.7 wire and its containing fingerprints.
+encoding. Cache records require an explicit `prediction_level`.
 
 All schema-version bumps, namespace changes, capability additions or fingerprint
 profile changes require new fixtures and an explicit migration. Unknown fields

@@ -248,7 +248,7 @@ fn bind_training_outputs(
         });
         aggregated_predictions.dedup();
         let mut output = BoundTrainingOutput {
-            schema_version: Some(BOUND_TRAINING_OUTPUT_SCHEMA_VERSION),
+            schema_version: BOUND_TRAINING_OUTPUT_SCHEMA_VERSION,
             binding,
             predictions,
             observation_predictions,

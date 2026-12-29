@@ -62,9 +62,8 @@ DATA_OUTPUT_PROVENANCE_SCHEMA_REL = Path(
 )
 NODE_TASK_SCHEMA_REL = Path("docs/contracts/node_task.schema.json")
 NODE_RESULT_SCHEMA_REL = Path("docs/contracts/node_result.schema.json")
-SCORE_SET_SCHEMA_REL = Path("docs/contracts/score_set.schema.json")
+SCORE_SET_SCHEMA_REL = Path("docs/contracts/score_set.v2.schema.json")
 SCORE_SET_FIXTURE_REL = Path("examples/fixtures/score_set.json")
-SCORE_SET_V2_SCHEMA_REL = Path("docs/contracts/score_set.v2.schema.json")
 SCORE_PROFILE_FIXTURE_REL = Path("examples/fixtures/score_set_population_rmse_ratios.v1.json")
 BINARY_SCORE_FIXTURE_REL = Path("examples/fixtures/score_set_binary_targets.v1.json")
 POPULATION_RMSE_RATIOS_PROFILE = "regression_report.population_rmse_ratios.v1"
@@ -87,12 +86,11 @@ OUTPUT_BINDING_SCHEMA_REL = Path("docs/contracts/output_binding.schema.json")
 TRAINING_INFLUENCE_SCHEMA_REL = Path(
     "docs/contracts/training_influence_manifest.schema.json"
 )
-EXECUTION_BUNDLE_SCHEMA_REL = Path("docs/contracts/execution_bundle.schema.json")
+EXECUTION_BUNDLE_SCHEMA_REL = Path("docs/contracts/execution_bundle.v3.schema.json")
 PREDICTION_CACHE_PAYLOAD_SET_SCHEMA_REL = Path(
-    "docs/contracts/prediction_cache_payload_set.schema.json"
+    "docs/contracts/prediction_cache_payload_set.v2.schema.json"
 )
-TRAINING_OUTCOME_SCHEMA_REL = Path("docs/contracts/training_outcome.schema.json")
-REPLAY_OUTCOME_SCHEMA_REL = Path("docs/contracts/replay_outcome.schema.json")
+TRAINING_OUTCOME_SCHEMA_REL = Path("docs/contracts/training_outcome.v2.schema.json")
 TRAINING_REQUEST_SCHEMA_REL = Path("docs/contracts/training_request.schema.json")
 DSL_TRAINING_RECIPE_SCHEMA_ID = (
     "https://github.com/GBeurier/dag-ml/schemas/dsl_training_recipe.v1.schema.json"
@@ -108,7 +106,7 @@ PARAMETER_PROJECTION_SCHEMA_REL = Path(
     "docs/contracts/parameter_projection.schema.json"
 )
 PORTABLE_PREDICTOR_PACKAGE_SCHEMA_REL = Path(
-    "docs/contracts/portable_predictor_package.schema.json"
+    "docs/contracts/portable_predictor_package.v2.schema.json"
 )
 W10_TRAINING_POSITIVE_FIXTURE_RELS = (
     Path("examples/fixtures/training/training_request_refit.v1.json"),
@@ -138,11 +136,6 @@ TRAINING_OUTCOME_REFIT_FIXTURE_REL = Path(
 TRAINING_OUTCOME_NO_REFIT_FIXTURE_REL = Path(
     "examples/fixtures/estimator/training_outcome_no_refit.v1.json"
 )
-REPLAY_OUTCOME_FIXTURE_RELS = [
-    Path("examples/fixtures/estimator/replay_outcome_predict.v1.json"),
-    Path("examples/fixtures/estimator/replay_outcome_class_probability.v1.json"),
-    Path("examples/fixtures/estimator/replay_outcome_explain.v1.json"),
-]
 CONFORMAL_ROBUSTNESS_CONTRACTS = (
     (
         Path("docs/contracts/conformal_calibration.schema.json"),
@@ -527,7 +520,7 @@ DATA_OUTPUT_PROVENANCE_SCHEMA_ID = (
     "https://github.com/GBeurier/dag-ml/schemas/data_output_provenance.v1.schema.json"
 )
 SCORE_SET_SCHEMA_ID = (
-    "https://github.com/GBeurier/dag-ml/schemas/score_set.v1.schema.json"
+    "https://github.com/GBeurier/dag-ml/schemas/score_set.v2.schema.json"
 )
 CHAIN_EFFECT_ANALYSIS_SCHEMA_ID = (
     "https://github.com/GBeurier/dag-ml/schemas/chain_effect_analysis.v1.schema.json"
@@ -549,17 +542,14 @@ TRAINING_INFLUENCE_SCHEMA_ID = (
     "training_influence_manifest.v1.schema.json"
 )
 EXECUTION_BUNDLE_SCHEMA_ID = (
-    "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v1.schema.json"
+    "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v3.schema.json"
 )
 PREDICTION_CACHE_PAYLOAD_SET_SCHEMA_ID = (
     "https://github.com/GBeurier/dag-ml/schemas/"
-    "prediction_cache_payload_set.v1.schema.json"
+    "prediction_cache_payload_set.v2.schema.json"
 )
 TRAINING_OUTCOME_SCHEMA_ID = (
-    "https://github.com/GBeurier/dag-ml/schemas/training_outcome.v1.schema.json"
-)
-REPLAY_OUTCOME_SCHEMA_ID = (
-    "https://github.com/GBeurier/dag-ml/schemas/replay_outcome.v1.schema.json"
+    "https://github.com/GBeurier/dag-ml/schemas/training_outcome.v2.schema.json"
 )
 TRAINING_REQUEST_SCHEMA_ID = (
     "https://github.com/GBeurier/dag-ml/schemas/training_request.v1.schema.json"
@@ -572,7 +562,7 @@ PARAMETER_PROJECTION_SCHEMA_ID = (
 )
 PORTABLE_PREDICTOR_PACKAGE_SCHEMA_ID = (
     "https://github.com/GBeurier/dag-ml/schemas/"
-    "portable_predictor_package.v1.schema.json"
+    "portable_predictor_package.v2.schema.json"
 )
 NODE_TASK_SCHEMA_ID = (
     "https://github.com/GBeurier/dag-ml/schemas/node_task.v1.schema.json"

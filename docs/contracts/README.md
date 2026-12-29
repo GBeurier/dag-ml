@@ -20,8 +20,7 @@ are omitted, preserving existing fixed-topology fingerprints. See
 
 `native_fold_hpo_state.v1.schema.json` defines the optional closed
 `native_fold_hpo_state` carried identically by TrainingOutcome V2 and
-ExecutionBundle V2. Existing V1 contracts and campaign HPO readers keep their
-wire shapes. The new state retains the root plan/provenance and each independent
+ExecutionBundle V3. The state retains the root plan/provenance and each independent
 outer/REFIT study's complete checkpoint, trial ledger, inner folds and selected
 parameters. The required root `relations` table attests groups, origins and
 exclusions; scope subsets are derived by the native reader. It carries no X/y
@@ -56,13 +55,11 @@ Schemas: `portable_refit_package.v3.schema.json`,
 identity, exact member closure and ZIP persistence belong to Core. DAG-ML owns the
 semantic package/refit/replay reader.
 
-This is a new child package family defined by ADR-25, not an extension of
-`PortablePredictorPackage` V1/V2. It records the closed parent recipe, a full
+The child package records the parent recipe, a full
 fresh training request and cohort provenance, selected effective plan, refit
 artifacts and their detached raw payloads. It deliberately cannot represent
 parent CV scores, OOF caches, selection reports, conformal state or runtime
-handles. V1/V2 readers must reject it rather than attempting an in-place
-upgrade. A V3 reader/replay and Archive V3 remain separate publication gates.
+handles. Its execution bundle has schema version 4.
 Its replay evidence is likewise a V3-specific contract: it binds the child
 package/outcome fingerprints and the replay request, rather than pretending to
 be a replay of the parent CV/selection outcome.
@@ -401,9 +398,9 @@ shape/data binding checks and fingerprint consistency.
 ## Estimator outcome and conformal foundation v1
 
 Schemas: `parameter_patch.schema.json`, `output_binding.schema.json`,
-`training_influence_manifest.schema.json`, `training_outcome.schema.json`,
-`replay_outcome.schema.json`, `execution_bundle.schema.json`,
-`prediction_cache_payload_set.schema.json` and
+`training_influence_manifest.schema.json`, `training_outcome.v2.schema.json`,
+`training_replay_outcome.v3.schema.json`, `execution_bundle.v3.schema.json`,
+`prediction_cache_payload_set.v2.schema.json` and
 `conformal_calibration.schema.json`.
 
 Canonical fixtures live under `examples/fixtures/estimator/` and
@@ -484,11 +481,9 @@ outputs; a skipped refit carries no refit artifact and exposes `REFIT` as its
 replayable phase. Runtime handles are forbidden. `outcome_fingerprint` is TCV1
 over the entire outcome with only `outcome_fingerprint` omitted.
 
-`ReplayOutcome` extends the existing replay summary counters with actual bound
-predictions, explanations and lineage. Counts must equal the payload, every
-emitted producer must have lineage for the replay phase, and its outcome
-fingerprint uses the same omit-self TCV1 rule. `execution_bundle.schema.json`
-and `prediction_cache_payload_set.schema.json` publish the existing Rust wire
+`TrainingReplayOutcome` records predictions, explanations and their source.
+`execution_bundle.v3.schema.json`
+and `prediction_cache_payload_set.v2.schema.json` publish the existing Rust wire
 shapes used inside these outcomes; Rust bundle/replay validation remains the
 runtime authority. `execution_bundle.v3.schema.json` is the bundle whose
 `raw_artifact_payloads` hold each state as base64; the fingerprints leave these
@@ -794,8 +789,8 @@ duplicate candidates and finite selected scores.
 ## Native training and portable predictor contracts v1
 
 Schemas: `training_request.schema.json`, `parameter_projection.schema.json`,
-`cache_namespace.schema.json`, `training_outcome.schema.json` and
-`portable_predictor_package.schema.json`.
+`cache_namespace.schema.json`, `training_outcome.v2.schema.json` and
+`portable_predictor_package.v2.schema.json`.
 
 Normative syntax and examples: [Native training contracts](../TRAINING_CONTRACTS.md).
 
@@ -1059,8 +1054,7 @@ does not cover them; the lineage signs the parameters of each fold.
 
 ## Opt-in population RMSE ratio reports
 
-`score_set.schema.json` (V1) and `score_set.v2.schema.json` retain their existing
-family versions and add optional `metric_profile` and `undefined_metrics` to
+`score_set.v2.schema.json` allows optional `metric_profile` and `undefined_metrics` in
 `RegressionMetricReport`. Absent/empty values are omitted, preserving existing
 serialized reports and fingerprints. Unknown profile IDs and unknown
 undefined keys or reasons are refused. In the regression profile

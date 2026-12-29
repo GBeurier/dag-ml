@@ -895,12 +895,6 @@ pub(crate) fn score_aggregate_block(
 
 /// Current on-disk schema version for newly written [`ScoreSet`] documents.
 pub const SCORE_SET_SCHEMA_VERSION: u32 = 2;
-pub const LEGACY_SCORE_SET_SCHEMA_VERSION: u32 = 1;
-pub const MIN_READABLE_SCORE_SET_SCHEMA_VERSION: u32 = 1;
-
-fn default_score_set_schema_version() -> u32 {
-    LEGACY_SCORE_SET_SCHEMA_VERSION
-}
 
 /// Exact identity of a report within a [`ScoreSet`]. An untagged summary
 /// retains a null variant, even when displayed alongside a selected model.
@@ -940,7 +934,6 @@ impl RegressionMetricReport {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScoreSet {
-    #[serde(default = "default_score_set_schema_version")]
     pub schema_version: u32,
     pub plan_id: String,
     /// The metric SELECT optimized for this run (e.g. `"rmse"`), if a selection ran. Metadata only.
@@ -966,9 +959,7 @@ pub struct FailedVariant {
 impl ScoreSet {
     /// Validate the version, plan id, every report, and report-key uniqueness.
     pub fn validate(&self) -> Result<()> {
-        if self.schema_version < MIN_READABLE_SCORE_SET_SCHEMA_VERSION
-            || self.schema_version > SCORE_SET_SCHEMA_VERSION
-        {
+        if self.schema_version != SCORE_SET_SCHEMA_VERSION {
             return Err(DagMlError::OofValidation(format!(
                 "score set schema version {} is unsupported (current {SCORE_SET_SCHEMA_VERSION})",
                 self.schema_version
@@ -1005,30 +996,14 @@ impl ScoreSet {
                     ));
                 }
             }
-            if self.schema_version == LEGACY_SCORE_SET_SCHEMA_VERSION
-                && report.grouping_key.is_some()
+            if report
+                .producer_port
+                .as_deref()
+                .is_none_or(|port| port.trim().is_empty())
             {
                 return Err(DagMlError::OofValidation(
-                    "score set V1 reports must not carry grouping_key".to_string(),
+                    "score set requires a non-empty producer_port on every report".into(),
                 ));
-            }
-            match (self.schema_version, report.producer_port.as_deref()) {
-                (LEGACY_SCORE_SET_SCHEMA_VERSION, Some(_)) => {
-                    return Err(DagMlError::OofValidation(
-                        "score set V1 reports must not carry producer_port".to_string(),
-                    ));
-                }
-                (SCORE_SET_SCHEMA_VERSION, Some(port)) if port.trim().is_empty() => {
-                    return Err(DagMlError::OofValidation(
-                        "score set V2 report has an empty producer_port".to_string(),
-                    ));
-                }
-                (SCORE_SET_SCHEMA_VERSION, None) => {
-                    return Err(DagMlError::OofValidation(
-                        "score set V2 requires producer_port on every report".to_string(),
-                    ));
-                }
-                _ => {}
             }
             if !seen.insert(report.key()) {
                 return Err(DagMlError::OofValidation(format!(
@@ -4303,14 +4278,37 @@ mod tests {
     }
 
     #[test]
+    fn score_set_refuses_other_versions() {
+        for version in [1, 3] {
+            let set: ScoreSet = serde_json::from_value(serde_json::json!({
+                "schema_version": version, "plan_id": "p", "reports": []
+            }))
+            .unwrap();
+            let error = set.validate().unwrap_err().to_string();
+            assert!(error.contains(&format!("score set schema version {version}")));
+            assert!(error.contains("current 2"));
+        }
+    }
+
+    #[test]
     fn score_set_round_trips_validates_and_rejects_duplicates() {
         let set = ScoreSet {
-            schema_version: LEGACY_SCORE_SET_SCHEMA_VERSION,
+            schema_version: SCORE_SET_SCHEMA_VERSION,
             plan_id: "plan:demo".to_string(),
             selection_metric: Some("rmse".to_string()),
             reports: vec![
-                score_report(PredictionPartition::Validation, Some("avg"), 18.75),
-                score_report(PredictionPartition::Test, Some("final"), 13.28),
+                score_report_for_port(
+                    Some("pred"),
+                    PredictionPartition::Validation,
+                    Some("avg"),
+                    18.75,
+                ),
+                score_report_for_port(
+                    Some("pred"),
+                    PredictionPartition::Test,
+                    Some("final"),
+                    13.28,
+                ),
             ],
             failed_variants: Vec::new(),
         };
@@ -4333,10 +4331,10 @@ mod tests {
         back.failed_variants.push(back.failed_variants[0].clone());
         assert!(back.validate().is_err());
 
-        // schema_version defaults when omitted (forward-compatible read).
-        let parsed: ScoreSet =
-            serde_json::from_value(serde_json::json!({"plan_id": "p", "reports": []})).unwrap();
-        assert_eq!(parsed.schema_version, LEGACY_SCORE_SET_SCHEMA_VERSION);
+        assert!(serde_json::from_value::<ScoreSet>(
+            serde_json::json!({"plan_id":"p", "reports":[]})
+        )
+        .is_err());
 
         // Sibling ports of the same node are distinct score identities.
         let siblings = ScoreSet {
@@ -4360,17 +4358,6 @@ mod tests {
         };
         assert!(dup.validate().is_err());
 
-        // Families are all-or-nothing: V1 forbids ports; V2 requires them.
-        let legacy_with_port = ScoreSet {
-            reports: vec![score_report_for_port(
-                Some("pred"),
-                PredictionPartition::Test,
-                Some("final"),
-                1.0,
-            )],
-            ..set.clone()
-        };
-        assert!(legacy_with_port.validate().is_err());
         let v2_without_port = ScoreSet {
             schema_version: SCORE_SET_SCHEMA_VERSION,
             reports: vec![score_report(PredictionPartition::Test, Some("final"), 1.0)],

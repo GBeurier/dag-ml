@@ -1,4 +1,13 @@
 impl BoundTrainingOutput {
+    pub(crate) fn validate_version(&self) -> Result<()> {
+        if self.schema_version != BOUND_TRAINING_OUTPUT_SCHEMA_VERSION {
+            return contract_error(format!(
+                "bound training output uses unsupported schema_version {}, expected {BOUND_TRAINING_OUTPUT_SCHEMA_VERSION}", self.schema_version
+            ));
+        }
+        Ok(())
+    }
+
     fn is_empty(&self) -> bool {
         self.predictions.is_empty()
             && self.observation_predictions.is_empty()
@@ -13,17 +22,10 @@ impl BoundTrainingOutput {
     }
 
     fn validate_training_output(&self, plan: &ExecutionPlan) -> Result<()> {
-        if let Some(schema_version) = self.schema_version {
-            if schema_version != BOUND_TRAINING_OUTPUT_SCHEMA_VERSION {
-                return contract_error(format!(
-                    "bound training output schema_version {schema_version} is unsupported; current {BOUND_TRAINING_OUTPUT_SCHEMA_VERSION}"
-                ));
-            }
-        }
+        self.validate_version()?;
         self.binding.validate(&plan.graph_plan.graph)?;
         if (self.artifact_only || self.refit_test_cohort.is_some())
-            && (self.schema_version != Some(BOUND_TRAINING_OUTPUT_SCHEMA_VERSION)
-                || self.binding.prediction_source != PredictionSource::FinalRefit
+            && (self.binding.prediction_source != PredictionSource::FinalRefit
                 || !is_oof_refit_output(plan, &self.binding.node_id))
         {
             return contract_error(

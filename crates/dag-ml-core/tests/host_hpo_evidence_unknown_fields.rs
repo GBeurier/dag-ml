@@ -99,31 +99,14 @@ fn search_result_remains_open_but_nested_evidence_is_closed() {
 }
 
 #[test]
-fn supported_score_versions_keep_optional_controls() {
+fn score_set_keeps_optional_controls() {
     let mut value = scores();
     value["reports"][0]["level"] = json!("group");
     value["reports"][0]["grouping_key"] =
         json!({"kind":"relation_metadata","key":"independent_unit_id"});
-    let v1: ScoreSet = serde_json::from_value(value.clone()).unwrap();
-    assert!(v1
-        .validate()
-        .unwrap_err()
-        .to_string()
-        .contains("V1 reports must not carry grouping_key"));
     value["reports"][0]["grouping_key"] = Value::Null;
     let null_key: ScoreSet = serde_json::from_value(value.clone()).unwrap();
     assert!(null_key.validate().is_ok());
-    value.as_object_mut().unwrap().remove("schema_version");
-    assert_eq!(
-        serde_json::from_value::<ScoreSet>(value.clone())
-            .unwrap()
-            .schema_version,
-        1
-    );
-    value["schema_version"] = json!(2);
-    for report in value["reports"].as_array_mut().unwrap() {
-        report["producer_port"] = json!("oof");
-    }
     value["reports"][0]["grouping_key"] =
         json!({"kind":"relation_metadata","key":"independent_unit_id"});
     assert!(serde_json::from_value::<ScoreSet>(value)

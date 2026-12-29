@@ -22,19 +22,19 @@
       "const": 1
     },
     "operation_id": {
-      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/$defs/identifier"
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v3.schema.json#/$defs/identifier"
     },
     "target_node_id": {
-      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/$defs/identifier"
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v3.schema.json#/$defs/identifier"
     },
     "base_plan": {
       "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_plan.v1.schema.json"
     },
     "selected_variant_id": {
-      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/$defs/identifier"
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v3.schema.json#/$defs/identifier"
     },
     "provenance": {
-      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/$defs/native_hpo_resume_provenance"
+      "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v3.schema.json#/$defs/native_hpo_resume_provenance"
     },
     "outer_scopes": {
       "type": "array",
@@ -50,7 +50,7 @@
                 "const": "FIT_CV"
               },
               "outer_fold_id": {
-                "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/$defs/identifier"
+                "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v3.schema.json#/$defs/identifier"
               }
             }
           }
@@ -96,7 +96,7 @@
       ],
       "properties": {
         "scope_id": {
-          "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/$defs/identifier"
+          "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v3.schema.json#/$defs/identifier"
         },
         "phase": {
           "enum": [
@@ -107,7 +107,7 @@
         "outer_fold_id": {
           "anyOf": [
             {
-              "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/$defs/identifier"
+              "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v3.schema.json#/$defs/identifier"
             },
             {
               "type": "null"
@@ -118,19 +118,19 @@
           "$ref": "#/$defs/inner_fold_set"
         },
         "scope_plan_fingerprint": {
-          "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/$defs/sha256"
+          "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v3.schema.json#/$defs/sha256"
         },
         "winner_variant_id": {
-          "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/$defs/identifier"
+          "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v3.schema.json#/$defs/identifier"
         },
         "winner_params": {
           "$ref": "#/$defs/winner_params"
         },
         "params_fingerprint": {
-          "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/$defs/sha256"
+          "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v3.schema.json#/$defs/sha256"
         },
         "resume_state": {
-          "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/$defs/native_hpo_resume_state"
+          "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v3.schema.json#/$defs/native_hpo_resume_state"
         }
       }
     },
@@ -164,7 +164,7 @@
           "minItems": 1,
           "uniqueItems": true,
           "items": {
-            "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/$defs/identifier"
+            "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v3.schema.json#/$defs/identifier"
           }
         },
         "folds": {
@@ -177,7 +177,7 @@
         "sample_groups": {
           "type": "object",
           "additionalProperties": {
-            "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/$defs/identifier"
+            "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v3.schema.json#/$defs/identifier"
           },
           "default": {}
         },
@@ -196,7 +196,7 @@
           "type": "array",
           "uniqueItems": true,
           "items": {
-            "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v2.schema.json#/$defs/identifier"
+            "$ref": "https://github.com/GBeurier/dag-ml/schemas/execution_bundle.v3.schema.json#/$defs/identifier"
           },
           "default": []
         }

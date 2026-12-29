@@ -158,8 +158,6 @@ from scripts.contract_validation.paths import (  # noqa: E402
     PREDICT_COHORT_ENVELOPE_V2_SCHEMA_REL,
     PROCESS_ADAPTER_DESCRIPTION_SCHEMA_REL,
     PROCESS_ADAPTER_FRAME_SCHEMA_REL,
-    REPLAY_OUTCOME_FIXTURE_RELS,
-    REPLAY_OUTCOME_SCHEMA_REL,
     REPRESENTATION_REGISTRY_REL,
     RESEARCH_PROVENANCE_PROFILE_REL,
     SCHEMA_REL,
@@ -167,7 +165,6 @@ from scripts.contract_validation.paths import (  # noqa: E402
     SCORE_PROFILE_FIXTURE_REL,
     SCORE_SET_FIXTURE_REL,
     SCORE_SET_SCHEMA_REL,
-    SCORE_SET_V2_SCHEMA_REL,
     SELECTION_DECISION_SCHEMA_REL,
     SELECTION_POLICY_SCHEMA_REL,
     SHARED_FOLD_SET_FINGERPRINT,
@@ -241,7 +238,6 @@ from scripts.contract_validation.schema import (  # noqa: E402
     validate_prediction_cache_tensor_metadata_schema,
     validate_process_adapter_description_schema,
     validate_process_adapter_frame_schema,
-    validate_replay_outcome_schema,
     validate_schema_artifact,
     validate_selection_decision_schema,
     validate_selection_policy_schema,
@@ -442,7 +438,6 @@ def main(argv: list[str] | None = None) -> int:
             ROOT / PREDICTION_CACHE_PAYLOAD_SET_SCHEMA_REL
         )
         local_training_outcome_schema = load_json(ROOT / TRAINING_OUTCOME_SCHEMA_REL)
-        local_replay_outcome_schema = load_json(ROOT / REPLAY_OUTCOME_SCHEMA_REL)
         local_parameter_patch_fixture = load_json(ROOT / PARAMETER_PATCH_FIXTURE_REL)
         local_output_binding_fixture = load_json(ROOT / OUTPUT_BINDING_FIXTURE_REL)
         local_training_outcome_refit_fixture = load_json(
@@ -451,10 +446,6 @@ def main(argv: list[str] | None = None) -> int:
         local_training_outcome_no_refit_fixture = load_json(
             ROOT / TRAINING_OUTCOME_NO_REFIT_FIXTURE_REL
         )
-        local_replay_outcome_fixtures = [
-            (fixture_rel, load_json(ROOT / fixture_rel))
-            for fixture_rel in REPLAY_OUTCOME_FIXTURE_RELS
-        ]
         local_operator_variant_label_fixture = load_json(
             ROOT / OPERATOR_VARIANT_LABEL_FIXTURE_REL
         )
@@ -534,7 +525,6 @@ def main(argv: list[str] | None = None) -> int:
             local_output_binding_fixture,
             local_training_outcome_refit_fixture,
             local_training_outcome_no_refit_fixture,
-            local_replay_outcome_fixtures,
             local_conformal_calibration_fixture,
             "dag-ml estimator Draft 2020-12",
         )
@@ -617,10 +607,6 @@ def main(argv: list[str] | None = None) -> int:
         validate_score_set_fixture(profile_fixture, "dag-ml population RMSE ratios")
         binary_fixture = load_json(ROOT / BINARY_SCORE_FIXTURE_REL)
         validate_score_set_fixture(binary_fixture, "dag-ml binary target classification")
-        validate_score_set_schema(
-            load_json(ROOT / SCORE_SET_V2_SCHEMA_REL), "dag-ml V2",
-            "https://github.com/GBeurier/dag-ml/schemas/score_set.v2.schema.json",
-        )
         try:
             Draft202012Validator(local_score_set_schema).validate(profile_fixture)
             Draft202012Validator(local_score_set_schema).validate(binary_fixture)
@@ -719,13 +705,11 @@ def main(argv: list[str] | None = None) -> int:
             "dag-ml",
         )
         validate_training_outcome_schema(local_training_outcome_schema, "dag-ml")
-        validate_replay_outcome_schema(local_replay_outcome_schema, "dag-ml")
         validate_estimator_contract_fixtures(
             local_parameter_patch_fixture,
             local_output_binding_fixture,
             local_training_outcome_refit_fixture,
             local_training_outcome_no_refit_fixture,
-            local_replay_outcome_fixtures,
             local_conformal_calibration_fixture,
             "dag-ml estimator contracts",
         )

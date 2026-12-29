@@ -732,7 +732,7 @@ impl ExecutionPlan {
             ] {
                 if implemented.is_empty() {
                     continue;
-                } // legacy generic invoke controllers
+                } // Generic invoke controllers may omit port declarations.
                 for port in ports {
                     let incoming_count = self
                         .graph_plan

@@ -96,23 +96,22 @@ def test_inner_wire_refuses_resampling_and_open_transport(contracts, mutation: s
         _validator(contracts, "#/$defs/inner_fold_set").validate(folds)
 
 
-def test_v2_optional_state_links_are_closed_and_v1_reader_shape_is_preserved(contracts) -> None:
+def test_optional_state_links_are_closed(contracts) -> None:
     registry, schemas = contracts
-    for family in ("execution_bundle", "training_outcome"):
-        schema = schemas[BASE + family + ".v2.schema.json"]
+    for name in ("execution_bundle.v3", "training_outcome.v2"):
+        schema = schemas[BASE + name + ".schema.json"]
         field = schema["properties"]["native_fold_hpo_state"]
         assert field["anyOf"][0]["$ref"] == STATE_ID
         Draft202012Validator(field, registry=registry).validate(None)
         with pytest.raises(ValidationError):
             Draft202012Validator(field, registry=registry).validate({"schema_version": 1})
-        assert "native_fold_hpo_state" not in schemas[BASE + family + ".v1.schema.json"]["properties"]
     schema = schemas[STATE_ID]
     assert schema["additionalProperties"] is False
     assert {"relations", "base_plan", "provenance", "outer_scopes", "refit_scope"} <= set(schema["required"])
     assert schema["$defs"]["scope"]["additionalProperties"] is False
     assert "resume_state" in schema["$defs"]["scope"]["required"]
     package = json.loads((ROOT / "examples/fixtures/training/portable_predictor_package.v1.json").read_text())
-    Draft202012Validator(schemas[BASE + "portable_predictor_package.v1.schema.json"], registry=registry).validate(package)
+    Draft202012Validator(schemas[BASE + "portable_predictor_package.v2.schema.json"], registry=registry).validate(package)
 
 
 def test_relation_transport_is_required_closed_and_keeps_group_origin_authority(contracts) -> None:

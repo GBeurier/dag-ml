@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::aggregation::{AggregatedPredictionBlock, PredictionUnitId};
 use crate::campaign::stable_json_fingerprint;
-use crate::canonical::deserialize_external_contract;
+use crate::canonical::check_container_shapes;
 use crate::conformal_runtime::ConformalCalibrationRef;
 use crate::data::{
     data_binding_requirement_key, ExternalDataPlanEnvelope, RepresentationCompatibilityReport,
@@ -755,239 +755,18 @@ fn validate_resume_candidate(
 }
 
 /// Version 3 has its raw artifact payloads in base64 or beside its JSON, and signs their
-/// SHA-256 and size alone. Versions 1 and 2 have lists of numbers, which they sign.
+/// SHA-256 and size alone.
 pub const EXECUTION_BUNDLE_SCHEMA_VERSION: u32 = 3;
 pub const PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION: u32 = 2;
-pub const LEGACY_EXECUTION_BUNDLE_SCHEMA_VERSION: u32 = 1;
-pub const LEGACY_PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION: u32 = 1;
-pub const LEGACY_BUNDLE_PREDICTION_CACHE_FORMAT: &str = "dag-ml-json-prediction-blocks-v1";
 pub const BUNDLE_PREDICTION_CACHE_FORMAT: &str = "dag-ml-json-prediction-blocks-v2";
 
-pub const MIN_READABLE_EXECUTION_BUNDLE_SCHEMA_VERSION: u32 = 1;
-pub const MIN_WRITABLE_EXECUTION_BUNDLE_SCHEMA_VERSION: u32 = 3;
-pub const MIN_READABLE_PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION: u32 = 1;
-pub const MIN_WRITABLE_PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION: u32 = 2;
-
-fn default_execution_bundle_schema_version() -> u32 {
-    LEGACY_EXECUTION_BUNDLE_SCHEMA_VERSION
-}
-
-/// The version of the scores and of the prediction caches that a bundle of this version has.
-pub(crate) fn bundle_family(bundle_schema_version: u32) -> u32 {
-    match bundle_schema_version {
-        LEGACY_EXECUTION_BUNDLE_SCHEMA_VERSION => LEGACY_PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION,
-        _ => PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION,
-    }
-}
-
-fn default_prediction_cache_payload_schema_version() -> u32 {
-    LEGACY_PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION
-}
-
-fn default_prediction_level() -> PredictionLevel {
-    PredictionLevel::Sample
-}
-
-fn supported_prediction_cache_format(format: &str) -> bool {
-    matches!(
-        format,
-        LEGACY_BUNDLE_PREDICTION_CACHE_FORMAT | BUNDLE_PREDICTION_CACHE_FORMAT
-    )
-}
-
-fn prediction_cache_schema_version_for_format(format: &str, owner: &str) -> Result<u32> {
-    match format {
-        LEGACY_BUNDLE_PREDICTION_CACHE_FORMAT => Ok(LEGACY_PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION),
-        BUNDLE_PREDICTION_CACHE_FORMAT => Ok(PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION),
-        _ => Err(DagMlError::RuntimeValidation(format!(
-            "{owner} uses unsupported cache format `{format}`"
-        ))),
-    }
-}
-
-fn expected_prediction_cache_format_for_schema_version(
-    schema_version: u32,
-    owner: &str,
-) -> Result<&'static str> {
-    match schema_version {
-        LEGACY_PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION => Ok(LEGACY_BUNDLE_PREDICTION_CACHE_FORMAT),
-        PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION => Ok(BUNDLE_PREDICTION_CACHE_FORMAT),
-        _ => Err(DagMlError::RuntimeValidation(format!(
-            "{owner} uses unsupported cache family schema_version {schema_version}"
-        ))),
-    }
-}
-
-fn validate_prediction_cache_format_for_schema_version(
-    format: &str,
-    schema_version: u32,
-    owner: &str,
-) -> Result<()> {
-    let expected = expected_prediction_cache_format_for_schema_version(schema_version, owner)?;
-    if format != expected {
+fn validate_prediction_cache_format(format: &str, cache_id: &str) -> Result<()> {
+    if format != BUNDLE_PREDICTION_CACHE_FORMAT {
         return Err(DagMlError::RuntimeValidation(format!(
-            "{owner} uses cache format `{format}` but schema_version {schema_version} requires `{expected}`"
+            "prediction cache `{cache_id}` uses format `{format}`, expected `{BUNDLE_PREDICTION_CACHE_FORMAT}`"
         )));
     }
     Ok(())
-}
-
-fn validate_prediction_block_port_family(
-    producer_port: &Option<String>,
-    schema_version: u32,
-    owner: &str,
-) -> Result<()> {
-    match (schema_version, producer_port.as_deref()) {
-        (LEGACY_PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION, Some(_)) => Err(
-            DagMlError::RuntimeValidation(format!("{owner} is V1 but carries producer_port")),
-        ),
-        (PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION, Some(port)) if port.trim().is_empty() => {
-            Err(DagMlError::RuntimeValidation(format!(
-                "{owner} is V2 but carries an empty producer_port"
-            )))
-        }
-        (PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION, None) => Err(DagMlError::RuntimeValidation(
-            format!("{owner} is V2 and requires producer_port"),
-        )),
-        _ => Ok(()),
-    }
-}
-
-fn validate_prediction_cache_payload_block_family(
-    payload: &BundlePredictionCachePayload,
-    schema_version: u32,
-) -> Result<()> {
-    for block in &payload.blocks {
-        validate_prediction_block_port_family(
-            &block.producer_port,
-            schema_version,
-            &format!(
-                "prediction cache payload `{}` block for node `{}`",
-                payload.cache_id, block.producer_node
-            ),
-        )?;
-    }
-    for block in &payload.aggregated_blocks {
-        validate_prediction_block_port_family(
-            &block.producer_port,
-            schema_version,
-            &format!(
-                "prediction cache payload `{}` aggregated block for node `{}`",
-                payload.cache_id, block.producer_node
-            ),
-        )?;
-    }
-    Ok(())
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct SchemaMigrationPolicy {
-    pub artifact: String,
-    pub current_version: u32,
-    pub min_readable_version: u32,
-    pub min_writable_version: u32,
-    #[serde(default)]
-    pub automatic_migrations: BTreeMap<u32, u32>,
-}
-
-impl SchemaMigrationPolicy {
-    pub fn validate(&self) -> Result<()> {
-        validate_non_empty("schema migration artifact", &self.artifact)?;
-        if self.current_version == 0
-            || self.min_readable_version == 0
-            || self.min_writable_version == 0
-        {
-            return Err(DagMlError::RuntimeValidation(format!(
-                "schema migration policy `{}` has zero version boundary",
-                self.artifact
-            )));
-        }
-        if self.min_readable_version > self.current_version {
-            return Err(DagMlError::RuntimeValidation(format!(
-                "schema migration policy `{}` min_readable_version exceeds current_version",
-                self.artifact
-            )));
-        }
-        if self.min_writable_version > self.current_version {
-            return Err(DagMlError::RuntimeValidation(format!(
-                "schema migration policy `{}` min_writable_version exceeds current_version",
-                self.artifact
-            )));
-        }
-        for (from, to) in &self.automatic_migrations {
-            if *from == 0 || *to == 0 {
-                return Err(DagMlError::RuntimeValidation(format!(
-                    "schema migration policy `{}` contains a zero migration version",
-                    self.artifact
-                )));
-            }
-            if from == to {
-                return Err(DagMlError::RuntimeValidation(format!(
-                    "schema migration policy `{}` contains a no-op migration {from}->{to}",
-                    self.artifact
-                )));
-            }
-            if *to > self.current_version {
-                return Err(DagMlError::RuntimeValidation(format!(
-                    "schema migration policy `{}` migrates to unsupported future version {to}",
-                    self.artifact
-                )));
-            }
-        }
-        Ok(())
-    }
-
-    pub fn validate_read_version(&self, version: u32, owner: &str) -> Result<()> {
-        self.validate()?;
-        if version < self.min_readable_version {
-            return Err(DagMlError::RuntimeValidation(format!(
-                "{owner} uses schema_version {version}, below minimum readable {} for {}",
-                self.min_readable_version, self.artifact
-            )));
-        }
-        if version > self.current_version {
-            return Err(DagMlError::RuntimeValidation(format!(
-                "{owner} uses future schema_version {version}, current readable {} for {}",
-                self.current_version, self.artifact
-            )));
-        }
-        if version != self.current_version && !self.automatic_migrations.contains_key(&version) {
-            return Err(DagMlError::RuntimeValidation(format!(
-                "{owner} uses schema_version {version}, but {} declares no automatic migration to current version {}",
-                self.artifact, self.current_version
-            )));
-        }
-        Ok(())
-    }
-}
-
-pub fn execution_bundle_schema_migration_policy() -> SchemaMigrationPolicy {
-    SchemaMigrationPolicy {
-        artifact: "execution_bundle".to_string(),
-        current_version: EXECUTION_BUNDLE_SCHEMA_VERSION,
-        min_readable_version: MIN_READABLE_EXECUTION_BUNDLE_SCHEMA_VERSION,
-        min_writable_version: MIN_WRITABLE_EXECUTION_BUNDLE_SCHEMA_VERSION,
-        automatic_migrations: BTreeMap::from([
-            (
-                LEGACY_EXECUTION_BUNDLE_SCHEMA_VERSION,
-                EXECUTION_BUNDLE_SCHEMA_VERSION,
-            ),
-            (2, EXECUTION_BUNDLE_SCHEMA_VERSION),
-        ]),
-    }
-}
-
-pub fn prediction_cache_payload_schema_migration_policy() -> SchemaMigrationPolicy {
-    SchemaMigrationPolicy {
-        artifact: "prediction_cache_payload".to_string(),
-        current_version: PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION,
-        min_readable_version: MIN_READABLE_PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION,
-        min_writable_version: MIN_WRITABLE_PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION,
-        automatic_migrations: BTreeMap::from([(
-            LEGACY_PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION,
-            PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION,
-        )]),
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1076,7 +855,6 @@ pub struct BundlePredictionRequirement {
     pub consumer_node: NodeId,
     pub target_port: String,
     pub partition: PredictionPartition,
-    #[serde(default = "default_prediction_level")]
     pub prediction_level: PredictionLevel,
     #[serde(default)]
     pub fold_ids: Vec<FoldId>,
@@ -1143,7 +921,6 @@ pub struct BundlePredictionBlockCacheRecord {
     pub prediction_id: Option<String>,
     #[serde(default)]
     pub fold_id: Option<FoldId>,
-    #[serde(default = "default_prediction_level")]
     pub prediction_level: PredictionLevel,
     pub row_count: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1176,7 +953,6 @@ pub struct BundlePredictionCacheRecord {
     pub cache_namespace_fingerprints: Vec<String>,
     pub format: String,
     pub partition: PredictionPartition,
-    #[serde(default = "default_prediction_level")]
     pub prediction_level: PredictionLevel,
     #[serde(default)]
     pub fold_ids: Vec<FoldId>,
@@ -1201,13 +977,7 @@ impl BundlePredictionCacheRecord {
             &self.cache_id,
             &self.cache_namespace_fingerprints,
         )?;
-        validate_non_empty("format", &self.format)?;
-        if !supported_prediction_cache_format(&self.format) {
-            return Err(DagMlError::RuntimeValidation(format!(
-                "prediction cache `{}` uses unsupported format `{}`",
-                self.cache_id, self.format
-            )));
-        }
+        validate_prediction_cache_format(&self.format, &self.cache_id)?;
         if self.partition != PredictionPartition::Validation {
             return Err(DagMlError::RuntimeValidation(format!(
                 "prediction cache `{}` must cache validation OOF predictions",
@@ -1548,7 +1318,6 @@ pub struct BundlePredictionCachePayload {
     pub cache_namespace_fingerprints: Vec<String>,
     pub format: String,
     pub partition: PredictionPartition,
-    #[serde(default = "default_prediction_level")]
     pub prediction_level: PredictionLevel,
     pub block_count: usize,
     pub row_count: usize,
@@ -1567,17 +1336,7 @@ impl BundlePredictionCachePayload {
             &self.cache_id,
             &self.cache_namespace_fingerprints,
         )?;
-        validate_non_empty("format", &self.format)?;
-        if !supported_prediction_cache_format(&self.format) {
-            return Err(DagMlError::RuntimeValidation(format!(
-                "prediction cache payload `{}` uses unsupported format `{}`",
-                self.cache_id, self.format
-            )));
-        }
-        let payload_schema_version = prediction_cache_schema_version_for_format(
-            &self.format,
-            &format!("prediction cache payload `{}`", self.cache_id),
-        )?;
+        validate_prediction_cache_format(&self.format, &self.cache_id)?;
         if self.partition != PredictionPartition::Validation {
             return Err(DagMlError::RuntimeValidation(format!(
                 "prediction cache payload `{}` must cache validation OOF predictions",
@@ -1622,7 +1381,19 @@ impl BundlePredictionCachePayload {
                 self.cache_id
             )));
         }
-        validate_prediction_cache_payload_block_family(self, payload_schema_version)?;
+        let ports = self.blocks.iter().map(|block| &block.producer_port).chain(
+            self.aggregated_blocks
+                .iter()
+                .map(|block| &block.producer_port),
+        );
+        for port in ports {
+            if port.as_deref().is_none_or(|port| port.trim().is_empty()) {
+                return Err(DagMlError::RuntimeValidation(format!(
+                    "prediction cache payload `{}` requires producer_port on every block",
+                    self.cache_id
+                )));
+            }
+        }
         validate_fingerprint(
             "prediction cache payload content",
             &self.content_fingerprint,
@@ -1645,7 +1416,6 @@ impl BundlePredictionCachePayload {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BundlePredictionCachePayloadSet {
     pub bundle_id: BundleId,
-    #[serde(default = "default_prediction_cache_payload_schema_version")]
     pub schema_version: u32,
     #[serde(default)]
     pub caches: Vec<BundlePredictionCachePayload>,
@@ -1653,26 +1423,15 @@ pub struct BundlePredictionCachePayloadSet {
 
 impl BundlePredictionCachePayloadSet {
     pub fn validate(&self) -> Result<()> {
-        prediction_cache_payload_schema_migration_policy().validate_read_version(
-            self.schema_version,
-            &format!(
-                "prediction cache payload set for bundle `{}`",
-                self.bundle_id
-            ),
-        )?;
+        if self.schema_version != PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION {
+            return Err(DagMlError::RuntimeValidation(format!(
+                "prediction cache payload set uses unsupported schema_version {}, expected {PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION}", self.schema_version
+            )));
+        }
         let mut requirement_keys = BTreeSet::new();
         let mut cache_ids = BTreeSet::new();
         for payload in &self.caches {
             payload.validate()?;
-            validate_prediction_cache_format_for_schema_version(
-                &payload.format,
-                self.schema_version,
-                &format!(
-                    "prediction cache payload `{}` in set for bundle `{}`",
-                    payload.cache_id, self.bundle_id
-                ),
-            )?;
-            validate_prediction_cache_payload_block_family(payload, self.schema_version)?;
             if !requirement_keys.insert(payload.requirement_key.as_str()) {
                 return Err(DagMlError::RuntimeValidation(format!(
                     "prediction cache payload set for bundle `{}` has duplicate requirement `{}`",
@@ -1696,12 +1455,6 @@ impl BundlePredictionCachePayloadSet {
             return Err(DagMlError::RuntimeValidation(format!(
                 "prediction cache payload set bundle `{}` does not match bundle `{}`",
                 self.bundle_id, bundle.bundle_id
-            )));
-        }
-        if self.schema_version != bundle_family(bundle.schema_version) {
-            return Err(DagMlError::RuntimeValidation(format!(
-                "prediction cache payload set for bundle `{}` uses schema_version {} but bundle uses schema_version {}",
-                self.bundle_id, self.schema_version, bundle.schema_version
             )));
         }
         if self.caches.len() != bundle.prediction_caches.len() {
@@ -1830,7 +1583,6 @@ impl RefitArtifactRecord {
 #[serde(deny_unknown_fields)]
 pub struct ExecutionBundle {
     pub bundle_id: BundleId,
-    #[serde(default = "default_execution_bundle_schema_version")]
     pub schema_version: u32,
     pub plan_id: String,
     pub graph_fingerprint: String,
@@ -1858,7 +1610,7 @@ pub struct ExecutionBundle {
     pub raw_artifact_payloads: FittedStates,
     /// Native, cross-language score record for this run (per (node, partition, fold, level)).
     /// Scores are scalars derived from `y_true`, safe for every partition — distinct from the
-    /// Validation-only `prediction_caches`. Optional + additive (legacy bundles have `None`).
+    /// Validation-only `prediction_caches`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scores: Option<ScoreSet>,
     #[serde(default)]
@@ -1884,7 +1636,6 @@ impl ExecutionBundle {
     /// The states that [`crate::without_states`] leaves out of the JSON, by their SHA-256.
     pub fn states(&self) -> StatesBeside {
         let states = self.raw_artifact_payloads.values();
-        let states = states.filter(|state| !state.is_numbers());
         states
             .map(|state| (state.sha256().to_string(), state.clone()))
             .collect()
@@ -1892,42 +1643,38 @@ impl ExecutionBundle {
 
     /// [`Self::from_json`] of a text whose states stand beside it.
     pub fn from_json_beside(json: &str, states: &StatesBeside) -> Result<Self> {
-        crate::canonical::parse_typed_json(json).map_err(|error| {
+        let typed = crate::canonical::parse_typed_json(json).map_err(|error| {
             DagMlError::RuntimeValidation(format!(
                 "execution bundle is not strict TCV1 JSON: {error}"
             ))
         })?;
-        let raw: serde_json::Value = serde_json::from_str(json)?;
-        if raw
-            .get("schema_version")
-            .and_then(serde_json::Value::as_u64)
-            == Some(u64::from(LEGACY_EXECUTION_BUNDLE_SCHEMA_VERSION))
-            && raw
-                .as_object()
-                .is_some_and(|object| object.contains_key("conformal_calibration"))
-        {
-            return Err(DagMlError::RuntimeValidation(
-                "execution bundle V1 JSON cannot contain conformal_calibration, including null"
-                    .to_string(),
-            ));
-        }
-        let mut bundle: Self =
-            deserialize_external_contract(json, "execution bundle", DagMlError::RuntimeValidation)?;
+        typed.require_version("execution bundle", EXECUTION_BUNDLE_SCHEMA_VERSION)?;
+        let mut bundle: Self = check_container_shapes(
+            &typed,
+            serde_json::from_str(json)?,
+            "execution bundle",
+            DagMlError::RuntimeValidation,
+        )?;
         bundle.attach_states(states);
-        bundle.validate()?;
+        bundle.validate_content()?;
         Ok(bundle)
     }
 
     pub fn validate(&self) -> Result<()> {
+        if self.schema_version != EXECUTION_BUNDLE_SCHEMA_VERSION {
+            return Err(DagMlError::RuntimeValidation(format!(
+                "execution bundle uses unsupported schema_version {}, expected {EXECUTION_BUNDLE_SCHEMA_VERSION}", self.schema_version
+            )));
+        }
+        self.validate_content()
+    }
+
+    fn validate_content(&self) -> Result<()> {
         crate::campaign::refuse_retired_wire_keys(&self.metadata, "execution bundle metadata")?;
-        execution_bundle_schema_migration_policy()
-            .validate_read_version(self.schema_version, &format!("bundle `{}`", self.bundle_id))?;
         if let Some(state) = &self.native_fold_hpo_state {
-            if self.schema_version == LEGACY_EXECUTION_BUNDLE_SCHEMA_VERSION
-                || self.native_hpo_resume_state.is_some()
-            {
+            if self.native_hpo_resume_state.is_some() {
                 return Err(DagMlError::RuntimeValidation(
-                    "fold HPO requires V2 bundle and excludes campaign HPO state".into(),
+                    "fold HPO excludes campaign HPO state".into(),
                 ));
             }
             state.validate()?;
@@ -1950,11 +1697,9 @@ impl ExecutionBundle {
             .metadata
             .get("native_hpo_resumed_from_package_fingerprint")
         {
-            if self.schema_version == LEGACY_EXECUTION_BUNDLE_SCHEMA_VERSION
-                || (self.native_hpo_resume_state.is_none() && self.native_fold_hpo_state.is_none())
-            {
+            if self.native_hpo_resume_state.is_none() && self.native_fold_hpo_state.is_none() {
                 return Err(DagMlError::RuntimeValidation(
-                    "native HPO parent identity requires V2 bundle resume state".into(),
+                    "native HPO parent identity requires bundle resume state".into(),
                 ));
             }
             let parent = parent.as_str().ok_or_else(|| {
@@ -1973,11 +1718,6 @@ impl ExecutionBundle {
             })?;
         }
         if let Some(calibration) = &self.conformal_calibration {
-            if self.schema_version == LEGACY_EXECUTION_BUNDLE_SCHEMA_VERSION {
-                return Err(DagMlError::RuntimeValidation(
-                    "execution bundle V1 cannot carry conformal state; migrate to V2".to_string(),
-                ));
-            }
             calibration.validate()?;
         }
         let expected_raw_artifacts = self
@@ -2002,11 +1742,6 @@ impl ExecutionBundle {
                 crate::state_bytes::check_state(&record.artifact, payload)?;
             }
         }
-        crate::state_bytes::check_form(
-            &self.raw_artifact_payloads,
-            self.schema_version < EXECUTION_BUNDLE_SCHEMA_VERSION,
-            &format!("bundle `{}`", self.bundle_id),
-        )?;
         if let Some(scores) = &self.scores {
             scores.validate()?;
             let mut failed = scores.failed_variants.iter();
@@ -2015,12 +1750,6 @@ impl ExecutionBundle {
                 return Err(DagMlError::RuntimeValidation(format!(
                     "bundle `{}` selects a failed variant",
                     self.bundle_id
-                )));
-            }
-            if scores.schema_version != bundle_family(self.schema_version) {
-                return Err(DagMlError::RuntimeValidation(format!(
-                    "bundle `{}` uses schema_version {} but embedded scores use schema_version {}",
-                    self.bundle_id, self.schema_version, scores.schema_version
                 )));
             }
             if scores.plan_id != self.plan_id {
@@ -2071,14 +1800,6 @@ impl ExecutionBundle {
                     self.bundle_id, cache.cache_id
                 )));
             }
-            validate_prediction_cache_format_for_schema_version(
-                &cache.format,
-                bundle_family(self.schema_version),
-                &format!(
-                    "prediction cache `{}` in bundle `{}`",
-                    cache.cache_id, self.bundle_id
-                ),
-            )?;
             let requirement = prediction_keys.get(&cache.requirement_key).ok_or_else(|| {
                 DagMlError::RuntimeValidation(format!(
                     "prediction cache `{}` references unknown prediction requirement `{}`",
@@ -3264,7 +2985,7 @@ fn select_prediction_cache_blocks(
     blocks: &[PredictionBlock],
 ) -> Result<Vec<PredictionBlock>> {
     requirement.validate()?;
-    // Old single-output cache blocks may omit producer_port. That fallback is
+    // A single-output controller may omit producer_port. This fallback is
     // safe only when this producer has no distinct explicit sibling port in
     // the candidate fold cohort. Multi-output caches are always port-exact.
     let explicit_ports = blocks
@@ -4243,7 +3964,7 @@ mod tests {
             .iter()
             .all(|block| block.producer_port.as_deref() == Some("proba")));
 
-        let legacy = labels
+        let without_ports = labels
             .iter()
             .cloned()
             .map(|mut block| {
@@ -4252,14 +3973,14 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(
-            build_prediction_cache_record(&labels_requirement, &legacy)
+            build_prediction_cache_record(&labels_requirement, &without_ports)
                 .unwrap()
                 .block_count,
             2
         );
         assert!(build_prediction_cache_record(
             &labels_requirement,
-            &legacy
+            &without_ports
                 .iter()
                 .chain(&probabilities)
                 .cloned()
@@ -5587,8 +5308,13 @@ mod tests {
 
         assert!(bundle.validate().is_err());
 
-        bundle.schema_version = 0;
-        assert!(bundle.validate().is_err());
+        for version in [1, 2] {
+            bundle.schema_version = version;
+            let error = bundle.validate().unwrap_err().to_string();
+            assert!(error.contains(&format!(
+                "execution bundle uses unsupported schema_version {version}, expected 3"
+            )));
+        }
     }
 
     #[test]
@@ -5638,75 +5364,7 @@ mod tests {
     }
 
     #[test]
-    fn schema_migration_policy_is_explicit_and_refuses_implicit_migrations() {
-        let bundle_policy = execution_bundle_schema_migration_policy();
-        assert_eq!(
-            bundle_policy.current_version,
-            EXECUTION_BUNDLE_SCHEMA_VERSION
-        );
-        assert_eq!(
-            bundle_policy.min_readable_version,
-            MIN_READABLE_EXECUTION_BUNDLE_SCHEMA_VERSION
-        );
-        assert_eq!(
-            bundle_policy.min_writable_version,
-            MIN_WRITABLE_EXECUTION_BUNDLE_SCHEMA_VERSION
-        );
-        assert_eq!(
-            bundle_policy
-                .automatic_migrations
-                .get(&LEGACY_EXECUTION_BUNDLE_SCHEMA_VERSION),
-            Some(&EXECUTION_BUNDLE_SCHEMA_VERSION)
-        );
-        bundle_policy
-            .validate_read_version(LEGACY_EXECUTION_BUNDLE_SCHEMA_VERSION, "bundle `legacy`")
-            .unwrap();
-        bundle_policy
-            .validate_read_version(EXECUTION_BUNDLE_SCHEMA_VERSION, "bundle `current`")
-            .unwrap();
-        assert!(bundle_policy
-            .validate_read_version(EXECUTION_BUNDLE_SCHEMA_VERSION + 1, "bundle `future`")
-            .is_err());
-        assert!(bundle_policy
-            .validate_read_version(0, "bundle `zero`")
-            .is_err());
-
-        let mut future_policy = SchemaMigrationPolicy {
-            artifact: "execution_bundle".to_string(),
-            current_version: 2,
-            min_readable_version: 1,
-            min_writable_version: 2,
-            automatic_migrations: BTreeMap::new(),
-        };
-        assert!(future_policy
-            .validate_read_version(1, "bundle `old-without-migration`")
-            .is_err());
-        future_policy.automatic_migrations.insert(1, 2);
-        future_policy
-            .validate_read_version(1, "bundle `old-with-migration`")
-            .unwrap();
-    }
-
-    #[test]
-    fn prediction_cache_payload_schema_policy_rejects_unsupported_versions() {
-        let policy = prediction_cache_payload_schema_migration_policy();
-        assert_eq!(
-            policy.current_version,
-            PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION
-        );
-        assert_eq!(
-            policy
-                .automatic_migrations
-                .get(&LEGACY_PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION),
-            Some(&PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION)
-        );
-        policy
-            .validate_read_version(
-                LEGACY_PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION,
-                "payload `legacy`",
-            )
-            .unwrap();
-
+    fn prediction_cache_payload_rejects_other_versions() {
         let mut payload_set = BundlePredictionCachePayloadSet {
             bundle_id: BundleId::new("bundle:payload.schema").unwrap(),
             schema_version: PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION,
@@ -5717,7 +5375,7 @@ mod tests {
         payload_set.schema_version = PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION + 1;
         assert!(payload_set.validate().is_err());
 
-        payload_set.schema_version = 0;
+        payload_set.schema_version = 1;
         assert!(payload_set.validate().is_err());
     }
 
@@ -5753,31 +5411,16 @@ mod tests {
             }
         }
 
-        payload_for_block(LEGACY_BUNDLE_PREDICTION_CACHE_FORMAT, None)
-            .validate()
-            .unwrap();
         payload_for_block(BUNDLE_PREDICTION_CACHE_FORMAT, Some("oof".to_string()))
             .validate()
             .unwrap();
-
-        let v1_with_port = payload_for_block(
-            LEGACY_BUNDLE_PREDICTION_CACHE_FORMAT,
-            Some("oof".to_string()),
-        )
-        .validate()
-        .unwrap_err()
-        .to_string();
-        assert!(
-            v1_with_port.contains("V1") && v1_with_port.contains("producer_port"),
-            "unexpected V1 port-family error: {v1_with_port}"
-        );
 
         let v2_without_port = payload_for_block(BUNDLE_PREDICTION_CACHE_FORMAT, None)
             .validate()
             .unwrap_err()
             .to_string();
         assert!(
-            v2_without_port.contains("V2") && v2_without_port.contains("requires producer_port"),
+            v2_without_port.contains("requires producer_port"),
             "unexpected V2 port-family error: {v2_without_port}"
         );
     }
@@ -5828,34 +5471,6 @@ mod tests {
         }
         .validate_for_bundle(&bundle)
         .is_err());
-    }
-
-    #[test]
-    fn prediction_level_wire_absent_parses_as_sample_but_serialization_stays_explicit() {
-        let mut requirement = BundlePredictionRequirement {
-            producer_node: NodeId::new("model:base").unwrap(),
-            source_port: "oof".to_string(),
-            consumer_node: NodeId::new("model:meta").unwrap(),
-            target_port: "x".to_string(),
-            partition: PredictionPartition::Validation,
-            prediction_level: PredictionLevel::Sample,
-            fold_ids: vec![FoldId::new("fold:0").unwrap()],
-            unit_ids: Vec::new(),
-            sample_ids: vec![SampleId::new("sample:1").unwrap()],
-            prediction_width: 1,
-            target_names: vec!["y".to_string()],
-        };
-
-        let mut sample = serde_json::to_value(&requirement).unwrap();
-        assert_eq!(sample["prediction_level"], serde_json::json!("sample"));
-
-        sample.as_object_mut().unwrap().remove("prediction_level");
-        let parsed: BundlePredictionRequirement = serde_json::from_value(sample).unwrap();
-        assert_eq!(parsed.prediction_level, PredictionLevel::Sample);
-
-        requirement.prediction_level = PredictionLevel::Group;
-        let group = serde_json::to_value(&requirement).unwrap();
-        assert_eq!(group["prediction_level"], serde_json::json!("group"));
     }
 
     #[test]
@@ -6003,28 +5618,7 @@ mod tests {
     }
 
     #[test]
-    fn execution_bundle_v1_json_rejects_null_conformal_member() {
-        let plan = plan();
-        let mut bundle = build_execution_bundle(
-            BundleId::new("bundle:v1.strict-conformal").unwrap(),
-            &plan,
-            None,
-            BTreeMap::new(),
-            Vec::new(),
-        )
-        .unwrap();
-        bundle.schema_version = LEGACY_EXECUTION_BUNDLE_SCHEMA_VERSION;
-        let mut raw = serde_json::to_value(bundle).unwrap();
-        raw.as_object_mut()
-            .unwrap()
-            .insert("conformal_calibration".to_string(), serde_json::Value::Null);
-        let error = ExecutionBundle::from_json(&serde_json::to_string(&raw).unwrap())
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("including null"), "{error}");
-    }
-    #[test]
-    fn native_hpo_parent_identity_requires_v2_state_and_lowercase_sha256() {
+    fn native_hpo_parent_identity_requires_state_and_lowercase_sha256() {
         let plan = plan();
         let mut bundle = build_execution_bundle(
             BundleId::new("bundle:hpo.parent").unwrap(),
@@ -6034,7 +5628,6 @@ mod tests {
             Vec::new(),
         )
         .unwrap();
-        // Older bundles without this optional metadata stay readable.
         bundle.validate().unwrap();
         let key = "native_hpo_resumed_from_package_fingerprint";
         bundle
@@ -6044,7 +5637,7 @@ mod tests {
             .validate()
             .unwrap_err()
             .to_string()
-            .contains("requires V2 bundle resume state"));
+            .contains("requires bundle resume state"));
         bundle.native_hpo_resume_state = Some(native_hpo_resume_state());
         bundle.validate().unwrap();
         for invalid in [
@@ -6057,14 +5650,5 @@ mod tests {
             bundle.metadata.insert(key.into(), invalid);
             assert!(bundle.validate().is_err());
         }
-        bundle
-            .metadata
-            .insert(key.into(), serde_json::json!("a".repeat(64)));
-        bundle.schema_version = LEGACY_EXECUTION_BUNDLE_SCHEMA_VERSION;
-        assert!(bundle
-            .validate()
-            .unwrap_err()
-            .to_string()
-            .contains("requires V2 bundle resume state"));
     }
 }

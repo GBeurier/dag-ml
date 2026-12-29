@@ -35,9 +35,8 @@ use crate::{
 };
 
 /// Version 2 has its states in base64 or beside its JSON, and signs their SHA-256 and size
-/// alone. Version 1 has lists of numbers, which it signs.
+/// alone.
 pub const INITIAL_FULL_REFIT_PACKAGE_SCHEMA_VERSION: u32 = 2;
-pub const MIN_READABLE_INITIAL_FULL_REFIT_PACKAGE_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1231,6 +1230,10 @@ impl InitialFullRefitPackage {
                 "initial full-refit package is not strict TCV1 JSON: {error}"
             ))
         })?;
+        typed.require_version(
+            "initial full-refit package",
+            INITIAL_FULL_REFIT_PACKAGE_SCHEMA_VERSION,
+        )?;
         let raw = signed_form(typed, &[])
             .fingerprint_without("package_fingerprint")
             .map_err(|error| {
@@ -1247,23 +1250,20 @@ impl InitialFullRefitPackage {
                 "initial full-refit package fingerprint does not match original JSON",
             ));
         }
-        package.validate()?;
+        package.validate_content()?;
         Ok(package)
     }
 
     pub fn validate(&self) -> Result<()> {
-        let readable = MIN_READABLE_INITIAL_FULL_REFIT_PACKAGE_SCHEMA_VERSION
-            ..=INITIAL_FULL_REFIT_PACKAGE_SCHEMA_VERSION;
-        if !readable.contains(&self.schema_version) {
-            return Err(package_error(
-                "initial full-refit package has unsupported schema_version",
-            ));
+        if self.schema_version != INITIAL_FULL_REFIT_PACKAGE_SCHEMA_VERSION {
+            return Err(package_error(format!(
+                "initial full-refit package uses unsupported schema_version {}, expected {INITIAL_FULL_REFIT_PACKAGE_SCHEMA_VERSION}", self.schema_version
+            )));
         }
-        crate::state_bytes::check_form(
-            &self.raw_artifact_payloads,
-            self.schema_version < INITIAL_FULL_REFIT_PACKAGE_SCHEMA_VERSION,
-            "initial full-refit package",
-        )?;
+        self.validate_content()
+    }
+
+    fn validate_content(&self) -> Result<()> {
         RunId::new(self.package_id.clone())?;
         self.effective_plan.validate()?;
         if self.effective_plan.fold_set.is_some() || self.effective_plan.variants.len() != 1 {

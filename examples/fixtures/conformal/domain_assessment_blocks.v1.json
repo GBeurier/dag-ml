@@ -8,7 +8,7 @@
       "document": {
         "schema_version": 1,
         "block_id": "domain:external.support.v1",
-        "predictor_binding_fingerprint": "bb73f1c18f17a6eaa522e121509914a85b7cc532f0ddec19c18b5fe1e6d62fb3",
+        "predictor_binding_fingerprint": "d48c6963725dc6ae5be33d2212e7c1391167289174ec334d4a640d5012f7b7b0",
         "cohort_manifest_fingerprint": "b989daea51c25e88125c1bdb32bd6465fb5098e0e7434d0e2dbcd1251114f4b8",
         "assessment_policy_id": "policy:domain.support.v1",
         "assessment_policy_fingerprint": "1a7450ce8adae492ea020bd5b2e9d71b2a95a910b611b21143398b905b35455b",
@@ -49,7 +49,7 @@
             ]
           }
         ],
-        "block_fingerprint": "345752aff8f1eb15612c8dea77841e32fda9b65d80cf395f18795cdd49aa3771"
+        "block_fingerprint": "2dafa86016a04d65caa3bce476f4698759a7ca3f8fd073552f99451394ba1e00"
       }
     }
   ],

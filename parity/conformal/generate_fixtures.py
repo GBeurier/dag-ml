@@ -50,7 +50,7 @@ BASE_PACK_ARTIFACTS = {
     "docs/contracts/robustness_report.schema.json": "schema",
     "docs/contracts/robustness_scenario_spec.schema.json": "schema",
     "docs/contracts/training_influence_manifest.schema.json": "schema",
-    "docs/contracts/training_outcome.schema.json": "schema",
+    "docs/contracts/training_outcome.v2.schema.json": "schema",
     "docs/contracts/training_request.schema.json": "schema_dependency",
     "examples/fixtures/conformal/cohort_manifest_roles.v1.json": "fixture",
     "examples/fixtures/conformal/calibration_artifacts.v1.json": "fixture",
@@ -211,23 +211,6 @@ def derive_source_outcome_replayable_phases(outcome: dict[str, Any]) -> list[str
     elif all_support("REFIT") and oof_self_contained:
         phases.append("REFIT")
     return phases
-
-
-def restore_explicit_sample_bundle_wire(outcome: dict[str, Any]) -> None:
-    """Restore the published v0.2.7 write profile for sample cache records."""
-
-    bundle = outcome["execution_bundle"]
-    for requirement in bundle["prediction_requirements"]:
-        requirement.setdefault("prediction_level", "sample")
-    for cache in bundle["prediction_caches"]:
-        cache.setdefault("prediction_level", "sample")
-        for block in cache["blocks"]:
-            block.setdefault("prediction_level", "sample")
-    payloads = outcome.get("portable_prediction_caches")
-    if payloads is not None:
-        for payload in payloads["caches"]:
-            payload.setdefault("prediction_level", "sample")
-    set_fingerprint(outcome, "outcome_fingerprint")
 
 
 def cohort(
@@ -3005,8 +2988,8 @@ def generate(*, output_root: Path = ROOT, include_pack: bool = True) -> None:
         "no-refit source outcome must derive REFIT-only replay, got "
         f"{no_refit_outcome['replayable_phases']}"
     )
-    restore_explicit_sample_bundle_wire(refit_outcome)
-    restore_explicit_sample_bundle_wire(no_refit_outcome)
+    set_fingerprint(refit_outcome, "outcome_fingerprint")
+    set_fingerprint(no_refit_outcome, "outcome_fingerprint")
     if output_root == ROOT:
         write_json(refit_outcome_path, refit_outcome)
         write_json(no_refit_outcome_path, no_refit_outcome)

@@ -57,17 +57,17 @@ POSITIVE_FIXTURES: dict[str, list[str]] = {
         "training_request_active_influence.v1.json",
         "training_request_package_refit.v1.json",
     ],
-    "portable_predictor_package.schema.json": ["portable_predictor_package.v1.json"],
+    "portable_predictor_package.v2.schema.json": ["portable_predictor_package.v1.json"],
     "cache_namespace.schema.json": ["cache_namespace_fit_cv.v1.json"],
     "parameter_projection.schema.json": ["parameter_projection_empty.v1.json"],
-    "training_outcome.schema.json": ["training_outcome_refit.v1.json"],
+    "training_outcome.v2.schema.json": ["training_outcome_refit.v1.json"],
 }
 
 SCHEMA_BY_CONTRACT = {
     "training_request": "training_request.schema.json",
-    "portable_predictor_package": "portable_predictor_package.schema.json",
+    "portable_predictor_package": "portable_predictor_package.v2.schema.json",
     "cache_namespace": "cache_namespace.schema.json",
-    "training_outcome": "training_outcome.schema.json",
+    "training_outcome": "training_outcome.v2.schema.json",
 }
 
 
@@ -104,10 +104,10 @@ def _semantic_validator(contract: str) -> Callable[[Any], Any]:
 def _contract_for_schema(schema_name: str) -> str:
     return {
         "training_request.schema.json": "training_request",
-        "portable_predictor_package.schema.json": "portable_predictor_package",
+        "portable_predictor_package.v2.schema.json": "portable_predictor_package",
         "cache_namespace.schema.json": "cache_namespace",
         "parameter_projection.schema.json": "parameter_projection",
-        "training_outcome.schema.json": "training_outcome",
+        "training_outcome.v2.schema.json": "training_outcome",
     }[schema_name]
 
 
@@ -498,6 +498,7 @@ def _sample_cache_block_canonical(block: dict[str, Any]) -> dict[str, Any]:
     return {
         "prediction_id": block.get("prediction_id"),
         "producer_node": block["producer_node"],
+        "producer_port": block["producer_port"],
         "partition": block["partition"],
         "fold_id": block["fold_id"],
         "sample_ids": block["sample_ids"],
@@ -683,6 +684,7 @@ def test_aggregated_cache_unit_key_order_is_serde_normalized() -> None:
     canonical_block = {
         "prediction_id": "prediction:aggregate",
         "producer_node": "model:aggregate",
+        "producer_port": "oof",
         "partition": "validation",
         "fold_id": "fold:0",
         "level": "target",
@@ -697,12 +699,13 @@ def test_aggregated_cache_unit_key_order_is_serde_normalized() -> None:
     requirement_key = "model:aggregate.oof->model:consumer.x"
     payload_set = {
         "bundle_id": "bundle:aggregate",
-        "schema_version": 1,
+        "schema_version": 2,
         "caches": [
             {
                 "requirement_key": requirement_key,
                 "cache_id": "prediction-cache:aggregate",
-                "format": "dag-ml-json-prediction-blocks-v1",
+                "cache_namespace_fingerprints": ["a" * 64],
+                "format": "dag-ml-json-prediction-blocks-v2",
                 "partition": "validation",
                 "prediction_level": "target",
                 "block_count": 1,
@@ -712,6 +715,7 @@ def test_aggregated_cache_unit_key_order_is_serde_normalized() -> None:
                     {
                         "prediction_id": "prediction:aggregate",
                         "producer_node": "model:aggregate",
+                        "producer_port": "oof",
                         "partition": "validation",
                         "fold_id": "fold:0",
                         "level": "target",
@@ -744,7 +748,8 @@ def test_aggregated_cache_unit_key_order_is_serde_normalized() -> None:
             {
                 "requirement_key": requirement_key,
                 "cache_id": "prediction-cache:aggregate",
-                "format": "dag-ml-json-prediction-blocks-v1",
+                "cache_namespace_fingerprints": ["a" * 64],
+                "format": "dag-ml-json-prediction-blocks-v2",
                 "partition": "validation",
                 "prediction_level": "target",
                 "fold_ids": ["fold:0"],
@@ -1141,9 +1146,10 @@ def test_training_outcome_cache_defaults_and_skips_reject_raw_typed_serde_drift(
         payload["aggregated_blocks"] = []
     resign_training_outcome(outcome)
 
-    with pytest.raises(ContractError, match="typed Rust serde"):
+    expected = "prediction_level" if mutation.endswith("_omitted") else "typed Rust serde"
+    with pytest.raises(ContractError, match=expected):
         validate_training_outcome(outcome, f"typed cache wire {mutation}")
-    with pytest.raises(production_contracts.ContractError, match="typed Rust serde"):
+    with pytest.raises(production_contracts.ContractError, match=expected):
         production_contracts.validate_training_outcome(
             outcome, f"typed cache wire {mutation}"
         )
@@ -1793,8 +1799,8 @@ def test_training_pack_hashes_all_transitive_schema_references() -> None:
 
 
 def test_training_pack_refuses_missing_true_two_hop_schema_dependency() -> None:
-    seed = "docs/contracts/training_outcome.schema.json"
-    intermediate = "docs/contracts/execution_bundle.schema.json"
+    seed = "docs/contracts/training_outcome.v2.schema.json"
+    intermediate = "docs/contracts/execution_bundle.v3.schema.json"
     omitted = "docs/contracts/selection_decision.schema.json"
     assert seed in BASE_PACK_ARTIFACTS
     assert intermediate not in BASE_PACK_ARTIFACTS

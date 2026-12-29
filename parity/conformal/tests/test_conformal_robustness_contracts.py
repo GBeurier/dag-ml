@@ -1006,8 +1006,8 @@ def test_conformal_pack_hashes_transitive_schema_dependencies() -> None:
 
 
 def test_conformal_pack_refuses_missing_true_two_hop_schema_dependency() -> None:
-    seed = "docs/contracts/training_outcome.schema.json"
-    intermediate = "docs/contracts/execution_bundle.schema.json"
+    seed = "docs/contracts/training_outcome.v2.schema.json"
+    intermediate = "docs/contracts/execution_bundle.v3.schema.json"
     pack = copy.deepcopy(load_json(PACK_PATH))
     omitted = "docs/contracts/selection_decision.schema.json"
     assert seed in BASE_PACK_ARTIFACTS

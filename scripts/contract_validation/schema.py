@@ -33,7 +33,6 @@ from .paths import (
     PREDICTION_CACHE_TENSOR_METADATA_SCHEMA_ID,
     PROCESS_ADAPTER_DESCRIPTION_SCHEMA_ID,
     PROCESS_ADAPTER_FRAME_SCHEMA_ID,
-    REPLAY_OUTCOME_SCHEMA_ID,
     REPRESENTATION_CARDINALITIES,
     REPRESENTATION_COMPATIBILITY_OUTCOMES,
     REPRESENTATION_COMPATIBILITY_SEVERITIES,
@@ -1564,6 +1563,7 @@ def validate_versioned_object_schema(
     expected_id: str,
     required_fields: set[str],
     label: str,
+    expected_version: int = 1,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     require(isinstance(schema, dict), f"{label} schema must be an object")
     require(
@@ -1588,8 +1588,8 @@ def validate_versioned_object_schema(
     require(
         isinstance(version, dict)
         and version.get("type") == "integer"
-        and version.get("const") == 1,
-        f"{label} schema_version must be integer const 1",
+        and version.get("const") == expected_version,
+        f"{label} schema_version must be integer const {expected_version}",
     )
     defs = schema.get("$defs", {})
     require(isinstance(defs, dict), f"{label} $defs must be an object")
@@ -1727,42 +1727,10 @@ def validate_estimator_support_schema(
     required_fields: set[str],
     label: str,
 ) -> None:
-    _properties, defs = validate_versioned_object_schema(
-        schema, expected_id, required_fields, label
+    validate_versioned_object_schema(
+        schema, expected_id, required_fields, label,
+        3 if expected_id == EXECUTION_BUNDLE_SCHEMA_ID else 2,
     )
-    if expected_id == EXECUTION_BUNDLE_SCHEMA_ID:
-        for definition_name in (
-            "prediction_requirement",
-            "prediction_cache_block_record",
-            "prediction_cache_record",
-        ):
-            definition = defs.get(definition_name, {})
-            properties = definition.get("properties", {})
-            require(
-                properties.get("prediction_level", {}).get("default") == "sample"
-                and properties.get("unit_ids", {}).get("default") == [],
-                f"{label} {definition_name} legacy prediction defaults drifted",
-            )
-            required = set(definition.get("required", []))
-            require(
-                "prediction_level" not in required and "unit_ids" not in required,
-                f"{label} {definition_name} additive prediction fields must stay optional",
-            )
-    if expected_id == PREDICTION_CACHE_PAYLOAD_SET_SCHEMA_ID:
-        payload = defs.get("cache_payload", {})
-        properties = payload.get("properties", {})
-        require(
-            properties.get("prediction_level", {}).get("default") == "sample"
-            and properties.get("blocks", {}).get("default") == []
-            and properties.get("aggregated_blocks", {}).get("default") == [],
-            f"{label} cache payload legacy defaults drifted",
-        )
-        required = set(payload.get("required", []))
-        require(
-            not {"prediction_level", "blocks", "aggregated_blocks"} & required,
-            f"{label} cache payload additive fields must stay optional",
-        )
-
 
 def validate_training_outcome_schema(schema: Any, label: str) -> None:
     required = {
@@ -1790,7 +1758,7 @@ def validate_training_outcome_schema(schema: Any, label: str) -> None:
         "outcome_fingerprint",
     }
     properties, _defs = validate_versioned_object_schema(
-        schema, TRAINING_OUTCOME_SCHEMA_ID, required, label
+        schema, TRAINING_OUTCOME_SCHEMA_ID, required, label, 2
     )
     require(
         properties.get("parameter_patches", {}).get("default") == [],
@@ -1804,38 +1772,6 @@ def validate_training_outcome_schema(schema: Any, label: str) -> None:
     require(
         properties.get("score_set", {}).get("$ref") == SCORE_SET_SCHEMA_ID,
         f"{label} score_set must be mandatory and non-null",
-    )
-    require(
-        properties.get("warnings", {}).get("default") == []
-        and properties.get("diagnostics", {}).get("default") == {},
-        f"{label} warning/diagnostic defaults drifted",
-    )
-
-
-def validate_replay_outcome_schema(schema: Any, label: str) -> None:
-    required = {
-        "schema_version",
-        "outcome_id",
-        "run_id",
-        "bundle_id",
-        "plan_id",
-        "phase",
-        "result_count",
-        "lineage_record_count",
-        "prediction_block_count",
-        "aggregated_prediction_block_count",
-        "explanation_block_count",
-        "controller_count",
-        "prediction_cache_store",
-        "outputs",
-        "explanations",
-        "lineage",
-        "warnings",
-        "diagnostics",
-        "outcome_fingerprint",
-    }
-    properties, _defs = validate_versioned_object_schema(
-        schema, REPLAY_OUTCOME_SCHEMA_ID, required, label
     )
     require(
         properties.get("warnings", {}).get("default") == []

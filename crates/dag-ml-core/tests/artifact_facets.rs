@@ -173,20 +173,15 @@ fn profiles_use_content_type_and_payload_not_raw_sha_or_invented_self_fields() {
     ] {
         assert!(DAG_FACET_FINGERPRINT_PROFILES.contains(&profile));
     }
-    let content1 = FacetContentType::new(FACET_SCORE_SET, 1);
-    let bytes1 = br#"{"schema_version":1,"plan_id":"plan:one","reports":[]}"#;
-    let a = validate_owner_facet_bytes(&content1, bytes1)
-        .unwrap()
-        .unwrap();
-    let bytes2 = br#"{"schema_version":2,"plan_id":"plan:one","reports":[]}"#;
-    let b = proof(FACET_SCORE_SET, 2, bytes2);
-    assert_ne!(a.identity().fingerprint, b.identity().fingerprint);
+    let bytes = br#"{"schema_version":2,"plan_id":"plan:one","reports":[]}"#;
+    let a = proof(FACET_SCORE_SET, 2, bytes);
+    assert!(validate_owner_facet_bytes(&FacetContentType::new(FACET_SCORE_SET, 1), bytes).is_err());
     // Independent construction of the documented TCV1 domain.
     let domain = format!(
-        "{{\"profile\":\"{}\",\"content_type\":{{\"id\":\"{}\",\"version\":1}},\"payload\":{}}}",
+        "{{\"profile\":\"{}\",\"content_type\":{{\"id\":\"{}\",\"version\":2}},\"payload\":{}}}",
         FACET_SCORE_SET_PROFILE,
         FACET_SCORE_SET,
-        std::str::from_utf8(bytes1).unwrap()
+        std::str::from_utf8(bytes).unwrap()
     );
     assert_eq!(
         a.identity().fingerprint,
@@ -194,7 +189,7 @@ fn profiles_use_content_type_and_payload_not_raw_sha_or_invented_self_fields() {
     );
     assert_ne!(
         a.identity().fingerprint,
-        parse_typed_json_bytes(bytes1)
+        parse_typed_json_bytes(bytes)
             .unwrap()
             .fingerprint()
             .unwrap()
@@ -207,13 +202,13 @@ fn profiles_use_content_type_and_payload_not_raw_sha_or_invented_self_fields() {
             .fingerprint()
             .unwrap()
     );
-    let reordered = br#"{ "reports":[], "plan_id":"plan:one", "schema_version":1 }"#;
-    let same = proof(FACET_SCORE_SET, 1, reordered);
+    let reordered = br#"{ "reports":[], "plan_id":"plan:one", "schema_version":2 }"#;
+    let same = proof(FACET_SCORE_SET, 2, reordered);
     assert_eq!(a.identity(), same.identity());
     assert_ne!(a.raw_sha256(), same.raw_sha256());
     assert!(validate_owner_facet_bytes(
-        &FacetContentType::new(FACET_SCORE_SET, 1),
-        br#"{"schema_version":1,"plan_id":"p","reports":[],"score_fingerprint":"fake"}"#
+        &FacetContentType::new(FACET_SCORE_SET, 2),
+        br#"{"schema_version":2,"plan_id":"p","reports":[],"score_fingerprint":"fake"}"#
     )
     .is_err());
 }
@@ -1153,8 +1148,6 @@ fn current_v2_cache_refuses_omitted_version_and_changed_outcome_bytes() {
             .schema_version,
         2
     );
-    // V2's owner default is V1, so omitting version from a V2-format set is
-    // genuinely invalid. New facet normalization does not relax that contract.
     let mut wrong =
         serde_json::to_value(outcome.portable_prediction_caches.as_ref().unwrap()).unwrap();
     wrong.as_object_mut().unwrap().remove("schema_version");
@@ -1165,12 +1158,7 @@ fn current_v2_cache_refuses_omitted_version_and_changed_outcome_bytes() {
         ),
         Err(FacetRefusal::OwnerValidation { .. })
     ));
-    assert!(
-        serde_json::from_value::<BundlePredictionCachePayloadSet>(wrong)
-            .unwrap()
-            .validate()
-            .is_err()
-    );
+    assert!(serde_json::from_value::<BundlePredictionCachePayloadSet>(wrong).is_err());
     let mut changed_outcome = serde_json::to_value(&outcome).unwrap();
     changed_outcome["portable_prediction_caches"]["caches"][0]["blocks"][0]["values"][0][0] =
         json!(50420);

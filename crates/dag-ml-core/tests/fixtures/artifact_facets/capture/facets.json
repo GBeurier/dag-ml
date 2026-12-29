@@ -30,14 +30,14 @@
       "owner": "dag-ml",
       "content_type": {
         "id": "dagml.execution_bundle",
-        "version": 2
+        "version": 3
       },
       "identity": {
         "owner": "dag-ml",
         "schema": "dagml.execution_bundle",
-        "schema_version": 2,
+        "schema_version": 3,
         "fingerprint_profile": "dagml.facet.execution-bundle.tcv1.v1",
-        "fingerprint": "a23b79842b19fc2859de4ba316300cab012bd46a4a33b7806c219164809baa82"
+        "fingerprint": "b350da1c63a16e3bbc175228d299c9d3bdb70cfadc79656cbd1acde8f50e7db0"
       },
       "storage": {
         "kind": "embedded",
@@ -85,7 +85,7 @@
         "schema": "dagml.prediction_cache_payload_set",
         "schema_version": 2,
         "fingerprint_profile": "dagml.facet.prediction-cache-payload-set.tcv1.v1",
-        "fingerprint": "8dd69e53f44f9420b8e1334fcb58db23efa3f331cdfeba042c5e4c95f9258c81"
+        "fingerprint": "16f4f4832d3a99255889484c9cf5f2c1af74b16ac571a23bbafcea13f3510235"
       },
       "storage": {
         "kind": "embedded",
@@ -133,11 +133,11 @@
         "schema": "dagml.training_outcome",
         "schema_version": 2,
         "fingerprint_profile": "dagml_tcv1",
-        "fingerprint": "36b571b3ba37e766eda78fd550b1c88b17dc867dcba2f1763e20382c4be6bfbe"
+        "fingerprint": "4acf0770339f1b356b689e36924bef84dd9d8a502fb074e2ed447f2b0937a6bf"
       },
       "storage": {
         "kind": "reference",
-        "root_sha256": "07ac6bfd47a57aa42a8344cb6e62d47e115f9c409cde4ec9345bc6de1975d7ed"
+        "root_sha256": "cae5bcbba30c7e56fae004c7639f374513fcd2b941a401de87231fedd54ddd99"
       },
       "requirements": null
     },
@@ -154,7 +154,7 @@
         "schema": "dagml.training_outcome",
         "schema_version": 2,
         "fingerprint_profile": "dagml_tcv1",
-        "fingerprint": "36b571b3ba37e766eda78fd550b1c88b17dc867dcba2f1763e20382c4be6bfbe"
+        "fingerprint": "4acf0770339f1b356b689e36924bef84dd9d8a502fb074e2ed447f2b0937a6bf"
       },
       "storage": {
         "kind": "embedded",
@@ -178,11 +178,11 @@
         "schema": "dagml.training_outcome",
         "schema_version": 2,
         "fingerprint_profile": "dagml_tcv1",
-        "fingerprint": "36b571b3ba37e766eda78fd550b1c88b17dc867dcba2f1763e20382c4be6bfbe"
+        "fingerprint": "4acf0770339f1b356b689e36924bef84dd9d8a502fb074e2ed447f2b0937a6bf"
       },
       "storage": {
         "kind": "reference",
-        "root_sha256": "07ac6bfd47a57aa42a8344cb6e62d47e115f9c409cde4ec9345bc6de1975d7ed"
+        "root_sha256": "cae5bcbba30c7e56fae004c7639f374513fcd2b941a401de87231fedd54ddd99"
       },
       "requirements": null
     },
@@ -199,7 +199,7 @@
         "schema": "dagml.portable_predictor_package",
         "schema_version": 2,
         "fingerprint_profile": "dagml_tcv1",
-        "fingerprint": "4c40503ea17cb0030963533ebe0b46f8039e1e536944701969f948bbd57f94e8"
+        "fingerprint": "be56852b119c0e623f2b426a1065d9c28315ec493152e8e0b5688b9aa33113a9"
       },
       "storage": {
         "kind": "embedded",

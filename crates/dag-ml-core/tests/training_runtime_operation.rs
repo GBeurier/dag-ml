@@ -2966,7 +2966,7 @@ fn attached_training_replay_predict_rebinds_current_cohort_without_mutating_sour
         .iter()
         .all(|identity| identity.relation_fingerprint == current_relation));
     assert!(replay.outputs.iter().all(|output| {
-        output.schema_version == Some(BOUND_TRAINING_OUTPUT_SCHEMA_VERSION)
+        output.schema_version == BOUND_TRAINING_OUTPUT_SCHEMA_VERSION
             && !output.predictions.is_empty()
             && output.predictions.iter().all(|block| {
                 block.partition == PredictionPartition::Final
@@ -3500,13 +3500,13 @@ fn loaded_v2_conformal_package_replays_intervals_and_rejects_resigned_tampering(
         .contains("cross-link package provenance"));
 
     let mut v1_with_conformal = package;
-    v1_with_conformal.schema_version = LEGACY_PORTABLE_PREDICTOR_PACKAGE_SCHEMA_VERSION;
+    v1_with_conformal.schema_version = 1;
     resign_package(&mut v1_with_conformal);
     assert!(v1_with_conformal
         .validate()
         .unwrap_err()
         .to_string()
-        .contains("V1 cannot carry conformal state"));
+        .contains("portable predictor package uses unsupported schema_version 1, expected 2"));
 }
 
 #[test]
@@ -5783,7 +5783,7 @@ fn d8_loaded_predictor_replays_predict_without_source_training_outcome() {
         .iter()
         .all(|identity| identity.relation_fingerprint == current_relation));
     assert!(replay.outputs.iter().all(|output| {
-        output.schema_version == Some(BOUND_TRAINING_OUTPUT_SCHEMA_VERSION)
+        output.schema_version == BOUND_TRAINING_OUTPUT_SCHEMA_VERSION
             && !output.predictions.is_empty()
             && output.predictions.iter().all(|block| {
                 block.partition == PredictionPartition::Final

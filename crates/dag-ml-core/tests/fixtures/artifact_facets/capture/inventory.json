@@ -1,7 +1,7 @@
 {
   "dagml/model.json": {
-    "byte_length": 40240,
-    "sha256": "77a2b8f25b6536ed4d0e0cf4b8901250ecb98cecc8da07718bd7a955517c5247"
+    "byte_length": 40273,
+    "sha256": "fbc98feaa142bd1ae80a83c3454b0510b1c13c969ce21e5f6c87cf047e98c79c"
   },
   "dagml/plan.json": {
     "byte_length": 17249,
@@ -9,19 +9,19 @@
   },
   "dagml/prediction.json": {
     "byte_length": 2249,
-    "sha256": "3c0bdccd066fa4b11c42d06f923410876b39ffa5a3c5a54b886e4d4a30bd5de0"
+    "sha256": "b18d41854236cbde69c533073a89c95729d9954b1dd3d2974c16af1b69fe5268"
   },
   "dagml/recipe.json": {
     "byte_length": 3261,
     "sha256": "5ff380e69dad7b2f67725483afd8b917b3d2bcde7190c4cfa952b6c227d773d5"
   },
   "dagml/result.json": {
-    "byte_length": 43728,
-    "sha256": "07ac6bfd47a57aa42a8344cb6e62d47e115f9c409cde4ec9345bc6de1975d7ed"
+    "byte_length": 43761,
+    "sha256": "cae5bcbba30c7e56fae004c7639f374513fcd2b941a401de87231fedd54ddd99"
   },
   "dagml/run.json": {
-    "byte_length": 8098,
-    "sha256": "ec316bd881acd0719dad4767c864a6bafe8d1b46d536b34d0fb52911b46a192b"
+    "byte_length": 8131,
+    "sha256": "7a24cc79ccb1a169cf0aaed86926ab6509ee8f9e849bf433d9e00cf49630cde2"
   },
   "dagml/score.json": {
     "byte_length": 738,

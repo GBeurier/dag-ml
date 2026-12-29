@@ -11,6 +11,6 @@
   "data_identity_fingerprint": "0dbdb34908ca2509902d637e1987447eaff4f7855b0ee6ca49b7f68244ca65b2",
   "fold_id": "fold:0",
   "trial_id": "variant:a964828b1417c6e7",
-  "seed": 9427227917191738996,
-  "namespace_fingerprint": "0f38ab2169c5f29237807521539438d5e1db3a2914a6e3060ce7b9f3f46e489c"
+  "seed": 12345,
+  "namespace_fingerprint": "282e7748d40cb759a4cb4eb54b6b05afba7c5934de8a3e884a50702af3a5f14d"
 }

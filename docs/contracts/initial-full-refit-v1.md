@@ -1,4 +1,4 @@
-# Initial full-refit package V1
+# Initial full-refit package V2
 
 `InitialFullRefitPackage` records one concrete REFIT over the entire supplied
 training universe when a campaign has no splitter. It is a separate contract
@@ -14,9 +14,8 @@ package closes the effective plan, the content identities, output node/port
 bindings, the training schema/plan envelope, execution seed/resources/scheduler,
 and REFIT artifact inventory under TCV1 fingerprints. The envelope retains the
 training relations while a new, separate V2 prediction cohort is attached for
-replay. A raw native
-artifact includes its bytes in `raw_artifact_payloads`, as base64 since version 2 of the
-package (version 1 has lists of numbers); a host artifact is
+replay. The package stores native artifact bytes as base64 in
+`raw_artifact_payloads` or as binary members beside the JSON. A host artifact is
 marked `HostSidecar` and needs its separately persisted sidecar for replay.
 The package itself does not claim to contain host model bytes.
 

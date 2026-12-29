@@ -322,10 +322,12 @@ def validate_bound_prediction_block(
 def validate_bound_output(value: Any, label: str) -> dict[str, Any]:
     output = require_exact_keys(
         value,
-        {"binding", "predictions", "observation_predictions", "aggregated_predictions"},
+        {"schema_version", "binding", "predictions", "observation_predictions", "aggregated_predictions"},
         set(),
         label,
     )
+    version = output["schema_version"]
+    require(version == 2, f"{label} bound training output version {version}, expected 2")
     binding = validate_output_binding(output["binding"], f"{label}.binding")
     block_groups = (
         ("predictions", "prediction"),
@@ -338,6 +340,7 @@ def validate_bound_output(value: Any, label: str) -> dict[str, Any]:
         require(isinstance(blocks, list), f"{label}.{field} must be an array")
         block_count += len(blocks)
         for index, block in enumerate(blocks):
+            require(block.get("producer_port") == binding["port_name"], f"{label} producer_port mismatch")
             validate_bound_prediction_block(
                 block,
                 binding,

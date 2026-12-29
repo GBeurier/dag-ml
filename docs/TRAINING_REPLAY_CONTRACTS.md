@@ -78,10 +78,7 @@ fingerprint is computed.
 `training_replay_outcome.v3` makes `target_content_fingerprint` explicitly nullable in
 these **replay** identities. `PREDICT` and `EXPLAIN` on a fresh inference cohort must
 not fabricate a target hash merely because model training had labels. The feature-content
-and relation proofs remain mandatory. V1/V2 replay outcomes remain readable and require
-the historical target-bound identity; writers emit V3 only when at least one requested
-envelope is genuinely target-free. Calibration remains target-bound and therefore emits
-V2 replay evidence.
+and relation proofs remain mandatory. Both labeled and unlabeled replay use V3.
 
 ### Native PREDICT matrix content profile
 
@@ -121,7 +118,7 @@ and the strict WASM JSON numeric-token boundary.
 
 ## Outcome syntax and effects
 
-`training_replay_outcome.schema.json` requires the following groups:
+`training_replay_outcome.v3.schema.json` requires the following groups:
 
 | Group | Keywords | Required effect |
 |---|---|---|
@@ -133,7 +130,7 @@ and the strict WASM JSON numeric-token boundary.
 | Counts | `result_count`, `lineage_record_count`, four block counts, `controller_count` | Must equal the actual arrays, blocks and unique controllers. |
 | Result | `outputs`, `explanations`, `lineage` | Sorted, cross-linked, phase-valid portable results. |
 | Class probabilities | `classification_probabilities` | V3 only, present for a classifier whose controller returns them. Each block has the sample order of its prediction block in `outputs`, and the predicted label is one of its `class_labels`. |
-| Runtime policy | `prediction_cache_store` | `false` in public forward replay V1; replay does not persist a new training cache. |
+| Runtime policy | `prediction_cache_store` | `false` because replay does not persist a new training cache. |
 | Diagnostics | `warnings`, `diagnostics` | Sorted unique non-blank warnings and strict scalar portable diagnostics. |
 
 `PREDICT` requires at least one selected V2 bound output and forbids explanations.
@@ -170,35 +167,12 @@ port. The aggregation fingerprint is the fingerprint of the effective aggregatio
 policy, not merely a user spelling of it. `partition` is `final` and `fold_id` is null
 for public forward replay.
 
-### Port-explicit V2 family
+### Producer ports
 
-The port is required at every wire boundary that can carry a prediction or explanation:
-
-| V2 root | Port-bearing content | V1 migration behavior |
-|---|---|---|
-| `node_result.v2` | prediction, observation, aggregate and explanation blocks | Missing port is accepted only by the legacy single-prediction-port adapter. |
-| `bound_training_output.v2` | all prediction block families | Public replay always emits V2. |
-| aggregation task/result V2 | input/output blocks | V2 controller dispatch is explicit. |
-| process-adapter frame V2 | result-side `NodeResult` | Task payload remains `NodeTask` V1. |
-| prediction-cache payload set V2 | cached blocks | Uses `dag-ml-json-prediction-blocks-v2`. |
-| `score_set.v2` | each metric report | Uniqueness includes the port. |
-| `execution_bundle.v2` | V2 caches and scores | All other bundle constraints remain V1-equivalent. |
-| `execution_bundle.v3` | V2 caches and scores | Fitted states are base64, outside the signed content. |
-| `training_outcome.v2` | V2 outputs/cache/bundle/scores | Migration creates a new signed outcome identity. |
-
-V1 writers never emit `producer_port`. A V1 reader must reject a V2 document. A legacy
-ingress wrapper may infer a missing port only when the plan exposes exactly one output
-port of kind `prediction`; zero, multiple, unknown or non-prediction ports are errors.
-There is no portable-package V2 in D4.
-
-The V2 family is tested by dereferencing each schema and proving exact structural
-equality with V1 after removing only version/port deltas, V2 references and the cache
-marker. Cross-reader tests prove that every committed, non-empty positive V2 root is
-rejected by its V1 schema while retained V1 positives still validate. One historical
-schema-only exception is explicit: V1 `ScoreSet.schema_version` used `minimum: 1`, so an
-empty V2 score set passes that JSON Schema. The V1 Rust reader still rejects it through
-its exact version constant; version validators, not the permissive legacy schema, are
-the reader authority.
+Bound outputs, prediction caches and score sets use V2. Each prediction and
+explanation identifies its producer port. Execution bundles use V3 and carry
+fitted states in base64 or beside the JSON. Training outcomes and portable
+predictor packages use V2 and contain a V3 execution bundle.
 
 ### Score and cache identities
 
@@ -210,15 +184,11 @@ A V2 score report is unique by the complete coordinate:
 
 Two reports differing only by `producer_port` are valid siblings. Repeating the full
 coordinate is invalid. Selected scores cross-link to the selected variant's validation
-aggregate report. A standalone V2 score set may have no reports, preserving Rust V1
-semantics; a complete V2 training outcome must still contain the selected
+aggregate report. A standalone V2 score set may have no reports, while a complete V2 training outcome must contain the selected
 validation/aggregate coordinate.
 
 Prediction cache JSON fingerprints include `producer_port` immediately after
-`producer_node` in each canonical block preimage. Existing V1 cache bytes and outcomes
-are never rewritten in place. Migration changes the cache marker, content fingerprints,
-bundle fingerprint and outcome fingerprint and assigns a new outcome ID. Arrow buffer
-layout is unchanged.
+`producer_node` in each canonical block preimage.
 
 ## Classification semantics
 
@@ -306,7 +276,7 @@ the ecosystem implementation roadmap.
 | Canonical gate | Lane | Deliverables and exit criteria |
 |---|---|---|
 | D4.0 + D5a-C / B0 (this change) | Single contract owner | Freeze training `ReplayRequest` / `ReplayOutcome`, port-explicit schemas/migrations, deterministic fixtures, independent validators, exact pack and CI. No runtime claim. |
-| D5a-R | Port-provenance runtime | Add, normalize and propagate `producer_port` through blocks, scheduler, stores, OOF, aggregation, caches and parity while retaining the V1 mono-port reader. |
+| D5a-R | Port-provenance runtime | Add, normalize and propagate `producer_port` through blocks, scheduler, stores, OOF, aggregation, caches and parity. |
 | D5 | Binding/scoring runtime | Close `OutputBinding` end to end and score/select strictly by `(node, port)`, including the adversarial better-score sibling-port case. |
 | D4.1 | Attached core replay | Replace the replay summary with an attached real `ReplayOutcome`; implement `PREDICT`/`EXPLAIN`, current-cohort outputs and exact transitive row coverage across multi-source/missingness cases. |
 | D4.2 | Owning bindings | Expose attached replay through C ABI and PyO3/Python with ownership/detach, C conformance, public Python smoke and identical errors. |
@@ -332,7 +302,6 @@ APIs exist, because its graphical semantics depend on those final error and resu
 
 - public Rust, C, Python or WASM replay runtime claims before D4.1/D4.2;
 - `REFIT` replay or automatic fine-tuning mutation;
-- a V2 portable predictor package or `.n4a` package migration;
 - exact current-cohort row coverage in multi-source/missingness cases;
 - structured explanation attribution and unit/order guarantees;
 - changes to Arrow buffer layout.

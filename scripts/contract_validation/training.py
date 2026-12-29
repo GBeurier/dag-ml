@@ -6,7 +6,6 @@ import copy
 import hashlib
 import json
 import math
-from pathlib import Path
 from typing import Any
 
 from referencing import Registry
@@ -46,7 +45,6 @@ from .paths import (
     OUTPUT_BINDING_SCHEMA_ID,
     PARAMETER_PATCH_SCHEMA_ID,
     PREDICTION_LEVELS,
-    REPLAY_OUTCOME_SCHEMA_ID,
     TRAINING_OUTCOME_SCHEMA_ID,
 )
 from .plan import (
@@ -72,7 +70,6 @@ from .wire_encoding import (
     _normalize_execution_plan,
     _normalize_training_outcome,
     _serde_sha256,
-    replay_outcome_fingerprint,
     training_outcome_fingerprint,
 )
 
@@ -672,8 +669,9 @@ def validate_bundle_prediction_requirement(value: Any, label: str) -> dict[str, 
             "sample_ids",
             "prediction_width",
             "target_names",
+            "prediction_level",
         },
-        {"prediction_level", "unit_ids"},
+        {"unit_ids"},
         label,
     )
     for field in ("producer_node", "consumer_node"):
@@ -684,7 +682,7 @@ def validate_bundle_prediction_requirement(value: Any, label: str) -> dict[str, 
         requirement["partition"] == "validation",
         f"{label}.partition must be validation",
     )
-    level = requirement.get("prediction_level", "sample")
+    level = requirement["prediction_level"]
     require(level in PREDICTION_LEVELS, f"{label}.prediction_level is invalid")
     require(level != "observation", f"{label} cannot cache observation predictions")
     fold_ids = validate_ordered_unique_identifiers(
@@ -734,13 +732,13 @@ def validate_bundle_prediction_requirement(value: Any, label: str) -> dict[str, 
 def validate_prediction_cache_block_record(value: Any, label: str) -> dict[str, Any]:
     block = require_exact_keys(
         value,
-        {"prediction_id", "fold_id", "row_count", "sample_ids", "content_fingerprint"},
-        {"prediction_level", "unit_ids"},
+        {"prediction_id", "fold_id", "row_count", "sample_ids", "content_fingerprint", "prediction_level"},
+        {"unit_ids"},
         label,
     )
     require_optional_non_empty_string(block["prediction_id"], f"{label}.prediction_id")
     require_optional_identifier(block["fold_id"], f"{label}.fold_id")
-    level = block.get("prediction_level", "sample")
+    level = block["prediction_level"]
     require(level in PREDICTION_LEVELS, f"{label}.prediction_level is invalid")
     require(level != "observation", f"{label} cannot cache observation predictions")
     require_positive_int(block["row_count"], f"{label}.row_count")
@@ -783,6 +781,7 @@ def validate_bundle_prediction_cache_record(value: Any, label: str) -> dict[str,
         {
             "requirement_key",
             "cache_id",
+            "cache_namespace_fingerprints",
             "format",
             "partition",
             "fold_ids",
@@ -793,18 +792,19 @@ def validate_bundle_prediction_cache_record(value: Any, label: str) -> dict[str,
             "row_count",
             "content_fingerprint",
             "blocks",
+            "prediction_level",
         },
-        {"prediction_level", "unit_ids"},
+        {"unit_ids"},
         label,
     )
     for field in ("requirement_key", "cache_id"):
         require_non_empty_string(cache[field], f"{label}.{field}")
     require(
-        cache["format"] == "dag-ml-json-prediction-blocks-v1",
+        cache["format"] == "dag-ml-json-prediction-blocks-v2",
         f"{label}.format is unsupported",
     )
     require(cache["partition"] == "validation", f"{label}.partition must be validation")
-    level = cache.get("prediction_level", "sample")
+    level = cache["prediction_level"]
     require(level in PREDICTION_LEVELS, f"{label}.prediction_level is invalid")
     require(level != "observation", f"{label} cannot cache observation predictions")
     fold_ids = validate_ordered_unique_identifiers(
@@ -849,6 +849,11 @@ def validate_bundle_prediction_cache_record(value: Any, label: str) -> dict[str,
         validate_prediction_cache_block_record(block, f"{label}.blocks[{index}]")
         for index, block in enumerate(blocks)
     ]
+    namespaces = cache["cache_namespace_fingerprints"]
+    require(
+        isinstance(namespaces, list) and len(namespaces) == len(blocks),
+        f"{label} requires one cache namespace per block",
+    )
     require_positive_int(cache["block_count"], f"{label}.block_count")
     require(
         cache["block_count"] == len(blocks),
@@ -897,7 +902,7 @@ def validate_bundle_prediction_cache_record(value: Any, label: str) -> dict[str,
 def validate_cache_prediction_block(value: Any, label: str) -> dict[str, Any]:
     block = require_exact_keys(
         value,
-        {"producer_node", "partition", "fold_id", "sample_ids", "values"},
+        {"producer_node", "producer_port", "partition", "fold_id", "sample_ids", "values"},
         {"prediction_id", "target_names"},
         label,
     )
@@ -928,6 +933,7 @@ def validate_cache_prediction_block(value: Any, label: str) -> dict[str, Any]:
         {
             "prediction_id": block.get("prediction_id"),
             "producer_node": block["producer_node"],
+            "producer_port": block["producer_port"],
             "partition": block["partition"],
             "fold_id": block["fold_id"],
             "sample_ids": samples,
@@ -939,6 +945,7 @@ def validate_cache_prediction_block(value: Any, label: str) -> dict[str, Any]:
         "canonical": canonical,
         "fold_id": block["fold_id"],
         "producer_node": block["producer_node"],
+        "producer_port": block["producer_port"],
         "sample_ids": samples,
         "row_count": len(samples),
         "width": width,
@@ -949,7 +956,7 @@ def validate_cache_prediction_block(value: Any, label: str) -> dict[str, Any]:
 def validate_cache_aggregated_block(value: Any, label: str) -> dict[str, Any]:
     block = require_exact_keys(
         value,
-        {"producer_node", "partition", "fold_id", "level", "unit_ids", "values"},
+        {"producer_node", "producer_port", "partition", "fold_id", "level", "unit_ids", "values"},
         {"prediction_id", "target_names"},
         label,
     )
@@ -981,6 +988,7 @@ def validate_cache_aggregated_block(value: Any, label: str) -> dict[str, Any]:
         {
             "prediction_id": block.get("prediction_id"),
             "producer_node": block["producer_node"],
+            "producer_port": block["producer_port"],
             "partition": block["partition"],
             "fold_id": block["fold_id"],
             "level": level,
@@ -993,6 +1001,7 @@ def validate_cache_aggregated_block(value: Any, label: str) -> dict[str, Any]:
         "canonical": canonical,
         "fold_id": block["fold_id"],
         "producer_node": block["producer_node"],
+        "producer_port": block["producer_port"],
         "unit_ids": units,
         "row_count": len(units),
         "width": width,
@@ -1006,25 +1015,27 @@ def validate_prediction_cache_payload(value: Any, label: str) -> dict[str, Any]:
         {
             "requirement_key",
             "cache_id",
+            "cache_namespace_fingerprints",
             "format",
             "partition",
             "block_count",
             "row_count",
             "content_fingerprint",
+            "prediction_level",
         },
-        {"prediction_level", "blocks", "aggregated_blocks"},
+        {"blocks", "aggregated_blocks"},
         label,
     )
     for field in ("requirement_key", "cache_id"):
         require_non_empty_string(payload[field], f"{label}.{field}")
     require(
-        payload["format"] == "dag-ml-json-prediction-blocks-v1",
+        payload["format"] == "dag-ml-json-prediction-blocks-v2",
         f"{label}.format is unsupported",
     )
     require(
         payload["partition"] == "validation", f"{label}.partition must be validation"
     )
-    level = payload.get("prediction_level", "sample")
+    level = payload["prediction_level"]
     require(level in PREDICTION_LEVELS, f"{label}.prediction_level is invalid")
     require(level != "observation", f"{label} cannot cache observation predictions")
     blocks = payload.get("blocks", [])
@@ -1084,7 +1095,8 @@ def validate_portable_prediction_caches(
         value, {"bundle_id", "schema_version", "caches"}, set(), label
     )
     require_identifier(payload_set["bundle_id"], f"{label}.bundle_id")
-    require_version_one(payload_set["schema_version"], label)
+    version = payload_set.get("schema_version")
+    require(version == 2, f"{label} prediction cache payload set version {version}, expected 2")
     require(
         payload_set["bundle_id"] == bundle["bundle_id"], f"{label}.bundle_id mismatch"
     )
@@ -1149,6 +1161,7 @@ def validate_portable_prediction_caches(
         record = records_by_key[payload["requirement_key"]]
         for field in (
             "cache_id",
+            "cache_namespace_fingerprints",
             "format",
             "partition",
             "prediction_level",
@@ -1224,7 +1237,8 @@ def validate_execution_bundle_contract(
         "metadata",
     }
     bundle = require_exact_keys(value, required, set(), label)
-    require_version_one(bundle["schema_version"], label)
+    version = bundle.get("schema_version")
+    require(version == 3, f"{label} execution bundle version {version}, expected 3")
     require_identifier(bundle["bundle_id"], f"{label}.bundle_id")
     require(bundle["plan_id"] == plan["id"], f"{label}.plan_id does not match plan")
     for field in (
@@ -1634,7 +1648,8 @@ def validate_training_outcome(value: Any, label: str) -> dict[str, Any]:
         not contains_runtime_handle(outcome),
         f"{label} must not contain runtime handles",
     )
-    require_version_one(outcome["schema_version"], label)
+    version = outcome.get("schema_version")
+    require(version == 2, f"{label} training outcome version {version}, expected 2")
     for field in ("outcome_id", "run_id", "selected_variant_id"):
         require_identifier(outcome[field], f"{label}.{field}")
     require_sha256(
@@ -2058,148 +2073,11 @@ def validate_training_outcome(value: Any, label: str) -> dict[str, Any]:
     return outcome
 
 
-def validate_replay_outcome(value: Any, label: str) -> dict[str, Any]:
-    fields = {
-        "schema_version",
-        "outcome_id",
-        "run_id",
-        "bundle_id",
-        "plan_id",
-        "phase",
-        "result_count",
-        "lineage_record_count",
-        "prediction_block_count",
-        "aggregated_prediction_block_count",
-        "explanation_block_count",
-        "controller_count",
-        "prediction_cache_store",
-        "outputs",
-        "explanations",
-        "lineage",
-        "warnings",
-        "diagnostics",
-        "outcome_fingerprint",
-    }
-    outcome = require_exact_keys(value, fields, set(), label)
-    validate_strict_json_value(outcome, label)
-    require(
-        not contains_runtime_handle(outcome),
-        f"{label} must not contain runtime handles",
-    )
-    require_version_one(outcome["schema_version"], label)
-    for field in ("outcome_id", "run_id", "bundle_id"):
-        require_identifier(outcome[field], f"{label}.{field}")
-    require_non_empty_string(outcome["plan_id"], f"{label}.plan_id")
-    require(
-        outcome["phase"] in {"REFIT", "PREDICT", "EXPLAIN"}, f"{label}.phase invalid"
-    )
-    for field in (
-        "result_count",
-        "lineage_record_count",
-        "prediction_block_count",
-        "aggregated_prediction_block_count",
-        "explanation_block_count",
-        "controller_count",
-    ):
-        require_non_negative_int(outcome[field], f"{label}.{field}")
-    require(
-        isinstance(outcome["prediction_cache_store"], bool),
-        f"{label}.prediction_cache_store must be boolean",
-    )
-    outputs = outcome["outputs"]
-    require(isinstance(outputs, list), f"{label}.outputs must be an array")
-    validated_outputs = [
-        validate_bound_output(output, f"{label}.outputs[{index}]")
-        for index, output in enumerate(outputs)
-    ]
-    prediction_count = sum(
-        len(output["predictions"]) + len(output["observation_predictions"])
-        for output in validated_outputs
-    )
-    aggregated_count = sum(
-        len(output["aggregated_predictions"]) for output in validated_outputs
-    )
-    require(
-        outcome["prediction_block_count"] == prediction_count,
-        f"{label}.prediction_block_count does not match payload",
-    )
-    require(
-        outcome["aggregated_prediction_block_count"] == aggregated_count,
-        f"{label}.aggregated_prediction_block_count does not match payload",
-    )
-
-    explanations = outcome["explanations"]
-    require(isinstance(explanations, list), f"{label}.explanations must be an array")
-    for index, explanation in enumerate(explanations):
-        explanation_label = f"{label}.explanations[{index}]"
-        explanation = require_exact_keys(
-            explanation,
-            {"producer_node", "method", "payload"},
-            {"target_name"},
-            explanation_label,
-        )
-        require_identifier(
-            explanation["producer_node"], f"{explanation_label}.producer_node"
-        )
-        require_non_empty_string(explanation["method"], f"{explanation_label}.method")
-        if "target_name" in explanation:
-            require_non_empty_string(
-                explanation["target_name"], f"{explanation_label}.target_name"
-            )
-        validate_strict_json_value(
-            explanation["payload"], f"{explanation_label}.payload"
-        )
-    require(
-        outcome["explanation_block_count"] == len(explanations),
-        f"{label}.explanation_block_count does not match payload",
-    )
-    if outcome["phase"] == "PREDICT":
-        require(not explanations, f"{label} PREDICT cannot emit explanations")
-    if outcome["phase"] == "EXPLAIN":
-        require(bool(explanations), f"{label} EXPLAIN must emit explanations")
-
-    lineage = outcome["lineage"]
-    require(isinstance(lineage, list), f"{label}.lineage must be an array")
-    lineage_records = [
-        validate_portable_lineage_record(
-            record,
-            f"{label}.lineage[{index}]",
-            run_id=outcome["run_id"],
-            allowed_phases={outcome["phase"]},
-        )
-        for index, record in enumerate(lineage)
-    ]
-    require(
-        outcome["lineage_record_count"] == len(lineage_records),
-        f"{label}.lineage_record_count does not match payload",
-    )
-    require(
-        outcome["result_count"] == len(lineage_records),
-        f"{label}.result_count does not match replay results",
-    )
-    producer_nodes = {output["binding"]["node_id"] for output in validated_outputs} | {
-        explanation["producer_node"] for explanation in explanations
-    }
-    lineage_nodes = {record["node_id"] for record in lineage_records}
-    require(producer_nodes <= lineage_nodes, f"{label} emitted payload lacks lineage")
-    validate_ordered_unique_strings(
-        outcome["warnings"], f"{label}.warnings", require_non_empty=False
-    )
-    validate_metadata_object(outcome["diagnostics"], f"{label}.diagnostics")
-    require_sha256(outcome["outcome_fingerprint"], f"{label}.outcome_fingerprint")
-    require(
-        outcome["outcome_fingerprint"] == replay_outcome_fingerprint(outcome),
-        f"{label}.outcome_fingerprint does not match TCV1 outcome content",
-    )
-    return outcome
-
-
 def validate_estimator_contract_fixtures(
     parameter_patch: Any,
     output_binding: Any,
     training_refit: Any,
     training_no_refit: Any,
-    replay_outcomes: list[tuple[Path, Any]],
     conformal_fixture: Any,
     label: str,
 ) -> None:
@@ -2239,37 +2117,18 @@ def validate_estimator_contract_fixtures(
         and bool(refit["execution_bundle"]["prediction_caches"]),
         f"{label} refit fixture must exercise a positive portable OOF cache",
     )
-    require(
-        no_refit["portable_prediction_caches"] == refit["portable_prediction_caches"]
-        and no_refit["execution_bundle"]["prediction_requirements"]
-        == refit["execution_bundle"]["prediction_requirements"]
-        and no_refit["execution_bundle"]["prediction_caches"]
-        == refit["execution_bundle"]["prediction_caches"],
-        f"{label} no-refit fixture must preserve the complete portable OOF cache",
-    )
+    # The two runs bind different training data identities in their namespaces.
+    def cache_content(outcome):
+        return [
+            {key: value for key, value in cache.items() if key != "cache_namespace_fingerprints"}
+            for cache in outcome["portable_prediction_caches"]["caches"]
+        ]
 
-    replay_by_name: dict[str, dict[str, Any]] = {}
-    for fixture_path, replay_value in replay_outcomes:
-        replay_by_name[fixture_path.name] = validate_replay_outcome(
-            replay_value, f"{label}.{fixture_path.name}"
-        )
-        for output_index, output in enumerate(
-            replay_by_name[fixture_path.name]["outputs"]
-        ):
-            validate_output_binding_against_plan(
-                output["binding"],
-                refit["effective_plan"],
-                f"{label}.{fixture_path.name}.outputs[{output_index}].binding",
-            )
     require(
-        replay_by_name["replay_outcome_predict.v1.json"]["outputs"][0]["binding"]
-        == output_binding,
-        f"{label} prediction replay OutputBinding drifted",
-    )
-    require(
-        replay_by_name["replay_outcome_explain.v1.json"]["outputs"][0]["binding"]
-        == output_binding,
-        f"{label} explanation replay OutputBinding drifted",
+        cache_content(no_refit) == cache_content(refit)
+        and no_refit["execution_bundle"]["prediction_requirements"]
+        == refit["execution_bundle"]["prediction_requirements"],
+        f"{label} no-refit fixture must preserve the complete portable OOF cache",
     )
 
     conformal = conformal_fixture["calibration_artifact"]
@@ -2502,24 +2361,11 @@ def validate_estimator_contract_fixtures(
         "do not exactly match selected variant overrides",
         f"{label}.incomplete_selected_patches",
     )
-    bad_width = copy.deepcopy(replay_by_name["replay_outcome_predict.v1.json"])
-    bad_width["outputs"][0]["predictions"][0]["values"][0].append(9.0)
-    expect_contract_error(
-        lambda: validate_replay_outcome(bad_width, f"{label}.bad_prediction_width"),
-        "width does not match OutputBinding",
-        f"{label}.bad_prediction_width",
-    )
-    bad_count = copy.deepcopy(replay_by_name["replay_outcome_predict.v1.json"])
-    bad_count["prediction_block_count"] = 2
-    expect_contract_error(
-        lambda: validate_replay_outcome(bad_count, f"{label}.bad_prediction_count"),
-        "prediction_block_count does not match payload",
-        f"{label}.bad_prediction_count",
-    )
-
     ghost_port = copy.deepcopy(refit)
     ghost_binding = ghost_port["outputs"][0]["binding"]
     ghost_binding["port_name"] = "ghost_port"
+    for block in ghost_port["outputs"][0]["predictions"] + ghost_port["outputs"][0]["aggregated_predictions"]:
+        block["producer_port"] = "ghost_port"
     ghost_binding["binding_fingerprint"] = output_binding_fingerprint(ghost_binding)
     ghost_port["outcome_fingerprint"] = training_outcome_fingerprint(ghost_port)
     expect_contract_error(
@@ -2674,7 +2520,6 @@ def validate_estimator_draft_2020_contracts(
     output_binding: Any,
     training_refit: Any,
     training_no_refit: Any,
-    replay_outcomes: list[tuple[Path, Any]],
     conformal_fixture: Any,
     label: str,
 ) -> None:
@@ -2689,9 +2534,6 @@ def validate_estimator_draft_2020_contracts(
             "conformal_calibration_artifact",
         ),
     ]
-    instances.extend(
-        (REPLAY_OUTCOME_SCHEMA_ID, value, path.name) for path, value in replay_outcomes
-    )
     for schema_id, instance, instance_label in instances:
         require(schema_id in schemas, f"{label} registry is missing `{schema_id}`")
         validate_draft_2020_instance(

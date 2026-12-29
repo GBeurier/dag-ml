@@ -64,6 +64,8 @@ def validate_score_set_fixture(value: Any, label: str) -> None:
     require(isinstance(value, dict), f"{label} score-set fixture must be an object")
     for field in ("schema_version", "plan_id", "reports"):
         require(field in value, f"{label} score-set fixture missing `{field}`")
+    version = value.get("schema_version")
+    require(version == 2, f"{label} score set version {version}, expected 2")
     reports = value.get("reports")
     require(
         isinstance(reports, list) and bool(reports),
@@ -73,6 +75,7 @@ def validate_score_set_fixture(value: Any, label: str) -> None:
         require(isinstance(report, dict), f"{label} score-set report must be an object")
         for field in (
             "producer_node",
+            "producer_port",
             "partition",
             "level",
             "row_count",

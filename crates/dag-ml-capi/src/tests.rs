@@ -4766,7 +4766,7 @@ fn executes_vtable_refit_replay_with_prediction_cache_over_abi() {
 
 #[test]
 fn invalid_bundle_returns_error_string() {
-    let invalid = br#"{"bundle_id":"bundle:bad"}"#;
+    let invalid = br#"{"bundle_id":"bundle:bad","schema_version":3}"#;
     let mut error = DagMlString::default();
 
     let status = unsafe {

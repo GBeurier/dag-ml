@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "request_id": "replay:request.predict",
-  "source_outcome_fingerprint": "10254ebde3bb66c4e70b12e4e0e347268c943b8fb59c768d302735669b78814b",
+  "source_outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
   "phase": "PREDICT",
   "data_envelope_keys": [
     "branch:b0.model:ridge.x",
@@ -11,5 +11,5 @@
   "output_binding_ids": [
     "output:meta.final"
   ],
-  "request_fingerprint": "fbf4ff2a57e7f47d7d051a87728001e905ee65e19e28cfa1ffdef591cd771ef3"
+  "request_fingerprint": "5d58c7d0984daa9ac722ef6e724172aab34ce04d3d96dc6578a251823eb52b72"
 }

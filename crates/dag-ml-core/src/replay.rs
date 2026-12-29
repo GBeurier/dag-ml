@@ -39,16 +39,13 @@ use crate::training_runtime::{
 mod open_predictor;
 pub use open_predictor::{OpenPredictor, PredictorAnswer, PredictorBatch};
 
+pub const PORTABLE_REFIT_REPLAY_OUTCOME_SCHEMA_VERSION: u32 = 3;
 pub const TRAINING_REPLAY_REQUEST_SCHEMA_VERSION: u32 = 1;
 /// V3 permits target-free external data identities for PREDICT/EXPLAIN while
 /// retaining typed conformal-interval closure. Calibration evidence remains
 /// target-bound, but a fresh unlabeled cohort must not invent a target
 /// fingerprint merely to receive intervals derived from that calibration.
 pub const TRAINING_REPLAY_OUTCOME_SCHEMA_VERSION: u32 = 3;
-pub const LEGACY_TRAINING_REPLAY_OUTCOME_SCHEMA_VERSION: u32 = 1;
-pub const CONFORMAL_TRAINING_REPLAY_OUTCOME_SCHEMA_VERSION: u32 = 2;
-pub const MIN_READABLE_TRAINING_REPLAY_OUTCOME_SCHEMA_VERSION: u32 = 1;
-
 /// Strictly decode the complete, current native HPO resume state.
 ///
 /// The resume state has no legacy migration branch: the scheduler-owned
@@ -212,9 +209,11 @@ impl PortableRefitReplayOutcomeV3 {
         package: &PortableRefitPackageV3,
         request: &TrainingReplayRequest,
     ) -> Result<()> {
-        if self.schema_version != 3 {
-            return contract_error(
-                "portable refit replay outcome V3 has unsupported schema_version".to_string(),
+        if self.schema_version != PORTABLE_REFIT_REPLAY_OUTCOME_SCHEMA_VERSION {
+            return unsupported_version(
+                "portable refit replay outcome",
+                self.schema_version,
+                PORTABLE_REFIT_REPLAY_OUTCOME_SCHEMA_VERSION,
             );
         }
         package.validate()?;
@@ -550,18 +549,26 @@ impl ReplayDataIdentity {
 
 impl TrainingReplayOutcome {
     pub fn from_json(json: &str) -> Result<Self> {
-        let raw_fingerprint = strict_tcv1_fingerprint_without(
-            json,
-            "outcome_fingerprint",
+        let invalid = |error| {
+            DagMlError::RuntimeValidation(format!(
+                "training replay outcome is outside strict TCV1: {error}"
+            ))
+        };
+        let typed = parse_typed_json(json).map_err(invalid)?;
+        typed.require_version(
             "training replay outcome",
+            TRAINING_REPLAY_OUTCOME_SCHEMA_VERSION,
         )?;
+        let raw_fingerprint = typed
+            .fingerprint_without("outcome_fingerprint")
+            .map_err(invalid)?;
         let outcome: Self = serde_json::from_str(json)?;
         if outcome.outcome_fingerprint != raw_fingerprint {
             return contract_error(
                 "training replay outcome fingerprint does not match original TCV1 JSON",
             );
         }
-        outcome.validate()?;
+        outcome.validate_content()?;
         Ok(outcome)
     }
 
@@ -570,15 +577,17 @@ impl TrainingReplayOutcome {
     }
 
     pub fn validate(&self) -> Result<()> {
-        if self.schema_version < MIN_READABLE_TRAINING_REPLAY_OUTCOME_SCHEMA_VERSION
-            || self.schema_version > TRAINING_REPLAY_OUTCOME_SCHEMA_VERSION
-        {
+        if self.schema_version != TRAINING_REPLAY_OUTCOME_SCHEMA_VERSION {
             return unsupported_version(
                 "training replay outcome",
                 self.schema_version,
                 TRAINING_REPLAY_OUTCOME_SCHEMA_VERSION,
             );
         }
+        self.validate_content()
+    }
+
+    fn validate_content(&self) -> Result<()> {
         validate_identifier("training replay outcome_id", &self.outcome_id)?;
         validate_identifier("training replay request_id", &self.replay_request_id)?;
         validate_sha256("training replay request", &self.replay_request_fingerprint)?;
@@ -587,16 +596,6 @@ impl TrainingReplayOutcome {
         self.source_training_outcome.validate()?;
         for identity in &self.input_data_identities {
             identity.validate()?;
-        }
-        if self.schema_version < TRAINING_REPLAY_OUTCOME_SCHEMA_VERSION
-            && self
-                .input_data_identities
-                .iter()
-                .any(|identity| identity.target_content_fingerprint.is_none())
-        {
-            return contract_error(
-                "training replay outcome V1/V2 requires target-bound input identities; migrate target-free PREDICT/EXPLAIN evidence to V3",
-            );
         }
         validate_sorted_unique_keys(
             "training replay input_data_identities",
@@ -611,26 +610,8 @@ impl TrainingReplayOutcome {
         validate_sorted_unique_text("training replay warnings", &self.warnings, false)?;
         validate_diagnostics(&self.diagnostics)?;
         validate_output_order_and_version(&self.outputs)?;
-        if self.schema_version == LEGACY_TRAINING_REPLAY_OUTCOME_SCHEMA_VERSION
-            && (!self.conformal_intervals.is_empty()
-                || self
-                    .source_training_outcome
-                    .pre_conformal_outcome_fingerprint
-                    .is_some())
-        {
-            return contract_error(
-                "training replay outcome V1 cannot carry conformal state; migrate to V2 or V3",
-            );
-        }
         for output in &self.outputs {
             validate_replay_bound_output_blocks(output)?;
-        }
-        if self.schema_version < TRAINING_REPLAY_OUTCOME_SCHEMA_VERSION
-            && !self.classification_probabilities.is_empty()
-        {
-            return contract_error(
-                "training replay outcome V1/V2 cannot carry class probabilities; migrate to V3",
-            );
         }
         validate_replay_probabilities(&self.outputs, &self.classification_probabilities)?;
         for interval in &self.conformal_intervals {
@@ -1541,7 +1522,7 @@ pub fn execute_attached_training_replay(
     lineage.sort_by(|left, right| left.record_id.cmp(&right.record_id));
 
     let outcome = TrainingReplayOutcome {
-        schema_version: replay_outcome_schema_version(&input_data_identities),
+        schema_version: TRAINING_REPLAY_OUTCOME_SCHEMA_VERSION,
         outcome_id: input.outcome_id,
         run_id: input.run_id,
         source_training_outcome: input.source.to_reference()?,
@@ -1963,7 +1944,7 @@ pub fn execute_loaded_portable_refit_replay_v3(
     }
     lineage.sort_by(|left, right| left.record_id.cmp(&right.record_id));
     let mut outcome = PortableRefitReplayOutcomeV3 {
-        schema_version: 3,
+        schema_version: PORTABLE_REFIT_REPLAY_OUTCOME_SCHEMA_VERSION,
         outcome_id: input.outcome_id,
         run_id: input.run_id,
         source_package_fingerprint: input.package.package_fingerprint.clone(),
@@ -2392,10 +2373,6 @@ fn replay_input_data_identities(
         .collect()
 }
 
-fn replay_outcome_schema_version(_identities: &[ReplayDataIdentity]) -> u32 {
-    TRAINING_REPLAY_OUTCOME_SCHEMA_VERSION
-}
-
 fn replay_plan_and_bundle_for_current_cohort(
     plan: &ExecutionPlan,
     bundle: &ExecutionBundle,
@@ -2523,7 +2500,7 @@ fn bind_attached_replay_outputs(
             })?;
         let binding = source_output.binding.clone();
         let mut output = BoundTrainingOutput {
-            schema_version: Some(BOUND_TRAINING_OUTPUT_SCHEMA_VERSION),
+            schema_version: BOUND_TRAINING_OUTPUT_SCHEMA_VERSION,
             binding: binding.clone(),
             predictions: Vec::new(),
             observation_predictions: Vec::new(),
@@ -2625,7 +2602,7 @@ fn bind_replay_outputs(
             })?
             .clone();
         let mut output = BoundTrainingOutput {
-            schema_version: Some(BOUND_TRAINING_OUTPUT_SCHEMA_VERSION),
+            schema_version: BOUND_TRAINING_OUTPUT_SCHEMA_VERSION,
             binding: binding.clone(),
             predictions: Vec::new(),
             observation_predictions: Vec::new(),
@@ -2914,19 +2891,7 @@ fn bind_attached_replay_explanations<'a>(
 fn validate_output_order_and_version(outputs: &[BoundTrainingOutput]) -> Result<()> {
     let mut previous: Option<&str> = None;
     for output in outputs {
-        match output.schema_version {
-            Some(BOUND_TRAINING_OUTPUT_SCHEMA_VERSION) => {}
-            Some(version) => {
-                return contract_error(format!(
-                    "training replay output schema_version {version} is unsupported; current {BOUND_TRAINING_OUTPUT_SCHEMA_VERSION}"
-                ));
-            }
-            None => {
-                return contract_error(
-                    "training replay output requires bound_training_output schema_version",
-                );
-            }
-        }
+        output.validate_version()?;
         let binding_id = output.binding.binding_id.as_str();
         if previous.is_some_and(|previous| previous >= binding_id) {
             return contract_error("training replay outputs must be strictly sorted by binding_id");
@@ -3345,18 +3310,6 @@ mod replay_identity_tests {
         let error = identity.validate().unwrap_err().to_string();
         assert!(error.contains("target content"), "{error}");
     }
-
-    #[test]
-    fn replay_schema_version_is_v3_for_target_bound_and_target_free_cohorts() {
-        assert_eq!(
-            replay_outcome_schema_version(&[replay_identity(None)]),
-            TRAINING_REPLAY_OUTCOME_SCHEMA_VERSION
-        );
-        assert_eq!(
-            replay_outcome_schema_version(&[replay_identity(Some(&"5".repeat(64)))]),
-            TRAINING_REPLAY_OUTCOME_SCHEMA_VERSION
-        );
-    }
 }
 
 #[cfg(test)]
@@ -3498,7 +3451,6 @@ mod tests {
         let mut outcome =
             TrainingReplayOutcome::from_json(&fixture("training_replay_outcome_predict.v1.json"))
                 .unwrap();
-        outcome.schema_version = TRAINING_REPLAY_OUTCOME_SCHEMA_VERSION;
         for identity in &mut outcome.input_data_identities {
             identity.target_content_fingerprint = None;
             identity.identity_fingerprint = identity.compute_fingerprint().unwrap();
@@ -3506,10 +3458,13 @@ mod tests {
         outcome.outcome_fingerprint = outcome.compute_fingerprint().unwrap();
         outcome.validate().unwrap();
 
-        outcome.schema_version = CONFORMAL_TRAINING_REPLAY_OUTCOME_SCHEMA_VERSION;
+        outcome.schema_version = 2;
         outcome.outcome_fingerprint = outcome.compute_fingerprint().unwrap();
         let error = outcome.validate().unwrap_err().to_string();
-        assert!(error.contains("V1/V2 requires target-bound"), "{error}");
+        assert!(
+            error.contains("training replay outcome uses unsupported schema_version 2, expected 3"),
+            "{error}"
+        );
     }
 }
 

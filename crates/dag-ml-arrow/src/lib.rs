@@ -57,7 +57,6 @@ use sha2::{Digest, Sha256};
 /// row layout or metadata key set changes in a way readers must
 /// reject as unsupported.
 pub const CODEC_VERSION: &str = "v2";
-pub const LEGACY_CODEC_VERSION: &str = "v1";
 const BLOCK_KIND_SAMPLE: &str = "sample";
 const BLOCK_KIND_AGGREGATED: &str = "aggregated";
 
@@ -132,7 +131,7 @@ impl ArrowPredictionCacheManifest {
     pub fn validate_against_bundle(&self, bundle: &ExecutionBundle) -> Result<()> {
         if self.schema_version != ARROW_PREDICTION_CACHE_STORE_SCHEMA_VERSION {
             return Err(DagMlError::RuntimeValidation(format!(
-                "Arrow prediction cache manifest uses unsupported schema_version {}",
+                "Arrow prediction cache manifest uses unsupported schema_version {}, expected {ARROW_PREDICTION_CACHE_STORE_SCHEMA_VERSION}",
                 self.schema_version
             )));
         }
@@ -296,7 +295,7 @@ impl ArrowPredictionCacheStore {
         }
         let payloads = BundlePredictionCachePayloadSet {
             bundle_id: bundle.bundle_id.clone(),
-            schema_version: bundle.schema_version,
+            schema_version: dag_ml_core::PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION,
             caches: payloads_by_requirement.into_values().collect(),
         };
         let inner = ColumnarPredictionCacheStore::from_payloads(bundle, payloads)?;
@@ -588,9 +587,9 @@ pub fn predictions_from_arrow_ipc(bytes: &[u8]) -> Result<BundlePredictionCacheP
     let metadata = schema.metadata.clone();
 
     let format = parse_metadata(&metadata, METADATA_KEY_FORMAT)?;
-    if !matches!(format.as_str(), LEGACY_CODEC_VERSION | CODEC_VERSION) {
+    if format != CODEC_VERSION {
         return Err(DagMlError::RuntimeValidation(format!(
-            "Arrow prediction cache uses codec version `{format}`, expected `{LEGACY_CODEC_VERSION}` or `{CODEC_VERSION}`"
+            "Arrow prediction cache uses codec version `{format}`, expected `{CODEC_VERSION}`"
         )));
     }
     let requirement_key = parse_metadata(&metadata, METADATA_KEY_REQUIREMENT_KEY)?;
@@ -600,20 +599,8 @@ pub fn predictions_from_arrow_ipc(bytes: &[u8]) -> Result<BundlePredictionCacheP
     let content_fingerprint = parse_metadata(&metadata, METADATA_KEY_CONTENT_FINGERPRINT)?;
     let block_count = parse_usize_metadata(&metadata, METADATA_KEY_BLOCK_COUNT)?;
     let row_count = parse_usize_metadata(&metadata, METADATA_KEY_ROW_COUNT)?;
-    // This key was added after the initial v1 Arrow IPC payload. Its absence
-    // is the historical empty namespace list, so old cache members remain
-    // readable while new D10-enriched payloads round-trip losslessly.
-    let cache_namespace_fingerprints = metadata
-        .get(METADATA_KEY_CACHE_NAMESPACE_FINGERPRINTS)
-        .map(|raw| {
-            serde_json::from_str(raw).map_err(|error| {
-                DagMlError::RuntimeValidation(format!(
-                    "Arrow prediction cache metadata `{METADATA_KEY_CACHE_NAMESPACE_FINGERPRINTS}` is not valid JSON: {error}"
-                ))
-            })
-        })
-        .transpose()?
-        .unwrap_or_default();
+    let cache_namespace_fingerprints =
+        parse_metadata_json(&metadata, METADATA_KEY_CACHE_NAMESPACE_FINGERPRINTS)?;
 
     let mut blocks: Vec<PredictionBlock> = Vec::new();
     let mut aggregated_blocks: Vec<AggregatedPredictionBlock> = Vec::new();
@@ -804,30 +791,6 @@ mod tests {
     }
 
     #[test]
-    fn arrow_ipc_reads_legacy_v1_without_cache_namespace_fingerprints() {
-        let payload = sample_payload();
-        let mut expected = payload.clone();
-        expected.cache_namespace_fingerprints.clear();
-        let mut schema = cache_schema(&payload).expect("schema");
-        let mut legacy_metadata = schema.metadata.clone();
-        legacy_metadata.insert(
-            METADATA_KEY_FORMAT.to_string(),
-            LEGACY_CODEC_VERSION.to_string(),
-        );
-        legacy_metadata.remove(METADATA_KEY_CACHE_NAMESPACE_FINGERPRINTS);
-        schema = Schema::new_with_metadata(schema.fields.clone(), legacy_metadata);
-        let batch = build_record_batch(&payload, schema.clone()).expect("batch");
-        let mut buffer = Vec::new();
-        {
-            let mut writer = StreamWriter::try_new(&mut buffer, &schema).expect("writer");
-            writer.write(&batch).expect("write batch");
-            writer.finish().expect("finish stream");
-        }
-        let decoded = predictions_from_arrow_ipc(&buffer).expect("decode legacy v1");
-        assert_eq!(decoded, expected);
-    }
-
-    #[test]
     fn arrow_ipc_rejects_unknown_codec_version() {
         // Construct an Arrow IPC stream directly with an unsupported
         // codec version (instead of fragile byte-scanning the
@@ -837,7 +800,7 @@ mod tests {
         let payload = aggregated_payload();
         let mut schema = cache_schema(&payload).expect("schema");
         let mut bad_metadata = schema.metadata.clone();
-        bad_metadata.insert(METADATA_KEY_FORMAT.to_string(), "v9".to_string());
+        bad_metadata.insert(METADATA_KEY_FORMAT.to_string(), "v1".to_string());
         schema = Schema::new_with_metadata(schema.fields.clone(), bad_metadata);
         let batch = build_record_batch(&payload, schema.clone()).expect("batch");
         let mut buffer: Vec<u8> = Vec::new();
@@ -850,7 +813,9 @@ mod tests {
         match err {
             DagMlError::RuntimeValidation(message) => {
                 assert!(
-                    message.contains("codec version") && message.contains("v9"),
+                    message.contains("codec version")
+                        && message.contains("v1")
+                        && message.contains("v2"),
                     "unexpected: {message}"
                 );
             }

@@ -10,10 +10,10 @@
         "block_id": "decision:external.application.v1",
         "policy_id": "policy:application.review.v1",
         "policy_fingerprint": "0f7ce0c907a6e02f3bc4fc38696bbb11126d323df33c7d011e2fe743cca215c6",
-        "predictor_binding_fingerprint": "bb73f1c18f17a6eaa522e121509914a85b7cc532f0ddec19c18b5fe1e6d62fb3",
+        "predictor_binding_fingerprint": "d48c6963725dc6ae5be33d2212e7c1391167289174ec334d4a640d5012f7b7b0",
         "cohort_manifest_fingerprint": "b989daea51c25e88125c1bdb32bd6465fb5098e0e7434d0e2dbcd1251114f4b8",
         "conformal_block_fingerprint": "7377481c07b9feffe1f77fea11a4253684f456cedb8c7b126d4480326b9abf67",
-        "domain_assessment_fingerprint": "345752aff8f1eb15612c8dea77841e32fda9b65d80cf395f18795cdd49aa3771",
+        "domain_assessment_fingerprint": "2dafa86016a04d65caa3bce476f4698759a7ca3f8fd073552f99451394ba1e00",
         "thresholds": [
           {
             "name": "allowed_actions",
@@ -52,7 +52,7 @@
             ]
           }
         ],
-        "block_fingerprint": "d478ecdf6afb09a8703fb1184b3c1419843601d20a1d965dfc7f999610561017"
+        "block_fingerprint": "9a35c516b19bc04572a9618d15cd30f6d840e981433c0afea862961d87149b7f"
       }
     }
   ],

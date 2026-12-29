@@ -66,6 +66,29 @@ pub enum TypedCanonicalValue {
 }
 
 impl TypedCanonicalValue {
+    /// Report a version mismatch before decoding fields specific to the current record.
+    pub(crate) fn require_version(&self, label: &str, expected: u32) -> DagMlResult<()> {
+        let Self::Object(fields) = self else {
+            return Err(DagMlError::RuntimeValidation(format!(
+                "{label} must be an object"
+            )));
+        };
+        let Some((_, Self::Integer(actual))) =
+            fields.iter().find(|(key, _)| key == "schema_version")
+        else {
+            return Err(DagMlError::RuntimeValidation(format!(
+                "{label} requires an integer schema_version"
+            )));
+        };
+        if *actual != CanonicalInteger::Unsigned(expected.into()) {
+            return Err(DagMlError::RuntimeValidation(format!(
+                "{label} uses unsupported schema_version {}, expected {expected}",
+                actual.decimal()
+            )));
+        }
+        Ok(())
+    }
+
     /// Return the lowercase SHA-256 fingerprint of this value's TCV1 preimage.
     pub fn fingerprint(&self) -> Result<String, Tcv1Error> {
         tcv1_sha256(self)
@@ -796,7 +819,7 @@ where
     check_container_shapes(&typed, serde_json::from_value(raw)?, label, shape_error)
 }
 
-fn check_container_shapes<T, F>(
+pub(crate) fn check_container_shapes<T, F>(
     raw: &TypedCanonicalValue,
     value: T,
     label: &str,

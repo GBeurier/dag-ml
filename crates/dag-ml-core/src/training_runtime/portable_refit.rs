@@ -47,19 +47,12 @@ impl PortableRefitExecutionBundleV3 {
         recipe: &PortableRefitRecipe,
         effective_plan: &ExecutionPlan,
     ) -> Result<()> {
-        let readable = MIN_READABLE_PORTABLE_REFIT_EXECUTION_BUNDLE_V3_SCHEMA_VERSION
-            ..=PORTABLE_REFIT_EXECUTION_BUNDLE_V3_SCHEMA_VERSION;
-        if !readable.contains(&self.schema_version) {
+        if self.schema_version != PORTABLE_REFIT_EXECUTION_BUNDLE_V3_SCHEMA_VERSION {
             return contract_error(format!(
-                "portable refit execution bundle V3 has unsupported schema_version {}; expected {}",
+                "portable refit execution bundle uses unsupported schema_version {}, expected {}",
                 self.schema_version, PORTABLE_REFIT_EXECUTION_BUNDLE_V3_SCHEMA_VERSION
             ));
         }
-        crate::state_bytes::check_form(
-            &self.raw_artifact_payloads,
-            self.schema_version < PORTABLE_REFIT_EXECUTION_BUNDLE_V3_SCHEMA_VERSION,
-            "portable refit execution bundle V3",
-        )?;
         BundleId::new(self.bundle_id.as_str().to_string()).map_err(|error| {
             DagMlError::RuntimeValidation(format!(
                 "portable refit execution bundle id is not portable: {error}"
@@ -207,9 +200,7 @@ impl PortableRefitExecutionBundleV3 {
             Vec::new(),
             Vec::new(),
         )?;
-        let states = self.raw_artifact_payloads.iter();
-        let states = states.map(|(id, state)| (id.clone(), state.in_base64()));
-        bundle.raw_artifact_payloads = states.collect();
+        bundle.raw_artifact_payloads = self.raw_artifact_payloads.clone();
         // Validate the concrete runtime projection against the V3 plan.  This
         // is an execution-only conversion; it cannot serialize the result.
         bundle.validate_against_plan(effective_plan)?;
@@ -250,7 +241,7 @@ impl PortableRefitOutcomeV3 {
     pub fn validate(&self) -> Result<()> {
         if self.schema_version != PORTABLE_REFIT_OUTCOME_V3_SCHEMA_VERSION {
             return contract_error(format!(
-                "portable refit outcome V3 has unsupported schema_version {}; expected {}",
+                "portable refit outcome uses unsupported schema_version {}, expected {}",
                 self.schema_version, PORTABLE_REFIT_OUTCOME_V3_SCHEMA_VERSION
             ));
         }
@@ -471,7 +462,7 @@ impl PortableRefitPackageV3 {
     pub fn validate(&self) -> Result<()> {
         if self.schema_version != PORTABLE_REFIT_PACKAGE_V3_SCHEMA_VERSION {
             return contract_error(format!(
-                "portable refit package V3 has unsupported schema_version {}; expected {}",
+                "portable refit package uses unsupported schema_version {}, expected {}",
                 self.schema_version, PORTABLE_REFIT_PACKAGE_V3_SCHEMA_VERSION
             ));
         }
@@ -519,11 +510,6 @@ pub fn build_portable_refit_package_v3(
     input
         .recipe
         .validate_against_source_package(input.source_package)?;
-    if input.source_package.schema_version != PORTABLE_PREDICTOR_PACKAGE_SCHEMA_VERSION {
-        return contract_error(
-            "portable refit package V3 requires an exact Package V2 parent".to_string(),
-        );
-    }
     input
         .execution
         .provenance

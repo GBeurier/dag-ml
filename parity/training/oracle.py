@@ -1542,6 +1542,7 @@ def _norm_prediction_block(source: Any) -> dict:
         [
             {"name": "prediction_id", "default": lambda: None},
             {"name": "producer_node"},
+            {"name": "producer_port"},
             {"name": "partition"},
             {"name": "fold_id"},
             {"name": "sample_ids", "transform": _L},
@@ -1557,6 +1558,7 @@ def _norm_observation_prediction_block(source: Any) -> dict:
         [
             {"name": "prediction_id", "default": lambda: None},
             {"name": "producer_node"},
+            {"name": "producer_port"},
             {"name": "partition"},
             {"name": "fold_id"},
             {"name": "observation_ids", "transform": _L},
@@ -1578,6 +1580,7 @@ def _norm_aggregated_prediction_block(source: Any) -> dict:
         [
             {"name": "prediction_id", "default": lambda: None},
             {"name": "producer_node"},
+            {"name": "producer_port"},
             {"name": "partition"},
             {"name": "fold_id"},
             {"name": "level"},
@@ -1595,6 +1598,7 @@ def _norm_bound_training_output(source: Any) -> dict:
     return _S(
         source,
         [
+            {"name": "schema_version"},
             {"name": "binding", "transform": _norm_output_binding},
             {
                 "name": "predictions",
@@ -1659,6 +1663,7 @@ def _norm_regression_metric_report(source: Any) -> dict:
         [
             {"name": "prediction_id", "default": lambda: None},
             {"name": "producer_node"},
+            {"name": "producer_port"},
             {"name": "variant_id", "skip": _skip_none},
             {"name": "variant_label", "skip": _skip_none},
             {"name": "partition"},
@@ -1690,7 +1695,7 @@ def _norm_score_set(source: Any) -> dict:
     return _S(
         source,
         [
-            {"name": "schema_version", "default": lambda: 1},
+            {"name": "schema_version"},
             {"name": "plan_id"},
             {"name": "selection_metric", "skip": _skip_none},
             {
@@ -1766,7 +1771,7 @@ def _norm_bundle_prediction_requirement(source: Any) -> dict:
             {"name": "consumer_node"},
             {"name": "target_port"},
             {"name": "partition"},
-            {"name": "prediction_level", "default": lambda: "sample"},
+            {"name": "prediction_level"},
             {"name": "fold_ids", "default": lambda: [], "transform": _L},
             {
                 "name": "unit_ids",
@@ -1787,7 +1792,7 @@ def _norm_cache_block_record(source: Any) -> dict:
         [
             {"name": "prediction_id", "default": lambda: None},
             {"name": "fold_id", "default": lambda: None},
-            {"name": "prediction_level", "default": lambda: "sample"},
+            {"name": "prediction_level"},
             {"name": "row_count"},
             {
                 "name": "unit_ids",
@@ -1807,9 +1812,10 @@ def _norm_bundle_prediction_cache_record(source: Any) -> dict:
         [
             {"name": "requirement_key"},
             {"name": "cache_id"},
+            {"name": "cache_namespace_fingerprints", "default": lambda: [], "skip": _skip_empty, "transform": _L},
             {"name": "format"},
             {"name": "partition"},
-            {"name": "prediction_level", "default": lambda: "sample"},
+            {"name": "prediction_level"},
             {"name": "fold_ids", "default": lambda: [], "transform": _L},
             {
                 "name": "unit_ids",
@@ -1838,9 +1844,10 @@ def _norm_prediction_cache_payload(source: Any) -> dict:
         [
             {"name": "requirement_key"},
             {"name": "cache_id"},
+            {"name": "cache_namespace_fingerprints", "default": lambda: [], "skip": _skip_empty, "transform": _L},
             {"name": "format"},
             {"name": "partition"},
-            {"name": "prediction_level", "default": lambda: "sample"},
+            {"name": "prediction_level"},
             {"name": "block_count"},
             {"name": "row_count"},
             {"name": "content_fingerprint"},
@@ -1868,7 +1875,7 @@ def _norm_prediction_cache_payload_set(source: Any) -> Any:
         source,
         [
             {"name": "bundle_id"},
-            {"name": "schema_version", "default": lambda: 1},
+            {"name": "schema_version"},
             {
                 "name": "caches",
                 "default": lambda: [],
@@ -2140,7 +2147,7 @@ def _norm_execution_bundle(source: Any) -> dict:
         source,
         [
             {"name": "bundle_id"},
-            {"name": "schema_version", "default": lambda: 1},
+            {"name": "schema_version"},
             {"name": "plan_id"},
             {"name": "graph_fingerprint"},
             {"name": "campaign_fingerprint"},
@@ -2718,6 +2725,11 @@ def _validate_bundle_data_requirements_against_plan(
 def _validate_bundle_selection_and_prediction_links(
     bundle: dict[str, Any], label: str
 ) -> None:
+    version = bundle.get("schema_version")
+    require(version == 3, f"{label} execution bundle version {version}, expected 3")
+    if bundle.get("scores") is not None:
+        version = bundle["scores"].get("schema_version")
+        require(version == 2, f"{label} score set version {version}, expected 2")
     selections = bundle.get("selections")
     require(isinstance(selections, dict), f"{label}.selections must be an object")
     for key, decision in selections.items():
@@ -2803,7 +2815,8 @@ def _validate_portable_caches_against_bundle(
         label,
     )
     _identifier(payload_set["bundle_id"], f"{label}.bundle_id")
-    require(payload_set["schema_version"] == 1, f"{label}.schema_version must be 1")
+    version = payload_set.get("schema_version")
+    require(version == 2, f"{label} prediction cache payload set version {version}, expected 2")
     require(
         payload_set["bundle_id"] == bundle.get("bundle_id"),
         f"{label}.bundle_id does not match the execution bundle",
@@ -2992,7 +3005,7 @@ def _cache_prediction_matrix(
 def _validate_portable_sample_block(value: Any, label: str) -> dict[str, Any]:
     block = _cache_exact_keys(
         value,
-        {"producer_node", "partition", "fold_id", "sample_ids", "values"},
+        {"producer_node", "producer_port", "partition", "fold_id", "sample_ids", "values"},
         {"prediction_id", "target_names"},
         label,
     )
@@ -3016,6 +3029,7 @@ def _validate_portable_sample_block(value: Any, label: str) -> dict[str, Any]:
         {
             "prediction_id": prediction_id,
             "producer_node": block["producer_node"],
+            "producer_port": block["producer_port"],
             "partition": block["partition"],
             "fold_id": block["fold_id"],
             "sample_ids": samples,
@@ -3042,6 +3056,7 @@ def _validate_portable_aggregated_block(value: Any, label: str) -> dict[str, Any
         value,
         {
             "producer_node",
+            "producer_port",
             "partition",
             "fold_id",
             "level",
@@ -3072,6 +3087,7 @@ def _validate_portable_aggregated_block(value: Any, label: str) -> dict[str, Any
         {
             "prediction_id": prediction_id,
             "producer_node": block["producer_node"],
+            "producer_port": block["producer_port"],
             "partition": block["partition"],
             "fold_id": block["fold_id"],
             "level": level,
@@ -3105,42 +3121,33 @@ def _validate_portable_cache_payload(value: Any, label: str) -> dict[str, Any]:
             "block_count",
             "row_count",
             "content_fingerprint",
-        },
-        {
             "prediction_level",
-            "blocks",
-            "aggregated_blocks",
             "cache_namespace_fingerprints",
         },
+        {"blocks", "aggregated_blocks"},
         label,
     )
     _non_blank(payload["requirement_key"], f"{label}.requirement_key")
     _non_blank(payload["cache_id"], f"{label}.cache_id")
-    namespace_fingerprints = payload.get("cache_namespace_fingerprints", [])
-    if namespace_fingerprints:
-        require(
-            isinstance(namespace_fingerprints, list),
-            f"{label}.cache_namespace_fingerprints must be an array",
-        )
-        require(
-            len(set(namespace_fingerprints)) == len(namespace_fingerprints),
-            f"{label}.cache_namespace_fingerprints must be unique",
-        )
-        for index, fingerprint in enumerate(namespace_fingerprints):
-            _sha256(fingerprint, f"{label}.cache_namespace_fingerprints[{index}]")
-    else:
-        require(
-            namespace_fingerprints == [],
-            f"{label}.cache_namespace_fingerprints must be an array",
-        )
+    namespace_fingerprints = payload["cache_namespace_fingerprints"]
     require(
-        payload["format"] == "dag-ml-json-prediction-blocks-v1",
+        isinstance(namespace_fingerprints, list),
+        f"{label}.cache_namespace_fingerprints must be an array",
+    )
+    require(
+        len(set(namespace_fingerprints)) == len(namespace_fingerprints),
+        f"{label}.cache_namespace_fingerprints must be unique",
+    )
+    for index, fingerprint in enumerate(namespace_fingerprints):
+        _sha256(fingerprint, f"{label}.cache_namespace_fingerprints[{index}]")
+    require(
+        payload["format"] == "dag-ml-json-prediction-blocks-v2",
         f"{label}.format is unsupported",
     )
     require(
         payload["partition"] == "validation", f"{label}.partition must be validation"
     )
-    level = payload.get("prediction_level", "sample")
+    level = payload["prediction_level"]
     require(
         level in {"sample", "target", "group"},
         f"{label}.prediction_level is invalid",
@@ -3174,11 +3181,10 @@ def _validate_portable_cache_payload(value: Any, label: str) -> dict[str, Any]:
         payload["block_count"] == len(validated),
         f"{label}.block_count does not match blocks",
     )
-    if namespace_fingerprints:
-        require(
-            len(namespace_fingerprints) == len(validated),
-            f"{label}.cache_namespace_fingerprints does not match blocks",
-        )
+    require(
+        len(namespace_fingerprints) == len(validated),
+        f"{label}.cache_namespace_fingerprints does not match blocks",
+    )
     _cache_positive_int(payload["row_count"], f"{label}.row_count")
     require(
         payload["row_count"]
@@ -3203,15 +3209,15 @@ def _validate_bundle_cache_block_record(
 ) -> dict[str, Any]:
     block = _cache_exact_keys(
         value,
-        {"prediction_id", "fold_id", "row_count", "sample_ids", "content_fingerprint"},
-        {"prediction_level", "unit_ids"},
+        {"prediction_id", "fold_id", "row_count", "sample_ids", "content_fingerprint", "prediction_level"},
+        {"unit_ids"},
         label,
     )
     if block["prediction_id"] is not None:
         _non_blank(block["prediction_id"], f"{label}.prediction_id")
     if block["fold_id"] is not None:
         _identifier(block["fold_id"], f"{label}.fold_id")
-    level = block.get("prediction_level", "sample")
+    level = block["prediction_level"]
     require(level == parent_level, f"{label}.prediction_level does not match cache")
     row_count = _cache_positive_int(block["row_count"], f"{label}.row_count")
     samples = _cache_unique_identifiers(block["sample_ids"], f"{label}.sample_ids")
@@ -3249,8 +3255,9 @@ def _validate_bundle_cache_requirement(value: Any, label: str) -> dict[str, Any]
             "sample_ids",
             "prediction_width",
             "target_names",
+            "prediction_level",
         },
-        {"prediction_level", "unit_ids"},
+        {"unit_ids"},
         label,
     )
     _identifier(requirement["producer_node"], f"{label}.producer_node")
@@ -3261,7 +3268,7 @@ def _validate_bundle_cache_requirement(value: Any, label: str) -> dict[str, Any]
         requirement["partition"] == "validation",
         f"{label}.partition must be validation",
     )
-    level = requirement.get("prediction_level", "sample")
+    level = requirement["prediction_level"]
     require(
         level in {"sample", "target", "group"}, f"{label}.prediction_level is invalid"
     )
@@ -3317,37 +3324,33 @@ def _validate_bundle_cache_record(value: Any, label: str) -> dict[str, Any]:
             "row_count",
             "content_fingerprint",
             "blocks",
+            "prediction_level",
+            "cache_namespace_fingerprints",
         },
-        {"prediction_level", "unit_ids", "cache_namespace_fingerprints"},
+        {"unit_ids"},
         label,
     )
     _non_blank(record["requirement_key"], f"{label}.requirement_key")
     _non_blank(record["cache_id"], f"{label}.cache_id")
-    namespace_fingerprints = record.get("cache_namespace_fingerprints", [])
-    if namespace_fingerprints:
-        require(
-            isinstance(namespace_fingerprints, list),
-            f"{label}.cache_namespace_fingerprints must be an array",
-        )
-        require(
-            len(set(namespace_fingerprints)) == len(namespace_fingerprints),
-            f"{label}.cache_namespace_fingerprints must be unique",
-        )
-        for index, fingerprint in enumerate(namespace_fingerprints):
-            _sha256(fingerprint, f"{label}.cache_namespace_fingerprints[{index}]")
-    else:
-        require(
-            namespace_fingerprints == [],
-            f"{label}.cache_namespace_fingerprints must be an array",
-        )
+    namespace_fingerprints = record["cache_namespace_fingerprints"]
     require(
-        record["format"] == "dag-ml-json-prediction-blocks-v1",
+        isinstance(namespace_fingerprints, list),
+        f"{label}.cache_namespace_fingerprints must be an array",
+    )
+    require(
+        len(set(namespace_fingerprints)) == len(namespace_fingerprints),
+        f"{label}.cache_namespace_fingerprints must be unique",
+    )
+    for index, fingerprint in enumerate(namespace_fingerprints):
+        _sha256(fingerprint, f"{label}.cache_namespace_fingerprints[{index}]")
+    require(
+        record["format"] == "dag-ml-json-prediction-blocks-v2",
         f"{label}.format is unsupported",
     )
     require(
         record["partition"] == "validation", f"{label}.partition must be validation"
     )
-    level = record.get("prediction_level", "sample")
+    level = record["prediction_level"]
     require(
         level in {"sample", "target", "group"}, f"{label}.prediction_level is invalid"
     )
@@ -3385,11 +3388,10 @@ def _validate_bundle_cache_record(value: Any, label: str) -> dict[str, Any]:
         block_count == len(validated_blocks),
         f"{label}.block_count does not match blocks",
     )
-    if namespace_fingerprints:
-        require(
-            len(namespace_fingerprints) == len(validated_blocks),
-            f"{label}.cache_namespace_fingerprints does not match blocks",
-        )
+    require(
+        len(namespace_fingerprints) == len(validated_blocks),
+        f"{label}.cache_namespace_fingerprints does not match blocks",
+    )
     require(
         row_count == sum(block["row_count"] for block in validated_blocks),
         f"{label}.row_count does not match block records",
@@ -4459,7 +4461,8 @@ def validate_training_outcome(
         label,
     )
     _normalize_training_outcome(outcome)  # fail closed on serde container types
-    require(outcome["schema_version"] == 1, f"{label}.schema_version")
+    version = outcome.get("schema_version")
+    require(version == 2, f"{label} training outcome version {version}, expected 2")
     _identifier(outcome["outcome_id"], f"{label}.outcome_id")
     _identifier(outcome["run_id"], f"{label}.run_id")
     _sha256(
@@ -4509,11 +4512,15 @@ def validate_training_outcome(
     )
     # Closure is derived from real graph edges rooted at the output-binding
     # node_ids, never from serialized node-plan copies.
-    output_nodes = [output["binding"]["node_id"] for output in outcome["outputs"]]
+    output_nodes = []
+    for output in outcome["outputs"]:
+        version = output.get("schema_version")
+        require(version == 2, f"{label} bound training output version {version}, expected 2")
+        output_nodes.append(output["binding"]["node_id"])
     closure = _graph_closure(plan["graph_plan"]["graph"], output_nodes)
     require(
         closure == sorted(plan["node_plans"]),
-        f"{label}.predictor closure must equal all effective plan nodes in V1",
+        f"{label}.predictor closure must equal all effective plan nodes",
     )
     influence = _validate_influence_manifest(
         outcome["training_influence"], f"{label}.training_influence"
@@ -4875,7 +4882,8 @@ def validate_portable_package(
         },
         label,
     )
-    require(package["schema_version"] == 1, f"{label}.schema_version")
+    version = package.get("schema_version")
+    require(version == 2, f"{label} portable predictor package version {version}, expected 2")
     _identifier(package["package_id"], f"{label}.package_id")
     require(not _contains_runtime_handle(package), f"{label} contains runtime handle")
     require(

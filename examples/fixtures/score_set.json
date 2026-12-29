@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "plan_id": "plan:demo.cv.refit",
   "selection_metric": "rmse",
   "reports": [
@@ -10,8 +10,14 @@
       "level": "sample",
       "row_count": 130,
       "target_width": 1,
-      "target_names": ["y"],
-      "metrics": { "rmse": 18.7557, "r2": 0.541 }
+      "target_names": [
+        "y"
+      ],
+      "metrics": {
+        "rmse": 18.7557,
+        "r2": 0.541
+      },
+      "producer_port": "oof"
     },
     {
       "producer_node": "model:compat.0",
@@ -20,8 +26,14 @@
       "level": "sample",
       "row_count": 59,
       "target_width": 1,
-      "target_names": ["y"],
-      "metrics": { "rmse": 13.2864, "r2": 0.5426 }
+      "target_names": [
+        "y"
+      ],
+      "metrics": {
+        "rmse": 13.2864,
+        "r2": 0.5426
+      },
+      "producer_port": "oof"
     },
     {
       "producer_node": "model:compat.0",
@@ -31,8 +43,14 @@
       "level": "sample",
       "row_count": 130,
       "target_width": 1,
-      "target_names": ["y"],
-      "metrics": { "rmse": 19.8123, "r2": 0.488 }
+      "target_names": [
+        "y"
+      ],
+      "metrics": {
+        "rmse": 19.8123,
+        "r2": 0.488
+      },
+      "producer_port": "oof"
     }
   ]
 }

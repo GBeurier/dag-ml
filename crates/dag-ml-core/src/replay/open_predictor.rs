@@ -217,7 +217,7 @@ where
         } = answer;
         let package = self.package();
         let outcome = TrainingReplayOutcome {
-            schema_version: replay_outcome_schema_version(&input_data_identities),
+            schema_version: TRAINING_REPLAY_OUTCOME_SCHEMA_VERSION,
             outcome_id,
             run_id: batch.run_id.clone(),
             source_training_outcome: package.training_outcome.clone(),

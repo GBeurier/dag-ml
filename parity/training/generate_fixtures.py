@@ -58,12 +58,12 @@ BASE_PACK_ARTIFACTS = {
     "docs/contracts/output_binding.schema.json": "schema_dependency",
     "docs/contracts/parameter_patch.schema.json": "schema_dependency",
     "docs/contracts/parameter_projection.schema.json": "schema",
-    "docs/contracts/portable_predictor_package.schema.json": "schema",
-    "docs/contracts/prediction_cache_payload_set.schema.json": "schema_dependency",
-    "docs/contracts/score_set.schema.json": "schema_dependency",
+    "docs/contracts/portable_predictor_package.v2.schema.json": "schema",
+    "docs/contracts/prediction_cache_payload_set.v2.schema.json": "schema_dependency",
+    "docs/contracts/score_set.v2.schema.json": "schema_dependency",
     "docs/contracts/selection_policy.schema.json": "schema_dependency",
     "docs/contracts/training_influence_manifest.schema.json": "schema_dependency",
-    "docs/contracts/training_outcome.schema.json": "schema_dependency",
+    "docs/contracts/training_outcome.v2.schema.json": "schema_dependency",
     "docs/contracts/training_request.schema.json": "schema",
     "examples/fixtures/training/cache_namespace_fit_cv.v1.json": "fixture",
     "examples/fixtures/training/negative_cases.v1.json": "negative_fixture",
@@ -749,6 +749,7 @@ def w1_training_outcome(request: dict[str, Any]) -> dict[str, Any]:
     )
     outcome["training_request_fingerprint"] = request["request_fingerprint"]
     outcome["data_identities"] = copy.deepcopy(request["data_identities"])
+    bind_cache_namespaces(outcome)
     outcome["selection_output_id"] = request["options"]["selection_output_id"]
     # Replayable phases are graph-derived from the effective plan closure, never
     # inherited blindly; a completed-refit PREDICT-only predictor is the honest
@@ -789,7 +790,7 @@ def portable_package(
         key=lambda binding: binding["artifact_id"],
     )
     package = {
-        "schema_version": 1,
+        "schema_version": 2,
         "package_id": "predictor:package.fixture",
         "template": template,
         "training_request_fingerprint": request_fingerprint,
@@ -824,9 +825,28 @@ def portable_package(
     return package
 
 
-def cache_namespace(package: dict[str, Any]) -> dict[str, Any]:
-    requirement = package["execution_bundle"]["prediction_requirements"][0]
-    data_identity_value = package["data_identities"][0]
+def bind_cache_namespaces(outcome: dict[str, Any]) -> None:
+    bundle = outcome["execution_bundle"]
+    bundle["metadata"]["oof_cache_namespace_seed"] = outcome["effective_plan"]["campaign"]["root_seed"]
+    for requirement, record, payload in zip(
+        bundle["prediction_requirements"], bundle["prediction_caches"],
+        outcome["portable_prediction_caches"]["caches"], strict=True
+    ):
+        fingerprints = [
+            cache_namespace(outcome, requirement, block["fold_id"])["namespace_fingerprint"]
+            for block in record["blocks"]
+        ]
+        record["cache_namespace_fingerprints"] = fingerprints
+        payload["cache_namespace_fingerprints"] = fingerprints.copy()
+
+
+def cache_namespace(package: dict[str, Any], requirement: dict[str, Any], fold: str) -> dict[str, Any]:
+    bundle = package["execution_bundle"]
+    nodes = package["effective_plan"]["node_plans"]
+    bindings = nodes[requirement["producer_node"]]["data_bindings"] or nodes[requirement["consumer_node"]]["data_bindings"]
+    binding, = bindings
+    key = f"{binding['node_id']}.{binding['input_name']}"
+    data_identity_value = next(item for item in package["data_identities"] if item["requirement_key"] == key)
     prediction_key = (
         f"{requirement['producer_node']}.{requirement['source_port']}->"
         f"{requirement['consumer_node']}.{requirement['target_port']}"
@@ -844,9 +864,9 @@ def cache_namespace(package: dict[str, Any]) -> dict[str, Any]:
             requirement["producer_node"]
         ]["params_fingerprint"],
         "data_identity_fingerprint": data_identity_value["identity_fingerprint"],
-        "fold_id": requirement["fold_ids"][0],
-        "trial_id": package["effective_plan"]["variants"][0]["variant_id"],
-        "seed": package["effective_plan"]["variants"][0]["seed"],
+        "fold_id": fold,
+        "trial_id": bundle["selected_variant_id"],
+        "seed": bundle["metadata"]["oof_cache_namespace_seed"],
         "namespace_fingerprint": "0" * 64,
     }
     namespace["namespace_fingerprint"] = fingerprint_without(
@@ -1277,7 +1297,8 @@ def generate(output_dir: Path = OUT) -> None:
         / "training_outcome_no_refit.v1.json"
     )
     package = portable_package(package_request, outcome)
-    namespace = cache_namespace(package)
+    requirement = package["execution_bundle"]["prediction_requirements"][0]
+    namespace = cache_namespace(package, requirement, requirement["fold_ids"][0])
     projection = empty_projection()
     python_smoke = python_training_smoke_contract()
     python_multiport_smoke = python_training_smoke_contract(explicit_multi_output=True)

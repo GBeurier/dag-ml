@@ -45,14 +45,10 @@ PACK_PATH = (
 BASE_PACK_ID = "dag-ml.training-contracts.v1"
 # Derived from the current base pack by generate_fixtures.py.  Keep the replay
 # pack pinned to those bytes/checksum; do not edit a replay artifact hash by hand.
-BASE_PACK_SHA256 = "cd05db9e63f44362e996372607cd4fb5cec3999519c9c7d418a0f3a453d34adb"
-BASE_PACK_CHECKSUM = "1df02e816de7f608c367426317728ab4380115c4201477cbfd681712c6590c67"
+BASE_PACK_SHA256 = "3c1dabcacc96cac1a5296189932a3ba25a530473b7fd375d28d8141f47b87ae5"
+BASE_PACK_CHECKSUM = "9ae8b7a17d2d84c14daab7e82c2d244ea6edafda978afd308cb726fb5298b262"
 serde_json_sha256 = _serde_sha256
-LEGACY_AUTHORITY_SHA256 = {
-    "docs/contracts/replay_outcome.schema.json": "c57279e8c76e4e2467af0eca5eb59804a2f7bb97bec6cce9d8b23975f223c36a",
-    "examples/fixtures/estimator/replay_outcome_predict.v1.json": "037fad7f3cb907f3474cce4f51526538f2c4d6fcad3af93a320c6d282ce470c5",
-    "examples/fixtures/estimator/replay_outcome_class_probability.v1.json": "2bcb925b79f1766515c924697f7b5ff62ede396e10095e183a14baefdd622329",
-    "examples/fixtures/estimator/replay_outcome_explain.v1.json": "fe593f9bdd89ecfcffdb224435b0ce842f5a492a7b8045657ba22bfc63185db7",
+PROTOCOL_AUTHORITY_SHA256 = {
     "docs/contracts/aggregation_controller_task.schema.json": "42242b59bf380c4d006571bd2e8e6b1783bfcbfa57565edb4d890f711a37ea63",
     "docs/contracts/aggregation_controller_result.schema.json": "5986f6ef7383b08200acb37f92694819a94b93b93e4d374906f80a95c6e747e2",
     "docs/contracts/process_adapter_frame.schema.json": "210616154f82135d9fcae7e4685b23c2ff72773b895177656b0fbcd5248bea3e",
@@ -66,16 +62,13 @@ D4_ARTIFACTS = {
     "docs/contracts/aggregation_controller_task.v2.schema.json": "schema",
     "docs/contracts/aggregation_controller_task.schema.json": "legacy_schema_authority",
     "docs/contracts/bound_training_output.v2.schema.json": "schema",
-    "docs/contracts/execution_bundle.v2.schema.json": "schema",
     "docs/contracts/execution_bundle.v3.schema.json": "schema",
     "docs/contracts/node_result.v2.schema.json": "schema",
     "docs/contracts/prediction_cache_payload_set.v2.schema.json": "schema",
     "docs/contracts/process_adapter_frame.v2.schema.json": "schema",
     "docs/contracts/process_adapter_frame.schema.json": "legacy_schema_authority",
     "docs/contracts/score_set.v2.schema.json": "schema",
-    "docs/contracts/replay_outcome.schema.json": "legacy_schema_context",
     "docs/contracts/training_outcome.v2.schema.json": "schema",
-    "docs/contracts/training_replay_outcome.schema.json": "schema",
     "docs/contracts/training_replay_outcome.v3.schema.json": "schema",
     "docs/contracts/training_replay_request.schema.json": "schema",
     "examples/fixtures/training/replay/training_replay_input_envelopes.v1.json": "fixture",
@@ -93,9 +86,6 @@ D4_ARTIFACTS = {
     "examples/fixtures/training/replay/training_replay_source_outcome_explain.v1.json": "fixture",
     "examples/fixtures/training/replay/training_outcome_port_explicit.v2.json": "fixture",
     "examples/fixtures/training/replay/training_port_explicit_protocols.v2.json": "fixture",
-    "examples/fixtures/estimator/replay_outcome_class_probability.v1.json": "legacy_fixture",
-    "examples/fixtures/estimator/replay_outcome_explain.v1.json": "legacy_fixture",
-    "examples/fixtures/estimator/replay_outcome_predict.v1.json": "legacy_fixture",
     "parity/training/generate_training_replay_fixtures.py": "generator",
     "parity/training/training_replay_oracle.py": "test_oracle",
     "parity/training/tests/test_training_replay_contracts.py": "test",
@@ -421,54 +411,51 @@ def port_explicit_prediction_block_v2(
 
 
 def replay_bound_output(*, phase: str) -> dict[str, Any]:
-    source = load_json(
-        ROOT
-        / "examples"
-        / "fixtures"
-        / "estimator"
-        / f"replay_outcome_{phase.lower()}.v1.json"
-    )["outputs"][0]
-    output = copy.deepcopy(source)
-    output["schema_version"] = 2
-    for field, kind in (
-        ("predictions", "prediction"),
-        ("observation_predictions", "observation"),
-        ("aggregated_predictions", "aggregated"),
-    ):
-        output[field] = [
-            port_explicit_prediction_block_v2(
-                block, output["binding"]["port_name"], kind=kind
-            )
-            for block in output[field]
-        ]
+    binding = load_json(
+        ROOT / "examples/fixtures/estimator/output_binding_regression_final_refit.v1.json"
+    )
+    samples = ["sample:prod.1", "sample:prod.2"]
+    prediction_id = "prediction:replay.final" if phase == "PREDICT" else "prediction:replay.explain.point"
+    block = {
+        "prediction_id": prediction_id,
+        "producer_node": binding["node_id"],
+        "producer_port": binding["port_name"],
+        "partition": "final",
+        "fold_id": None,
+        "sample_ids": samples,
+        "values": [[2.4], [3.1]],
+        "target_names": binding["target_names"],
+    }
+    output = {
+        "binding": binding,
+        "predictions": [block],
+        "observation_predictions": [],
+        "aggregated_predictions": [],
+        "schema_version": 2,
+    }
+    if phase == "PREDICT":
+        aggregate = copy.deepcopy(block)
+        aggregate.pop("sample_ids")
+        aggregate["prediction_id"] += ".sample"
+        aggregate["level"] = "sample"
+        aggregate["unit_ids"] = [{"level": "sample", "id": item} for item in samples]
+        output["aggregated_predictions"].append(
+            port_explicit_prediction_block_v2(aggregate, binding["port_name"], kind="aggregated")
+        )
     return output
 
 
 def replay_explanations() -> list[dict[str, Any]]:
-    explanations = copy.deepcopy(
-        load_json(
-            ROOT
-            / "examples"
-            / "fixtures"
-            / "estimator"
-            / "replay_outcome_explain.v1.json"
-        )["explanations"]
-    )
-    for explanation in explanations:
-        explanation["producer_port"] = "oof"
-    explanations = [
-        {
-            "producer_node": explanation["producer_node"],
-            "producer_port": explanation["producer_port"],
-            **{
-                key: value
-                for key, value in explanation.items()
-                if key not in {"producer_node", "producer_port"}
-            },
-        }
-        for explanation in explanations
-    ]
-    return explanations
+    return [{
+        "producer_node": "merge:stack.pred_plus_original.meta:ridge",
+        "producer_port": "oof",
+        "method": "shap",
+        "target_name": "protein",
+        "payload": {
+            "feature_names": ["feature:1", "feature:2"],
+            "values": [[0.2, -0.1], [0.3, 0.05]],
+        },
+    }]
 
 
 def replay_outcome(
@@ -483,7 +470,7 @@ def replay_outcome(
     run_id = f"run:replay.{phase.lower()}"
     lineage = replay_lineage(source_outcome, run_id, phase)
     outcome = {
-        "schema_version": 1,
+        "schema_version": 3,
         "outcome_id": f"replay:outcome.{phase.lower()}",
         "run_id": run_id,
         "source_training_outcome": training_outcome_ref(source_outcome),
@@ -546,17 +533,13 @@ def targetless_predict_replay_outcome(source: dict[str, Any]) -> dict[str, Any]:
 def replay_class_probability_output(source_outcome: dict[str, Any]) -> dict[str, Any]:
     """Positive two-target classification block for segmented simplex semantics."""
 
-    output = copy.deepcopy(
-        load_json(
-            ROOT
-            / "examples"
-            / "fixtures"
-            / "estimator"
-            / "replay_outcome_class_probability.v1.json"
-        )["outputs"][0]
-    )
-    output["schema_version"] = 2
+    output = replay_bound_output(phase="PREDICT")
     binding = output["binding"]
+    binding["binding_id"] = "output:meta.class_probability"
+    binding["prediction_kind"] = "class_probability"
+    binding["output_order"] = "target_major_class_minor"
+    output["predictions"][0]["prediction_id"] = "prediction:replay.class_probability"
+    output["aggregated_predictions"][0]["prediction_id"] = "prediction:replay.class_probability.sample"
     binding["target_names"] = ["class_primary", "class_secondary"]
     binding["target_units"] = [None, None]
     binding["class_labels"] = [["A", "B"], ["low", "mid", "high"]]
@@ -572,15 +555,7 @@ def replay_class_probability_output(source_outcome: dict[str, Any]) -> dict[str,
         "class_secondary:mid",
         "class_secondary:high",
     ]
-    for field, kind in (
-        ("predictions", "prediction"),
-        ("observation_predictions", "observation"),
-        ("aggregated_predictions", "aggregated"),
-    ):
-        output[field] = [
-            port_explicit_prediction_block_v2(block, binding["port_name"], kind=kind)
-            for block in output[field]
-        ]
+    for field in ("predictions", "aggregated_predictions"):
         for block in output[field]:
             block["target_names"] = columns
             block["values"] = [
@@ -776,21 +751,6 @@ def build_d4_replay_negative_cases(
         "d4_replay_outcome_missing_v2_producer_port",
         "required in v2",
         lambda document: document["outputs"][0]["predictions"][0].pop("producer_port"),
-    )
-
-    def legacy_public_output(document: dict[str, Any]) -> None:
-        document["outputs"] = [
-            copy.deepcopy(
-                load_json(
-                    ROOT / "examples/fixtures/estimator/replay_outcome_predict.v1.json"
-                )["outputs"][0]
-            )
-        ]
-
-    outcome_case(
-        "d4_replay_outcome_rejects_legacy_bound_output",
-        "schema_version must be 2",
-        legacy_public_output,
     )
 
     def drift_aggregation(document: dict[str, Any]) -> None:
@@ -1167,72 +1127,6 @@ def build_d4_replay_negative_cases(
         replace_observations_with_samples,
     )
 
-    legacy_output = copy.deepcopy(
-        load_json(ROOT / "examples/fixtures/estimator/replay_outcome_predict.v1.json")[
-            "outputs"
-        ][0]
-    )
-    ambiguous_plan = copy.deepcopy(source_outcome["effective_plan"])
-    producer = legacy_output["binding"]["node_id"]
-    producer_node = next(
-        node
-        for node in ambiguous_plan["graph_plan"]["graph"]["nodes"]
-        if node["id"] == producer
-    )
-    producer_node["ports"]["outputs"].append(
-        {
-            "name": "alternate_prediction",
-            "kind": "prediction",
-            "representation": None,
-            "cardinality": "one",
-            "description": "D4 ambiguity probe",
-        }
-    )
-    cases.append(
-        {
-            "id": "d4_replay_legacy_port_omission_ambiguous",
-            "contract": "training_replay_legacy_bound_output",
-            "document": {"output": legacy_output, "effective_plan": ambiguous_plan},
-            "expected_error": "exactly one prediction port",
-        }
-    )
-
-    zero_port_plan = copy.deepcopy(source_outcome["effective_plan"])
-    zero_port_node = next(
-        node
-        for node in zero_port_plan["graph_plan"]["graph"]["nodes"]
-        if node["id"] == producer
-    )
-    zero_port_node["ports"]["outputs"] = []
-    cases.append(
-        {
-            "id": "d4_replay_legacy_port_omission_zero_prediction_ports",
-            "contract": "training_replay_port_resolution",
-            "document": {
-                "effective_plan": zero_port_plan,
-                "producer_node": producer,
-                "producer_port": None,
-            },
-            "expected_error": "exactly one prediction port",
-        }
-    )
-
-    legacy_with_port = copy.deepcopy(legacy_output)
-    for field in ("predictions", "observation_predictions", "aggregated_predictions"):
-        for block in legacy_with_port[field]:
-            block["producer_port"] = legacy_with_port["binding"]["port_name"]
-    cases.append(
-        {
-            "id": "d4_replay_legacy_wrapper_rejects_explicit_port",
-            "contract": "training_replay_legacy_bound_output",
-            "document": {
-                "output": legacy_with_port,
-                "effective_plan": copy.deepcopy(source_outcome["effective_plan"]),
-            },
-            "expected_error": "legacy bound output",
-        }
-    )
-
     duplicate_score_set = copy.deepcopy(score_set_v2)
     duplicate_report = copy.deepcopy(duplicate_score_set["reports"][0])
     duplicate_report["prediction_id"] = "prediction:duplicate-score-key"
@@ -1343,139 +1237,6 @@ def replay_multi_port_outputs(source_outcome: dict[str, Any]) -> dict[str, Any]:
             [primary, alternate], key=lambda output: output["binding"]["binding_id"]
         ),
     }
-
-
-def _single_prediction_port(plan: dict[str, Any], node_id: str) -> str:
-    node = next(
-        node for node in plan["graph_plan"]["graph"]["nodes"] if node["id"] == node_id
-    )
-    ports = [
-        port["name"]
-        for port in node["ports"]["outputs"]
-        if port["kind"] == "prediction"
-    ]
-    if len(ports) != 1:
-        raise ValueError(f"fixture node {node_id} has ambiguous prediction ports")
-    return ports[0]
-
-
-def score_set_port_explicit_v2(
-    source: dict[str, Any], plan: dict[str, Any]
-) -> dict[str, Any]:
-    """Migrate ScoreSet reports with producer_port after producer_node."""
-
-    score_set = copy.deepcopy(source)
-    score_set["schema_version"] = 2
-    reports: list[dict[str, Any]] = []
-    order = (
-        "prediction_id",
-        "producer_node",
-        "producer_port",
-        "variant_id",
-        "variant_label",
-        "partition",
-        "fold_id",
-        "level",
-        "row_count",
-        "target_width",
-        "target_names",
-        "metrics",
-    )
-    for report in score_set["reports"]:
-        migrated = copy.deepcopy(report)
-        migrated["producer_port"] = _single_prediction_port(
-            plan, report["producer_node"]
-        )
-        reports.append({field: migrated[field] for field in order if field in migrated})
-    score_set["reports"] = reports
-    return score_set
-
-
-def training_outcome_port_explicit_v2(
-    source_outcome: dict[str, Any],
-) -> dict[str, Any]:
-    """Migrate one complete non-null-cache TrainingOutcome to the V2 closure."""
-
-    outcome = copy.deepcopy(source_outcome)
-    outcome["schema_version"] = 2
-    outcome["outcome_id"] = "training:estimator.refit.port-explicit-v2"
-    plan = outcome["effective_plan"]
-    for output in outcome["outputs"]:
-        output["schema_version"] = 2
-        port = output["binding"]["port_name"]
-        for field, kind in (
-            ("predictions", "prediction"),
-            ("observation_predictions", "observation"),
-            ("aggregated_predictions", "aggregated"),
-        ):
-            output[field] = [
-                port_explicit_prediction_block_v2(block, port, kind=kind)
-                for block in output[field]
-            ]
-
-    bundle = outcome["execution_bundle"]
-    bundle["schema_version"] = 2
-    outcome["score_set"] = score_set_port_explicit_v2(outcome["score_set"], plan)
-    bundle["scores"] = copy.deepcopy(outcome["score_set"])
-    payload_set = outcome["portable_prediction_caches"]
-    if payload_set is None or not payload_set["caches"]:
-        raise ValueError("V2 migration fixture requires non-null portable caches")
-    payload_set["schema_version"] = 2
-    records = {
-        record["requirement_key"]: record for record in bundle["prediction_caches"]
-    }
-    for payload in payload_set["caches"]:
-        payload["format"] = "dag-ml-json-prediction-blocks-v2"
-        blocks = payload.get("blocks", [])
-        aggregated = payload.get("aggregated_blocks", [])
-        payload["blocks"] = [
-            port_explicit_prediction_block_v2(
-                block,
-                _single_prediction_port(plan, block["producer_node"]),
-                kind="prediction",
-            )
-            for block in blocks
-        ]
-        migrated_aggregated = [
-            port_explicit_prediction_block_v2(
-                block,
-                _single_prediction_port(plan, block["producer_node"]),
-                kind="aggregated",
-            )
-            for block in aggregated
-        ]
-        blocks = payload["blocks"]
-        if "aggregated_blocks" in payload:
-            payload["aggregated_blocks"] = migrated_aggregated
-        aggregated = migrated_aggregated
-        payload["content_fingerprint"] = serde_json_sha256([*blocks, *aggregated])
-        record = records[payload["requirement_key"]]
-        record["format"] = "dag-ml-json-prediction-blocks-v2"
-        record["content_fingerprint"] = payload["content_fingerprint"]
-        portable_by_fold = {block["fold_id"]: block for block in [*blocks, *aggregated]}
-        namespace_fingerprints = payload.get("cache_namespace_fingerprints")
-        if not namespace_fingerprints:
-            namespace_fingerprints = [
-                tcv1_sha256(
-                    {
-                        "schema_version": 1,
-                        "kind": "training-replay-v2-fixture-cache-namespace",
-                        "requirement_key": payload["requirement_key"],
-                        "cache_id": payload["cache_id"],
-                        "fold_id": block["fold_id"],
-                        "block_index": index,
-                    }
-                )
-                for index, block in enumerate([*blocks, *aggregated])
-            ]
-        payload["cache_namespace_fingerprints"] = namespace_fingerprints
-        record["cache_namespace_fingerprints"] = copy.deepcopy(namespace_fingerprints)
-        for block_record in record["blocks"]:
-            block_record["content_fingerprint"] = serde_json_sha256(
-                portable_by_fold[block_record["fold_id"]]
-            )
-    outcome["outcome_fingerprint"] = fingerprint_without(outcome, "outcome_fingerprint")
-    return outcome
 
 
 def port_explicit_protocols_v2() -> dict[str, Any]:
@@ -1624,7 +1385,9 @@ def generate(output_dir: Path = OUT) -> None:
     class_label = replay_class_label_output(source)
     observation_output = replay_observation_output()
     multi_port_outputs = replay_multi_port_outputs(source)
-    outcome_v2 = training_outcome_port_explicit_v2(source)
+    outcome_v2 = copy.deepcopy(source)
+    outcome_v2["outcome_id"] = "training:estimator.refit.port-explicit-v2"
+    outcome_v2["outcome_fingerprint"] = fingerprint_without(outcome_v2, "outcome_fingerprint")
     protocols_v2 = port_explicit_protocols_v2()
     negatives = build_d4_replay_negative_cases(
         source,
@@ -1676,9 +1439,9 @@ def _base_pack() -> dict[str, Any]:
     for artifact in pack.get("artifacts", []):
         if artifact_sha256(artifact["path"]) != artifact["sha256"]:
             raise ValueError(f"base training artifact changed: {artifact['path']}")
-    for relative_path, expected_sha256 in LEGACY_AUTHORITY_SHA256.items():
+    for relative_path, expected_sha256 in PROTOCOL_AUTHORITY_SHA256.items():
         if artifact_sha256(relative_path) != expected_sha256:
-            raise ValueError(f"legacy replay authority changed: {relative_path}")
+            raise ValueError(f"protocol authority changed: {relative_path}")
     return pack
 
 

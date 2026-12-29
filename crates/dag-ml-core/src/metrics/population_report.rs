@@ -231,7 +231,7 @@ mod tests {
             PredictionBlock {
                 prediction_id: None,
                 producer_node: NodeId::new("model:report").unwrap(),
-                producer_port: None,
+                producer_port: Some("pred".into()),
                 partition: PredictionPartition::Validation,
                 fold_id: Some(FoldId::new("holdout").unwrap()),
                 sample_ids: samples.clone(),
@@ -328,7 +328,7 @@ mod tests {
             );
             // A report is directly serializable in the existing owner ScoreSet.
             let set = ScoreSet {
-                schema_version: LEGACY_SCORE_SET_SCHEMA_VERSION,
+                schema_version: SCORE_SET_SCHEMA_VERSION,
                 plan_id: "plan:profile.literal".into(),
                 selection_metric: Some("rmse".into()),
                 reports: vec![report],
@@ -462,7 +462,7 @@ mod tests {
                     .is_err()
             );
             let set = ScoreSet {
-                schema_version: LEGACY_SCORE_SET_SCHEMA_VERSION,
+                schema_version: SCORE_SET_SCHEMA_VERSION,
                 plan_id: "plan:profile".into(),
                 selection_metric: Some(metric.into()),
                 reports: vec![report.clone()],
@@ -498,7 +498,7 @@ mod tests {
             PredictionBlock {
                 prediction_id: None,
                 producer_node: NodeId::new("model:report").unwrap(),
-                producer_port: None,
+                producer_port: Some("pred".into()),
                 partition: PredictionPartition::Validation,
                 fold_id: Some(FoldId::new("holdout").unwrap()),
                 sample_ids: order.iter().map(|id| sample(id)).collect(),

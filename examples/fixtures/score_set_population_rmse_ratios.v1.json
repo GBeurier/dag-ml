@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "plan_id": "plan:population-rmse-ratios.literal.v1",
   "selection_metric": "rmse",
   "reports": [
@@ -22,7 +22,8 @@
       "undefined_metrics": {
         "rpd": "zero_rmse",
         "rpiq": "zero_rmse"
-      }
+      },
+      "producer_port": "oof"
     },
     {
       "producer_node": "model:report",
@@ -43,7 +44,8 @@
         "r2": "constant_target",
         "rpd": "zero_rmse",
         "rpiq": "zero_rmse"
-      }
+      },
+      "producer_port": "oof"
     },
     {
       "producer_node": "model:report",
@@ -64,7 +66,8 @@
       "metric_profile": "regression_report.population_rmse_ratios.v1",
       "undefined_metrics": {
         "r2": "constant_target"
-      }
+      },
+      "producer_port": "oof"
     },
     {
       "producer_node": "model:report",
@@ -83,7 +86,8 @@
         "rpd": 1.0,
         "rpiq": 1.0
       },
-      "metric_profile": "regression_report.population_rmse_ratios.v1"
+      "metric_profile": "regression_report.population_rmse_ratios.v1",
+      "producer_port": "oof"
     }
   ]
 }

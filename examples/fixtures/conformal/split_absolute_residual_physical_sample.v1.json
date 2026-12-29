@@ -136,7 +136,7 @@
         "binding_fingerprint": "c8d90368ab9e3a2a6ed03f729fdbda2521a42e429bd88d2334d86f6b55214c4f"
       },
       "target_processing_fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-      "training_outcome_fingerprint": "7d609677433b1f5d2eeb0b77c40c21a80acfd028a6bc3e00c0322a21241c14af",
+      "training_outcome_fingerprint": "8862b2255fc737423e1d1848680d0fc8268640a9d1f0de5ca8699f96ae074115",
       "training_influence_fingerprint": "cf8f6ce4dbf07b81621d4baf62fca07e218936da8a85d444a91e74e302f485dd",
       "predictor_node_ids": [
         "branch:b0.model:ridge",
@@ -145,7 +145,7 @@
         "merge:stack.pred_plus_original.meta:ridge"
       ]
     },
-    "predictor_binding_fingerprint": "bb73f1c18f17a6eaa522e121509914a85b7cc532f0ddec19c18b5fe1e6d62fb3",
+    "predictor_binding_fingerprint": "d48c6963725dc6ae5be33d2212e7c1391167289174ec334d4a640d5012f7b7b0",
     "calibration_spec": {
       "schema_version": 1,
       "method": "split_absolute_residual",
@@ -507,7 +507,7 @@
       "guarantee": "marginal split-conformal under physical-sample exchangeability"
     },
     "warnings": [],
-    "checksum": "88dd183f1dcc6159ce070cc1b82ca79e858a4bda947ee7802ed737fd9b3d6787"
+    "checksum": "fe9db25798a30f25bd9c484a4d885a92a54e7827326069cff1da4a2ce6d50cb3"
   },
   "oracle_cases": [
     {

@@ -488,11 +488,11 @@
   "training_request_fingerprint": "7837647cca302f0e1a8e8080ce9974058b64b6798a4c0a17d23a071cc33d0be4",
   "training_outcome": {
     "outcome_id": "outcome:probe.models-shared",
-    "outcome_fingerprint": "6dc9f720d02cbe2ad38102403df617d7f7518626f8ba5b6a155dfdd7f85902c3",
+    "outcome_fingerprint": "85f60610c4e7e239c254d283b56fcef7698c24d9d8bbb07b2003549eec8c3e4d",
     "training_request_fingerprint": "7837647cca302f0e1a8e8080ce9974058b64b6798a4c0a17d23a071cc33d0be4",
     "effective_plan_fingerprint": "019e89c50133420f915842bf7a5afff936e3805f3cf3359cd3005e67189f5b41",
     "execution_bundle_id": "bundle:probe.models-shared",
-    "execution_bundle_fingerprint": "8f851ecbab4cacde0cacc2c3704707e6ca24abd518f6ed3b3eba8416d1581d94",
+    "execution_bundle_fingerprint": "32fe0ee6962f24caefc80be2e6978c9d26713c9f9b47c5e2dd3d64e2f6d9960a",
     "output_binding_fingerprints": [
       "2c8f415954ef45dff1fd807ffbb5de24150765c7d9966afa4af48519358675e9",
       "78235772c295a5f06027b60db6c70f30ee0c163312c56b2de33dfe821d530f22"
@@ -1292,7 +1292,7 @@
   },
   "execution_bundle": {
     "bundle_id": "bundle:probe.models-shared",
-    "schema_version": 2,
+    "schema_version": 3,
     "plan_id": "plan:contextual.synthetic",
     "graph_fingerprint": "9d92988c2e1934c4dce3d60c02c387f959f95f32d432bbb44d9ef007895919e3",
     "campaign_fingerprint": "9074f6d14d71ccb9c7e090a32a4ea4518af35c7955a122a8957d3547c300e906",
@@ -1353,70 +1353,8 @@
     "prediction_requirements": [],
     "prediction_caches": [],
     "raw_artifact_payloads": {
-      "artifact:model:base:refit": [
-        115,
-        121,
-        110,
-        116,
-        104,
-        101,
-        116,
-        105,
-        99,
-        45,
-        104,
-        111,
-        115,
-        116,
-        45,
-        102,
-        105,
-        116,
-        116,
-        101,
-        100,
-        45,
-        115,
-        116,
-        97,
-        116,
-        101,
-        45,
-        118,
-        49
-      ],
-      "artifact:model:second:refit": [
-        115,
-        121,
-        110,
-        116,
-        104,
-        101,
-        116,
-        105,
-        99,
-        45,
-        104,
-        111,
-        115,
-        116,
-        45,
-        102,
-        105,
-        116,
-        116,
-        101,
-        100,
-        45,
-        115,
-        116,
-        97,
-        116,
-        101,
-        45,
-        118,
-        49
-      ]
+      "artifact:model:base:refit": "c3ludGhldGljLWhvc3QtZml0dGVkLXN0YXRlLXYx",
+      "artifact:model:second:refit": "c3ludGhldGljLWhvc3QtZml0dGVkLXN0YXRlLXYx"
     },
     "scores": {
       "schema_version": 2,
@@ -1905,5 +1843,5 @@
       "load_mode": "native_portable"
     }
   ],
-  "package_fingerprint": "70302c1e77ecf463bc32f7b99bedfcf47e536441015179ce415bbadb906e099b"
+  "package_fingerprint": "1c4876d9b2f62a6c85b81a64bdcb20fe37bdaffb5011ba0bfc9f2526b89179aa"
 }

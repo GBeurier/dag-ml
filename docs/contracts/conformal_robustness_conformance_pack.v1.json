@@ -19,6 +19,11 @@
   ],
   "artifacts": [
     {
+      "path": "docs/contracts/bound_training_output.v2.schema.json",
+      "sha256": "e3ca9ac1d413d7ea241631c4fa178dad9913cd18e3eb3be29d287d82ca26a8d0",
+      "kind": "schema_dependency"
+    },
+    {
       "path": "docs/contracts/campaign_spec.schema.json",
       "sha256": "5d5ef5d09b4e796a74704ca3a880811f8665cc19647c282ff89e8b6de54e5486",
       "kind": "schema_dependency"
@@ -49,8 +54,23 @@
       "kind": "schema"
     },
     {
+      "path": "docs/contracts/conformal_runtime_calibration.v2.schema.json",
+      "sha256": "7cc5f450a1225d07af5c3fe205231acd5a4f89a0ee45d1fa5d43d9c606e1ffb9",
+      "kind": "schema_dependency"
+    },
+    {
       "path": "docs/contracts/controller_manifest.schema.json",
       "sha256": "19323eeefaa536a7f30556fad2411b7c0bd6d9d4ffcc62b6232864112a0feecf",
+      "kind": "schema_dependency"
+    },
+    {
+      "path": "docs/contracts/coordinator_data_plan_envelope.schema.json",
+      "sha256": "81a592d2cc2827bb3238009e966833a19e678868363972d82873ade27158de2f",
+      "kind": "schema_dependency"
+    },
+    {
+      "path": "docs/contracts/coordinator_data_plan_envelope.v2.schema.json",
+      "sha256": "7054a485f5d347a32cb20c69d7f09fe4c23f5e1aacd8d1bfa0ef23cddb1e0dfe",
       "kind": "schema_dependency"
     },
     {
@@ -69,8 +89,8 @@
       "kind": "schema_dependency"
     },
     {
-      "path": "docs/contracts/execution_bundle.schema.json",
-      "sha256": "d369da18a4795bb6d01676ca059b1c0ae4def62f94f7d6fe34c0f2ee69d48070",
+      "path": "docs/contracts/execution_bundle.v3.schema.json",
+      "sha256": "47ba01128b22e18f007841979fdc18063744b1c524c8c9c68c8243596a4948fb",
       "kind": "schema_dependency"
     },
     {
@@ -114,6 +134,11 @@
       "kind": "schema_dependency"
     },
     {
+      "path": "docs/contracts/native_fold_hpo_state.v1.schema.json",
+      "sha256": "f379516dba292d18611d6fa4395842e3d66f34f076d16d52dd7a87b443bb414e",
+      "kind": "schema_dependency"
+    },
+    {
       "path": "docs/contracts/native_predictor_descriptor.v1.schema.json",
       "sha256": "045907d7be57a67991db1109d0e256bad87bb17ef7296e2203d09c04657ebebf",
       "kind": "schema_dependency"
@@ -121,6 +146,11 @@
     {
       "path": "docs/contracts/node_result.schema.json",
       "sha256": "a87ea7351b155ca6212bb3bde78445adbd418b1568df2f2cbce68852920a48d6",
+      "kind": "schema_dependency"
+    },
+    {
+      "path": "docs/contracts/node_result.v2.schema.json",
+      "sha256": "0331c6dcb4977edd928e5eb0ebe59be75339a04b808b03edd34d320a86037462",
       "kind": "schema_dependency"
     },
     {
@@ -139,8 +169,13 @@
       "kind": "schema"
     },
     {
-      "path": "docs/contracts/prediction_cache_payload_set.schema.json",
-      "sha256": "d4147d75da2ce3354d17f58b01687bb1f3dc421290805bb673c039a73b71ac2e",
+      "path": "docs/contracts/portable_predictor_package.v2.schema.json",
+      "sha256": "325c3124cc196dd194457176bc4cf9c2208b667fdb149d15d7cc69120a7fbebf",
+      "kind": "schema_dependency"
+    },
+    {
+      "path": "docs/contracts/prediction_cache_payload_set.v2.schema.json",
+      "sha256": "437af18ed49f2fc303f0e266dc9c929aa09c93a20fac0b956c47949686595408",
       "kind": "schema_dependency"
     },
     {
@@ -154,8 +189,8 @@
       "kind": "schema"
     },
     {
-      "path": "docs/contracts/score_set.schema.json",
-      "sha256": "f42facb107d325f6ddde6da2ef9a13a0a47c6229384b6beed36cdcbdcbda7b62",
+      "path": "docs/contracts/score_set.v2.schema.json",
+      "sha256": "250a227f3eea6c11e190fe146a4dd7824c51e2f3efe27c5e6a46249533c09137",
       "kind": "schema_dependency"
     },
     {
@@ -189,9 +224,14 @@
       "kind": "schema_dependency"
     },
     {
-      "path": "docs/contracts/training_outcome.schema.json",
-      "sha256": "c1c2d0048719025de03bac8fd102347d57826e6d1717fb7ad0b46c6b5b3f200e",
+      "path": "docs/contracts/training_outcome.v2.schema.json",
+      "sha256": "7e4c5bc87f17ec0a9f71b3bd8ef821e28fb46de01a8f1ad54d3ece012c1b24c3",
       "kind": "schema"
+    },
+    {
+      "path": "docs/contracts/training_replay_outcome.v3.schema.json",
+      "sha256": "6a855fd32e3b39b23d1ed6b7eee2257c5eda558691f834142eb2a392ff079406",
+      "kind": "schema_dependency"
     },
     {
       "path": "docs/contracts/training_request.schema.json",
@@ -200,7 +240,7 @@
     },
     {
       "path": "examples/fixtures/conformal/calibration_artifacts.v1.json",
-      "sha256": "df9f0c9c2b90b11c5b785cffbef78e41824579b0563aa077edba9a8b4769f2f7",
+      "sha256": "16a8b8cbe1beea9c70b8fb4a4022c6e2c4e39773bd9f84af47a8c5bfa146f13c",
       "kind": "fixture"
     },
     {
@@ -220,17 +260,17 @@
     },
     {
       "path": "examples/fixtures/conformal/decision_blocks.v1.json",
-      "sha256": "34c956d3d6307faf4391ea3acb67789c23d6bbea09642c06128d488852cb0cdf",
+      "sha256": "f9091af2aa49a8259966512b9a924da4bf8693e1ca6b90ae3d630fed371d82df",
       "kind": "fixture"
     },
     {
       "path": "examples/fixtures/conformal/domain_assessment_blocks.v1.json",
-      "sha256": "3dd6c7357374224a61becd8b2d2ef32d3c2d2a1a242624bdf59858fbfd37afa8",
+      "sha256": "ce69683ce2319aa183f97a4cb90bbe3db7093480adeac459a4c3b3e769f393c3",
       "kind": "fixture"
     },
     {
       "path": "examples/fixtures/conformal/split_absolute_residual_physical_sample.v1.json",
-      "sha256": "0bc1c9eae597d40fd6789ca310ab8de32f01727d539a233ed83fd92a3eb849dc",
+      "sha256": "f9911fd8097c40845338da7b92ac7c000f027ad455f8bd5b72eeae76eb7e65e8",
       "kind": "fixture"
     },
     {
@@ -245,17 +285,17 @@
     },
     {
       "path": "examples/fixtures/estimator/training_outcome_no_refit.v1.json",
-      "sha256": "45657124b51bdab72201a3b1e482cea25c5e2d6364da63185d7b0c4142c78a71",
+      "sha256": "ea136846af904efe41fcde1e513705e22f7d692ed6a4ff2af5461958ac70fde1",
       "kind": "fixture"
     },
     {
       "path": "examples/fixtures/estimator/training_outcome_refit.v1.json",
-      "sha256": "eefeb752d8d4484a253abef038fabbefcf481c5a31f5ac32388b8120e14c7999",
+      "sha256": "c87cea2875af2d2b67776138ce70f22bff504ff462c6e0de117ca51ae619a767",
       "kind": "fixture"
     },
     {
       "path": "examples/fixtures/robustness/robustness_reports.v1.json",
-      "sha256": "66858b0e27ef787a76652244de12f7b58eb78c044e0756d19c6d709f7ca51e40",
+      "sha256": "e77777d8986478fa854309e1047f699fa894fe1c29e708b8f5205c52cb1570dd",
       "kind": "fixture"
     },
     {
@@ -305,7 +345,7 @@
     },
     {
       "path": "parity/conformal/generate_fixtures.py",
-      "sha256": "a55f53b31b5e5e0650464566677878ffbc4f85f43b7ea155d2e68e7e1f26a8a6",
+      "sha256": "5d6ebc4ae51a970f81a0f247396b7c2692b1498d38a0b2769edd334f4a654ea6",
       "kind": "generator"
     },
     {
@@ -325,7 +365,7 @@
     },
     {
       "path": "parity/conformal/tests/test_conformal_robustness_contracts.py",
-      "sha256": "92b715e122a9a1f35589b91d8c0dedcb5d5e663e6caeea047e5878c074a247e9",
+      "sha256": "6dc85f6e9ad6395fb74a2055d4d676af3eab62786eb76763912f45f3a53eb0df",
       "kind": "test"
     },
     {
@@ -473,5 +513,5 @@
       ]
     }
   ],
-  "pack_checksum": "a968efed49e0d2ce35fcbd7a1b7e588d0c66fb97bfb70de26b8922ed7856d181"
+  "pack_checksum": "2f1a86e728b0bc2d07c40567dfa8900787e77b42f904fc644ae5726b6d64efc7"
 }

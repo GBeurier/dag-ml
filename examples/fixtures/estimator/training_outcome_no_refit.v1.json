@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "outcome_id": "training:estimator.no_refit",
   "run_id": "run:estimator.contract",
   "training_request_fingerprint": "6019155e363020718a61f28761e5dd5cda76d213d08e85fb5a3cca169188c589",
@@ -1061,13 +1061,14 @@
     "strategy": null
   },
   "score_set": {
-    "schema_version": 1,
+    "schema_version": 2,
     "plan_id": "plan:fixture.execution.branch_merge",
     "selection_metric": "rmse",
     "reports": [
       {
         "prediction_id": "prediction:meta.oof.avg",
         "producer_node": "merge:stack.pred_plus_original.meta:ridge",
+        "producer_port": "oof",
         "variant_id": "variant:a964828b1417c6e7",
         "partition": "validation",
         "fold_id": "avg",
@@ -1084,6 +1085,7 @@
       {
         "prediction_id": "prediction:meta.oof.avg.loser",
         "producer_node": "merge:stack.pred_plus_original.meta:ridge",
+        "producer_port": "oof",
         "variant_id": "variant:0b9d3467abc21f41",
         "partition": "validation",
         "fold_id": "avg",
@@ -1129,6 +1131,7 @@
         {
           "prediction_id": "prediction:meta.fold0",
           "producer_node": "merge:stack.pred_plus_original.meta:ridge",
+          "producer_port": "oof",
           "partition": "validation",
           "fold_id": "fold:0",
           "sample_ids": [
@@ -1150,6 +1153,7 @@
         {
           "prediction_id": "prediction:meta.fold1",
           "producer_node": "merge:stack.pred_plus_original.meta:ridge",
+          "producer_port": "oof",
           "partition": "validation",
           "fold_id": "fold:1",
           "sample_ids": [
@@ -1174,6 +1178,7 @@
         {
           "prediction_id": "prediction:meta.oof.avg",
           "producer_node": "merge:stack.pred_plus_original.meta:ridge",
+          "producer_port": "oof",
           "partition": "validation",
           "fold_id": "avg",
           "level": "sample",
@@ -1213,7 +1218,8 @@
             "protein"
           ]
         }
-      ]
+      ],
+      "schema_version": 2
     }
   ],
   "lineage": [
@@ -1414,20 +1420,21 @@
   ],
   "portable_prediction_caches": {
     "bundle_id": "bundle:estimator.contract",
-    "schema_version": 1,
+    "schema_version": 2,
     "caches": [
       {
         "requirement_key": "branch:b0.model:ridge.oof->merge:stack.pred_plus_original.meta:ridge.b0_oof",
         "cache_id": "prediction-cache:branch:b0.model:ridge.oof->merge:stack.pred_plus_original.meta:ridge.b0_oof",
-        "format": "dag-ml-json-prediction-blocks-v1",
+        "format": "dag-ml-json-prediction-blocks-v2",
         "partition": "validation",
         "block_count": 2,
         "row_count": 4,
-        "content_fingerprint": "2f6fc4b9d1d871c17ddc2b1cda2918bb2eceae2a8717ba2f752a33b99f426b05",
+        "content_fingerprint": "7577d3f055f223dbcc1a8fcbf0f05c9f29b892cad02d8d1cd5ed228a8472b087",
         "blocks": [
           {
             "prediction_id": "pred:branch:b0.model:ridge:FIT_CV",
             "producer_node": "branch:b0.model:ridge",
+            "producer_port": "oof",
             "partition": "validation",
             "fold_id": "fold:0",
             "sample_ids": [
@@ -1449,6 +1456,7 @@
           {
             "prediction_id": "pred:branch:b0.model:ridge:FIT_CV",
             "producer_node": "branch:b0.model:ridge",
+            "producer_port": "oof",
             "partition": "validation",
             "fold_id": "fold:1",
             "sample_ids": [
@@ -1468,20 +1476,25 @@
             ]
           }
         ],
-        "prediction_level": "sample"
+        "prediction_level": "sample",
+        "cache_namespace_fingerprints": [
+          "3b0c19e468f9d88913295aafa5793dfb35c9c4806a889b828f2dcf3cb39b4280",
+          "e48be9517b35fee285962803166798bce3efddef81b814eec9e32a45b2d9c8cc"
+        ]
       },
       {
         "requirement_key": "branch:b1.model:rf.oof->merge:stack.pred_plus_original.meta:ridge.b1_oof",
         "cache_id": "prediction-cache:branch:b1.model:rf.oof->merge:stack.pred_plus_original.meta:ridge.b1_oof",
-        "format": "dag-ml-json-prediction-blocks-v1",
+        "format": "dag-ml-json-prediction-blocks-v2",
         "partition": "validation",
         "block_count": 2,
         "row_count": 4,
-        "content_fingerprint": "69f42038cba875787be0a0b5a5d5bf22bb8316c79735a69b2697ab08c73dc74c",
+        "content_fingerprint": "d9ddcbae67cba0993ed18834d3ab01cfe59cb9e0238eee4d95ac79351a7e8851",
         "blocks": [
           {
             "prediction_id": "pred:branch:b1.model:rf:FIT_CV",
             "producer_node": "branch:b1.model:rf",
+            "producer_port": "oof",
             "partition": "validation",
             "fold_id": "fold:0",
             "sample_ids": [
@@ -1503,6 +1516,7 @@
           {
             "prediction_id": "pred:branch:b1.model:rf:FIT_CV",
             "producer_node": "branch:b1.model:rf",
+            "producer_port": "oof",
             "partition": "validation",
             "fold_id": "fold:1",
             "sample_ids": [
@@ -1522,7 +1536,11 @@
             ]
           }
         ],
-        "prediction_level": "sample"
+        "prediction_level": "sample",
+        "cache_namespace_fingerprints": [
+          "66487966f8c0a711cc5f6da80fbfacfe762cd8ac0da19fa960a03a0d82177000",
+          "dc6ae2b460eadc10f6a5e24ff4595c79f24f6b60f0609087bb6b36d55ce07ccd"
+        ]
       }
     ]
   },
@@ -1600,7 +1618,7 @@
   },
   "execution_bundle": {
     "bundle_id": "bundle:estimator.contract",
-    "schema_version": 1,
+    "schema_version": 3,
     "plan_id": "plan:fixture.execution.branch_merge",
     "graph_fingerprint": "5ff380e69dad7b2f67725483afd8b917b3d2bcde7190c4cfa952b6c227d773d5",
     "campaign_fingerprint": "0778413bc8e3069ef4c2148cb17a5e15ec8ffbc38ca588d2146c6d2aee713c05",
@@ -1680,7 +1698,7 @@
       {
         "requirement_key": "branch:b0.model:ridge.oof->merge:stack.pred_plus_original.meta:ridge.b0_oof",
         "cache_id": "prediction-cache:branch:b0.model:ridge.oof->merge:stack.pred_plus_original.meta:ridge.b0_oof",
-        "format": "dag-ml-json-prediction-blocks-v1",
+        "format": "dag-ml-json-prediction-blocks-v2",
         "partition": "validation",
         "fold_ids": [
           "fold:0",
@@ -1698,7 +1716,7 @@
         ],
         "block_count": 2,
         "row_count": 4,
-        "content_fingerprint": "2f6fc4b9d1d871c17ddc2b1cda2918bb2eceae2a8717ba2f752a33b99f426b05",
+        "content_fingerprint": "7577d3f055f223dbcc1a8fcbf0f05c9f29b892cad02d8d1cd5ed228a8472b087",
         "blocks": [
           {
             "prediction_id": "pred:branch:b0.model:ridge:FIT_CV",
@@ -1708,7 +1726,7 @@
               "sample:1",
               "sample:2"
             ],
-            "content_fingerprint": "0d903ae36a13fa53d6ba9cbc0c58e0644c44d15ff1bad7187ee2c549760bb8b9",
+            "content_fingerprint": "126ac771c4a264112ad27bf74ee7b847e81ec9b8314267eeac4f981b4e659d69",
             "prediction_level": "sample"
           },
           {
@@ -1719,16 +1737,20 @@
               "sample:3",
               "sample:4"
             ],
-            "content_fingerprint": "3c023f80e349ae35607b195fbe655b1d4049e392177d3cc5490a8f09dd25e85a",
+            "content_fingerprint": "5cc57c95b377ec1298f5fd99aa94ef04b0b6cc585178e7eefca9355f33ad713f",
             "prediction_level": "sample"
           }
         ],
-        "prediction_level": "sample"
+        "prediction_level": "sample",
+        "cache_namespace_fingerprints": [
+          "3b0c19e468f9d88913295aafa5793dfb35c9c4806a889b828f2dcf3cb39b4280",
+          "e48be9517b35fee285962803166798bce3efddef81b814eec9e32a45b2d9c8cc"
+        ]
       },
       {
         "requirement_key": "branch:b1.model:rf.oof->merge:stack.pred_plus_original.meta:ridge.b1_oof",
         "cache_id": "prediction-cache:branch:b1.model:rf.oof->merge:stack.pred_plus_original.meta:ridge.b1_oof",
-        "format": "dag-ml-json-prediction-blocks-v1",
+        "format": "dag-ml-json-prediction-blocks-v2",
         "partition": "validation",
         "fold_ids": [
           "fold:0",
@@ -1746,7 +1768,7 @@
         ],
         "block_count": 2,
         "row_count": 4,
-        "content_fingerprint": "69f42038cba875787be0a0b5a5d5bf22bb8316c79735a69b2697ab08c73dc74c",
+        "content_fingerprint": "d9ddcbae67cba0993ed18834d3ab01cfe59cb9e0238eee4d95ac79351a7e8851",
         "blocks": [
           {
             "prediction_id": "pred:branch:b1.model:rf:FIT_CV",
@@ -1756,7 +1778,7 @@
               "sample:1",
               "sample:2"
             ],
-            "content_fingerprint": "3664156e84155c95cc526021f90d65ba1e9f1ed783ce92f9ba8a4b183b30ba33",
+            "content_fingerprint": "e47012c3c95f07a95d64b03890af8a2a92c7a69ac4ef1ce49a0a7d6b4c3d770a",
             "prediction_level": "sample"
           },
           {
@@ -1767,21 +1789,26 @@
               "sample:3",
               "sample:4"
             ],
-            "content_fingerprint": "6e18bd573b3637a06cb1e10e180945b14c3683d581e8feb55d6e45dae69f6249",
+            "content_fingerprint": "d5cc8055ca12b75f8ebcb324f3e743958fb99b88ab5b44e0889a077751b3f51c",
             "prediction_level": "sample"
           }
         ],
-        "prediction_level": "sample"
+        "prediction_level": "sample",
+        "cache_namespace_fingerprints": [
+          "66487966f8c0a711cc5f6da80fbfacfe762cd8ac0da19fa960a03a0d82177000",
+          "dc6ae2b460eadc10f6a5e24ff4595c79f24f6b60f0609087bb6b36d55ce07ccd"
+        ]
       }
     ],
     "scores": {
-      "schema_version": 1,
+      "schema_version": 2,
       "plan_id": "plan:fixture.execution.branch_merge",
       "selection_metric": "rmse",
       "reports": [
         {
           "prediction_id": "prediction:meta.oof.avg",
           "producer_node": "merge:stack.pred_plus_original.meta:ridge",
+          "producer_port": "oof",
           "variant_id": "variant:a964828b1417c6e7",
           "partition": "validation",
           "fold_id": "avg",
@@ -1798,6 +1825,7 @@
         {
           "prediction_id": "prediction:meta.oof.avg.loser",
           "producer_node": "merge:stack.pred_plus_original.meta:ridge",
+          "producer_port": "oof",
           "variant_id": "variant:0b9d3467abc21f41",
           "partition": "validation",
           "fold_id": "avg",
@@ -1844,7 +1872,8 @@
     ],
     "unsafe_flags": [],
     "metadata": {
-      "contract_fixture": "training_outcome.v1"
+      "contract_fixture": "training_outcome.v2",
+      "oof_cache_namespace_seed": 12345
     }
   },
   "replayable_phases": [
@@ -1855,5 +1884,5 @@
     "contract_fixture": true,
     "refit_disabled_for_hpo": true
   },
-  "outcome_fingerprint": "2e35c963b5f046867d4d2d7f558220c7ba004607c6863cca2c7d3507be25f778"
+  "outcome_fingerprint": "74e8d61251396e469a65c978472d93a266b25c17ebcba127944050411d372a25"
 }

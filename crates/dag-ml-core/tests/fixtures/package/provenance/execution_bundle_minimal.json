@@ -1,6 +1,6 @@
 {
   "bundle_id": "bundle:cli.demo",
-  "schema_version": 1,
+  "schema_version": 3,
   "plan_id": "plan:cli.bundle",
   "graph_fingerprint": "dbdeb632cb41d144e1e52292d2ac6c4d4bd7969f7d220682be9786ab6c7d850f",
   "campaign_fingerprint": "36d594208654c9bd05d68de30f27850a6f2a42b6cd3163e0cb7c48c5a5aaf9e5",

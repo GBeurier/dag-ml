@@ -28,7 +28,7 @@
     "outputs": {"type": "array", "items": {"$ref": "https://github.com/GBeurier/dag-ml/schemas/bound_training_output.v2.schema.json"}},
     "conformal_intervals": {"type": "array", "items": {"$ref": "#/$defs/interval"}},
     "classification_probabilities": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/probability_block"}},
-    "explanations": {"type": "array", "items": {"$ref": "https://github.com/GBeurier/dag-ml/schemas/node_result.v1.schema.json#/$defs/explanation_block"}},
+    "explanations": {"type": "array", "items": {"$ref": "https://github.com/GBeurier/dag-ml/schemas/node_result.v2.schema.json#/$defs/explanation_block"}},
     "lineage": {"type": "array", "items": {"$ref": "https://github.com/GBeurier/dag-ml/schemas/node_result.v1.schema.json#/$defs/lineage_record"}},
     "warnings": {"type": "array", "items": {"type": "string"}},
     "diagnostics": {"type": "object", "additionalProperties": true},

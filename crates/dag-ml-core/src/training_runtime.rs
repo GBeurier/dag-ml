@@ -16,7 +16,6 @@ use crate::bundle::{
     build_prediction_cache_record, validate_prediction_cache_payload_matches_record,
     BundlePredictionCachePayload, BundlePredictionCachePayloadSet, BundlePredictionCacheRecord,
     BundlePredictionRequirement, ExecutionBundle, NativeHpoResumeState, RefitArtifactRecord,
-    LEGACY_EXECUTION_BUNDLE_SCHEMA_VERSION, LEGACY_PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION,
     PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION,
 };
 use crate::campaign::stable_json_fingerprint;
@@ -31,7 +30,7 @@ use crate::hpo::HpoStudyConfig;
 use crate::ids::{BundleId, FoldId, LineageId, NodeId, RunId, SampleId, VariantId};
 use crate::metrics::{
     OofAverageBlock, RegressionMetricKind, RegressionMetricReport, ScoreSet,
-    LEGACY_SCORE_SET_SCHEMA_VERSION, SCORE_SET_SCHEMA_VERSION,
+    SCORE_SET_SCHEMA_VERSION,
 };
 use crate::oof::{PredictionBlock, PredictionPartition};
 use crate::phase::Phase;
@@ -67,26 +66,21 @@ use crate::training::{
 };
 
 pub const TRAINING_OUTCOME_SCHEMA_VERSION: u32 = 2;
-pub const LEGACY_TRAINING_OUTCOME_SCHEMA_VERSION: u32 = 1;
-pub const MIN_READABLE_TRAINING_OUTCOME_SCHEMA_VERSION: u32 = 1;
 pub const BOUND_TRAINING_OUTPUT_SCHEMA_VERSION: u32 = 2;
 pub const TRAINING_OUTCOME_SCHEMA_ID: &str =
     "https://github.com/GBeurier/dag-ml/schemas/training_outcome.v2.schema.json";
-/// V3 is a new refit-child family, not a readable variant of `TrainingOutcome`
-/// or `PortablePredictorPackage` V1/V2.
+/// A refit child has its own outcome, execution bundle and package.
 pub const PORTABLE_REFIT_OUTCOME_V3_SCHEMA_VERSION: u32 = 3;
 /// Version 4 has its states in base64 or beside its JSON, and signs their SHA-256 and size
-/// alone. Version 3 has lists of numbers, which it signs.
+/// alone.
 pub const PORTABLE_REFIT_EXECUTION_BUNDLE_V3_SCHEMA_VERSION: u32 = 4;
-pub const MIN_READABLE_PORTABLE_REFIT_EXECUTION_BUNDLE_V3_SCHEMA_VERSION: u32 = 3;
 pub const PORTABLE_REFIT_PACKAGE_V3_SCHEMA_VERSION: u32 = 3;
 
 /// One resolved output binding and the actual portable blocks it selected.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BoundTrainingOutput {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub schema_version: Option<u32>,
+    pub schema_version: u32,
     pub binding: OutputBinding,
     pub predictions: Vec<PredictionBlock>,
     pub observation_predictions: Vec<ObservationPredictionBlock>,
@@ -655,11 +649,50 @@ mod tests {
         assert!(error.to_string().contains("runtime handles"), "{error}");
     }
 
+    #[test]
+    fn readers_name_the_version_before_decoding_the_record() {
+        let json = r#"{"schema_version":1}"#;
+        for (error, name, version) in [
+            (
+                TrainingOutcome::from_json(json).unwrap_err(),
+                "training outcome",
+                2,
+            ),
+            (
+                crate::TrainingReplayOutcome::from_json(json).unwrap_err(),
+                "training replay outcome",
+                3,
+            ),
+            (
+                crate::PortablePredictorPackage::from_json(json).unwrap_err(),
+                "portable predictor package",
+                2,
+            ),
+            (
+                crate::InitialFullRefitPackage::from_json(json).unwrap_err(),
+                "initial full-refit package",
+                2,
+            ),
+            (
+                crate::ExecutionBundle::from_json(json).unwrap_err(),
+                "execution bundle",
+                3,
+            ),
+        ] {
+            assert!(
+                error.to_string().contains(&format!(
+                    "{name} uses unsupported schema_version 1, expected {version}"
+                )),
+                "{error}"
+            );
+        }
+    }
+
     #[cfg(dag_ml_workspace_contract_fixtures)]
     #[test]
     fn strict_parser_rejects_future_version_even_when_resigned() {
         let mut future: serde_json::Value = serde_json::from_str(REFIT_FIXTURE).unwrap();
-        future["schema_version"] = serde_json::json!(2);
+        future["schema_version"] = serde_json::json!(TRAINING_OUTCOME_SCHEMA_VERSION + 1);
         let mut provisional: TrainingOutcome = serde_json::from_value(future.clone()).unwrap();
         provisional.outcome_fingerprint = provisional.compute_fingerprint().unwrap();
         future["outcome_fingerprint"] =

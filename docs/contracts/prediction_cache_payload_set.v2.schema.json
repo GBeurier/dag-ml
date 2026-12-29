@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/GBeurier/dag-ml/schemas/prediction_cache_payload_set.v2.schema.json",
   "title": "DAG-ML BundlePredictionCachePayloadSet v2",
-  "description": "Portable validation-OOF payloads paired with one ExecutionBundle v2 prediction-cache manifest. Every prediction block uses NodeResult v2 and therefore carries producer_port.",
+  "description": "Portable validation-OOF payloads paired with one ExecutionBundle v3 prediction-cache manifest. Every prediction block uses NodeResult v2 and therefore carries producer_port.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -53,6 +53,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
+        "prediction_level",
         "requirement_key",
         "cache_id",
         "cache_namespace_fingerprints",
@@ -84,8 +85,7 @@
           "const": "validation"
         },
         "prediction_level": {
-          "$ref": "#/$defs/prediction_level",
-          "default": "sample"
+          "$ref": "#/$defs/prediction_level"
         },
         "block_count": {
           "type": "integer",

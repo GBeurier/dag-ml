@@ -297,7 +297,7 @@
         ]
       },
       "effective_plan_fingerprint": "8c005b35afa3d72971a1443010b3da7e473b95570d9d48d14a07d5f53abcde7a",
-      "package_fingerprint": "5c63351de6682350b334182d6287b2c022baca777e21ed3fe0d40d823f20ace5",
+      "package_fingerprint": "2867d623f364a13ff148c25519828ca85b1fd83a6c58312c85003eb548870c38",
       "package_id": "package:fixture.procedure",
       "procedure_results": [
         {
@@ -381,7 +381,7 @@
           ]
         }
       ],
-      "record_fingerprint": "51bd09b4b5f1a51fe2406123ff1254d692a25a281734b57e650ea50de1cfcc75",
+      "record_fingerprint": "312e794498dd2388e9adbeeda94d0f6cb0a11f4540f15543c5b758992e524ed0",
       "run_id": "run:dsl:qualification.terminal-procedures:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -688,7 +688,7 @@
         ]
       },
       "effective_plan_fingerprint": "8c005b35afa3d72971a1443010b3da7e473b95570d9d48d14a07d5f53abcde7a",
-      "package_fingerprint": "5c63351de6682350b334182d6287b2c022baca777e21ed3fe0d40d823f20ace5",
+      "package_fingerprint": "2867d623f364a13ff148c25519828ca85b1fd83a6c58312c85003eb548870c38",
       "package_id": "package:fixture.procedure",
       "procedure_results": [
         {
@@ -772,7 +772,7 @@
           ]
         }
       ],
-      "record_fingerprint": "ff420785adc13102be839f19dbd86037c539041dacaa557639de43c9ef738949",
+      "record_fingerprint": "359870bb28b7962e29b7f212c442d00c4a97c7ca96efaa37e3dde5075dd33a70",
       "run_id": "run:dsl:qualification.terminal-procedures:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -1079,7 +1079,7 @@
         ]
       },
       "effective_plan_fingerprint": "8c005b35afa3d72971a1443010b3da7e473b95570d9d48d14a07d5f53abcde7a",
-      "package_fingerprint": "5c63351de6682350b334182d6287b2c022baca777e21ed3fe0d40d823f20ace5",
+      "package_fingerprint": "2867d623f364a13ff148c25519828ca85b1fd83a6c58312c85003eb548870c38",
       "package_id": "package:fixture.procedure",
       "procedure_results": [
         {
@@ -1163,7 +1163,7 @@
           ]
         }
       ],
-      "record_fingerprint": "54566a7188d48d4eccb5f98a1370f921fa54add776113f54ee8dfa133ed907c6",
+      "record_fingerprint": "121c0dacff6f4f03590f4660ee6c5ceaff1e8254832d338ee5bc37f62a0d1237",
       "run_id": "run:dsl:qualification.terminal-procedures:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -1470,7 +1470,7 @@
         ]
       },
       "effective_plan_fingerprint": "8c005b35afa3d72971a1443010b3da7e473b95570d9d48d14a07d5f53abcde7a",
-      "package_fingerprint": "5c63351de6682350b334182d6287b2c022baca777e21ed3fe0d40d823f20ace5",
+      "package_fingerprint": "2867d623f364a13ff148c25519828ca85b1fd83a6c58312c85003eb548870c38",
       "package_id": "package:fixture.procedure",
       "procedure_results": [
         {
@@ -1499,7 +1499,7 @@
           ]
         }
       ],
-      "record_fingerprint": "c830bca33d313d0b00c4b893c56825006f4979f918f2c18bc87d32d080e773bc",
+      "record_fingerprint": "4a520cf46f7b99dbdd7aa2eb19eca45133b68e491528b391a83d2f737a7c1c0f",
       "run_id": "run:dsl:qualification.terminal-procedures:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -1806,7 +1806,7 @@
         ]
       },
       "effective_plan_fingerprint": "8c005b35afa3d72971a1443010b3da7e473b95570d9d48d14a07d5f53abcde7a",
-      "package_fingerprint": "5c63351de6682350b334182d6287b2c022baca777e21ed3fe0d40d823f20ace5",
+      "package_fingerprint": "2867d623f364a13ff148c25519828ca85b1fd83a6c58312c85003eb548870c38",
       "package_id": "package:fixture.procedure",
       "procedure_results": [
         {
@@ -1890,7 +1890,7 @@
           ]
         }
       ],
-      "record_fingerprint": "b2ca44bee643f7c91833796ac04bb014b56d0ae15a79c942cb54ea95f6a2dbcb",
+      "record_fingerprint": "8fa47d1047e4418f496f0d7b592c69b19ffd394c0d37b8e240dd3efef094bd4f",
       "run_id": "run:dsl:qualification.terminal-procedures:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -2197,7 +2197,7 @@
         ]
       },
       "effective_plan_fingerprint": "8c005b35afa3d72971a1443010b3da7e473b95570d9d48d14a07d5f53abcde7a",
-      "package_fingerprint": "5c63351de6682350b334182d6287b2c022baca777e21ed3fe0d40d823f20ace5",
+      "package_fingerprint": "2867d623f364a13ff148c25519828ca85b1fd83a6c58312c85003eb548870c38",
       "package_id": "package:fixture.procedure",
       "procedure_results": [
         {
@@ -2281,7 +2281,7 @@
           ]
         }
       ],
-      "record_fingerprint": "54566a7188d48d4eccb5f98a1370f921fa54add776113f54ee8dfa133ed907c6",
+      "record_fingerprint": "121c0dacff6f4f03590f4660ee6c5ceaff1e8254832d338ee5bc37f62a0d1237",
       "run_id": "run:dsl:qualification.terminal-procedures:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -2627,7 +2627,7 @@
         "port_name": "oof"
       }
     ],
-    "package_fingerprint": "5c63351de6682350b334182d6287b2c022baca777e21ed3fe0d40d823f20ace5",
+    "package_fingerprint": "2867d623f364a13ff148c25519828ca85b1fd83a6c58312c85003eb548870c38",
     "package_id": "package:fixture.procedure",
     "procedure_outputs": [
       {
@@ -2638,46 +2638,12 @@
       }
     ],
     "raw_artifact_payloads": {
-      "artifact:model:snv_pls:refit": [
-        123,
-        34,
-        114,
-        111,
-        119,
-        115,
-        34,
-        58,
-        32,
-        52,
-        44,
-        32,
-        34,
-        115,
-        116,
-        97,
-        116,
-        101,
-        34,
-        58,
-        32,
-        34,
-        115,
-        121,
-        110,
-        116,
-        104,
-        101,
-        116,
-        105,
-        99,
-        34,
-        125
-      ]
+      "artifact:model:snv_pls:refit": "eyJyb3dzIjogNCwgInN0YXRlIjogInN5bnRoZXRpYyJ9"
     },
     "resource_limits": null,
     "run_id": "run:dsl:qualification.terminal-procedures:REFIT:in-process",
     "scheduler": "Sequential",
-    "schema_version": 1,
+    "schema_version": 2,
     "training_envelope": {
       "coordinator_relations": {
         "records": [
@@ -3102,7 +3068,7 @@
           "target_content_fingerprint": null
         }
       ],
-      "package_fingerprint": "c37ee18e0888ca7c081d520dbf03be2475ca50f9529a1d3b3fbec6f13e53680b",
+      "package_fingerprint": "e1884dc57283dec9dd15d20cbc9d89a5afcb578426adef1d1e6cb166de98df37",
       "package_id": "package:fixture.procedure.chart",
       "procedure_results": [
         {
@@ -3186,7 +3152,7 @@
           ]
         }
       ],
-      "record_fingerprint": "2bef50eadd2c85bb24e68b5a56536a231c0572523468dd472a6a6186b138051a",
+      "record_fingerprint": "b9f4a229cf4f1665556afe71276c12f1d9f94b287a49feb121a491b96009d6b2",
       "run_id": "run:dsl:qualification.raw-procedure:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -3470,7 +3436,7 @@
         }
       ],
       "outputs": [],
-      "package_fingerprint": "c37ee18e0888ca7c081d520dbf03be2475ca50f9529a1d3b3fbec6f13e53680b",
+      "package_fingerprint": "e1884dc57283dec9dd15d20cbc9d89a5afcb578426adef1d1e6cb166de98df37",
       "package_id": "package:fixture.procedure.chart",
       "procedure_outputs": [
         {
@@ -3484,7 +3450,7 @@
       "resource_limits": null,
       "run_id": "run:dsl:qualification.raw-procedure:REFIT:in-process",
       "scheduler": "Sequential",
-      "schema_version": 1,
+      "schema_version": 2,
       "training_envelope": {
         "coordinator_relations": {
           "records": [
@@ -3907,7 +3873,7 @@
           "target_content_fingerprint": null
         }
       ],
-      "package_fingerprint": "c37ee18e0888ca7c081d520dbf03be2475ca50f9529a1d3b3fbec6f13e53680b",
+      "package_fingerprint": "e1884dc57283dec9dd15d20cbc9d89a5afcb578426adef1d1e6cb166de98df37",
       "package_id": "package:fixture.procedure.chart",
       "procedure_results": [
         {
@@ -3991,7 +3957,7 @@
           ]
         }
       ],
-      "record_fingerprint": "da8b745f07b690fa7f6999477408b4e718829b7cd4146b2f8dbbd1fb4b98677f",
+      "record_fingerprint": "73fb0e778fd11f91ae0112b421d5ea54be9a25c1a637b206f9636d74bc4c928a",
       "run_id": "run:dsl:qualification.raw-procedure:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -4272,7 +4238,7 @@
           "target_content_fingerprint": null
         }
       ],
-      "package_fingerprint": "30380b07170f2b15cfc8e0520f1bed0236ba99241ccb3e2b8094b3ff9a97031b",
+      "package_fingerprint": "e1884dc57283dec9dd15d20cbc9d89a5afcb578426adef1d1e6cb166de98df37",
       "package_id": "package:fixture.procedure.chart.refit",
       "procedure_results": [
         {
@@ -4356,7 +4322,7 @@
           ]
         }
       ],
-      "record_fingerprint": "ef690836fc8f837976f81355f2ae1f2b3f2101cfd593e737f22592ff658e45ab",
+      "record_fingerprint": "f6a70c1ebfcdd4ba6820c4e8002be8217b0430dcce11478ebc85a819a8f7e03d",
       "run_id": "run:dsl:qualification.raw-procedure:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -4717,7 +4683,7 @@
         }
       ],
       "outputs": [],
-      "package_fingerprint": "d07f234dc52bc8fd9b490cd378a0e618e3387f350c7fb460db9414e8d17f8654",
+      "package_fingerprint": "e481584ffd68b528ac4b3da72dcdd955a7f580acc0609a48fddb1e55c68373a8",
       "package_id": "package:fixture.procedure.reference",
       "procedure_outputs": [
         {
@@ -4793,7 +4759,7 @@
       "resource_limits": null,
       "run_id": "run:dsl:qualification.reference-procedure:REFIT:in-process",
       "scheduler": "Sequential",
-      "schema_version": 1,
+      "schema_version": 2,
       "training_envelope": {
         "coordinator_relations": {
           "records": [
@@ -5291,7 +5257,7 @@
           "target_content_fingerprint": null
         }
       ],
-      "package_fingerprint": "d07f234dc52bc8fd9b490cd378a0e618e3387f350c7fb460db9414e8d17f8654",
+      "package_fingerprint": "e481584ffd68b528ac4b3da72dcdd955a7f580acc0609a48fddb1e55c68373a8",
       "package_id": "package:fixture.procedure.reference",
       "procedure_references": [
         {
@@ -5448,7 +5414,7 @@
           ]
         }
       ],
-      "record_fingerprint": "6c5df354e1dc24307b240a60c9d4879fcbcbdfcc28c7e301f495c6a16e6f9a16",
+      "record_fingerprint": "43a668eb13ce1985e018905bd3d102e737b0dbe3e3f6e4b8dc0db10c09ad471f",
       "run_id": "run:dsl:qualification.reference-procedure:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -5804,7 +5770,7 @@
           "target_content_fingerprint": null
         }
       ],
-      "package_fingerprint": "d07f234dc52bc8fd9b490cd378a0e618e3387f350c7fb460db9414e8d17f8654",
+      "package_fingerprint": "e481584ffd68b528ac4b3da72dcdd955a7f580acc0609a48fddb1e55c68373a8",
       "package_id": "package:fixture.procedure.reference",
       "procedure_references": [
         {
@@ -5961,7 +5927,7 @@
           ]
         }
       ],
-      "record_fingerprint": "706fbfdb94332a2b95393ca87f861a83eb231377f264526b597ba2e500128f3d",
+      "record_fingerprint": "9b96bea329f1f608188ed4e457836cfa27da457d94e52a51b04654e08b0193a7",
       "run_id": "run:dsl:qualification.reference-procedure:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -6317,7 +6283,7 @@
           "target_content_fingerprint": null
         }
       ],
-      "package_fingerprint": "d07f234dc52bc8fd9b490cd378a0e618e3387f350c7fb460db9414e8d17f8654",
+      "package_fingerprint": "e481584ffd68b528ac4b3da72dcdd955a7f580acc0609a48fddb1e55c68373a8",
       "package_id": "package:fixture.procedure.reference",
       "procedure_references": [
         {
@@ -6474,7 +6440,7 @@
           ]
         }
       ],
-      "record_fingerprint": "6c5df354e1dc24307b240a60c9d4879fcbcbdfcc28c7e301f495c6a16e6f9a16",
+      "record_fingerprint": "43a668eb13ce1985e018905bd3d102e737b0dbe3e3f6e4b8dc0db10c09ad471f",
       "run_id": "run:dsl:qualification.reference-procedure:REFIT:in-process",
       "schema_version": 1,
       "training_sample_ids": [
@@ -6782,7 +6748,7 @@
       ]
     },
     "effective_plan_fingerprint": "8c005b35afa3d72971a1443010b3da7e473b95570d9d48d14a07d5f53abcde7a",
-    "package_fingerprint": "5c63351de6682350b334182d6287b2c022baca777e21ed3fe0d40d823f20ace5",
+    "package_fingerprint": "2867d623f364a13ff148c25519828ca85b1fd83a6c58312c85003eb548870c38",
     "package_id": "package:fixture.procedure",
     "procedure_results": [
       {
@@ -6866,7 +6832,7 @@
         ]
       }
     ],
-    "record_fingerprint": "54566a7188d48d4eccb5f98a1370f921fa54add776113f54ee8dfa133ed907c6",
+    "record_fingerprint": "121c0dacff6f4f03590f4660ee6c5ceaff1e8254832d338ee5bc37f62a0d1237",
     "run_id": "run:dsl:qualification.terminal-procedures:REFIT:in-process",
     "schema_version": 1,
     "training_sample_ids": [
@@ -7173,7 +7139,7 @@
       ]
     },
     "effective_plan_fingerprint": "8c005b35afa3d72971a1443010b3da7e473b95570d9d48d14a07d5f53abcde7a",
-    "package_fingerprint": "de2a84b64c9cd99e8ee47d966d664391351fe8756b94dec66eb1060031654a5e",
+    "package_fingerprint": "2867d623f364a13ff148c25519828ca85b1fd83a6c58312c85003eb548870c38",
     "package_id": "package:fixture.procedure.refit",
     "procedure_results": [
       {
@@ -7257,7 +7223,7 @@
         ]
       }
     ],
-    "record_fingerprint": "efeb24a44d8fde37afae17f1c781cdfa55fae13a2abe0d7c464c2591af1f753d",
+    "record_fingerprint": "ef938bb48ffae4667d035dc8129472484441ef61e04c4d3ea0e49438319aee64",
     "run_id": "run:dsl:qualification.terminal-procedures:REFIT:in-process",
     "schema_version": 1,
     "training_sample_ids": [
