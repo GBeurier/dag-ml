@@ -105,6 +105,15 @@ impl RunCheckpoint {
         // A stop during a write leaves a last line without its end: that fold runs again.
         let whole = bytes.iter().rposition(|byte| *byte == b'\n');
         let whole = whole.map_or(0, |end| end + 1);
+        if whole < bytes.len() {
+            // Windows denies set_len on an append-only handle. Open for writing
+            // only to remove the torn tail, then keep the usual append semantics.
+            OpenOptions::new()
+                .write(true)
+                .open(path)
+                .and_then(|file| file.set_len(whole as u64))
+                .map_err(|error| error.to_string())?;
+        }
         let mut content = Content {
             file: {
                 let mut options = OpenOptions::new();
@@ -115,10 +124,6 @@ impl RunCheckpoint {
             units: BTreeMap::new(),
             started: BTreeMap::new(),
         };
-        if whole < bytes.len() {
-            let cut = content.file.set_len(whole as u64);
-            cut.map_err(|error| error.to_string())?;
-        }
         if whole == 0 {
             content.write(&first)?;
             return Ok(content);
