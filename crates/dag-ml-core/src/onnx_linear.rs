@@ -23,7 +23,7 @@
 use prost::Message;
 use thiserror::Error;
 
-mod wire;
+pub(super) mod wire;
 
 use wire::{
     Attribute, Dimension, DimensionValue, Graph, Model, Node, Opset, ValueInfo, ATTRIBUTE_FLOATS,
@@ -129,8 +129,8 @@ fn check_opsets(opsets: &[Opset]) -> Result<()> {
 }
 
 fn inspect_graph(graph: &Graph) -> Result<LinearGraph> {
-    let input = Port::read(&graph.inputs, "input")?;
-    let output = Port::read(&graph.outputs, "output")?;
+    let input = Port::read(&graph.inputs, "input").map_err(OnnxLinearError::Profile)?;
+    let output = Port::read(&graph.outputs, "output").map_err(OnnxLinearError::Profile)?;
     if input.batch != output.batch {
         return refuse("the graph input and output have different batch dimensions");
     }
@@ -165,39 +165,39 @@ fn inspect_graph(graph: &Graph) -> Result<LinearGraph> {
 }
 
 /// A graph input or output of type `float32[batch, width]`.
-struct Port<'a> {
-    name: &'a str,
-    batch: Option<&'a str>,
-    width: usize,
+pub(super) struct Port<'a> {
+    pub(super) name: &'a str,
+    pub(super) batch: Option<&'a str>,
+    pub(super) width: usize,
 }
 
 impl<'a> Port<'a> {
-    fn read(values: &'a [ValueInfo], role: &str) -> Result<Self> {
+    pub(super) fn read(values: &'a [ValueInfo], role: &str) -> std::result::Result<Self, String> {
         let [value] = values else {
-            return refuse(format!("expected one graph {role}, found {}", values.len()));
+            return Err(format!("expected one graph {role}, found {}", values.len()));
         };
         let name = value.name.as_deref().unwrap_or_default();
         if name.is_empty() {
-            return refuse(format!("the graph {role} has no name"));
+            return Err(format!("the graph {role} has no name"));
         }
         let Some(tensor) = value.value_type.as_ref().and_then(|ty| ty.tensor.as_ref()) else {
-            return refuse(format!("the graph {role} is not a tensor"));
+            return Err(format!("the graph {role} is not a tensor"));
         };
         if tensor.elem_type != Some(TENSOR_FLOAT) {
-            return refuse(format!("the graph {role} element type is not float32"));
+            return Err(format!("the graph {role} element type is not float32"));
         }
         let dimensions: &[Dimension] = match &tensor.shape {
             Some(shape) => &shape.dimensions,
             None => &[],
         };
         let [batch, width] = dimensions else {
-            return refuse(format!("the graph {role} must have a rank-2 shape"));
+            return Err(format!("the graph {role} must have a rank-2 shape"));
         };
         let batch = match &batch.value {
             None => None,
             Some(DimensionValue::Symbol(symbol)) if !symbol.is_empty() => Some(symbol.as_str()),
             Some(_) => {
-                return refuse(format!(
+                return Err(format!(
                     "the graph {role} batch dimension must be unset or a non-empty symbol"
                 ))
             }
@@ -207,7 +207,7 @@ impl<'a> Port<'a> {
             _ => 0,
         };
         if width == 0 {
-            return refuse(format!(
+            return Err(format!(
                 "the graph {role} width must be a positive, addressable integer"
             ));
         }

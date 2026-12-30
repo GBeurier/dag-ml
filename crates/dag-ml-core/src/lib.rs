@@ -45,6 +45,8 @@ pub mod nested_selection;
 pub mod observability;
 #[cfg(feature = "onnx-linear")]
 pub mod onnx_linear;
+#[cfg(feature = "onnx-linear")]
+pub mod onnx_neural;
 pub mod oof;
 pub mod phase;
 pub mod plan;
