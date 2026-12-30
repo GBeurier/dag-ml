@@ -42,7 +42,7 @@ jobs:
           peer_repo="GBeurier/dag-ml-data"
           branch="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
           # Use the dag-ml-data 0.4.0 source unless an explicit peer branch exists.
-          ref="5dcd19b2f34097a833f9dfbfad6fc48024944b36"
+          ref="105127a8ba26187f06ad18c34ce9daa5bf0c3843"
           paired="false"
 
           if [ "$branch" != "main" ] && git ls-remote --exit-code --heads "https://github.com/${peer_repo}.git" "$branch" >/dev/null 2>&1; then
