@@ -1,23 +1,36 @@
 //! Structural admission of an embedded, float32, opset-18 regression MLP.
 //! Each hidden affine layer has a ReLU; the output affine layer is unactivated.
 //! Optional feature-wise centering and positive scaling precede the first layer.
+//! A double input requires double standardization followed by a cast to float32.
 //! Gemm uses unit alpha and beta, an untransposed input, a rank-two weight
 //! matrix in either orientation, and one bias value per output feature. Each
-//! initializer uses finite float32 values in raw little-endian or float_data
-//! storage. No operator is executed during inspection.
+//! initializer uses finite values in raw little-endian or float_data storage.
+//! No operator is executed during inspection.
 
 mod wire;
 
-use crate::onnx_linear::{wire::TENSOR_FLOAT, Port};
+use crate::onnx_linear::{
+    wire::{ATTRIBUTE_INT, TENSOR_DOUBLE, TENSOR_FLOAT},
+    Port,
+};
 use prost::Message;
 use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 use wire::{Graph, Initializer, Model, Node};
 
+/// Precision of the model input before any fitted standardization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InputDtype {
+    Float32,
+    Float64,
+}
+
 /// Facts derived from an admitted neural regression graph.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct NeuralGraph {
     pub input_name: String,
+    pub input_dtype: InputDtype,
     pub output_name: String,
     pub feature_count: usize,
     pub target_count: usize,
@@ -68,7 +81,10 @@ pub fn inspect(bytes: &[u8]) -> Result<NeuralGraph> {
 }
 
 fn inspect_graph(graph: &Graph) -> Result<NeuralGraph> {
-    let input = Port::read(&graph.inputs, "input").map_err(profile)?;
+    let scaled = graph.nodes.first().and_then(|n| n.operator.as_deref()) == Some("Sub");
+    let double = scaled && graph.nodes.get(2).and_then(|n| n.operator.as_deref()) == Some("Cast");
+    let input_type = if double { TENSOR_DOUBLE } else { TENSOR_FLOAT };
+    let input = Port::read_typed(&graph.inputs, "input", input_type).map_err(profile)?;
     let output = Port::read(&graph.outputs, "output").map_err(profile)?;
     if input.batch.is_none() || input.batch != output.batch {
         return Err(profile(
@@ -85,8 +101,13 @@ fn inspect_graph(graph: &Graph) -> Result<NeuralGraph> {
         check_tensor(tensor)?;
         constants.insert(name, tensor);
     }
-    let scaled = graph.nodes.first().and_then(|n| n.operator.as_deref()) == Some("Sub");
-    let offset = if scaled { 2 } else { 0 };
+    let offset = if double {
+        3
+    } else if scaled {
+        2
+    } else {
+        0
+    };
     if graph.nodes.len() < offset + 3 || (graph.nodes.len() - offset) % 2 != 1 {
         return Err(profile(
             "expected one or more Gemm/Relu hidden layers and a final Gemm",
@@ -97,7 +118,7 @@ fn inspect_graph(graph: &Graph) -> Result<NeuralGraph> {
     let mut used = HashSet::new();
     for (index, node) in graph.nodes.iter().enumerate() {
         let operator = if index < offset {
-            ["Sub", "Div"][index]
+            ["Sub", "Div", "Cast"][index]
         } else if (index - offset) % 2 == 0 {
             "Gemm"
         } else {
@@ -128,6 +149,10 @@ fn inspect_graph(graph: &Graph) -> Result<NeuralGraph> {
             ("Gemm", [weights, bias]) => {
                 let transposed = gemm_attributes(node)?;
                 let weight = initializer(weights)?;
+                let bias = initializer(bias)?;
+                if weight.data_type != Some(TENSOR_FLOAT) || bias.data_type != Some(TENSOR_FLOAT) {
+                    return Err(profile("expected float32 Gemm weights and bias"));
+                }
                 let [rows, cols] = weight.dims.as_slice() else {
                     return Err(profile("Gemm weights must be a matrix"));
                 };
@@ -136,7 +161,7 @@ fn inspect_graph(graph: &Graph) -> Result<NeuralGraph> {
                 } else {
                     (*rows, *cols)
                 };
-                if usize::try_from(features) != Ok(width) || initializer(bias)?.dims != [targets] {
+                if usize::try_from(features) != Ok(width) || bias.dims != [targets] {
                     return Err(profile(
                         "Gemm weight or bias shape does not match the layer",
                     ));
@@ -146,7 +171,8 @@ fn inspect_graph(graph: &Graph) -> Result<NeuralGraph> {
             }
             ("Sub" | "Div", [vector]) if node.attributes.is_empty() => {
                 let tensor = initializer(vector)?;
-                if tensor.dims != [input.width as i64]
+                if tensor.data_type != Some(input_type)
+                    || tensor.dims != [input.width as i64]
                     || (operator == "Div" && !values(tensor).all(|x| x > 0.0))
                 {
                     return Err(profile(
@@ -154,6 +180,10 @@ fn inspect_graph(graph: &Graph) -> Result<NeuralGraph> {
                     ));
                 }
             }
+            ("Cast", [])
+                if matches!(node.attributes.as_slice(), [attr]
+                if attr.name.as_deref() == Some("to") && attr.kind == Some(ATTRIBUTE_INT)
+                && attr.integer == Some(i64::from(TENSOR_FLOAT)) && attr.scalar.is_none()) => {}
             ("Relu", []) if node.attributes.is_empty() => {}
             _ => {
                 return Err(profile(format!(
@@ -170,6 +200,11 @@ fn inspect_graph(graph: &Graph) -> Result<NeuralGraph> {
     }
     Ok(NeuralGraph {
         input_name: input.name.into(),
+        input_dtype: if double {
+            InputDtype::Float64
+        } else {
+            InputDtype::Float32
+        },
         output_name: output.name.into(),
         feature_count: input.width,
         target_count: output.width,
@@ -178,14 +213,21 @@ fn inspect_graph(graph: &Graph) -> Result<NeuralGraph> {
     })
 }
 
-fn values(tensor: &Initializer) -> impl Iterator<Item = f32> + '_ {
-    tensor.floats.iter().copied().chain(
+fn values(tensor: &Initializer) -> impl Iterator<Item = f64> + '_ {
+    let double = tensor.data_type == Some(TENSOR_DOUBLE);
+    tensor.floats.iter().copied().map(f64::from).chain(
         tensor
             .raw
             .as_deref()
             .unwrap_or_default()
-            .chunks_exact(4)
-            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+            .chunks_exact(if double { 8 } else { 4 })
+            .map(move |b| {
+                if double {
+                    f64::from_le_bytes(b.try_into().expect("eight-byte chunk"))
+                } else {
+                    f64::from(f32::from_le_bytes(b.try_into().expect("four-byte chunk")))
+                }
+            }),
     )
 }
 
@@ -193,9 +235,11 @@ fn check_tensor(tensor: &Initializer) -> Result<()> {
     if !tensor.external_data.is_empty() || tensor.location.unwrap_or(0) != 0 {
         return Err(profile("external tensor data is unsupported"));
     }
-    if tensor.data_type != Some(TENSOR_FLOAT) {
-        return Err(profile("expected an embedded float32 tensor"));
-    }
+    let bytes = match tensor.data_type {
+        Some(TENSOR_FLOAT) => 4,
+        Some(TENSOR_DOUBLE) => 8,
+        _ => return Err(profile("expected an embedded float32 or float64 tensor")),
+    };
     let length = tensor.dims.iter().try_fold(1usize, |n, &d| {
         usize::try_from(d)
             .ok()
@@ -203,11 +247,11 @@ fn check_tensor(tensor: &Initializer) -> Result<()> {
             .and_then(|d| n.checked_mul(d))
     });
     let count = match &tensor.raw {
-        Some(raw) if raw.len() % 4 == 0 && tensor.floats.is_empty() => raw.len() / 4,
-        None => tensor.floats.len(),
+        Some(raw) if raw.len() % bytes == 0 && tensor.floats.is_empty() => raw.len() / bytes,
+        None if bytes == 4 => tensor.floats.len(),
         _ => return Err(profile("invalid or conflicting tensor storage")),
     };
-    if length != Some(count) || !values(tensor).all(f32::is_finite) {
+    if length != Some(count) || !values(tensor).all(f64::is_finite) {
         return Err(profile("invalid tensor shape, length or nonfinite value"));
     }
     Ok(())

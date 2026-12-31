@@ -10,6 +10,8 @@ use prost::{Message, Oneof};
 
 /// `TensorProto.DataType.FLOAT`.
 pub const TENSOR_FLOAT: i32 = 1;
+/// `TensorProto.DataType.DOUBLE`.
+pub const TENSOR_DOUBLE: i32 = 11;
 /// `AttributeProto.AttributeType.INT`.
 pub const ATTRIBUTE_INT: i32 = 2;
 /// `AttributeProto.AttributeType.FLOATS`.

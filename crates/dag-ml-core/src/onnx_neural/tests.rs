@@ -18,6 +18,7 @@ fn admits_trained_model_and_keeps_linear_profile_separate() {
         inspect(TRAINED).unwrap(),
         NeuralGraph {
             input_name: "spectra".into(),
+            input_dtype: InputDtype::Float32,
             output_name: "prediction".into(),
             feature_count: 5,
             target_count: 2,
@@ -26,6 +27,70 @@ fn admits_trained_model_and_keeps_linear_profile_separate() {
         }
     );
     assert!(crate::onnx_linear::inspect(TRAINED).is_err());
+}
+
+fn double_scaler(g: &mut Graph) {
+    g.inputs[0]
+        .value_type
+        .as_mut()
+        .unwrap()
+        .tensor
+        .as_mut()
+        .unwrap()
+        .elem_type = Some(TENSOR_DOUBLE);
+    for vector in &mut g.initializers[..2] {
+        let raw = values(vector).flat_map(f64::to_le_bytes).collect();
+        vector.raw = Some(raw);
+        vector.data_type = Some(TENSOR_DOUBLE);
+    }
+    let cast = Node {
+        inputs: g.nodes[1].outputs.clone(),
+        outputs: vec!["scaled_f32".into()],
+        operator: Some("Cast".into()),
+        attributes: vec![wire::Attribute {
+            name: Some("to".into()),
+            kind: Some(ATTRIBUTE_INT),
+            integer: Some(i64::from(TENSOR_FLOAT)),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    g.nodes[2].inputs[0] = cast.outputs[0].clone();
+    g.nodes.insert(2, cast);
+}
+
+#[test]
+fn double_inputs_require_two_double_vectors_and_an_exact_cast_before_the_network() {
+    let info = inspect(&changed(double_scaler)).unwrap();
+    assert_eq!(info.input_dtype, InputDtype::Float64);
+    assert!(info.scaled);
+    let reject = |change: fn(&mut Graph)| {
+        refused(|g| {
+            double_scaler(g);
+            change(g);
+        })
+    };
+    reject(|g| g.nodes[2].attributes[0].integer = Some(i64::from(TENSOR_DOUBLE)));
+    reject(|g| g.nodes[2].attributes.clear());
+    reject(|g| g.nodes[2].inputs.push("extra".into()));
+    reject(|g| {
+        g.nodes.remove(2);
+        g.nodes[2].inputs[0] = g.nodes[1].outputs[0].clone();
+    });
+    reject(|g| {
+        g.initializers[1].raw.as_mut().unwrap()[..8].copy_from_slice(&0.0_f64.to_le_bytes())
+    });
+    reject(|g| {
+        g.initializers[0].raw.as_mut().unwrap()[..8].copy_from_slice(&f64::NAN.to_le_bytes())
+    });
+    reject(|g| {
+        g.initializers[0].raw = Some(vec![0; 20]);
+        g.initializers[0].data_type = Some(TENSOR_FLOAT);
+    });
+    reject(|g| {
+        g.initializers[2].raw = Some(vec![0; 5 * 12 * 8]);
+        g.initializers[2].data_type = Some(TENSOR_DOUBLE);
+    });
 }
 
 #[test]

@@ -164,7 +164,7 @@ fn inspect_graph(graph: &Graph) -> Result<LinearGraph> {
     })
 }
 
-/// A graph input or output of type `float32[batch, width]`.
+/// A graph input or output of shape `[batch, width]`.
 pub(super) struct Port<'a> {
     pub(super) name: &'a str,
     pub(super) batch: Option<&'a str>,
@@ -173,6 +173,14 @@ pub(super) struct Port<'a> {
 
 impl<'a> Port<'a> {
     pub(super) fn read(values: &'a [ValueInfo], role: &str) -> std::result::Result<Self, String> {
+        Self::read_typed(values, role, TENSOR_FLOAT)
+    }
+
+    pub(super) fn read_typed(
+        values: &'a [ValueInfo],
+        role: &str,
+        expected: i32,
+    ) -> std::result::Result<Self, String> {
         let [value] = values else {
             return Err(format!("expected one graph {role}, found {}", values.len()));
         };
@@ -183,8 +191,13 @@ impl<'a> Port<'a> {
         let Some(tensor) = value.value_type.as_ref().and_then(|ty| ty.tensor.as_ref()) else {
             return Err(format!("the graph {role} is not a tensor"));
         };
-        if tensor.elem_type != Some(TENSOR_FLOAT) {
-            return Err(format!("the graph {role} element type is not float32"));
+        if tensor.elem_type != Some(expected) {
+            let dtype = if expected == TENSOR_FLOAT {
+                "float32"
+            } else {
+                "float64"
+            };
+            return Err(format!("the graph {role} element type is not {dtype}"));
         }
         let dimensions: &[Dimension] = match &tensor.shape {
             Some(shape) => &shape.dimensions,
