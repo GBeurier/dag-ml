@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.1] - 2026-12-31
+
+### ONNX regression
+
+- Use `dag_ml_core::onnx_neural::inspect` with the `onnx-linear` feature to check an embedded dense ReLU regressor before inference. The new profile accepts ONNX IR 8, opset 18, a dynamic batch and optional feature standardization. Double-precision inputs keep their precision through standardization before conversion to float32.
+- The check validates graph connections, dimensions and embedded parameters without running the network. The existing linear profile and C ABI are unchanged.
+
 ## [0.13.0] - 2026-12-30
 
 ### Recipes
