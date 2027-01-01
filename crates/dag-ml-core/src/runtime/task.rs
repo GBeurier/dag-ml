@@ -2220,7 +2220,8 @@ pub(crate) fn validate_prediction_scope(
             if let Some((_, first)) = fold_inputs.next() {
                 test_ids = first.sample_ids.iter().cloned().collect();
                 for (_, input) in fold_inputs {
-                    test_ids.retain(|id| input.sample_ids.contains(id));
+                    let given = input.sample_ids.iter().collect::<BTreeSet<_>>();
+                    test_ids.retain(|id| given.contains(id));
                 }
             }
         }

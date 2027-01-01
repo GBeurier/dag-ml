@@ -61,16 +61,16 @@ pub struct AggregationUnits {
 pub(super) fn scored_rows(rows: &[NativePredictionRow]) -> Result<&[NativePredictionRow]> {
     let first = rows.iter().position(|row| row.aggregation.is_some());
     let (scored, aggregated) = rows.split_at(first.unwrap_or(rows.len()));
+    let mut sources = BTreeMap::<_, Vec<_>>::new();
+    for row in scored.iter().filter(|_| !aggregated.is_empty()) {
+        let place = (row.fold_id.as_str(), &row.partition, &row.variant_id);
+        sources.entry(place).or_default().push(&row.score_links);
+    }
     for row in aggregated {
         let sizes = row.aggregation.as_ref().map(|by| by.unit_sizes.len());
-        let source = |other: &&NativePredictionRow| {
-            row.source_fold() == other.fold_id
-                && row.partition == other.partition
-                && row.variant_id == other.variant_id
-                && row.score_links == other.score_links
-        };
+        let links = sources.get(&(row.source_fold(), &row.partition, &row.variant_id));
         if sizes != Some(row.sample_ids.iter().flatten().count())
-            || !scored.iter().any(|other| source(&other))
+            || !links.is_some_and(|links| links.contains(&&row.score_links))
         {
             return Err(validation(
                 "an aggregated row must follow the scored rows, name its units and link to the row that it aggregates",

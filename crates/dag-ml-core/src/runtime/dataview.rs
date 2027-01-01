@@ -2118,11 +2118,11 @@ pub(crate) fn validate_cv_augmented_train_prediction_view(
             "augmented CV train prediction IDs are malformed: {error}"
         ))
     })?;
+    let index = relations.index();
     for child_id in declared {
-        let relation = relations
-            .records
-            .iter()
-            .find(|record| record.observation_id.as_str() == child_id.as_str())
+        let relation = crate::ids::ObservationId::new(child_id.as_str())
+            .ok()
+            .and_then(|id| index.observation(&id))
             .ok_or_else(|| {
                 DagMlError::RuntimeValidation(format!(
                     "augmented CV train prediction `{child_id}` has no coordinator relation"

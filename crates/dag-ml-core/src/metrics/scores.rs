@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use super::{probability_score, total_sum_of_squares};
 
-type Scores = BTreeMap<&'static str, f64>;
+pub(crate) type Scores = BTreeMap<&'static str, f64>;
 
 /// The rows of one prediction, target after target in each row.
 #[derive(Clone, Copy, Debug)]

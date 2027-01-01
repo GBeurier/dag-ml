@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -208,6 +209,54 @@ struct CanonicalRelationRecord {
     tags: Vec<String>,
 }
 
+/// Finds the rows of a [`SampleRelationSet`]. Each map is made at its first use.
+pub struct RelationIndex<'a> {
+    records: &'a [SampleRelation],
+    by_observation: OnceCell<HashMap<&'a ObservationId, &'a SampleRelation>>,
+    /// The first row of each sample, and the number of its rows.
+    by_sample: OnceCell<HashMap<&'a SampleId, (&'a SampleRelation, usize)>>,
+}
+
+impl<'a> RelationIndex<'a> {
+    pub fn observation(&self, observation_id: &ObservationId) -> Option<&'a SampleRelation> {
+        let rows = self.by_observation.get_or_init(|| {
+            let mut rows = HashMap::with_capacity(self.records.len());
+            for record in self.records {
+                rows.entry(&record.observation_id).or_insert(record);
+            }
+            rows
+        });
+        rows.get(observation_id).copied()
+    }
+
+    pub fn sample_for_observation(&self, observation_id: &ObservationId) -> Option<&'a SampleId> {
+        Some(&self.observation(observation_id)?.sample_id)
+    }
+
+    fn sample(&self, sample_id: &SampleId) -> Option<(&'a SampleRelation, usize)> {
+        let rows = self.by_sample.get_or_init(|| {
+            let mut rows = HashMap::with_capacity(self.records.len());
+            for record in self.records {
+                rows.entry(&record.sample_id).or_insert((record, 0)).1 += 1;
+            }
+            rows
+        });
+        rows.get(sample_id).copied()
+    }
+
+    pub fn target_for_sample(&self, sample_id: &SampleId) -> Option<&'a TargetId> {
+        self.sample(sample_id)?.0.target_id.as_ref()
+    }
+
+    pub fn group_for_sample(&self, sample_id: &SampleId) -> Option<&'a GroupId> {
+        self.sample(sample_id)?.0.group_id.as_ref()
+    }
+
+    pub fn observation_count_for_sample(&self, sample_id: &SampleId) -> usize {
+        self.sample(sample_id).map_or(0, |(_, count)| count)
+    }
+}
+
 impl SampleRelationSet {
     /// The records of `samples`, in the order of this set.
     pub(crate) fn of_samples<'a>(&self, samples: impl IntoIterator<Item = &'a SampleId>) -> Self {
@@ -326,32 +375,13 @@ impl SampleRelationSet {
         admit_fold_set(fold_set, Some(self), &[policy])
     }
 
-    pub fn sample_for_observation(&self, observation_id: &ObservationId) -> Option<&SampleId> {
-        self.records
-            .iter()
-            .find(|record| &record.observation_id == observation_id)
-            .map(|record| &record.sample_id)
-    }
-
-    pub fn target_for_sample(&self, sample_id: &SampleId) -> Option<&TargetId> {
-        self.records
-            .iter()
-            .find(|record| &record.sample_id == sample_id)
-            .and_then(|record| record.target_id.as_ref())
-    }
-
-    pub fn group_for_sample(&self, sample_id: &SampleId) -> Option<&GroupId> {
-        self.records
-            .iter()
-            .find(|record| &record.sample_id == sample_id)
-            .and_then(|record| record.group_id.as_ref())
-    }
-
-    pub fn observation_count_for_sample(&self, sample_id: &SampleId) -> usize {
-        self.records
-            .iter()
-            .filter(|record| &record.sample_id == sample_id)
-            .count()
+    /// The rows by name, for functions that look up many of them.
+    pub fn index(&self) -> RelationIndex<'_> {
+        RelationIndex {
+            records: &self.records,
+            by_observation: OnceCell::new(),
+            by_sample: OnceCell::new(),
+        }
     }
 
     /// Samples excluded from training. Exclusion is sample-local: a sample is
@@ -1197,7 +1227,9 @@ mod tests {
 
         relations.validate().unwrap();
         assert_eq!(
-            relations.sample_for_observation(&oid("obs:s1.combo.a0.b0.c0")),
+            relations
+                .index()
+                .sample_for_observation(&oid("obs:s1.combo.a0.b0.c0")),
             Some(&sid("s1"))
         );
     }

@@ -1224,6 +1224,7 @@ fn score_regression_rows(
             predictions.origin.prediction_id.as_deref(),
         )?;
     }
+    let mut tables = ScoreTables::default();
     for &metric in point_metrics {
         let components = compute_metric_per_target(
             metric,
@@ -1231,6 +1232,7 @@ fn score_regression_rows(
             &aligned_predictions,
             &aligned_targets,
             predictions.classes,
+            &mut tables,
         );
         if !metric.is_always_scored() && components.iter().any(|value| !value.is_finite()) {
             continue;
@@ -1433,12 +1435,17 @@ fn validate_sample_prediction_block(block: &PredictionBlock) -> Result<usize> {
     block.validate_content()
 }
 
+/// The tables of scores that several metrics of the same rows read, by kind and target.
+#[derive(Default)]
+pub(crate) struct ScoreTables(BTreeMap<(bool, usize), scores::Scores>);
+
 pub(crate) fn compute_metric_per_target(
     metric: RegressionMetricKind,
     width: usize,
     predictions: &[&[f64]],
     targets: &[&[f64]],
     classes: &[f64],
+    tables: &mut ScoreTables,
 ) -> Vec<f64> {
     (0..width)
         .map(|target_idx| match metric {
@@ -1482,13 +1489,16 @@ pub(crate) fn compute_metric_per_target(
                 classification_metric(metric, pairs, predictions.len())
             }
             _ => {
-                let column = |rows: &[&[f64]]| rows.iter().map(|row| row[target_idx]).collect();
-                let (predicted, truth): (Vec<f64>, Vec<f64>) =
-                    (column(predictions), column(targets));
-                let scores = match metric.is_regression() {
-                    true => scores::regression_scores(&truth, &predicted),
-                    false => scores::class_scores(&truth, &predicted, classes),
-                };
+                let key = (metric.is_regression(), target_idx);
+                let scores = tables.0.entry(key).or_insert_with(|| {
+                    let column = |rows: &[&[f64]]| rows.iter().map(|row| row[target_idx]).collect();
+                    let (predicted, truth): (Vec<f64>, Vec<f64>) =
+                        (column(predictions), column(targets));
+                    match metric.is_regression() {
+                        true => scores::regression_scores(&truth, &predicted),
+                        false => scores::class_scores(&truth, &predicted, classes),
+                    }
+                });
                 scores.get(metric.name()).copied().unwrap_or(f64::NAN)
             }
         })
@@ -2553,10 +2563,17 @@ mod tests {
     ) -> Vec<u64> {
         let predictions = predictions.iter().map(|row| &row[..]).collect::<Vec<_>>();
         let targets = targets.iter().map(|row| &row[..]).collect::<Vec<_>>();
-        compute_metric_per_target(kind, 2, &predictions, &targets, &[])
-            .into_iter()
-            .map(f64::to_bits)
-            .collect()
+        compute_metric_per_target(
+            kind,
+            2,
+            &predictions,
+            &targets,
+            &[],
+            &mut ScoreTables::default(),
+        )
+        .into_iter()
+        .map(f64::to_bits)
+        .collect()
     }
 
     #[test]
@@ -2754,6 +2771,7 @@ mod tests {
             &prediction_rows,
             &target_rows,
             &[],
+            &mut ScoreTables::default(),
         );
         assert_close(scores[0], 61.0 / 90.0);
         assert_eq!(

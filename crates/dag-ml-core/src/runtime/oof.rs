@@ -3722,21 +3722,22 @@ pub(crate) fn expected_prediction_units_for_samples(
     prediction_level: PredictionLevel,
     sample_ids: &[SampleId],
 ) -> Result<BTreeSet<PredictionUnitId>> {
+    let index = relations.index();
     sample_ids
         .iter()
-        .map(|sample_id| prediction_unit_for_sample(edge, relations, prediction_level, sample_id))
+        .map(|sample_id| prediction_unit_for_sample(edge, &index, prediction_level, sample_id))
         .collect()
 }
 
 pub(crate) fn prediction_unit_for_sample(
     edge: &EdgeSpec,
-    relations: &SampleRelationSet,
+    index: &crate::relation::RelationIndex<'_>,
     prediction_level: PredictionLevel,
     sample_id: &SampleId,
 ) -> Result<PredictionUnitId> {
     match prediction_level {
         PredictionLevel::Sample => Ok(PredictionUnitId::Sample(sample_id.clone())),
-        PredictionLevel::Target => relations
+        PredictionLevel::Target => index
             .target_for_sample(sample_id)
             .cloned()
             .map(PredictionUnitId::Target)
@@ -3749,7 +3750,7 @@ pub(crate) fn prediction_unit_for_sample(
                     edge.target.port_name
                 ))
             }),
-        PredictionLevel::Group => relations
+        PredictionLevel::Group => index
             .group_for_sample(sample_id)
             .cloned()
             .map(PredictionUnitId::Group)

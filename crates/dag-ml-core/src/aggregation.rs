@@ -504,6 +504,7 @@ fn validate_aggregation_controller_observation_input(
 ) -> Result<()> {
     block.validate_shape()?;
     relations.validate()?;
+    let index = relations.index();
     if policy.aggregation_level != PredictionLevel::Sample {
         return Err(DagMlError::OofValidation(format!(
             "observation aggregation controller task must output sample predictions, got {:?}",
@@ -524,7 +525,7 @@ fn validate_aggregation_controller_observation_input(
     let requested = requested_sample_order.iter().collect::<BTreeSet<_>>();
     let mut covered = BTreeSet::new();
     for observation_id in &block.observation_ids {
-        let sample_id = relations
+        let sample_id = index
             .sample_for_observation(observation_id)
             .ok_or_else(|| {
                 DagMlError::OofValidation(format!(
@@ -556,6 +557,7 @@ fn validate_aggregation_controller_sample_input(
 ) -> Result<()> {
     validate_sample_prediction_block(block)?;
     relations.validate()?;
+    let index = relations.index();
     if policy.aggregation_level == PredictionLevel::Observation {
         return Err(DagMlError::OofValidation(
             "sample aggregation controller task cannot output observation-level predictions"
@@ -591,7 +593,7 @@ fn validate_aggregation_controller_sample_input(
         .transpose()?;
     for sample_id in &block.sample_ids {
         let unit_id = unit_for_sample(
-            relations,
+            &index,
             policy.aggregation_level,
             sample_id,
             grouping_index.as_ref(),
@@ -706,6 +708,7 @@ pub fn aggregate_observation_predictions(
 ) -> Result<PredictionBlock> {
     let width = block.validate_shape()?;
     relations.validate()?;
+    let index = relations.index();
     policy.validate()?;
     if requested_sample_order.is_empty() {
         return Err(DagMlError::OofValidation(
@@ -765,7 +768,7 @@ pub fn aggregate_observation_predictions(
         .zip(block.values.iter())
         .enumerate()
     {
-        let sample_id = relations
+        let sample_id = index
             .sample_for_observation(observation_id)
             .ok_or_else(|| {
                 DagMlError::OofValidation(format!(
@@ -850,6 +853,7 @@ pub fn aggregate_sample_predictions_by_unit(
 ) -> Result<AggregatedPredictionBlock> {
     let width = validate_sample_prediction_block(block)?;
     relations.validate()?;
+    let index = relations.index();
     policy.validate()?;
     if requested_unit_order.is_empty() {
         return Err(DagMlError::OofValidation(
@@ -951,18 +955,13 @@ pub fn aggregate_sample_predictions_by_unit(
         .map(|key| key.index(relations))
         .transpose()?;
     for (sample_id, row) in block.sample_ids.iter().zip(block.values.iter()) {
-        let unit_id = unit_for_sample(
-            relations,
-            requested_level,
-            sample_id,
-            grouping_index.as_ref(),
-        )?;
+        let unit_id = unit_for_sample(&index, requested_level, sample_id, grouping_index.as_ref())?;
         if !requested.contains(&unit_id) {
             return Err(DagMlError::OofValidation(format!(
                 "sample prediction `{sample_id}` maps to unexpected aggregation unit `{unit_id}`"
             )));
         }
-        let weight = sample_weight(relations, policy, sample_id)?;
+        let weight = sample_weight(&index, policy, sample_id)?;
         accumulators
             .get_mut(&unit_id)
             .expect("requested aggregation unit accumulator exists")
@@ -1041,14 +1040,14 @@ fn validate_sample_prediction_block(block: &PredictionBlock) -> Result<usize> {
 }
 
 fn unit_for_sample(
-    relations: &SampleRelationSet,
+    index: &crate::relation::RelationIndex<'_>,
     level: PredictionLevel,
     sample_id: &SampleId,
     grouping_index: Option<&crate::policy::AggregationGroupIndex<'_>>,
 ) -> Result<PredictionUnitId> {
     match level {
         PredictionLevel::Sample => Ok(PredictionUnitId::Sample(sample_id.clone())),
-        PredictionLevel::Target => relations
+        PredictionLevel::Target => index
             .target_for_sample(sample_id)
             .cloned()
             .map(PredictionUnitId::Target)
@@ -1058,12 +1057,12 @@ fn unit_for_sample(
                 ))
             }),
         PredictionLevel::Group => {
-            if let Some(index) = grouping_index {
-                index
+            if let Some(groups) = grouping_index {
+                groups
                     .group_for_sample(sample_id)
                     .map(PredictionUnitId::Group)
             } else {
-                relations
+                index
                     .group_for_sample(sample_id)
                     .cloned()
                     .map(PredictionUnitId::Group)
@@ -1081,7 +1080,7 @@ fn unit_for_sample(
 }
 
 fn sample_weight(
-    relations: &SampleRelationSet,
+    index: &crate::relation::RelationIndex<'_>,
     policy: &AggregationPolicy,
     sample_id: &SampleId,
 ) -> Result<f64> {
@@ -1090,7 +1089,7 @@ fn sample_weight(
     }
     match policy.weights {
         AggregationWeights::RepetitionCount => {
-            let count = relations.observation_count_for_sample(sample_id);
+            let count = index.observation_count_for_sample(sample_id);
             if count == 0 {
                 return Err(DagMlError::OofValidation(format!(
                     "sample `{sample_id}` has no observation relations for repetition_count weights"

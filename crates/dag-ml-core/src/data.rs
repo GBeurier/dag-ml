@@ -3412,6 +3412,7 @@ mod tests {
         }
         assert_eq!(
             relations
+                .index()
                 .sample_for_observation(
                     &crate::ids::ObservationId::new("obs.s1.combo.A0.B0.C0").unwrap()
                 )

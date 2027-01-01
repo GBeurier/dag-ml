@@ -379,14 +379,25 @@ fn execute_ranks(
             native_hpo_resume_state = Some(resume_state);
             selection
         }
-    } else if workers == 1 && support.checkpoint.is_none() && Observer::current().is_none() {
-        select(&mut |plan, ctx, searches| match searches {
-            Some(searches) => {
-                let results = searches.fit_cv(plan, ctx)?;
-                score_one_fold(plan, ctx);
-                Ok(results)
+    } else if workers == 1 && support.checkpoint.is_none() {
+        let observer = Observer::current();
+        let folds = candidates.fold_set.as_ref().map_or(1, |set| set.folds.len());
+        if let Some(observer) = &observer {
+            observer.plan_folds(candidates.variants.len() * folds);
+        }
+        let mut reached = 0;
+        select(&mut |plan, ctx, searches| {
+            ctx.counts_folds = observer.is_some();
+            let results = match searches {
+                Some(searches) => searches.fit_cv(plan, ctx).inspect(|_| score_one_fold(plan, ctx)),
+                None => fit_cv(plan, input.controllers, input.data_provider, ctx),
+            };
+            ctx.counts_folds = false;
+            reached += folds;
+            if let Some(observer) = &observer {
+                observer.reach_folds(reached);
             }
-            None => fit_cv(plan, input.controllers, input.data_provider, ctx),
+            results
         })?
     } else {
         let stored = support.checkpoint;

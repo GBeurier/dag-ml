@@ -1653,6 +1653,9 @@ impl SequentialScheduler {
                         ..Default::default()
                     },
                 )?);
+                if let (true, Some(observer)) = (ctx.counts_folds, &ctx.observer) {
+                    observer.finish_folds(1);
+                }
             }
         }
         Ok(results)

@@ -1717,11 +1717,6 @@ impl CAbiRuntimeController {
                 "controller invoke returned invalid {result_label} JSON for {task_label}: {error}"
             ))
         })?;
-        parse_typed_json(raw).map_err(|error| {
-            DagMlError::RuntimeValidation(format!(
-                "controller invoke returned non-strict {result_label} JSON for {task_label}: {error}"
-            ))
-        })?;
         dag_ml_core::deserialize_external_contract(raw, result_label, DagMlError::RuntimeValidation)
             .map_err(|error| {
                 let message = format!(

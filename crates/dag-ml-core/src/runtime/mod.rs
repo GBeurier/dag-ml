@@ -379,6 +379,8 @@ pub struct RunContext {
     /// Whether the controllers compute the tasks of this context or a unit did it before.
     pub(crate) calls: Calls,
     pub(crate) observer: Option<Observer>,
+    /// Whether the folds of this context are those of the cross-validation that `observer` counts.
+    pub(crate) counts_folds: bool,
 }
 
 pub(crate) type DataOutputScopeKey = (NodeId, Phase, Option<VariantId>, Option<FoldId>, String);
@@ -652,6 +654,7 @@ impl RunContext {
             terminal_procedures: BTreeMap::new(),
             calls: Calls::default(),
             observer: Observer::current(),
+            counts_folds: false,
         }
     }
 

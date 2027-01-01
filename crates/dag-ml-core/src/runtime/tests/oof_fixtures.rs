@@ -627,6 +627,7 @@ impl RuntimeController for CustomAggregationController {
                 let mut by_sample = BTreeMap::<SampleId, Vec<Vec<f64>>>::new();
                 for (observation_id, row) in block.observation_ids.iter().zip(block.values.iter()) {
                     let sample_id = relations
+                        .index()
                         .sample_for_observation(observation_id)
                         .ok_or_else(|| {
                             DagMlError::OofValidation(format!(
@@ -681,6 +682,7 @@ impl RuntimeController for CustomAggregationController {
                 let mut by_unit = BTreeMap::<PredictionUnitId, Vec<Vec<f64>>>::new();
                 for (sample_id, row) in block.sample_ids.iter().zip(block.values.iter()) {
                     let unit_id = relations
+                        .index()
                         .group_for_sample(sample_id)
                         .cloned()
                         .map(PredictionUnitId::Group)

@@ -15,7 +15,7 @@ use crate::criteria::{
 use crate::error::{DagMlError, Result};
 use crate::ids::{FoldId, GroupId, NodeId, ObservationId, SampleId, TargetId, VariantId};
 use crate::implementation_registry::LocalImplementationRegistry;
-use crate::metrics::{compute_metric_per_target, RegressionMetricKind};
+use crate::metrics::{compute_metric_per_target, RegressionMetricKind, ScoreTables};
 use crate::oof::PredictionPartition;
 use crate::policy::PredictionLevel;
 use crate::training::PredictionKind;
@@ -548,6 +548,7 @@ impl BuiltinMetricProvider {
             &predictions,
             &targets,
             &[],
+            &mut ScoreTables::default(),
         )
         .into_iter()
         .zip(&task.output_ids)

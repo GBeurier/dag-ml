@@ -111,6 +111,11 @@ impl Observer {
         self.folds.done.fetch_add(count, Ordering::SeqCst);
     }
 
+    /// The run is at the end of its fold `count`, whatever it counted before.
+    pub(crate) fn reach_folds(&self, count: usize) {
+        self.folds.done.store(count, Ordering::SeqCst);
+    }
+
     /// Tell that `task` is finished. An error when the run must stop.
     pub(crate) fn finish(
         &self,

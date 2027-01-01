@@ -666,13 +666,13 @@ fn aggregate_oof_targets_by_unit(
         .filter(|_| level == PredictionLevel::Group && !sample_ids.is_empty())
         .map(|key| key.index(relations))
         .transpose()?;
+    let index = relations.index();
     for sample_id in sample_ids {
         let values = target_by_sample.get(sample_id).ok_or_else(|| {
             DagMlError::OofValidation(format!("missing ground truth for sample `{sample_id}`"))
         })?;
         let row = rows[&PredictionUnitId::Sample(sample_id.clone())];
-        let unit =
-            aggregation_unit_for_sample(level, relations, sample_id, grouping_index.as_ref())?;
+        let unit = aggregation_unit_for_sample(level, &index, sample_id, grouping_index.as_ref())?;
         let observed = target_by_unit
             .entry(unit)
             .or_insert_with(|| vec![None; width]);
@@ -719,13 +719,13 @@ fn aggregate_oof_targets_by_unit(
 
 fn aggregation_unit_for_sample(
     level: PredictionLevel,
-    relations: &SampleRelationSet,
+    index: &crate::relation::RelationIndex<'_>,
     sample_id: &SampleId,
     grouping_index: Option<&crate::policy::AggregationGroupIndex<'_>>,
 ) -> Result<PredictionUnitId> {
     match level {
         PredictionLevel::Sample => Ok(PredictionUnitId::Sample(sample_id.clone())),
-        PredictionLevel::Target => relations
+        PredictionLevel::Target => index
             .target_for_sample(sample_id)
             .cloned()
             .map(PredictionUnitId::Target)
@@ -738,7 +738,7 @@ fn aggregation_unit_for_sample(
             .expect("checked index")
             .group_for_sample(sample_id)
             .map(PredictionUnitId::Group),
-        PredictionLevel::Group => relations
+        PredictionLevel::Group => index
             .group_for_sample(sample_id)
             .cloned()
             .map(PredictionUnitId::Group)
@@ -1350,8 +1350,9 @@ pub(crate) fn first_seen_samples_for_observations(
 ) -> Result<Vec<SampleId>> {
     let mut seen = BTreeSet::new();
     let mut sample_order = Vec::new();
+    let index = relations.index();
     for observation_id in &block.observation_ids {
-        let sample_id = relations
+        let sample_id = index
             .sample_for_observation(observation_id)
             .ok_or_else(|| {
                 DagMlError::OofValidation(format!(
@@ -1385,9 +1386,10 @@ pub(crate) fn requested_unit_order_for_sample_block_with_key(
         .filter(|_| level == PredictionLevel::Group && !block.sample_ids.is_empty())
         .map(|key| key.index(relations))
         .transpose()?;
+    let index = relations.index();
     for sample_id in &block.sample_ids {
         let unit_id =
-            aggregation_unit_for_sample(level, relations, sample_id, grouping_index.as_ref())?;
+            aggregation_unit_for_sample(level, &index, sample_id, grouping_index.as_ref())?;
         if seen.insert(unit_id.clone()) {
             unit_order.push(unit_id);
         }
