@@ -2095,6 +2095,16 @@ fn host_hpo_keeps_no_trial_that_its_host_stopped() {
         let mut saved = progress.checkpoints.iter();
         assert!(saved.all(|(checkpoint, _)| checkpoint.trials.is_empty()));
     }
+    let listener = RunListener {
+        on_task: Arc::new(|_| {}),
+        stop: Arc::new(|| true),
+    };
+    let message = observe_tasks(listener, || {
+        Observer::start_trials(2);
+        Observer::current().unwrap().check().unwrap_err()
+    });
+    let expected = "cancelled during a trial, after 2 finished ones";
+    assert!(message.to_string().contains(expected), "{message}");
 }
 
 /// An operator that ends its trial prunes it: no score, and no failure for the optimiser.

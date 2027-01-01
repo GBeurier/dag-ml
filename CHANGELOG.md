@@ -5,7 +5,7 @@
 ### Fixed
 
 - A branch that holds no model and that no merge reads is refused. A misspelled option such as `by_metadatta` was read as a second branch, so one model for all rows was trained in place of one model per group, without a message.
-- A search that its host stops during a trial, for example with Ctrl-C, no longer stores this trial as failed. The resumed search evaluates it again and finds the same model as an uninterrupted one.
+- A search that its host stops during a trial, for example with Ctrl-C, no longer stores this trial as failed. The resumed search evaluates it again and finds the same model as an uninterrupted one. The message counts the finished trials.
 
 ### Added
 

@@ -37,6 +37,8 @@ pub struct RunListener {
 struct Folds {
     done: AtomicUsize,
     total: AtomicUsize,
+    /// 1 and the finished trials of the search that goes on. 0 outside a search.
+    trials: AtomicUsize,
 }
 
 /// The receiver of the finished tasks of a [`RunContext`].
@@ -94,6 +96,15 @@ impl Observer {
     pub(crate) fn plan_folds(&self, total: usize) {
         self.folds.done.store(0, Ordering::SeqCst);
         self.folds.total.store(total, Ordering::SeqCst);
+        self.folds.trials.store(0, Ordering::SeqCst);
+    }
+
+    /// A search starts new trials, after `finished` ones.
+    pub(crate) fn start_trials(finished: u32) {
+        if let Some(observer) = Self::current() {
+            let trials = finished as usize + 1;
+            observer.folds.trials.store(trials, Ordering::SeqCst);
+        }
     }
 
     pub(crate) fn finish_folds(&self, count: usize) {
@@ -144,6 +155,14 @@ impl Observer {
         }
         let done = self.folds.done.load(Ordering::SeqCst);
         let total = self.folds.total.load(Ordering::SeqCst);
+        let trials = self.folds.trials.load(Ordering::SeqCst);
+        if total == 0 && trials > 0 {
+            return Err(DagMlError::RunStopped(format!(
+                "the search is cancelled during a trial, after {} finished ones: no pipeline was \
+                 chosen or refitted",
+                trials - 1
+            )));
+        }
         let left = if total == 0 {
             "before its cross-validation: no pipeline was chosen or refitted".to_string()
         } else if done < total {

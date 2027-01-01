@@ -226,6 +226,7 @@ impl SequentialScheduler {
             if status == HostHpoSearchStatus::Cancelled {
                 break;
             }
+            Observer::start_trials(trial_index);
             let Some(params) =
                 proposals.ask_in_phase(trial_index, request.phase_index(trial_index))?
             else {
@@ -783,6 +784,7 @@ impl SequentialScheduler {
         }
         let mut operator_failure = None;
         while next < request.trial_budget && status == HostHpoSearchStatus::Running {
+            Observer::start_trials(next);
             let phase = request.phase_index(next);
             let mut pending = Vec::new();
             let mut exhausted = false;
