@@ -6,7 +6,7 @@ use dag_ml_core::{
     execute_loaded_predictor_replay, execute_training, ArtifactLoadMode, DataBinding,
     EnvelopeAttestedRuntimeDataProvider, ExternalDataPlanEnvelope, FittedArtifactMode,
     InMemoryArtifactStore, InMemoryDataProvider, LoadedPredictor, LoadedPredictorReplayInput,
-    SampleRelationSet, TrainingDataIdentity, TrainingExecutionInput, TrainingInfluenceManifest,
+    Relations, TrainingDataIdentity, TrainingExecutionInput, TrainingInfluenceManifest,
     TrainingReplayRequest, TrainingRequest, EXTERNAL_DATA_PLAN_ENVELOPE_SCHEMA_VERSION_V2,
 };
 
@@ -114,9 +114,9 @@ pub fn sample_relation_set_fingerprint_json(json: &js_sys::JsString) -> Result<S
 }
 
 fn sample_relation_set_fingerprint_json_impl(json: &str) -> Result<String, JsValue> {
-    let relations: SampleRelationSet =
-        parse_contract(json, "sample relations").map_err(js_core_error)?;
-    relations.fingerprint().map_err(js_core_error)
+    let relations: Relations = parse_contract(json, "sample relations").map_err(js_core_error)?;
+    let fingerprint = relations.fingerprint();
+    fingerprint.map_err(|error| js_core_error(error.into()))
 }
 
 /// Attach independently derived, target-free or external-test V2 cohort evidence.
@@ -219,7 +219,7 @@ fn execute_training_json_impl(
         )));
     }
     let projection = request.project().map_err(js_core_error)?;
-    let relations: SampleRelationSet =
+    let relations: Relations =
         parse_contract(relations_json, "training sample relations").map_err(js_core_error)?;
     let envelopes =
         parse_contract(data_envelopes_json, "training data envelope map").map_err(js_core_error)?;
@@ -490,7 +490,7 @@ mod replay_provider_tests {
             fn coordinator_relations(
                 &self,
                 binding: &DataBinding,
-            ) -> CoreResult<Option<dag_ml_core::SampleRelationSet>> {
+            ) -> CoreResult<Option<dag_ml_core::Relations>> {
                 self.calls.fetch_add(1, Ordering::SeqCst);
                 self.inner.coordinator_relations(binding)
             }

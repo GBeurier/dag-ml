@@ -691,7 +691,7 @@ fn independent_unit_group_select_preserves_the_declared_port_and_refuses_another
         }
     }
     let node = NodeId::new("model:pls").unwrap();
-    let relations = crate::relation::SampleRelationSet {
+    let relations = Relations::from(crate::relation::SampleRelationSet {
         records: ["s1", "s2"]
             .into_iter()
             .map(|id| {
@@ -705,7 +705,7 @@ fn independent_unit_group_select_preserves_the_declared_port_and_refuses_another
                 relation
             })
             .collect(),
-    };
+    });
     let mut campaign = variant_scoring_campaign(vec![("accurate", 0.0), ("biased", 1.0)]);
     campaign.aggregation_policy = crate::policy::AggregationPolicy {
         aggregation_level: PredictionLevel::Group,

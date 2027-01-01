@@ -12,7 +12,7 @@ use dag_ml_capi::{
 };
 use dag_ml_core::{
     build_execution_plan, CampaignSpec, ControllerManifest, ControllerRegistry, GraphSpec,
-    InitialFullRefitPackage, PredictCohort, PredictCohortRole, SampleRelationSet,
+    InitialFullRefitPackage, PredictCohort, PredictCohortRole, Relations,
 };
 use serde_json::{json, Value};
 
@@ -303,7 +303,7 @@ fn run_multi_output_replay(portable: bool, real_dmd: bool) {
             .contains("does not match its reference"));
     }
 
-    let heldout: SampleRelationSet = serde_json::from_value(json!({"records": [{
+    let heldout: Relations = serde_json::from_value(json!({"records": [{
         "observation_id": "obs.H001", "sample_id": "sample:heldout:1",
         "target_id": "target:heldout:1", "group_id": "group:heldout",
         "origin_sample_id": null, "source_id": "nir", "is_augmented": false
@@ -451,7 +451,7 @@ fn c_abi_initial_full_refit_then_predict_reuses_signed_package() {
     );
     assert_eq!(state.calls, 1);
 
-    let heldout: SampleRelationSet = serde_json::from_value(json!({"records": [{
+    let heldout: Relations = serde_json::from_value(json!({"records": [{
         "observation_id": "obs.H001", "sample_id": "sample:heldout:1",
         "target_id": "target:heldout:1", "group_id": "group:heldout",
         "origin_sample_id": null, "source_id": "nir", "is_augmented": false

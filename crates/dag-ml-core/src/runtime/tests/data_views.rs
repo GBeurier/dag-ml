@@ -416,7 +416,7 @@ fn data_edge_keeps_attested_external_test_separate_from_fit_and_validation() {
     envelope.predict_cohort = Some(
         PredictCohort::from_relations(
             PredictCohortRole::ExternalTest,
-            SampleRelationSet {
+            Relations::from(SampleRelationSet {
                 records: test_ids
                     .iter()
                     .rev()
@@ -427,7 +427,7 @@ fn data_edge_keeps_attested_external_test_separate_from_fit_and_validation() {
                         )
                     })
                     .collect(),
-            },
+            }),
             vec!["y".to_string()],
             "c".repeat(64),
             Some("d".repeat(64)),
@@ -1318,7 +1318,7 @@ fn predict_uses_attested_cohort_without_resolving_cv_relations() {
         fn coordinator_relations(
             &self,
             _binding: &crate::data::DataBinding,
-        ) -> Result<Option<SampleRelationSet>> {
+        ) -> Result<Option<Relations>> {
             self.relation_calls
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Err(DagMlError::RuntimeValidation(
@@ -1337,12 +1337,12 @@ fn predict_uses_attested_cohort_without_resolving_cv_relations() {
     }
 
     let held_out = SampleId::new("heldout:1").unwrap();
-    let relations = SampleRelationSet {
+    let relations = Relations::from(SampleRelationSet {
         records: vec![crate::relation::SampleRelation::new(
             ObservationId::new("obs:heldout.1").unwrap(),
             held_out.clone(),
         )],
-    };
+    });
     let relation_fingerprint = relations.fingerprint().unwrap();
     let mut cohort = PredictCohort {
         role: PredictCohortRole::ExternalTest,
@@ -1367,9 +1367,7 @@ fn predict_uses_attested_cohort_without_resolving_cv_relations() {
         &manifests(),
     )
     .unwrap();
-    cohort
-        .validate_against_cv_fold_set(plan.fold_set.as_ref().unwrap())
-        .unwrap();
+    crate::data::validate_cohort_against_folds(&cohort, plan.fold_set.as_ref().unwrap()).unwrap();
     let node_plan = plan.node_plans.get(&model_id).unwrap();
     let provider = PredictCohortProbe {
         owner: ControllerId::new("controller:data.predict-cohort").unwrap(),
@@ -1433,7 +1431,7 @@ fn predict_uses_attested_cohort_without_resolving_cv_relations() {
 fn refit_issues_an_attested_external_test_companion_view() {
     struct RefitTestProvider {
         owner: ControllerId,
-        train_relations: SampleRelationSet,
+        train_relations: Relations,
         omit_relations: bool,
         generated: bool,
         cohort: Option<PredictCohort>,
@@ -1488,10 +1486,7 @@ fn refit_issues_an_attested_external_test_companion_view() {
             })
         }
 
-        fn coordinator_relations(
-            &self,
-            _binding: &DataBinding,
-        ) -> Result<Option<SampleRelationSet>> {
+        fn coordinator_relations(&self, _binding: &DataBinding) -> Result<Option<Relations>> {
             Ok((!self.omit_relations).then(|| self.train_relations.clone()))
         }
 
@@ -1527,7 +1522,7 @@ fn refit_issues_an_attested_external_test_companion_view() {
     )
     .unwrap();
     let training_ids = plan.fold_set.as_ref().unwrap().sample_ids.clone();
-    let train_relations = SampleRelationSet {
+    let train_relations = Relations::from(SampleRelationSet {
         records: training_ids
             .iter()
             .enumerate()
@@ -1538,14 +1533,14 @@ fn refit_issues_an_attested_external_test_companion_view() {
                 )
             })
             .collect(),
-    };
+    });
     let test_id = SampleId::new("external:test").unwrap();
-    let test_relations = SampleRelationSet {
+    let test_relations = Relations::from(SampleRelationSet {
         records: vec![SampleRelation::new(
             ObservationId::new("obs:external.test").unwrap(),
             test_id.clone(),
         )],
-    };
+    });
     let mut cohort = PredictCohort {
         role: PredictCohortRole::ExternalTest,
         physical_sample_ids: vec![test_id.clone()],
@@ -1558,9 +1553,7 @@ fn refit_issues_an_attested_external_test_companion_view() {
         cohort_fingerprint: String::new(),
     };
     cohort.cohort_fingerprint = cohort.fingerprint().unwrap();
-    cohort
-        .validate_against_cv_fold_set(plan.fold_set.as_ref().unwrap())
-        .unwrap();
+    crate::data::validate_cohort_against_folds(&cohort, plan.fold_set.as_ref().unwrap()).unwrap();
     let provider = RefitTestProvider {
         owner: ControllerId::new("controller:refit.test.provider").unwrap(),
         train_relations,
@@ -1643,27 +1636,26 @@ fn refit_issues_an_attested_external_test_companion_view() {
     task.data_view_receipts = collected.data_view_receipts.clone();
     task.validate_dynamic_view_training_gate().unwrap();
 
-    let make_candidate =
-        |candidate: PredictCohort, relations: SampleRelationSet| RefitTestProvider {
-            owner: provider.owner.clone(),
-            train_relations: relations,
-            omit_relations: false,
-            generated: true,
-            cohort: Some(candidate),
-            refit_ids: None,
-            refit_id_calls: std::sync::atomic::AtomicUsize::new(0),
-            materializations: std::sync::RwLock::new(Vec::new()),
-            views: std::sync::RwLock::new(Vec::new()),
-        };
+    let make_candidate = |candidate: PredictCohort, relations: Relations| RefitTestProvider {
+        owner: provider.owner.clone(),
+        train_relations: relations,
+        omit_relations: false,
+        generated: true,
+        cohort: Some(candidate),
+        refit_ids: None,
+        refit_id_calls: std::sync::atomic::AtomicUsize::new(0),
+        materializations: std::sync::RwLock::new(Vec::new()),
+        views: std::sync::RwLock::new(Vec::new()),
+    };
     let make_cohort = |sample: SampleId, origin: Option<SampleId>| {
         let mut relation =
             SampleRelation::new(ObservationId::new("obs:overlap.candidate").unwrap(), sample);
         relation.origin_sample_id = origin;
         PredictCohort::from_relations(
             PredictCohortRole::ExternalTest,
-            SampleRelationSet {
+            Relations::from(SampleRelationSet {
                 records: vec![relation],
-            },
+            }),
             vec!["y".to_string()],
             "c".repeat(64),
             Some("d".repeat(64)),
@@ -1945,7 +1937,7 @@ fn refit_issues_an_attested_external_test_companion_view() {
         &manifests(),
     )
     .unwrap();
-    let make_raw_candidate = |candidate: PredictCohort, relations: SampleRelationSet| {
+    let make_raw_candidate = |candidate: PredictCohort, relations: Relations| {
         let mut candidate = make_candidate(candidate, relations);
         candidate.generated = false;
         candidate

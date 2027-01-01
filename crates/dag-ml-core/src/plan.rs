@@ -268,8 +268,8 @@ impl CampaignSpec {
         };
         crate::relation::admit_fold_set(fold_set, Some(relations), &self.leakage_policies())?;
         if let Some(predict_cohort) = &envelope.predict_cohort {
-            predict_cohort.validate_against_cv_fold_set(fold_set)?;
-            predict_cohort.validate_against_cv_relations(relations)?;
+            crate::data::validate_cohort_against_folds(predict_cohort, fold_set)?;
+            predict_cohort.validate_disjoint(relations)?;
         }
         Ok(())
     }
@@ -2176,6 +2176,7 @@ fn validate_active_inputs<'a>(
 
 #[cfg(test)]
 mod tests {
+    use crate::relation::Relations;
     use std::collections::{BTreeMap, BTreeSet};
     use std::time::{Duration, Instant};
 
@@ -3696,17 +3697,17 @@ mod tests {
             relation_fingerprint: None,
             data_content_fingerprint: None,
             target_content_fingerprint: None,
-            coordinator_relations: Some(SampleRelationSet {
+            coordinator_relations: Some(Relations::from(SampleRelationSet {
                 records: vec![{
                     let mut relation = SampleRelation::new(
                         ObservationId::new("obs:outside").unwrap(),
                         SampleId::new("sample:outside").unwrap(),
                     );
                     relation.target_id = Some(TargetId::new("target:outside").unwrap());
-                    relation.source_id = Some("nir".to_string());
+                    relation.source_id = Some(crate::ids::SourceId::new("nir").unwrap());
                     relation
                 }],
-            }),
+            })),
             predict_cohort: None,
         };
         assert!(plan

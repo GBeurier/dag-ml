@@ -402,5 +402,6 @@ fn refit_output_test_cohort(
     }
     let (names, data) = (whole.target_names, whole.data_content_fingerprint);
     let targets = whole.target_content_fingerprint;
-    crate::data::PredictCohort::from_relations(whole.role, rows, names, data, targets).map(Some)
+    let cohort = crate::data::PredictCohort::from_relations(whole.role, rows, names, data, targets);
+    Ok(Some(cohort?))
 }

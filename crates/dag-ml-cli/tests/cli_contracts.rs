@@ -1,3 +1,4 @@
+use dag_ml_core::Relations;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -2365,9 +2366,9 @@ fn cli_process_replay_refuses_external_test_relations_that_only_match_by_string(
     use std::collections::BTreeMap;
 
     use dag_ml_core::{
-        build_execution_bundle, build_execution_plan, CampaignSpec, ControllerManifest,
-        ControllerRegistry, ExternalDataPlanEnvelope, GraphSpec, PredictCohort, PredictCohortRole,
-        SampleRelationSet, EXTERNAL_DATA_PLAN_ENVELOPE_SCHEMA_VERSION_V2,
+        build_execution_bundle, build_execution_plan, validate_cohort_against_folds, CampaignSpec,
+        ControllerManifest, ControllerRegistry, ExternalDataPlanEnvelope, GraphSpec, PredictCohort,
+        PredictCohortRole, EXTERNAL_DATA_PLAN_ENVELOPE_SCHEMA_VERSION_V2,
     };
 
     let root = repo_root();
@@ -2422,7 +2423,7 @@ fn cli_process_replay_refuses_external_test_relations_that_only_match_by_string(
         Some(training_fingerprint.as_str())
     );
 
-    let relations_for = |sample_id: &str| -> SampleRelationSet {
+    let relations_for = |sample_id: &str| -> Relations {
         serde_json::from_value(json!({"records": [{
             "observation_id": format!("obs:{sample_id}"),
             "sample_id": sample_id,
@@ -2458,10 +2459,7 @@ fn cli_process_replay_refuses_external_test_relations_that_only_match_by_string(
     good.schema_version = EXTERNAL_DATA_PLAN_ENVELOPE_SCHEMA_VERSION_V2;
     good.predict_cohort = Some(cohort_for("sample:external:heldout"));
     good.validate().unwrap();
-    good.predict_cohort
-        .as_ref()
-        .unwrap()
-        .validate_against_cv_fold_set(folds)
+    validate_cohort_against_folds(good.predict_cohort.as_ref().unwrap(), folds)
         .expect("positive cohort is genuinely outside the CV universe");
 
     let mut bad = good.clone();

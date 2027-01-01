@@ -7,6 +7,7 @@
 //! the runtime delivers.
 
 use dag_ml_core::cv_refit::{compile_cv_refit_campaign, execute_cv_refit, CvRefitCampaign};
+use dag_ml_core::Relations;
 use dag_ml_core::*;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -476,7 +477,7 @@ impl RuntimeDataProvider for Provider {
             owner_controller: ControllerId::new("controller:data").unwrap(),
         })
     }
-    fn coordinator_relations(&self, _binding: &DataBinding) -> Result<Option<SampleRelationSet>> {
+    fn coordinator_relations(&self, _binding: &DataBinding) -> Result<Option<Relations>> {
         Ok(self.0.coordinator_relations.clone())
     }
     fn cv_test_cohort(&self, _binding: &DataBinding) -> Result<Option<PredictCohort>> {
@@ -484,7 +485,7 @@ impl RuntimeDataProvider for Provider {
     }
 }
 
-fn relations(rows: &[SampleId], partition: &str) -> SampleRelationSet {
+fn relations(rows: &[SampleId], partition: &str) -> Relations {
     let records = rows
         .iter()
         .map(|row| {

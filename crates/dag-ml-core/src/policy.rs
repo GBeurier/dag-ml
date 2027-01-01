@@ -283,7 +283,7 @@ impl AggregationGroupingKey {
 
     pub fn group_for_sample(
         &self,
-        relations: &crate::relation::SampleRelationSet,
+        relations: &crate::relation::Relations,
         sample_id: &crate::ids::SampleId,
     ) -> Result<crate::ids::GroupId> {
         self.index(relations)?.group_for_sample(sample_id)
@@ -292,7 +292,7 @@ impl AggregationGroupingKey {
     /// Index relation membership once, preserving lazy per-sample validation.
     pub(crate) fn index<'a>(
         &'a self,
-        relations: &'a crate::relation::SampleRelationSet,
+        relations: &'a crate::relation::Relations,
     ) -> Result<AggregationGroupIndex<'a>> {
         self.validate()?;
         let Self::RelationMetadata { key } = self;
@@ -343,7 +343,8 @@ impl AggregationGroupIndex<'_> {
             }
             found = Some(value.to_string());
         }
-        crate::ids::GroupId::new(found.expect("indexed sample has at least one relation"))
+        let unit = found.expect("indexed sample has at least one relation");
+        Ok(crate::ids::GroupId::new(unit)?)
     }
 }
 
@@ -1082,7 +1083,7 @@ mod tests {
 mod grouping_index_tests {
     use super::*;
     use crate::ids::{GroupId, ObservationId, SampleId};
-    use crate::relation::{SampleRelation, SampleRelationSet};
+    use crate::relation::{Relations, SampleRelation, SampleRelationSet};
 
     fn relation(observation: &str, sample: &str, unit: serde_json::Value) -> SampleRelation {
         let mut relation = SampleRelation::new(
@@ -1094,7 +1095,7 @@ mod grouping_index_tests {
     }
 
     // The previous scan is a test-only compatibility oracle, including error order.
-    fn original_scan(relations: &SampleRelationSet, sample: &SampleId) -> Result<GroupId> {
+    fn original_scan(relations: &Relations, sample: &SampleId) -> Result<GroupId> {
         let mut found = None;
         for record in relations
             .records
@@ -1118,14 +1119,15 @@ mod grouping_index_tests {
             }
             found = Some(value.to_owned());
         }
-        GroupId::new(found.ok_or_else(|| {
+        let unit = found.ok_or_else(|| {
             DagMlError::OofValidation(format!("sample `{sample}` has no attested relation"))
-        })?)
+        })?;
+        Ok(GroupId::new(unit)?)
     }
 
     #[test]
     fn indexed_groups_match_scan_and_preserve_lazy_errors_for_every_sample() {
-        let relations = SampleRelationSet {
+        let relations = Relations::from(SampleRelationSet {
             records: vec![
                 relation("o1", "s1", serde_json::json!("unit_a")),
                 relation("o2", "s1", serde_json::json!("unit_a")),
@@ -1136,7 +1138,7 @@ mod grouping_index_tests {
                 relation("o7", "blank", serde_json::json!(" ")),
                 relation("o8", "invalid_id", serde_json::json!("unit with spaces")),
             ],
-        };
+        });
         let key = AggregationGroupingKey::RelationMetadata {
             key: "independent_unit_id".into(),
         };

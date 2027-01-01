@@ -174,6 +174,7 @@ pub(crate) fn bind_class_score_kind(
     port: &Option<String>,
 ) -> Result<()> {
     use crate::training::PredictionKind;
+
     let kind = std::sync::Arc::make_mut(&mut kinds.outputs)
         .entry((node.clone(), port.clone()))
         .or_insert(PredictionKind::ClassLabel);
@@ -414,7 +415,9 @@ pub(crate) fn global_oof_aggregation_specs(
                         relations
                             .records
                             .retain(|record| !ids.contains(&record.sample_id));
-                        relations.records.extend(cohort.relations.records);
+                        relations
+                            .records
+                            .extend_from_slice(&cohort.relations.records);
                     }
                 }
             }
@@ -582,7 +585,7 @@ pub(crate) fn score_without_rows(
 pub fn aggregate_scored_sample_block(
     block: &PredictionBlock,
     truth: &RegressionTargetBlock,
-    relations: &SampleRelationSet,
+    relations: &Relations,
     policy: &AggregationPolicy,
 ) -> Result<OofAverageBlock> {
     policy.validate()?;
@@ -623,7 +626,7 @@ pub fn aggregate_scored_sample_block(
 fn aggregate_oof_targets_by_unit(
     sample_targets: &RegressionTargetBlock,
     sample_ids: &[SampleId],
-    relations: &SampleRelationSet,
+    relations: &Relations,
     level: PredictionLevel,
     grouping_key: Option<&crate::policy::AggregationGroupingKey>,
     requested_unit_order: &[PredictionUnitId],
@@ -1219,7 +1222,7 @@ pub(crate) fn observation_to_sample_policy(policy: &AggregationPolicy) -> Aggreg
 pub(crate) fn coordinator_relations_for_task(
     task: &NodeTask,
     resources: &PhaseScopeResources<'_>,
-) -> Result<SampleRelationSet> {
+) -> Result<Relations> {
     coordinator_relations_for_node(&task.node_plan, resources)?.ok_or_else(|| {
         DagMlError::RuntimeValidation(format!(
             "node `{}` needs coordinator relations for prediction aggregation but no matching data provider/envelope carries relations",
@@ -1232,7 +1235,7 @@ pub(crate) fn coordinator_relations_for_edge(
     plan: &ExecutionPlan,
     edge: &EdgeSpec,
     resources: &PhaseScopeResources<'_>,
-) -> Result<SampleRelationSet> {
+) -> Result<Relations> {
     let target_plan = plan.node_plans.get(&edge.target.node_id).ok_or_else(|| {
         DagMlError::Planning(format!(
             "OOF edge target node `{}` has no node plan",
@@ -1265,7 +1268,7 @@ pub(crate) fn coordinator_relations_for_edge(
 pub(crate) fn coordinator_relations_for_node(
     node_plan: &NodePlan,
     resources: &PhaseScopeResources<'_>,
-) -> Result<Option<SampleRelationSet>> {
+) -> Result<Option<Relations>> {
     coordinator_relations_for_node_excluding(node_plan, resources, &BTreeSet::new())
 }
 
@@ -1276,8 +1279,8 @@ pub(crate) fn coordinator_relations_for_node_excluding(
     node_plan: &NodePlan,
     resources: &PhaseScopeResources<'_>,
     excluded: &BTreeSet<String>,
-) -> Result<Option<SampleRelationSet>> {
-    let mut selected: Option<SampleRelationSet> = None;
+) -> Result<Option<Relations>> {
+    let mut selected: Option<Relations> = None;
     for binding in &node_plan.data_bindings {
         if excluded.contains(&binding.input_name)
             || (!binding.require_relations && binding.relation_fingerprint.is_none())
@@ -1329,7 +1332,7 @@ pub(crate) fn requested_sample_order_for_observation_block(
     plan: &ExecutionPlan,
     task: &NodeTask,
     block: &ObservationPredictionBlock,
-    relations: &SampleRelationSet,
+    relations: &Relations,
 ) -> Result<Vec<SampleId>> {
     if block.partition == PredictionPartition::Validation {
         if let Some(sample_ids) = validation_view_sample_ids(task) {
@@ -1346,7 +1349,7 @@ pub(crate) fn requested_sample_order_for_observation_block(
 
 pub(crate) fn first_seen_samples_for_observations(
     block: &ObservationPredictionBlock,
-    relations: &SampleRelationSet,
+    relations: &Relations,
 ) -> Result<Vec<SampleId>> {
     let mut seen = BTreeSet::new();
     let mut sample_order = Vec::new();
@@ -1368,7 +1371,7 @@ pub(crate) fn first_seen_samples_for_observations(
 
 pub(crate) fn requested_unit_order_for_sample_block(
     level: PredictionLevel,
-    relations: &SampleRelationSet,
+    relations: &Relations,
     block: &PredictionBlock,
 ) -> Result<Vec<PredictionUnitId>> {
     requested_unit_order_for_sample_block_with_key(level, None, relations, block)
@@ -1377,7 +1380,7 @@ pub(crate) fn requested_unit_order_for_sample_block(
 pub(crate) fn requested_unit_order_for_sample_block_with_key(
     level: PredictionLevel,
     grouping_key: Option<&crate::policy::AggregationGroupingKey>,
-    relations: &SampleRelationSet,
+    relations: &Relations,
     block: &PredictionBlock,
 ) -> Result<Vec<PredictionUnitId>> {
     let mut seen = BTreeSet::new();
@@ -1420,6 +1423,7 @@ mod global_oof_tests {
     use crate::metrics::CrossFoldValidation;
     use crate::policy::AggregationMethod;
     use crate::relation::SampleRelation;
+    use crate::relation::SampleRelationSet;
 
     fn sid(value: &str) -> SampleId {
         SampleId::new(value).unwrap()
@@ -1460,16 +1464,16 @@ mod global_oof_tests {
         }
     }
 
-    fn target_relations() -> SampleRelationSet {
+    fn target_relations() -> Relations {
         let mut first =
             SampleRelation::new(ObservationId::new("obs:fold0:s1").unwrap(), sid("sample:1"));
         first.target_id = Some(target("target:positive"));
         let mut second =
             SampleRelation::new(ObservationId::new("obs:fold1:s2").unwrap(), sid("sample:2"));
         second.target_id = Some(target("target:positive"));
-        SampleRelationSet {
+        Relations::from(SampleRelationSet {
             records: vec![first, second],
-        }
+        })
     }
 
     #[test]
@@ -1604,6 +1608,7 @@ mod independent_unit_score_tests {
     use crate::ids::{GroupId, ObservationId};
     use crate::policy::{AggregationGroupingKey, AggregationMethod};
     use crate::relation::SampleRelation;
+    use crate::relation::SampleRelationSet;
 
     fn fixture(
         classification: bool,
@@ -1612,7 +1617,7 @@ mod independent_unit_score_tests {
         let samples = (1..=4)
             .map(|index| SampleId::new(format!("s{index}")).unwrap())
             .collect::<Vec<_>>();
-        let relations = SampleRelationSet {
+        let relations = Relations::from(SampleRelationSet {
             records: samples
                 .iter()
                 .enumerate()
@@ -1629,7 +1634,7 @@ mod independent_unit_score_tests {
                     relation
                 })
                 .collect(),
-        };
+        });
         let policy = AggregationPolicy {
             aggregation_level: PredictionLevel::Group,
             selection_metric_level: PredictionLevel::Group,

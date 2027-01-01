@@ -290,7 +290,7 @@ pub(crate) fn expand_auto_separation_branch(
 pub(crate) fn discover_partition_values(
     step: &PipelineDslBranchStep,
     template: &PipelineDslBranch,
-    relations: &crate::relation::SampleRelationSet,
+    relations: &crate::relation::Relations,
 ) -> Result<(BranchViewMode, Option<String>, Vec<serde_json::Value>)> {
     // For Separation (auto) we resolve to by_metadata when a key is present,
     // else by_tag.
@@ -395,7 +395,7 @@ impl CellText for serde_json::Value {
 /// The sorted distinct values of a metadata column. Every training row has one.
 pub(crate) fn metadata_groups(
     key: &str,
-    relations: &crate::relation::SampleRelationSet,
+    relations: &crate::relation::Relations,
 ) -> Result<Vec<serde_json::Value>> {
     if relations.records.is_empty() {
         let detail = format!("the groups of the branch are the values of this column in the rows: give the dataset, or write the steps of each value of `{key}`");

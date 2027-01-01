@@ -272,7 +272,7 @@ pub struct TrainingExecutionInput<'a> {
     pub bundle_id: BundleId,
     pub controllers: &'a RuntimeControllerRegistry,
     pub data_provider: &'a dyn RuntimeDataProvider,
-    pub relations: &'a crate::relation::SampleRelationSet,
+    pub relations: &'a crate::relation::Relations,
     pub training_influence: &'a TrainingInfluenceManifest,
     pub artifact_store: &'a mut InMemoryArtifactStore,
     pub warnings: Vec<String>,

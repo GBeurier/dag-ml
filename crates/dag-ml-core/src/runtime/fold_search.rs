@@ -17,7 +17,7 @@ use crate::dsl::{
 use crate::generation::variant_from_choices;
 use crate::plan::{prune_plan_to_active, RefitScope};
 use crate::split::scope_folds;
-use crate::{FoldAssignment, SampleRelationSet, TrainingRequest};
+use crate::{FoldAssignment, Relations, TrainingRequest};
 
 /// What a host gives to the searches of a training. Each worker of a run calls it for the folds
 /// that it computes.
@@ -101,7 +101,7 @@ pub(crate) struct FoldSearcher<'a> {
     optimizer: &'a ScopeOptimizer<'a>,
     controllers: &'a RuntimeControllerRegistry,
     request: &'a TrainingRequest,
-    relations: &'a SampleRelationSet,
+    relations: &'a Relations,
     /// The inner folds of each outer fold, for each searched model.
     inner: BTreeMap<(NodeId, FoldId), FoldSet>,
 }
@@ -120,7 +120,7 @@ impl<'a> FoldSearches<'a> {
     /// Make the inner folds of the outer ones before any fit. None without `finetune_params`.
     pub(crate) fn new(
         request: &'a TrainingRequest,
-        relations: &'a SampleRelationSet,
+        relations: &'a Relations,
         controllers: &'a RuntimeControllerRegistry,
         provider: &'a dyn RuntimeDataProvider,
         optimizer: Option<&'a ScopeOptimizer<'a>>,

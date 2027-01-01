@@ -24,7 +24,7 @@ use crate::fold::fold_set_fingerprint;
 use crate::ids::{ArtifactId, BundleId, ControllerId, RunId};
 use crate::phase::Phase;
 use crate::plan::ExecutionPlan;
-use crate::relation::SampleRelationSet;
+use crate::relation::Relations;
 use crate::runtime::{
     ArtifactMaterializationRequest, BundleReplayExecution, ExplanationBlock, HandleRef,
     LineageRecord, RunContext, RuntimeArtifactStore, RuntimeControllerRegistry,
@@ -484,6 +484,11 @@ impl std::fmt::Display for ReplayCurrentCohortError {
     }
 }
 impl std::error::Error for ReplayCurrentCohortError {}
+impl From<dag_ml_data_core::DataError> for ReplayCurrentCohortError {
+    fn from(error: dag_ml_data_core::DataError) -> Self {
+        Self::Invalid(error.into())
+    }
+}
 impl From<DagMlError> for ReplayCurrentCohortError {
     fn from(error: DagMlError) -> Self {
         Self::Invalid(error)
@@ -1981,7 +1986,7 @@ pub fn calibrate_attached_training_replay(
     source: &mut TrainingOutcome,
     replay: &TrainingReplayOutcome,
     binding_id: &str,
-    calibration_relations: &SampleRelationSet,
+    calibration_relations: &Relations,
     truth: ConformalCalibrationTruth,
     context: ConformalCalibrationContext,
     coverages: Vec<f64>,
@@ -2051,7 +2056,7 @@ pub fn derive_attached_conformal_calibration_context(
     source: &TrainingOutcome,
     replay: &TrainingReplayOutcome,
     binding_id: &str,
-    calibration_relations: &SampleRelationSet,
+    calibration_relations: &Relations,
 ) -> Result<ConformalCalibrationContext> {
     if replay.phase != Phase::Predict {
         return Err(DagMlError::RuntimeValidation(
@@ -2128,7 +2133,7 @@ pub fn calibrate_attached_training_replay_with_derived_context(
     source: &mut TrainingOutcome,
     replay: &TrainingReplayOutcome,
     binding_id: &str,
-    calibration_relations: &SampleRelationSet,
+    calibration_relations: &Relations,
     truth: ConformalCalibrationTruth,
     coverages: Vec<f64>,
     multi_target_policy: ConformalMultiTargetPolicy,
@@ -2157,7 +2162,7 @@ fn validate_calibration_context(
     source: &TrainingOutcome,
     replay: &TrainingReplayOutcome,
     output: &BoundTrainingOutput,
-    calibration_relations: &SampleRelationSet,
+    calibration_relations: &Relations,
     truth: &ConformalCalibrationTruth,
     context: &ConformalCalibrationContext,
 ) -> Result<()> {
@@ -2234,7 +2239,7 @@ fn validate_calibration_context(
 
 fn calibration_origin_closure(
     physical_sample_ids: &[crate::ids::SampleId],
-    relations: &SampleRelationSet,
+    relations: &Relations,
 ) -> Result<Vec<crate::ids::SampleId>> {
     let requested = physical_sample_ids.iter().collect::<BTreeSet<_>>();
     let mut by_sample = BTreeMap::new();
@@ -2279,7 +2284,7 @@ fn calibration_origin_closure(
 fn replay_chosen_relations<'a>(
     envelope: &'a ExternalDataPlanEnvelope,
     key: &str,
-) -> Result<&'a SampleRelationSet> {
+) -> Result<&'a Relations> {
     envelope
         .predict_cohort
         .as_ref()
@@ -3218,7 +3223,7 @@ mod replay_identity_tests {
     }
 
     fn content_envelope() -> ExternalDataPlanEnvelope {
-        let relations: SampleRelationSet = serde_json::from_value(serde_json::json!({
+        let relations: Relations = serde_json::from_value(serde_json::json!({
             "records": [{"observation_id":"obs:train", "sample_id":"train",
                 "target_id":"target:train", "source_id":"spectra", "group_id":null,
                 "origin_sample_id":null, "is_augmented":false}]
@@ -3252,7 +3257,7 @@ mod replay_identity_tests {
     #[test]
     fn replay_content_identity_uses_actual_v2_calibration_and_unlabeled_inference() {
         use crate::data::{PredictCohort, PredictCohortRole};
-        let relations: SampleRelationSet = serde_json::from_value(serde_json::json!({
+        let relations: Relations = serde_json::from_value(serde_json::json!({
             "records": [{"observation_id":"obs:cal", "sample_id":"cal",
                 "target_id":"target:cal", "source_id":"spectra", "group_id":null,
                 "origin_sample_id":null, "is_augmented":false}]
@@ -3597,7 +3602,7 @@ mod grouped_cohort_target_tests {
         )
         .unwrap();
         if external {
-            let relations = crate::SampleRelationSet {
+            let relations = Relations::from(crate::SampleRelationSet {
                 records: (1..=4)
                     .map(|i| {
                         crate::SampleRelation::new(
@@ -3606,7 +3611,7 @@ mod grouped_cohort_target_tests {
                         )
                     })
                     .collect(),
-            };
+            });
             envelope.relation_fingerprint = Some(relations.fingerprint().unwrap());
             envelope.coordinator_relations = Some(relations);
         }
@@ -3755,6 +3760,7 @@ mod grouped_cohort_target_tests {
 #[cfg(test)]
 mod contextual_row_units {
     use super::*;
+    use crate::relation::SampleRelationSet;
     use crate::{PredictionLevel, PredictionUnitId, SampleId};
     // Synthetic relation/topology edits, no genuine observation/aggregate fixture.
     fn fixture() -> (
@@ -3969,12 +3975,12 @@ mod contextual_row_units {
         }
         r.data_envelope_keys = e.keys().cloned().collect();
         let b = e.get_mut("model:second.x").unwrap();
-        let rel = SampleRelationSet {
+        let rel = Relations::from(SampleRelationSet {
             records: vec![crate::SampleRelation::new(
                 crate::ObservationId::new("observation:99").unwrap(),
                 SampleId::new("sample:99").unwrap(),
             )],
-        };
+        });
         b.schema_version = 1;
         b.predict_cohort = None;
         b.relation_fingerprint = Some(rel.fingerprint().unwrap());

@@ -11,13 +11,13 @@ fn runtime_dispatches_custom_observation_aggregation_controller() {
             task_ids: Arc::clone(&task_ids),
         }))
         .unwrap();
-    let relations = SampleRelationSet {
+    let relations = Relations::from(SampleRelationSet {
         records: vec![
             sample_relation("obs:s1:a", "s1", "target:s1", "group:left", None, false),
             sample_relation("obs:s1:b", "s1", "target:s1", "group:left", None, false),
             sample_relation("obs:s2:a", "s2", "target:s2", "group:right", None, false),
         ],
-    };
+    });
 
     let block = dispatch_custom_observation_aggregation(
         &plan,
@@ -66,13 +66,13 @@ fn runtime_dispatches_custom_sample_to_group_aggregation_controller() {
             task_ids: Arc::clone(&task_ids),
         }))
         .unwrap();
-    let relations = SampleRelationSet {
+    let relations = Relations::from(SampleRelationSet {
         records: vec![
             sample_relation("obs:s1:a", "s1", "target:s1", "group:left", None, false),
             sample_relation("obs:s2:a", "s2", "target:s2", "group:left", None, false),
             sample_relation("obs:s3:a", "s3", "target:s3", "group:right", None, false),
         ],
-    };
+    });
     let left = PredictionUnitId::Group(GroupId::new("group:left").unwrap());
     let right = PredictionUnitId::Group(GroupId::new("group:right").unwrap());
 
@@ -134,7 +134,7 @@ fn custom_aggregation_dispatch_requires_controller_capability() {
             weights: Vec::new(),
             target_names: vec!["y".to_string()],
         },
-        SampleRelationSet {
+        Relations::from(SampleRelationSet {
             records: vec![sample_relation(
                 "obs:s1:a",
                 "s1",
@@ -143,7 +143,7 @@ fn custom_aggregation_dispatch_requires_controller_capability() {
                 None,
                 false,
             )],
-        },
+        }),
         custom_aggregation_policy(PredictionLevel::Sample),
         vec![SampleId::new("s1").unwrap()],
     )

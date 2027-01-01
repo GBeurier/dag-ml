@@ -1148,7 +1148,7 @@ pub fn generated_sample_id(
         hasher.update(partner.as_str().as_bytes());
     }
     let digest = format!("{:x}", hasher.finalize());
-    SampleId::new(format!("aug:{}", &digest[..32]))
+    Ok(SampleId::new(format!("aug:{}", &digest[..32]))?)
 }
 
 /// Whether a row of a fit view is a copy. An augmenter reads the originals only.

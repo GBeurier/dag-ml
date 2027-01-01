@@ -1,15 +1,16 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
-use crate::campaign::stable_json_fingerprint;
+pub use dag_ml_data_core::{PredictCohort, PredictCohortRole};
+
 use crate::error::{DagMlError, Result};
 use crate::fold::FoldSet;
 use crate::ids::{ControllerId, FoldId, NodeId, RunId, SampleId, VariantId};
 use crate::phase::Phase;
 use crate::policy::FitInfluencePolicy;
-use crate::relation::{EntityUnitLevel, SampleRelationSet};
+use crate::relation::{EntityUnitLevel, Relations};
 use crate::runtime::{
     DataMaterializationRequest, DataProviderViewSpec, DataViewRequest, HandleKind, HandleRef,
     RuntimeDataProvider,
@@ -1614,58 +1615,12 @@ pub(crate) fn validate_source_index_metadata(
     Ok(())
 }
 
-/// The only roles a relation cohort outside the CV fold universe may have.
-///
-/// This is deliberately distinct from [`DataRequestPartition`]: the latter is
-/// a scheduler request while this role determines whether a cohort may carry
-/// score-bearing targets at all.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PredictCohortRole {
-    ExternalTest,
-    Inference,
-}
-
-#[derive(Serialize)]
-struct PredictCohortFingerprintInput<'a> {
-    role: PredictCohortRole,
-    physical_sample_ids: &'a [SampleId],
-    origin_sample_ids: &'a [SampleId],
-    target_names: &'a [String],
-    relation_fingerprint: &'a str,
-    relations: &'a SampleRelationSet,
-    data_content_fingerprint: &'a str,
-    target_content_fingerprint: Option<&'a str>,
-}
-
-/// Closed relation authority introduced by envelope V2. An external-test cohort may also be
-/// read through a non-fit FIT_CV companion view to score each fold estimator.
-///
-/// It is never a supplement to `coordinator_relations`: CV, OOF, SELECT and
-/// training influence continue to consume only the latter. The explicit
-/// physical/origin lists prevent a producer from silently changing a cohort by
-/// reordering or dropping relation records.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PredictCohort {
-    pub role: PredictCohortRole,
-    pub physical_sample_ids: Vec<SampleId>,
-    pub origin_sample_ids: Vec<SampleId>,
-    pub target_names: Vec<String>,
-    pub relation_fingerprint: String,
-    pub relations: SampleRelationSet,
-    pub data_content_fingerprint: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target_content_fingerprint: Option<String>,
-    pub cohort_fingerprint: String,
-}
-
 /// Host input for a fresh PREDICT cohort; DAG-ML derives its IDs and TCV1 hashes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PredictCohortConstructionRequest {
     pub role: PredictCohortRole,
-    pub relations: SampleRelationSet,
+    pub relations: Relations,
     pub target_names: Vec<String>,
     pub data_content_fingerprint: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1674,276 +1629,54 @@ pub struct PredictCohortConstructionRequest {
 
 impl PredictCohortConstructionRequest {
     pub fn derive(self) -> Result<PredictCohort> {
-        PredictCohort::from_relations(
+        Ok(PredictCohort::from_relations(
             self.role,
             self.relations,
             self.target_names,
             self.data_content_fingerprint,
             self.target_content_fingerprint,
-        )
+        )?)
     }
 }
 
-impl PredictCohort {
-    /// Build the closed cohort authority from its authoritative relation
-    /// records.
-    ///
-    /// Producers must use this constructor instead of reimplementing the
-    /// relation, identity and cohort fingerprint algorithms in a host binding.
-    /// The relation records remain the sole source of physical and origin
-    /// identities; the derived lists are sorted sets so a producer cannot
-    /// accidentally make a cohort depend on host iteration order.
-    pub fn from_relations(
-        role: PredictCohortRole,
-        relations: SampleRelationSet,
-        target_names: Vec<String>,
-        data_content_fingerprint: String,
-        target_content_fingerprint: Option<String>,
-    ) -> Result<Self> {
-        relations.validate()?;
-        let physical_sample_ids = relations
-            .records
-            .iter()
-            .map(|record| record.sample_id.clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let origin_sample_ids = relations
-            .records
-            .iter()
-            .map(|record| {
-                record
-                    .origin_sample_id
-                    .clone()
-                    .unwrap_or_else(|| record.sample_id.clone())
-            })
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let relation_fingerprint = relations.fingerprint()?;
-        let mut cohort = Self {
-            role,
-            physical_sample_ids,
-            origin_sample_ids,
-            target_names,
-            relation_fingerprint,
-            relations,
-            data_content_fingerprint,
-            target_content_fingerprint,
-            cohort_fingerprint: String::new(),
-        };
-        cohort.validate_members()?;
-        cohort.cohort_fingerprint = cohort.fingerprint()?;
-        Ok(cohort)
+/// External-test rows must never share a physical or origin identity with the CV universe.
+/// Inference is intentionally allowed to replay a known sample, but cannot carry targets or
+/// selection evidence.
+pub fn validate_cohort_against_folds(cohort: &PredictCohort, fold_set: &FoldSet) -> Result<()> {
+    cohort.validate()?;
+    fold_set.validate()?;
+    if cohort.role == PredictCohortRole::Inference {
+        return Ok(());
     }
-
-    fn validate_members(&self) -> Result<()> {
-        validate_sorted_unique_sample_ids(
-            "predict cohort physical_sample_ids",
-            &self.physical_sample_ids,
-        )?;
-        validate_sorted_unique_sample_ids(
-            "predict cohort origin_sample_ids",
-            &self.origin_sample_ids,
-        )?;
-        validate_non_empty_list("predict cohort target_names", &self.target_names)?;
-        validate_unique_strings("predict cohort target_names", &self.target_names)?;
-        validate_fingerprint("predict cohort relation", &self.relation_fingerprint)?;
-        validate_fingerprint(
-            "predict cohort data content",
-            &self.data_content_fingerprint,
-        )?;
-        if let Some(target_content_fingerprint) = &self.target_content_fingerprint {
-            validate_fingerprint("predict cohort target content", target_content_fingerprint)?;
-        }
-        match self.role {
-            PredictCohortRole::ExternalTest if self.target_content_fingerprint.is_none() => {
-                return Err(DagMlError::CampaignValidation(
-                    "external_test predict cohort requires target_content_fingerprint".to_string(),
-                ));
-            }
-            PredictCohortRole::Inference if self.target_content_fingerprint.is_some() => {
-                return Err(DagMlError::CampaignValidation(
-                    "inference predict cohort must not carry target_content_fingerprint"
-                        .to_string(),
-                ));
-            }
-            _ => {}
-        }
-        self.relations.validate()?;
-        // Synthetic rows are never scored as external test evidence.
-        if self.role == PredictCohortRole::ExternalTest {
-            if let Some(record) = self.relations.records.iter().find(|r| r.is_augmented) {
-                return Err(DagMlError::CampaignValidation(format!(
-                    "external_test predict cohort contains augmented relation `{}`",
-                    record.observation_id
-                )));
-            }
-        }
-        let relation_fingerprint = self.relations.fingerprint()?;
-        if self.relation_fingerprint != relation_fingerprint {
-            return Err(DagMlError::CampaignValidation(
-                "predict cohort relation_fingerprint does not match relations".to_string(),
-            ));
-        }
-        let relation_samples = self
-            .relations
-            .records
-            .iter()
-            .map(|record| record.sample_id.clone())
-            .collect::<BTreeSet<_>>();
-        let relation_origins = self
-            .relations
-            .records
-            .iter()
-            .map(|record| {
-                record
-                    .origin_sample_id
-                    .clone()
-                    .unwrap_or_else(|| record.sample_id.clone())
-            })
-            .collect::<BTreeSet<_>>();
-        if relation_samples != self.physical_sample_ids.iter().cloned().collect() {
-            return Err(DagMlError::CampaignValidation(
-                "predict cohort physical_sample_ids do not exactly cover relation samples"
-                    .to_string(),
-            ));
-        }
-        if relation_origins != self.origin_sample_ids.iter().cloned().collect() {
-            return Err(DagMlError::CampaignValidation(
-                "predict cohort origin_sample_ids do not exactly cover relation origins"
-                    .to_string(),
-            ));
-        }
-        Ok(())
-    }
-
-    pub fn fingerprint(&self) -> Result<String> {
-        self.validate_members()?;
-        stable_json_fingerprint(&PredictCohortFingerprintInput {
-            role: self.role,
-            physical_sample_ids: &self.physical_sample_ids,
-            origin_sample_ids: &self.origin_sample_ids,
-            target_names: &self.target_names,
-            relation_fingerprint: &self.relation_fingerprint,
-            relations: &self.relations,
-            data_content_fingerprint: &self.data_content_fingerprint,
-            target_content_fingerprint: self.target_content_fingerprint.as_deref(),
-        })
-    }
-
-    pub fn validate(&self) -> Result<()> {
-        self.validate_members()?;
-        validate_fingerprint("predict cohort", &self.cohort_fingerprint)?;
-        if self.cohort_fingerprint != self.fingerprint()? {
-            return Err(DagMlError::CampaignValidation(
-                "predict cohort fingerprint does not match canonical content".to_string(),
-            ));
-        }
-        Ok(())
-    }
-
-    /// External-test rows must never share a physical or origin identity with
-    /// the CV universe. Inference is intentionally allowed to replay a known
-    /// sample, but cannot carry targets or selection evidence.
-    pub fn validate_against_cv_fold_set(&self, fold_set: &FoldSet) -> Result<()> {
-        self.validate()?;
-        fold_set.validate()?;
-        if self.role == PredictCohortRole::Inference {
-            return Ok(());
-        }
-        self.refuse_target_missing(fold_set)?;
-        let cv_ids = fold_set.sample_ids.iter().collect::<BTreeSet<_>>();
-        for sample_id in self
-            .physical_sample_ids
-            .iter()
-            .chain(self.origin_sample_ids.iter())
-        {
-            if cv_ids.contains(sample_id) {
-                return Err(DagMlError::CampaignValidation(format!(
-                    "external_test predict cohort overlaps CV fold sample or origin `{sample_id}`"
-                )));
-            }
-        }
-        Ok(())
-    }
-
-    /// An external-test cohort is scored, so it may not contain a sample (or origin) that
-    /// `fold_set` declares target-missing; an inference cohort predicts those instead.
-    pub fn refuse_target_missing(&self, fold_set: &FoldSet) -> Result<()> {
-        if self.role == PredictCohortRole::Inference {
-            return Ok(());
-        }
-        let target_missing = fold_set
-            .target_missing_sample_ids
-            .iter()
-            .collect::<BTreeSet<_>>();
-        if let Some(sample_id) = self
-            .physical_sample_ids
-            .iter()
-            .chain(self.origin_sample_ids.iter())
-            .find(|sample_id| target_missing.contains(sample_id))
-        {
-            return Err(DagMlError::CampaignValidation(format!(
-                "external_test predict cohort contains target-missing sample or origin `{sample_id}`; predict it through an inference cohort"
-            )));
-        }
-        Ok(())
-    }
-
-    /// Refuse an external-test cohort that intersects the full physical-or-origin
-    /// identity closure of the CV relation authority.
-    ///
-    /// `FoldSet` carries only physical sample ids. The coordinator relation set
-    /// is therefore additionally required to prove that a held-out row did not
-    /// arrive through a CV origin alias.
-    pub fn validate_against_cv_relations(&self, cv_relations: &SampleRelationSet) -> Result<()> {
-        self.validate()?;
-        cv_relations.validate()?;
-        if self.role == PredictCohortRole::Inference {
-            return Ok(());
-        }
-        let cv_identity_closure = cv_relations
-            .records
-            .iter()
-            .flat_map(|record| {
-                std::iter::once(record.sample_id.clone()).chain(record.origin_sample_id.clone())
-            })
-            .collect::<BTreeSet<_>>();
-        for sample_id in self
-            .physical_sample_ids
-            .iter()
-            .chain(self.origin_sample_ids.iter())
-        {
-            if cv_identity_closure.contains(sample_id) {
-                return Err(DagMlError::CampaignValidation(format!(
-                    "external_test predict cohort overlaps CV relation identity closure `{sample_id}`"
-                )));
-            }
-        }
-        if let Some((kind, label)) = cv_relations.shared_specimen(&self.relations) {
-            return Err(DagMlError::CampaignValidation(format!(
-                "external_test predict cohort shares {kind} `{label}` with the training samples"
-            )));
-        }
-        Ok(())
+    refuse_target_missing(cohort, fold_set)?;
+    let cv_ids = fold_set.sample_ids.iter().collect::<HashSet<_>>();
+    match cohort_samples(cohort).find(|sample_id| cv_ids.contains(sample_id)) {
+        None => Ok(()),
+        Some(sample_id) => Err(DagMlError::CampaignValidation(format!(
+            "external_test predict cohort overlaps CV fold sample or origin `{sample_id}`"
+        ))),
     }
 }
 
-fn validate_sorted_unique_sample_ids(label: &str, values: &[SampleId]) -> Result<()> {
-    if values.is_empty() {
-        return Err(DagMlError::CampaignValidation(format!(
-            "{label} must not be empty"
-        )));
+/// An external-test cohort is scored, so it may not contain a sample (or origin) that
+/// `fold_set` declares target-missing; an inference cohort predicts those instead.
+pub fn refuse_target_missing(cohort: &PredictCohort, fold_set: &FoldSet) -> Result<()> {
+    if cohort.role == PredictCohortRole::Inference {
+        return Ok(());
     }
-    for pair in values.windows(2) {
-        if pair[0] >= pair[1] {
-            return Err(DagMlError::CampaignValidation(format!(
-                "{label} must be strictly sorted and unique"
-            )));
-        }
+    let missing = fold_set.target_missing_sample_ids.iter();
+    let missing = missing.collect::<HashSet<_>>();
+    match cohort_samples(cohort).find(|sample_id| missing.contains(sample_id)) {
+        None => Ok(()),
+        Some(sample_id) => Err(DagMlError::CampaignValidation(format!(
+            "external_test predict cohort contains target-missing sample or origin `{sample_id}`; predict it through an inference cohort"
+        ))),
     }
-    Ok(())
+}
+
+fn cohort_samples(cohort: &PredictCohort) -> impl Iterator<Item = &SampleId> {
+    let samples = cohort.physical_sample_ids.iter();
+    samples.chain(&cohort.origin_sample_ids)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1966,7 +1699,7 @@ pub struct ExternalDataPlanEnvelope {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_content_fingerprint: Option<String>,
     #[serde(default)]
-    pub coordinator_relations: Option<SampleRelationSet>,
+    pub coordinator_relations: Option<Relations>,
     /// V2-only PREDICT relation authority. It is intentionally not merged with
     /// coordinator_relations, which remains exact to the CV fold universe.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2030,9 +1763,9 @@ impl ExternalDataPlanEnvelope {
                     "external_test training relations do not match owner authority".to_string(),
                 ));
             }
-            cohort.validate_against_cv_fold_set(folds)?;
+            crate::data::validate_cohort_against_folds(cohort, folds)?;
         }
-        cohort.validate_against_cv_relations(relations)
+        Ok(cohort.validate_disjoint(relations)?)
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -2087,7 +1820,7 @@ impl ExternalDataPlanEnvelope {
                             .to_string(),
                     )
                 })?;
-                predict_cohort.validate_against_cv_relations(cv_relations)?;
+                predict_cohort.validate_disjoint(cv_relations)?;
             }
         }
         Ok(())
@@ -2312,7 +2045,7 @@ impl ProcedureReferenceInput {
 }
 
 /// Sample and origin identities named by a relation set.
-pub(crate) fn relation_identities(relations: Option<&SampleRelationSet>) -> BTreeSet<SampleId> {
+pub(crate) fn relation_identities(relations: Option<&Relations>) -> BTreeSet<SampleId> {
     relations
         .map(|relations| {
             relations
@@ -2481,7 +2214,7 @@ impl RuntimeDataProvider for ExplicitPhaseDataProvider {
         self.inner.make_view_attested(request)
     }
 
-    fn coordinator_relations(&self, binding: &DataBinding) -> Result<Option<SampleRelationSet>> {
+    fn coordinator_relations(&self, binding: &DataBinding) -> Result<Option<Relations>> {
         self.inner.coordinator_relations(binding)
     }
 
@@ -2672,7 +2405,7 @@ impl RuntimeDataProvider for InMemoryDataProvider {
         ))
     }
 
-    fn coordinator_relations(&self, binding: &DataBinding) -> Result<Option<SampleRelationSet>> {
+    fn coordinator_relations(&self, binding: &DataBinding) -> Result<Option<Relations>> {
         let envelope = self
             .envelopes
             .get(&DataEnvelopeKey::from_binding(binding))
@@ -2803,6 +2536,7 @@ mod tests {
     use super::*;
     use crate::fold::{FoldAssignment, FoldPartitionMode, FoldTrainExclusion};
     use crate::ids::{ControllerId, FoldId, NodeId};
+    use crate::relation::SampleRelationSet;
     use crate::runtime::{DataMaterializationRequest, RuntimeDataProvider};
 
     fn binding() -> DataBinding {
@@ -3080,7 +2814,7 @@ mod tests {
         ];
         PredictCohort::from_relations(
             PredictCohortRole::ExternalTest,
-            SampleRelationSet { records },
+            Relations::from(SampleRelationSet { records }),
             vec!["classification:y".to_string()],
             "c".repeat(64),
             Some("d".repeat(64)),
@@ -3178,9 +2912,9 @@ mod tests {
         );
         let cohort = PredictCohort::from_relations(
             PredictCohortRole::Inference,
-            SampleRelationSet {
+            Relations::from(SampleRelationSet {
                 records: vec![first, second],
-            },
+            }),
             vec!["classification:y".to_string()],
             "e".repeat(64),
             None,
@@ -3209,8 +2943,7 @@ mod tests {
         let cohort = external_test_predict_cohort();
         let mut fold_set = cv_fold_set(["sample:cv:1", "sample:cv:2"]);
         fold_set.target_missing_sample_ids = vec![SampleId::new("sample:holdout:2").unwrap()];
-        let error = cohort
-            .validate_against_cv_fold_set(&fold_set)
+        let error = crate::data::validate_cohort_against_folds(&cohort, &fold_set)
             .unwrap_err()
             .to_string();
         assert!(error.contains("target-missing sample"), "{error}");
@@ -3223,19 +2956,23 @@ mod tests {
             None,
         )
         .unwrap();
-        inference.validate_against_cv_fold_set(&fold_set).unwrap();
+        crate::data::validate_cohort_against_folds(&inference, &fold_set).unwrap();
     }
 
     #[test]
     fn external_test_predict_cohort_is_disjoint_from_cv_identity_closure() {
         let cohort = external_test_predict_cohort();
-        cohort
-            .validate_against_cv_fold_set(&cv_fold_set(["sample:cv:1", "sample:cv:2"]))
-            .unwrap();
-        let error = cohort
-            .validate_against_cv_fold_set(&cv_fold_set(["sample:holdout:1", "sample:cv:2"]))
-            .unwrap_err()
-            .to_string();
+        crate::data::validate_cohort_against_folds(
+            &cohort,
+            &cv_fold_set(["sample:cv:1", "sample:cv:2"]),
+        )
+        .unwrap();
+        let error = crate::data::validate_cohort_against_folds(
+            &cohort,
+            &cv_fold_set(["sample:holdout:1", "sample:cv:2"]),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(
             error.contains("overlaps CV fold sample or origin"),
             "{error}"
@@ -3250,11 +2987,11 @@ mod tests {
             SampleId::new("sample:cv:1").unwrap(),
         );
         cv_relation.origin_sample_id = Some(SampleId::new("sample:holdout:1").unwrap());
-        let cv_relations = SampleRelationSet {
+        let cv_relations = Relations::from(SampleRelationSet {
             records: vec![cv_relation],
-        };
+        });
         let error = cohort
-            .validate_against_cv_relations(&cv_relations)
+            .validate_disjoint(&cv_relations)
             .unwrap_err()
             .to_string();
         assert!(
@@ -3274,9 +3011,9 @@ mod tests {
             record
                 .metadata
                 .insert(key.to_string(), serde_json::json!(label));
-            SampleRelationSet {
+            Relations::from(SampleRelationSet {
                 records: vec![record],
-            }
+            })
         };
         for (key, kind) in [
             ("independent_unit_id", "independent unit"),
@@ -3292,7 +3029,7 @@ mod tests {
                     Some("d".repeat(64)),
                 )
                 .unwrap()
-                .validate_against_cv_relations(&training)
+                .validate_disjoint(&training)
             };
             check("site:a", "leaf:2").unwrap();
             let error = check("site:b", "leaf:1").unwrap_err().to_string();
@@ -3384,7 +3121,7 @@ mod tests {
             |mut counts, record| {
                 if record.unit_level == EntityUnitLevel::Observation {
                     *counts
-                        .entry(record.source_id.clone().expect("source_id"))
+                        .entry(record.source_id.as_ref().expect("source_id").to_string())
                         .or_default() += 1;
                 }
                 counts
@@ -3875,7 +3612,7 @@ mod tests {
         );
         row.is_augmented = true;
         row.origin_sample_id = Some(SampleId::new("external:0").unwrap());
-        let relations = SampleRelationSet { records: vec![row] };
+        let relations = Relations::from(SampleRelationSet { records: vec![row] });
         let error = PredictCohort::from_relations(
             PredictCohortRole::ExternalTest,
             relations.clone(),

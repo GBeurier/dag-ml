@@ -77,7 +77,7 @@ fn admission_controllers() -> RuntimeControllerRegistry {
 
 /// One resampled fold over three samples: `sample:2` trains, `sample:1`
 /// validates and `sample:3` is scheduled but absent from the fold.
-fn admission_fold_set(relations: &SampleRelationSet) -> FoldSet {
+fn admission_fold_set(relations: &Relations) -> FoldSet {
     let mut folds = two_fold_set();
     folds.sample_ids = vec![sid("sample:1"), sid("sample:2"), sid("sample:3")];
     folds.folds.truncate(1);
@@ -89,7 +89,7 @@ fn admission_fold_set(relations: &SampleRelationSet) -> FoldSet {
 }
 
 fn admission_plan(
-    relations: &SampleRelationSet,
+    relations: &Relations,
     folds: FoldSet,
     campaign_policy: LeakageUnitPolicy,
     split_policy: LeakageUnitPolicy,
@@ -117,14 +117,14 @@ fn admission_plan(
     (plan, envelope)
 }
 
-fn default_relations() -> SampleRelationSet {
-    SampleRelationSet {
+fn default_relations() -> Relations {
+    Relations::from(SampleRelationSet {
         records: vec![
             sample_relation("obs:a", "sample:1", "target:a", "group:a", None, false),
             sample_relation("obs:b", "sample:2", "target:b", "group:b", None, false),
             sample_relation("obs:c", "sample:3", "target:c", "group:c", None, false),
         ],
-    }
+    })
 }
 
 #[test]

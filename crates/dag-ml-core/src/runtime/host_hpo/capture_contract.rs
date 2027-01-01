@@ -18,7 +18,7 @@ fn capture_hex(text: &str) -> String {
 }
 
 fn is_capture_hex(text: &str) -> bool {
-    text.len() % 2 == 0
+    text.len().is_multiple_of(2)
         && text
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))

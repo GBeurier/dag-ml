@@ -14,7 +14,7 @@ struct HpoExecutionContext<'a> {
     projection: &'a TrainingContractProjection,
     controllers: &'a RuntimeControllerRegistry,
     data_provider: &'a dyn RuntimeDataProvider,
-    relations: &'a crate::relation::SampleRelationSet,
+    relations: &'a crate::relation::Relations,
     training_influence: &'a TrainingInfluenceManifest,
     selection: &'a SelectionPolicy,
 }

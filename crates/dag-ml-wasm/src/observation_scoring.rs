@@ -10,7 +10,7 @@ use dag_ml_core::{
     aggregate_observation_predictions, plan_oof_partition_mode, score_regression_prediction_block,
     score_regression_prediction_block_with_profile, AggregationPolicy, ExplicitPhaseDataProvider,
     ExternalDataPlanEnvelope, ObservationPredictionBlock, PredictionBlock, RegressionMetricKind,
-    RegressionReportProfile, RegressionTargetBlock, SampleRelationSet,
+    RegressionReportProfile, RegressionTargetBlock, Relations,
 };
 
 fn contract<T: DeserializeOwned + serde::Serialize>(json: &str, label: &str) -> CoreResult<T> {
@@ -129,7 +129,7 @@ fn aggregate_observation_predictions_json_impl(
     requested_sample_order_json: &str,
 ) -> CoreResult<String> {
     let block: ObservationPredictionBlock = contract(block_json, "observation prediction block")?;
-    let relations: SampleRelationSet = contract(relations_json, "sample relations")?;
+    let relations: Relations = contract(relations_json, "sample relations")?;
     let policy: AggregationPolicy = contract(policy_json, "aggregation policy")?;
     let order: Vec<SampleId> = contract(requested_sample_order_json, "requested sample order")?;
     let aggregated = aggregate_observation_predictions(&block, &relations, &policy, &order)?;

@@ -28,7 +28,7 @@ use crate::ids::{
 use crate::phase::Phase;
 use crate::plan::{build_execution_plan, CampaignSpec, ExecutionPlan};
 use crate::policy::PredictionLevel;
-use crate::relation::{EntityUnitLevel, SampleRelationSet};
+use crate::relation::{EntityUnitLevel, Relations};
 use crate::replay::{replay_request_from_outcome, TrainingReplayOutcome};
 use crate::selection::{RefitStrategy, SelectionPolicy};
 use crate::state_bytes::{signed_form, without_states, StatesBeside};
@@ -829,7 +829,7 @@ impl TrainingInfluenceManifest {
     pub fn derive_for_projection(
         projection: &TrainingContractProjection,
         request: &TrainingRequest,
-        relations: &SampleRelationSet,
+        relations: &Relations,
     ) -> Result<Self> {
         projection.validate()?;
         relations.validate()?;
@@ -908,7 +908,7 @@ impl TrainingInfluenceManifest {
 
     /// Validate identity closure against the fingerprint-bound relation set.
     /// This integrity check does not authenticate either value.
-    pub fn validate_identity_closure(&self, relations: &SampleRelationSet) -> Result<()> {
+    pub fn validate_identity_closure(&self, relations: &Relations) -> Result<()> {
         self.validate()?;
         relations.validate()?;
         if self.relation_fingerprint != relations.fingerprint()? {
@@ -926,7 +926,7 @@ impl TrainingInfluenceManifest {
         &self,
         projection: &TrainingContractProjection,
         request: &TrainingRequest,
-        relations: &SampleRelationSet,
+        relations: &Relations,
     ) -> Result<()> {
         self.validate()?;
         relations.validate()?;
@@ -3445,7 +3445,7 @@ fn validate_influence_requirements(
 
 fn validate_influence_identity_closure(
     entry: &TrainingInfluenceEntry,
-    relations: &SampleRelationSet,
+    relations: &Relations,
 ) -> Result<()> {
     let physical = entry.physical_sample_ids.iter().collect::<BTreeSet<_>>();
     let mut found = BTreeSet::new();
@@ -3727,7 +3727,7 @@ fn validate_package_data_identities(package: &PortablePredictorPackage) -> Resul
 fn influence_identity_closure_for_samples(
     scope_id: &str,
     samples: &BTreeSet<SampleId>,
-    relations: &SampleRelationSet,
+    relations: &Relations,
 ) -> Result<(Vec<SampleId>, Vec<GroupId>)> {
     let mut found = BTreeSet::new();
     let mut origins = BTreeSet::new();
@@ -4115,6 +4115,7 @@ fn contract_error<T>(message: String) -> Result<T> {
 
 #[cfg(test)]
 mod tests {
+    use crate::relation::SampleRelationSet;
     use serde_json::{json, Value};
 
     use super::*;
@@ -4846,7 +4847,7 @@ mod tests {
         assert!(wrong_phase.validate().is_err());
     }
 
-    fn relations() -> SampleRelationSet {
+    fn relations() -> Relations {
         let records = (1..=4)
             .map(|index| {
                 let mut relation = SampleRelation::new(
@@ -4858,10 +4859,10 @@ mod tests {
                 relation
             })
             .collect();
-        SampleRelationSet { records }
+        Relations::from(SampleRelationSet { records })
     }
 
-    fn request_for_relations(relations: &SampleRelationSet) -> TrainingRequest {
+    fn request_for_relations(relations: &Relations) -> TrainingRequest {
         let mut request = request();
         let fingerprint = relations.fingerprint().unwrap();
         request
@@ -4881,7 +4882,7 @@ mod tests {
     fn influence_manifest(
         request: &TrainingRequest,
         projection: &TrainingContractProjection,
-        relations: &SampleRelationSet,
+        relations: &Relations,
     ) -> TrainingInfluenceManifest {
         let expected = expected_influence_coordinates(
             request,

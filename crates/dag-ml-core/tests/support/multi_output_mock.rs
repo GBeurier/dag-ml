@@ -1,4 +1,5 @@
 //! Synthetic host for genuine imported public-producer controls. No numerics or IO qualification.
+use dag_ml_core::Relations;
 use dag_ml_core::*;
 use std::collections::BTreeMap;
 use std::sync::{
@@ -41,7 +42,7 @@ impl RuntimeDataProvider for Provider {
             HandleKind::DataView,
         ))
     }
-    fn coordinator_relations(&self, b: &DataBinding) -> Result<Option<SampleRelationSet>> {
+    fn coordinator_relations(&self, b: &DataBinding) -> Result<Option<Relations>> {
         self.counts.data.fetch_add(1, Ordering::SeqCst);
         Ok(
             self.envelopes[&data_binding_requirement_key(&b.node_id, &b.input_name)]

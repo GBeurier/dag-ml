@@ -64,7 +64,7 @@ pub(crate) use crate::plan::{CampaignSpec, ExecutionPlan, NodePlan, Pruning};
 pub(crate) use crate::policy::{
     AggregationPolicy, FitInfluencePolicy, PredictionLevel, ShapeDelta, ShapeDeltaKind,
 };
-pub(crate) use crate::relation::SampleRelationSet;
+pub(crate) use crate::relation::Relations;
 pub(crate) use crate::rng::SeedContext;
 pub(crate) use crate::selection::{
     select_candidate, CandidateScore, SelectionDecision, SelectionMetric, SelectionPolicy,
@@ -171,7 +171,7 @@ pub fn dispatch_custom_observation_aggregation(
     controllers: &RuntimeControllerRegistry,
     task_id: impl Into<String>,
     block: ObservationPredictionBlock,
-    relations: SampleRelationSet,
+    relations: Relations,
     policy: AggregationPolicy,
     requested_sample_order: Vec<SampleId>,
 ) -> Result<PredictionBlock> {
@@ -204,7 +204,7 @@ pub fn dispatch_custom_sample_aggregation(
     controllers: &RuntimeControllerRegistry,
     task_id: impl Into<String>,
     block: PredictionBlock,
-    relations: SampleRelationSet,
+    relations: Relations,
     policy: AggregationPolicy,
     requested_unit_order: Vec<PredictionUnitId>,
 ) -> Result<AggregatedPredictionBlock> {
@@ -398,7 +398,7 @@ pub(crate) struct GlobalOofAggregationSpec {
     /// See [`TrainingScoreKinds::further`].
     pub(crate) further_metrics: BTreeSet<RegressionMetricKind>,
     pub(crate) policy: AggregationPolicy,
-    pub(crate) relations: SampleRelationSet,
+    pub(crate) relations: Relations,
 }
 
 /// Monotonic in-process duration of one controller call for one node in one

@@ -1,6 +1,8 @@
 use super::*;
 use crate::fold::KFoldSpec;
 use crate::policy::{AggregationGroupingKey, AggregationMethod};
+use crate::Relations;
+use crate::SampleRelationSet;
 
 fn base() -> ExecutionPlan {
     let ids = (1..=12)
@@ -462,7 +464,7 @@ fn actual_test_cohort_unit_identity_is_attested_and_excluded_rows_are_not_test()
     let base = base();
     let plan = signed(&base, descriptor(&base));
     let units = experimental_units(&plan).unwrap().unwrap();
-    let mut relations = SampleRelationSet {
+    let mut relations = Relations::from(SampleRelationSet {
         records: base
             .fold_set
             .as_ref()
@@ -481,7 +483,7 @@ fn actual_test_cohort_unit_identity_is_attested_and_excluded_rows_are_not_test()
                 row
             })
             .collect(),
-    };
+    });
     let mut excluded = SampleRelation::new(
         ObservationId::new("obs_excluded").unwrap(),
         SampleId::new("excluded").unwrap(),
@@ -501,7 +503,7 @@ fn actual_test_cohort_unit_identity_is_attested_and_excluded_rows_are_not_test()
             .insert("independent_unit_id".into(), json!(unit));
         PredictCohort::from_relations(
             PredictCohortRole::ExternalTest,
-            SampleRelationSet { records: vec![row] },
+            Relations::from(SampleRelationSet { records: vec![row] }),
             vec!["y".into(), "z".into()],
             "a".repeat(64),
             Some("b".repeat(64)),

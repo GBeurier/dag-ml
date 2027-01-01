@@ -41,10 +41,9 @@ use dag_ml_core::{
 use dag_ml_core::{
     execute_attached_training_replay, execute_training, parse_typed_json, ArtifactLoadMode,
     AttachedTrainingReplayInput, BundleId, DataBinding, EnvelopeAttestedRuntimeDataProvider,
-    FittedArtifactMode, InitialFullRefitPackage, PredictCohortConstructionRequest,
-    SampleRelationSet, StackingFoldSelectionRequest, StackingProducerSelectionRequest,
-    TrainingExecutionInput, TrainingInfluenceManifest, TrainingOutcome, TrainingReplayRequest,
-    TrainingRequest,
+    FittedArtifactMode, InitialFullRefitPackage, PredictCohortConstructionRequest, Relations,
+    StackingFoldSelectionRequest, StackingProducerSelectionRequest, TrainingExecutionInput,
+    TrainingInfluenceManifest, TrainingOutcome, TrainingReplayRequest, TrainingRequest,
 };
 use serde::{de::DeserializeOwned, Serialize};
 

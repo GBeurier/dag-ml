@@ -1010,8 +1010,7 @@ pub(super) fn run(command: Command) -> Result<()> {
             let projection = request.project()?;
             let envelopes: BTreeMap<String, ExternalDataPlanEnvelope> =
                 read_json(&data_envelopes, "training data envelopes")?;
-            let relations: dag_ml_core::SampleRelationSet =
-                read_json(&relations, "training relations")?;
+            let relations: dag_ml_core::Relations = read_json(&relations, "training relations")?;
             let influence: dag_ml_core::TrainingInfluenceManifest =
                 read_json(&influence, "training influence")?;
             let mut inner =
@@ -2160,7 +2159,7 @@ pub(super) fn run(command: Command) -> Result<()> {
             let ids = ids
                 .into_iter()
                 .map(SampleId::new)
-                .collect::<dag_ml_core::Result<Vec<_>>>()?;
+                .collect::<std::result::Result<Vec<_>, _>>()?;
             let (plan, operator_models) =
                 build_plan_and_operator_models_from_dsl_path_with_envelope(
                     &dsl,

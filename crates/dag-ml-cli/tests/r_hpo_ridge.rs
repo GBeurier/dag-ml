@@ -5,7 +5,7 @@ use std::process::Command;
 use dag_ml_core::{
     build_execution_plan, CampaignSpec, ControllerManifest, ControllerRegistry,
     ExternalDataPlanEnvelope, GraphSpec, InitialFullRefitPackage, ObservationId, PredictCohort,
-    PredictCohortRole, SampleId, SampleRelation, SampleRelationSet,
+    PredictCohortRole, Relations, SampleId, SampleRelation, SampleRelationSet,
     EXTERNAL_DATA_PLAN_ENVELOPE_SCHEMA_VERSION_V2,
 };
 use serde_json::{json, Value};
@@ -120,7 +120,7 @@ fn r_ridge_hpo_uses_fold_train_ids_and_native_parallel_pruning_resume() {
     let mut envelope: ExternalDataPlanEnvelope = serde_json::from_slice(&std::fs::read(
         repo.join("crates/dag-ml-core/tests/fixtures/package/data/coordinator_data_plan_envelope_sample12.json"),
     ).unwrap()).unwrap();
-    envelope.coordinator_relations = Some(SampleRelationSet {
+    envelope.coordinator_relations = Some(Relations::from(SampleRelationSet {
         records: ["s1", "s2"]
             .into_iter()
             .map(|id| {
@@ -130,7 +130,7 @@ fn r_ridge_hpo_uses_fold_train_ids_and_native_parallel_pruning_resume() {
                 )
             })
             .collect(),
-    });
+    }));
     envelope.relation_fingerprint = None;
     write_json(&envelope_path, &envelope);
     let adapter = repo.join("examples/adapters/hpo_ridge_operator.R");
@@ -312,7 +312,7 @@ fn assert_selected_r_ridge_refit_replay(repo: &Path, work: &Path, data: &Path, h
     assert!(sidecar.is_file());
     let outcome: Value = serde_json::from_slice(&std::fs::read(&outcome_path).unwrap()).unwrap();
     let mut replay_envelope: ExternalDataPlanEnvelope = serde_json::from_value(envelope).unwrap();
-    let heldout: SampleRelationSet = serde_json::from_value(json!({"records": [
+    let heldout: Relations = serde_json::from_value(json!({"records": [
         {"observation_id": "obs.h1", "sample_id": "heldout:1", "target_id": "target:h1", "group_id": "group:h", "origin_sample_id": null, "source_id": "nir", "is_augmented": false},
         {"observation_id": "obs.h2", "sample_id": "heldout:2", "target_id": "target:h2", "group_id": "group:h", "origin_sample_id": null, "source_id": "nir", "is_augmented": false}
     ]})).unwrap();

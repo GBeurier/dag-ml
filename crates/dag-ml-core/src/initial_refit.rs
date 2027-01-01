@@ -15,7 +15,7 @@ use crate::error::{DagMlError, Result};
 use crate::graph::{NodeKind, PortKind};
 use crate::ids::{ControllerId, NodeId, RunId, SampleId, VariantId};
 use crate::phase::Phase;
-use crate::relation::SampleRelationSet;
+use crate::relation::Relations;
 use crate::runtime::{
     ArtifactBackend, ArtifactMaterializationRequest, HandleKind, HandleRef, InMemoryArtifactStore,
     NodeResult, ParallelScheduler, RunContext, RuntimeArtifactStore, RuntimeControllerRegistry,
@@ -135,7 +135,7 @@ fn refit_output_rows_match(
 pub struct InitialRefitProcedureReference {
     pub requirement_key: String,
     pub sample_ids: Vec<SampleId>,
-    pub relations: SampleRelationSet,
+    pub relations: Relations,
 }
 
 /// Requirement keys of the data bindings of chart procedure role ports.
@@ -417,7 +417,7 @@ pub struct InitialFullRefitPackage {
     /// The sole concrete variant is an execution identity, not a CV selection.
     pub variant_id: VariantId,
     pub training_sample_ids: Vec<SampleId>,
-    pub training_relations: SampleRelationSet,
+    pub training_relations: Relations,
     /// Reusable training schema/plan authority; a fresh V2 cohort is attached for PREDICT.
     pub training_envelope: ExternalDataPlanEnvelope,
     /// Training content identities (feature and target proof) of a plan that

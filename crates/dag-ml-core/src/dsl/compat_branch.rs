@@ -437,7 +437,7 @@ fn branch_label(
 /// Remove the branches of the groups with fewer training rows than their `min_samples`.
 pub(super) fn drop_small_groups(
     steps: &mut [PipelineDslStep],
-    relations: &crate::relation::SampleRelationSet,
+    relations: &crate::relation::Relations,
     path: &str,
 ) -> Result<()> {
     for step in steps {

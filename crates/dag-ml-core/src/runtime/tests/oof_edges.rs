@@ -389,9 +389,7 @@ fn refit_oof_accepts_grouped_repeated_aggregation_and_refuses_origin_leakage() {
     let fold_set = grouped_repetition_fold_set();
     let relations = grouped_repetition_relations();
     let leakage_policy = grouped_leakage_policy();
-    relations
-        .validate_against_fold_set(&fold_set, &leakage_policy)
-        .unwrap();
+    crate::admit_fold_set(&fold_set, Some(&relations), &[&leakage_policy]).unwrap();
 
     let mut leaky_relations = relations.clone();
     leaky_relations.records.push(sample_relation(
@@ -402,8 +400,7 @@ fn refit_oof_accepts_grouped_repeated_aggregation_and_refuses_origin_leakage() {
         Some("s2"),
         true,
     ));
-    let leak_error = leaky_relations
-        .validate_against_fold_set(&fold_set, &leakage_policy)
+    let leak_error = crate::admit_fold_set(&fold_set, Some(&leaky_relations), &[&leakage_policy])
         .unwrap_err()
         .to_string();
     assert!(

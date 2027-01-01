@@ -16,8 +16,8 @@ use serde::Deserialize;
 use crate::generation::python_random::PythonRandom;
 use crate::plan::{CampaignSpec, SplitInvocation};
 use crate::{
-    group_ranks, ControllerId, DagMlError, GroupId, Result, SampleId, SampleRelationSet,
-    SplitFoldIndices, TrainingRequest,
+    group_ranks, ControllerId, DagMlError, GroupId, Relations, Result, SampleId, SplitFoldIndices,
+    TrainingRequest,
 };
 
 /// The controller of a split whose folds DAG-ML makes. No host registers it.
@@ -248,7 +248,7 @@ pub fn set_sample_classes(
 pub(crate) fn fold_rule_indices(
     request: &TrainingRequest,
     samples: &[SampleId],
-    relations: &SampleRelationSet,
+    relations: &Relations,
 ) -> Result<Option<Vec<SplitFoldIndices>>> {
     let split = request.campaign.split_invocation.as_ref();
     let Some(split) = split.filter(|split| is_fold_rule(split)) else {
@@ -261,7 +261,7 @@ pub(crate) fn fold_rule_indices(
 fn folds_of(
     params: &BTreeMap<String, serde_json::Value>,
     samples: &[SampleId],
-    relations: &SampleRelationSet,
+    relations: &Relations,
     classes: Option<&serde_json::Value>,
 ) -> Result<Vec<SplitFoldIndices>> {
     let rule = FoldRule::read(params)?;

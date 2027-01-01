@@ -1762,6 +1762,7 @@ impl StackingProducerSelectionRequest {
         config: &serde_json::Value,
     ) -> Result<crate::selection::MetricObjective> {
         use crate::selection::MetricObjective::{Maximize, Minimize};
+
         let objective = ranking_objective(&self.metric)?;
         Ok(
             match config.get("ascending").and_then(serde_json::Value::as_bool) {
@@ -3453,7 +3454,7 @@ pub(crate) fn validate_oof_blocks_cover_fold_set(
 pub(crate) fn validate_aggregated_oof_blocks_match_fold(
     edge: &EdgeSpec,
     fold_set: &FoldSet,
-    relations: &SampleRelationSet,
+    relations: &Relations,
     prediction_level: PredictionLevel,
     fold_id: &FoldId,
     blocks: &[&AggregatedPredictionBlock],
@@ -3506,7 +3507,7 @@ pub(crate) fn validate_aggregated_oof_blocks_match_fold(
 pub(crate) fn validate_aggregated_oof_blocks_cover_fold_set(
     edge: &EdgeSpec,
     fold_set: &FoldSet,
-    relations: &SampleRelationSet,
+    relations: &Relations,
     prediction_level: PredictionLevel,
     blocks: &[&AggregatedPredictionBlock],
 ) -> Result<()> {
@@ -3613,7 +3614,7 @@ pub(crate) fn validate_aggregated_oof_blocks_cover_fold_set(
 
 pub(crate) fn validate_aggregated_fold_unit_safety(
     edge: &EdgeSpec,
-    relations: &SampleRelationSet,
+    relations: &Relations,
     prediction_level: PredictionLevel,
     fold: &FoldAssignment,
 ) -> Result<()> {
@@ -3718,7 +3719,7 @@ pub(crate) fn collect_unique_aggregated_oof_units(
 
 pub(crate) fn expected_prediction_units_for_samples(
     edge: &EdgeSpec,
-    relations: &SampleRelationSet,
+    relations: &Relations,
     prediction_level: PredictionLevel,
     sample_ids: &[SampleId],
 ) -> Result<BTreeSet<PredictionUnitId>> {

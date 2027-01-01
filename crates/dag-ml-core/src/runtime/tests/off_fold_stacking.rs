@@ -410,7 +410,7 @@ pub(super) fn sample_relations_envelope(rows: &[(&str, &str)]) -> ExternalDataPl
             relation
         })
         .collect::<Vec<_>>();
-    let relations = SampleRelationSet { records };
+    let relations = Relations::from(SampleRelationSet { records });
     relations.validate().unwrap();
     // Match the data_binding() helper's fingerprints so the provider accepts the
     // binding; require_relations is satisfied by coordinator_relations presence.

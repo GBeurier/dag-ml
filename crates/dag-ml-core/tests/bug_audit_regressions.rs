@@ -1,4 +1,7 @@
 //! Reproductions for the 2026-10-05 audit and guards against its false positives.
+use dag_ml_core::admit_fold_set;
+use dag_ml_core::Relations;
+use dag_ml_core::SampleRelationSet;
 use std::collections::BTreeSet;
 
 use dag_ml_core::*;
@@ -48,7 +51,7 @@ fn nested_cv_refuses_group_erasure_and_retains_group_boundaries() {
 
 /// `records` plus one plain relation record for every other fold sample, as
 /// admission requires a record for each sample a fold carries.
-fn covering(set: &FoldSet, mut records: Vec<SampleRelation>) -> SampleRelationSet {
+fn covering(set: &FoldSet, mut records: Vec<SampleRelation>) -> Relations {
     for sample in &set.sample_ids {
         if records.iter().all(|row| &row.sample_id != sample) {
             records.push(SampleRelation::new(
@@ -57,7 +60,7 @@ fn covering(set: &FoldSet, mut records: Vec<SampleRelation>) -> SampleRelationSe
             ));
         }
     }
-    SampleRelationSet { records }
+    Relations::from(SampleRelationSet { records })
 }
 
 #[test]
@@ -68,13 +71,19 @@ fn augmented_rows_need_origins_but_self_origin_observations_remain_valid() {
     );
     row.is_augmented = true;
     let mut relations = covering(&folds(false), vec![row]);
-    assert!(relations
-        .validate_against_fold_set(&folds(false), &LeakageUnitPolicy::default())
-        .is_err());
+    assert!(admit_fold_set(
+        &folds(false),
+        Some(&relations),
+        &[&LeakageUnitPolicy::default()]
+    )
+    .is_err());
     relations.records[0].origin_sample_id = Some(SampleId::new("a").unwrap());
-    relations
-        .validate_against_fold_set(&folds(false), &LeakageUnitPolicy::default())
-        .unwrap();
+    admit_fold_set(
+        &folds(false),
+        Some(&relations),
+        &[&LeakageUnitPolicy::default()],
+    )
+    .unwrap();
 }
 
 #[test]
@@ -91,9 +100,7 @@ fn resampling_can_omit_an_origin_pair_from_an_individual_fold() {
     );
     row.is_augmented = true;
     row.origin_sample_id = Some(SampleId::new("a").unwrap());
-    covering(&set, vec![row])
-        .validate_against_fold_set(&set, &LeakageUnitPolicy::default())
-        .unwrap();
+    admit_fold_set(&set, Some(&covering(&set, vec![row])), &[]).unwrap();
 }
 
 #[test]

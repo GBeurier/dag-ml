@@ -1,3 +1,5 @@
+use crate::SampleRelationSet;
+use crate::Relations;
 use dag_ml_core::*;
 use sha2::{Digest,Sha256};
 use std::collections::{BTreeMap,BTreeSet};
@@ -370,7 +372,7 @@ impl RuntimeController for TrainingController {
 
 struct Fixture {
     request: TrainingRequest,
-    relations: SampleRelationSet,
+    relations: Relations,
     influence: TrainingInfluenceManifest,
     preferred: VariantId,
 }
@@ -490,8 +492,8 @@ fn fixture(refit: bool, stacking: bool) -> Fixture {
     }
 }
 
-fn relations() -> SampleRelationSet {
-    SampleRelationSet {
+fn relations() -> Relations {
+    Relations::from(SampleRelationSet {
         records: (1..=4)
             .map(|index| {
                 let mut relation = SampleRelation::new(
@@ -503,13 +505,13 @@ fn relations() -> SampleRelationSet {
                 relation
             })
             .collect(),
-    }
+    })
 }
 
 fn influence_manifest(
     request: &TrainingRequest,
     projection: &TrainingContractProjection,
-    relations: &SampleRelationSet,
+    relations: &Relations,
 ) -> TrainingInfluenceManifest {
     TrainingInfluenceManifest::derive_for_projection(projection, request, relations).unwrap()
 }

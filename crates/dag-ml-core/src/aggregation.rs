@@ -10,7 +10,7 @@ use crate::policy::{
     AggregationMethod, AggregationPolicy, AggregationWeights, PredictionLevel, ReductionAxis,
     ReductionMethod, ReductionPlan,
 };
-use crate::relation::{EntityUnitLevel, SampleRelationSet};
+use crate::relation::{EntityUnitLevel, Relations};
 
 mod grouped_predictions;
 pub use grouped_predictions::{aggregate_prediction_groups, GroupedPredictions};
@@ -241,12 +241,12 @@ pub struct AggregationControllerTask {
 pub enum AggregationControllerInput {
     ObservationToSample {
         block: ObservationPredictionBlock,
-        relations: SampleRelationSet,
+        relations: Relations,
         requested_sample_order: Vec<SampleId>,
     },
     SampleToUnit {
         block: PredictionBlock,
-        relations: SampleRelationSet,
+        relations: Relations,
         requested_unit_order: Vec<PredictionUnitId>,
     },
 }
@@ -498,7 +498,7 @@ fn validate_aggregation_controller_result_reduction_plan(
 
 fn validate_aggregation_controller_observation_input(
     block: &ObservationPredictionBlock,
-    relations: &SampleRelationSet,
+    relations: &Relations,
     policy: &AggregationPolicy,
     requested_sample_order: &[SampleId],
 ) -> Result<()> {
@@ -551,7 +551,7 @@ fn validate_aggregation_controller_observation_input(
 
 fn validate_aggregation_controller_sample_input(
     block: &PredictionBlock,
-    relations: &SampleRelationSet,
+    relations: &Relations,
     policy: &AggregationPolicy,
     requested_unit_order: &[PredictionUnitId],
 ) -> Result<()> {
@@ -702,7 +702,7 @@ where
 
 pub fn aggregate_observation_predictions(
     block: &ObservationPredictionBlock,
-    relations: &SampleRelationSet,
+    relations: &Relations,
     policy: &AggregationPolicy,
     requested_sample_order: &[SampleId],
 ) -> Result<PredictionBlock> {
@@ -847,7 +847,7 @@ pub fn aggregate_observation_predictions(
 
 pub fn aggregate_sample_predictions_by_unit(
     block: &PredictionBlock,
-    relations: &SampleRelationSet,
+    relations: &Relations,
     policy: &AggregationPolicy,
     requested_unit_order: &[PredictionUnitId],
 ) -> Result<AggregatedPredictionBlock> {
@@ -1942,6 +1942,7 @@ mod tests {
     use super::*;
     use crate::ids::{ControllerId, GroupId, TargetId};
     use crate::relation::SampleRelation;
+    use crate::relation::SampleRelationSet;
 
     fn sid(value: &str) -> SampleId {
         SampleId::new(value).unwrap()
@@ -2079,13 +2080,13 @@ mod tests {
                     weights: Vec::new(),
                     target_names: vec!["moisture".to_string(), "protein".to_string()],
                 },
-                relations: SampleRelationSet {
+                relations: Relations::from(SampleRelationSet {
                     records: vec![
                         relation("obs:1", "sample:1"),
                         relation("obs:2", "sample:1"),
                         relation("obs:3", "sample:2"),
                     ],
-                },
+                }),
                 requested_sample_order: vec![sid("sample:1"), sid("sample:2")],
             },
         };
@@ -2140,9 +2141,9 @@ mod tests {
                     weights: Vec::new(),
                     target_names: vec!["y".to_string()],
                 },
-                relations: SampleRelationSet {
+                relations: Relations::from(SampleRelationSet {
                     records: vec![relation("obs:1", "sample:1")],
-                },
+                }),
                 requested_sample_order: vec![sid("sample:1")],
             },
         };
@@ -2189,9 +2190,9 @@ mod tests {
                     weights: Vec::new(),
                     target_names: vec!["y".to_string()],
                 },
-                relations: SampleRelationSet {
+                relations: Relations::from(SampleRelationSet {
                     records: vec![relation("obs:1", "sample:1"), relation("obs:2", "sample:2")],
-                },
+                }),
                 requested_sample_order: vec![sid("sample:1"), sid("sample:2")],
             },
         };
@@ -2236,13 +2237,13 @@ mod tests {
                     values: vec![vec![1.0], vec![3.0], vec![10.0]],
                     target_names: vec!["y".to_string()],
                 },
-                relations: SampleRelationSet {
+                relations: Relations::from(SampleRelationSet {
                     records: vec![
                         relation_with_units("obs:1", "sample:1", "target:1", "group:left"),
                         relation_with_units("obs:2", "sample:2", "target:2", "group:left"),
                         relation_with_units("obs:3", "sample:3", "target:3", "group:right"),
                     ],
-                },
+                }),
                 requested_unit_order: vec![
                     PredictionUnitId::Group(GroupId::new("group:left").unwrap()),
                     PredictionUnitId::Group(GroupId::new("group:right").unwrap()),
@@ -2289,13 +2290,13 @@ mod tests {
             weights: Vec::new(),
             target_names: vec!["y".to_string()],
         };
-        let relations = SampleRelationSet {
+        let relations = Relations::from(SampleRelationSet {
             records: vec![
                 relation("obs:1a", "sample:1"),
                 relation("obs:1b", "sample:1"),
                 relation("obs:2a", "sample:2"),
             ],
-        };
+        });
 
         let aggregated = aggregate_observation_predictions(
             &block,
@@ -2314,7 +2315,7 @@ mod tests {
 
     #[test]
     fn aggregates_relation_backed_combo_predictions_by_sample() {
-        let relations = SampleRelationSet {
+        let relations = Relations::from(SampleRelationSet {
             records: vec![
                 relation("obs:s1.a", "sample:1"),
                 relation("obs:s1.b", "sample:1"),
@@ -2323,7 +2324,7 @@ mod tests {
                 combo_relation("obs:s1.combo", "sample:1", &["obs:s1.a", "obs:s1.b"]),
                 combo_relation("obs:s2.combo", "sample:2", &["obs:s2.a", "obs:s2.b"]),
             ],
-        };
+        });
         let block = ObservationPredictionBlock {
             prediction_id: Some("pred:combo".to_string()),
             producer_node: NodeId::new("model:combo").unwrap(),
@@ -2352,12 +2353,12 @@ mod tests {
         let observations = (0..10)
             .map(|idx| format!("obs:s1.{idx}"))
             .collect::<Vec<_>>();
-        let relations = SampleRelationSet {
+        let relations = Relations::from(SampleRelationSet {
             records: observations
                 .iter()
                 .map(|observation| relation(observation, "sample:1"))
                 .collect(),
-        };
+        });
         let block = ObservationPredictionBlock {
             prediction_id: Some("pred:robust".to_string()),
             producer_node: NodeId::new("model:pls").unwrap(),
@@ -2401,9 +2402,9 @@ mod tests {
     #[test]
     fn exclude_outliers_passes_through_single_repetition() {
         // A sample with one observation has nothing to gate on: mean-of-one.
-        let relations = SampleRelationSet {
+        let relations = Relations::from(SampleRelationSet {
             records: vec![relation("obs:1", "sample:1")],
-        };
+        });
         let block = ObservationPredictionBlock {
             prediction_id: None,
             producer_node: NodeId::new("model:pls").unwrap(),
@@ -2432,7 +2433,7 @@ mod tests {
 
     #[test]
     fn aggregates_repeated_predictions_with_median_vote_and_weights() {
-        let relations = SampleRelationSet {
+        let relations = Relations::from(SampleRelationSet {
             records: vec![
                 relation("obs:1a", "sample:1"),
                 relation("obs:1b", "sample:1"),
@@ -2440,7 +2441,7 @@ mod tests {
                 relation("obs:2a", "sample:2"),
                 relation("obs:2b", "sample:2"),
             ],
-        };
+        });
         let base_block = ObservationPredictionBlock {
             prediction_id: Some("pred:oof".to_string()),
             producer_node: NodeId::new("model:pls").unwrap(),
@@ -2507,12 +2508,12 @@ mod tests {
 
     #[test]
     fn refuses_incompatible_observation_weight_contracts() {
-        let relations = SampleRelationSet {
+        let relations = Relations::from(SampleRelationSet {
             records: vec![
                 relation("obs:1a", "sample:1"),
                 relation("obs:1b", "sample:1"),
             ],
-        };
+        });
         let block = ObservationPredictionBlock {
             prediction_id: None,
             producer_node: NodeId::new("model:pls").unwrap(),
@@ -2560,14 +2561,14 @@ mod tests {
 
     #[test]
     fn aggregates_sample_predictions_to_target_and_group_units() {
-        let relations = SampleRelationSet {
+        let relations = Relations::from(SampleRelationSet {
             records: vec![
                 relation_with_units("obs:s1:a", "sample:1", "target:a", "group:left"),
                 relation_with_units("obs:s1:b", "sample:1", "target:a", "group:left"),
                 relation_with_units("obs:s2:a", "sample:2", "target:a", "group:left"),
                 relation_with_units("obs:s3:a", "sample:3", "target:b", "group:right"),
             ],
-        };
+        });
         let block = PredictionBlock {
             prediction_id: Some("pred:sample".to_string()),
             producer_node: NodeId::new("model:pls").unwrap(),
@@ -2619,11 +2620,11 @@ mod tests {
 
     #[test]
     fn sample_unit_aggregation_preserves_explicit_ports_and_legacy_absence() {
-        let relations = SampleRelationSet {
+        let relations = Relations::from(SampleRelationSet {
             records: vec![relation_with_units(
                 "obs:1", "sample:1", "target:1", "group:1",
             )],
-        };
+        });
         for port in [None, Some("oof"), Some("y_hat"), Some("other_prediction")] {
             let block = PredictionBlock {
                 prediction_id: None,
@@ -2658,9 +2659,9 @@ mod tests {
 
     #[test]
     fn refuses_target_group_aggregation_without_relation_units() {
-        let relations = SampleRelationSet {
+        let relations = Relations::from(SampleRelationSet {
             records: vec![SampleRelation::new(oid("obs:1"), sid("sample:1"))],
-        };
+        });
         let block = PredictionBlock {
             prediction_id: None,
             producer_node: NodeId::new("model:pls").unwrap(),
@@ -2708,7 +2709,7 @@ mod tests {
 
         assert!(aggregate_observation_predictions(
             &block,
-            &SampleRelationSet::default(),
+            &Relations::default(),
             &AggregationPolicy::default(),
             &[sid("sample:1")]
         )
@@ -2772,12 +2773,12 @@ mod tests {
         let observations = (0..6)
             .map(|idx| format!("obs:s1.{idx}"))
             .collect::<Vec<_>>();
-        let relations = SampleRelationSet {
+        let relations = Relations::from(SampleRelationSet {
             records: observations
                 .iter()
                 .map(|observation| relation(observation, "sample:1"))
                 .collect(),
-        };
+        });
         let block = ObservationPredictionBlock {
             prediction_id: Some("pred:t2".to_string()),
             producer_node: NodeId::new("model:pls").unwrap(),
@@ -2817,12 +2818,12 @@ mod tests {
     #[test]
     fn exclude_outliers_keeps_small_or_constant_repetition_sets() {
         // Two repetitions: too few rows to gate on robust spread -> plain mean.
-        let small_relations = SampleRelationSet {
+        let small_relations = Relations::from(SampleRelationSet {
             records: vec![
                 relation("obs:1a", "sample:1"),
                 relation("obs:1b", "sample:1"),
             ],
-        };
+        });
         let small_block = ObservationPredictionBlock {
             prediction_id: None,
             producer_node: NodeId::new("model:pls").unwrap(),
@@ -2848,12 +2849,12 @@ mod tests {
 
         // Constant target across many repetitions: zero variance, nothing flagged.
         let observations = (0..5).map(|idx| format!("obs:c.{idx}")).collect::<Vec<_>>();
-        let constant_relations = SampleRelationSet {
+        let constant_relations = Relations::from(SampleRelationSet {
             records: observations
                 .iter()
                 .map(|observation| relation(observation, "sample:1"))
                 .collect(),
-        };
+        });
         let constant_block = ObservationPredictionBlock {
             prediction_id: None,
             producer_node: NodeId::new("model:pls").unwrap(),
@@ -2884,7 +2885,7 @@ mod tests {
     #[test]
     fn exclude_outliers_aggregates_sample_predictions_to_unit() {
         // Sample-to-group path: group:left has a gross outlier sample to exclude.
-        let relations = SampleRelationSet {
+        let relations = Relations::from(SampleRelationSet {
             records: vec![
                 relation_with_units("o:1", "sample:1", "t:a", "group:left"),
                 relation_with_units("o:2", "sample:2", "t:a", "group:left"),
@@ -2892,7 +2893,7 @@ mod tests {
                 relation_with_units("o:4", "sample:4", "t:a", "group:left"),
                 relation_with_units("o:5", "sample:5", "t:b", "group:right"),
             ],
-        };
+        });
         let block = PredictionBlock {
             prediction_id: Some("pred:sample".to_string()),
             producer_node: NodeId::new("model:pls").unwrap(),

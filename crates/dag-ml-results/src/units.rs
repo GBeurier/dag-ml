@@ -141,6 +141,7 @@ impl UnitEvidence {
             );
             relations.records.push(relation);
         }
+        let relations = dag_ml_core::Relations::from(relations);
         let measured =
             |row: &&mut NativePredictionRow| row.arrays_present && !row.is_unscored_test();
         for row in rows.iter_mut().filter(measured) {
@@ -174,7 +175,7 @@ impl UnitEvidence {
                 sample_ids: ids
                     .iter()
                     .map(SampleId::new)
-                    .collect::<dag_ml_core::Result<Vec<_>>>()
+                    .collect::<std::result::Result<Vec<_>, _>>()
                     .map_err(invalid)?,
                 values: row.y_pred.chunks_exact(width).map(<[_]>::to_vec).collect(),
                 target_names: row.target_names.clone(),

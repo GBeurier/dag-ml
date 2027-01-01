@@ -1,8 +1,11 @@
 use std::fmt;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::{DagMlError, Result};
+
+pub use dag_ml_data_core::{GroupId, ObservationId, SampleId, SourceId, TargetId};
 
 fn validate_identifier(value: &str) -> Result<()> {
     if value.is_empty() {
@@ -29,35 +32,17 @@ fn validate_identifier(value: &str) -> Result<()> {
     Ok(())
 }
 
-/// Check the name of a data item: any text of 1 to 128 characters without a
-/// control character. Names are compared byte for byte and never changed.
-pub(crate) fn validate_data_name(value: &str) -> Result<()> {
-    let reason = if value.trim().is_empty() {
-        "name is empty"
-    } else if value.chars().count() > 128 {
-        "name is longer than 128 characters"
-    } else if value.chars().any(char::is_control) {
-        "name contains a control character, such as a tab or a line break"
-    } else {
-        return Ok(());
-    };
-    Err(DagMlError::InvalidIdentifier {
-        value: value.to_string(),
-        reason,
-    })
-}
-
 macro_rules! define_id {
-    ($name:ident, $validate:ident) => {
+    ($name:ident) => {
         #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
         #[serde(try_from = "String", into = "String")]
-        pub struct $name(String);
+        pub struct $name(Arc<str>);
 
         impl $name {
             pub fn new(value: impl Into<String>) -> Result<Self> {
                 let value = value.into();
-                $validate(&value)?;
-                Ok(Self(value))
+                validate_identifier(&value)?;
+                Ok(Self(value.into()))
             }
 
             pub fn as_str(&self) -> &str {
@@ -75,7 +60,7 @@ macro_rules! define_id {
 
         impl From<$name> for String {
             fn from(value: $name) -> Self {
-                value.0
+                value.0.as_ref().into()
             }
         }
 
@@ -87,19 +72,15 @@ macro_rules! define_id {
     };
 }
 
-define_id!(NodeId, validate_identifier);
-define_id!(ObservationId, validate_data_name);
-define_id!(SampleId, validate_data_name);
-define_id!(FoldId, validate_identifier);
-define_id!(TargetId, validate_data_name);
-define_id!(GroupId, validate_data_name);
-define_id!(ControllerId, validate_identifier);
-define_id!(VariantId, validate_identifier);
-define_id!(RunId, validate_identifier);
-define_id!(BundleId, validate_identifier);
-define_id!(ArtifactId, validate_identifier);
-define_id!(LineageId, validate_identifier);
-define_id!(BranchId, validate_identifier);
+define_id!(NodeId);
+define_id!(FoldId);
+define_id!(ControllerId);
+define_id!(VariantId);
+define_id!(RunId);
+define_id!(BundleId);
+define_id!(ArtifactId);
+define_id!(LineageId);
+define_id!(BranchId);
 
 #[cfg(test)]
 mod tests {

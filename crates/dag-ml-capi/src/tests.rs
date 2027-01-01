@@ -8,6 +8,7 @@ fn status_boundary_converts_a_rust_panic_to_a_foreign_error() {
     assert!(!error.ptr.is_null());
     unsafe { dagml_string_free(error) };
 }
+use dag_ml_core::Relations;
 use dag_ml_core::{
     build_aggregated_prediction_cache_record, build_prediction_cache_payload,
     build_prediction_cache_record, ArtifactId, ArtifactPolicy, ArtifactRef, BundleId,
@@ -975,7 +976,7 @@ fn c_abi_materialization_preserves_optional_cohort_authority() {
     ))
     .unwrap();
     let binding: DataBinding = serde_json::from_value(fixture["binding"].clone()).unwrap();
-    let relations: SampleRelationSet = serde_json::from_value(serde_json::json!({
+    let relations: Relations = serde_json::from_value(serde_json::json!({
         "records":[{"observation_id":"obs.H001","sample_id":"H001","source_id":"nir"}]
     }))
     .unwrap();
@@ -1035,7 +1036,7 @@ fn c_abi_v3_view_request_preserves_nullable_scope_and_predict_cohort() {
     ))
     .unwrap();
     let binding: DataBinding = serde_json::from_value(fixture["binding"].clone()).unwrap();
-    let relations: SampleRelationSet = serde_json::from_value(serde_json::json!({
+    let relations: Relations = serde_json::from_value(serde_json::json!({
         "records": [{
             "observation_id": "obs.H001", "sample_id": "sample:heldout:1",
             "target_id": "target:heldout:1", "group_id": "group:heldout",
@@ -3287,7 +3288,7 @@ fn initial_full_refit_package_validates_and_builds_predict_envelope_over_abi() {
     };
     assert_eq!(status, DagMlStatusCode::OK, "{}", error_message(&error));
     let parsed = InitialFullRefitPackage::from_json(std::str::from_utf8(package).unwrap()).unwrap();
-    let heldout: SampleRelationSet = serde_json::from_value(serde_json::json!({"records": [{
+    let heldout: Relations = serde_json::from_value(serde_json::json!({"records": [{
         "observation_id": "obs.H001", "sample_id": "sample:heldout:1",
         "target_id": "target:heldout:1", "group_id": "group:heldout",
         "origin_sample_id": null, "source_id": "nir", "is_augmented": false

@@ -1,5 +1,6 @@
 //! Public worker APIs used by the browser must not accept a native-only profile.
 #![cfg(dag_ml_workspace_contract_fixtures)]
+use dag_ml_core::Relations;
 use std::collections::BTreeMap;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
@@ -62,7 +63,7 @@ impl RuntimeDataProvider for Provider {
     fn make_view(&self, _: &DataViewRequest) -> Result<HandleRef> {
         self.unexpected()
     }
-    fn coordinator_relations(&self, _: &DataBinding) -> Result<Option<SampleRelationSet>> {
+    fn coordinator_relations(&self, _: &DataBinding) -> Result<Option<Relations>> {
         self.unexpected()
     }
     fn generated_view_manifest(&self) -> Result<Option<Value>> {

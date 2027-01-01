@@ -20,8 +20,8 @@ use crate::plan::RefitScope;
 use crate::{
     data_binding_requirement_key, fold_set_fingerprint, tcv1_fingerprint_without,
     validate_inner_fold_set_within_outer, ControllerId, DagMlError, DataBinding, FoldAssignment,
-    FoldId, FoldPartitionMode, FoldSet, GroupId, KFoldSpec, LeakageUnitPolicy, Result,
-    RuntimeControllerRegistry, RuntimeDataProvider, SampleId, SampleRelationSet, SplitInvocation,
+    FoldId, FoldPartitionMode, FoldSet, GroupId, KFoldSpec, LeakageUnitPolicy, Relations, Result,
+    RuntimeControllerRegistry, RuntimeDataProvider, SampleId, SplitInvocation,
     TrainingDataIdentity, TrainingRequest,
 };
 
@@ -110,7 +110,7 @@ fn invalid(message: impl Into<String>) -> DagMlError {
 pub fn fold_set_from_split_result(
     task: &SplitControllerTask,
     result: &SplitControllerResult,
-    relations: &SampleRelationSet,
+    relations: &Relations,
     campaign_policy: &LeakageUnitPolicy,
     invocation: &SplitInvocation,
 ) -> Result<FoldSet> {
@@ -231,7 +231,7 @@ fn split_binding(request: &TrainingRequest) -> Result<&DataBinding> {
 /// campaigns with target-missing samples declare their fold set.
 pub fn materialize_training_split(
     request: &TrainingRequest,
-    relations: &SampleRelationSet,
+    relations: &Relations,
     data_provider: &dyn RuntimeDataProvider,
     controllers: &RuntimeControllerRegistry,
 ) -> Result<TrainingRequest> {
@@ -272,7 +272,7 @@ pub fn materialize_training_split(
 /// attested sample in relation order.
 fn controller_folds(
     request: &TrainingRequest,
-    relations: &SampleRelationSet,
+    relations: &Relations,
     rows: Option<&[SampleId]>,
     data_provider: &dyn RuntimeDataProvider,
     controllers: &RuntimeControllerRegistry,
@@ -421,7 +421,7 @@ pub(crate) fn given_scope_folds(folds: &FoldSet, outer: &FoldAssignment) -> Resu
 /// One fold that holds out 20 % of `rows`: those of `ShuffleSplit(1, test_size=0.2,
 /// random_state=seed)` in scikit-learn. Rows of one group, unit or origin are drawn
 /// together, so the share is then one of the groups.
-fn holdout_folds(relations: &SampleRelationSet, rows: &[SampleId], seed: u32) -> Result<FoldSet> {
+fn holdout_folds(relations: &Relations, rows: &[SampleId], seed: u32) -> Result<FoldSet> {
     let blocks = relations.of_samples(rows).split_blocks()?;
     // A row without a block is alone.
     let block = |row| (blocks.get(row), (!blocks.contains_key(row)).then_some(row));
@@ -463,7 +463,7 @@ fn holdout_folds(relations: &SampleRelationSet, rows: &[SampleId], seed: u32) ->
 /// this seed.
 pub(crate) fn scope_folds(
     request: &TrainingRequest,
-    relations: &SampleRelationSet,
+    relations: &Relations,
     (folds, outer): (&FoldSet, &FoldAssignment),
     holdout: Option<u32>,
     data_provider: &dyn RuntimeDataProvider,
@@ -504,10 +504,11 @@ pub(crate) fn scope_folds(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::relation::SampleRelationSet;
     use crate::{ObservationId, SampleRelation};
 
-    fn relations(groups: &[&str]) -> SampleRelationSet {
-        SampleRelationSet {
+    fn relations(groups: &[&str]) -> Relations {
+        Relations::from(SampleRelationSet {
             records: groups
                 .iter()
                 .enumerate()
@@ -522,10 +523,10 @@ mod tests {
                     record
                 })
                 .collect(),
-        }
+        })
     }
 
-    fn task(relations: &SampleRelationSet) -> SplitControllerTask {
+    fn task(relations: &Relations) -> SplitControllerTask {
         let binding: DataBinding = serde_json::from_value(serde_json::json!({
             "node_id": "transform:x", "input_name": "x", "request_id": "request:x",
             "schema_fingerprint": "a".repeat(64), "plan_fingerprint": "b".repeat(64),

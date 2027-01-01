@@ -48,7 +48,7 @@ impl BoundTrainingOutput {
             let fold_set = plan.fold_set.as_ref().ok_or_else(|| {
                 DagMlError::CampaignValidation("REFIT Test output requires signed CV folds".into())
             })?;
-            cohort.validate_against_cv_fold_set(fold_set)?;
+            crate::data::validate_cohort_against_folds(cohort, fold_set)?;
             if cohort.role != crate::data::PredictCohortRole::ExternalTest
                 || cohort.target_names != self.binding.target_names
             {

@@ -58,7 +58,7 @@ use dag_ml_core::{
     DataViewReceipt, DataViewRequest, ExecutionPlan, ExplicitPhaseDataProvider,
     ExternalDataPlanEnvelope, HandleKind, HandleRef, InMemoryArtifactStore, InMemoryDataProvider,
     NodeResult, NodeTask, Phase, PredictCohort, RegressionMetricKind, RunContext, RunId,
-    RuntimeController, RuntimeControllerRegistry, RuntimeDataProvider, SampleId, SampleRelationSet,
+    RuntimeController, RuntimeControllerRegistry, RuntimeDataProvider, SampleId, Relations, SampleRelationSet,
     SequentialScheduler, TerminalPredictionReplay, TerminalPredictionSelector,
     TrainingDataIdentity, TrainingLossRoleReference, TrainingResourceLimits,
 };
@@ -1040,7 +1040,7 @@ impl<I: RuntimeDataProvider> RuntimeDataProvider for PyViewDataProvider<I> {
     fn coordinator_relations(
         &self,
         binding: &DataBinding,
-    ) -> dag_ml_core::Result<Option<SampleRelationSet>> {
+    ) -> dag_ml_core::Result<Option<Relations>> {
         self.inner.coordinator_relations(binding)
     }
 
@@ -2428,7 +2428,7 @@ mod tests {
         OperatorVariantModel, Phase, PredictCohort, PredictCohortRole, PredictionBlock,
         PredictionLevel, PredictionPartition, PredictionUnitId, RegressionMetricKind,
         RegressionTargetBlock, RunId, RuntimeController, RuntimeControllerRegistry, SampleId,
-        SampleRelationSet,
+        Relations, SampleRelationSet,
     };
 
     use super::*;
@@ -3678,7 +3678,7 @@ mod tests {
                 .fingerprint()
                 .unwrap(),
         );
-        let heldout_relations: SampleRelationSet = serde_json::from_value(serde_json::json!({
+        let heldout_relations: Relations = serde_json::from_value(serde_json::json!({
             "records": [
                 {"observation_id": "obs.H001", "sample_id": "sample:holdout:1", "target_id": "target:holdout:1", "group_id": "group:holdout", "origin_sample_id": null, "source_id": "nir", "is_augmented": false},
                 {"observation_id": "obs.H002", "sample_id": "sample:holdout:2", "target_id": "target:holdout:2", "group_id": "group:holdout", "origin_sample_id": null, "source_id": "nir", "is_augmented": false}

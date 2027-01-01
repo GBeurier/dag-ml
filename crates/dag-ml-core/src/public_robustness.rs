@@ -1,5 +1,5 @@
 //! Frozen-predictor robustness semantics; native owns perturbation kernels.
-use crate::{DagMlError, PortablePredictorPackage, Result, SampleId, SampleRelationSet};
+use crate::{DagMlError, PortablePredictorPackage, Relations, Result, SampleId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -33,7 +33,7 @@ impl FrozenRobustnessScenario {
 /// or the held-out calibration cohort. It never grants a new coverage claim.
 pub fn validate_independent_uncertainty_cohort(
     package: &PortablePredictorPackage,
-    relations: &SampleRelationSet,
+    relations: &Relations,
 ) -> Result<()> {
     package.validate()?;
     relations.validate()?;

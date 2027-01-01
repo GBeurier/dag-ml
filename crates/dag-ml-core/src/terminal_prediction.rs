@@ -652,7 +652,7 @@ impl RuntimeDataProvider for BorrowedRuntimeDataProvider<'_> {
     fn coordinator_relations(
         &self,
         binding: &crate::data::DataBinding,
-    ) -> Result<Option<crate::relation::SampleRelationSet>> {
+    ) -> Result<Option<crate::relation::Relations>> {
         self.0.coordinator_relations(binding)
     }
 
@@ -764,7 +764,7 @@ impl<P: RuntimeDataProvider> RuntimeDataProvider
     fn coordinator_relations(
         &self,
         binding: &crate::data::DataBinding,
-    ) -> Result<Option<crate::relation::SampleRelationSet>> {
+    ) -> Result<Option<crate::relation::Relations>> {
         self.inner.coordinator_relations(binding)
     }
 
@@ -833,7 +833,7 @@ mod tests {
         AggregationControllerSpec, AggregationMethod, AggregationPolicy, DataModelShapePlan,
         FitBoundary, Granularity,
     };
-    use crate::relation::SampleRelationSet;
+    use crate::relation::Relations;
     use crate::runtime::{
         AggregationControllerResult, AggregationControllerTask, ArtifactRef,
         DataMaterializationRequest, DataViewRequest, HandleKind, HandleRef, InMemoryArtifactStore,
@@ -1001,7 +1001,7 @@ mod tests {
         let plan = build_execution_plan("plan:terminal.predict", graph, campaign, &controllers)
             .expect("terminal plan builds");
 
-        let heldout_relations: SampleRelationSet = serde_json::from_str(
+        let heldout_relations: Relations = serde_json::from_str(
             r#"{
               "records": [
                 {"observation_id": "obs.H001", "sample_id": "sample:heldout:1", "target_id": "target:heldout:1", "group_id": "group:heldout", "origin_sample_id": null, "source_id": "nir", "is_augmented": false},
@@ -1161,7 +1161,11 @@ mod tests {
             let observation_ids = cohort
                 .iter()
                 .enumerate()
-                .map(|(index, _)| crate::ids::ObservationId::new(format!("obs:terminal:{index}")))
+                .map(|(index, _)| {
+                    Ok(crate::ids::ObservationId::new(format!(
+                        "obs:terminal:{index}"
+                    ))?)
+                })
                 .collect::<Result<Vec<_>>>()?;
             Ok(NodeResult {
                 schema_version: None,

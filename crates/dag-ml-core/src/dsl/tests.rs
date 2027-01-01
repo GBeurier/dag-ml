@@ -4879,7 +4879,7 @@ const FANOUT_FP: &str = "1111111111111111111111111111111111111111111111111111111
 /// distinct values to discover.
 fn fanout_envelope(rows: &[(&str, &str, &[&str])]) -> crate::data::ExternalDataPlanEnvelope {
     use crate::ids::{ObservationId, SampleId};
-    use crate::relation::{SampleRelation, SampleRelationSet};
+    use crate::relation::{Relations, SampleRelation, SampleRelationSet};
     let records = rows
         .iter()
         .map(|(sample, site, tags)| {
@@ -4894,7 +4894,7 @@ fn fanout_envelope(rows: &[(&str, &str, &[&str])]) -> crate::data::ExternalDataP
             relation
         })
         .collect::<Vec<_>>();
-    let relations = SampleRelationSet { records };
+    let relations = Relations::from(SampleRelationSet { records });
     relations.validate().unwrap();
     crate::data::ExternalDataPlanEnvelope {
         schema_version: crate::data::EXTERNAL_DATA_PLAN_ENVELOPE_SCHEMA_VERSION,
@@ -5157,13 +5157,13 @@ fn fan_out_errors_when_no_partition_values_discovered() {
     let spec = auto_separation_by_metadata_spec();
     // Relations carry NO "site" metadata key -> nothing to discover.
     use crate::ids::{ObservationId, SampleId};
-    use crate::relation::{SampleRelation, SampleRelationSet};
-    let relations = SampleRelationSet {
+    use crate::relation::{Relations, SampleRelation, SampleRelationSet};
+    let relations = Relations::from(SampleRelationSet {
         records: vec![SampleRelation::new(
             ObservationId::new("obs:s1").unwrap(),
             SampleId::new("sample:s1").unwrap(),
         )],
-    };
+    });
     let envelope = crate::data::ExternalDataPlanEnvelope {
         schema_version: crate::data::EXTERNAL_DATA_PLAN_ENVELOPE_SCHEMA_VERSION,
         schema_fingerprint: FANOUT_FP.to_string(),

@@ -15,7 +15,7 @@ use dag_ml_core::{
     EnvelopeAttestedRuntimeDataProvider, ExternalDataPlanEnvelope, FittedArtifactMode, HandleKind,
     HandleRef, InMemoryArtifactStore, InMemoryDataProvider, LoadedPredictor,
     LoadedPredictorReplayInput, PortablePredictorPackage, RunId, RuntimeControllerRegistry,
-    SampleRelationSet, TrainingExecutionInput, TrainingInfluenceManifest, TrainingOutcome,
+    Relations, SampleRelationSet, TrainingExecutionInput, TrainingInfluenceManifest, TrainingOutcome,
     TrainingReplayOutcome, TrainingReplayRequest, TrainingRequest,
 };
 use pyo3::prelude::*;
@@ -253,7 +253,7 @@ impl TrainingResult {
             replay_json,
             "conformal calibration replay outcome",
         )?;
-        let relations = parse_strict_json::<SampleRelationSet>(
+        let relations = parse_strict_json::<Relations>(
             calibration_relations_json,
             "conformal calibration relations",
         )?;
@@ -369,7 +369,7 @@ pub fn execute_training_json(
         envelope.validate().map_err(py_core_error)?;
     }
     let relations =
-        parse_strict_json::<SampleRelationSet>(relations_json, "training sample relations")?;
+        parse_strict_json::<Relations>(relations_json, "training sample relations")?;
     relations.validate().map_err(py_core_error)?;
     let training_influence = parse_strict_json::<TrainingInfluenceManifest>(
         training_influence_json,
@@ -652,7 +652,7 @@ mod tests {
         FittedArtifactMode, FoldId, GenerationSpec, GroupId, HandleKind, HandleRef, LineageId,
         LineageRecord, NodeKind, NodeResult, NodeTask, ObservationId, Phase, PredictionBlock,
         PredictionLevel, PredictionPartition, PredictionUnitId, RegressionTargetBlock, SampleId,
-        SampleRelation, SampleRelationSet, TrainingContractProjection, TrainingDataIdentity,
+        SampleRelation, Relations, SampleRelationSet, TrainingContractProjection, TrainingDataIdentity,
         TrainingInfluenceEntry, TrainingInfluenceKind, TrainingInfluenceManifest, TrainingRequest,
         TrainingSchedulerBackend, TRAINING_INFLUENCE_MANIFEST_SCHEMA_VERSION,
     };
@@ -674,7 +674,7 @@ mod tests {
             serde_json::from_str(ENVELOPES).unwrap();
         for envelope in original.values_mut() {
             let old = envelope.predict_cohort.take().unwrap();
-            let training: SampleRelationSet = serde_json::from_str(include_str!(
+            let training: Relations = serde_json::from_str(include_str!(
                 "../../dag-ml-core/tests/fixtures/contextual_replay_v2/training-relations.json"
             ))
             .unwrap();
@@ -696,12 +696,12 @@ mod tests {
         let mut envelopes: BTreeMap<String, ExternalDataPlanEnvelope> =
             serde_json::from_str(&external).unwrap();
         for envelope in envelopes.values_mut() {
-            let relations = SampleRelationSet {
+            let relations = Relations::from(SampleRelationSet {
                 records: vec![SampleRelation::new(
                     ObservationId::new("observation:authority:unrelated").unwrap(),
                     SampleId::new("sample:authority:unrelated").unwrap(),
                 )],
-            };
+            });
             envelope.relation_fingerprint = Some(relations.fingerprint().unwrap());
             envelope.coordinator_relations = Some(relations);
             envelope.validate().unwrap();
@@ -758,12 +758,12 @@ mod tests {
                 for envelope in bad.values_mut() {
                     match mutation {
                         0 => {
-                            envelope.coordinator_relations = Some(SampleRelationSet {
+                            envelope.coordinator_relations = Some(Relations::from(SampleRelationSet {
                                 records: vec![SampleRelation::new(
                                     ObservationId::new("observation:authority:unrelated").unwrap(),
                                     SampleId::new("sample:authority:unrelated").unwrap(),
                                 )],
-                            })
+                            }))
                         }
                         1 => envelope.relation_fingerprint = None,
                         _ => envelope.relation_fingerprint = Some("a".repeat(64)),
@@ -1501,7 +1501,7 @@ mod tests {
     fn envelope(
         binding: &DataBinding,
         identity: &TrainingDataIdentity,
-        relations: SampleRelationSet,
+        relations: Relations,
     ) -> ExternalDataPlanEnvelope {
         ExternalDataPlanEnvelope {
             schema_version: 1,
@@ -1515,8 +1515,8 @@ mod tests {
         }
     }
 
-    fn relations() -> SampleRelationSet {
-        SampleRelationSet {
+    fn relations() -> Relations {
+        Relations::from(SampleRelationSet {
             records: (1..=4)
                 .map(|index| {
                     let mut relation = SampleRelation::new(
@@ -1529,13 +1529,13 @@ mod tests {
                     relation
                 })
                 .collect(),
-        }
+        })
     }
 
     fn influence_manifest(
         request: &TrainingRequest,
         projection: &TrainingContractProjection,
-        relations: &SampleRelationSet,
+        relations: &Relations,
     ) -> TrainingInfluenceManifest {
         let all = projection
             .plan

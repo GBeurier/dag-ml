@@ -422,7 +422,7 @@ pub trait RuntimeDataProvider: Sync {
     ) -> Result<Option<crate::training::TrainingDataIdentity>> {
         Ok(None)
     }
-    fn coordinator_relations(&self, _binding: &DataBinding) -> Result<Option<SampleRelationSet>> {
+    fn coordinator_relations(&self, _binding: &DataBinding) -> Result<Option<Relations>> {
         Ok(None)
     }
 
@@ -916,7 +916,7 @@ impl RuntimeDataProvider for NumericPredictDataProvider {
         self.inner.training_data_identity(binding)
     }
 
-    fn coordinator_relations(&self, binding: &DataBinding) -> Result<Option<SampleRelationSet>> {
+    fn coordinator_relations(&self, binding: &DataBinding) -> Result<Option<Relations>> {
         self.inner.coordinator_relations(binding)
     }
 
@@ -1274,7 +1274,7 @@ impl<P: RuntimeDataProvider> RuntimeDataProvider for EnvelopeAttestedRuntimeData
         Ok(self.attestation_for_binding(binding)?.identity.clone())
     }
 
-    fn coordinator_relations(&self, binding: &DataBinding) -> Result<Option<SampleRelationSet>> {
+    fn coordinator_relations(&self, binding: &DataBinding) -> Result<Option<Relations>> {
         Ok(self
             .attestation_for_binding(binding)?
             .envelope
@@ -2078,7 +2078,7 @@ pub(crate) fn data_view_for_scope(
 /// smuggled into the result through `include_augmented=true` alone.
 pub(crate) fn validate_cv_augmented_train_prediction_view(
     view: &DataProviderViewSpec,
-    relations: &crate::relation::SampleRelationSet,
+    relations: &crate::relation::Relations,
 ) -> Result<()> {
     if view.extra.get("include_augmented_cv_train_predictions")
         != Some(&serde_json::Value::Bool(true))
@@ -2191,6 +2191,7 @@ pub(crate) fn validation_data_view_for_scope(
 
 #[cfg(test)]
 mod envelope_attested_provider_tests {
+    use crate::relation::SampleRelationSet;
 
     use super::*;
 
@@ -2524,12 +2525,12 @@ mod envelope_attested_provider_tests {
         envelope.schema_version = crate::data::EXTERNAL_DATA_PLAN_ENVELOPE_SCHEMA_VERSION_V2;
         let expected = crate::data::PredictCohort::from_relations(
             crate::data::PredictCohortRole::ExternalTest,
-            SampleRelationSet {
+            Relations::from(SampleRelationSet {
                 records: vec![crate::relation::SampleRelation::new(
                     crate::ids::ObservationId::new("obs:external.test").unwrap(),
                     SampleId::new("sample:external.test").unwrap(),
                 )],
-            },
+            }),
             vec!["y".to_string()],
             "c".repeat(64),
             Some("d".repeat(64)),

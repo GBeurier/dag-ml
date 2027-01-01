@@ -6,6 +6,7 @@
 //! fold, so that this mean takes nothing from another part.
 use super::*;
 use crate::relation::{SampleRelation, INDEPENDENT_UNIT_KEY};
+use crate::Relations;
 
 impl ExecutionPlan {
     /// Whether the prediction that `output` gives for a row also reads the other rows of its unit.
@@ -23,7 +24,7 @@ impl ExecutionPlan {
 pub(crate) fn one_prediction_per_unit<'a>(
     plan: &ExecutionPlan,
     mut input: PredictionInputSpec,
-    cohort: Option<&'a SampleRelationSet>,
+    cohort: Option<&'a Relations>,
 ) -> Result<PredictionInputSpec> {
     let (Some(units), Some(presence)) = (experimental_units(plan)?, &input.source_presence) else {
         return Ok(input);

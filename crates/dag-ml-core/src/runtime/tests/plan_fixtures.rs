@@ -807,13 +807,13 @@ pub(super) fn sample_relation(
     relation.target_id = Some(TargetId::new(target_id).unwrap());
     relation.group_id = Some(GroupId::new(group_id).unwrap());
     relation.origin_sample_id = origin_sample_id.map(|value| SampleId::new(value).unwrap());
-    relation.source_id = Some("nir".to_string());
+    relation.source_id = Some(crate::ids::SourceId::new("nir").unwrap());
     relation.is_augmented = is_augmented;
     relation
 }
 
-pub(super) fn grouped_repetition_relations() -> SampleRelationSet {
-    SampleRelationSet {
+pub(super) fn grouped_repetition_relations() -> Relations {
+    Relations::from(SampleRelationSet {
         records: vec![
             sample_relation(
                 "obs:s1:a",
@@ -872,7 +872,7 @@ pub(super) fn grouped_repetition_relations() -> SampleRelationSet {
                 false,
             ),
         ],
-    }
+    })
 }
 
 pub(super) fn grouped_oof_campaign(fold_set: FoldSet) -> CampaignSpec {

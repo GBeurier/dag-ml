@@ -1,6 +1,7 @@
 mod common;
 
 use common::{build_dynamic_library, dag_ml_library, reported_cdylib};
+use dag_ml_core::Relations;
 use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -2931,7 +2932,6 @@ fn c_program_refuses_native_training_before_callbacks_against_c_abi() {
 fn c_program_checks_external_test_training_authority_before_callbacks() {
     use dag_ml_core::{
         ExternalDataPlanEnvelope, PredictCohort, PredictCohortRole, ReplayPhaseRequest,
-        SampleRelationSet,
     };
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let workspace = manifest_dir.parent().and_then(Path::parent).unwrap();
@@ -2950,7 +2950,7 @@ fn c_program_checks_external_test_training_authority_before_callbacks() {
         .unwrap();
     good.relation_fingerprint = Some(hash.clone());
     good.schema_version = 2;
-    let relations_for = |sample: &str| -> SampleRelationSet {
+    let relations_for = |sample: &str| -> Relations {
         serde_json::from_value(serde_json::json!({"records": [{
             "observation_id": format!("observation:{sample}"), "sample_id": sample,
             "target_id": format!("target:{sample}"), "group_id": format!("group:{sample}"),

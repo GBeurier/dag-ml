@@ -1,5 +1,7 @@
 use super::*;
 use crate::fold::KFoldSpec;
+use crate::Relations;
+use crate::SampleRelationSet;
 
 fn sample_ids() -> Vec<SampleId> {
     (1..=12)
@@ -538,7 +540,7 @@ fn off_fold_absence_uses_the_separately_attested_test_or_predict_cohort() {
     let ctx = RunContext::new(RunId::new("run:availability.cohort").unwrap(), Some(19));
     for phase in [Phase::FitCv, Phase::Refit, Phase::Predict] {
         let make_cohort = |present: bool, source_name: &str| {
-            let relations = SampleRelationSet {
+            let relations = Relations::from(SampleRelationSet {
                 records: ["p2", "p1"]
                     .iter()
                     .map(|id| {
@@ -553,7 +555,7 @@ fn off_fold_absence_uses_the_separately_attested_test_or_predict_cohort() {
                         relation
                     })
                     .collect(),
-            };
+            });
             PredictCohort::from_relations(
                 if phase == Phase::Predict {
                     PredictCohortRole::Inference
@@ -641,7 +643,7 @@ fn off_fold_absence_uses_the_separately_attested_test_or_predict_cohort() {
 #[test]
 fn new_rows_are_joined_by_their_own_units_and_a_row_without_one_is_refused() {
     struct NewRows {
-        relations: SampleRelationSet,
+        relations: Relations,
         beside: bool,
     }
     impl RuntimeDataProvider for NewRows {
@@ -654,7 +656,7 @@ fn new_rows_are_joined_by_their_own_units_and_a_row_without_one_is_refused() {
         fn coordinator_relations(
             &self,
             _binding: &crate::data::DataBinding,
-        ) -> Result<Option<SampleRelationSet>> {
+        ) -> Result<Option<Relations>> {
             Ok(Some(self.relations.clone()))
         }
         fn predict_cohort(
@@ -669,7 +671,7 @@ fn new_rows_are_joined_by_their_own_units_and_a_row_without_one_is_refused() {
                 "a".repeat(64),
                 None,
             );
-            self.beside.then_some(cohort).transpose()
+            Ok(self.beside.then_some(cohort).transpose()?)
         }
         fn source_presence(
             &self,
@@ -709,21 +711,23 @@ fn new_rows_are_joined_by_their_own_units_and_a_row_without_one_is_refused() {
         ("s2", "y", [7.0, 70.0]),
         ("n3", "y", [0.0, 0.0]),
     ];
-    let relations = |lost: Option<&str>| SampleRelationSet {
-        records: rows
-            .iter()
-            .map(|(id, unit, _)| {
-                let mut row = SampleRelation::new(
-                    ObservationId::new(format!("obs:{id}")).unwrap(),
-                    SampleId::new(*id).unwrap(),
-                );
-                if lost != Some(id) {
-                    row.metadata
-                        .insert("independent_unit_id".into(), json!(unit));
-                }
-                row
-            })
-            .collect(),
+    let relations = |lost: Option<&str>| {
+        Relations::from(SampleRelationSet {
+            records: rows
+                .iter()
+                .map(|(id, unit, _)| {
+                    let mut row = SampleRelation::new(
+                        ObservationId::new(format!("obs:{id}")).unwrap(),
+                        SampleId::new(*id).unwrap(),
+                    );
+                    if lost != Some(id) {
+                        row.metadata
+                            .insert("independent_unit_id".into(), json!(unit));
+                    }
+                    row
+                })
+                .collect(),
+        })
     };
     let mut ctx = RunContext::new(RunId::new("run:units.predict").unwrap(), Some(19));
     let predicted = rows.iter().filter(|(id, ..)| *id != "n3");

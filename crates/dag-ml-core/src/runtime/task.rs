@@ -1359,7 +1359,7 @@ impl NodeResult {
     pub fn validate_target_missing(
         &self,
         fold_set: &FoldSet,
-        relations: Option<&SampleRelationSet>,
+        relations: Option<&Relations>,
         grouping_key: Option<&crate::policy::AggregationGroupingKey>,
     ) -> Result<()> {
         if fold_set.target_missing_sample_ids.is_empty() {

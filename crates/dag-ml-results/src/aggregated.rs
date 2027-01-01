@@ -365,7 +365,7 @@ impl AggregationUnits {
         let link =
             link.map_err(|error| dag_ml_core::DagMlError::OofValidation(error.to_string()))?;
         let ids = (0..predicted.len()).map(|unit| SampleId::new(format!("unit:{unit}")));
-        let sample_ids = ids.collect::<dag_ml_core::Result<Vec<_>>>()?;
+        let sample_ids = ids.collect::<std::result::Result<Vec<_>, _>>()?;
         let units = sample_ids.iter().cloned().map(PredictionUnitId::Sample);
         let truth = RegressionTargetBlock {
             level: PredictionLevel::Sample,

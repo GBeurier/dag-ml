@@ -4,7 +4,7 @@
 use super::*;
 use crate::fold::{FoldAssignment, FoldSet};
 use crate::ids::SampleId;
-use crate::relation::{joined_blocks, SampleRelation, SampleRelationSet};
+use crate::relation::{joined_blocks, Relations, SampleRelation};
 
 /// What the user reads when a recipe has two splitters and the dataset has test rows.
 pub const TEST_SPLIT_UNUSED: &str = "The first of the two splitters is not used: it chooses the test rows, and the dataset has its own. All its training rows go to the second splitter.";
@@ -65,7 +65,7 @@ impl DslDatasetRows<'_> {
         let of = |part| {
             let rows = self.ids.iter().zip(&self.partitions).enumerate();
             let rows = rows.filter(|(row, (_, own))| **own == part && !self.is_copy(*row));
-            rows.map(|(_, (id, _))| SampleId::new(*id))
+            rows.map(|(_, (id, _))| Ok(SampleId::new(*id)?))
                 .collect::<Result<Vec<_>>>()
         };
         Ok(FoldAssignment {
@@ -260,10 +260,7 @@ impl DslDatasetRows<'_> {
 }
 
 /// The warning when `operators` make folds of their own from rows that belong together.
-pub fn inner_folds_warning(
-    operators: &BTreeSet<String>,
-    relations: &SampleRelationSet,
-) -> Option<String> {
+pub fn inner_folds_warning(operators: &BTreeSet<String>, relations: &Relations) -> Option<String> {
     let first = operators.first()?;
     let shared = |of: fn(&SampleRelation) -> Option<&str>| {
         let mut rows = BTreeMap::<&str, BTreeSet<_>>::new();

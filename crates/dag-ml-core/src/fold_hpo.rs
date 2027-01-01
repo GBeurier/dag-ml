@@ -105,18 +105,10 @@ pub fn native_fold_hpo_scope_id(operation: &str, outer: Option<&FoldId>) -> Stri
 
 /// Coordinator identities only. Numerical buffers remain provider-owned.
 pub fn native_fold_hpo_scope_relations(
-    root: &crate::relation::SampleRelationSet,
+    root: &crate::relation::Relations,
     folds: &FoldSet,
-) -> crate::relation::SampleRelationSet {
-    let ids = folds.sample_ids.iter().collect::<BTreeSet<_>>();
-    crate::relation::SampleRelationSet {
-        records: root
-            .records
-            .iter()
-            .filter(|record| ids.contains(&record.sample_id))
-            .cloned()
-            .collect(),
-    }
+) -> crate::relation::Relations {
+    root.of_samples(&folds.sample_ids)
 }
 
 /// Reconstruct the exact inner-study plan from the attested root plan.
@@ -192,7 +184,7 @@ pub struct NativeFoldHpoState {
     pub base_plan: ExecutionPlan,
     pub selected_variant_id: VariantId,
     pub provenance: NativeHpoResumeProvenance,
-    pub relations: crate::relation::SampleRelationSet,
+    pub relations: crate::relation::Relations,
     pub outer_scopes: Vec<NativeFoldHpoScopeState>,
     pub refit_scope: NativeFoldHpoScopeState,
 }
@@ -680,6 +672,8 @@ impl NativeFoldHpoState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::relation::admit_fold_set;
+    use crate::relation::Relations;
     use crate::{KFoldSpec, ObservationId, SampleId, SampleRelation, SampleRelationSet};
 
     #[test]
@@ -779,7 +773,7 @@ mod tests {
         let ids = (0..8)
             .map(|i| SampleId::new(format!("sample:{i}")).unwrap())
             .collect::<Vec<_>>();
-        let root = SampleRelationSet {
+        let root = Relations::from(SampleRelationSet {
             records: ids
                 .iter()
                 .enumerate()
@@ -790,7 +784,7 @@ mod tests {
                     )
                 })
                 .collect(),
-        };
+        });
         let folds = KFoldSpec {
             n_splits: 2,
             shuffle: false,
@@ -801,7 +795,7 @@ mod tests {
         let mut scoped = native_fold_hpo_scope_relations(&root, &folds);
         assert_eq!(scoped.records.len(), 4);
         let policy = crate::LeakageUnitPolicy::default();
-        scoped.validate_against_fold_set(&folds, &policy).unwrap();
+        admit_fold_set(&folds, Some(&scoped), &[&policy]).unwrap();
         let validation = &folds.folds[0].validation_sample_ids[0];
         let train = &folds.folds[0].train_sample_ids[0];
         scoped
@@ -812,7 +806,7 @@ mod tests {
             .origin_sample_id = Some(train.clone());
         let mut strict = policy;
         strict.forbid_origin_cross_fold = true;
-        assert!(scoped.validate_against_fold_set(&folds, &strict).is_err());
+        assert!(admit_fold_set(&folds, Some(&scoped), &[&strict]).is_err());
         assert!(root.records.iter().all(|r| r.origin_sample_id.is_none()));
     }
 
@@ -821,7 +815,7 @@ mod tests {
         let ids = (0..4)
             .map(|i| SampleId::new(format!("sample:{i}")).unwrap())
             .collect::<Vec<_>>();
-        let mut root = SampleRelationSet {
+        let mut root = Relations::from(SampleRelationSet {
             records: ids
                 .iter()
                 .enumerate()
@@ -835,7 +829,7 @@ mod tests {
                     record
                 })
                 .collect(),
-        };
+        });
         let mut folds = KFoldSpec {
             n_splits: 2,
             shuffle: false,
@@ -855,9 +849,9 @@ mod tests {
             require_group_ids: true,
             ..crate::LeakageUnitPolicy::default()
         };
-        scoped.validate_against_fold_set(&folds, &policy).unwrap();
+        admit_fold_set(&folds, Some(&scoped), &[&policy]).unwrap();
         root.records[0].group_id = None;
         let invalid = native_fold_hpo_scope_relations(&root, &folds);
-        assert!(invalid.validate_against_fold_set(&folds, &policy).is_err());
+        assert!(admit_fold_set(&folds, Some(&invalid), &[&policy]).is_err());
     }
 }

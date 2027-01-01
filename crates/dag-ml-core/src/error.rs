@@ -246,6 +246,21 @@ pub enum DagMlError {
     TrainingRecipeRefused(Box<TrainingRecipeRefusal>),
 }
 
+/// A dataset that breaks its own rules refuses the campaign that reads it.
+impl From<dag_ml_data_core::DataError> for DagMlError {
+    fn from(error: dag_ml_data_core::DataError) -> Self {
+        use dag_ml_data_core::DataError;
+        match error {
+            DataError::InvalidIdentifier { value, reason } => {
+                Self::InvalidIdentifier { value, reason }
+            }
+            DataError::Validation(message) => Self::CampaignValidation(message),
+            DataError::Serialization(error) => Self::Serialization(error),
+            other => Self::CampaignValidation(other.to_string()),
+        }
+    }
+}
+
 impl DagMlError {
     /// `error` is the type and the text of the error of the operator.
     pub fn operator_failure(message: impl Into<String>, error: &str) -> Self {

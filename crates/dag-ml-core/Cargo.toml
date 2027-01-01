@@ -19,6 +19,7 @@ onnx-linear = ["dep:prost"]
 
 [dependencies]
 base64.workspace = true
+dag-ml-data-core.workspace = true
 prost = { version = "0.13", default-features = false, features = ["derive"], optional = true }
 serde.workspace = true
 serde_ignored.workspace = true

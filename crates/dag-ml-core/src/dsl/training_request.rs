@@ -39,7 +39,7 @@ use crate::observability::collect_compat_dsl_warnings;
 use crate::phase::Phase;
 use crate::plan::RefitScope;
 use crate::policy::{AugmentationPolicy, SplitUnit};
-use crate::relation::SampleRelationSet;
+use crate::relation::{Relations, SampleRelationSet};
 use crate::runtime::IntervalMetric;
 use crate::selection::{MetricObjective, TRAINING_TIE_BREAK_KEY, TRAINING_TIE_BREAK_ORDINAL};
 use crate::split::{alternating_folds, SplitFoldIndices, ALTERNATING_SPLIT_ID};
@@ -149,7 +149,7 @@ pub struct TrainingDataFacts {
     pub envelope: ExternalDataPlanEnvelope,
     /// One train-partition relation per sample. Default folds and split
     /// controllers deal the samples in this order.
-    pub relations: SampleRelationSet,
+    pub relations: Relations,
     pub feature_set_id: String,
     pub source_ids: Vec<String>,
     /// The sources whose columns stand side by side in the feature set, in their order.
@@ -327,10 +327,10 @@ impl TrainingDataFacts {
                 relation_fingerprint: None,
                 data_content_fingerprint: None,
                 target_content_fingerprint: None,
-                coordinator_relations: Some(SampleRelationSet::default()),
+                coordinator_relations: Some(Relations::default()),
                 predict_cohort: None,
             },
-            relations: SampleRelationSet::default(),
+            relations: SampleRelationSet::default().into(),
             feature_set_id: "columns".into(),
             source_ids: sources.to_vec(),
             joined_sources: joined_sources.to_vec(),
@@ -2174,7 +2174,7 @@ pub(super) fn step_metadata_mut<'a>(
 /// Keep related samples in one partition of every fold. Declared groups become
 /// the split unit, so every sample needs one. Without groups, the origin rule
 /// keeps units and origins together.
-fn keep_blocks_together(policy: &mut LeakageUnitPolicy, relations: &SampleRelationSet) {
+fn keep_blocks_together(policy: &mut LeakageUnitPolicy, relations: &Relations) {
     policy.forbid_origin_cross_fold = true;
     if relations
         .records

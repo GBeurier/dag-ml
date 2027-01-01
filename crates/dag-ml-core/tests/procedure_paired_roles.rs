@@ -10,6 +10,7 @@
 //! another cohort is refused before dispatch. The host here runs no numerical
 //! procedure: it reports the rows it served, so every check is observable.
 
+use dag_ml_core::Relations;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
@@ -32,7 +33,7 @@ fn ids(values: &[&str]) -> Vec<SampleId> {
         .collect()
 }
 
-fn relations(values: &[&str]) -> SampleRelationSet {
+fn relations(values: &[&str]) -> Relations {
     serde_json::from_value(json!({"records": values.iter()
         .map(|id| json!({"observation_id": format!("obs:{id}"), "sample_id": id}))
         .collect::<Vec<_>>()}))

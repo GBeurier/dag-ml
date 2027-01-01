@@ -1,4 +1,6 @@
 //! External host witnesses for the opaque RuntimeDataProvider contract.
+use dag_ml_core::Relations;
+use dag_ml_core::SampleRelationSet;
 use dag_ml_core::*;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -83,15 +85,15 @@ fn sample(id: &str) -> SampleId {
     SampleId::new(id).unwrap()
 }
 
-fn relations(ids: &[&str]) -> SampleRelationSet {
-    SampleRelationSet {
+fn relations(ids: &[&str]) -> Relations {
+    Relations::from(SampleRelationSet {
         records: ids
             .iter()
             .map(|&id| {
                 SampleRelation::new(ObservationId::new(format!("obs:{id}")).unwrap(), sample(id))
             })
             .collect(),
-    }
+    })
 }
 
 fn fold_set() -> Value {
@@ -126,11 +128,7 @@ fn declaration(sources: &[Source]) -> PipelineDslSpec {
     .unwrap()
 }
 
-fn build_plan(
-    sources: &[Source],
-    training: &SampleRelationSet,
-    missing: bool,
-) -> Result<ExecutionPlan> {
+fn build_plan(sources: &[Source], training: &Relations, missing: bool) -> Result<ExecutionPlan> {
     let mut declaration = declaration(sources);
     if training
         .records
@@ -186,7 +184,7 @@ fn build_plan(
 
 fn envelopes(
     plan: &ExecutionPlan,
-    training: &SampleRelationSet,
+    training: &Relations,
     cohort: &PredictCohort,
 ) -> BTreeMap<String, ExternalDataPlanEnvelope> {
     plan.campaign

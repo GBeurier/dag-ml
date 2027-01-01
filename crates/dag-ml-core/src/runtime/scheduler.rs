@@ -5585,7 +5585,7 @@ fn data_output_scope_key(
 /// for a nested or derived FoldSet: only the records of its own universe
 /// take part.
 pub(crate) fn admit_scoped_fold_set(
-    relations: &crate::SampleRelationSet,
+    relations: &crate::Relations,
     folds: &FoldSet,
     policies: &[&crate::LeakageUnitPolicy],
 ) -> Result<()> {
@@ -5976,7 +5976,7 @@ pub(crate) fn collect_input_handles(
             if let (Some(cohort), Some(fold_set)) =
                 (predict_cohort.as_ref(), plan.fold_set.as_ref())
             {
-                cohort.refuse_target_missing(fold_set)?;
+                crate::data::refuse_target_missing(cohort, fold_set)?;
             }
             if (generated_views_enabled && matches!(scope.phase, Phase::FitCv | Phase::Refit))
                 || refit_test_view
@@ -5989,7 +5989,7 @@ pub(crate) fn collect_input_handles(
                         )));
                     }
                     if let Some(fold_set) = scope_fold_set {
-                        cohort.validate_against_cv_fold_set(fold_set)?;
+                        crate::data::validate_cohort_against_folds(cohort, fold_set)?;
                     } else if scope.phase == Phase::Refit {
                         // A REFIT-only package has no CV fold set. Its explicit
                         // training IDs are the corresponding disjointness authority.
@@ -6029,7 +6029,7 @@ pub(crate) fn collect_input_handles(
                             node_plan.node_id, scope.phase
                         ))
                     })?;
-                    cohort.validate_against_cv_relations(relations)?;
+                    cohort.validate_disjoint(relations)?;
                 }
             }
             // FIT_CV and REFIT keep their ordinary training materialization. The separately

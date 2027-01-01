@@ -143,7 +143,9 @@ impl DslListedFolds {
         let named = |numbers: &[i64]| {
             let found = numbers.iter().filter_map(|row| rows.get(row).copied());
             let found = found.filter(|id| trained.is_none_or(|trained| trained.contains(id)));
-            found.map(SampleId::new).collect::<Result<Vec<_>>>()
+            found
+                .map(|id| Ok(SampleId::new(id)?))
+                .collect::<Result<Vec<_>>>()
         };
         let folds = self.0.iter().enumerate().map(|(fold, (train, held))| {
             Ok(FoldAssignment {

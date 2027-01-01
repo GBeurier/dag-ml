@@ -1,6 +1,8 @@
 use super::*;
 use crate::campaign::stable_json_fingerprint;
 use crate::controller_adapter::HostControllerSpec;
+use crate::Relations;
+use crate::SampleRelationSet;
 
 // These matrices belong to the fixture host. Production coordination never
 // materializes or interprets their numeric values.
@@ -8,7 +10,7 @@ struct NamedMatrixProvider {
     owner: ControllerId,
     sources: BTreeMap<String, (Vec<SampleId>, Vec<Vec<f64>>)>,
     matrices: std::sync::RwLock<BTreeMap<u64, Vec<Vec<f64>>>>,
-    relations: SampleRelationSet,
+    relations: Relations,
     cohort: PredictCohort,
     next_handle: std::sync::atomic::AtomicU64,
     forbid_training_relations: std::sync::atomic::AtomicBool,
@@ -73,8 +75,8 @@ fn ids(values: &[&str]) -> Vec<SampleId> {
         .collect()
 }
 
-fn sample_relations(values: &[&str]) -> SampleRelationSet {
-    SampleRelationSet {
+fn sample_relations(values: &[&str]) -> Relations {
+    Relations::from(SampleRelationSet {
         records: values
             .iter()
             .map(|value| {
@@ -84,7 +86,7 @@ fn sample_relations(values: &[&str]) -> SampleRelationSet {
                 )
             })
             .collect(),
-    }
+    })
 }
 
 impl RuntimeDataProvider for NamedMatrixProvider {
@@ -160,7 +162,7 @@ impl RuntimeDataProvider for NamedMatrixProvider {
         })
     }
 
-    fn coordinator_relations(&self, _binding: &DataBinding) -> Result<Option<SampleRelationSet>> {
+    fn coordinator_relations(&self, _binding: &DataBinding) -> Result<Option<Relations>> {
         if self
             .forbid_training_relations
             .load(std::sync::atomic::Ordering::SeqCst)

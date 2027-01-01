@@ -1,11 +1,13 @@
 use super::*;
+use crate::Relations;
+use crate::SampleRelationSet;
 use crate::{GroupId, ObservationId, SampleRelation};
 use serde_json::{json, Value};
 
 type Params = BTreeMap<String, Value>;
 
 /// The rows `s0`, `s1` and so on, in a group each when there are groups.
-fn rows(count: usize, groups: &Value) -> (Vec<SampleId>, SampleRelationSet) {
+fn rows(count: usize, groups: &Value) -> (Vec<SampleId>, Relations) {
     let samples = (0..count).map(|row| SampleId::new(format!("s{row}")).unwrap());
     let samples = samples.collect::<Vec<_>>();
     let records = samples.iter().enumerate().map(|(row, sample)| {
@@ -19,7 +21,7 @@ fn rows(count: usize, groups: &Value) -> (Vec<SampleId>, SampleRelationSet) {
         record
     });
     let records = records.collect();
-    (samples, SampleRelationSet { records })
+    (samples, Relations::from(SampleRelationSet { records }))
 }
 
 fn params(value: Value) -> Params {

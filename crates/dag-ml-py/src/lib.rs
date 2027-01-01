@@ -26,7 +26,7 @@ use dag_ml_core::{
     ControllerManifest, ControllerRegistry, DagMlError as CoreDagMlError, ExecutionBundle,
     ExecutionPlan, ExternalDataPlanEnvelope, FoldSet, GraphSpec, HostControllerSpec,
     NamedSourceAlignmentRequest, ParameterProjection, PortablePredictorPackage,
-    PortableRefitPackageV3, PredictCohortConstructionRequest, SampleRelationSet, SelectionPolicy,
+    PortableRefitPackageV3, PredictCohortConstructionRequest, Relations, SampleRelationSet, SelectionPolicy,
     StackingFoldSelectionRequest, StackingProducerSelectionRequest, TrainingContractProjection,
     TrainingOutcome, TrainingReplayOutcome, TrainingReplayRequest, TrainingRequest,
     EXTERNAL_DATA_PLAN_ENVELOPE_SCHEMA_VERSION_V2,
@@ -194,7 +194,7 @@ fn validate_training_request_json(json: &str) -> PyResult<()> {
 
 #[pyfunction]
 fn sample_relation_set_fingerprint_json(json: &str) -> PyResult<String> {
-    let relations = crate::strict_json_input::<SampleRelationSet>(json).map_err(py_serde_error)?;
+    let relations = crate::strict_json_input::<Relations>(json).map_err(py_serde_error)?;
     relations.fingerprint().map_err(py_core_error)
 }
 

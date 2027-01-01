@@ -1,4 +1,6 @@
 use dag_ml_core::training::PredictionSource;
+use dag_ml_core::Relations;
+use dag_ml_core::SampleRelationSet;
 use dag_ml_core::*;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -237,8 +239,8 @@ impl CallState {
 
 struct AttestedProvider {
     identity: Option<TrainingDataIdentity>,
-    relations: SampleRelationSet,
-    contradictory_relations: Option<SampleRelationSet>,
+    relations: Relations,
+    contradictory_relations: Option<Relations>,
     omit_relations: bool,
     next_handle: AtomicU64,
     numeric_enabled: bool,
@@ -274,7 +276,7 @@ impl RuntimeDataProvider for AttestedProvider {
         Ok(self.identity.clone())
     }
 
-    fn coordinator_relations(&self, _binding: &DataBinding) -> Result<Option<SampleRelationSet>> {
+    fn coordinator_relations(&self, _binding: &DataBinding) -> Result<Option<Relations>> {
         if self.omit_relations {
             return Ok(None);
         }
@@ -816,7 +818,7 @@ impl RuntimeController for TrainingController {
 
 struct Fixture {
     request: TrainingRequest,
-    relations: SampleRelationSet,
+    relations: Relations,
     influence: TrainingInfluenceManifest,
     preferred: VariantId,
 }
@@ -1206,7 +1208,7 @@ fn provider(fixture: &Fixture) -> AttestedProvider {
 
 // A different observation namespace changes genuine relation provenance while
 // preserving every physical sample, numerical source row, target and group.
-fn current_replay_relations(fixture: &Fixture) -> SampleRelationSet {
+fn current_replay_relations(fixture: &Fixture) -> Relations {
     let mut relations = fixture.relations.clone();
     for record in &mut relations.records {
         record.observation_id =
@@ -1228,7 +1230,7 @@ fn replay_envelopes_for_fixture(
 
 fn replay_envelopes_with_relations(
     outcome: &TrainingOutcome,
-    relations: &SampleRelationSet,
+    relations: &Relations,
 ) -> BTreeMap<String, ExternalDataPlanEnvelope> {
     let relation_fingerprint = relations.fingerprint().unwrap();
     outcome
@@ -1254,8 +1256,8 @@ fn replay_envelopes_with_relations(
         .collect()
 }
 
-fn calibration_relations(sample_ids: &[SampleId]) -> SampleRelationSet {
-    SampleRelationSet {
+fn calibration_relations(sample_ids: &[SampleId]) -> Relations {
+    Relations::from(SampleRelationSet {
         records: sample_ids
             .iter()
             .enumerate()
@@ -1269,13 +1271,13 @@ fn calibration_relations(sample_ids: &[SampleId]) -> SampleRelationSet {
                 relation
             })
             .collect(),
-    }
+    })
 }
 
 fn calibration_context(
     source: &TrainingOutcome,
     replay: &TrainingReplayOutcome,
-    relations: &SampleRelationSet,
+    relations: &Relations,
 ) -> ConformalCalibrationContext {
     let output = &replay.outputs[0];
     let point = &output.predictions[0];
@@ -1460,8 +1462,8 @@ fn full_scope_requirements(
     ]
 }
 
-fn relations() -> SampleRelationSet {
-    SampleRelationSet {
+fn relations() -> Relations {
+    Relations::from(SampleRelationSet {
         records: (1..=4)
             .map(|index| {
                 let mut relation = SampleRelation::new(
@@ -1473,13 +1475,13 @@ fn relations() -> SampleRelationSet {
                 relation
             })
             .collect(),
-    }
+    })
 }
 
 fn influence_manifest(
     request: &TrainingRequest,
     projection: &TrainingContractProjection,
-    relations: &SampleRelationSet,
+    relations: &Relations,
 ) -> TrainingInfluenceManifest {
     TrainingInfluenceManifest::derive_for_projection(projection, request, relations).unwrap()
 }
@@ -3521,7 +3523,7 @@ fn calibration_attachment_rejects_missing_ambiguous_and_forged_origin_authority(
     let mut source = run(&fixture, state.clone(), &provider(&fixture), &mut store).unwrap();
     let controllers = controllers(&fixture, state, true);
     let request = replay_request(&source, Phase::Predict);
-    let replay_for = |source: &TrainingOutcome, relations: &SampleRelationSet, suffix: &str| {
+    let replay_for = |source: &TrainingOutcome, relations: &Relations, suffix: &str| {
         let envelopes = replay_envelopes_with_relations(source, relations);
         execute_attached_training_replay(AttachedTrainingReplayInput {
             source,
@@ -3658,7 +3660,7 @@ fn calibration_attachment_rejects_development_relation_authority_with_disjoint_e
     fixture
         .relations
         .records
-        .extend(calibration_relations(&calibration_sample_ids).records);
+        .extend_from_slice(&calibration_relations(&calibration_sample_ids).records);
     fixture.relations.records.sort_by(|left, right| {
         left.observation_id
             .as_str()
@@ -3986,12 +3988,12 @@ fn oof_refit_test_binding_revalidates_exact_disjoint_cohort_after_reload() {
     .unwrap();
     let cohort = PredictCohort::from_relations(
         PredictCohortRole::ExternalTest,
-        SampleRelationSet {
+        Relations::from(SampleRelationSet {
             records: vec![SampleRelation::new(
                 ObservationId::new("observation:test").unwrap(),
                 sample("sample:test"),
             )],
-        },
+        }),
         vec!["protein".to_string()],
         "c".repeat(64),
         Some("d".repeat(64)),
@@ -5456,10 +5458,7 @@ fn trained_target_missing_packages_preserve_external_test_refusal_precedence() {
             self.inner.training_data_identity(binding)
         }
 
-        fn coordinator_relations(
-            &self,
-            binding: &DataBinding,
-        ) -> Result<Option<SampleRelationSet>> {
+        fn coordinator_relations(&self, binding: &DataBinding) -> Result<Option<Relations>> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.inner.coordinator_relations(binding)
         }
@@ -5568,12 +5567,12 @@ fn trained_target_missing_packages_preserve_external_test_refusal_precedence() {
         ] {
             let cohort = PredictCohort::from_relations(
                 role,
-                SampleRelationSet {
+                Relations::from(SampleRelationSet {
                     records: vec![SampleRelation::new(
                         ObservationId::new("observation:target-missing.predict").unwrap(),
                         missing.clone(),
                     )],
-                },
+                }),
                 vec!["protein".to_string()],
                 "c".repeat(64),
                 (role == PredictCohortRole::ExternalTest).then(|| "d".repeat(64)),
@@ -5902,10 +5901,7 @@ fn native_mean_final_output_trains_packages_and_replays_upstream_fitted_artifact
                 ))
                 .cloned())
         }
-        fn coordinator_relations(
-            &self,
-            binding: &DataBinding,
-        ) -> Result<Option<SampleRelationSet>> {
+        fn coordinator_relations(&self, binding: &DataBinding) -> Result<Option<Relations>> {
             self.inner.coordinator_relations(binding)
         }
     }
@@ -6631,12 +6627,12 @@ fn public_replay_outcome_refuses_training_markers_and_empty_prediction_payload()
     replay.validate().unwrap();
     let cohort = PredictCohort::from_relations(
         PredictCohortRole::ExternalTest,
-        SampleRelationSet {
+        Relations::from(SampleRelationSet {
             records: vec![SampleRelation::new(
                 ObservationId::new("observation:test").unwrap(),
                 sample("sample:test"),
             )],
-        },
+        }),
         vec!["protein".into()],
         "c".repeat(64),
         Some("d".repeat(64)),

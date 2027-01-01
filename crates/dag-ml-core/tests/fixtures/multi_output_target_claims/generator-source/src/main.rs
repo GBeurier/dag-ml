@@ -1,4 +1,6 @@
 include!("pattern.rs");
+use crate::SampleRelationSet;
+use crate::Relations;
 use std::path::PathBuf;
 use std::io::Write;
 fn out() -> PathBuf { PathBuf::from(std::env::var("PROBE_OUTPUT").expect("PROBE_OUTPUT")) }
@@ -15,7 +17,7 @@ impl RuntimeDataProvider for Provider {
  fn materialize(&self,r:&DataMaterializationRequest)->Result<HandleRef>{log_event(serde_json::json!({"event":"materialize","request":r}));Ok(self.h(HandleKind::Data))}
  fn make_view(&self,r:&DataViewRequest)->Result<HandleRef>{log_event(serde_json::json!({"event":"make_view","request":r}));Ok(self.h(HandleKind::DataView))}
  fn training_data_identity(&self,b:&DataBinding)->Result<Option<TrainingDataIdentity>>{Ok(self.identities.get(&data_binding_requirement_key(&b.node_id,&b.input_name)).cloned())}
- fn coordinator_relations(&self,_:&DataBinding)->Result<Option<SampleRelationSet>> {Ok(Some(self.relations.clone()))}
+ fn coordinator_relations(&self,_:&DataBinding)->Result<Option<Relations>> {Ok(Some(self.relations.clone()))}
  fn predict_cohort(&self,b:&DataBinding,_:Phase)->Result<Option<PredictCohort>> {Ok(self.cohorts.get(&data_binding_requirement_key(&b.node_id,&b.input_name)).cloned())}
 }
 const RAW:&[u8]=b"synthetic-host-fitted-state-v1";
@@ -126,7 +128,7 @@ fn train(mode:&str)->Result<(Fixture,TrainingOutcome,PortablePredictorPackage)> 
  Ok((f,outcome,package))
 }
 fn replay(f:&Fixture,o:&TrainingOutcome,p:&PortablePredictorPackage,label:&str,selected:Vec<String>,claim:Option<Vec<String>>,bad:bool)->serde_json::Value {
- let rel=SampleRelationSet{records:(11..=14).map(|i|SampleRelation::new(ObservationId::new(format!("observation:{i}")).unwrap(),sample(&format!("sample:{i}")))).collect()};
+ let rel=Relations::from(SampleRelationSet{records:(11..=14).map(|i|SampleRelation::new(ObservationId::new(format!("observation:{i}")).unwrap(),sample(&format!("sample:{i}")))).collect()});
  let x=serde_json::json!({"sample_ids":["sample:11","sample:12","sample:13","sample:14"],"x":[[11.0],[12.0],[13.0],[14.0]]});
  save("host-replay-X.json",&x);
  let xhash=format!("{:x}",Sha256::digest(std::fs::read(out().join("host-replay-X.json")).unwrap()));

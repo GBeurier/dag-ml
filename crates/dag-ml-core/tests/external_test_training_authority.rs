@@ -1,4 +1,6 @@
 //! Owner authority controls over generic replay, initial refit and scheduler admission.
+use dag_ml_core::Relations;
+use dag_ml_core::SampleRelationSet;
 use dag_ml_core::*;
 use std::collections::BTreeMap;
 
@@ -6,13 +8,13 @@ use std::collections::BTreeMap;
 #[allow(dead_code)]
 mod synthetic_host;
 
-fn unrelated() -> SampleRelationSet {
-    SampleRelationSet {
+fn unrelated() -> Relations {
+    Relations::from(SampleRelationSet {
         records: vec![SampleRelation::new(
             ObservationId::new("observation:authority:unrelated").unwrap(),
             SampleId::new("sample:authority:unrelated").unwrap(),
         )],
-    }
+    })
 }
 
 fn wrong_set(envelope: &mut ExternalDataPlanEnvelope, matching_string: bool) {
@@ -72,12 +74,12 @@ fn initial_refit_uses_its_package_training_relations() {
         let mut bad = envelope.clone();
         match mutation {
             0 | 1 => {
-                let relations = SampleRelationSet {
+                let relations = Relations::from(SampleRelationSet {
                     records: vec![SampleRelation::new(
                         ObservationId::new("observation:authority:other").unwrap(),
                         SampleId::new("sample:authority:other").unwrap(),
                     )],
-                };
+                });
                 if mutation == 0 {
                     bad.relation_fingerprint = Some(relations.fingerprint().unwrap());
                 }
@@ -264,7 +266,7 @@ fn real_dmd_initial_package_round_trips_and_replays_with_distinct_domains() {
 #[test]
 fn real_dmd_initial_refit_refuses_provider_records_identity_and_order_before_callbacks() {
     struct Provider {
-        records: SampleRelationSet,
+        records: Relations,
         identity: TrainingDataIdentity,
         ids: Vec<SampleId>,
     }
@@ -278,7 +280,7 @@ fn real_dmd_initial_refit_refuses_provider_records_identity_and_order_before_cal
         fn training_data_identity(&self, _: &DataBinding) -> Result<Option<TrainingDataIdentity>> {
             Ok(Some(self.identity.clone()))
         }
-        fn coordinator_relations(&self, _: &DataBinding) -> Result<Option<SampleRelationSet>> {
+        fn coordinator_relations(&self, _: &DataBinding) -> Result<Option<Relations>> {
             Ok(Some(self.records.clone()))
         }
         fn refit_sample_ids(&self, _: &DataBinding) -> Result<Option<Vec<SampleId>>> {
@@ -545,12 +547,12 @@ mod direct_scheduler_authority {
     fn cohort(role: PredictCohortRole, sample: &str) -> PredictCohort {
         PredictCohort::from_relations(
             role,
-            SampleRelationSet {
+            Relations::from(SampleRelationSet {
                 records: vec![SampleRelation::new(
                     ObservationId::new(format!("observation:{sample}")).unwrap(),
                     SampleId::new(sample).unwrap(),
                 )],
-            },
+            }),
             vec!["y".into()],
             "c".repeat(64),
             (role == PredictCohortRole::ExternalTest).then(|| "d".repeat(64)),
@@ -589,7 +591,7 @@ mod direct_scheduler_authority {
         fn make_view(&self, _: &DataViewRequest) -> Result<HandleRef> {
             self.reached()
         }
-        fn coordinator_relations(&self, _: &DataBinding) -> Result<Option<SampleRelationSet>> {
+        fn coordinator_relations(&self, _: &DataBinding) -> Result<Option<Relations>> {
             self.reached()
         }
         fn predict_cohort(&self, _: &DataBinding, _: Phase) -> Result<Option<PredictCohort>> {

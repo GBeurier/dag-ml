@@ -415,7 +415,7 @@ impl ExperimentalUnits {
         })
     }
 
-    pub(crate) fn validate_relations(&self, relations: &SampleRelationSet) -> Result<()> {
+    pub(crate) fn validate_relations(&self, relations: &Relations) -> Result<()> {
         let key = crate::policy::AggregationGroupingKey::RelationMetadata {
             key: "independent_unit_id".into(),
         };

@@ -141,7 +141,7 @@ fn validate_provider_attestations(
     projection: &TrainingContractProjection,
     request: &TrainingRequest,
     provider: &dyn RuntimeDataProvider,
-    relations: &crate::relation::SampleRelationSet,
+    relations: &crate::relation::Relations,
 ) -> Result<()> {
     relations.validate()?;
     let relation_fingerprint = relations.fingerprint()?;

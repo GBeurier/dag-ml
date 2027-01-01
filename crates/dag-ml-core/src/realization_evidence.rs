@@ -88,7 +88,7 @@ fn identifier(s: &str) -> Result<()> {
 }
 fn hex(s: &str) -> Result<()> {
     require(
-        s.len() % 2 == 0
+        s.len().is_multiple_of(2)
             && s.bytes()
                 .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
         "hex",

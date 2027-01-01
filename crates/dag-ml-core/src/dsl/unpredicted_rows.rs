@@ -6,7 +6,7 @@ use super::finetune::FINETUNE_METADATA_KEY;
 use super::training_request::refuse;
 use super::*;
 use crate::ids::{FoldId, SampleId};
-use crate::relation::{SampleRelation, SampleRelationSet};
+use crate::relation::{Relations, SampleRelation};
 use crate::training::{terminal_learners, TrainingRequest, GROUP_MODELS_METADATA_KEY};
 
 /// Key of the diagnostics of a training outcome with the number of training rows that no fold
@@ -35,7 +35,7 @@ pub(crate) struct UnpredictedRows {
 impl UnpredictedRows {
     /// The groups of the training rows, as the folds of the request separate them. A request
     /// whose group models predict no validation row at all is refused before the fits.
-    pub(crate) fn of(request: &TrainingRequest, relations: &SampleRelationSet) -> Result<Self> {
+    pub(crate) fn of(request: &TrainingRequest, relations: &Relations) -> Result<Self> {
         let split = request.campaign.split_invocation.as_ref();
         let folds = split.and_then(|split| split.fold_set.as_ref());
         let folds = folds.map_or(&[][..], |set| &set.folds);
@@ -169,7 +169,7 @@ fn group_of(
     graph: &GraphSpec,
     model: &str,
     column: &str,
-    relations: &SampleRelationSet,
+    relations: &Relations,
 ) -> (String, BTreeSet<SampleId>) {
     let selector = selector(graph, model).map(|selector| &selector["metadata"][column]);
     let values = match selector {

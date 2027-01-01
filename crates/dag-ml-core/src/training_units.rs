@@ -8,7 +8,7 @@ use crate::policy::{
     AggregationGroupingKey, AggregationMethod, AggregationPolicy, FitInfluencePolicy,
     PredictionLevel,
 };
-use crate::relation::{SampleRelationSet, INDEPENDENT_UNIT_KEY};
+use crate::relation::{Relations, INDEPENDENT_UNIT_KEY};
 use crate::runtime::EXPERIMENTAL_UNIT;
 use crate::training::{PredictionKind, TrainingRequest};
 
@@ -25,7 +25,7 @@ impl TrainingRequest {
     /// `SupportsSampleWeights`. The caller signs the request afterwards.
     pub fn count_units_once(
         &mut self,
-        relations: &SampleRelationSet,
+        relations: &Relations,
         targets: &BTreeMap<SampleId, Vec<Option<f64>>>,
     ) -> Result<()> {
         let invalid = |detail: &str| Err(DagMlError::RuntimeValidation(detail.into()));

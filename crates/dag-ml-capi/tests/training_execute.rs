@@ -10,6 +10,8 @@
 //! refusal, each owning `user_data` is destroyed exactly once, and the returned
 //! result keeps controller/artifact handles alive until it is freed.
 
+use dag_ml_core::Relations;
+use dag_ml_core::SampleRelationSet;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_void;
 use std::slice;
@@ -273,7 +275,7 @@ impl RuntimeController for TrainingController {
 
 struct Fixture {
     request: TrainingRequest,
-    relations: SampleRelationSet,
+    relations: Relations,
     influence: TrainingInfluenceManifest,
     preferred: VariantId,
 }
@@ -328,8 +330,8 @@ fn fixture() -> Fixture {
     }
 }
 
-fn relations() -> SampleRelationSet {
-    SampleRelationSet {
+fn relations() -> Relations {
+    Relations::from(SampleRelationSet {
         records: (1..=4)
             .map(|index| {
                 let mut relation = SampleRelation::new(
@@ -341,13 +343,13 @@ fn relations() -> SampleRelationSet {
                 relation
             })
             .collect(),
-    }
+    })
 }
 
 fn influence_manifest(
     request: &TrainingRequest,
     projection: &TrainingContractProjection,
-    relations: &SampleRelationSet,
+    relations: &Relations,
 ) -> TrainingInfluenceManifest {
     let all = projection
         .plan

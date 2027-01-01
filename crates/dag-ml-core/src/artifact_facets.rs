@@ -2503,7 +2503,7 @@ pub fn facet_calibration_view(
 pub struct FacetCalibrationRequest<'a> {
     pub replay: &'a crate::TrainingReplayOutcome,
     pub binding_id: &'a str,
-    pub relations: &'a crate::SampleRelationSet,
+    pub relations: &'a crate::Relations,
     pub truth: crate::ConformalCalibrationTruth,
     pub coverages: Vec<f64>,
     pub multi_target_policy: crate::ConformalMultiTargetPolicy,

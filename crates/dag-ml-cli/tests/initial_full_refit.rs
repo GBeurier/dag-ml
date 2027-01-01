@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use dag_ml_core::{
-    ExternalDataPlanEnvelope, InitialFullRefitPackage, PredictCohort, PredictCohortRole,
-    SampleRelationSet, EXTERNAL_DATA_PLAN_ENVELOPE_SCHEMA_VERSION_V2,
+    ExternalDataPlanEnvelope, InitialFullRefitPackage, PredictCohort, PredictCohortRole, Relations,
+    EXTERNAL_DATA_PLAN_ENVELOPE_SCHEMA_VERSION_V2,
 };
 use serde_json::json;
 
@@ -113,7 +113,7 @@ fn cli_captures_closed_initial_full_refit_without_cv() {
         package.package_fingerprint
     );
     let mut replay_envelope: ExternalDataPlanEnvelope = serde_json::from_value(envelope).unwrap();
-    let heldout: SampleRelationSet = serde_json::from_value(json!({"records": [
+    let heldout: Relations = serde_json::from_value(json!({"records": [
         {"observation_id": "obs.H001", "sample_id": "sample:holdout:1", "target_id": "target:holdout:1", "group_id": "group:holdout", "origin_sample_id": null, "source_id": "nir", "is_augmented": false},
         {"observation_id": "obs.H002", "sample_id": "sample:holdout:2", "target_id": "target:holdout:2", "group_id": "group:holdout", "origin_sample_id": null, "source_id": "nir", "is_augmented": false}
     ]})).unwrap();

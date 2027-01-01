@@ -5,6 +5,7 @@
 //! runtime, so fold membership, fit scope and selection are checked by value.
 
 use dag_ml_core::generation::template::{OrderedTemplate, TemplateSpec};
+use dag_ml_core::Relations;
 use dag_ml_core::*;
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -212,7 +213,7 @@ impl Lab {
 }
 
 struct Provider {
-    relations: SampleRelationSet,
+    relations: Relations,
     identities: Vec<TrainingDataIdentity>,
 }
 
@@ -244,7 +245,7 @@ impl RuntimeDataProvider for Provider {
             .find(|identity| identity.requirement_key == key)
             .cloned())
     }
-    fn coordinator_relations(&self, _binding: &DataBinding) -> Result<Option<SampleRelationSet>> {
+    fn coordinator_relations(&self, _binding: &DataBinding) -> Result<Option<Relations>> {
         Ok(Some(self.relations.clone()))
     }
 }
@@ -472,7 +473,7 @@ impl RuntimeController for Operator {
             let rows = match params.get("power").and_then(Value::as_u64) {
                 Some(0) => rows,
                 _ if params.get("power") == Some(&json!("random"))
-                    && task.seed.unwrap() % 2 == 0 =>
+                    && task.seed.unwrap().is_multiple_of(2) =>
                 {
                     rows
                 }
@@ -4434,7 +4435,7 @@ fn an_attested_test_cohort_is_predicted_only_after_the_refit() {
     let mut facts = facts();
     let without =
         compile_training_request(&recipe(SWEEP, r#""seed":null"#), &manifests(), &facts).unwrap();
-    let held_out: SampleRelationSet = serde_json::from_value(json!({"records": [
+    let held_out: Relations = serde_json::from_value(json!({"records": [
         {"observation_id": "t0", "sample_id": "t0", "tags": ["partition:test"]}
     ]}))
     .unwrap();
@@ -6039,7 +6040,7 @@ fn a_branch_by_metadata_that_cannot_place_every_row_is_refused() {
     ]});
     let cohort = PredictCohort::from_relations(
         PredictCohortRole::ExternalTest,
-        serde_json::from_value(held_out).unwrap(),
+        serde_json::from_value::<Relations>(held_out).unwrap(),
         vec!["protein".into()],
         "3".repeat(64),
         Some("4".repeat(64)),

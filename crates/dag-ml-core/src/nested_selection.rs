@@ -955,7 +955,7 @@ impl NestedSelectionMetrics for BuiltinNestedSelectionMetrics {
         y_pred: &[f64],
     ) -> Result<f64> {
         let ids = (0..y_true.len())
-            .map(|i| SampleId::new(format!("row:{i:09}")))
+            .map(|i| Ok(SampleId::new(format!("row:{i:09}"))?))
             .collect::<Result<Vec<_>>>()?;
         let node = NodeId::new("model:nested_selection")?;
         let block = PredictionBlock {

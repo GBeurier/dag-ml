@@ -153,7 +153,7 @@ unsafe fn dagml_training_execute_impl(
         Ok(training_request) => training_request,
         Err(status) => return status,
     };
-    let relations = match parse_strict_json_view::<SampleRelationSet>(
+    let relations = match parse_strict_json_view::<Relations>(
         request.relations_json,
         error_out,
         "training relations",

@@ -1761,7 +1761,7 @@ mod tests {
             include_str!("../../dag-ml-core/tests/fixtures/initial_full_refit/package.json");
         validate_initial_full_refit_package_json_impl(package).unwrap();
         let parsed = InitialFullRefitPackage::from_json(package).unwrap();
-        let heldout: dag_ml_core::SampleRelationSet =
+        let heldout: dag_ml_core::Relations =
             serde_json::from_value(serde_json::json!({"records": [{
                 "observation_id": "obs.H001", "sample_id": "sample:heldout:1",
                 "target_id": "target:heldout:1", "group_id": "group:heldout",

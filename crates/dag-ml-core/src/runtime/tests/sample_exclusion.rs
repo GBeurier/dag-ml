@@ -223,9 +223,9 @@ fn cv_augmented_train_predictions_are_fold_declared_and_never_oof() {
         relation.is_augmented = true;
         relation
     };
-    let relations = crate::relation::SampleRelationSet {
+    let relations = Relations::from(crate::relation::SampleRelationSet {
         records: vec![base, make_child(&child), make_child(&other_fold_child)],
-    };
+    });
     validate_cv_augmented_train_prediction_view(&view, &relations).unwrap();
 
     let mut task = fit_influence_validation_task(FitInfluenceTask::default());
@@ -452,7 +452,7 @@ fn fit_influence_row_weights_match_post_exclusion_training_spec() {
 /// Provider resolving one relation set whose `excluded` bit marks `s2`.
 pub(super) struct ExcludedRelationProvider {
     pub(super) owner: ControllerId,
-    pub(super) relations: SampleRelationSet,
+    pub(super) relations: Relations,
 }
 
 impl ExcludedRelationProvider {
@@ -469,7 +469,7 @@ impl ExcludedRelationProvider {
             .collect();
         Self {
             owner: ControllerId::new("controller:data.excluded").unwrap(),
-            relations: SampleRelationSet { records },
+            relations: Relations::from(SampleRelationSet { records }),
         }
     }
 }
@@ -494,7 +494,7 @@ impl RuntimeDataProvider for ExcludedRelationProvider {
     fn coordinator_relations(
         &self,
         _binding: &crate::data::DataBinding,
-    ) -> Result<Option<SampleRelationSet>> {
+    ) -> Result<Option<Relations>> {
         Ok(Some(self.relations.clone()))
     }
 }
@@ -638,7 +638,7 @@ fn fold_local_mode_does_not_relax_non_fold_train_fit_reads() {
 /// host) and an inference cohort that asks to PREDICT `s2`.
 struct TargetMissingRelationProvider {
     owner: ControllerId,
-    relations: SampleRelationSet,
+    relations: Relations,
     cohort: PredictCohort,
 }
 
@@ -654,12 +654,12 @@ impl TargetMissingRelationProvider {
             .collect();
         let cohort = PredictCohort::from_relations(
             PredictCohortRole::Inference,
-            SampleRelationSet {
+            Relations::from(SampleRelationSet {
                 records: vec![SampleRelation::new(
                     ObservationId::new("obs.s2").unwrap(),
                     SampleId::new("s2").unwrap(),
                 )],
-            },
+            }),
             vec!["y".into()],
             "d".repeat(64),
             None,
@@ -667,7 +667,7 @@ impl TargetMissingRelationProvider {
         .unwrap();
         Self {
             owner: ControllerId::new("controller:data.target_missing").unwrap(),
-            relations: SampleRelationSet { records },
+            relations: Relations::from(SampleRelationSet { records }),
             cohort,
         }
     }
@@ -693,7 +693,7 @@ impl RuntimeDataProvider for TargetMissingRelationProvider {
     fn coordinator_relations(
         &self,
         _binding: &crate::data::DataBinding,
-    ) -> Result<Option<SampleRelationSet>> {
+    ) -> Result<Option<Relations>> {
         Ok(Some(self.relations.clone()))
     }
 
@@ -888,10 +888,12 @@ fn target_missing_samples_never_train_validate_or_score_but_stay_predictable() {
     );
     let provider = TargetMissingRelationProvider::new();
     // The relation authority still lists `s2`; the fold set declares it outside CV.
-    provider
-        .relations
-        .validate_against_fold_set(plan.fold_set.as_ref().unwrap(), &Default::default())
-        .unwrap();
+    crate::admit_fold_set(
+        plan.fold_set.as_ref().unwrap(),
+        Some(&provider.relations),
+        &[],
+    )
+    .unwrap();
 
     // FIT_CV: never trained, never validated, never scored.
     let observed = Arc::new(Mutex::new(Vec::new()));
@@ -1081,13 +1083,13 @@ fn target_missing_rows_in_a_controller_result_are_refused() {
         record.group_id = Some(GroupId::new(group).unwrap());
         record
     };
-    let relations = SampleRelationSet {
+    let relations = Relations::from(SampleRelationSet {
         records: vec![
             grouped("s2", "g.missing"),
             grouped("s1", "g.mixed"),
             grouped("s2", "g.mixed"),
         ],
-    };
+    });
     let group_block = |group: &str| crate::aggregation::AggregatedPredictionBlock {
         prediction_id: None,
         producer_node: NodeId::new("model:pls").unwrap(),
@@ -1129,9 +1131,9 @@ fn target_missing_rows_in_a_controller_result_are_refused() {
             .insert("independent_unit_id".into(), json!(unit));
         record
     };
-    let collided = SampleRelationSet {
+    let collided = Relations::from(SampleRelationSet {
         records: vec![with_unit("s2", "g.other", "G"), grouped("s1", "G")],
-    };
+    });
     result.aggregated_predictions = vec![group_block("G")];
     assert!(matches!(
         result.validate_target_missing(declared, Some(&collided), Some(&statistical_key)),
@@ -1141,9 +1143,9 @@ fn target_missing_rows_in_a_controller_result_are_refused() {
     result
         .validate_target_missing(declared, Some(&collided), None)
         .unwrap();
-    let collided = SampleRelationSet {
+    let collided = Relations::from(SampleRelationSet {
         records: vec![grouped("s2", "G"), with_unit("s1", "g.other", "G")],
-    };
+    });
     assert!(matches!(
         result.validate_target_missing(declared, Some(&collided), None),
         Err(DagMlError::TargetMissing(_))
@@ -1317,9 +1319,9 @@ fn exclusion_is_sample_local_across_relation_rows() {
         ObservationId::new("obs.s1.base").unwrap(),
         SampleId::new("s1").unwrap(),
     );
-    let relations = SampleRelationSet {
+    let relations = Relations::from(SampleRelationSet {
         records: vec![base, rep, kept],
-    };
+    });
     let excluded = relations.excluded_sample_ids();
     assert!(
         excluded.contains(&SampleId::new("s2").unwrap()),
