@@ -131,6 +131,13 @@ impl Observer {
         self.check()
     }
 
+    /// Whether `error` comes from a stop of the run by its host, and not from the work itself:
+    /// a host can also interrupt the operator that computes.
+    pub(crate) fn stopped(error: &DagMlError) -> bool {
+        matches!(error, DagMlError::RunStopped(_))
+            || Self::current().is_some_and(|observer| (observer.listener.stop)())
+    }
+
     pub(crate) fn check(&self) -> Result<()> {
         if !(self.listener.stop)() {
             return Ok(());

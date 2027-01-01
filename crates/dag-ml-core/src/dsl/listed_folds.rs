@@ -47,6 +47,57 @@ impl DslListedFolds {
         Ok(Some(Self(folds.collect())))
     }
 
+    /// The folds that name their samples: the numbers of `folds` are places in `samples`. A name
+    /// stands for all training rows of its sample. A few unknown names stay out, as in
+    /// [`Self::keep_known_rows`], and the second answer is a warning.
+    pub fn of_samples(
+        folds: &[(Vec<i64>, Vec<i64>)],
+        samples: &[String],
+        rows: &DslDatasetRows<'_>,
+    ) -> std::result::Result<(Self, Option<String>), String> {
+        let mut named = BTreeMap::<&str, BTreeSet<i64>>::new();
+        for (row, id) in training_rows(rows) {
+            let place = row as usize;
+            if rows.copies.get(place).copied().unwrap_or_default() {
+                continue;
+            }
+            let sample = rows.samples.get(place).copied().flatten();
+            for name in [Some(id), sample].into_iter().flatten() {
+                named.entry(name).or_default().insert(row);
+            }
+        }
+        let unknown = samples
+            .iter()
+            .filter(|name| !named.contains_key(name.as_str()));
+        let unknown = unknown.map(String::as_str).collect::<Vec<_>>();
+        let mut warning = None;
+        if !unknown.is_empty() {
+            let more = if unknown.len() > 5 { ", ..." } else { "" };
+            let text = format!(
+                "the folds of the recipe name {} of {} samples that are not training samples of the dataset: {}{more}",
+                unknown.len(),
+                samples.len(),
+                unknown[..unknown.len().min(5)].join(", ")
+            );
+            if unknown.len() * 10 > samples.len() {
+                return Err(format!(
+                    "{text}. To give the numbers of the rows, counted from 0, name the column `index`"
+                ));
+            }
+            warning = Some(format!("{text}. The run leaves them out"));
+        }
+        let side = |places: &[i64]| {
+            let names = places
+                .iter()
+                .filter_map(|place| samples.get(usize::try_from(*place).ok()?));
+            let found = names.filter_map(|name| named.get(name.as_str()));
+            let found = found.flatten().copied().collect::<BTreeSet<_>>();
+            found.into_iter().collect::<Vec<_>>()
+        };
+        let folds = folds.iter().map(|(train, held)| (side(train), side(held)));
+        Ok((Self(folds.collect()), warning))
+    }
+
     /// Leave out a few numbers that are no training row, as those of samples that were removed
     /// since the folds were written: at most one in ten of the numbers. More are refused, because
     /// these folds are then those of other data. The answer is a warning.
@@ -143,6 +194,29 @@ mod tests {
         assert_eq!(DslListedFolds::of_step(&file).unwrap(), None);
         let wrong = json!({"split": {"folds": [{"train": [0]}]}});
         assert!(DslListedFolds::of_step(&wrong).is_err());
+    }
+
+    #[test]
+    fn a_name_of_a_sample_gives_all_its_scans_wherever_they_are() {
+        let mut rows = rows();
+        // `a` and `c` are two scans of the sample `s`, and `l` is a test row.
+        rows.samples = rows.ids.iter().copied().map(Some).collect();
+        (rows.samples[0], rows.samples[2]) = (Some("s"), Some("s"));
+        let names = ["k", "s", "b"].map(String::from);
+        let folds = [(vec![0, 2], vec![1]), (vec![1], vec![2, 0])];
+        let (found, warning) = DslListedFolds::of_samples(&folds, &names, &rows).unwrap();
+        assert_eq!(
+            found.0,
+            [(vec![1, 10], vec![0, 2]), (vec![0, 2], vec![1, 10])]
+        );
+        assert_eq!(warning, None);
+        let numbers = ["0", "1", "l"].map(String::from);
+        let refused = DslListedFolds::of_samples(&folds, &numbers, &rows).unwrap_err();
+        assert!(
+            refused.contains("name 3 of 3 samples") && refused.contains("0, 1, l"),
+            "{refused}"
+        );
+        assert!(refused.contains("name the column `index`"), "{refused}");
     }
 
     #[test]

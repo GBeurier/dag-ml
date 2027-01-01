@@ -453,7 +453,8 @@ static NEXT_PY_INTERRUPT: std::sync::atomic::AtomicU64 = std::sync::atomic::Atom
 const PY_INTERRUPT_PREFIX: &str = "python interrupt token=";
 
 pub(crate) fn take_python_interrupt(error: &CoreDagMlError) -> Option<PyErr> {
-    let CoreDagMlError::RuntimeValidation(detail) = error else {
+    let (CoreDagMlError::RunStopped(detail) | CoreDagMlError::RuntimeValidation(detail)) = error
+    else {
         return None;
     };
     let token = detail
@@ -500,9 +501,7 @@ fn core_error_from_py(err: PyErr) -> CoreDagMlError {
                 .lock()
                 .expect("Python interrupt registry")
                 .insert(token, err);
-            return CoreDagMlError::RuntimeValidation(format!(
-                "{PY_INTERRUPT_PREFIX}{token} {detail}"
-            ));
+            return CoreDagMlError::RunStopped(format!("{PY_INTERRUPT_PREFIX}{token} {detail}"));
         }
         let message = format!("python callback raised {name}: {detail}");
         let Some(text) = failure else {
@@ -1352,7 +1351,7 @@ impl dag_ml_core::HostHpoProposalSource for PyHostHpoProposals {
                     .and_then(|registry| registry.lock().ok())
                     .is_some_and(|registry| registry.contains_key(&token))
             }) {
-                return Err(CoreDagMlError::RuntimeValidation(detail.to_owned()));
+                return Err(CoreDagMlError::RunStopped(detail.to_owned()));
             }
         }
         call_py_bridge(

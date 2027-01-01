@@ -594,7 +594,7 @@ impl<'a> StackLowering<'a> {
     }
 }
 
-fn holds_model(step: &PipelineDslStep) -> bool {
+pub(super) fn holds_model(step: &PipelineDslStep) -> bool {
     match step {
         PipelineDslStep::Model(_) | PipelineDslStep::MergeModel(_) => true,
         PipelineDslStep::Sequential(step) => step.steps.iter().any(holds_model),

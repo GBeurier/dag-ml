@@ -412,6 +412,8 @@ impl SequentialScheduler {
             );
             let evaluated = match evaluated {
                 Ok(result) => result,
+                // The trial has no result: a resumed search evaluates it again.
+                Err(error) if Observer::stopped(&error) => return Err(error),
                 Err(error) => {
                     let error = proposals.stage_failure(
                         trial_index,
@@ -981,11 +983,18 @@ impl SequentialScheduler {
             let mut first_error = None;
             let mut cancel_requested = false;
             for trial_index in next - count as u32..next {
-                let evaluated = completed.remove(&trial_index).unwrap_or_else(|| {
+                let mut evaluated = completed.remove(&trial_index).unwrap_or_else(|| {
                     Err(DagMlError::RuntimeValidation(
                         "host HPO candidate worker returned no result".into(),
                     ))
                 });
+                if let Err(error) = evaluated {
+                    if Observer::stopped(&error) {
+                        // As in the sequential search: this trial and the next ones run again.
+                        return Err(error);
+                    }
+                    evaluated = Err(error);
+                }
                 let evaluated = pruned_by_operator(
                     evaluated,
                     plan,

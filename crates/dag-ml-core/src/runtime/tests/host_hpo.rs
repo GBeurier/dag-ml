@@ -2065,6 +2065,38 @@ fn host_hpo_goes_on_after_a_trial_whose_operator_failed() {
     }
 }
 
+/// A host stops the run in the second trial: by its stop function, or by the error of the operator
+/// that it interrupts. This trial has no result, so the same search evaluates it again.
+#[test]
+fn host_hpo_keeps_no_trial_that_its_host_stopped() {
+    let run = |failing, error, workers, stop: bool| {
+        let listener = RunListener {
+            on_task: Arc::new(|_| {}),
+            stop: Arc::new(move || stop),
+        };
+        observe_tasks(listener, || {
+            search_with_failing_operators(failing, error, workers, true)
+        })
+    };
+    for workers in [1, 2] {
+        let (stopped, proposals, progress) = run(&[1], DagMlError::RunStopped, workers, false);
+        assert_eq!(stopped.unwrap_err().code(), "run_stopped");
+        assert!(proposals.failed.is_empty(), "{workers}");
+        let (checkpoint, _) = progress.checkpoints.last().unwrap();
+        assert_eq!(checkpoint.trials.len(), 1, "{workers}");
+        assert!(matches!(
+            &checkpoint.trials[0],
+            HostHpoTerminalTrial::Complete { .. }
+        ));
+        // The operator itself was interrupted, and the host says that it asked for it.
+        let (stopped, proposals, progress) = run(&[0], failed_operator, workers, true);
+        assert!(stopped.is_err());
+        assert!(proposals.failed.is_empty(), "{workers}");
+        let mut saved = progress.checkpoints.iter();
+        assert!(saved.all(|(checkpoint, _)| checkpoint.trials.is_empty()));
+    }
+}
+
 /// An operator that ends its trial prunes it: no score, and no failure for the optimiser.
 #[test]
 fn host_hpo_prunes_the_trial_that_its_operator_ends() {

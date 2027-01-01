@@ -3627,6 +3627,27 @@ fn each_final_model_has_its_scores_and_its_rank() {
             assert!(error.contains(&message), "{error}");
         }
     }
+    // A branch that leads nowhere, as a misspelled option of `branch` does: the recipe would
+    // train one model for all the sites.
+    for (branch, dead) in [
+        (
+            json!({"by_metadatta": "site", "steps": [first]}),
+            "by_metadatta",
+        ),
+        (
+            json!({"scaled": ["toy:scale"], "fitted": [first]}),
+            "scaled",
+        ),
+    ] {
+        let dsl = json!([{"branch": branch}]).to_string();
+        let error = compile_sites(&dsl, &facts()).unwrap_err().to_string();
+        assert!(
+            error.contains(&format!(
+                "{dead}` key `branch`: this branch leads to no model"
+            )),
+            "{error}"
+        );
+    }
 }
 
 #[test]
