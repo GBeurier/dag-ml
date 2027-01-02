@@ -1849,6 +1849,7 @@ pub fn execute_loaded_predictor_replay(
         input.predictor,
         input.controllers,
         input.request.phase,
+        &[],
         &input.run_id,
     )?;
     let batch = PredictorBatch {
@@ -1856,6 +1857,7 @@ pub fn execute_loaded_predictor_replay(
         run_id: input.run_id,
         data_provider: input.data_provider,
         data_envelopes: input.data_envelopes,
+        fold: None,
     };
     let outcome = predictor.replay(&batch, input.outcome_id, input.warnings, input.diagnostics);
     finish_replay(outcome, predictor.close())
@@ -3257,8 +3259,8 @@ mod replay_identity_tests {
             assert_eq!(
                 actual,
                 (
-                    cohort.relation_fingerprint,
-                    cohort.data_content_fingerprint,
+                    cohort.relation_fingerprint.clone(),
+                    cohort.data_content_fingerprint.clone(),
                     target
                 )
             );

@@ -88,6 +88,7 @@ pub fn score_regression_prediction_block_with_profile(
         mask: None,
         predicted: predictions.values.values(),
         width: 1,
+        classes: None,
         class_labels: None,
         probabilities: &[],
         scales: None,

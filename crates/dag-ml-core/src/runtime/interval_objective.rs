@@ -123,7 +123,8 @@ impl HostHpoSearchRequest {
         };
         let mut kinds = TrainingScoreKinds::default().selecting(&criterion);
         if !intervals {
-            kinds.measure_scales(plan, provider)?;
+            let producer = self.target_for_plan(plan).unwrap_or(&self.target_node);
+            kinds.measure_targets(plan, provider, producer)?;
         }
         Ok((criterion, kinds))
     }

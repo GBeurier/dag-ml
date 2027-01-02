@@ -146,7 +146,7 @@ pub(crate) use generation::*;
 pub(crate) use missing_values::*;
 pub use refit_params::refit_params;
 pub(crate) use refit_params::*;
-pub(crate) use training_request::refuse;
+pub(crate) use training_request::{id_without_data, refuse};
 pub(crate) use unpredicted_rows::UnpredictedRows;
 pub use unpredicted_rows::UNPREDICTED_ROWS;
 

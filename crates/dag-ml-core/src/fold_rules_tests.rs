@@ -67,6 +67,23 @@ fn the_folds_are_those_of_scikit_learn() {
 }
 
 #[test]
+fn only_a_repeated_cross_validation_numbers_its_repetitions() {
+    let (samples, relations) = rows(4, &Value::Null);
+    let numbers = |rule: Value| {
+        let classes = json!({"s0": "a", "s1": "a", "s2": "b", "s3": "b"});
+        let folds = folds_of(&params(rule), &samples, &relations, Some(&classes)).unwrap();
+        Vec::from_iter(folds.iter().map(|fold| fold.repetition))
+    };
+    for kind in ["kfold", "stratified_kfold"] {
+        let rule = json!({"kind": kind, "n_splits": 2, "n_repeats": 3});
+        assert_eq!(numbers(rule), [0, 0, 1, 1, 2, 2]);
+        assert_eq!(numbers(json!({"kind": kind, "n_splits": 2})), [0, 0]);
+    }
+    let draws = json!({"kind": "shuffle_split", "n_splits": 4, "test_size": 0.5});
+    assert_eq!(numbers(draws), [0; 4]);
+}
+
+#[test]
 fn a_refusal_names_what_to_change() {
     let none = Value::Null;
     for (rule, count, groups, expected) in [

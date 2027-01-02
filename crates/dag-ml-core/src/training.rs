@@ -338,8 +338,9 @@ impl TrainingResourceLimits {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CvArtifactRetention {
+    /// The fitted models of the folds only give their predictions.
     Discard,
-    MetadataOnly,
+    /// The predictor also has the fitted models of each fold, for every step.
     Retain,
 }
 
@@ -2352,7 +2353,8 @@ impl PortablePredictorPackage {
     /// trials of the searches and the samples of the calibration are not in it.
     ///
     /// Its own fingerprints, and those of its plan, its bundle and its calibration, are the ones
-    /// of this content. `training_outcome` still names the run that made it.
+    /// of this content. The digests of its data are those of no row. `training_outcome` still names
+    /// the run that made it.
     pub fn without_samples(&self, host: HostRecord<'_>) -> Result<Self> {
         if self.training_influence.is_none() {
             return Ok(self.clone());
@@ -2365,25 +2367,68 @@ impl PortablePredictorPackage {
         package.template = PredictorTemplate::of_plan(&package.effective_plan)?;
         package.training_influence = None;
         package.conformal_calibration_replay = None;
+        crate::without_samples::leave_out_content(&mut package.data_identities)?;
+        let outcome = &mut package.training_outcome;
+        outcome.training_influence_fingerprint = crate::without_samples::digest_of_no_rows()?;
+        outcome.data_identities_fingerprint = signature(
+            &package.data_identities,
+            &[],
+            "portable predictor data identities",
+        )?;
         if let Some(calibration) = package.conformal_calibration.take() {
-            let calibration = calibration.without_samples()?;
+            let identities = &outcome.data_identities_fingerprint;
+            let calibration = calibration.without_samples(identities)?;
             package.execution_bundle.conformal_calibration = Some(calibration.reference()?);
             package.conformal_calibration = Some(calibration);
         }
-        let outcome = &mut package.training_outcome;
+        package.sign()?;
+        Ok(package)
+    }
+
+    /// This package without the models of the folds that
+    /// [`CvArtifactRetention::Retain`] kept. Those that a stack reads for new rows stay.
+    pub fn without_fold_models(&self) -> Result<Self> {
+        if self.execution_bundle.all_fold_models()?.is_none() {
+            return Ok(self.clone());
+        }
+        if !self.execution_bundle.has_final_model() {
+            return contract_error(
+                "the predictor has no final model, only the models of its folds".to_string(),
+            );
+        }
+        let mut package = self.clone();
+        package
+            .execution_bundle
+            .leave_out_fold_models(&package.effective_plan)?;
+        let states = &package.execution_bundle.refit_artifacts;
+        let states = states.iter().map(|state| &state.artifact.id);
+        let states = states.collect::<BTreeSet<_>>();
+        package
+            .artifact_bindings
+            .retain(|binding| states.contains(&binding.artifact_id));
+        crate::without_samples::leave_out_unread_folds(
+            &mut package.effective_plan,
+            &mut package.execution_bundle,
+        )?;
+        package.sign()?;
+        Ok(package)
+    }
+
+    /// Sign the changed plan and bundle of a package. `training_outcome` still names the run.
+    fn sign(&mut self) -> Result<()> {
+        let outcome = &mut self.training_outcome;
         outcome.effective_plan_fingerprint = signature(
-            &package.effective_plan,
+            &self.effective_plan,
             &[],
             "portable predictor effective plan",
         )?;
         outcome.execution_bundle_fingerprint = signature(
-            &package.execution_bundle,
+            &self.execution_bundle,
             &[],
             "portable predictor execution bundle",
         )?;
-        package.package_fingerprint = package.compute_fingerprint()?;
-        package.validate_content(None)?;
-        Ok(package)
+        self.package_fingerprint = self.compute_fingerprint()?;
+        self.validate_content(None)
     }
 
     /// This package with the answer of `node_id`, a model whose predictions another model of
@@ -2736,9 +2781,8 @@ impl PortablePredictorPackage {
                     binding.node_id, binding.port_name
                 ));
             }
-            if binding.prediction_source == PredictionSource::FinalRefit
-                && self.execution_bundle.refit_artifacts.is_empty()
-            {
+            let refitted = binding.prediction_source == PredictionSource::FinalRefit;
+            if refitted && !self.execution_bundle.has_final_model() {
                 return contract_error(
                     "final_refit output binding requires refit artifacts".to_string(),
                 );
@@ -4326,7 +4370,7 @@ mod tests {
                     wall_time_ms: Some(10_000),
                 },
                 artifacts: TrainingArtifactOptions {
-                    cv_artifacts: CvArtifactRetention::MetadataOnly,
+                    cv_artifacts: CvArtifactRetention::Discard,
                     prediction_caches: PredictionCacheRetention::Retain,
                     fitted_artifacts: FittedArtifactMode::AllowHostSidecar,
                 },

@@ -451,10 +451,10 @@
       "wall_time_ms": 10000
     },
     "artifacts": {
-      "cv_artifacts": "metadata_only",
+      "cv_artifacts": "discard",
       "prediction_caches": "retain",
       "fitted_artifacts": "allow_host_sidecar"
     }
   },
-  "request_fingerprint": "055de59e434b344e1dbc98fb868c06a7f35b6626639146aa316661b81649c3a8"
+  "request_fingerprint": "e77e291df9f8f28d589eccd405b4f7cf9123cb7cf10104b0aa12b24b7f8f23d3"
 }

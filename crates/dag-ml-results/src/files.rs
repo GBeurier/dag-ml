@@ -69,6 +69,9 @@ pub struct Parts {
     /// The rows of each fold. The names of the folds are always there.
     pub folds: bool,
     pub searches: bool,
+    /// The digest of the whole dataset. Who has the dataset without one value finds this value
+    /// with it.
+    pub identity: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,6 +100,7 @@ impl Parts {
             predictors: Predictors::All,
             folds: true,
             searches: true,
+            identity: true,
         }
     }
 
@@ -109,6 +113,7 @@ impl Parts {
             predictors: Predictors::All,
             folds: false,
             searches: false,
+            identity: false,
         }
     }
 
@@ -141,6 +146,7 @@ pub enum Part {
     Predictions,
     Folds,
     Searches,
+    Identity,
     /// Warnings, notices and errors: they can name samples and give measured values.
     Messages,
 }
@@ -153,6 +159,7 @@ impl Part {
             Self::Predictions => "predictions",
             Self::Folds => "folds",
             Self::Searches => "searches",
+            Self::Identity => "identity",
             Self::Messages => "messages",
         }
     }
@@ -409,6 +416,7 @@ impl<'a> Writing<'a> {
             (Part::Predictions, predictions),
             (Part::Folds, parts.folds || store.folds.is_empty()),
             (Part::Searches, parts.searches || store.searches.is_empty()),
+            (Part::Identity, parts.identity),
             (Part::Messages, complete),
         ]
         .into_iter()
@@ -470,10 +478,11 @@ impl<'a> Writing<'a> {
         let mut run = Cow::Borrowed(&store.run);
         let mut selection = store.selection.as_ref().map(Cow::Borrowed);
         let mut failures = Cow::Borrowed(&store.failures[..]);
+        if self.without(Part::Identity) {
+            run.to_mut().dataset_id.clear();
+        }
         if self.without(Part::Messages) {
             let run = run.to_mut();
-            // A fingerprint of names and values confirms a guess of them.
-            run.dataset_id.clear();
             run.warnings.clear();
             run.notices.clear();
             run.extra.clear();
@@ -585,6 +594,7 @@ impl<'a> Writing<'a> {
         let params = |f: &Fit| json_unless(f.params.is_empty(), &f.params);
         sheet.text("params", fits.iter().map(params));
         sheet.integers("n_learned", fits.iter().map(|f| Some(f.n_learned.into())));
+        sheet.integers("n_excluded", fits.iter().map(|f| Some(f.n_excluded.into())));
         sheet.integers(
             "n_features",
             fits.iter().map(|f| f.n_features.map(i64::from)),
@@ -636,13 +646,29 @@ impl<'a> Writing<'a> {
             scores.iter().map(|s| s.value.as_ref().ok().copied()),
         );
         sheet.integers("count", scores.iter().map(|s| Some(s.count.into())));
-        // The reasons of this library are fixed texts. A function of the user can say anything.
+        // The reasons of this library are fixed texts that can repeat the message of a fit. A
+        // function of the user can say anything.
+        let hidden = self.without(Part::Messages);
+        let messages = self.store.fits.iter().filter_map(|fit| match &fit.state {
+            FitState::Failed(text) | FitState::Skipped(text) => Some(text.as_str()),
+            FitState::Completed => None,
+        });
+        let messages = messages.filter(|text| hidden && !text.is_empty());
+        let messages = messages.collect::<BTreeSet<_>>();
         let reasons = scores.iter().map(|s| match (&s.value, &s.metric) {
             (Ok(_), _) => None,
-            (Err(reason), Metric::Native(_)) => Some(reason.0.as_str()),
-            (Err(reason), Metric::Custom(_)) => Some(self.message(&reason.0)),
+            (Err(reason), Metric::Native(_)) => {
+                let told = messages.iter().filter(|text| reason.0.contains(**text));
+                // One message can be a part of another one.
+                Some(match told.max_by_key(|text| text.len()) {
+                    Some(text) => Cow::Owned(reason.0.replace(*text, HIDDEN_TEXT)),
+                    None => Cow::Borrowed(reason.0.as_str()),
+                })
+            }
+            (Err(reason), Metric::Custom(_)) => Some(Cow::Borrowed(self.message(&reason.0))),
         });
-        sheet.text("reason", reasons);
+        let reasons = reasons.collect::<Vec<_>>();
+        sheet.text("reason", reasons.iter().map(Option::as_deref));
         sheet.bytes(SCORES, &[])
     }
 
@@ -1548,6 +1574,7 @@ fn read_fits(lines: &Lines, known: &HashMap<&str, u32>, names: &FoldNames) -> Re
     let states = lines.words("state", &STATES)?;
     let mut params = lines.json("params")?.into_iter();
     let learned = lines.all("n_learned", lines.counts("n_learned")?)?;
+    let excluded = lines.all("n_excluded", lines.counts("n_excluded")?)?;
     let features = lines.counts("n_features")?;
     let seconds = lines.maybe_numbers("seconds")?;
     let weights_test = lines.maybe_numbers("weight_test")?;
@@ -1561,6 +1588,7 @@ fn read_fits(lines: &Lines, known: &HashMap<&str, u32>, names: &FoldNames) -> Re
             fold: folds[line],
             params: params.next().unwrap_or_default(),
             n_learned: learned[line],
+            n_excluded: excluded[line],
             n_features: features[line],
             seconds: seconds[line],
             weight_test: weights_test[line],
@@ -2150,6 +2178,7 @@ mod tests {
                     fold: Some(0),
                     params: record(json!({"n_components": 3})),
                     n_learned: 2,
+                    n_excluded: 1,
                     n_features: Some(100),
                     seconds: Some(0.25),
                     weight_test: Some(0.5),
@@ -2435,6 +2464,7 @@ mod tests {
             Part::Predictions,
             Part::Folds,
             Part::Searches,
+            Part::Identity,
             Part::Messages,
         ] {
             let error = opened.need(part).unwrap_err();

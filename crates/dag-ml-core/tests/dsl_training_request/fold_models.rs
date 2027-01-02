@@ -55,3 +55,95 @@ fn a_rule_is_refused_when_nothing_reads_it() {
     let text = refused(r#"{"features": "all", "test_aggregation": "mean"}"#);
     assert!(text.contains("test_aggregation"), "{text}");
 }
+
+fn keep_all(mut request: TrainingRequest) -> TrainingRequest {
+    request.options.artifacts.cv_artifacts = CvArtifactRetention::Retain;
+    request
+}
+
+fn package(run: &TrainingOutcome) -> PortablePredictorPackage {
+    let (mode, load) = (
+        FittedArtifactMode::AllowHostSidecar,
+        ArtifactLoadMode::HostSidecar,
+    );
+    run.to_portable_predictor_package("package:dsl", mode, load)
+        .unwrap()
+}
+
+#[test]
+fn a_run_keeps_the_fold_models_of_every_step() {
+    let folds = alternating().len();
+    for recipe in [SWEEP, STACK] {
+        for workers in [1, 2] {
+            let request = keep_all(compile(recipe).unwrap());
+            let request = match workers {
+                1 => request,
+                _ => with_workers(request, workers),
+            };
+            let run = train(request, &facts());
+            let states = &run.outcome.execution_bundle.refit_artifacts;
+            let refitted = states.iter().filter(|state| state.fold_id.is_none());
+            let refitted = refitted.map(|state| (state.node_id.to_string(), folds));
+            assert_eq!(kept(&run), refitted.collect(), "{recipe}");
+            assert!(run.outcome.replayable_phases.contains(&Phase::Predict));
+        }
+    }
+}
+
+#[test]
+fn the_model_without_its_folds_is_that_of_an_ordinary_run() {
+    let rule = stack(r#"{"predictions": "all", "test_aggregation": "best_fold"}"#);
+    for recipe in [SWEEP, STACK, rule.as_str()] {
+        let ordinary = package(&train(compile(recipe).unwrap(), &facts()).outcome);
+        let run = train(keep_all(compile(recipe).unwrap()), &facts());
+        let complete = package(&run.outcome);
+        let alone = complete.without_fold_models().unwrap();
+        alone.validate().unwrap();
+        assert_eq!(alone.execution_bundle, ordinary.execution_bundle);
+        assert_eq!(alone.artifact_bindings, ordinary.artifact_bindings);
+        // The same order as in a file: first without the samples, then without the folds.
+        let of_file = |package: &PortablePredictorPackage| {
+            package.without_samples(HostRecord::default()).unwrap()
+        };
+        let complete = of_file(&complete);
+        let folds = complete.effective_plan.fold_set.as_ref().unwrap();
+        assert!(folds.sample_ids.is_empty() && !folds.folds.is_empty());
+        let (alone, ordinary) = (complete.without_fold_models().unwrap(), of_file(&ordinary));
+        assert_eq!(alone.execution_bundle, ordinary.execution_bundle);
+        assert_eq!(alone.effective_plan, ordinary.effective_plan);
+    }
+}
+
+#[test]
+fn the_models_of_the_folds_predict_without_a_refit() {
+    for recipe in [SWEEP, STACK] {
+        let mut request = keep_all(compile(recipe).unwrap());
+        request.options.refit = false;
+        request.options.refit_strategy = None;
+        let run = train(request, &facts());
+        let states = &run.outcome.execution_bundle.refit_artifacts;
+        assert!(states.iter().all(|state| state.fold_id.is_some()));
+        assert!(kept(&run).values().all(|own| *own == alternating().len()));
+        assert!(run.outcome.replayable_phases.contains(&Phase::Predict));
+        let package = package(&run.outcome);
+        package.without_samples(HostRecord::default()).unwrap();
+        let text = package.without_fold_models().unwrap_err().to_string();
+        assert!(text.contains("no final model"), "{text}");
+    }
+}
+
+#[test]
+fn each_refitted_pipeline_has_its_fold_models() {
+    let request = keep_all(compile(SWEEP).unwrap());
+    let (best, others) =
+        try_train_ranks(request, &facts(), &[], None, &[RefitCriterion::best(2)]).unwrap();
+    assert_eq!(others.len(), 1);
+    for outcome in others.iter().map(|one| &one.outcome).chain([&best.outcome]) {
+        let states = &outcome.execution_bundle.refit_artifacts;
+        let by_fold = states
+            .iter()
+            .filter(|state| state.fold_id.is_some())
+            .count();
+        assert_eq!(by_fold, alternating().len() * (states.len() - by_fold));
+    }
+}

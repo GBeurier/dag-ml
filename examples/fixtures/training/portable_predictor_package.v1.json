@@ -592,11 +592,11 @@
     },
     "template_fingerprint": "0d3b9acfb46ea07459115b23ded9205ff3fcbd9afdbcae9b8a360dc1569bb166"
   },
-  "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+  "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
   "training_outcome": {
     "outcome_id": "training:estimator.refit",
-    "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-    "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+    "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+    "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
     "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
     "execution_bundle_id": "bundle:estimator.contract",
     "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -2057,5 +2057,5 @@
       "load_mode": "host_sidecar"
     }
   ],
-  "package_fingerprint": "4e5e3a35b6a8d0e6d4ef1448b44abc83623caba5d01e008e20dc36613b84f819"
+  "package_fingerprint": "ca35ddf299486648e8c1ceb063fb4f3c90a7d48dc949a99c3a096e34166545b9"
 }

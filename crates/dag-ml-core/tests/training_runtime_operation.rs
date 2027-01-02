@@ -3102,6 +3102,18 @@ fn without_samples(
         }
     }
     assert!(alone.influences().is_none());
+    // Nor the digests of their values, with which a guess of one of them could be checked.
+    for one in &package.data_identities {
+        let digests = [
+            &one.data_content_fingerprint,
+            &one.target_content_fingerprint,
+            &one.relation_fingerprint,
+            &one.identity_fingerprint,
+        ];
+        for digest in digests {
+            assert!(!text.contains(digest.as_str()), "{digest}");
+        }
+    }
     assert_eq!(
         alone.training_outcome.outcome_fingerprint,
         source.outcome_fingerprint
@@ -4953,9 +4965,6 @@ fn unsupported_options_are_never_silently_ignored() {
     });
     assert_preflight_rejected(fixture(true, false), |request| {
         request.options.resources.cpu_threads = 2
-    });
-    assert_preflight_rejected(fixture(true, false), |request| {
-        request.options.artifacts.cv_artifacts = CvArtifactRetention::MetadataOnly
     });
     assert_preflight_rejected(fixture(true, false), |request| {
         request.options.refit_strategy = Some(RefitStrategy::RefitEnsemble)
@@ -6880,6 +6889,7 @@ impl RuntimeController for GroupHoldoutSplitter {
             folds: vec![SplitFoldIndices {
                 train: vec![3, 2],
                 validation: vec![0, 1],
+                repetition: 0,
             }],
         })
     }

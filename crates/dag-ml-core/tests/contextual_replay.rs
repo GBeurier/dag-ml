@@ -28,13 +28,13 @@ fn envelopes(selected: bool, v2: bool) -> BTreeMap<String, ExternalDataPlanEnvel
             e.predict_cohort = Some(
                 PredictCohort::from_relations(
                     PredictCohortRole::Inference,
-                    old.relations,
+                    old.relations.clone(),
                     if selected {
                         vec!["protein".into()]
                     } else {
                         vec!["protein".into(), "fat".into()]
                     },
-                    old.data_content_fingerprint,
+                    old.data_content_fingerprint.clone(),
                     None,
                 )
                 .unwrap(),
@@ -464,7 +464,7 @@ fn a_predictor_opened_once_answers_each_batch_as_a_replay_of_its_own() {
     let loaded = LoadedPredictor::<HandleRef>::new(pkg, BTreeMap::new()).unwrap();
     let run_id = RunId::new("run:contextual.loaded").unwrap();
     let request = request(&source, Phase::Predict, false);
-    let mut open = OpenPredictor::open(&loaded, &registry, Phase::Predict, &run_id).unwrap();
+    let mut open = OpenPredictor::open(&loaded, &registry, Phase::Predict, &[], &run_id).unwrap();
     let states = counts.hydrate.load(Ordering::SeqCst);
     assert!(states > 0);
     // The test host numbers its answers by its calls, which start again for each batch.
@@ -481,6 +481,7 @@ fn a_predictor_opened_once_answers_each_batch_as_a_replay_of_its_own() {
             run_id: run_id.clone(),
             data_provider: &provider,
             data_envelopes: &envelopes,
+            fold: None,
         };
         let alone = execute(Phase::Predict, false, v2, "normal", false).0;
         let alone = alone.unwrap();

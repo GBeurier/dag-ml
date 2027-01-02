@@ -143,6 +143,8 @@ impl SelectionMetric {
 pub(crate) struct Scoring {
     pub(crate) metrics: Vec<RegressionMetricKind>,
     pub(crate) host: Vec<Arc<dyn HostMetric>>,
+    /// The classes of each target in the training rows, when a metric needs them.
+    pub(crate) classes: Option<Arc<[Vec<f64>]>>,
     /// The divisors of `rmse_scaled`. No controller receives them.
     pub(crate) scales: Option<Arc<[f64]>>,
 }

@@ -151,8 +151,27 @@ fn execute_ranks(
     projection.validate()?;
     validate_native_training_options(input.request)?;
     let warm_start_folds = crate::dsl::warm_start_folds(&projection.plan)?;
-    let keeps = input.request.options.refit && !nodes_kept_by_fold(&projection.plan)?.is_empty();
-    let fold_models = if keeps { FoldModels::Kept } else { FoldModels::Dropped };
+    let fold_models = match input.request.options.artifacts.cv_artifacts {
+        CvArtifactRetention::Retain => FoldModels::All,
+        CvArtifactRetention::Discard
+            if input.request.options.refit && !nodes_kept_by_fold(&projection.plan)?.is_empty() =>
+        {
+            FoldModels::Kept
+        }
+        CvArtifactRetention::Discard => FoldModels::Dropped,
+    };
+    if fold_models == FoldModels::All {
+        if projection.plan.fold_set.is_none() {
+            return Err(DagMlError::RuntimeValidation(
+                "the models of the folds cannot be kept, because the run has no folds".into(),
+            ));
+        }
+        if let Some((fold, node)) = unpredicted.an_unfitted() {
+            return Err(DagMlError::RuntimeValidation(format!(
+                "the models of the folds cannot be kept: the training part of the fold `{fold}` has no row of the group of `{node}`, so this fold has no model for the group. Use folds that keep each group in training, or keep the models of the refits only"
+            )));
+        }
+    }
     crate::python_torch_profile::validate_torch_outputs(&projection.plan, input.request)?;
     if crate::python_torch_profile::has_torch_profile(&projection.plan)
         && (input.request.options.resources.cpu_threads != 1
@@ -187,6 +206,12 @@ fn execute_ranks(
         selection: &input.request.options.selection,
     }
     .preflight()?;
+    let studies = native_hpo_descriptor.as_ref().map(|study| study.schema_version);
+    if fold_models == FoldModels::All && studies == Some(3) {
+        return Err(DagMlError::RuntimeValidation(
+            "the models of the folds cannot be kept when a native study searches the parameters of each fold: keep the models of the refits only".into(),
+        ));
+    }
     let native_hpo_parent_package_fingerprint = native_hpo_descriptor
         .as_ref()
         .and_then(|descriptor| descriptor.resume_package_json.as_deref())
@@ -286,8 +311,7 @@ fn execute_ranks(
         }
         kinds = kinds.selecting(&input.controllers.criterion(metric)?);
     }
-    // No fit sees the scales: they are known here, before the first candidate.
-    kinds.measure_scales(&projection.plan, input.data_provider)?;
+    kinds.measure_targets(&projection.plan, input.data_provider, &selection_producer)?;
     let singleton = native_hpo_descriptor.is_none() && projection.plan.variants.len() == 1;
     let rank = input.request.options.selection.requested_rank.unwrap_or(1);
     let mut retained = crate::cv_refit::RetainedCv::for_rank(rank).by(criteria);
@@ -455,7 +479,11 @@ fn execute_ranks(
     let folds = projection.plan.fold_set.iter().flat_map(|set| &set.folds);
     let validated = folds.flat_map(|fold| &fold.validation_sample_ids);
     let validated = validated.collect::<BTreeSet<_>>().len();
-    let record = SelectionRecord::of(&selection, kinds.further.scales.as_deref(), |chosen| {
+    let split = input.request.campaign.split_invocation.as_ref();
+    let held_out =
+        split.is_some_and(|split| split.refit_scope == crate::plan::RefitScope::HoldoutTrain);
+    let scales = kinds.further.scales.as_deref();
+    let record = SelectionRecord::of(&selection, held_out, scales, |chosen| {
         compared.common_rows(validated, chosen)
     });
     let mut shared = RankedVariants {
@@ -502,10 +530,18 @@ fn execute_ranks(
         .map(|chosen| {
             Ok(SelectedRefit {
                 variant_id: VariantId::new(chosen.candidate_id)?,
-                selected_by: chosen.selected_by,
+                selected_by: score_name(chosen.selected_by, held_out),
             })
         })
         .collect::<Result<_>>()?;
+    let requested = input.request.options.selection.requested_rank.unwrap_or(1);
+    let taken = match ranks.as_slice() {
+        [] => vec![requested],
+        ranks => ranks.to_vec(),
+    };
+    let candidates = &shared.selection.decision.ranked_candidates;
+    let taken = taken.iter().filter_map(|rank| candidates.get(rank - 1));
+    retained.keep_only(&taken.map(|one| one.candidate_id.as_str()).collect());
     // The first outcome takes the artifacts and the identity of the run, and comes last.
     let first = (!ranks.is_empty()).then(|| ranks.remove(0)).filter(|rank| *rank != 1);
     let mut others = Vec::new();
@@ -837,15 +873,26 @@ fn complete_rank(
     warnings.extend(selection.selection.failed.warning);
 
     let mut artifacts = staged_artifact_store.refit_artifacts();
-    if fold_models == FoldModels::Kept {
-        artifacts.extend(fold_artifact_records(
-            &effective_plan,
-            &score_set.reports,
-            &selected_variant_id,
-            &fit_cv_results,
-            &artifacts,
-        )?);
-    }
+    // Without a refit, no stack answers for new rows with the models that it reads.
+    let fold_models = match fold_models {
+        FoldModels::Kept if !request.options.refit => FoldModels::Dropped,
+        fold_models => fold_models,
+    };
+    let kept = folds_to_keep(
+        &effective_plan,
+        fold_models,
+        &score_set.reports,
+        &selected_variant_id,
+    )?;
+    let of_folds = fold_artifact_records(
+        &effective_plan,
+        &kept,
+        &selected_variant_id,
+        &fit_cv_results,
+        &artifacts,
+        &prediction_requirements,
+    )?;
+    artifacts.extend(of_folds);
     let mut execution_bundle = crate::bundle::stage_execution_bundle(
         input.bundle_id.clone(),
         &effective_plan,
@@ -867,18 +914,16 @@ fn complete_rank(
         }
     }
     execution_bundle.native_fold_hpo_state = native_fold_hpo_state.clone();
-    if fold_models == FoldModels::Kept {
-        let reports = &score_set.reports;
-        let params =
-            fold_model_params(&effective_plan, reports, &selected_variant_id, &fold_searches)?;
-        if !params.is_empty() {
-            let params = serde_json::to_value(params)?;
-            execution_bundle.metadata.insert(FOLD_PARAMS.into(), params);
-        }
+    let params = fold_model_params(&effective_plan, &kept, &selected_variant_id, &fold_searches)?;
+    if !params.is_empty() {
+        let params = serde_json::to_value(params)?;
+        execution_bundle.metadata.insert(FOLD_PARAMS.into(), params);
     }
-    if request.options.refit {
-        let reports = &score_set.reports;
-        let choices = stack_choices(&effective_plan, &selected_ctx, reports, &selected_variant_id)?;
+    if fold_models == FoldModels::All {
+        execution_bundle.name_all_fold_models(&selected_ctx.fold_weights)?;
+    }
+    if request.options.refit || fold_models == FoldModels::All {
+        let choices = stack_choices(&effective_plan, &selected_ctx, &kept, &selected_variant_id);
         if !choices.is_empty() {
             let choices = serde_json::to_value(choices)?;
             execution_bundle.metadata.insert(STACK_CHOICES.into(), choices);
@@ -949,7 +994,7 @@ fn complete_rank(
         record.input_lineage.sort();
         if record.phase == Phase::FitCv {
             let states = &execution_bundle.refit_artifacts;
-            // The bundle has the models of the folds that a stack reads, and no other one.
+            // The fit of a fold names the states that the bundle has.
             record
                 .artifact_refs
                 .retain(|artifact| states.iter().any(|state| state.artifact == *artifact));

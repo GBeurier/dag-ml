@@ -409,6 +409,7 @@ pub struct AttestedDataView {
 /// The measured targets of some training rows, row after row.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TrainingTargets {
+    pub sample_ids: Vec<SampleId>,
     pub values: Vec<f64>,
     /// Absent: every value is measured.
     pub mask: Option<Vec<bool>>,
@@ -1318,12 +1319,14 @@ fn targets_of_numeric_view<P: RuntimeDataProvider + ?Sized>(
         prediction_view: None,
     })?;
     let NumericView {
+        sample_ids,
         y,
         y_validity_masks,
         target_names,
         ..
     } = view.fit;
     Ok(y.map(|y| TrainingTargets {
+        sample_ids,
         values: y.values.into_vec(),
         mask: y_validity_masks.map(|masks| masks.concat()),
         names: target_names,
@@ -2379,7 +2382,7 @@ mod envelope_attested_provider_tests {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect::<Vec<_>>();
-        let mut cohort = crate::data::PredictCohort {
+        let mut cohort = crate::data::PredictCohort::from(dag_ml_data_core::PredictCohortFields {
             role: crate::data::PredictCohortRole::Inference,
             physical_sample_ids,
             origin_sample_ids,
@@ -2389,7 +2392,7 @@ mod envelope_attested_provider_tests {
             data_content_fingerprint: "c".repeat(64),
             target_content_fingerprint: None,
             cohort_fingerprint: String::new(),
-        };
+        });
         cohort.cohort_fingerprint = cohort.fingerprint().unwrap();
         cohort
     }

@@ -2,6 +2,7 @@
 use std::ops::Deref;
 
 use super::*;
+use crate::ids::FoldId;
 use crate::runtime::{BundleBatch, ClassificationProbabilityBlock, MaterializedReplayArtifacts};
 
 /// The rows of one prediction, or of one explanation.
@@ -10,6 +11,9 @@ pub struct PredictorBatch<'a> {
     pub run_id: RunId,
     pub data_provider: &'a dyn RuntimeDataProvider,
     pub data_envelopes: &'a BTreeMap<String, ExternalDataPlanEnvelope>,
+    /// The fold whose models answer: one of those of [`OpenPredictor::open`]. None asks the final
+    /// model.
+    pub fold: Option<&'a FoldId>,
 }
 
 /// What a predictor answers for one batch. [`OpenPredictor::replay`] signs it as a record.
@@ -36,6 +40,8 @@ where
     plan: ExecutionPlan,
     bundle: ExecutionBundle,
     artifacts: MaterializedReplayArtifacts,
+    /// Whether the final models are loaded, and not those of some folds.
+    is_final: bool,
     hydrated: Vec<(ControllerId, HandleRef)>,
 }
 
@@ -44,10 +50,27 @@ where
     P: Deref<Target = LoadedPredictor<HandleRef>>,
     C: Deref<Target = RuntimeControllerRegistry>,
 {
-    /// `run_id` names the loading of the states for their controllers.
-    pub fn open(predictor: P, controllers: C, phase: Phase, run_id: &RunId) -> Result<Self> {
+    /// The final model answers, or each of these `folds` when there is one. `run_id` names the
+    /// loading of the states for their controllers.
+    pub fn open(
+        predictor: P,
+        controllers: C,
+        phase: Phase,
+        folds: &[FoldId],
+        run_id: &RunId,
+    ) -> Result<Self> {
         validate_replay_phase(phase)?;
         let package = predictor.package();
+        if !folds.is_empty() {
+            if phase != Phase::Predict {
+                return contract_error("the models of a fold predict, and explain nothing");
+            }
+            if package.execution_bundle.all_fold_models()?.is_none() {
+                return contract_error("the predictor does not have the models of its folds");
+            }
+        } else if !package.execution_bundle.has_final_model() {
+            return contract_error("the predictor has no final model, only those of its folds");
+        }
         for node_plan in package.effective_plan.node_plans.values() {
             if controllers.get(&node_plan.controller_id).is_none() {
                 return Err(DagMlError::RuntimeValidation(format!(
@@ -67,7 +90,7 @@ where
             hydrated_handles: Mutex::new(Vec::new()),
         };
         let artifacts = crate::runtime::materialize_replay_artifact_handles(
-            &plan, &bundle, phase, &store, run_id,
+            &plan, &bundle, phase, &store, folds, run_id,
         );
         let artifacts = match artifacts {
             Ok(artifacts) => artifacts,
@@ -81,6 +104,7 @@ where
             plan,
             bundle,
             artifacts,
+            is_final: folds.is_empty(),
             hydrated,
         })
     }
@@ -95,6 +119,11 @@ where
         let request = batch.request;
         admit_replay_request(package, request, batch.data_envelopes)?;
         self.check_request(request)?;
+        if batch.fold.is_none() != self.is_final {
+            return contract_error(
+                "the predictor was opened for its final model, or for the models of its folds",
+            );
+        }
         validate_replay_training_authority(
             &package.effective_plan,
             &package.execution_bundle,
@@ -122,6 +151,7 @@ where
                 bundle: &self.bundle,
                 phase: self.phase,
                 nodes: (self.phase == Phase::Predict).then_some(&nodes),
+                fold: batch.fold,
                 prediction_cache_store: None,
                 controllers: &self.controllers,
                 data_provider: batch.data_provider,
@@ -161,9 +191,10 @@ where
         ))?;
         let classification_probabilities = replay_probabilities(&outputs, &results);
         validate_replay_probabilities(&outputs, &classification_probabilities)?;
-        let conformal_intervals = package
-            .conformal_calibration
-            .as_ref()
+        // The intervals were measured on the errors of the final model.
+        let calibration = package.conformal_calibration.as_ref();
+        let conformal_intervals = calibration
+            .filter(|_| batch.fold.is_none())
             .map(|calibration| apply_replay_conformal_intervals(calibration, &outputs))
             .transpose()?
             .unwrap_or_default();
@@ -200,6 +231,9 @@ where
         diagnostics: BTreeMap<String, serde_json::Value>,
     ) -> Result<TrainingReplayOutcome> {
         let request = batch.request;
+        if batch.fold.is_some() {
+            return contract_error("the record of a replay is that of the final model");
+        }
         validate_sorted_unique_text("training replay execution warnings", &warnings, false)?;
         validate_diagnostics(&diagnostics)?;
         let input_data_identities = replay_input_data_identities(

@@ -1521,6 +1521,26 @@ pub struct RefitArtifactRecord {
 }
 
 impl RefitArtifactRecord {
+    /// The record of a state of `node`, which reads these predictions.
+    pub(crate) fn of_node(
+        node: &crate::plan::NodePlan,
+        artifact: &ArtifactRef,
+        prediction_requirement_keys: Vec<String>,
+    ) -> Result<Self> {
+        let data = node.data_bindings.iter();
+        let data = data.map(|data| data_binding_requirement_key(&data.node_id, &data.input_name));
+        Ok(Self {
+            node_id: node.node_id.clone(),
+            controller_id: node.controller_id.clone(),
+            artifact: artifact.clone(),
+            params_fingerprint: node.params_fingerprint.clone(),
+            training_loss_fingerprint: node.training_loss_fingerprint(Phase::Refit)?,
+            data_requirement_keys: data.collect(),
+            prediction_requirement_keys,
+            fold_id: None,
+        })
+    }
+
     pub fn validate(&self) -> Result<()> {
         self.artifact.validate()?;
         if self.artifact.id.as_str().is_empty() {
@@ -1974,7 +1994,7 @@ impl ExecutionBundle {
                 )));
             }
         }
-        let by_fold = crate::runtime::nodes_kept_by_fold(plan)?;
+        let by_fold = crate::runtime::nodes_with_fold_models(plan, self)?;
         for artifact in &self.refit_artifacts {
             if let Some(fold) = &artifact.fold_id {
                 let mut folds = plan.fold_set.iter().flat_map(|set| &set.folds);

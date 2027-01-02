@@ -65,6 +65,7 @@ fn unit_facts(units: [&str; 8]) -> TrainingDataFacts {
         .map(|held| SplitFoldIndices {
             train: halves[1 - held].clone(),
             validation: halves[held].clone(),
+            repetition: 0,
         })
         .collect();
     facts
@@ -126,6 +127,25 @@ fn units_weigh_once_in_the_fits_and_choose_the_model() {
     // Two folds and their two averages.
     assert_eq!(levels.len(), 4, "{:?}", levels.keys());
     assert!(levels.values().all(|found| found == &both), "{levels:?}");
+}
+
+/// The units are 0, 10, 0 and 10, whose deviation is 5. Their rows, three for a zero and one for a
+/// ten, have the deviation 4.330.
+#[test]
+fn the_scale_of_an_error_counts_each_unit_once() {
+    let y = [0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 10.0];
+    let facts = unit_facts(["a", "a", "a", "b", "c", "c", "c", "d"]);
+    let mut request = compile_units(SWEEP, &weighted(None), &facts, &y).unwrap();
+    let usual = train(request.clone(), &facts);
+    request.options.selection.metric.name = "rmse_scaled".into();
+    request.request_fingerprint = request.compute_fingerprint().unwrap();
+    let run = train(request, &facts);
+    let record = run.outcome.selection.as_ref().unwrap();
+    assert_eq!(record.scales, Some(vec![5.0]));
+    let errors = usual.scores();
+    for one in &record.ranked {
+        assert_close(one.value, errors[one.variant_id.as_str()] / 5.0);
+    }
 }
 
 #[test]

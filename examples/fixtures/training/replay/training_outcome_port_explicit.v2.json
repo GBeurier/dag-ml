@@ -2,7 +2,7 @@
   "schema_version": 2,
   "outcome_id": "training:estimator.refit.port-explicit-v2",
   "run_id": "run:estimator.contract",
-  "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+  "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
   "data_identities": [
     {
       "requirement_key": "branch:b0.model:ridge.x",
@@ -2065,5 +2065,5 @@
     "contract_fixture": true,
     "refit_disabled_for_hpo": false
   },
-  "outcome_fingerprint": "4acf0770339f1b356b689e36924bef84dd9d8a502fb074e2ed447f2b0937a6bf"
+  "outcome_fingerprint": "4605cddf24b761e90336228ff09c329889a7325d5b6929809f14b853fdb69f45"
 }

@@ -116,7 +116,7 @@
     },
     {
       "path": "docs/contracts/training_request.schema.json",
-      "sha256": "dcf29125cd69affbfa01fbc7313a149579a713bddaed0030d7fe1f19b7cd4221",
+      "sha256": "94b476bbdf2cf19f24a3181d40cb3426ad9d04771f2e010725f25df5b588b118",
       "kind": "schema_dependency"
     },
     {
@@ -185,5 +185,5 @@
   "runtime_only_negative_cases": [
     "provider_result_non_finite"
   ],
-  "pack_checksum": "22a30c9b89aa9f215c66964ac8eb9e5cb38d8aa93903396d7f6f58fa6622c1e5"
+  "pack_checksum": "7423e926a4d3c4bcbb26c5c48b782c86ed2b71ad4f65e6035e78ecc38e3be737"
 }

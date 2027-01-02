@@ -67,8 +67,68 @@ pub(crate) struct TrainingScoreKinds {
     /// The graph declares a regression: an output without its own kind is a quantity.
     pub(crate) regression: bool,
     /// What ranks the models of this run or of a search, when every run does not store its score,
-    /// with the scales that it needs.
+    /// with what it needs from the training rows.
     pub(crate) further: Scoring,
+}
+
+/// The measured values of these rows, from the first input that has them.
+fn training_targets(
+    plan: &ExecutionPlan,
+    provider: &dyn RuntimeDataProvider,
+    samples: &[SampleId],
+) -> Result<Option<TrainingTargets>> {
+    let nodes = plan.node_plans.values();
+    for binding in nodes.flat_map(|node| &node.data_bindings) {
+        if let Some(targets) = provider.training_targets(binding, samples)? {
+            return Ok(Some(targets));
+        }
+    }
+    Ok(None)
+}
+
+/// The measured values of the units of these rows, as the scores by unit read them.
+fn targets_by_unit(
+    targets: TrainingTargets,
+    producer: &NodeId,
+    spec: &GlobalOofAggregationSpec,
+) -> Result<TrainingTargets> {
+    let TrainingTargets {
+        sample_ids,
+        values,
+        mask,
+        names,
+    } = targets;
+    let values = Matrix::new(values, sample_ids.len()).ok_or_else(|| {
+        DagMlError::RuntimeValidation("the training rows do not have the same targets".into())
+    })?;
+    let masks = mask.map(|mask| mask.chunks(names.len()).map(<[bool]>::to_vec).collect());
+    let units = sample_ids.iter().cloned().map(PredictionUnitId::Sample);
+    let truth = RegressionTargetBlock {
+        level: PredictionLevel::Sample,
+        unit_ids: units.collect(),
+        values: values.clone(),
+        validity_masks: masks,
+        target_names: names.clone(),
+    };
+    // The values stand for the predictions: the units of a score come from a prediction.
+    let block = PredictionBlock {
+        prediction_id: None,
+        producer_node: producer.clone(),
+        producer_port: None,
+        partition: PredictionPartition::Validation,
+        fold_id: None,
+        sample_ids,
+        values,
+        target_names: names.clone(),
+    };
+    let truth =
+        aggregate_scored_sample_block(&block, &truth, &spec.relations, &spec.policy)?.y_true;
+    Ok(TrainingTargets {
+        sample_ids: Vec::new(),
+        values: truth.values.into_vec(),
+        mask: truth.validity_masks.map(|masks| masks.concat()),
+        names,
+    })
 }
 
 impl RunContext {
@@ -105,16 +165,36 @@ impl TrainingScoreKinds {
         self
     }
 
-    /// Read the scales of `rmse_scaled`, when a criterion needs them, once for every candidate:
-    /// the spread of the targets over the training samples of `plan`. With one fold, these are
-    /// its training rows.
-    pub(crate) fn measure_scales(
+    /// Read what a criterion needs from the measured values of the training rows of `plan`, once
+    /// for every candidate. No fit sees it.
+    ///
+    /// - `rmse_scaled`: the spread of each target over the units that the selection counts. With
+    ///   one fold, these are its training rows.
+    /// - `specificity`: the classes of each target.
+    pub(crate) fn measure_targets(
         &mut self,
         plan: &ExecutionPlan,
         provider: &dyn RuntimeDataProvider,
+        producer: &NodeId,
     ) -> Result<()> {
         let metric = RegressionMetricKind::RmseScaled;
-        if !self.further.metrics.contains(&metric) {
+        let scaled = self.further.metrics.contains(&metric);
+        let classes = self
+            .further
+            .metrics
+            .contains(&RegressionMetricKind::Specificity);
+        let all = plan
+            .fold_set
+            .as_ref()
+            .map_or(&[][..], |set| &set.sample_ids);
+        if classes {
+            if let Some(targets) = training_targets(plan, provider, all)? {
+                let (width, mask) = (targets.names.len(), targets.mask.as_deref());
+                let classes = crate::metrics::target_classes(&targets.values, mask, width);
+                self.further.classes = Some(classes.into());
+            }
+        }
+        if !scaled {
             return Ok(());
         }
         let refuse = |place: &str, reason| {
@@ -124,32 +204,24 @@ impl TrainingScoreKinds {
                 Some(reason),
             )))
         };
-        let samples = match plan.fold_set.as_ref() {
-            Some(set) => match set.folds.as_slice() {
-                [fold] => fold.train_sample_ids.as_slice(),
-                _ => set.sample_ids.as_slice(),
-            },
-            None => &[],
+        let samples = match plan.fold_set.as_ref().map(|set| &set.folds[..]) {
+            Some([fold]) => &fold.train_sample_ids,
+            _ => all,
         };
-        let bindings = plan
-            .node_plans
-            .values()
-            .flat_map(|node| &node.data_bindings);
-        let mut targets = None;
-        for binding in bindings {
-            targets = provider.training_targets(binding, samples)?;
-            if targets.is_some() {
-                break;
-            }
-        }
-        let Some(targets) = targets else {
+        let Some(targets) = training_targets(plan, provider, samples)? else {
             let reason = "the data provider gives no measured value of the training rows";
             return refuse("", reason);
         };
-        let (width, mask) = (targets.names.len(), targets.mask.as_deref());
-        let scales = crate::metrics::target_scales(&targets.values, mask, width);
+        let names = targets.names.clone();
+        let units = global_oof_aggregation_specs(plan, provider)?;
+        let targets = match units.get(producer) {
+            Some(spec) => targets_by_unit(targets, producer, spec)?,
+            None => targets,
+        };
+        let scales =
+            crate::metrics::target_scales(&targets.values, targets.mask.as_deref(), names.len());
         if let Some(constant) = scales.iter().position(|scale| *scale == 0.0) {
-            let place = format!(" for the target `{}`", targets.names[constant]);
+            let place = format!(" for the target `{}`", names[constant]);
             return refuse(&place, crate::metrics::reason::NO_SCALE);
         }
         self.further.scales = Some(scales.into());
@@ -1161,6 +1233,7 @@ pub(crate) fn add_ranking_scores(
             mask: Some(&labels.iter().map(Option::is_some).collect::<Vec<_>>()),
             predicted: &[],
             width: 1,
+            classes: None,
             class_labels: Some(&class_labels),
             probabilities: values.values(),
             scales: None,

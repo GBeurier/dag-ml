@@ -108,6 +108,11 @@ impl UnpredictedRows {
         Ok(found)
     }
 
+    /// A fold and a node that it does not fit, when there is one.
+    pub(crate) fn an_unfitted(&self) -> Option<&(FoldId, NodeId)> {
+        self.unfitted.first()
+    }
+
     /// Whether `node` has no training row in `fold`.
     pub(crate) fn is_unfitted(&self, fold: &FoldId, node: &NodeId) -> bool {
         !self.unfitted.is_empty() && self.unfitted.contains(&(fold.clone(), node.clone()))

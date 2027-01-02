@@ -205,11 +205,14 @@ fn validate_bound_block(
     {
         return contract_error("final_refit output blocks must use final partition without fold");
     }
+    // The model of a fold predicts new rows as a final model does.
+    let new_rows = *partition == PredictionPartition::Final && fold_id.is_none();
     if binding.prediction_source == PredictionSource::CvEnsemble
+        && !new_rows
         && (!is_cv_ensemble_partition(partition) || fold_id.is_none())
     {
         return contract_error(
-            "cv_ensemble output blocks must use validation partition with a fold id",
+            "cv_ensemble output blocks must use validation partition with a fold id, or predict new rows",
         );
     }
     Ok(())

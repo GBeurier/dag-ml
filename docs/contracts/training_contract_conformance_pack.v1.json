@@ -221,7 +221,7 @@
     },
     {
       "path": "docs/contracts/training_request.schema.json",
-      "sha256": "dcf29125cd69affbfa01fbc7313a149579a713bddaed0030d7fe1f19b7cd4221",
+      "sha256": "94b476bbdf2cf19f24a3181d40cb3426ad9d04771f2e010725f25df5b588b118",
       "kind": "schema"
     },
     {
@@ -241,7 +241,7 @@
     },
     {
       "path": "examples/fixtures/training/negative_cases.v1.json",
-      "sha256": "e59b38c790eb618271c84ee1b2f834a44c18ad7efa8b129367603a9e43f4f2e4",
+      "sha256": "a4b4c0b683537b3b214c6b254aa432db15ea8a59df06c578c30cc76f4e32f05d",
       "kind": "negative_fixture"
     },
     {
@@ -251,7 +251,7 @@
     },
     {
       "path": "examples/fixtures/training/portable_predictor_package.v1.json",
-      "sha256": "8524d80b2ce6435f4e708df97141f809240c9a88d0d89ff2130ecaa0ac879117",
+      "sha256": "a20eb03aa6111db6426e4621b48d89d88971c3bcc278e0db6b3bc69b0c4eb852",
       "kind": "fixture"
     },
     {
@@ -266,27 +266,27 @@
     },
     {
       "path": "examples/fixtures/training/training_outcome_refit.v1.json",
-      "sha256": "31e36a90216515480ac14874cf712b6abf331fdfcb700364964dcb64f1ec1979",
+      "sha256": "003e4c4199f82848157b980116b53b58a517020ffb5e10b0a017fc2aa9d45931",
       "kind": "fixture"
     },
     {
       "path": "examples/fixtures/training/training_request_active_influence.v1.json",
-      "sha256": "d553a2f9062de4a66f9a02cf056c57cf9ec826d6f794c7b9673cc6351b9b6cdf",
+      "sha256": "eeaf2b2cbe57bd863710d5279ddd9677e07051ee2a968777ae371a78c680adcf",
       "kind": "fixture"
     },
     {
       "path": "examples/fixtures/training/training_request_no_refit.v1.json",
-      "sha256": "806342929af822ada8d90b7cc45d35e7b93fd2cf34276f52e2568fcebfad533a",
+      "sha256": "e28c51e3b7dfa40521098f3fae69e9dc1b60e9f078733c28742f78ee202c1548",
       "kind": "fixture"
     },
     {
       "path": "examples/fixtures/training/training_request_package_refit.v1.json",
-      "sha256": "5cebfabdd0f2d2def6aeda9443eaca79c232027af0d20464b5e874175b908fc1",
+      "sha256": "f57ff4e8ea6bb34389cf46c6271e416cae26a6f6ac5cf3567f22c9432db8b145",
       "kind": "fixture"
     },
     {
       "path": "examples/fixtures/training/training_request_refit.v1.json",
-      "sha256": "5fb8c37b56a8f966f5b0b03977680e97b3892984c4edc885c634c94b2c97ffe1",
+      "sha256": "a4daa413d4b90044a75f89f3a7725985026716b76c2c085d45f1f36825d63f57",
       "kind": "fixture"
     },
     {
@@ -306,7 +306,7 @@
     },
     {
       "path": "parity/training/generate_fixtures.py",
-      "sha256": "e21849c1a9ac94ec48316576b0ad8862d40b84a58af7083afa954c60c7101b7b",
+      "sha256": "81d2d16323c900b771b9d7eb549a3caa80ded0e49f049b86c29890248aaccae8",
       "kind": "generator"
     },
     {
@@ -389,5 +389,5 @@
     "d2_no_refit_without_refit_support",
     "d2_no_refit_missing_portable_oof_payload"
   ],
-  "pack_checksum": "6597acd98411c1831e7ba76d6f3fa797f5bd07742c16cd0587061642e5846f29"
+  "pack_checksum": "e918d33dacdcb1c60d77a9cd49e4cd515e0bf61777d24f5c74728c039c9e0ea4"
 }

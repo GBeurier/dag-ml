@@ -570,44 +570,27 @@ impl InMemoryArtifactStore {
                     task.node_plan.node_id, artifact.id
                 ))
             })?;
-            let record = RefitArtifactRecord {
-                node_id: task.node_plan.node_id.clone(),
-                controller_id: task.node_plan.controller_id.clone(),
-                artifact: artifact.clone(),
-                params_fingerprint: task.node_plan.params_fingerprint.clone(),
-                training_loss_fingerprint: task
-                    .node_plan
-                    .training_loss_fingerprint(Phase::Refit)?,
-                data_requirement_keys: task
-                    .node_plan
-                    .data_bindings
-                    .iter()
-                    .map(|binding| {
-                        data_binding_requirement_key(&binding.node_id, &binding.input_name)
-                    })
-                    .collect(),
-                // Only the Validation-OOF meta-feature inputs become replay
-                // prediction-cache requirements. The off-fold (REFIT/PREDICT)
-                // test/predict base predictions are recomputed each phase, not
-                // replayed from cache, and they share the same producer/port as the
-                // Validation OOF input — so including them would duplicate the
-                // requirement key. They are excluded here (partition != Validation).
-                prediction_requirement_keys: task
-                    .prediction_inputs
-                    .values()
-                    .filter(|spec| spec.partition == PredictionPartition::Validation)
-                    .filter_map(|spec| {
-                        let key = bundle_prediction_requirement_key(
-                            &spec.producer_node,
-                            &spec.source_port,
-                            &task.node_plan.node_id,
-                            &spec.target_port,
-                        );
-                        portable_prediction_keys.contains(&key).then_some(key)
-                    })
-                    .collect(),
-                fold_id: None,
-            };
+            // Only the Validation-OOF meta-feature inputs become replay
+            // prediction-cache requirements. The off-fold (REFIT/PREDICT)
+            // test/predict base predictions are recomputed each phase, not
+            // replayed from cache, and they share the same producer/port as the
+            // Validation OOF input — so including them would duplicate the
+            // requirement key. They are excluded here (partition != Validation).
+            let read = task
+                .prediction_inputs
+                .values()
+                .filter(|spec| spec.partition == PredictionPartition::Validation)
+                .filter_map(|spec| {
+                    let key = bundle_prediction_requirement_key(
+                        &spec.producer_node,
+                        &spec.source_port,
+                        &task.node_plan.node_id,
+                        &spec.target_port,
+                    );
+                    portable_prediction_keys.contains(&key).then_some(key)
+                })
+                .collect();
+            let record = RefitArtifactRecord::of_node(&task.node_plan, artifact, read)?;
             staged.register(&record, handle.clone())?;
             records.push(record);
         }

@@ -979,7 +979,8 @@ impl ConformalCalibration {
     }
 
     /// The same quantiles and guarantee, with the number of the samples in place of their names.
-    pub(crate) fn without_samples(mut self) -> Result<Self> {
+    /// `identities` is the digest of the data of the model, which has no sample either.
+    pub(crate) fn without_samples(mut self, identities: &str) -> Result<Self> {
         let count = self.sample_count();
         self.sample_ids.clear();
         let cohort = &mut self.context.calibration_cohort;
@@ -987,6 +988,12 @@ impl ConformalCalibration {
         cohort.physical_sample_ids.clear();
         cohort.origin_sample_ids.clear();
         cohort.manifest_fingerprint = cohort.compute_fingerprint()?;
+        let none = crate::without_samples::digest_of_no_rows()?;
+        let context = &mut self.context;
+        context.fold_set_fingerprint.clone_from(&none);
+        context.training_influence_fingerprint.clone_from(&none);
+        context.relation_fingerprint = none;
+        context.data_identities_fingerprint = identities.into();
         self.context.context_fingerprint = self.context.compute_fingerprint()?;
         self.calibration_fingerprint = self.compute_fingerprint()?;
         Ok(self)

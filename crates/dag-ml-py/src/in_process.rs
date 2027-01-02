@@ -57,8 +57,8 @@ use dag_ml_core::{
     DagMlError as CoreDagMlError, DataBinding, DataMaterializationRequest, DataProviderViewSpec,
     DataViewReceipt, DataViewRequest, ExecutionPlan, ExplicitPhaseDataProvider,
     ExternalDataPlanEnvelope, HandleKind, HandleRef, InMemoryArtifactStore, InMemoryDataProvider,
-    NodeResult, NodeTask, Phase, PredictCohort, RegressionMetricKind, RunContext, RunId,
-    RuntimeController, RuntimeControllerRegistry, RuntimeDataProvider, SampleId, Relations,
+    NodeResult, NodeTask, Phase, PredictCohort, RegressionMetricKind, Relations, RunContext, RunId,
+    RuntimeController, RuntimeControllerRegistry, RuntimeDataProvider, SampleId,
     SequentialScheduler, TerminalPredictionReplay, TerminalPredictionSelector,
     TrainingDataIdentity, TrainingLossRoleReference, TrainingResourceLimits,
 };
@@ -2435,8 +2435,8 @@ mod tests {
         HandleKind, HandleRef, LineageId, LineageRecord, NodeId, NodeKind, NodeResult, NodeTask,
         OperatorVariantModel, Phase, PredictCohort, PredictCohortRole, PredictionBlock,
         PredictionLevel, PredictionPartition, PredictionUnitId, RegressionMetricKind,
-        RegressionTargetBlock, RunId, RuntimeController, RuntimeControllerRegistry, SampleId,
-        Relations,
+        RegressionTargetBlock, Relations, RunId, RuntimeController, RuntimeControllerRegistry,
+        SampleId,
     };
 
     use super::*;
@@ -3420,7 +3420,8 @@ mod tests {
                     values: vec![
                         vec![if self.explicit_phase { 1.0 } else { 0.0 }];
                         sample_ids.len()
-                    ].into(),
+                    ]
+                    .into(),
                     target_names: vec!["y".to_string()],
                 }]
             } else {

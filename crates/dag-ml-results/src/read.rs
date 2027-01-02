@@ -75,6 +75,7 @@ pub struct Rows {
     pub measured: Matrix,
     /// The cells of `measured` that have a value. All of them when absent.
     pub mask: Option<Vec<bool>>,
+    /// Not a number for a target that another program did not predict.
     pub predicted: Matrix,
     pub probabilities: Option<Probabilities>,
     /// The fold that predicts each line, when folds do. [`Labels::NONE`] in a cross-validation
@@ -167,6 +168,8 @@ pub(crate) struct Shape<'a> {
     pub targets: &'a [u32],
     /// The number of declared classes, for a classification.
     pub classes: Option<usize>,
+    /// The classes of each target that the training rows have. Empty without declared classes.
+    pub learned: Vec<Vec<f64>>,
 }
 
 impl RunStore {
@@ -206,7 +209,7 @@ impl RunStore {
             store: self,
             resampled: joined.is_some() && self.is_resampled(),
             joined,
-            keep: None,
+            keep: Vec::new(),
             own: Vec::new(),
         })
     }
@@ -246,6 +249,35 @@ impl RunStore {
             };
             Some((at, why))
         })
+    }
+
+    /// The rows of each partition that a model predicts, or had to predict.
+    fn rows_of_partitions(&self) -> BTreeMap<Partition, Vec<bool>> {
+        let count = self.samples.names.len();
+        let mut found = BTreeMap::<Partition, Vec<bool>>::new();
+        let mut add = |partition, rows: &mut dyn Iterator<Item = u32>| {
+            let of_partition = found.entry(partition).or_insert_with(|| vec![false; count]);
+            rows.for_each(|row| of_partition[row as usize] = true);
+        };
+        // The models of a run share their lists of rows.
+        let mut read = BTreeSet::new();
+        for one in &self.evaluations {
+            if read.insert((one.partition, one.rows.as_ptr(), one.rows.len())) {
+                add(one.partition, &mut one.rows.iter().copied());
+            }
+            add(
+                one.partition,
+                &mut one.unpredicted.iter().map(|(row, _)| *row),
+            );
+        }
+        for fold in &self.folds {
+            let partition = match fold.held_out {
+                true => Partition::Validation,
+                false => Partition::Cv,
+            };
+            add(partition, &mut fold.predicted.iter().copied());
+        }
+        found
     }
 
     /// Whether the folds of one cross-validation predict a row more than once, as shuffled and
@@ -306,7 +338,41 @@ impl RunStore {
         Ok(Shape {
             targets,
             classes: declared.or(learned.then_some(0)),
+            learned: match declared {
+                Some(_) => targets
+                    .iter()
+                    .map(|one| self.learned_classes(*one))
+                    .collect(),
+                None => Vec::new(),
+            },
         })
+    }
+
+    /// The classes of a target that the training rows have, by number: the first of two is the
+    /// negative one. A class that only the test has changes no score of other rows. All of them
+    /// when the store has no training row.
+    fn learned_classes(&self, target: u32) -> Vec<f64> {
+        let samples = &self.samples;
+        let classes = samples.targets[target as usize]
+            .classes
+            .as_ref()
+            .map_or(0, Vec::len);
+        let truth = Truth::of(self);
+        let (mut seen, mut count) = (vec![false; classes], 0);
+        for (row, role) in samples.role.iter().enumerate() {
+            if count == classes {
+                break;
+            }
+            if !matches!(role, RowRole::Train | RowRole::Validation) {
+                continue;
+            }
+            let class = truth.cell(row as u32, target);
+            if let Some(seen) = class.and_then(|class| seen.get_mut(class as usize)) {
+                count += usize::from(!std::mem::replace(seen, true));
+            }
+        }
+        let numbers = (0..classes).filter(|class| count == 0 || seen[*class]);
+        numbers.map(|class| class as f64).collect()
     }
 
     /// The predictions of an evaluation, from the file when they are there.
@@ -359,16 +425,31 @@ struct Joined {
     of_row: Vec<u32>,
     first: Vec<u32>,
     names: Vec<String>,
-    measured: Matrix,
-    mask: Vec<bool>,
-    /// The samples whose scans do not have the same measured value.
+    /// The measured values of the samples on each partition, from their scans there.
+    measured: BTreeMap<Partition, Measured>,
+    /// The samples whose scans on one partition do not have the same measured value.
     disagreeing: usize,
+}
+
+/// The measured values of some samples.
+struct Measured {
+    values: Matrix,
+    mask: Vec<bool>,
 }
 
 impl Joined {
     fn new(store: &RunStore, joining: &Joining) -> Result<Self, Missing> {
         let samples = &store.samples;
-        let labels = joining.by.names(samples)?;
+        let labels = match joining.by.names(samples) {
+            Err(_) if store.left_out(crate::files::Part::Samples) => {
+                return Err(Missing::NotJoined(
+                    "the file does not hold this score, and its samples were left out: export it \
+                     again with the part `samples`"
+                        .into(),
+                ))
+            }
+            labels => labels?,
+        };
         let weights = joining.weights.as_ref().map(|name| {
             let cells = match metadata(samples, name)? {
                 Column::Number(cells) => cells.to_vec(),
@@ -419,26 +500,30 @@ impl Joined {
             of_row,
             first,
             names,
-            measured: Matrix::default(),
-            mask: Vec::new(),
+            measured: BTreeMap::new(),
             disagreeing: 0,
         };
-        joined.measure(store);
+        let mut differ = vec![false; joined.first.len()];
+        for (partition, rows) in store.rows_of_partitions() {
+            let measured = joined.measure(store, &rows, &mut differ);
+            joined.measured.insert(partition, measured);
+        }
+        joined.disagreeing = differ.into_iter().filter(|differs| *differs).count();
         Ok(joined)
     }
 
-    /// The measured value of each sample, from all its scans. The rows that an augmentation
-    /// added are not measures.
-    fn measure(&mut self, store: &RunStore) {
+    /// The measured value of each sample, from all its scans among these rows. The rows that an
+    /// augmentation added are not measures.
+    fn measure(&self, store: &RunStore, rows: &[bool], differ: &mut [bool]) -> Measured {
         let samples = &store.samples;
         let (lines, width) = (self.first.len(), samples.targets.len());
         let truth = Truth::of(store);
         let added = samples.origin.as_ref().map(|origin| &origin.codes);
         let scans = self.of_row.iter().enumerate();
-        let scans = scans.filter(|(row, _)| added.is_none_or(|added| added[*row] == Labels::NONE));
+        let scans = scans
+            .filter(|(row, _)| rows[*row] && added.is_none_or(|added| added[*row] == Labels::NONE));
         let mut values = vec![0.0; lines * width];
         let mut mask = vec![false; lines * width];
-        let mut differ = vec![false; lines];
         for (target, described) in samples.targets.iter().enumerate() {
             let cells = scans.clone().filter_map(|(row, line)| {
                 let value = truth.cell(row as u32, target as u32)?;
@@ -472,9 +557,10 @@ impl Joined {
                 };
             }
         }
-        self.measured = matrix(values, lines);
-        self.mask = mask;
-        self.disagreeing = differ.into_iter().filter(|differs| *differs).count();
+        Measured {
+            values: matrix(values, lines),
+            mask,
+        }
     }
 }
 
@@ -575,6 +661,7 @@ impl<'a> Truth<'a> {
 /// The predictions of one fit, or a mean of them, by line of a reader.
 #[derive(Clone)]
 pub(crate) struct Part {
+    partition: Partition,
     pub fold: Option<u32>,
     pub lines: Places,
     /// When the fit made the classes itself. Not a number is a hidden value.
@@ -599,6 +686,7 @@ impl Part {
             upper: taken(&one.upper),
         });
         Self {
+            partition: self.partition,
             fold: self.fold,
             lines: rows.iter().map(|row| self.lines[*row]).collect(),
             measured: self.measured.as_ref().map(taken),
@@ -621,8 +709,9 @@ pub struct Reader<'a> {
     pub(crate) store: &'a RunStore,
     joined: Option<Joined>,
     resampled: bool,
-    /// The lines that count. All of them when absent.
-    pub(crate) keep: Option<Vec<bool>>,
+    /// The lines that count, for every target or for one target of an output. All of them when
+    /// it is empty.
+    pub(crate) keep: Vec<(Option<u32>, Vec<bool>)>,
     /// The metrics of the user that can be computed here.
     pub(crate) own: Vec<Arc<dyn HostMetric>>,
 }
@@ -635,8 +724,20 @@ impl Reader<'_> {
 
     /// Keep the lines with these names alone: scans, or samples when the scans are joined.
     pub fn keep(&mut self, names: &BTreeSet<&str>) {
+        self.keep_for(None, names);
+    }
+
+    /// [`keep`](Self::keep) for one target of the output, when the targets count other lines.
+    pub fn keep_for(&mut self, target: Option<u32>, names: &BTreeSet<&str>) {
         let lines = 0..self.len() as u32;
-        self.keep = Some(lines.map(|line| names.contains(self.name(line))).collect());
+        let kept = lines.map(|line| names.contains(self.name(line))).collect();
+        self.keep.push((target, kept));
+    }
+
+    /// Whether a line counts for this target of an output.
+    fn keeps(&self, line: u32, target: u32) -> bool {
+        let mut own = self.keep.iter();
+        own.all(|(of, kept)| of.is_some_and(|of| of != target) || kept[line as usize])
     }
 
     /// The samples whose scans have several measured values, which their mean or their most
@@ -666,11 +767,14 @@ impl Reader<'_> {
         }
     }
 
-    fn truth(&self) -> Truth<'_> {
-        match &self.joined {
-            Some(joined) => Truth {
-                measured: &joined.measured,
-                mask: Some(&joined.mask),
+    /// The measured values of the lines on this partition.
+    fn truth(&self, partition: Partition) -> Truth<'_> {
+        let joined = self.joined.as_ref();
+        let samples = joined.and_then(|joined| joined.measured.get(&partition));
+        match samples {
+            Some(samples) => Truth {
+                measured: &samples.values,
+                mask: Some(&samples.mask),
             },
             None => Truth::of(self.store),
         }
@@ -740,7 +844,9 @@ impl Reader<'_> {
             n_scans: of_scans(|scans| &scans.0),
             n_excluded: of_scans(|scans| &scans.1),
             measured: matrix(ordered(&cells.measured, width, &order), count),
-            mask: cells.hides().then(|| ordered(&cells.mask, width, &order)),
+            mask: cells
+                .hidden_measures()
+                .map(|mask| ordered(mask, width, &order)),
             predicted: matrix(ordered(&cells.predicted, width, &order), count),
             probabilities: (!cells.columns.is_empty()).then(|| Probabilities {
                 classes: cells.columns.clone().into(),
@@ -758,10 +864,11 @@ impl Reader<'_> {
     /// The names without a prediction among `predicted`, when something says why.
     fn unpredicted(&self, of: Of, who: Who, predicted: &[u32]) -> Vec<(String, String)> {
         let store = self.store;
-        let mut told = match &self.keep {
-            Some(keep) => keep.iter().map(|keep| !keep).collect(),
-            None => vec![false; self.len()],
-        };
+        let mut told = vec![false; self.len()];
+        for (_, kept) in self.keep.iter().filter(|(target, _)| target.is_none()) {
+            let lines = told.iter_mut().zip(kept);
+            lines.for_each(|(told, kept)| *told |= !kept);
+        }
         predicted
             .iter()
             .for_each(|line| told[*line as usize] = true);
@@ -828,10 +935,11 @@ impl Reader<'_> {
             Some(target) => &shape.targets[target as usize..=target as usize],
             None => shape.targets,
         };
-        let truth = self.truth();
+        let truth = self.truth(of.partition);
         let mut seen = vec![false; self.len()];
         let mut found = false;
-        for one in &store.evaluations[store.evaluations_of(of)] {
+        for number in store.evaluations_of(of) {
+            let one = &store.evaluations[number];
             let read = match who {
                 Who::Folds => matches!(one.predictor, Predictor::Fold(_)),
                 Who::One(predictor) => one.predictor == predictor,
@@ -840,6 +948,15 @@ impl Reader<'_> {
                 continue;
             }
             found = true;
+            // Another program can leave one target of a row without a prediction.
+            let given = (one.predictor == Predictor::External && shape.targets.len() > 1)
+                .then(|| store.block(number).ok());
+            let given = given.flatten();
+            let predicted = |at: usize, place: u32| {
+                let target = shape.targets.iter().position(|one| *one == place);
+                let cell = given.as_ref().zip(target);
+                cell.is_none_or(|(given, target)| !given.values[at][target].is_nan())
+            };
             let rows = self.learned(one);
             let rows = rows.unwrap_or_else(|| (0..one.rows.len()).collect());
             for at in rows {
@@ -849,9 +966,9 @@ impl Reader<'_> {
                         Some(target) => !own[at][target as usize].is_nan(),
                         None => own[at].iter().any(|value| !value.is_nan()),
                     },
-                    None => asked
-                        .iter()
-                        .any(|target| truth.cell(line, *target).is_some()),
+                    None => asked.iter().any(|target| {
+                        truth.cell(line, *target).is_some() && predicted(at, *target)
+                    }),
                 };
                 seen[line as usize] |= known;
             }
@@ -922,6 +1039,7 @@ impl Reader<'_> {
             _ => None,
         };
         let mut part = Part {
+            partition: read.partition,
             fold,
             lines: read.rows.clone(),
             measured: read.measured.clone(),
@@ -1011,6 +1129,7 @@ impl Reader<'_> {
             most
         });
         Part {
+            partition: parts[0].partition,
             fold: None,
             measured: None,
             predicted: Arc::new(mean(shape, &lines, &sources, weighted, false)),
@@ -1068,6 +1187,46 @@ impl Reader<'_> {
     }
 }
 
+/// The mean of what several fits predict for the same rows, as the results make it for the folds.
+/// With `weights`, one for each fit, it is the weighted mean. `classes` is the number of declared
+/// classes of a classification, whose values are class numbers.
+pub fn mean_of_fits(
+    targets: usize,
+    classes: Option<usize>,
+    fits: Vec<Predicted>,
+    weights: Option<&[f64]>,
+) -> Predicted {
+    let rows = fits.first().map_or(0, |fit| fit.values.len()) as u32;
+    let parts = fits.into_iter().map(|predicted| Part {
+        partition: Partition::New,
+        fold: None,
+        lines: (0..rows).collect::<Vec<_>>().into(),
+        measured: None,
+        predicted: Arc::new(predicted),
+        scans: None,
+    });
+    let parts = parts.collect::<Vec<_>>();
+    let sources = parts.iter().enumerate().map(|(at, part)| Source {
+        part,
+        line_of: None,
+        weight: weights.map_or(1.0, |weights| weights[at]),
+    });
+    let sources = sources.collect::<Vec<_>>();
+    let targets = (0..targets as u32).collect::<Vec<_>>();
+    let shape = Shape {
+        targets: &targets,
+        classes,
+        learned: classes.map_or(Vec::new(), |classes| {
+            vec![(0..classes).map(|class| class as f64).collect(); targets.len()]
+        }),
+    };
+    let lines = Lines::new(
+        rows as usize,
+        parts.iter().flat_map(|part| part.lines.iter().copied()),
+    );
+    mean(&shape, &lines, &sources, weights.is_some(), false)
+}
+
 /// The lines that some predictions are for, each one once, in the order of the dataset.
 struct Lines {
     lines: Vec<u32>,
@@ -1122,29 +1281,33 @@ fn mean(
     vote_only: bool,
 ) -> Predicted {
     let (width, count) = (shape.targets.len(), lines.lines.len());
-    let Some(classes) = shape.classes else {
-        let (mut values, mut total) = (vec![0.0; count * width], vec![0.0; count]);
+    if shape.classes.is_none() {
+        let (mut values, mut total) = (vec![0.0; count * width], vec![0.0; count * width]);
         for source in sources {
             let predicted = &source.part.predicted.values;
             for (row, slot) in source.slots(lines) {
-                let sums = &mut values[slot * width..][..width];
-                for (sum, value) in sums.iter_mut().zip(&predicted[row]) {
-                    *sum += source.weight * value;
+                let cells = slot * width..(slot + 1) * width;
+                let sums = values[cells.clone()].iter_mut().zip(&mut total[cells]);
+                for ((sum, total), value) in sums.zip(&predicted[row]) {
+                    // A target without a prediction counts for nothing.
+                    if !value.is_nan() {
+                        *sum += source.weight * value;
+                        *total += source.weight;
+                    }
                 }
-                total[slot] += source.weight;
             }
         }
-        for (row, total) in values.chunks_exact_mut(width).zip(total) {
-            row.iter_mut().for_each(|value| *value /= total);
+        for (value, total) in values.iter_mut().zip(total) {
+            *value /= total;
         }
         return Predicted {
             values: matrix(values, count),
             ..Predicted::default()
         };
-    };
+    }
     let parts = sources.iter().map(|source| source.part);
     let axis = match width == 1 && !vote_only {
-        true => axis(parts, classes),
+        true => axis(parts, shape),
         false => None,
     };
     let Some(axis) = axis else {
@@ -1166,7 +1329,7 @@ fn mean(
         let Some(given) = &source.part.predicted.probabilities else {
             continue;
         };
-        let columns = Columns::new(given, &axis, classes);
+        let columns = Columns::new(given, &axis, shape);
         for (row, slot) in source.slots(lines) {
             columns.write(&given.values[row], &mut row_of_one);
             let confidence = match weighted {
@@ -1202,12 +1365,14 @@ fn mean(
 }
 
 /// The most frequent class of each target of each line, the first one when several are. A ballot
-/// is a line, a target, a class and a weight. Not a number without a ballot.
+/// is a line, a target, a class and a weight. A class that is not a number is no ballot, and the
+/// class of a target without one is not a number.
 fn vote(
     lines: usize,
     width: usize,
     ballots: impl Iterator<Item = (usize, usize, f64, f64)> + Clone,
 ) -> Vec<f64> {
+    let ballots = ballots.filter(|(_, _, class, _)| !class.is_nan());
     let mut sizes = vec![0; width];
     for (_, target, class, _) in ballots.clone() {
         sizes[target] = sizes[target].max(class as usize + 1);
@@ -1261,9 +1426,8 @@ fn join(joined: &Joined, shape: &Shape<'_>, part: &Part) -> Result<Part, Missing
     let mut left_out = vec![0; count];
     let measured = part.measured.as_ref().map(|own| {
         let ballots = source.slots(&lines).flat_map(|(row, slot)| {
-            let known = own[row].iter().enumerate();
-            let known = known.filter(|(_, class)| !class.is_nan());
-            known.map(move |(target, class)| (slot, target, *class, 1.0))
+            let classes = own[row].iter().enumerate();
+            classes.map(move |(target, class)| (slot, target, *class, 1.0))
         });
         matrix(vote(count, width, ballots), count)
     });
@@ -1285,34 +1449,47 @@ fn join(joined: &Joined, shape: &Shape<'_>, part: &Part) -> Result<Part, Missing
         };
         let groups = source.slots(&lines).map(|(_, slot)| slot);
         let groups = groups.collect::<Vec<_>>();
-        let mut values = vec![0.0; count * width];
-        // For how many targets each scan counts.
-        let mut used = vec![0; groups.len()];
+        let mut values = vec![f64::NAN; count * width];
+        // The targets of each scan that have a prediction, and that the sample leaves out.
+        let mut unused = vec![0; groups.len()];
         for target in 0..width {
             let column = part.predicted.values.iter().map(|row| row[target]);
-            let level = joined.outlier_level;
+            let column = column.collect::<Vec<_>>();
+            let rows = (0..groups.len()).filter(|row| !column[*row].is_nan());
+            let rows = rows.collect::<Vec<_>>();
+            // The samples with a prediction of this target, in the order of their first one.
+            let (mut number, mut slots) = (BTreeMap::new(), Vec::new());
+            let numbers = rows.iter().map(|row| {
+                *number.entry(groups[*row]).or_insert_with_key(|slot| {
+                    slots.push(*slot);
+                    slots.len() - 1
+                })
+            });
+            let numbers = numbers.collect::<Vec<_>>();
+            if rows.is_empty() {
+                continue;
+            }
+            let own = |all: &[f64]| rows.iter().map(|row| all[*row]).collect::<Vec<_>>();
             let reduced = aggregate_prediction_groups(
-                &column.collect::<Vec<_>>(),
-                &groups,
+                &own(&column),
+                &numbers,
                 None,
                 None,
                 method,
                 Some(false),
-                level,
-                weights.as_deref(),
+                joined.outlier_level,
+                weights.as_deref().map(own).as_deref(),
             );
             let reduced = reduced.map_err(|error| Missing::NotJoined(error.to_string()))?;
-            for (slot, value) in reduced.predictions.iter().enumerate() {
+            for (slot, value) in slots.iter().zip(&reduced.predictions) {
                 values[slot * width + target] = *value;
             }
-            reduced
-                .rows
-                .iter()
-                .flatten()
-                .for_each(|row| used[*row] += 1);
+            rows.iter().for_each(|row| unused[*row] += 1);
+            let used = reduced.rows.iter().flatten();
+            used.for_each(|at| unused[rows[*at]] -= 1);
         }
-        for (slot, used) in groups.iter().zip(used) {
-            left_out[*slot] += u32::from(used < width);
+        for (slot, unused) in groups.iter().zip(unused) {
+            left_out[*slot] += u32::from(unused > 0);
         }
         Predicted {
             values: matrix(values, count),
@@ -1320,6 +1497,7 @@ fn join(joined: &Joined, shape: &Shape<'_>, part: &Part) -> Result<Part, Missing
         }
     };
     Ok(Part {
+        partition: part.partition,
         fold: part.fold,
         lines: lines.lines.into(),
         measured,
@@ -1330,10 +1508,10 @@ fn join(joined: &Joined, shape: &Shape<'_>, part: &Part) -> Result<Part, Missing
 
 /// The classes of the probability columns of several fits together: their own order when it is
 /// the same, else all their classes by number. None when a fit gives no probability.
-fn axis<'a>(parts: impl Iterator<Item = &'a Part>, classes: usize) -> Option<Vec<u32>> {
+fn axis<'a>(parts: impl Iterator<Item = &'a Part>, shape: &Shape<'_>) -> Option<Vec<u32>> {
     let axes = parts.map(|part| {
         let given = part.predicted.probabilities.as_ref()?;
-        Some(match is_one_of_two(given, classes) {
+        Some(match is_one_of_two(given, shape) {
             true => vec![0, 1],
             false => given.classes.to_vec(),
         })
@@ -1348,8 +1526,8 @@ fn axis<'a>(parts: impl Iterator<Item = &'a Part>, classes: usize) -> Option<Vec
 }
 
 /// Two classes need one probability: the other one is its complement.
-fn is_one_of_two(given: &Probabilities, classes: usize) -> bool {
-    classes == 2 && given.classes.len() == 1
+fn is_one_of_two(given: &Probabilities, shape: &Shape<'_>) -> bool {
+    given.classes.len() == 1 && shape.learned == [[0.0, 1.0]]
 }
 
 /// Where the probabilities of a fit go in those of several fits.
@@ -1359,11 +1537,11 @@ struct Columns {
 }
 
 impl Columns {
-    fn new(given: &Probabilities, axis: &[u32], classes: usize) -> Self {
+    fn new(given: &Probabilities, axis: &[u32], shape: &Shape<'_>) -> Self {
         let place = |class: &u32| axis.iter().position(|other| other == class);
         let to = given.classes.iter().filter_map(place).collect::<Vec<_>>();
         Self {
-            complement: is_one_of_two(given, classes).then(|| 1 - to[0]),
+            complement: is_one_of_two(given, shape).then(|| 1 - to[0]),
             to,
         }
     }
@@ -1390,7 +1568,10 @@ pub(crate) struct Cells {
     pub probabilities: Vec<f64>,
     /// The part and the row in it that each line comes from.
     from: Vec<(u32, u32)>,
-    /// The lines with a measured value, for each target and for any of them.
+    /// The cells of `measured` that have a value, with or without a prediction. All of them when
+    /// it is empty.
+    has_measure: Vec<bool>,
+    /// The lines with a measured value and a prediction, for each target and for any of them.
     pub known: Vec<u32>,
     pub known_any: u32,
 }
@@ -1405,41 +1586,46 @@ impl Cells {
         self.columns.clear();
         self.probabilities.clear();
         self.from.clear();
+        self.has_measure.clear();
         self.known.clear();
         self.known.resize(width, 0);
         self.known_any = 0;
-        let classes = shape.classes.unwrap_or_default();
         if shape.classes.is_some() && width == 1 {
-            self.columns = axis(parts.iter().copied(), classes).unwrap_or_default();
+            self.columns = axis(parts.iter().copied(), shape).unwrap_or_default();
         }
-        let truth = reader.truth();
         for (at, part) in parts.iter().enumerate() {
+            let truth = reader.truth(part.partition);
             let given = part.predicted.probabilities.as_ref();
             let given = given.filter(|_| !self.columns.is_empty());
-            let given = given.map(|given| (given, Columns::new(given, &self.columns, classes)));
+            let given = given.map(|given| (given, Columns::new(given, &self.columns, shape)));
             for (row, line) in part.lines.iter().enumerate() {
-                if reader
-                    .keep
-                    .as_ref()
-                    .is_some_and(|keep| !keep[*line as usize])
-                {
+                let keeps = |target| reader.keeps(*line, target);
+                if !reader.keep.is_empty() && !(0..width as u32).any(keeps) {
                     continue;
                 }
                 self.from.push((at as u32, row as u32));
                 let mut any = false;
+                let predicted = &part.predicted.values[row];
                 for (target, place) in shape.targets.iter().enumerate() {
                     let value = match &part.measured {
                         Some(own) => Some(own[row][target]).filter(|value| !value.is_nan()),
                         None => truth.cell(*line, *place),
                     };
+                    let known =
+                        value.is_some() && !predicted[target].is_nan() && keeps(target as u32);
+                    if value.is_some() != known && self.has_measure.is_empty() {
+                        self.has_measure.clone_from(&self.mask);
+                    }
+                    if value.is_some() != known || !self.has_measure.is_empty() {
+                        self.has_measure.push(value.is_some());
+                    }
                     self.measured.push(value.unwrap_or_default());
-                    self.mask.push(value.is_some());
-                    self.known[target] += u32::from(value.is_some());
-                    any |= value.is_some();
+                    self.mask.push(known);
+                    self.known[target] += u32::from(known);
+                    any |= known;
                 }
                 self.known_any += u32::from(any);
-                self.predicted
-                    .extend_from_slice(&part.predicted.values[row]);
+                self.predicted.extend_from_slice(predicted);
                 if let Some((given, columns)) = &given {
                     let start = self.probabilities.len();
                     self.probabilities.resize(start + self.columns.len(), 0.0);
@@ -1449,7 +1635,16 @@ impl Cells {
         }
     }
 
-    /// Whether a measured value is hidden.
+    /// The cells that have a measured value, when some have none.
+    fn hidden_measures(&self) -> Option<&[bool]> {
+        let mask = match self.has_measure.is_empty() {
+            true => &self.mask,
+            false => &self.has_measure,
+        };
+        mask.contains(&false).then_some(mask)
+    }
+
+    /// Whether a cell has no measured value or no prediction.
     pub fn hides(&self) -> bool {
         self.known
             .iter()
@@ -1652,7 +1847,8 @@ mod tests {
     use super::*;
     use crate::store::Partition::{Cv, Test, Train};
     use crate::store::Predictor::{Average, Refit, WeightedAverage};
-    use crate::store::{PredictionSource, ScanRule};
+    use crate::store::{Basis, Metric, PredictionSource, ScanRule, Target};
+    use dag_ml_core::RegressionMetricKind;
 
     fn wanted(partition: Partition, predictor: Option<Predictor>) -> Wanted {
         Wanted {
@@ -1752,6 +1948,96 @@ mod tests {
     }
 
     #[test]
+    fn the_mean_of_some_fits_is_the_one_of_their_folds() {
+        // Two fits of three classes, and the second one did not learn the class 2.
+        let mut store = classification(&[0.0, 1.0, 2.0], &["a", "b", "c"]);
+        let model = store.add_model();
+        let learned: [&[u32]; 2] = [&[0, 1, 2], &[0, 1]];
+        let sure: [&[f64]; 2] = [&[0.2, 0.2, 0.6, 0.5, 0.3, 0.2], &[0.9, 0.1, 0.2, 0.8]];
+        let (decided, weights) = ([[2.0, 0.0], [0.0, 1.0]], [0.3, 0.7]);
+        for at in 0..2 {
+            let fold = store.add_fold(0, &[0]);
+            let place = (Test, Predictor::Fold(fold));
+            store.predict_classes(model, place, &[1, 2], &decided[at], (learned[at], sure[at]));
+            store.fitted(model, Some(fold)).weight_test = Some(weights[at]);
+        }
+        let fits = store.evaluations.iter().map(|one| match &one.predicted {
+            Kept::Here(predicted) => Predicted::clone(predicted),
+            _ => unreachable!(),
+        });
+        let fits = fits.collect::<Vec<_>>();
+        for (predictor, weights) in [(Average, None), (WeightedAverage, Some(&weights[..]))] {
+            let read = store.rows(&wanted(Test, Some(predictor))).unwrap();
+            let made = mean_of_fits(1, Some(3), fits.clone(), weights);
+            assert_eq!(made.values, read.predicted);
+            assert_eq!(made.probabilities, read.probabilities);
+        }
+    }
+
+    /// Two targets and two samples of two scans. One scan alone has a prediction of the first target.
+    #[test]
+    fn a_missing_prediction_hides_its_own_cell() {
+        let mut store = regression(&[0.0, 0.0, 0.0, 0.0]);
+        store.samples.targets.push(Target::default());
+        store.samples.measured = Matrix::new(vec![0.0; 8], 4).unwrap();
+        store.samples.sample = Some(labels(&["a", "b"], &[0, 0, 1, 1]));
+        let model = store.add_model();
+        store.models[0].outputs[0].targets = vec![0, 1];
+        store.evaluations.push(Evaluation {
+            model,
+            predictor: Predictor::External,
+            partition: Test,
+            rows: [0, 1, 2, 3].into(),
+            predicted: Kept::Here(Arc::new(Predicted {
+                values: Matrix::new(
+                    vec![f64::NAN, 2.0, 6.0, 4.0, f64::NAN, 1.0, f64::NAN, 3.0],
+                    4,
+                )
+                .unwrap(),
+                ..Predicted::default()
+            })),
+            ..Evaluation::default()
+        });
+        let rows = store.rows(&wanted(Test, None)).unwrap();
+        // Each value was measured, and the cell without a prediction is the only one to go.
+        assert_eq!(rows.mask, None);
+        for method in [ScanMethod::Mean, ScanMethod::Median] {
+            let joined = Wanted {
+                scans: Scans::Joined(Joining {
+                    method,
+                    ..Joining::default()
+                }),
+                ..wanted(Test, None)
+            };
+            let rows = store.rows(&joined).unwrap();
+            assert_eq!(rows.predicted[0], [6.0, 3.0]);
+            assert!(rows.predicted[1][0].is_nan());
+            assert_eq!(rows.predicted[1][1], 2.0);
+            assert_eq!(rows.n_excluded, Some(vec![0, 0]));
+        }
+        let score = |target| {
+            let rmse = Metric::Native(RegressionMetricKind::Rmse);
+            let score = store.score(
+                &wanted(Test, None),
+                Basis::Pooled,
+                &rmse,
+                Some(target),
+                None,
+            );
+            (score.value.unwrap(), score.count)
+        };
+        // The errors are 6, then 2, 4, 1 and 3.
+        assert_eq!(score(0), (6.0, 1));
+        assert_eq!(score(1), (7.5_f64.sqrt(), 4));
+        let reader = store.reader(&Scans::Apart).unwrap();
+        assert_eq!(reader.covered(&wanted(Test, None), Some(0)), Ok(vec![1]));
+        assert_eq!(
+            reader.covered(&wanted(Test, None), None),
+            Ok(vec![0, 1, 2, 3])
+        );
+    }
+
+    #[test]
     fn a_refit_that_is_not_there_says_why() {
         let mut store = regression(&[1.0]);
         let fold = store.add_fold(0, &[0]);
@@ -1805,6 +2091,46 @@ mod tests {
         // The run joins its scans, and the scans stay readable.
         assert_eq!(store.unit(), Unit::Sample);
         assert_eq!(store.rows(&wanted(Test, None)).unwrap().names.len(), 5);
+    }
+
+    /// The sample `a` was measured 0 in the training rows and 10 in the test ones.
+    #[test]
+    fn the_measured_value_of_a_sample_is_the_one_of_its_partition() {
+        let mut store = regression(&[0.0, 10.0]);
+        with_samples(&mut store, &[0, 0], ScanMethod::Mean, None);
+        store.samples.role[1] = RowRole::Test;
+        let fold = store.add_fold(0, &[0]);
+        for answer in [0.0, 5.0] {
+            let model = store.add_model();
+            store.predict(model, Cv, Predictor::Fold(fold), &[0], &[answer]);
+            store.predict(model, Test, Refit, &[1], &[answer]);
+        }
+        let ask = |model, partition| {
+            let asked = Wanted {
+                model,
+                ..by_sample(&store, partition, None)
+            };
+            let rmse = Metric::Native(RegressionMetricKind::Rmse);
+            let measured = store.rows(&asked).unwrap().measured.values().to_vec();
+            (
+                measured,
+                store
+                    .score(&asked, Basis::Pooled, &rmse, None, None)
+                    .value
+                    .unwrap(),
+            )
+        };
+        // A measured value of 5, the mean of the two, would choose the second model.
+        assert_eq!(
+            (ask(0, Cv), ask(1, Cv)),
+            ((vec![0.0], 0.0), (vec![0.0], 5.0))
+        );
+        assert_eq!(
+            (ask(0, Test), ask(1, Test)),
+            ((vec![10.0], 10.0), (vec![10.0], 5.0))
+        );
+        let reader = store.reader(&store.scans(Unit::Sample)).unwrap();
+        assert_eq!(reader.disagreeing(), 0);
     }
 
     #[test]

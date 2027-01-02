@@ -80,6 +80,14 @@ pub fn group_ranks<'a>(names: impl IntoIterator<Item = &'a str>) -> BTreeMap<&'a
 pub struct SplitFoldIndices {
     pub train: Vec<usize>,
     pub validation: Vec<usize>,
+    /// The number of the cross-validation that this fold is a part of, when the splitter repeats
+    /// it. Random draws are no repetitions, and are all in the first one.
+    #[serde(default, skip_serializing_if = "is_first")]
+    pub repetition: u32,
+}
+
+fn is_first(repetition: &u32) -> bool {
+    *repetition == 0
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -146,12 +154,13 @@ pub fn fold_set_from_split_result(
         for &row in &fold.validation {
             validation_counts[row] += 1;
         }
-        folds.push(FoldAssignment {
+        let assignment = FoldAssignment {
             fold_id: FoldId::new(format!("fold:{}:{index}", task.split_id))?,
             train_sample_ids,
             validation_sample_ids,
             metadata: BTreeMap::new(),
-        });
+        };
+        folds.push(assignment.of_repetition(fold.repetition));
     }
     let mut fold_set = FoldSet {
         id: task.split_id.clone(),
@@ -576,6 +585,7 @@ mod tests {
                 .map(|(train, validation)| SplitFoldIndices {
                     train: train.to_vec(),
                     validation: validation.to_vec(),
+                    repetition: 0,
                 })
                 .collect(),
         }

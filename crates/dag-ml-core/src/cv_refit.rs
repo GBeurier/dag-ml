@@ -355,6 +355,11 @@ impl RetainedCv {
         self.declaration_order = true;
     }
 
+    /// Leave out the executions that no outcome of the run takes.
+    pub(crate) fn keep_only(&mut self, taken: &std::collections::BTreeSet<&str>) {
+        self.fits.retain(|(id, _)| taken.contains(id.as_str()));
+    }
+
     /// The execution of a retained variant. Each is taken once.
     pub(crate) fn take(
         &mut self,

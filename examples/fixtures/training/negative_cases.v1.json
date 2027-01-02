@@ -619,11 +619,11 @@
           },
           "template_fingerprint": "0d3b9acfb46ea07459115b23ded9205ff3fcbd9afdbcae9b8a360dc1569bb166"
         },
-        "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+        "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
         "training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -2084,7 +2084,7 @@
             "load_mode": "host_sidecar"
           }
         ],
-        "package_fingerprint": "1fbac641af5a6c6f672e618b8fdaa105cf27ae5cc9cf845ead7ede2a270ffeaf"
+        "package_fingerprint": "86981e605de680442318b1e255d79cc8c71230bc1c2ae4a87c4288217f99b509"
       },
       "expected_error": "bundle fingerprints"
     },
@@ -2688,8 +2688,8 @@
         "training_request_fingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
         "training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -4150,7 +4150,7 @@
             "load_mode": "host_sidecar"
           }
         ],
-        "package_fingerprint": "2e64b3fe9697285b837be4cfe2efaf6eb339097d4fb15874e3af7ad3ace9d66b"
+        "package_fingerprint": "841ed7a7f9dbd028257a419965dad377adcc3377a65bfdbad0361e73c043deaa"
       },
       "expected_error": "request fingerprint is not cross-linked"
     },
@@ -4751,11 +4751,11 @@
           },
           "template_fingerprint": "0d3b9acfb46ea07459115b23ded9205ff3fcbd9afdbcae9b8a360dc1569bb166"
         },
-        "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+        "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
         "training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -6216,7 +6216,7 @@
             "load_mode": "host_sidecar"
           }
         ],
-        "package_fingerprint": "bda83c692d9e4f8eaf501983cf1866d0322035d9e7d1fbf85ae13745654aae6f"
+        "package_fingerprint": "f2be24cb0daf8a2ce23be7d2361750f2c3475f3484294616aebe89fd1cde3464"
       },
       "expected_error": "data identity content is not cross-linked"
     },
@@ -6817,11 +6817,11 @@
           },
           "template_fingerprint": "0d3b9acfb46ea07459115b23ded9205ff3fcbd9afdbcae9b8a360dc1569bb166"
         },
-        "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+        "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
         "training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -8283,7 +8283,7 @@
             "load_mode": "host_sidecar"
           }
         ],
-        "package_fingerprint": "46aa5d4db9417417c91de772361d5cc378ae56192c63b01ae2dea738ba630aa5"
+        "package_fingerprint": "78be12a737b7ded27858a7e85c6ec1a29b55571c44ed21bd1ff636f75c95a372"
       },
       "expected_error": "execution bundle content is not cross-linked"
     },
@@ -8294,7 +8294,7 @@
         "schema_version": 2,
         "outcome_id": "training:estimator.refit",
         "run_id": "run:estimator.contract",
-        "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+        "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
         "data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -10357,7 +10357,7 @@
           "contract_fixture": true,
           "refit_disabled_for_hpo": false
         },
-        "outcome_fingerprint": "0cf7e1c4e93e1eb80bd0ccef909bcb6fae8697d146b31c4cc66806836b852e22"
+        "outcome_fingerprint": "d11ad7098e39e3fb451591e8250205ead661951964ceccec9186d38b6b8d8845"
       },
       "expected_error": "SELECT decision does not equal ranking reconstructed from scores"
     },
@@ -10817,13 +10817,13 @@
             "wall_time_ms": 10000
           },
           "artifacts": {
-            "cv_artifacts": "metadata_only",
+            "cv_artifacts": "discard",
             "prediction_caches": "retain",
             "fitted_artifacts": "allow_host_sidecar"
           },
           "unknown_option": true
         },
-        "request_fingerprint": "c0b7e66462c115413cc7d756c77208b5e3a5a0e9d08c066d34fdba2b8dd9a571"
+        "request_fingerprint": "7562e13831787d1299cab006cea85b8cb585ea5df782d9763e74d95f734d933e"
       },
       "expected_error": "unknown field"
     },
@@ -11282,12 +11282,12 @@
             "wall_time_ms": 10000
           },
           "artifacts": {
-            "cv_artifacts": "metadata_only",
+            "cv_artifacts": "discard",
             "prediction_caches": "retain",
             "fitted_artifacts": "allow_host_sidecar"
           }
         },
-        "request_fingerprint": "22eb4dc989ca2934d0c3faf8f5535461af009d1c9765c0cdf2130b1ecb03f6d7"
+        "request_fingerprint": "e96909a0be9913e2853e81cf5809242f6531295e9ce3d7b86b3ec1e15f75bd78"
       },
       "expected_error": "selection_output_id"
     },
@@ -11747,12 +11747,12 @@
             "wall_time_ms": 10000
           },
           "artifacts": {
-            "cv_artifacts": "metadata_only",
+            "cv_artifacts": "discard",
             "prediction_caches": "retain",
             "fitted_artifacts": "allow_host_sidecar"
           }
         },
-        "request_fingerprint": "a78179e8532ea0ab99cefd97b6b10f48a0b12095215d74d10916b3c5a0a95bb2"
+        "request_fingerprint": "5431764ccd9297aec90fe52401c498f1bf4ae7aa647fed1f2be228ec1c17b15c"
       },
       "expected_error": "does not identify a declared output"
     },
@@ -12230,12 +12230,12 @@
             "wall_time_ms": 10000
           },
           "artifacts": {
-            "cv_artifacts": "metadata_only",
+            "cv_artifacts": "discard",
             "prediction_caches": "retain",
             "fitted_artifacts": "allow_host_sidecar"
           }
         },
-        "request_fingerprint": "615682313554569eff8abec4b269766ee72d102d1ffd95011e007eaa374b1dbe"
+        "request_fingerprint": "9c6e11db6ba9484d932f1e6b0233a7238ddd51dd6d03e71450113ff81703eb58"
       },
       "expected_error": "strictly sorted by output_id"
     },
@@ -12694,12 +12694,12 @@
             "wall_time_ms": 10000
           },
           "artifacts": {
-            "cv_artifacts": "metadata_only",
+            "cv_artifacts": "discard",
             "prediction_caches": "retain",
             "fitted_artifacts": "allow_host_sidecar"
           }
         },
-        "request_fingerprint": "1871e7f94157e1e016ad7a71792e93a18359e2cf7cd772e1541bc97330eb59c6"
+        "request_fingerprint": "ba16dc0c60cc1dd1e643e76f91e95e91eaf8e8c98475b2aeae9fa498865bbf37"
       },
       "expected_error": "not scorable in FIT_CV"
     },
@@ -13159,12 +13159,12 @@
             "wall_time_ms": 10000
           },
           "artifacts": {
-            "cv_artifacts": "metadata_only",
+            "cv_artifacts": "discard",
             "prediction_caches": "retain",
             "fitted_artifacts": "allow_host_sidecar"
           }
         },
-        "request_fingerprint": "ddf110344fc70fd3e01686d42d7f03b7510263d0c457ca74aee80cc1176e0072"
+        "request_fingerprint": "82ccffaa88448da36a773652461955d50d7ad3bd364c406fc8f79475222ce51b"
       },
       "expected_error": "not supported for RegressionPoint"
     },
@@ -13624,12 +13624,12 @@
             "wall_time_ms": 10000
           },
           "artifacts": {
-            "cv_artifacts": "metadata_only",
+            "cv_artifacts": "discard",
             "prediction_caches": "retain",
             "fitted_artifacts": "allow_host_sidecar"
           }
         },
-        "request_fingerprint": "4a6a3bacebcd9fff7af099c889c03e432eae3c1be852a45124504d8451781f64"
+        "request_fingerprint": "1e9cbec126ce72e935e93d73a97307766d2a7e36f8a3a788c80ad8eef72fb6d1"
       },
       "expected_error": "campaign selection_metric_level"
     },
@@ -14092,12 +14092,12 @@
             "wall_time_ms": 10000
           },
           "artifacts": {
-            "cv_artifacts": "metadata_only",
+            "cv_artifacts": "discard",
             "prediction_caches": "retain",
             "fitted_artifacts": "allow_host_sidecar"
           }
         },
-        "request_fingerprint": "329afd9212b3b17053b932acd911466f69f58fc6f0ea0904064799c82f6a04c6"
+        "request_fingerprint": "ea2fce47c1877b758dbe3d88e000bf6f47b12cdf8853c267f5a206b482fff3a2"
       },
       "expected_error": "not supported for ClassProbability"
     },
@@ -14560,12 +14560,12 @@
             "wall_time_ms": 10000
           },
           "artifacts": {
-            "cv_artifacts": "metadata_only",
+            "cv_artifacts": "discard",
             "prediction_caches": "retain",
             "fitted_artifacts": "allow_host_sidecar"
           }
         },
-        "request_fingerprint": "4b8c7a49fb24b7a1187907638e1ebd3a39e9486eeb5f35a465e945a079965fb8"
+        "request_fingerprint": "c57583720f6d5b6cbba05c19385ac32711cdea38f246d64f2c309786066e6615"
       },
       "expected_error": "not supported for ClassLabel"
     },
@@ -15025,12 +15025,12 @@
             "wall_time_ms": 10000
           },
           "artifacts": {
-            "cv_artifacts": "metadata_only",
+            "cv_artifacts": "discard",
             "prediction_caches": "retain",
             "fitted_artifacts": "allow_host_sidecar"
           }
         },
-        "request_fingerprint": "d828b390fc69b445e8cb513038bffeacdade6682be7e5c9e92390bb7085fc01a"
+        "request_fingerprint": "e9fb11888b1593f5a6179d4f25e2fe266ad981d05bd85c42a190c891cbf280b2"
       },
       "expected_error": "not supported for DecisionScore"
     },
@@ -15490,12 +15490,12 @@
             "wall_time_ms": 10000
           },
           "artifacts": {
-            "cv_artifacts": "metadata_only",
+            "cv_artifacts": "discard",
             "prediction_caches": "retain",
             "fitted_artifacts": "allow_host_sidecar"
           }
         },
-        "request_fingerprint": "05c0e7b239b5eb2cdf632944b424c372d3497834dc00d762381c95fee0fe81eb"
+        "request_fingerprint": "dfbb2582812421c2841abbd52c3f0f2c80bf01bce1cb7e38d32b84a6d00bb67e"
       },
       "expected_error": "data binding fingerprints"
     },
@@ -15965,12 +15965,12 @@
             "wall_time_ms": 10000
           },
           "artifacts": {
-            "cv_artifacts": "metadata_only",
+            "cv_artifacts": "discard",
             "prediction_caches": "retain",
             "fitted_artifacts": "allow_host_sidecar"
           }
         },
-        "request_fingerprint": "94bd9532b699c88c1086ff871323add563605ef91b43e26a7d7fd075eb7bc5dd"
+        "request_fingerprint": "f86f5cce5faed523bf0548334fc8d780fd37564046c7d4637e78857b21d1cb66"
       },
       "expected_error": "exactly cover"
     },
@@ -16447,12 +16447,12 @@
             "wall_time_ms": 10000
           },
           "artifacts": {
-            "cv_artifacts": "metadata_only",
+            "cv_artifacts": "discard",
             "prediction_caches": "retain",
             "fitted_artifacts": "allow_host_sidecar"
           }
         },
-        "request_fingerprint": "5eab7c110226ba24a436b309a0517e39368ca8d651dd5ee800ab4c73cc029b2b"
+        "request_fingerprint": "2d8c5b732a1c515b311b388a199a3a972e66753fd1312fb831e152b728204095"
       },
       "expected_error": "forbidden"
     },
@@ -16941,12 +16941,12 @@
             "wall_time_ms": 10000
           },
           "artifacts": {
-            "cv_artifacts": "metadata_only",
+            "cv_artifacts": "discard",
             "prediction_caches": "retain",
             "fitted_artifacts": "allow_host_sidecar"
           }
         },
-        "request_fingerprint": "127cfbcbace232d29d3c8c28dff53c91d2f097b3d6bb69a7f1883c0b62a2d95f"
+        "request_fingerprint": "7638877157e2ab97ae17974c58aa6f9df6e5967a019afe50de06bad274f99a03"
       },
       "expected_error": "parent/child"
     },
@@ -17463,12 +17463,12 @@
             "wall_time_ms": 10000
           },
           "artifacts": {
-            "cv_artifacts": "metadata_only",
+            "cv_artifacts": "discard",
             "prediction_caches": "retain",
             "fitted_artifacts": "allow_host_sidecar"
           }
         },
-        "request_fingerprint": "9edfa8e43d186ead031cc6d1e852d4899512a6a0f717d07eda68429fab9e3951"
+        "request_fingerprint": "4a0628faf66e75f4ea8f096843d6ace41dd4ec34c897ed28b8f3acce6cd01310"
       },
       "expected_error": "exactly cover active capability scopes"
     },
@@ -17999,12 +17999,12 @@
             "wall_time_ms": 10000
           },
           "artifacts": {
-            "cv_artifacts": "metadata_only",
+            "cv_artifacts": "discard",
             "prediction_caches": "retain",
             "fitted_artifacts": "allow_host_sidecar"
           }
         },
-        "request_fingerprint": "7807903dbd3ffc54f528c230ff8dbd022e14a3ab174e0f232aa6d2de0b8893f9"
+        "request_fingerprint": "5e241c5bf0772c27b6383040abbafb025b09a902cebfd030c7403040e8f57e1a"
       },
       "expected_error": "leaks outer validation samples"
     },
@@ -18533,12 +18533,12 @@
             "wall_time_ms": 10000
           },
           "artifacts": {
-            "cv_artifacts": "metadata_only",
+            "cv_artifacts": "discard",
             "prediction_caches": "retain",
             "fitted_artifacts": "allow_host_sidecar"
           }
         },
-        "request_fingerprint": "cd613462bb5b769420464ac31721f84055119916b9e8a73b7771a8266d5ea874"
+        "request_fingerprint": "edbca99a9e4556afae2bd0a775bb0612c3a0de1027f29e527d18e314f70c9fc2"
       },
       "expected_error": "complete fit cohort"
     },
@@ -19067,12 +19067,12 @@
             "wall_time_ms": 10000
           },
           "artifacts": {
-            "cv_artifacts": "metadata_only",
+            "cv_artifacts": "discard",
             "prediction_caches": "retain",
             "fitted_artifacts": "allow_host_sidecar"
           }
         },
-        "request_fingerprint": "523d24e7b1920e23ea474f7704c714cacc4b5f211a98bc942a1a741e9808968a"
+        "request_fingerprint": "017eb9e824b1bad033ebc156d8dd2792261da1d9e4c27c3d0cbef73dfd4092bf"
       },
       "expected_error": "not required by active controller capabilities"
     },
@@ -19532,12 +19532,12 @@
             "wall_time_ms": 10000
           },
           "artifacts": {
-            "cv_artifacts": "metadata_only",
+            "cv_artifacts": "discard",
             "prediction_caches": "retain",
             "fitted_artifacts": "allow_host_sidecar"
           }
         },
-        "request_fingerprint": "44afc0664e43ced2954f35bf1e9de839c5274d326c7df33793e3f60b0780efa5"
+        "request_fingerprint": "c357bfb366fac32711e52b0add6953370c4ca1927c40fe8d18a863fe563746dd"
       },
       "expected_error": "physical_sample"
     },
@@ -19997,12 +19997,12 @@
             "wall_time_ms": 10000
           },
           "artifacts": {
-            "cv_artifacts": "metadata_only",
+            "cv_artifacts": "discard",
             "prediction_caches": "retain",
             "fitted_artifacts": "allow_host_sidecar"
           }
         },
-        "request_fingerprint": "db0baa0ec0ba1c66322519b4340fb3467bfb9e8d9b4689fa55a451b8885cc41b"
+        "request_fingerprint": "bfe387c6d994de1e87fef784307566c5cb0c3fab519f9700e67d7870069af1b1"
       },
       "expected_error": "class labels must be non-empty"
     },
@@ -20603,11 +20603,11 @@
           },
           "template_fingerprint": "0d3b9acfb46ea07459115b23ded9205ff3fcbd9afdbcae9b8a360dc1569bb166"
         },
-        "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+        "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
         "training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -22093,7 +22093,7 @@
             "load_mode": "host_sidecar"
           }
         ],
-        "package_fingerprint": "f3015b5640697b75fe889f23de069e328ba08c555cec13ca0c36ba3929d74bea"
+        "package_fingerprint": "7f9f152de086071644abdb4f0ba4d4ba20735e9ad411798a7afb9a41681135e9"
       },
       "expected_error": "more than once"
     },
@@ -22694,11 +22694,11 @@
           },
           "template_fingerprint": "0d3b9acfb46ea07459115b23ded9205ff3fcbd9afdbcae9b8a360dc1569bb166"
         },
-        "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+        "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
         "training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -24159,7 +24159,7 @@
             "load_mode": "host_sidecar"
           }
         ],
-        "package_fingerprint": "a9a659e711385e42b24b1a6fd92bbab317eaa87fef85f1b08525cd569f050053"
+        "package_fingerprint": "83a25a45815c199ca6f66397597491a07b2550ebe55b2d52af1362ce76bf5559"
       },
       "expected_error": "canonically sorted"
     },
@@ -24760,11 +24760,11 @@
           },
           "template_fingerprint": "0d3b9acfb46ea07459115b23ded9205ff3fcbd9afdbcae9b8a360dc1569bb166"
         },
-        "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+        "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
         "training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -26225,7 +26225,7 @@
             "load_mode": "host_sidecar"
           }
         ],
-        "package_fingerprint": "0cdfaaf78f05faa1dab1f5e75a4939f61ea0010fe9414384c83089f614db7409"
+        "package_fingerprint": "241c286a5e160dc4a34ca4f02ad9a3c36da7733365e408921ab42138d0664a33"
       },
       "expected_error": "sorted by requirement_key"
     },
@@ -26826,11 +26826,11 @@
           },
           "template_fingerprint": "0d3b9acfb46ea07459115b23ded9205ff3fcbd9afdbcae9b8a360dc1569bb166"
         },
-        "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+        "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
         "training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "fafefcb879d4c151999d4fdb8879e1cc08ae64d206b09f17edfd68dda47ee5f6",
@@ -28289,7 +28289,7 @@
             "load_mode": "host_sidecar"
           }
         ],
-        "package_fingerprint": "6a64f868a36d086492994bf4fa983a42810622aa38d603783cd459ee4350de02"
+        "package_fingerprint": "76abef7fd60cd0f7ef35280ea696de73d5e1405005ff1c373f2fd7c2624ce1f3"
       },
       "expected_error": "not portable"
     },
@@ -28890,11 +28890,11 @@
           },
           "template_fingerprint": "0d3b9acfb46ea07459115b23ded9205ff3fcbd9afdbcae9b8a360dc1569bb166"
         },
-        "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+        "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
         "training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -30355,7 +30355,7 @@
             "load_mode": "host_sidecar"
           }
         ],
-        "package_fingerprint": "2f344a6c6eef51842da6d1ea74be715c15ef8b7abe5832538d165a910412f858"
+        "package_fingerprint": "ff5489215454d843ef23d06cdd8e7cffcc74eeb64ee5d78bde3baf2befd796e6"
       },
       "expected_error": "forbids host sidecar"
     },
@@ -30956,11 +30956,11 @@
           },
           "template_fingerprint": "0d3b9acfb46ea07459115b23ded9205ff3fcbd9afdbcae9b8a360dc1569bb166"
         },
-        "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+        "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
         "training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -32421,7 +32421,7 @@
             "load_mode": "host_sidecar"
           }
         ],
-        "package_fingerprint": "a40b991871269e19733296aca16f6d6eb56640b07a8ead1a20d0360461b843c7"
+        "package_fingerprint": "c6806da66655b7547cc359fd12a3f086ca014bb1144f8c323e57c18771e657f6"
       },
       "expected_error": "expected kind"
     },
@@ -33022,11 +33022,11 @@
           },
           "template_fingerprint": "0d3b9acfb46ea07459115b23ded9205ff3fcbd9afdbcae9b8a360dc1569bb166"
         },
-        "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+        "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
         "training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -34500,7 +34500,7 @@
             "load_mode": "host_sidecar"
           }
         ],
-        "package_fingerprint": "de9699241b129afd2ea8617f2017ad1d945757d0c4aa3f0d71c72eab6f773eda"
+        "package_fingerprint": "e61c0e6b3a1a523cb4c3fd490ee9346bbe6affc062a9c714e018d770d37b982d"
       },
       "expected_error": "outside predictor closure"
     },
@@ -34511,7 +34511,7 @@
         "schema_version": 2,
         "outcome_id": "training:estimator.refit",
         "run_id": "run:estimator.contract",
-        "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+        "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
         "data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -36575,7 +36575,7 @@
           "contract_fixture": true,
           "refit_disabled_for_hpo": false
         },
-        "outcome_fingerprint": "8de073d7b17ec60b85e08fffc96956439405285352e5d46e424fce28314bd03e"
+        "outcome_fingerprint": "0db4b7e6b10b3f2d41af32fa0e16469753846d2e284230ab2b3f43aa8755763d"
       },
       "expected_error": "replayable_phases do not match"
     },
@@ -36586,7 +36586,7 @@
         "schema_version": 2,
         "outcome_id": "training:estimator.refit",
         "run_id": "run:estimator.contract",
-        "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+        "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
         "data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -38649,7 +38649,7 @@
           "contract_fixture": true,
           "refit_disabled_for_hpo": false
         },
-        "outcome_fingerprint": "8d9203bb149a992ae8483348bf812657aeefd5ca32209f6521567c34c6c98d1d"
+        "outcome_fingerprint": "c4cd4cca29afde2e897716db5e69c7d15106bc8023b9cd7b58370a8d7bff605f"
       },
       "expected_error": "replayable_phases do not match"
     },
@@ -38660,7 +38660,7 @@
         "schema_version": 2,
         "outcome_id": "training:estimator.refit",
         "run_id": "run:estimator.contract",
-        "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+        "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
         "data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -40723,7 +40723,7 @@
           "contract_fixture": true,
           "refit_disabled_for_hpo": false
         },
-        "outcome_fingerprint": "618461f46be9ef24b2a05334931ff8078fef3406562d2f3ff2e0481d6f512a95"
+        "outcome_fingerprint": "dc67a63115b8e3df796b3bb9cf6002d077958666838db65a30e78e82b3be20b0"
       },
       "expected_error": "topological_order does not match the graph"
     },
@@ -40734,7 +40734,7 @@
         "schema_version": 2,
         "outcome_id": "training:estimator.refit",
         "run_id": "run:estimator.contract",
-        "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+        "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
         "data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -42788,7 +42788,7 @@
           "contract_fixture": true,
           "refit_disabled_for_hpo": false
         },
-        "outcome_fingerprint": "cf2d24c76425764ee0132ee47d95749d87d1bc725db792400f1e3694c66c3a4a"
+        "outcome_fingerprint": "cbc43475bd27b0c341c3caab22008397364ee31147ccd4c72c4ef4ea78de3ed8"
       },
       "expected_error": "parallel"
     },
@@ -42799,7 +42799,7 @@
         "schema_version": 2,
         "outcome_id": "training:estimator.refit",
         "run_id": "run:estimator.contract",
-        "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+        "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
         "data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -44859,7 +44859,7 @@
           "contract_fixture": true,
           "refit_disabled_for_hpo": false
         },
-        "outcome_fingerprint": "61d64c05315403218cc1b9f7657218ac84323566e707a7ff5ea990def701f16c"
+        "outcome_fingerprint": "26a4a1d7027bc4589650c191229a5e4b209ed457f51c9bd5b692c3fb67e97977"
       },
       "expected_error": "input/output adjacency does not match the graph"
     },
@@ -44870,7 +44870,7 @@
         "schema_version": 2,
         "outcome_id": "training:estimator.refit",
         "run_id": "run:estimator.contract",
-        "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+        "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
         "data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -46931,7 +46931,7 @@
           "contract_fixture": true,
           "refit_disabled_for_hpo": false
         },
-        "outcome_fingerprint": "f5ed9e3c3e1dcaf189d00d22797bc84ed2ad4d92bbf9e219fe73e32416d83d82"
+        "outcome_fingerprint": "8b6db79cf5b467743b8c50e706f62a8fe5615446616c8a79ffc07c7ebb8a9e25"
       },
       "expected_error": "input/output adjacency does not match the graph"
     },
@@ -46942,7 +46942,7 @@
         "schema_version": 2,
         "outcome_id": "training:estimator.refit",
         "run_id": "run:estimator.contract",
-        "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+        "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
         "data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -49004,7 +49004,7 @@
           "contract_fixture": true,
           "refit_disabled_for_hpo": false
         },
-        "outcome_fingerprint": "c96cd1ba4e4c4b186b83797eeff4a671fd87dd06b1861b13b642c2283191330a"
+        "outcome_fingerprint": "11085665266fce9186e9ae0893e458c03c11660123e43e9a8160c39368ecc368"
       },
       "expected_error": "does not match controller manifest"
     },
@@ -49015,7 +49015,7 @@
         "schema_version": 2,
         "outcome_id": "training:estimator.refit",
         "run_id": "run:estimator.contract",
-        "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+        "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
         "data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -51078,7 +51078,7 @@
           "contract_fixture": true,
           "refit_disabled_for_hpo": false
         },
-        "outcome_fingerprint": "b3af7851bd33ebadb00f1e5fc35b4550fd8a2619c6a316e8987a5ff2a1389e50"
+        "outcome_fingerprint": "550ed2f549fb4b13b1f7a5afced418e87b03da21edf7d189d45dc2326847a4a3"
       },
       "expected_error": "does not match controller manifest"
     },
@@ -51089,7 +51089,7 @@
         "schema_version": 2,
         "outcome_id": "training:estimator.refit",
         "run_id": "run:estimator.contract",
-        "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+        "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
         "data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -53154,7 +53154,7 @@
           "contract_fixture": true,
           "refit_disabled_for_hpo": false
         },
-        "outcome_fingerprint": "6c5d9febdc0ed01b86172b4938692d3ec099fa388a37c170ca2d304bdac29587"
+        "outcome_fingerprint": "5ea7cfb0ddba612a12fa8445be52dbd79311e3890cdf3d24a2b90996e854a3a7"
       },
       "expected_error": "replayable_phases do not match"
     },
@@ -53165,7 +53165,7 @@
         "schema_version": 2,
         "outcome_id": "training:estimator.refit",
         "run_id": "run:estimator.contract",
-        "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+        "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
         "data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -55228,7 +55228,7 @@
           "contract_fixture": true,
           "refit_disabled_for_hpo": false
         },
-        "outcome_fingerprint": "7eef669e250c51de6a1342f4e9c8542ef9047b24ebfc674886f34f216d921ba7"
+        "outcome_fingerprint": "2dd761160fe6c3151eb8f0554d1c7c5321c4ca7906444207a4f515cf97fcee1f"
       },
       "expected_error": "graph_fingerprint does not match"
     },
@@ -55239,7 +55239,7 @@
         "schema_version": 2,
         "outcome_id": "training:estimator.refit",
         "run_id": "run:estimator.contract",
-        "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+        "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
         "data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -57302,7 +57302,7 @@
           "contract_fixture": true,
           "refit_disabled_for_hpo": false
         },
-        "outcome_fingerprint": "2a917f4636fe66d8fc79e40addd41548ec20662e0f1a1859b88cb1270cd42f0b"
+        "outcome_fingerprint": "f2bce48067240e4bd55f86009da412a85f7db937b801cbb3bb2eb94ab17f471c"
       },
       "expected_error": "campaign_fingerprint does not match"
     },
@@ -57313,7 +57313,7 @@
         "schema_version": 2,
         "outcome_id": "training:estimator.refit",
         "run_id": "run:estimator.contract",
-        "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+        "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
         "data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -59376,7 +59376,7 @@
           "contract_fixture": true,
           "refit_disabled_for_hpo": false
         },
-        "outcome_fingerprint": "229532ce1f1e73b1e5be426e54e567e7fa5aaea23d4eadbb42f63970be48a8f8"
+        "outcome_fingerprint": "a4a413f24b759f3e1500624d24ccf684e632dd784c15c61152187ed851383182"
       },
       "expected_error": "controller_fingerprint does not match"
     },
@@ -59387,7 +59387,7 @@
         "schema_version": 2,
         "outcome_id": "training:estimator.refit",
         "run_id": "run:estimator.contract",
-        "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+        "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
         "data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -61450,7 +61450,7 @@
           "contract_fixture": true,
           "refit_disabled_for_hpo": false
         },
-        "outcome_fingerprint": "71e4a810dbe532061a5bbf68f712fa42003137810ae2a25c6d8dd78257557848"
+        "outcome_fingerprint": "0aaa6c5e7522b036e7a853b762623fd77e72d4587a6ca4aa077afc12636bfc71"
       },
       "expected_error": "controller_fingerprint does not match"
     },
@@ -61461,7 +61461,7 @@
         "schema_version": 2,
         "outcome_id": "training:estimator.refit",
         "run_id": "run:estimator.contract",
-        "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+        "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
         "data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -63525,7 +63525,7 @@
           "contract_fixture": true,
           "refit_disabled_for_hpo": false
         },
-        "outcome_fingerprint": "dab4f0c68993a7d8537740fe0f1ca6fa766e15525f7a24a85f77a376196ae31f"
+        "outcome_fingerprint": "85048c2e0a8f3435a3a38ff29a47dc07da6331beabae6a18688c4c7f9a5d7c3e"
       },
       "expected_error": "graph_fingerprint does not match"
     },
@@ -63536,7 +63536,7 @@
         "schema_version": 2,
         "outcome_id": "training:estimator.refit",
         "run_id": "run:estimator.contract",
-        "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+        "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
         "data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -65601,7 +65601,7 @@
           "contract_fixture": true,
           "refit_disabled_for_hpo": false
         },
-        "outcome_fingerprint": "a5a886841b4913d65097f4f71343d91830e07a5f86ac7825df01fa0435765d16"
+        "outcome_fingerprint": "b3fe3f521ca6b5f0e4b75e460f98bb7c15a48226c2872410d04137a9c396181a"
       },
       "expected_error": "campaign_fingerprint does not match"
     },
@@ -66202,11 +66202,11 @@
           },
           "template_fingerprint": "0d3b9acfb46ea07459115b23ded9205ff3fcbd9afdbcae9b8a360dc1569bb166"
         },
-        "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+        "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
         "training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "a1fed50098f2d78df097956007e1def037a8992382390c4b579fd894c9383d27",
@@ -67667,7 +67667,7 @@
             "load_mode": "host_sidecar"
           }
         ],
-        "package_fingerprint": "aebd004a709512f957e1fddf9c0edfb72ebd2f9ca4d87fb2ae6ba57a7bb679cc"
+        "package_fingerprint": "90212d6f07fcae8bfade666399ca68d57546d34727741e870f411690bc9eb941"
       },
       "expected_error": "does not match plan"
     },
@@ -68268,11 +68268,11 @@
           },
           "template_fingerprint": "0d3b9acfb46ea07459115b23ded9205ff3fcbd9afdbcae9b8a360dc1569bb166"
         },
-        "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+        "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
         "training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "cf447c01df75a3eeccc76f9d950d2b7465d95a34a363e0d4400d8a0f81061b24",
@@ -69733,7 +69733,7 @@
             "load_mode": "host_sidecar"
           }
         ],
-        "package_fingerprint": "c02f41fd4a2b3bf1241afb2acf24c4906c1f21b6b119c62bdfa91e5823f22396"
+        "package_fingerprint": "a923bdef3fb2258186f2f60248146a1ebbd99f707b50be2e9b4e35afbc74bc01"
       },
       "expected_error": "does not match record controller"
     },
@@ -70334,11 +70334,11 @@
           },
           "template_fingerprint": "0d3b9acfb46ea07459115b23ded9205ff3fcbd9afdbcae9b8a360dc1569bb166"
         },
-        "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+        "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
         "training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "d38f37242fa9e56c42728d319cbe3978f8d0892b51bd4659e7873b3dd127d478",
@@ -71799,7 +71799,7 @@
             "load_mode": "host_sidecar"
           }
         ],
-        "package_fingerprint": "4901b3d31a8ea97bdfc7b01e38261e41290a62c50d01dc05ddc0aad803e5c136"
+        "package_fingerprint": "6bfdc6affc10400fda426ef9917f6956e3852807d5f715c3adea9bbe201e6c0c"
       },
       "expected_error": "do not match plan"
     },
@@ -72400,11 +72400,11 @@
           },
           "template_fingerprint": "0d3b9acfb46ea07459115b23ded9205ff3fcbd9afdbcae9b8a360dc1569bb166"
         },
-        "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+        "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
         "training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -73864,7 +73864,7 @@
             "load_mode": "host_sidecar"
           }
         ],
-        "package_fingerprint": "8c32bd77920c43e0e41e1bdcd125bf340ca4603a26859bee9ce1a47ee6d579f2"
+        "package_fingerprint": "84cc249b5ddb16f294aef1b73a9ec9b66264e86729828512fc6c056ac97d1aed"
       },
       "expected_error": "closure"
     },
@@ -74464,11 +74464,11 @@
           },
           "template_fingerprint": "bf6ea9b10c29cbc34800a846318559595382bc7d977eb52d1480db0f3bbb685e"
         },
-        "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+        "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
         "training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "143c4e8b4d048e2779b6d1c031103519f9c7632dabc6b3f77b3a8e10f80d2ed4",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "00cc401738f753f1181ca2518cfb895595ffc387fb09772fe1776ba0dec6dfcb",
@@ -75927,7 +75927,7 @@
             "load_mode": "host_sidecar"
           }
         ],
-        "package_fingerprint": "c2623a72f3e3f9769ee91b326eff326a737648001cb52b88334f5eb993b3f5a9"
+        "package_fingerprint": "d8b0fe5e2803a3c85ffc4bedf2c38ffba59daf84c2478f3d302137ace8e0ebb7"
       },
       "expected_error": "PREDICT-replayable"
     },

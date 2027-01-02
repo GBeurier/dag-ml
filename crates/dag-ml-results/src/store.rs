@@ -312,7 +312,10 @@ pub struct Fit {
     pub fold: Option<u32>,
     /// The parameters used, when a search chose them for this fit.
     pub params: BTreeMap<String, Value>,
+    /// The rows of the dataset that the model read to learn.
     pub n_learned: u32,
+    /// The rows that the steps `exclude` took out of this fit.
+    pub n_excluded: u32,
     /// The columns that the model read.
     pub n_features: Option<u32>,
     pub seconds: Option<f64>,

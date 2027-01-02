@@ -391,6 +391,7 @@ fn refit_output_test_cohort(
     let Some(whole) = cohort.take_if(|_| !failed.is_empty()) else {
         return Ok(cohort);
     };
+    let whole = whole.into_fields();
     let mut rows = whole.relations;
     rows.records
         .retain(|row| !failed.contains_key(&row.sample_id));

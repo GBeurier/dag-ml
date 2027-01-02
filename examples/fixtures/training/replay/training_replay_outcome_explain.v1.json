@@ -4,8 +4,8 @@
   "run_id": "run:replay.explain",
   "source_training_outcome": {
     "outcome_id": "training:estimator.refit.explain",
-    "outcome_fingerprint": "c8db1e73795cc281136499e7cf38988cf2b5e93063297482047b2c1ec78163db",
-    "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+    "outcome_fingerprint": "2575f5c967be0acfbb550cabaa7a257e8bd7d762fc19859ceab04c866532971c",
+    "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
     "effective_plan_fingerprint": "27f7b32c42bc9289e24c6e8ff7b6414656d5768d8ecb7a7b6d4b3e0df722921b",
     "execution_bundle_id": "bundle:estimator.contract",
     "execution_bundle_fingerprint": "d8db9039e8a5f062a6cdab19456bf2df0f8828d72c5a0b913fa155dc434f1ce7",
@@ -16,7 +16,7 @@
     "data_identities_fingerprint": "fcf7bfdd9e2252a130c1afd9744d12004f3bb22668c600864552bb3ff6d4b063"
   },
   "replay_request_id": "replay:request.explain",
-  "replay_request_fingerprint": "1bb68ae3da4fcdd4a59ac25b17bddc1a88daa68aa0f217c36f005a94bef1f531",
+  "replay_request_fingerprint": "5a14f187918d1f43bc8e39583335716acb94d73e57b6de2e2e254bc9306fcc79",
   "input_data_identities": [
     {
       "requirement_key": "branch:b0.model:ridge.x",
@@ -223,5 +223,5 @@
   "diagnostics": {
     "contract_fixture": true
   },
-  "outcome_fingerprint": "bfc0055dd786cec4ec1c3405bcd319a451737ace9f7b0b89f25a776d8873f3f7"
+  "outcome_fingerprint": "929b4e0f9576b31b116bb7d2eed10c0682ea33b191afc99eb48a84d9fb5f8e8a"
 }

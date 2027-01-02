@@ -22,6 +22,14 @@ const SHUFFLES: HeldFolds = &[
     &[("s1", 0.0, 2.0, 0.0)],
 ];
 
+/// Four random halves of four rows, which hold out each row twice.
+const HALVES: HeldFolds = &[
+    &[("s1", 0.0, 2.5, 0.0), ("s2", 0.0, 2.5, 0.0)],
+    &[("s3", 0.0, 2.5, 0.0), ("s4", 0.0, 2.5, 0.0)],
+    &[("s1", 0.0, 2.5, 4.0), ("s3", 0.0, 2.5, 4.0)],
+    &[("s2", 0.0, 2.5, 4.0), ("s4", 0.0, 2.5, 4.0)],
+];
+
 /// Three cross-validations of two classes. `swinging` has each class right twice out of three, and
 /// `steady` is always wrong on `s4`.
 const CLASSES: HeldFolds = &[
@@ -90,7 +98,13 @@ impl RuntimeController for Written {
     }
 }
 
+/// The folds of random splits.
 fn campaign(folds: HeldFolds) -> CampaignSpec {
+    repeated(folds, folds.len())
+}
+
+/// The folds of cross-validations of `count` folds each.
+fn repeated(folds: HeldFolds, count: usize) -> CampaignSpec {
     let names = folds.iter().copied().flatten().map(|row| row.0);
     let names = names.collect::<BTreeSet<_>>();
     let samples = |rows: Vec<&str>| {
@@ -100,12 +114,13 @@ fn campaign(folds: HeldFolds) -> CampaignSpec {
     let assignments = folds.iter().enumerate().map(|(place, rows)| {
         let held = rows.iter().map(|row| row.0).collect::<Vec<_>>();
         let train = names.iter().copied().filter(|name| !held.contains(name));
-        FoldAssignment {
+        let fold = FoldAssignment {
             fold_id: FoldId::new(format!("fold:{place}")).unwrap(),
             train_sample_ids: samples(train.collect()),
             validation_sample_ids: samples(held),
             metadata: BTreeMap::new(),
-        }
+        };
+        fold.of_repetition((place / count) as u32)
     });
     let set = FoldSet {
         folds: assignments.collect(),
@@ -210,7 +225,7 @@ fn assert_scores(found: [[f64; 2]; 2], expected: [[f64; 2]; 2]) {
 
 #[test]
 fn repeated_cross_validations_have_the_mean_of_their_scores() {
-    let plan = plan(campaign(REPETITIONS));
+    let plan = plan(repeated(REPETITIONS, 2));
     let (rmse, sample) = (RegressionMetricKind::Rmse, PredictionLevel::Sample);
     let (chosen, score, scores) = choose(&plan, REPETITIONS, &no_data(), rmse, sample);
     assert_eq!((chosen.as_str(), score), ("steady", 2.0));
@@ -230,9 +245,22 @@ fn each_prediction_of_random_splits_counts_once() {
     assert_scores(scores, [[2.0, pooled], [2.0, averaged]]);
 }
 
+/// The draws happen to hold out every row once, then every row once again. They are still draws: the
+/// squares of eight predictions are 0 and 16, four times each, and their mean is 8. Two
+/// cross-validations with the scores 0 and 4 would have the mean 2, better than `steady`.
+#[test]
+fn random_splits_that_cover_the_rows_are_no_repetitions() {
+    let plan = plan(campaign(HALVES));
+    let (rmse, sample) = (RegressionMetricKind::Rmse, PredictionLevel::Sample);
+    let (chosen, score, scores) = choose(&plan, HALVES, &no_data(), rmse, sample);
+    assert_eq!(chosen, "steady");
+    assert!((score - 2.5).abs() < 1e-12);
+    assert_scores(scores, [[2.5, 8.0_f64.sqrt()], [2.5, 2.0]]);
+}
+
 #[test]
 fn the_votes_of_the_folds_do_not_choose_a_classifier() {
-    let plan = plan(campaign(CLASSES));
+    let plan = plan(repeated(CLASSES, 2));
     let (accuracy, sample) = (RegressionMetricKind::Accuracy, PredictionLevel::Sample);
     let (chosen, score, scores) = choose(&plan, CLASSES, &no_data(), accuracy, sample);
     assert_eq!((chosen.as_str(), score), ("steady", 0.75));
@@ -268,7 +296,7 @@ fn a_search_ranks_its_trials_by_the_score_of_each_prediction() {
             Ok(())
         }
     }
-    let mut campaign = campaign(REPETITIONS);
+    let mut campaign = repeated(REPETITIONS, 2);
     campaign.generation = GenerationSpec::default();
     let request = HostHpoSearchRequest {
         parameter_bindings: BTreeMap::new(),

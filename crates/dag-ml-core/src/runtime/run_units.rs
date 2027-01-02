@@ -179,7 +179,7 @@ impl UnitMaker<'_> {
         unit: &mut Unit,
     ) -> Result<()> {
         let mut sources = self.warm_start_folds.values();
-        let gives_model = self.fold_models == FoldModels::Kept
+        let gives_model = self.fold_models != FoldModels::Dropped
             || sources.any(|fold| key.1.as_ref().is_none_or(|own| own == fold));
         match (stored, &unit.error) {
             (Some(run), None) if !gives_model => run.keep(key, unit),

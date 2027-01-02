@@ -34,9 +34,9 @@ fn envelopes(names: Option<&[&str]>) -> BTreeMap<String, ExternalDataPlanEnvelop
                 e.predict_cohort = Some(
                     PredictCohort::from_relations(
                         PredictCohortRole::Inference,
-                        old.relations,
+                        old.relations.clone(),
                         names.iter().map(|s| s.to_string()).collect(),
-                        old.data_content_fingerprint,
+                        old.data_content_fingerprint.clone(),
                         None,
                     )
                     .unwrap(),

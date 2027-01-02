@@ -17,7 +17,8 @@
         "required": ["train", "validation"],
         "properties": {
           "train": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "integer", "minimum": 0}},
-          "validation": {"type": "array", "uniqueItems": true, "items": {"type": "integer", "minimum": 0}}
+          "validation": {"type": "array", "uniqueItems": true, "items": {"type": "integer", "minimum": 0}},
+          "repetition": {"type": "integer", "minimum": 0, "description": "The number, from 0, of the cross-validation that this fold is a part of, when the splitter repeats it. Random draws are no repetitions, and are all in the first one. Absent: 0."}
         }
       }
     }

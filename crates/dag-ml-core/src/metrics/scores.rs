@@ -41,6 +41,9 @@ pub struct ScoredRows<'a> {
     pub mask: Option<&'a [bool]>,
     pub predicted: &'a [f64],
     pub width: usize,
+    /// The classes of each target in the training rows, in order. With two of them, the first one
+    /// is the negative class. Without this list, `class_labels` has them.
+    pub classes: Option<&'a [Vec<f64>]>,
     /// The classes of a classification, in the order of the probability columns.
     pub class_labels: Option<&'a [f64]>,
     /// The class probabilities of each row. One column is the probability of the second class.
@@ -96,6 +99,19 @@ pub fn target_scales(truth: &[f64], mask: Option<&[bool]>, width: usize) -> Vec<
         }
     });
     scales.collect()
+}
+
+/// The classes of each target among these measured values, in order.
+pub(crate) fn target_classes(truth: &[f64], mask: Option<&[bool]>, width: usize) -> Vec<Vec<f64>> {
+    let classes = (0..width).map(|target| {
+        let mut values = Column::new(truth, truth, mask, width, target)
+            .truth
+            .into_owned();
+        values.sort_by(f64::total_cmp);
+        values.dedup();
+        values
+    });
+    classes.collect()
 }
 
 /// The mean of the scores of the targets.
@@ -204,7 +220,9 @@ impl<'a> Scorer<'a> {
         let classes = column
             .classes
             .get_or_init(|| Classes::count(&column.truth, &column.predicted));
-        classes.score(metric, self.rows.class_labels.unwrap_or_default())
+        let learned = self.rows.classes.map(|classes| &classes[target][..]);
+        let learned = learned.or(self.rows.class_labels);
+        classes.score(metric, learned.unwrap_or_default())
     }
 
     pub(crate) fn score_by(
@@ -455,7 +473,7 @@ impl Classes {
         }
     }
 
-    /// `labels` are the declared classes: with two of them, the first one is the negative class.
+    /// `labels` are the classes of the training rows: with two of them, the first one is the negative class.
     fn score(&self, metric: RegressionMetricKind, labels: &[f64]) -> Result<f64, Undefined> {
         use RegressionMetricKind::*;
         let classes = || self.counts.values();
@@ -550,6 +568,7 @@ mod tests {
             mask: None,
             predicted,
             width,
+            classes: None,
             class_labels: None,
             probabilities: &[],
             scales: None,
@@ -790,6 +809,73 @@ mod tests {
         close(stored.score(Specificity, None), 0.5);
         stored.class_labels = Some(&[0., 1., 2.]);
         close(stored.score(Specificity, None), 0.75);
+    }
+
+    /// A class that only the test has is a declared one, and no score of the cross-validation reads
+    /// it: the negative class is the first of the two classes of the training rows.
+    #[test]
+    fn a_class_that_no_training_row_has_does_not_choose_the_model() {
+        let truth = [0.0, 0.0, 1.0, 1.0];
+        for (answers, among_three, alone) in
+            [([0.0; 4], 0.5, 1.0), ([0.0, 1.0, 1.0, 1.0], 0.75, 0.5)]
+        {
+            let declared = ScoredRows {
+                class_labels: Some(&[0.0, 1.0, 2.0]),
+                ..rows(&truth, &answers, 1)
+            };
+            close(declared.score(Specificity, None), among_three);
+            let learned = ScoredRows {
+                classes: Some(&[vec![0.0, 1.0]]),
+                ..declared
+            };
+            close(learned.score(Specificity, None), alone);
+        }
+        // The same class is the negative one in a fold without the other class.
+        let one = ScoredRows {
+            classes: Some(&[vec![0.0, 1.0]]),
+            ..rows(&[0.0, 0.0], &[0.0, 0.0], 1)
+        };
+        close(one.score(Specificity, None), 1.0);
+    }
+
+    /// The model learned the classes 0 and 1. The row of the class 2 is a mistake for each
+    /// decision, as scikit-learn counts it with the classes of both lists.
+    #[test]
+    fn a_class_that_the_model_never_saw_is_wrong_and_has_no_probability() {
+        let test = ScoredRows {
+            classes: Some(&[vec![0.0, 1.0]]),
+            class_labels: Some(&[0.0, 1.0]),
+            probabilities: &[0.9, 0.1, 0.2, 0.8, 0.4, 0.6],
+            ..rows(&[0.0, 1.0, 2.0], &[0.0, 1.0, 1.0], 1)
+        };
+        // The precisions of the classes are 1, 1/2 and 0, their recalls 1, 1 and 0.
+        for (metric, expected) in [
+            (Accuracy, 2.0 / 3.0),
+            (BalancedAccuracy, 2.0 / 3.0),
+            (Recall, 2.0 / 3.0),
+            (RecallMacro, 2.0 / 3.0),
+            (Precision, 0.5),
+            (PrecisionMacro, 0.5),
+            (F1, 5.0 / 9.0),
+            (F1Macro, 5.0 / 9.0),
+            (Jaccard, 0.5),
+            // The agreement by chance is (1 * 1 + 1 * 2 + 1 * 0) / 9.
+            (CohenKappa, 0.5),
+            (MatthewsCorrcoef, 3.0 / (4.0_f64 * 6.0).sqrt()),
+            (Specificity, 1.0),
+        ] {
+            close(test.score(metric, None), expected);
+        }
+        absent(test.score(LogLoss, None), reason::UNKNOWN_CLASS);
+        absent(test.score(RocAuc, None), reason::UNKNOWN_CLASS);
+    }
+
+    #[test]
+    fn the_classes_of_the_training_rows_are_those_with_a_measured_value() {
+        let truth = [3.0, 1.0, 1.0, 9.0, 3.0, 0.0];
+        let mask = [true, true, true, false, true, true];
+        let classes = target_classes(&truth, Some(&mask), 2);
+        assert_eq!(classes, [vec![1.0, 3.0], vec![0.0, 1.0]]);
     }
 
     /// The error of the worst row, over all the targets that it receives.

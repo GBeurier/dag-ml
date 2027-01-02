@@ -2,7 +2,7 @@
   "schema_version": 2,
   "outcome_id": "training:estimator.refit",
   "run_id": "run:estimator.contract",
-  "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+  "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
   "data_identities": [
     {
       "requirement_key": "branch:b0.model:ridge.x",
@@ -2065,5 +2065,5 @@
     "contract_fixture": true,
     "refit_disabled_for_hpo": false
   },
-  "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20"
+  "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc"
 }

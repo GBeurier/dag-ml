@@ -334,7 +334,7 @@
       "additionalProperties": false,
       "required": ["cv_artifacts", "prediction_caches", "fitted_artifacts"],
       "properties": {
-        "cv_artifacts": { "enum": ["discard", "metadata_only", "retain"] },
+        "cv_artifacts": { "enum": ["discard", "retain"] },
         "prediction_caches": { "enum": ["discard", "retain"] },
         "fitted_artifacts": { "enum": ["portable_required", "allow_host_sidecar"] }
       }

@@ -271,6 +271,11 @@ fn folds_of(
     );
     let elements = Elements::of(samples, &relations.split_blocks()?, grouped)?;
     let count = elements.members.len();
+    // Only these two words repeat a cross-validation. The draws of `shuffle_split` are all in one.
+    let per_repetition = match rule {
+        FoldRule::KFold { n_splits, .. } | FoldRule::StratifiedKFold { n_splits, .. } => n_splits,
+        _ => usize::MAX,
+    };
     let held = match rule {
         FoldRule::KFold {
             n_splits,
@@ -353,7 +358,13 @@ fn folds_of(
             draws.collect()
         }
     };
-    let folds = held.into_iter().map(|held| elements.fold(&held));
+    let folds = held
+        .iter()
+        .enumerate()
+        .map(|(index, held)| SplitFoldIndices {
+            repetition: (index / per_repetition) as u32,
+            ..elements.fold(held)
+        });
     Ok(folds.collect())
 }
 
@@ -483,6 +494,7 @@ impl Elements {
         SplitFoldIndices {
             train: rows.filter(|row| !held.contains(row)).collect(),
             validation: held.into_iter().collect(),
+            repetition: 0,
         }
     }
 }

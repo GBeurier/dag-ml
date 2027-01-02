@@ -7,7 +7,7 @@
       "document": {
         "schema_version": 1,
         "request_id": "replay:request.predict",
-        "source_outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
+        "source_outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
         "phase": "REFIT",
         "data_envelope_keys": [
           "branch:b0.model:ridge.x",
@@ -17,7 +17,7 @@
         "output_binding_ids": [
           "output:meta.final"
         ],
-        "request_fingerprint": "4b945132fcd4ebfdf4951b00b6b17e773e72fb943f3001de54779f37cc3b9ef1"
+        "request_fingerprint": "27862aae3a9c7c4b6de6a4286d8e9324477be23b6e997d256273ced9d22a055f"
       },
       "expected_error": "PREDICT"
     },
@@ -27,7 +27,7 @@
       "document": {
         "schema_version": 1,
         "request_id": "replay:request.predict",
-        "source_outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
+        "source_outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
         "phase": "SCORE",
         "data_envelope_keys": [
           "branch:b0.model:ridge.x",
@@ -37,7 +37,7 @@
         "output_binding_ids": [
           "output:meta.final"
         ],
-        "request_fingerprint": "0e906b0b65ef043a2ff11b03bec21f419f296d9982cc7c9fd8a55bf0467f4ee0"
+        "request_fingerprint": "36cbc27ca9de7f22fb53306057e34f14f09322ccc9759c6cabba072d7375de77"
       },
       "expected_error": "PREDICT or EXPLAIN"
     },
@@ -47,7 +47,7 @@
       "document": {
         "schema_version": 1,
         "request_id": "replay:request.predict",
-        "source_outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
+        "source_outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
         "phase": "PREDICT",
         "data_envelope_keys": [
           "merge:stack.pred_plus_original.meta:ridge.x_original",
@@ -57,7 +57,7 @@
         "output_binding_ids": [
           "output:meta.final"
         ],
-        "request_fingerprint": "8f043ca1f4400619e163880236aba095917c720e2c95da10ed86ae3239830543"
+        "request_fingerprint": "8802e12deec9d0a16531fce72ff568a3637615ff27a70c1c23ce39e9052f2493"
       },
       "expected_error": "sorted"
     },
@@ -87,7 +87,7 @@
       "document": {
         "schema_version": 1,
         "request_id": "replay:request.predict",
-        "source_outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
+        "source_outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
         "phase": "PREDICT",
         "data_envelope_keys": [
           "branch:b0.model:ridge.x",
@@ -95,7 +95,7 @@
           "merge:stack.pred_plus_original.meta:ridge.x_original"
         ],
         "output_binding_ids": [],
-        "request_fingerprint": "05afae55b54af5ab01065d5f8a6edd1656f5916751f13a35df22e52a9148c184"
+        "request_fingerprint": "440893d9a74ef2568d02f1896264dee88027052c56d4bf1e777c3ee498cd0d1e"
       },
       "expected_error": "non-empty"
     },
@@ -105,7 +105,7 @@
       "document": {
         "schema_version": 1,
         "request_id": "replay:request.predict",
-        "source_outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
+        "source_outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
         "phase": "PREDICT",
         "data_envelope_keys": [
           "branch:b0.model:ridge.x",
@@ -116,7 +116,7 @@
           "output:meta.final",
           "output:meta.final"
         ],
-        "request_fingerprint": "f6ac26908809ba08305a7665bb03d090c48489d0a00d52618064cb1aa5cab694"
+        "request_fingerprint": "9bd2fd2ad66b56efd6db817d6ed557693a2119751370b2a3e366a47ba586b831"
       },
       "expected_error": "unique"
     },
@@ -126,7 +126,7 @@
       "document": {
         "schema_version": 1,
         "request_id": "replay:request.predict",
-        "source_outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
+        "source_outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
         "phase": "PREDICT",
         "data_envelope_keys": [
           "branch:b0.model:ridge.x",
@@ -137,7 +137,7 @@
           "output:meta.final",
           "output:aaa"
         ],
-        "request_fingerprint": "78a46c282854e77f339eaf2e1c13e83181b689308aaeb0d11cd1a502c26472e4"
+        "request_fingerprint": "2b3ce9b5bb5d116668f5823aea80faa35dabf9b4b02a45bbdb444fb0cb0ea87a"
       },
       "expected_error": "sorted"
     },
@@ -147,7 +147,7 @@
       "document": {
         "schema_version": 1,
         "request_id": "replay:request.predict",
-        "source_outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
+        "source_outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
         "phase": "PREDICT",
         "data_envelope_keys": [
           "branch:b0.model:ridge.x",
@@ -157,7 +157,7 @@
         "output_binding_ids": [
           "output:unknown"
         ],
-        "request_fingerprint": "33cd21c68fee8fa5a643ccbcf1e22fdb3f8cb6b9071160842ed9db8a0ae2d8be"
+        "request_fingerprint": "169fad6a16881da1c5fc34508fdfd7f5d5af67bc3eddfd31f943d3fc07b62462"
       },
       "expected_error": "unknown source output"
     },
@@ -171,7 +171,7 @@
         "source_training_outcome": {
           "outcome_id": "training:estimator.refit",
           "outcome_fingerprint": "d9d7b2df54767aba678c8832ccfa94f8fb8308a445cdf095ef93806bfa7d5ffe",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -182,7 +182,7 @@
           "data_identities_fingerprint": "fcf7bfdd9e2252a130c1afd9744d12004f3bb22668c600864552bb3ff6d4b063"
         },
         "replay_request_id": "replay:request.predict",
-        "replay_request_fingerprint": "5d58c7d0984daa9ac722ef6e724172aab34ce04d3d96dc6578a251823eb52b72",
+        "replay_request_fingerprint": "8e8509960e22bd4f7c243e40f1893d9a07eff7ac8c0c89fd330851ae60c4d08c",
         "input_data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -396,7 +396,7 @@
         "diagnostics": {
           "contract_fixture": true
         },
-        "outcome_fingerprint": "26d58af76838499b930947d35d11683258ee7ad85f8614e1582b7c589ab6d58c"
+        "outcome_fingerprint": "c9b225d397008a9fb4ee0a3f7c63f7a73f0257e8925060df60140c65150b59e4"
       },
       "expected_error": "complete source"
     },
@@ -409,8 +409,8 @@
         "run_id": "run:replay.predict",
         "source_training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -635,7 +635,7 @@
         "diagnostics": {
           "contract_fixture": true
         },
-        "outcome_fingerprint": "e5a9c5178c5df8d630d664153a2c7569182a0fbe773360f1cd49f1413d27b77b"
+        "outcome_fingerprint": "5a7c761986baf5f8dc12c9cfbc8974a17592c5374d36eea286dae1b8cb9c1d46"
       },
       "expected_error": "ReplayRequest"
     },
@@ -648,8 +648,8 @@
         "run_id": "run:replay.predict",
         "source_training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -660,7 +660,7 @@
           "data_identities_fingerprint": "fcf7bfdd9e2252a130c1afd9744d12004f3bb22668c600864552bb3ff6d4b063"
         },
         "replay_request_id": "replay:request.predict",
-        "replay_request_fingerprint": "5d58c7d0984daa9ac722ef6e724172aab34ce04d3d96dc6578a251823eb52b72",
+        "replay_request_fingerprint": "8e8509960e22bd4f7c243e40f1893d9a07eff7ac8c0c89fd330851ae60c4d08c",
         "input_data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -874,7 +874,7 @@
         "diagnostics": {
           "contract_fixture": true
         },
-        "outcome_fingerprint": "0b60029a99e3d0afbd4eba7eeb6b2a1ea4bb6f33840a66d3b136da842afa0a24"
+        "outcome_fingerprint": "9d9933d0ed685b2fff48e46b065e3d6b3d3cd79f1da73e5533ac0cd9f2311e23"
       },
       "expected_error": "does not attest current identity"
     },
@@ -887,8 +887,8 @@
         "run_id": "run:replay.predict",
         "source_training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -899,7 +899,7 @@
           "data_identities_fingerprint": "fcf7bfdd9e2252a130c1afd9744d12004f3bb22668c600864552bb3ff6d4b063"
         },
         "replay_request_id": "replay:request.predict",
-        "replay_request_fingerprint": "5d58c7d0984daa9ac722ef6e724172aab34ce04d3d96dc6578a251823eb52b72",
+        "replay_request_fingerprint": "8e8509960e22bd4f7c243e40f1893d9a07eff7ac8c0c89fd330851ae60c4d08c",
         "input_data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -1113,7 +1113,7 @@
         "diagnostics": {
           "contract_fixture": true
         },
-        "outcome_fingerprint": "81e3c5030642be27ab01f18a1bfd91a34bc1cac3657cbdf6a9d289b53c8dab69"
+        "outcome_fingerprint": "1b0dc531d9016163c8e9aa240785c6b37e572965f86a45f104832ffc9cfdc9fb"
       },
       "expected_error": "prediction_cache_store must be false"
     },
@@ -1126,8 +1126,8 @@
         "run_id": "run:replay.predict",
         "source_training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -1138,7 +1138,7 @@
           "data_identities_fingerprint": "fcf7bfdd9e2252a130c1afd9744d12004f3bb22668c600864552bb3ff6d4b063"
         },
         "replay_request_id": "replay:request.predict",
-        "replay_request_fingerprint": "5d58c7d0984daa9ac722ef6e724172aab34ce04d3d96dc6578a251823eb52b72",
+        "replay_request_fingerprint": "8e8509960e22bd4f7c243e40f1893d9a07eff7ac8c0c89fd330851ae60c4d08c",
         "input_data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -1352,7 +1352,7 @@
         "diagnostics": {
           "contract_fixture": true
         },
-        "outcome_fingerprint": "b556d1697a79a3590fd886e5af3947b72088e035981f4efa5a28784567ce38d1"
+        "outcome_fingerprint": "2f8608fe8e07e761af4e87ca91156eb7fd50d640d6dea466c804f818013d80a8"
       },
       "expected_error": "producer_port"
     },
@@ -1365,8 +1365,8 @@
         "run_id": "run:replay.predict",
         "source_training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -1377,7 +1377,7 @@
           "data_identities_fingerprint": "fcf7bfdd9e2252a130c1afd9744d12004f3bb22668c600864552bb3ff6d4b063"
         },
         "replay_request_id": "replay:request.predict",
-        "replay_request_fingerprint": "5d58c7d0984daa9ac722ef6e724172aab34ce04d3d96dc6578a251823eb52b72",
+        "replay_request_fingerprint": "8e8509960e22bd4f7c243e40f1893d9a07eff7ac8c0c89fd330851ae60c4d08c",
         "input_data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -1590,7 +1590,7 @@
         "diagnostics": {
           "contract_fixture": true
         },
-        "outcome_fingerprint": "a7359b4a4f3de2f9c20986123a0b781371a5d418208acf04ef2683374b6e488e"
+        "outcome_fingerprint": "f455aeccad6097a8f779686dff1eada4df57f696e955c384f558cc46b31a7eff"
       },
       "expected_error": "required in v2"
     },
@@ -1603,8 +1603,8 @@
         "run_id": "run:replay.predict",
         "source_training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -1615,7 +1615,7 @@
           "data_identities_fingerprint": "fcf7bfdd9e2252a130c1afd9744d12004f3bb22668c600864552bb3ff6d4b063"
         },
         "replay_request_id": "replay:request.predict",
-        "replay_request_fingerprint": "5d58c7d0984daa9ac722ef6e724172aab34ce04d3d96dc6578a251823eb52b72",
+        "replay_request_fingerprint": "8e8509960e22bd4f7c243e40f1893d9a07eff7ac8c0c89fd330851ae60c4d08c",
         "input_data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -1829,7 +1829,7 @@
         "diagnostics": {
           "contract_fixture": true
         },
-        "outcome_fingerprint": "0abc60a72a81b7a5c66108be9f1a5fd39dedd88f8f0d84c875e7e8324f60f70f"
+        "outcome_fingerprint": "9c718988232557bc6a79bf331fe4bcecdc8696f4cd3ae5fa105f9c19d4b89c37"
       },
       "expected_error": "aggregation_fingerprint"
     },
@@ -1842,8 +1842,8 @@
         "run_id": "run:replay.predict",
         "source_training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -1854,7 +1854,7 @@
           "data_identities_fingerprint": "fcf7bfdd9e2252a130c1afd9744d12004f3bb22668c600864552bb3ff6d4b063"
         },
         "replay_request_id": "replay:request.predict",
-        "replay_request_fingerprint": "5d58c7d0984daa9ac722ef6e724172aab34ce04d3d96dc6578a251823eb52b72",
+        "replay_request_fingerprint": "8e8509960e22bd4f7c243e40f1893d9a07eff7ac8c0c89fd330851ae60c4d08c",
         "input_data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -2068,7 +2068,7 @@
         "diagnostics": {
           "contract_fixture": true
         },
-        "outcome_fingerprint": "15f3c8eed12d8c4d99ca908543f69cec31ff6b001bc5558a21f4183695a66160"
+        "outcome_fingerprint": "def24d9d5f0ca12349e90a6e452d64ec1fe6d7643848231e974ce5120acdb99b"
       },
       "expected_error": "final partition"
     },
@@ -2081,8 +2081,8 @@
         "run_id": "run:replay.predict",
         "source_training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -2093,7 +2093,7 @@
           "data_identities_fingerprint": "fcf7bfdd9e2252a130c1afd9744d12004f3bb22668c600864552bb3ff6d4b063"
         },
         "replay_request_id": "replay:request.predict",
-        "replay_request_fingerprint": "5d58c7d0984daa9ac722ef6e724172aab34ce04d3d96dc6578a251823eb52b72",
+        "replay_request_fingerprint": "8e8509960e22bd4f7c243e40f1893d9a07eff7ac8c0c89fd330851ae60c4d08c",
         "input_data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -2307,7 +2307,7 @@
         "diagnostics": {
           "contract_fixture": true
         },
-        "outcome_fingerprint": "03c728b51aad4ae51fba9ab95eea8a2e6305f0f32a93d42509ab40bb3a6c25a3"
+        "outcome_fingerprint": "87e4144749ef2995899b124467f207e1bc07708fa7bfe6cfcefdf5c09feb246c"
       },
       "expected_error": "null fold"
     },
@@ -2320,8 +2320,8 @@
         "run_id": "run:replay.predict",
         "source_training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -2332,7 +2332,7 @@
           "data_identities_fingerprint": "fcf7bfdd9e2252a130c1afd9744d12004f3bb22668c600864552bb3ff6d4b063"
         },
         "replay_request_id": "replay:request.predict",
-        "replay_request_fingerprint": "5d58c7d0984daa9ac722ef6e724172aab34ce04d3d96dc6578a251823eb52b72",
+        "replay_request_fingerprint": "8e8509960e22bd4f7c243e40f1893d9a07eff7ac8c0c89fd330851ae60c4d08c",
         "input_data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -2553,7 +2553,7 @@
         "diagnostics": {
           "contract_fixture": true
         },
-        "outcome_fingerprint": "769593759218c6cb9e5aca9d6056d7867ae8d9a259616b880416548166948563"
+        "outcome_fingerprint": "292845ab264a49c7d2e9acffe05d7f2a8684c35bd81f597a95bdf98c4e89aa6f"
       },
       "expected_error": "identifiers"
     },
@@ -2566,8 +2566,8 @@
         "run_id": "run:replay.predict",
         "source_training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -2578,7 +2578,7 @@
           "data_identities_fingerprint": "fcf7bfdd9e2252a130c1afd9744d12004f3bb22668c600864552bb3ff6d4b063"
         },
         "replay_request_id": "replay:request.predict",
-        "replay_request_fingerprint": "5d58c7d0984daa9ac722ef6e724172aab34ce04d3d96dc6578a251823eb52b72",
+        "replay_request_fingerprint": "8e8509960e22bd4f7c243e40f1893d9a07eff7ac8c0c89fd330851ae60c4d08c",
         "input_data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -2814,7 +2814,7 @@
         "diagnostics": {
           "contract_fixture": true
         },
-        "outcome_fingerprint": "7fda5afff1940758a74e43612e7307e2380e14992187ad59570115982c3a8956"
+        "outcome_fingerprint": "85723086e7df6f4ac99d69a0c23aae0694318749b18e9602d4000e79400abb25"
       },
       "expected_error": "duplicate final unit"
     },
@@ -2827,8 +2827,8 @@
         "run_id": "run:replay.predict",
         "source_training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -2839,7 +2839,7 @@
           "data_identities_fingerprint": "fcf7bfdd9e2252a130c1afd9744d12004f3bb22668c600864552bb3ff6d4b063"
         },
         "replay_request_id": "replay:request.predict",
-        "replay_request_fingerprint": "5d58c7d0984daa9ac722ef6e724172aab34ce04d3d96dc6578a251823eb52b72",
+        "replay_request_fingerprint": "8e8509960e22bd4f7c243e40f1893d9a07eff7ac8c0c89fd330851ae60c4d08c",
         "input_data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -3053,7 +3053,7 @@
         "diagnostics": {
           "contract_fixture": true
         },
-        "outcome_fingerprint": "b7cbcff153ecdc15fcf185cbd05fb67fecb7828ec61e23991fb44c2f72cf655c"
+        "outcome_fingerprint": "dcd8e17a26d12efaedcc060c8e3613d849e80c95430f53dae53bb8d62c1d3746"
       },
       "expected_error": "outside current cohort"
     },
@@ -3066,8 +3066,8 @@
         "run_id": "run:replay.predict",
         "source_training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -3078,7 +3078,7 @@
           "data_identities_fingerprint": "fcf7bfdd9e2252a130c1afd9744d12004f3bb22668c600864552bb3ff6d4b063"
         },
         "replay_request_id": "replay:request.predict",
-        "replay_request_fingerprint": "5d58c7d0984daa9ac722ef6e724172aab34ce04d3d96dc6578a251823eb52b72",
+        "replay_request_fingerprint": "8e8509960e22bd4f7c243e40f1893d9a07eff7ac8c0c89fd330851ae60c4d08c",
         "input_data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -3292,7 +3292,7 @@
         "diagnostics": {
           "contract_fixture": true
         },
-        "outcome_fingerprint": "e849309ea069fee4fd94ff4b550a3e2330c31ecf61dd04e438edb81e31a7dd33"
+        "outcome_fingerprint": "44deeec1a76e7bb929162489dddcc1663d7ca585f5f75d77c76974306059654c"
       },
       "expected_error": "controller"
     },
@@ -3305,8 +3305,8 @@
         "run_id": "run:replay.predict",
         "source_training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -3317,7 +3317,7 @@
           "data_identities_fingerprint": "fcf7bfdd9e2252a130c1afd9744d12004f3bb22668c600864552bb3ff6d4b063"
         },
         "replay_request_id": "replay:request.predict",
-        "replay_request_fingerprint": "5d58c7d0984daa9ac722ef6e724172aab34ce04d3d96dc6578a251823eb52b72",
+        "replay_request_fingerprint": "8e8509960e22bd4f7c243e40f1893d9a07eff7ac8c0c89fd330851ae60c4d08c",
         "input_data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -3531,7 +3531,7 @@
         "diagnostics": {
           "contract_fixture": true
         },
-        "outcome_fingerprint": "d05d040123549d1750f3b73c3aad0e48a2300ae0dcd45573f37a4b4b00828b56"
+        "outcome_fingerprint": "54f768fab38a7e69593d3affc2f2c81d61f8d4f7460a300cbd8ba8951c12aa58"
       },
       "expected_error": "data_model_shape_fingerprint"
     },
@@ -3544,8 +3544,8 @@
         "run_id": "run:replay.predict",
         "source_training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -3556,7 +3556,7 @@
           "data_identities_fingerprint": "fcf7bfdd9e2252a130c1afd9744d12004f3bb22668c600864552bb3ff6d4b063"
         },
         "replay_request_id": "replay:request.predict",
-        "replay_request_fingerprint": "5d58c7d0984daa9ac722ef6e724172aab34ce04d3d96dc6578a251823eb52b72",
+        "replay_request_fingerprint": "8e8509960e22bd4f7c243e40f1893d9a07eff7ac8c0c89fd330851ae60c4d08c",
         "input_data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -3782,7 +3782,7 @@
         "diagnostics": {
           "contract_fixture": true
         },
-        "outcome_fingerprint": "6a5531a6968770053102c27817cc8ab6a153e111f596747ab6d651879911defc"
+        "outcome_fingerprint": "236f37f6c1f2faaa8fa5cfd953f639958562f6f56ab7dffdebadbba898abe2f8"
       },
       "expected_error": "plugin_version requires plugin"
     },
@@ -3795,8 +3795,8 @@
         "run_id": "run:replay.predict",
         "source_training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -3807,7 +3807,7 @@
           "data_identities_fingerprint": "fcf7bfdd9e2252a130c1afd9744d12004f3bb22668c600864552bb3ff6d4b063"
         },
         "replay_request_id": "replay:request.predict",
-        "replay_request_fingerprint": "5d58c7d0984daa9ac722ef6e724172aab34ce04d3d96dc6578a251823eb52b72",
+        "replay_request_fingerprint": "8e8509960e22bd4f7c243e40f1893d9a07eff7ac8c0c89fd330851ae60c4d08c",
         "input_data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -4023,7 +4023,7 @@
         "diagnostics": {
           "contract_fixture": true
         },
-        "outcome_fingerprint": "2aa33ec8471b15720563e0b9f906f3cdcdb34a6d20761ec05cd901bf5a296d87"
+        "outcome_fingerprint": "90853621cbba6209a224d5c66dd657805cbf5e09edb7da405cecf281d6d1b899"
       },
       "expected_error": "metrics key"
     },
@@ -4036,8 +4036,8 @@
         "run_id": "run:replay.predict",
         "source_training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -4048,7 +4048,7 @@
           "data_identities_fingerprint": "fcf7bfdd9e2252a130c1afd9744d12004f3bb22668c600864552bb3ff6d4b063"
         },
         "replay_request_id": "replay:request.predict",
-        "replay_request_fingerprint": "5d58c7d0984daa9ac722ef6e724172aab34ce04d3d96dc6578a251823eb52b72",
+        "replay_request_fingerprint": "8e8509960e22bd4f7c243e40f1893d9a07eff7ac8c0c89fd330851ae60c4d08c",
         "input_data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -4262,7 +4262,7 @@
         "diagnostics": {
           "contract_fixture": true
         },
-        "outcome_fingerprint": "2a41a9fc886b53b737bba35024873f8bb5bc7fceedbfc8cbb4314d7255d218c8"
+        "outcome_fingerprint": "985c0313a6a0476e4e3b62cd5b12fd616b94f7d57e49d80fa85685eed300230a"
       },
       "expected_error": "observation_prediction_block_count"
     },
@@ -4275,8 +4275,8 @@
         "run_id": "run:replay.predict",
         "source_training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -4287,7 +4287,7 @@
           "data_identities_fingerprint": "fcf7bfdd9e2252a130c1afd9744d12004f3bb22668c600864552bb3ff6d4b063"
         },
         "replay_request_id": "replay:request.predict",
-        "replay_request_fingerprint": "5d58c7d0984daa9ac722ef6e724172aab34ce04d3d96dc6578a251823eb52b72",
+        "replay_request_fingerprint": "8e8509960e22bd4f7c243e40f1893d9a07eff7ac8c0c89fd330851ae60c4d08c",
         "input_data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -4501,7 +4501,7 @@
         "diagnostics": {
           "contract_fixture": true
         },
-        "outcome_fingerprint": "fe60a98313dc4e6c0e7f42689ca1e188982652dbbd78c573ead1443d8d6f4dd4"
+        "outcome_fingerprint": "d83c70da6db110349119a8022e55bb5858c3e7fd615489a0ef45b5e30ab7a4f2"
       },
       "expected_error": "result_count"
     },
@@ -4514,8 +4514,8 @@
         "run_id": "run:replay.predict",
         "source_training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -4526,7 +4526,7 @@
           "data_identities_fingerprint": "fcf7bfdd9e2252a130c1afd9744d12004f3bb22668c600864552bb3ff6d4b063"
         },
         "replay_request_id": "replay:request.predict",
-        "replay_request_fingerprint": "5d58c7d0984daa9ac722ef6e724172aab34ce04d3d96dc6578a251823eb52b72",
+        "replay_request_fingerprint": "8e8509960e22bd4f7c243e40f1893d9a07eff7ac8c0c89fd330851ae60c4d08c",
         "input_data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -4740,7 +4740,7 @@
         "diagnostics": {
           "contract_fixture": true
         },
-        "outcome_fingerprint": "fd7b0a89c5045d0fb23b7479fe001eb2d65c29fd99bfa8d7a72edbc6ccfb97e2"
+        "outcome_fingerprint": "23bee7fccff577aa517afba18edb5a088f6a650cec8b8fceffcca40366901735"
       },
       "expected_error": "match payload"
     },
@@ -4753,8 +4753,8 @@
         "run_id": "run:replay.predict",
         "source_training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -4765,7 +4765,7 @@
           "data_identities_fingerprint": "fcf7bfdd9e2252a130c1afd9744d12004f3bb22668c600864552bb3ff6d4b063"
         },
         "replay_request_id": "replay:request.predict",
-        "replay_request_fingerprint": "5d58c7d0984daa9ac722ef6e724172aab34ce04d3d96dc6578a251823eb52b72",
+        "replay_request_fingerprint": "8e8509960e22bd4f7c243e40f1893d9a07eff7ac8c0c89fd330851ae60c4d08c",
         "input_data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -4979,7 +4979,7 @@
         "diagnostics": {
           "contract_fixture": true
         },
-        "outcome_fingerprint": "dad53c1bbf7d061c1b44050a1663e119391f1ffa90ca1c9a4518c10dc8d8a1c0"
+        "outcome_fingerprint": "7fbd280409ae432f6810c71758cf0de53dc12073417efb77aaf730764ff97b2a"
       },
       "expected_error": "prediction_block_count"
     },
@@ -4992,8 +4992,8 @@
         "run_id": "run:replay.predict",
         "source_training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -5004,7 +5004,7 @@
           "data_identities_fingerprint": "fcf7bfdd9e2252a130c1afd9744d12004f3bb22668c600864552bb3ff6d4b063"
         },
         "replay_request_id": "replay:request.predict",
-        "replay_request_fingerprint": "5d58c7d0984daa9ac722ef6e724172aab34ce04d3d96dc6578a251823eb52b72",
+        "replay_request_fingerprint": "8e8509960e22bd4f7c243e40f1893d9a07eff7ac8c0c89fd330851ae60c4d08c",
         "input_data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -5218,7 +5218,7 @@
         "diagnostics": {
           "contract_fixture": true
         },
-        "outcome_fingerprint": "64af9499ccc22d981f8af313fe1dcc35d48596f350161c34eae4e5b66bb11b2b"
+        "outcome_fingerprint": "d4756d3329ccaf53b8319a432a6544ccd7f220cd9519c646bf8f0faae72f11c9"
       },
       "expected_error": "controller_count"
     },
@@ -5231,8 +5231,8 @@
         "run_id": "run:replay.predict",
         "source_training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -5243,7 +5243,7 @@
           "data_identities_fingerprint": "fcf7bfdd9e2252a130c1afd9744d12004f3bb22668c600864552bb3ff6d4b063"
         },
         "replay_request_id": "replay:request.predict",
-        "replay_request_fingerprint": "5d58c7d0984daa9ac722ef6e724172aab34ce04d3d96dc6578a251823eb52b72",
+        "replay_request_fingerprint": "8e8509960e22bd4f7c243e40f1893d9a07eff7ac8c0c89fd330851ae60c4d08c",
         "input_data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -5373,7 +5373,7 @@
         "diagnostics": {
           "contract_fixture": true
         },
-        "outcome_fingerprint": "bb2321ac0c4010ebf21fb8be0cb1e130a672cf0f988d0a73d84bc98635c793ef"
+        "outcome_fingerprint": "a791957c9d7cbf6266ad0f7455b867b371c1f7a81f9fe737b17701c41e037483"
       },
       "expected_error": "at least one output"
     },
@@ -5386,8 +5386,8 @@
         "run_id": "run:replay.predict",
         "source_training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -5398,7 +5398,7 @@
           "data_identities_fingerprint": "fcf7bfdd9e2252a130c1afd9744d12004f3bb22668c600864552bb3ff6d4b063"
         },
         "replay_request_id": "replay:request.predict",
-        "replay_request_fingerprint": "5d58c7d0984daa9ac722ef6e724172aab34ce04d3d96dc6578a251823eb52b72",
+        "replay_request_fingerprint": "8e8509960e22bd4f7c243e40f1893d9a07eff7ac8c0c89fd330851ae60c4d08c",
         "input_data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -5695,7 +5695,7 @@
         "diagnostics": {
           "contract_fixture": true
         },
-        "outcome_fingerprint": "72730b7b8f6e01ceb6c408f40f17760a9c0c1accab49d8c0cf67fd833e8fb2fc"
+        "outcome_fingerprint": "a770b516b85708cf9d6bcdafa1923e618680d026cc8e054ba4f08f7dca8c6240"
       },
       "expected_error": "sorted"
     },
@@ -5708,8 +5708,8 @@
         "run_id": "run:replay.predict",
         "source_training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -5720,7 +5720,7 @@
           "data_identities_fingerprint": "fcf7bfdd9e2252a130c1afd9744d12004f3bb22668c600864552bb3ff6d4b063"
         },
         "replay_request_id": "replay:request.predict",
-        "replay_request_fingerprint": "5d58c7d0984daa9ac722ef6e724172aab34ce04d3d96dc6578a251823eb52b72",
+        "replay_request_fingerprint": "8e8509960e22bd4f7c243e40f1893d9a07eff7ac8c0c89fd330851ae60c4d08c",
         "input_data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -6017,7 +6017,7 @@
         "diagnostics": {
           "contract_fixture": true
         },
-        "outcome_fingerprint": "2b55ef45bb2ddaa813615c9cc4887443720a2e0e8492067ac3708f900fb301eb"
+        "outcome_fingerprint": "650b677a246b14acdd0e1ce4ea4820e738c9e6ba2370b476623b8184ac7e7eb3"
       },
       "expected_error": "sorted"
     },
@@ -6030,8 +6030,8 @@
         "run_id": "run:replay.predict",
         "source_training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -6042,7 +6042,7 @@
           "data_identities_fingerprint": "fcf7bfdd9e2252a130c1afd9744d12004f3bb22668c600864552bb3ff6d4b063"
         },
         "replay_request_id": "replay:request.predict",
-        "replay_request_fingerprint": "5d58c7d0984daa9ac722ef6e724172aab34ce04d3d96dc6578a251823eb52b72",
+        "replay_request_fingerprint": "8e8509960e22bd4f7c243e40f1893d9a07eff7ac8c0c89fd330851ae60c4d08c",
         "input_data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -6259,7 +6259,7 @@
         "diagnostics": {
           "contract_fixture": true
         },
-        "outcome_fingerprint": "bd7b6fd54384a2a7fabca97a149c955b146e9fe25a53df692b706e2f9774467a"
+        "outcome_fingerprint": "33d4330c3c0aaff782f079057bcc9dce95b3c66178481fce4239961f43aaecfc"
       },
       "expected_error": "warnings"
     },
@@ -6272,8 +6272,8 @@
         "run_id": "run:replay.predict",
         "source_training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -6284,7 +6284,7 @@
           "data_identities_fingerprint": "fcf7bfdd9e2252a130c1afd9744d12004f3bb22668c600864552bb3ff6d4b063"
         },
         "replay_request_id": "replay:request.predict",
-        "replay_request_fingerprint": "5d58c7d0984daa9ac722ef6e724172aab34ce04d3d96dc6578a251823eb52b72",
+        "replay_request_fingerprint": "8e8509960e22bd4f7c243e40f1893d9a07eff7ac8c0c89fd330851ae60c4d08c",
         "input_data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -6500,7 +6500,7 @@
         "diagnostics": {
           "contract_fixture": true
         },
-        "outcome_fingerprint": "ec38c2ca51f0a921a30a6e82b636937142a57323db926cfbd8e1b2a0605fa995"
+        "outcome_fingerprint": "4597d4986b80ca219f8d1e6a7fadc27c7bbfc324710529553258ba6d505fe394"
       },
       "expected_error": "non-blank"
     },
@@ -6513,8 +6513,8 @@
         "run_id": "run:replay.predict",
         "source_training_outcome": {
           "outcome_id": "training:estimator.refit",
-          "outcome_fingerprint": "a24098e67a15bc8f4673f54d6e2d21662a385d9d59afcccbdf66b21c66e2bf20",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "161c20cd172ad32f0132f966b0284f9ef2a550501960206b36216a8c2ea01afc",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "6c0b08080a09d69c196866412a5b292a98b5591fdd51684c1e4a05d82f92db73",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "52773a46d1e7d9a746212aac08ddb5e875a69d0d97c91f242f83d9e6bca0e465",
@@ -6525,7 +6525,7 @@
           "data_identities_fingerprint": "fcf7bfdd9e2252a130c1afd9744d12004f3bb22668c600864552bb3ff6d4b063"
         },
         "replay_request_id": "replay:request.predict",
-        "replay_request_fingerprint": "5d58c7d0984daa9ac722ef6e724172aab34ce04d3d96dc6578a251823eb52b72",
+        "replay_request_fingerprint": "8e8509960e22bd4f7c243e40f1893d9a07eff7ac8c0c89fd330851ae60c4d08c",
         "input_data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -6741,7 +6741,7 @@
             "forbidden": true
           }
         },
-        "outcome_fingerprint": "34a0c22150a2e539628745ff51b74d05b2ac6303de8a8d87add3fb96be720c8d"
+        "outcome_fingerprint": "71be4a7a9125b1dda6582fb17cb3f47bdc7aa3c68b3e451b85872a223c568703"
       },
       "expected_error": "finite JSON scalar"
     },
@@ -6754,8 +6754,8 @@
         "run_id": "run:replay.explain",
         "source_training_outcome": {
           "outcome_id": "training:estimator.refit.explain",
-          "outcome_fingerprint": "c8db1e73795cc281136499e7cf38988cf2b5e93063297482047b2c1ec78163db",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "2575f5c967be0acfbb550cabaa7a257e8bd7d762fc19859ceab04c866532971c",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "27f7b32c42bc9289e24c6e8ff7b6414656d5768d8ecb7a7b6d4b3e0df722921b",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "d8db9039e8a5f062a6cdab19456bf2df0f8828d72c5a0b913fa155dc434f1ce7",
@@ -6766,7 +6766,7 @@
           "data_identities_fingerprint": "fcf7bfdd9e2252a130c1afd9744d12004f3bb22668c600864552bb3ff6d4b063"
         },
         "replay_request_id": "replay:request.explain",
-        "replay_request_fingerprint": "1bb68ae3da4fcdd4a59ac25b17bddc1a88daa68aa0f217c36f005a94bef1f531",
+        "replay_request_fingerprint": "5a14f187918d1f43bc8e39583335716acb94d73e57b6de2e2e254bc9306fcc79",
         "input_data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -6973,7 +6973,7 @@
         "diagnostics": {
           "contract_fixture": true
         },
-        "outcome_fingerprint": "98ee394e019075608c801dc3ddd0689556098fc5005a53bebe445dfafc364fbc"
+        "outcome_fingerprint": "73e64bb9b74aaa6ebed056fe88b74534389141a4c44f684f5760e97d9591a3fa"
       },
       "expected_error": "absent from OutputBinding"
     },
@@ -6986,8 +6986,8 @@
         "run_id": "run:replay.explain",
         "source_training_outcome": {
           "outcome_id": "training:estimator.refit.explain",
-          "outcome_fingerprint": "c8db1e73795cc281136499e7cf38988cf2b5e93063297482047b2c1ec78163db",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "2575f5c967be0acfbb550cabaa7a257e8bd7d762fc19859ceab04c866532971c",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "27f7b32c42bc9289e24c6e8ff7b6414656d5768d8ecb7a7b6d4b3e0df722921b",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "d8db9039e8a5f062a6cdab19456bf2df0f8828d72c5a0b913fa155dc434f1ce7",
@@ -6998,7 +6998,7 @@
           "data_identities_fingerprint": "fcf7bfdd9e2252a130c1afd9744d12004f3bb22668c600864552bb3ff6d4b063"
         },
         "replay_request_id": "replay:request.explain",
-        "replay_request_fingerprint": "1bb68ae3da4fcdd4a59ac25b17bddc1a88daa68aa0f217c36f005a94bef1f531",
+        "replay_request_fingerprint": "5a14f187918d1f43bc8e39583335716acb94d73e57b6de2e2e254bc9306fcc79",
         "input_data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -7205,7 +7205,7 @@
         "diagnostics": {
           "contract_fixture": true
         },
-        "outcome_fingerprint": "2c1d58a7f5c017d91fe8690818f556d89438c8af28203583eeab794a38221e5e"
+        "outcome_fingerprint": "0cbc688c54e599245f4264f836521b02dee95cacafd16272608cdcd06cf46747"
       },
       "expected_error": "non-blank"
     },
@@ -7218,8 +7218,8 @@
         "run_id": "run:replay.explain",
         "source_training_outcome": {
           "outcome_id": "training:estimator.refit.explain",
-          "outcome_fingerprint": "c8db1e73795cc281136499e7cf38988cf2b5e93063297482047b2c1ec78163db",
-          "training_request_fingerprint": "2e3fb0f9419ec83630fbe969bf5fa70e6f2951adf6cec86a34223fdadadafdc6",
+          "outcome_fingerprint": "2575f5c967be0acfbb550cabaa7a257e8bd7d762fc19859ceab04c866532971c",
+          "training_request_fingerprint": "1669f6725c7f04b1cb26b60be92bc336ffdb719a4bfdcc42946ab43991df1857",
           "effective_plan_fingerprint": "27f7b32c42bc9289e24c6e8ff7b6414656d5768d8ecb7a7b6d4b3e0df722921b",
           "execution_bundle_id": "bundle:estimator.contract",
           "execution_bundle_fingerprint": "d8db9039e8a5f062a6cdab19456bf2df0f8828d72c5a0b913fa155dc434f1ce7",
@@ -7230,7 +7230,7 @@
           "data_identities_fingerprint": "fcf7bfdd9e2252a130c1afd9744d12004f3bb22668c600864552bb3ff6d4b063"
         },
         "replay_request_id": "replay:request.explain",
-        "replay_request_fingerprint": "1bb68ae3da4fcdd4a59ac25b17bddc1a88daa68aa0f217c36f005a94bef1f531",
+        "replay_request_fingerprint": "5a14f187918d1f43bc8e39583335716acb94d73e57b6de2e2e254bc9306fcc79",
         "input_data_identities": [
           {
             "requirement_key": "branch:b0.model:ridge.x",
@@ -7429,7 +7429,7 @@
         "diagnostics": {
           "contract_fixture": true
         },
-        "outcome_fingerprint": "4ed9107f60a0fded2f0886800c7ee75668194d2686feaed7276fcc42adf8ade0"
+        "outcome_fingerprint": "bb71a0fa9e7a0f4b15ac3c5ff18bf7fd478e80aace0146b8867207f5161c0e98"
       },
       "expected_error": "raw feature data"
     },

@@ -276,6 +276,7 @@ pub(super) fn with_score_rows(
     data.declared_folds = vec![SplitFoldIndices {
         train: places(train),
         validation: places(validation),
+        repetition: 0,
     }];
     Ok(Some(data))
 }
