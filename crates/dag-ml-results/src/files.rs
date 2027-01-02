@@ -19,6 +19,7 @@ use parquet::arrow::ArrowWriter;
 use parquet::file::metadata::PageIndexPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::columns::{
     cells, coded, in_file, labels, lists, texts, word, writer, Growing, Lines, Sheet, BATCH,
@@ -168,6 +169,9 @@ impl Part {
 /// Where a run names its samples that look like the number of a row, `s12`, although the user gave
 /// this name. In [`RunHeader::extra`]; it goes with the names.
 pub const GIVEN_NUMBERS: &str = "given_numbers";
+/// The library and the program of each step that a host ran, in [`RunHeader::extra`]. It says
+/// nothing of the samples: every file keeps it.
+pub const OPERATORS: &str = "operators";
 /// Where a run whose files leave parts out names them, in [`RunHeader::extra`].
 const LEFT_OUT: &str = "left_out";
 /// The number of predictions that the files do not hold.
@@ -231,8 +235,8 @@ enum Presence {
 #[derive(Serialize, Deserialize)]
 struct RunFile<'a> {
     format: u32,
-    /// The other files of the folder.
-    files: Vec<Cow<'a, str>>,
+    /// The other files of the folder, with the SHA-256 of each one.
+    files: BTreeMap<Cow<'a, str>, String>,
     run: Cow<'a, RunHeader>,
     targets: Cow<'a, [Target]>,
     /// Its models are line numbers of `models.parquet`, from 0.
@@ -470,13 +474,15 @@ impl<'a> Writing<'a> {
         if self.parts.searches && !store.searches.is_empty() {
             files.push((SEARCHES, self.searches()?));
         }
-        let run = self.run(files.iter().map(|(name, _)| Cow::Borrowed(*name)).collect())?;
+        let known = files.iter();
+        let known = known.map(|(name, bytes)| (Cow::Borrowed(*name), sha256(bytes)));
+        let run = self.run(known.collect())?;
         files.insert(0, (RUN, run));
         let files = files.into_iter().map(|(name, bytes)| (name.into(), bytes));
         Ok(files.collect())
     }
 
-    fn run(&self, files: Vec<Cow<'_, str>>) -> Result<Vec<u8>> {
+    fn run(&self, files: BTreeMap<Cow<'_, str>, String>) -> Result<Vec<u8>> {
         let store = self.store;
         let mut run = Cow::Borrowed(&store.run);
         let mut selection = store.selection.as_ref().map(Cow::Borrowed);
@@ -489,7 +495,8 @@ impl<'a> Writing<'a> {
             run.warnings.clear();
             run.notices.clear();
             let named = self.parts.column("name");
-            run.extra.retain(|name, _| named && name == GIVEN_NUMBERS);
+            run.extra
+                .retain(|name, _| name == OPERATORS || named && name == GIVEN_NUMBERS);
             for failure in failures.to_mut() {
                 failure.message = HIDDEN_TEXT.into();
             }
@@ -1178,9 +1185,32 @@ impl Source {
     }
 }
 
+fn sha256(bytes: &[u8]) -> String {
+    hex(Sha256::digest(bytes))
+}
+
+fn hex(digest: impl AsRef<[u8]>) -> String {
+    let bytes = digest.as_ref().iter();
+    bytes.map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Refuse a file with another SHA-256 than the one that the run wrote.
+fn same_file(name: &str, known: &str, found: &str) -> Result<()> {
+    if found == known {
+        return Ok(());
+    }
+    Err(in_file(
+        name,
+        "this is not the file that the run wrote: it is damaged, or it was changed. Put back the \
+         file, or save the results again",
+    ))
+}
+
 /// The predictions of a file, read when they are asked for.
 struct PredictionFile {
     source: Source,
+    /// The SHA-256 of the file.
+    sha256: String,
     targets: Vec<Target>,
     /// By evaluation.
     places: Vec<Place>,
@@ -1216,11 +1246,14 @@ impl PredictionFile {
         let options = ArrowReaderOptions::new().with_offset_index_policy(PageIndexPolicy::Optional);
         let (bytes, metadata) = match &self.source {
             Source::Folder(folder) => {
-                let file = open_file(folder)?;
+                let (mut file, mut digest) = (open_file(folder)?, Sha256::new());
+                io::copy(&mut file, &mut digest).map_err(|error| in_file(PREDICTIONS, error))?;
+                same_file(PREDICTIONS, &self.sha256, &hex(digest.finalize()))?;
                 (Bytes::new(), ArrowReaderMetadata::load(&file, options))
             }
             Source::Files(_) => {
                 let bytes = Bytes::from(self.source.read(PREDICTIONS)?);
+                same_file(PREDICTIONS, &self.sha256, &sha256(&bytes))?;
                 let metadata = ArrowReaderMetadata::load(&bytes, options);
                 (bytes, metadata)
             }
@@ -1365,10 +1398,18 @@ impl RunStore {
         check_format(&text)?;
         let file: RunFile<'static> =
             serde_json::from_slice(&text).map_err(|error| in_file(RUN, error))?;
-        let read = |name: &str| Lines::read(name, source.read(name)?);
-        let maybe = |name: &str| match file.files.iter().any(|one| one == name) {
-            true => read(name).map(Some),
-            false => Ok(None),
+        let maybe = |name: &str| {
+            let known = file.files.get(name);
+            let lines = known.map(|known| {
+                let bytes = source.read(name)?;
+                same_file(name, known, &sha256(&bytes))?;
+                Lines::read(name, bytes)
+            });
+            lines.transpose()
+        };
+        let read = |name: &str| {
+            let lines = maybe(name)?;
+            lines.ok_or_else(|| in_file(RUN, format!("the results have no file `{name}`")))
         };
         let targets = file.targets.into_owned();
 
@@ -1422,6 +1463,7 @@ impl RunStore {
         }
         let predictions = PredictionFile {
             source: source.clone(),
+            sha256: file.files.get(PREDICTIONS).cloned().unwrap_or_default(),
             targets: targets.clone(),
             places,
             opened: OnceLock::new(),
@@ -2170,7 +2212,10 @@ mod tests {
                 versions: [("nirs4all".to_string(), "1.11.0".to_string())].into(),
                 warnings: vec!["SCAN-3 is an outlier".into()],
                 notices: vec!["PLOT-A has 2 scans".into()],
-                extra: record(json!({"cut_points": [12.34567], "given_numbers": ["SCAN-1"]})),
+                extra: record(
+                    json!({"cut_points": [12.34567], "given_numbers": ["SCAN-1"],
+                    "operators": {"model:1": {"library": "scikit-learn 1.7.2"}}}),
+                ),
                 ..RunHeader::default()
             },
             samples,
@@ -2521,6 +2566,7 @@ mod tests {
         // Who gave the names goes with them, and the values of the other records stay out.
         assert_eq!(opened.run.extra[GIVEN_NUMBERS], json!(["SCAN-1"]));
         assert!(!opened.run.extra.contains_key("cut_points"));
+        assert!(opened.run.extra.contains_key(OPERATORS));
         assert_eq!(opened.evaluations[5].measured, None);
         let source = opened.source.as_ref().unwrap();
         let there = opened.evaluations.iter().map(|one| match one.predicted {
@@ -2570,6 +2616,26 @@ mod tests {
         source.read(1).unwrap();
         source.read(0).unwrap();
         assert_eq!(times(), 1);
+    }
+
+    #[test]
+    fn a_damaged_file_is_refused_by_name() {
+        let written = regression().files(&Parts::all()).unwrap();
+        for at in 1..written.len() {
+            let mut files = written.clone();
+            let name = files[at].0.clone();
+            let middle = files[at].1.len() / 2;
+            files[at].1[middle] ^= 1;
+            // The predictions are read when a question needs them.
+            let error = match open(files) {
+                Err(error) => error.to_string(),
+                Ok(store) => store.block(0).unwrap_err().to_string(),
+            };
+            assert!(
+                error.contains(&name) && error.contains("it is damaged, or it was changed"),
+                "{name}: {error}"
+            );
+        }
     }
 
     #[test]
