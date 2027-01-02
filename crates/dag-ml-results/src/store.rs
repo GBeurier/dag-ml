@@ -531,7 +531,7 @@ pub struct Refit {
 /// A search of parameters: of the whole run, or inside a fold or the refit.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Search {
-    /// None for a search over the whole run, whose trials are its models.
+    /// None for a search over the whole run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<u32>,
     /// None for the refit.
@@ -547,9 +547,13 @@ pub struct Search {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Trial {
-    /// The model that the trial is, in a search over the whole run.
+    /// The model of the trial, when a search over the whole run keeps its predictions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<u32>,
+    /// The operators of the steps that the trial chose, its model the last. Empty when the search only
+    /// changes the parameters of one model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub operators: Vec<String>,
     /// `completed`, `failed` or `pruned`.
     pub state: String,
     pub params: BTreeMap<String, Value>,

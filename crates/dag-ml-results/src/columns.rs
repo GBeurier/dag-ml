@@ -396,7 +396,17 @@ impl Lines {
         let codes = self.cells(name, Labels::NONE, |column: &Coded, cells| {
             let names = column.values().as_any().downcast_ref::<StringArray>();
             let names = names.ok_or_else(|| self.another_type(name))?;
+            // Parquet can list a text that no row has, as in a column without any value.
+            let mut used = vec![false; names.len()];
+            column
+                .keys()
+                .iter()
+                .flatten()
+                .for_each(|key| used[key as usize] = true);
             let codes = (0..names.len()).map(|place| {
+                if !used[place] {
+                    return Labels::NONE;
+                }
                 let text = names.value(place);
                 if let Some(&code) = known.get(text) {
                     return code;

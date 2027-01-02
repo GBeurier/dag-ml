@@ -803,6 +803,8 @@ impl<'a> Writing<'a> {
         sheet.integers("trial", lines.iter().map(|line| Some(line.2?.0)));
         let models = trials().map(|trial| trial?.model);
         sheet.add("trial_model", coded(&self.models, models));
+        let operators = |t: &Trial| json_unless(t.operators.is_empty(), &t.operators);
+        sheet.text("operators", trials().map(|trial| operators(trial?)));
         sheet.text("state", trials().map(|trial| Some(&trial?.state)));
         sheet.text("metric", lines.iter().map(|line| Some(&line.0.metric)));
         sheet.numbers("score", trials().map(|trial| trial?.score));
@@ -1697,6 +1699,7 @@ fn read_searches(
     let folds = read_folds(lines, names)?;
     let trials = lines.integers("trial")?;
     let trial_models = lines.mapped("trial_model", place)?;
+    let mut operators = lines.json::<Vec<String>>("operators")?.into_iter();
     let mut states = lines.texts("state")?.into_iter();
     let metrics = lines.all("metric", lines.texts("metric")?)?;
     let scores = lines.maybe_numbers("score")?;
@@ -1721,6 +1724,7 @@ fn read_searches(
         }
         let trial = Trial {
             model: trial_models[line],
+            operators: operators.next().unwrap_or_default(),
             state: states.next().flatten().unwrap_or_default(),
             params: params.next().unwrap_or_default(),
             score: scores[line],
@@ -2149,6 +2153,7 @@ mod tests {
         let mut failed = trial("failed", None);
         failed.error = Some("SCAN-2 is wrong".into());
         failed.model = Some(1);
+        failed.operators = vec!["snv".into(), "pls".into()];
         RunStore {
             run: RunHeader {
                 id: "run-1".into(),
@@ -2378,6 +2383,15 @@ mod tests {
         let files = store.files(&Parts::all()).unwrap();
         assert!(!file(&files, PREDICTIONS).has("name"));
         assert_eq!(loaded(open(files).unwrap()), store);
+    }
+
+    #[test]
+    fn classes_without_any_measured_value_come_back() {
+        let mut store = classification();
+        let rows = store.samples.measured.len();
+        store.samples.measured = Matrix::new(vec![f64::NAN; rows], rows).unwrap();
+        let opened = loaded(open(store.files(&Parts::all()).unwrap()).unwrap());
+        assert_eq!(opened.samples.mask.as_deref(), Some(&[false; 3][..]));
     }
 
     #[test]
