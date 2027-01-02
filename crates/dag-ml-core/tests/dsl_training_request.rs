@@ -1907,17 +1907,17 @@ fn a_declared_partition_keeps_its_request() {
     assert_eq!(partition_mode(&request), FoldPartitionMode::Partition);
     assert_eq!(
         request.request_id,
-        "training:dsl:0b57df446e281ed8e7d2679f3a99ab1a.a36950015dabe288889bfade1b8d9378"
+        "training:dsl:0b57df446e281ed8e7d2679f3a99ab1a.621f6dbe0e83a6a3ebaa86896bcf4338"
     );
     assert_eq!(
         request.request_fingerprint,
-        "9c706a781a37e67f27986414a889102707ca6b7830f41e55525513e658a55ccc"
+        "3d6302162c51c3075a294103dc18484a4be156c29c1cba031de91edf0abe9764"
     );
     // The result too, with its folds, scores, predictions and lineage.
     let run = train(request, &facts);
     assert_eq!(
         run.outcome.outcome_fingerprint,
-        "35aae628414f7de8556b5a8e9b8b30127131bae57f91c5defb07dd59bf884acc"
+        "68501b1f4a51cb2514cd995a2be0cfb6780ec9eb110a142eca82938381b3e371"
     );
 }
 
@@ -4949,7 +4949,7 @@ fn cohorts_with_other_rows_are_refused() {
     };
     let test_row = build(&|index, record| {
         if index == 3 {
-            record.tags = vec!["partition:test".into()];
+            record.tags = vec!["partition:test".into()].into();
         }
     });
     assert!(test_row.contains("not a train-partition row"), "{test_row}");
@@ -5413,14 +5413,10 @@ fn default_policies_equal_the_captured_core_requests() {
             &facts,
         )
         .unwrap();
-        // Result rows follow the caller's order. The captured Core version
-        // still wrote the relation order here.
-        let relation_order = facts.relations.records.iter().map(|row| &row.sample_id);
-        let order = facts
-            .input_sample_ids
-            .clone()
-            .unwrap_or_else(|| relation_order.cloned().collect());
-        assert_eq!(request.campaign.metadata["input_sample_ids"], json!(order));
+        // Result rows follow the caller's order, which is written when the caller gave one.
+        let order = facts.input_sample_ids.as_ref().map(|order| json!(order));
+        let written = request.campaign.metadata.get("input_sample_ids");
+        assert_eq!(written, order.as_ref());
         assert_eq!(
             comparable(&serde_json::to_value(&request).unwrap()),
             comparable(&case["request"]),
@@ -7057,13 +7053,13 @@ fn a_recipe_without_a_row_branch_keeps_its_request() {
     let request = compile_training_request(&sweep, &manifests(), &facts()).unwrap();
     assert_eq!(
         request.request_fingerprint,
-        "f054325c49bf6b042b60640b2d5b963d58cc8e96b4623aa685af6f164f2f5093"
+        "d3c39f61369add85f88bcb953ec9c725e9a05e9ad73043864446553132360cec"
     );
     let by_filter = row_recipe(&by_filter("toy:tall"), r#""features""#);
     let request = compile_rows(&by_filter).unwrap();
     assert_eq!(
         request.request_fingerprint,
-        "6c0b4dac52984811791689498be5de2e1b92ae807c63e2d2aaf9a86fabb6a688"
+        "6416f2898cea426ea5d94ec03012b7a5d210bda9cc0f52cff44f9facb7c3095b"
     );
 }
 

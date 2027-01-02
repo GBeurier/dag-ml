@@ -334,15 +334,18 @@ impl TrainingOutcome {
         Ok(())
     }
 
-    /// [`Self::sign`], then [`Self::to_portable_predictor_package`].
-    pub fn sign_with_package(
-        &mut self,
+    /// The package of an outcome that nobody has signed yet. It names the signature that
+    /// [`Self::sign`] would write.
+    pub fn signed_package(
+        &self,
         package_id: impl Into<String>,
         fitted_artifact_mode: FittedArtifactMode,
         artifact_load_mode: ArtifactLoadMode,
     ) -> Result<PortablePredictorPackage> {
-        self.sign()?;
-        self.package(package_id.into(), fitted_artifact_mode, artifact_load_mode)
+        let mut reference = self.validated_reference()?;
+        reference.outcome_fingerprint = self.compute_fingerprint()?;
+        let id = package_id.into();
+        self.package(id, reference, fitted_artifact_mode, artifact_load_mode)
     }
 
     pub fn data_identities_fingerprint(&self) -> Result<String> {
@@ -484,12 +487,14 @@ impl TrainingOutcome {
         artifact_load_mode: ArtifactLoadMode,
     ) -> Result<PortablePredictorPackage> {
         self.verify_signature()?;
-        self.package(package_id.into(), fitted_artifact_mode, artifact_load_mode)
+        let (id, reference) = (package_id.into(), self.validated_reference()?);
+        self.package(id, reference, fitted_artifact_mode, artifact_load_mode)
     }
 
     fn package(
         &self,
         package_id: String,
+        training_outcome: TrainingOutcomeRef,
         fitted_artifact_mode: FittedArtifactMode,
         artifact_load_mode: ArtifactLoadMode,
     ) -> Result<PortablePredictorPackage> {
@@ -522,7 +527,7 @@ impl TrainingOutcome {
             package_id,
             template,
             training_request_fingerprint: self.training_request_fingerprint.clone(),
-            training_outcome: self.validated_reference()?,
+            training_outcome,
             effective_plan: self.effective_plan.clone(),
             execution_bundle: self.execution_bundle.clone(),
             conformal_calibration: self.conformal_calibration.clone(),

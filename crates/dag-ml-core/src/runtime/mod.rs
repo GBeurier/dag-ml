@@ -12,7 +12,7 @@ pub(crate) use std::fs;
 pub(crate) use std::io::Read;
 pub(crate) use std::path::{Path, PathBuf};
 
-pub(crate) use dag_ml_data_core::{NameHashSet, NameMap};
+pub(crate) use dag_ml_data_core::{same_names, NameFlags};
 pub(crate) use serde::{Deserialize, Serialize};
 pub(crate) use sha2::{Digest, Sha256};
 
@@ -2574,51 +2574,9 @@ fn target_block_aligned_to_samples(
     sample_ids: &[SampleId],
     targets: &RegressionTargetBlock,
 ) -> RegressionTargetBlock {
-    let value_by_sample: NameMap<&SampleId, &[f64]> = targets
-        .unit_ids
-        .iter()
-        .zip(&targets.values)
-        .filter_map(|(unit_id, row)| match unit_id {
-            PredictionUnitId::Sample(sample_id) => Some((sample_id, row)),
-            _ => None,
-        })
-        .collect();
-    if sample_ids
-        .iter()
-        .any(|sample_id| !value_by_sample.contains_key(sample_id))
-    {
-        return targets.clone();
-    }
-    let mask_by_sample = targets.validity_masks.as_ref().map(|masks| {
-        targets
-            .unit_ids
-            .iter()
-            .zip(masks)
-            .filter_map(|(unit, mask)| match unit {
-                PredictionUnitId::Sample(sample) => Some((sample, mask)),
-                _ => None,
-            })
-            .collect::<NameMap<_, _>>()
-    });
-    RegressionTargetBlock {
-        validity_masks: mask_by_sample.map(|masks| {
-            sample_ids
-                .iter()
-                .map(|sample| masks[sample].clone())
-                .collect()
-        }),
-        level: PredictionLevel::Sample,
-        unit_ids: sample_ids
-            .iter()
-            .cloned()
-            .map(PredictionUnitId::Sample)
-            .collect(),
-        values: sample_ids
-            .iter()
-            .map(|sample_id| value_by_sample[sample_id])
-            .collect(),
-        target_names: targets.target_names.clone(),
-    }
+    let units = sample_ids.iter().cloned().map(PredictionUnitId::Sample);
+    let aligned = targets.of_units(units.collect());
+    aligned.unwrap_or_else(|| targets.clone())
 }
 
 #[cfg(test)]

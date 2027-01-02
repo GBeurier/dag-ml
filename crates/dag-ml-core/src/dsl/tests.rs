@@ -4890,7 +4890,7 @@ fn fanout_envelope(rows: &[(&str, &str, &[&str])]) -> crate::data::ExternalDataP
             relation
                 .metadata
                 .insert("site".to_string(), serde_json::json!(site));
-            relation.tags = tags.iter().map(|tag| (*tag).to_string()).collect();
+            relation.tags = Vec::from_iter(tags.iter().map(ToString::to_string)).into();
             relation
         })
         .collect::<Vec<_>>();

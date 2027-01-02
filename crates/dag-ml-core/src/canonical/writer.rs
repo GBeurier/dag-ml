@@ -1,10 +1,14 @@
 //! Write the TCV1 bytes of a value straight from its fields, without a JSON text in between.
 //!
 //! The bytes are those of the JSON text of the same value, read by [`super::parse_typed_json`].
+use std::cell::Cell;
+
+use dag_ml_data_core::Shared;
 use serde::ser::{self, Serialize};
 
 use super::{bytes_to_hex, encode_string, normalize, Tcv1Error, MAX_NESTING_DEPTH, TCV1_PREFIX};
 use crate::error::{DagMlError, Result as DagMlResult};
+use crate::fold::FoldSet;
 use crate::state_bytes::without_states;
 use sha2::{Digest, Sha256};
 
@@ -51,14 +55,67 @@ fn written<T: Serialize + ?Sized>(
     portable: bool,
 ) -> Result<String, Tcv1Error> {
     let mut output = Vec::from(TCV1_PREFIX);
+    write(value, left_out, portable, &mut output)?;
+    Ok(bytes_to_hex(&Sha256::digest(&output)))
+}
+
+fn write<T: Serialize + ?Sized>(
+    value: &T,
+    left_out: &[&str],
+    portable: bool,
+    output: &mut Vec<u8>,
+) -> Written {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WRITING.set(self.0);
+        }
+    }
+    let _before = Restore(WRITING.replace(true));
     let writer = Writer {
-        output: &mut output,
+        output,
         portable,
         left_out,
         depth: 0,
+        ready: false,
     };
-    without_states(|| value.serialize(writer))?;
-    Ok(bytes_to_hex(&Sha256::digest(&output)))
+    without_states(|| value.serialize(writer))
+}
+
+thread_local! {
+    /// Whether this thread writes TCV1 bytes.
+    static WRITING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The name of a value that is TCV1 bytes already.
+const READY: &str = "dag_ml::Tcv1Bytes";
+
+struct Ready<'a>(&'a [u8]);
+
+impl Serialize for Ready<'_> {
+    fn serialize<S: ser::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(self.0)
+    }
+}
+
+/// The folds of a plan. They name each sample several times, so a signature writes them once and
+/// the next ones take the same bytes.
+pub(crate) fn serialize_folds<S: ser::Serializer>(
+    folds: &Option<Shared<FoldSet>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let shared = folds.as_ref().filter(|_| WRITING.get());
+    let ready = shared.and_then(|folds| {
+        let bytes = folds.written(|folds| {
+            let mut output = Vec::new();
+            write(folds, &[], true, &mut output).map(|()| output)
+        });
+        bytes.ok()
+    });
+    match ready {
+        Some(bytes) => serializer.serialize_newtype_struct(READY, &Ready(bytes)),
+        None => folds.serialize(serializer),
+    }
 }
 
 impl ser::Error for Tcv1Error {
@@ -73,6 +130,8 @@ struct Writer<'a> {
     portable: bool,
     left_out: &'a [&'a str],
     depth: usize,
+    /// The value is the bytes of its own form.
+    ready: bool,
 }
 
 /// A list whose length is known at its end.
@@ -264,6 +323,10 @@ impl<'a> ser::Serializer for Writer<'a> {
     }
 
     fn serialize_bytes(self, value: &[u8]) -> Written {
+        if self.ready {
+            self.output.extend_from_slice(value);
+            return Ok(());
+        }
         self.collect_seq(value)
     }
 
@@ -289,10 +352,11 @@ impl<'a> ser::Serializer for Writer<'a> {
     }
 
     fn serialize_newtype_struct<T: Serialize + ?Sized>(
-        self,
-        _: &'static str,
+        mut self,
+        name: &'static str,
         value: &T,
     ) -> Written {
+        self.ready = name == READY;
         value.serialize(self)
     }
 
@@ -359,6 +423,7 @@ impl List<'_> {
             portable: self.portable,
             left_out: &[],
             depth: self.depth,
+            ready: false,
         })
     }
 
@@ -408,6 +473,7 @@ impl Object<'_> {
             portable: self.portable,
             left_out: &[],
             depth: self.depth,
+            ready: false,
         })?;
         let entry = self.entries.last_mut().expect("the key comes first");
         entry.end = self.output.len();
@@ -476,6 +542,7 @@ impl ser::SerializeMap for Object<'_> {
             portable: self.portable,
             left_out: &[],
             depth: self.depth,
+            ready: false,
         })?;
         match self.output[start] {
             b'S' => {}

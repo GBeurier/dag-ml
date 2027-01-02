@@ -19,7 +19,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::error::{DagMlError, Result as DagMlResult};
 
 mod writer;
-pub(crate) use writer::{fingerprint, portable_signature, signature};
+pub(crate) use writer::{fingerprint, portable_signature, serialize_folds, signature};
 
 /// Domain separator prepended to every TCV1 value before hashing.
 pub const TCV1_PREFIX: &[u8] = b"DAGML-TCV1\0";

@@ -2,7 +2,7 @@ use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use dag_ml_data_core::NameMap;
+use dag_ml_data_core::{NameMap, Named, TableName};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{DagMlError, Result};
@@ -62,6 +62,17 @@ pub enum PredictionUnitId {
     Sample(SampleId),
     Target(TargetId),
     Group(GroupId),
+}
+
+/// Lists of units have one level, so that the name alone tells them apart.
+impl Named for PredictionUnitId {
+    fn name(&self) -> &TableName {
+        match self {
+            Self::Sample(id) => id.name(),
+            Self::Target(id) => id.name(),
+            Self::Group(id) => id.name(),
+        }
+    }
 }
 
 impl PredictionUnitId {

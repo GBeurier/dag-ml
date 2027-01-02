@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use dag_ml_data_core::{Check, NameHashSet, NameMap, Shared};
+use dag_ml_data_core::{Check, NameCells, NameFlags, NameHashSet, Shared};
 use serde::{Deserialize, Serialize};
 
 use crate::campaign::stable_json_fingerprint;
@@ -147,14 +147,15 @@ impl FoldSet {
                 }
             }
         }
-        let target_missing = unique_samples(
+        unique_samples(
             "fold set target_missing_sample_ids",
             &self.target_missing_sample_ids,
         )?;
-        let in_universe = target_missing
+        let in_universe = self
+            .target_missing_sample_ids
             .iter()
-            .filter(|sample_id| universe.contains(*sample_id))
-            .map(|sample_id| (*sample_id).clone())
+            .filter(|sample_id| universe.contains(sample_id))
+            .cloned()
             .collect::<BTreeSet<_>>();
         if !in_universe.is_empty() {
             return Err(self.target_missing_error(
@@ -168,7 +169,8 @@ impl FoldSet {
         let repeated = self.folds.iter().any(|fold| fold.repetition() > 0);
         let mut held_out = NameHashSet::default();
         let counts = self.sample_ids.iter().map(|sample_id| (sample_id, 0usize));
-        let mut validation_counts = counts.collect::<NameMap<_, _>>();
+        let mut validation_counts = counts.collect::<NameCells<_, _>>();
+        let groups = self.sample_groups.iter().collect::<NameCells<_, _>>();
 
         for fold in &self.folds {
             crate::campaign::refuse_retired_wire_keys(&fold.metadata, "fold metadata")?;
@@ -226,7 +228,7 @@ impl FoldSet {
                     .get_mut(sample_id)
                     .expect("validation sample is in universe") += 1;
             }
-            self.validate_group_boundary(fold)?;
+            validate_group_boundary(&groups, fold)?;
         }
 
         // OOF completeness: a clean Partition requires every sample validated exactly once. The
@@ -234,10 +236,9 @@ impl FoldSet {
         // number of times — while the per-fold train/validation disjointness (the leakage guard,
         // enforced above) still holds for every fold.
         if self.partition_mode == FoldPartitionMode::Partition {
-            let wrong = validation_counts
-                .into_iter()
-                .filter(|(_, count)| *count != 1);
-            if let Some((sample_id, count)) = wrong.min() {
+            let counts = self.sample_ids.iter();
+            let counts = counts.map(|id| (id, *validation_counts.get(id).expect("counted above")));
+            if let Some((sample_id, count)) = counts.filter(|(_, count)| *count != 1).min() {
                 return Err(DagMlError::OofValidation(format!(
                     "sample `{sample_id}` appears in validation {count} time(s), expected exactly once"
                 )));
@@ -420,84 +421,107 @@ impl FoldSet {
         let used = folds.flat_map(|fold| [&fold.train_sample_ids, &fold.validation_sample_ids]);
         used.flatten().collect()
     }
+}
 
-    fn validate_group_boundary(&self, fold: &FoldAssignment) -> Result<()> {
-        if self.sample_groups.is_empty() {
-            return Ok(());
-        }
-        let train = fold.train_sample_ids.iter();
-        let train_groups = train
-            .filter_map(|sample_id| self.sample_groups.get(sample_id))
-            .collect::<NameHashSet<_>>();
-        for sample_id in &fold.validation_sample_ids {
-            let Some(group_id) = self.sample_groups.get(sample_id) else {
-                continue;
-            };
-            if train_groups.contains(group_id) {
-                return Err(DagMlError::OofValidation(format!(
-                    "fold `{}` leaks group `{}` across train/validation",
-                    fold.fold_id, group_id
-                )));
-            }
-        }
-        Ok(())
+/// No group of `groups`, by sample, has rows on both sides of the fold.
+fn validate_group_boundary(
+    groups: &NameCells<SampleId, &GroupId>,
+    fold: &FoldAssignment,
+) -> Result<()> {
+    if groups.is_empty() {
+        return Ok(());
     }
+    let group = |sample_id: &SampleId| groups.get(sample_id).copied();
+    let learned = fold.train_sample_ids.iter().filter_map(group);
+    let learned = learned.collect::<NameFlags<_>>();
+    let mut held = fold.validation_sample_ids.iter().filter_map(group);
+    if let Some(group_id) = held.find(|group_id| learned.contains(group_id)) {
+        return Err(DagMlError::OofValidation(format!(
+            "fold `{}` leaks group `{}` across train/validation",
+            fold.fold_id, group_id
+        )));
+    }
+    Ok(())
 }
 
 pub fn fold_set_fingerprint(fold_set: &Shared<FoldSet>) -> Result<String> {
     fold_set.fingerprint()
 }
 
-fn canonical_fingerprint(fold_set: &FoldSet) -> Result<String> {
-    let mut canonical = fold_set.clone();
-    canonical.sample_ids.sort();
-    canonical.target_missing_sample_ids.sort();
-    canonical
-        .folds
-        .sort_by(|left, right| left.fold_id.cmp(&right.fold_id));
-    for fold in &mut canonical.folds {
-        fold.train_sample_ids.sort();
-        fold.validation_sample_ids.sort();
-    }
-
-    let mut value = serde_json::to_value(&canonical)?;
-    remove_empty_fold_set_maps(&mut value);
-    // This fingerprint has always hashed a recursively key-sorted JSON value,
-    // not typed struct field order. Preserve that published contract when an
-    // embedding aggregate enables serde_json/preserve_order.
-    value.sort_all_objects();
-    stable_json_fingerprint(&value)
+/// The folds without the order of their rows and folds. The members of both structures are in the
+/// order of their names, which the published fingerprint hashes.
+#[derive(Serialize)]
+struct CanonicalFolds<'a> {
+    folds: Vec<CanonicalFold<'a>>,
+    id: &'a str,
+    #[serde(skip_serializing_if = "is_default_mode")]
+    partition_mode: &'a FoldPartitionMode,
+    #[serde(skip_serializing_if = "is_empty_map")]
+    sample_groups: &'a BTreeMap<SampleId, GroupId>,
+    sample_ids: Vec<&'a SampleId>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    target_missing_sample_ids: Vec<&'a SampleId>,
+    #[serde(skip_serializing_if = "is_default_exclusion")]
+    train_exclusion: &'a FoldTrainExclusion,
 }
 
-fn remove_empty_fold_set_maps(value: &mut serde_json::Value) {
-    let Some(object) = value.as_object_mut() else {
-        return;
-    };
-    if object
-        .get("sample_groups")
-        .and_then(serde_json::Value::as_object)
-        .is_some_and(serde_json::Map::is_empty)
-    {
-        object.remove("sample_groups");
+#[derive(Serialize)]
+struct CanonicalFold<'a> {
+    fold_id: &'a FoldId,
+    #[serde(skip_serializing_if = "is_empty_map")]
+    metadata: &'a BTreeMap<String, serde_json::Value>,
+    train_sample_ids: Vec<&'a SampleId>,
+    validation_sample_ids: Vec<&'a SampleId>,
+}
+
+fn is_default_mode(mode: &&FoldPartitionMode) -> bool {
+    is_partition_mode_default(mode)
+}
+
+fn is_default_exclusion(mode: &&FoldTrainExclusion) -> bool {
+    is_train_exclusion_default(mode)
+}
+
+fn is_empty_map<K, V>(map: &&BTreeMap<K, V>) -> bool {
+    map.is_empty()
+}
+
+fn sorted(ids: &[SampleId]) -> Vec<&SampleId> {
+    let mut ids = ids.iter().collect::<Vec<_>>();
+    ids.sort();
+    ids
+}
+
+/// `ids` in their order. The rows of a fold are samples of the set, whose order is known.
+fn in_order<'a>(samples: &[&'a SampleId], ids: &'a [SampleId]) -> Vec<&'a SampleId> {
+    let held = ids.iter().collect::<NameFlags<_>>();
+    let rows = samples.iter().copied();
+    let rows = rows.filter(|id| held.contains(id)).collect::<Vec<_>>();
+    match rows.len() == ids.len() {
+        true => rows,
+        false => sorted(ids),
     }
-    let Some(folds) = object
-        .get_mut("folds")
-        .and_then(serde_json::Value::as_array_mut)
-    else {
-        return;
-    };
-    for fold in folds {
-        let Some(fold_object) = fold.as_object_mut() else {
-            continue;
-        };
-        if fold_object
-            .get("metadata")
-            .and_then(serde_json::Value::as_object)
-            .is_some_and(serde_json::Map::is_empty)
-        {
-            fold_object.remove("metadata");
-        }
-    }
+}
+
+fn canonical_fingerprint(fold_set: &FoldSet) -> Result<String> {
+    let sample_ids = sorted(&fold_set.sample_ids);
+    let folds = fold_set.folds.iter().map(|fold| CanonicalFold {
+        fold_id: &fold.fold_id,
+        metadata: &fold.metadata,
+        train_sample_ids: in_order(&sample_ids, &fold.train_sample_ids),
+        validation_sample_ids: in_order(&sample_ids, &fold.validation_sample_ids),
+    });
+    let mut folds = folds.collect::<Vec<_>>();
+    folds.sort_by_key(|fold| fold.fold_id);
+    stable_json_fingerprint(&CanonicalFolds {
+        folds,
+        id: &fold_set.id,
+        partition_mode: &fold_set.partition_mode,
+        sample_groups: &fold_set.sample_groups,
+        sample_ids,
+        target_missing_sample_ids: sorted(&fold_set.target_missing_sample_ids),
+        train_exclusion: &fold_set.train_exclusion,
+    })
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -1355,11 +1379,10 @@ fn declare_target_missing(
     Ok(fold_set)
 }
 
-fn unique_samples<'a>(label: &str, samples: &'a [SampleId]) -> Result<NameHashSet<&'a SampleId>> {
-    let mut seen = NameHashSet::default();
-    seen.reserve(samples.len());
+fn unique_samples(label: &str, samples: &[SampleId]) -> Result<NameFlags<SampleId>> {
+    let mut seen = NameFlags::default();
     for sample_id in samples {
-        if !seen.insert(sample_id) {
+        if seen.insert(sample_id, ()).is_some() {
             return Err(DagMlError::OofValidation(format!(
                 "{label} contains duplicate sample `{sample_id}`"
             )));

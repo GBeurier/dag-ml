@@ -34,7 +34,7 @@ use crate::selection::{RefitStrategy, SelectionPolicy};
 use crate::state_bytes::{signed_form, StatesBeside};
 use crate::without_samples::{without_samples, HostRecord};
 use crate::Shared;
-use dag_ml_data_core::Check;
+use dag_ml_data_core::{Check, NameFlags};
 
 pub const TRAINING_REQUEST_SCHEMA_VERSION: u32 = 1;
 pub const TRAINING_REQUEST_SCHEMA_ID: &str =
@@ -54,7 +54,7 @@ pub const PARAMETER_PATCH_SCHEMA_VERSION: u32 = 1;
 pub const PARAMETER_PROJECTION_SCHEMA_VERSION: u32 = 1;
 
 type InfluenceCoordinate = (TrainingInfluenceKind, String, Option<NodeId>);
-type ExpectedInfluenceCoordinates = BTreeMap<InfluenceCoordinate, BTreeSet<SampleId>>;
+type ExpectedInfluenceCoordinates = BTreeMap<InfluenceCoordinate, Vec<SampleId>>;
 type InfluenceCapabilitySlot = (NodeId, TrainingInfluenceKind, Phase, Option<FoldId>);
 
 /// Deserialize a **required but nullable** field.
@@ -876,7 +876,7 @@ impl TrainingInfluenceManifest {
                 kind,
                 scope_id,
                 node_id,
-                physical_sample_ids: samples.into_iter().collect(),
+                physical_sample_ids: samples,
                 origin_sample_ids,
                 group_ids,
             });
@@ -1001,13 +1001,7 @@ impl TrainingInfluenceManifest {
                     entry.kind, entry.scope_id, entry.node_id
                 ))
             })?;
-            if entry
-                .physical_sample_ids
-                .iter()
-                .cloned()
-                .collect::<BTreeSet<_>>()
-                != *expected_samples
-            {
+            if entry.physical_sample_ids != *expected_samples {
                 return contract_error(format!(
                     "training influence coordinate `{:?}/{}/{:?}` does not contain the exact scope samples",
                     entry.kind, entry.scope_id, entry.node_id
@@ -3374,13 +3368,8 @@ fn expected_influence_coordinates(
             "training influence scopes require an explicit fold_set".to_string(),
         )
     })?;
-    let all_samples = fold_set.sample_ids.iter().cloned().collect::<BTreeSet<_>>();
-    let refit_samples = plan
-        .refit_sample_ids()
-        .unwrap_or_default()
-        .iter()
-        .cloned()
-        .collect::<BTreeSet<_>>();
+    let all_samples = sorted_samples(&fold_set.sample_ids);
+    let refit_samples = sorted_samples(&plan.refit_sample_ids().unwrap_or_default());
     let mut expected = BTreeMap::new();
     let base_kind = base_influence_kinds(plan);
     for node_id in closure {
@@ -3388,14 +3377,14 @@ fn expected_influence_coordinates(
         let Some(base_kind) = base_kind(node_id) else {
             continue;
         };
-        let mut scopes = Vec::<(String, BTreeSet<SampleId>)>::new();
+        let mut scopes = Vec::<(String, Vec<SampleId>)>::new();
         if node_plan.supported_phases.contains(&Phase::FitCv) {
             match node_plan.fit_scope {
                 ControllerFitScope::FoldTrain => {
                     scopes.extend(fold_set.folds.iter().map(|fold| {
                         (
                             format!("fit_cv:{}", fold.fold_id),
-                            fold.train_sample_ids.iter().cloned().collect(),
+                            sorted_samples(&fold.train_sample_ids),
                         )
                     }));
                 }
@@ -3422,10 +3411,7 @@ fn expected_influence_coordinates(
             Some(requirement.node_id.clone()),
         );
         if expected
-            .insert(
-                key,
-                requirement.physical_sample_ids.iter().cloned().collect(),
-            )
+            .insert(key, sorted_samples(&requirement.physical_sample_ids))
             .is_some()
         {
             return contract_error(format!(
@@ -3445,6 +3431,14 @@ fn expected_influence_coordinates(
     Ok(expected)
 }
 
+/// The samples once each, in the order of their names.
+fn sorted_samples(samples: &[SampleId]) -> Vec<SampleId> {
+    let mut samples = samples.to_vec();
+    samples.sort();
+    samples.dedup();
+    samples
+}
+
 fn validate_influence_requirements(
     request: &TrainingRequest,
     plan: &ExecutionPlan,
@@ -3455,15 +3449,10 @@ fn validate_influence_requirements(
             "controller influence requirements need an explicit fold_set".to_string(),
         )
     })?;
-    let all_samples = fold_set.sample_ids.iter().cloned().collect::<BTreeSet<_>>();
-    let refit_samples = plan
-        .refit_sample_ids()
-        .unwrap_or_default()
-        .iter()
-        .cloned()
-        .collect::<BTreeSet<_>>();
+    let all_samples = &fold_set.sample_ids[..];
+    let refit_samples = plan.refit_sample_ids().unwrap_or_default();
     let base_kind = base_influence_kinds(plan);
-    let mut expected_slots = BTreeMap::<InfluenceCapabilitySlot, BTreeSet<SampleId>>::new();
+    let mut expected_slots = BTreeMap::<InfluenceCapabilitySlot, &[SampleId]>::new();
     for node_id in closure {
         let node_plan = &plan.node_plans[node_id];
         let Some(base) = base_kind(node_id) else {
@@ -3482,7 +3471,7 @@ fn validate_influence_requirements(
                                     Phase::FitCv,
                                     Some(fold.fold_id.clone()),
                                 ),
-                                fold.train_sample_ids.iter().cloned().collect(),
+                                &fold.train_sample_ids,
                             );
                         }
                     }
@@ -3492,10 +3481,8 @@ fn validate_influence_requirements(
                     // support FIT_CV), but never under-report influence if an
                     // invalid hand-built plan reaches this helper.
                     for kind in &kinds {
-                        expected_slots.insert(
-                            (node_id.clone(), *kind, Phase::FitCv, None),
-                            all_samples.clone(),
-                        );
+                        expected_slots
+                            .insert((node_id.clone(), *kind, Phase::FitCv, None), all_samples);
                     }
                 }
                 ControllerFitScope::Stateless | ControllerFitScope::InferenceOnly => {}
@@ -3503,10 +3490,7 @@ fn validate_influence_requirements(
         }
         if request.options.refit && node_plan.supported_phases.contains(&Phase::Refit) {
             for kind in kinds {
-                expected_slots.insert(
-                    (node_id.clone(), kind, Phase::Refit, None),
-                    refit_samples.clone(),
-                );
+                expected_slots.insert((node_id.clone(), kind, Phase::Refit, None), &refit_samples);
             }
         }
     }
@@ -3558,12 +3542,11 @@ fn validate_influence_requirements(
                 requirement.scope_id
             ))
         })?;
-        let actual_samples = requirement
-            .physical_sample_ids
-            .iter()
-            .cloned()
-            .collect::<BTreeSet<_>>();
-        if !actual_samples.is_subset(eligible_samples) {
+        let eligible_samples = eligible_samples.iter().collect::<NameFlags<_>>();
+        let actual_samples = requirement.physical_sample_ids.iter();
+        let actual_samples = actual_samples.collect::<NameFlags<_>>();
+        let mut asked = requirement.physical_sample_ids.iter();
+        if asked.any(|sample_id| !eligible_samples.contains(sample_id)) {
             let outer_validation_overlap = requirement
                 .fold_id
                 .as_ref()
@@ -3585,7 +3568,9 @@ fn validate_influence_requirements(
             ));
         }
         match requirement.kind {
-            TrainingInfluenceKind::WeightingResampling if actual_samples != *eligible_samples => {
+            TrainingInfluenceKind::WeightingResampling
+                if actual_samples.len() != eligible_samples.len() =>
+            {
                 return contract_error(format!(
                     "weighting influence scope `{}` must cover its complete fit cohort",
                     requirement.scope_id
@@ -3621,40 +3606,16 @@ fn validate_influence_identity_closure(
     entry: &TrainingInfluenceEntry,
     relations: &Relations,
 ) -> Result<()> {
-    let physical = entry.physical_sample_ids.iter().collect::<BTreeSet<_>>();
-    let mut found = BTreeSet::new();
-    let mut origins = BTreeSet::new();
-    let mut groups = BTreeSet::new();
-    for relation in &relations.records {
-        if physical.contains(&relation.sample_id) {
-            found.insert(&relation.sample_id);
-            if let Some(origin) = &relation.origin_sample_id {
-                origins.insert(origin.clone());
-            }
-            if let Some(group) = &relation.group_id {
-                groups.insert(group.clone());
-            }
-        }
-    }
-    if found.len() != physical.len() {
-        return contract_error(format!(
-            "training influence `{}` contains physical samples absent from relation set",
-            entry.scope_id
-        ));
-    }
-    if entry
-        .origin_sample_ids
-        .iter()
-        .cloned()
-        .collect::<BTreeSet<_>>()
-        != origins
-    {
+    let samples = &entry.physical_sample_ids;
+    let (origins, groups) =
+        influence_identity_closure_for_samples(&entry.scope_id, samples, relations)?;
+    if entry.origin_sample_ids != origins {
         return contract_error(format!(
             "training influence `{}` origin closure does not match relation set",
             entry.scope_id
         ));
     }
-    if entry.group_ids.iter().cloned().collect::<BTreeSet<_>>() != groups {
+    if entry.group_ids != groups {
         return contract_error(format!(
             "training influence `{}` group closure does not match relation set",
             entry.scope_id
@@ -3892,23 +3853,20 @@ fn validate_package_data_identities(package: &PortablePredictorPackage) -> Resul
     Ok(())
 }
 
+/// The origins and the groups of some samples, sorted.
 fn influence_identity_closure_for_samples(
     scope_id: &str,
-    samples: &BTreeSet<SampleId>,
+    samples: &[SampleId],
     relations: &Relations,
 ) -> Result<(Vec<SampleId>, Vec<GroupId>)> {
-    let mut found = BTreeSet::new();
-    let mut origins = BTreeSet::new();
-    let mut groups = BTreeSet::new();
+    let samples = samples.iter().collect::<NameFlags<_>>();
+    let mut found = NameFlags::default();
+    let (mut origins, mut groups) = (BTreeSet::new(), BTreeSet::new());
     for relation in &relations.records {
         if samples.contains(&relation.sample_id) {
-            found.insert(&relation.sample_id);
-            if let Some(origin) = &relation.origin_sample_id {
-                origins.insert(origin.clone());
-            }
-            if let Some(group) = &relation.group_id {
-                groups.insert(group.clone());
-            }
+            found.insert(&relation.sample_id, ());
+            origins.extend(relation.origin_sample_id.as_ref());
+            groups.extend(relation.group_id.as_ref());
         }
     }
     if found.len() != samples.len() {
@@ -3916,7 +3874,8 @@ fn influence_identity_closure_for_samples(
             "training influence `{scope_id}` contains physical samples absent from relation set"
         ));
     }
-    Ok((origins.into_iter().collect(), groups.into_iter().collect()))
+    let origins = origins.into_iter().cloned().collect();
+    Ok((origins, groups.into_iter().cloned().collect()))
 }
 
 /// Retain the original training evidence without widening deployment. Only

@@ -44,7 +44,7 @@ pub struct SplitInvocation {
     pub leakage_policy: LeakageUnitPolicy,
     #[serde(default)]
     pub params: BTreeMap<String, serde_json::Value>,
-    #[serde(default)]
+    #[serde(default, serialize_with = "crate::canonical::serialize_folds")]
     pub fold_set: Option<Shared<FoldSet>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split_record: Option<crate::SplitRecord>,
@@ -389,6 +389,7 @@ pub struct ExecutionPlan {
     pub node_plans: BTreeMap<NodeId, NodePlan>,
     pub controller_manifests: BTreeMap<ControllerId, ControllerManifest>,
     pub variants: Vec<VariantPlan>,
+    #[serde(serialize_with = "crate::canonical::serialize_folds")]
     pub fold_set: Option<Shared<FoldSet>>,
     pub graph_fingerprint: String,
     pub campaign_fingerprint: String,
@@ -1793,7 +1794,7 @@ pub fn build_execution_plan(
     let variants = enumerate_variants(&campaign.generation, campaign.root_seed)?;
     validate_generation_override_targets(&graph_plan.graph, &variants)?;
     let graph_fingerprint = stable_json_fingerprint(&graph_plan.graph)?;
-    let campaign_fingerprint = stable_json_fingerprint(&campaign)?;
+    let campaign_fingerprint = campaign.fingerprint()?;
     let controller_fingerprint = stable_json_fingerprint(&controller_manifests)?;
     let plan = ExecutionPlan {
         id,

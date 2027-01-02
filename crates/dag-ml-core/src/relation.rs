@@ -1,7 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
 
-use dag_ml_data_core::{NameHashSet, NameMap};
+use dag_ml_data_core::{NameCells, NameFlags, Named};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{DagMlError, Result};
@@ -123,15 +123,15 @@ fn admit(
     };
     relations.validate()?;
 
-    let universe = fold_set.sample_ids.iter().collect::<NameHashSet<_>>();
+    let universe = fold_set.sample_ids.iter().collect::<NameFlags<_>>();
     // Declared target-missing samples sit outside the CV universe by construction.
     let target_missing = fold_set
         .target_missing_sample_ids
         .iter()
-        .collect::<NameHashSet<_>>();
-    let mut covered = NameHashSet::default();
+        .collect::<NameFlags<_>>();
+    let mut covered = NameFlags::default();
     for record in &relations.records {
-        covered.insert(&record.sample_id);
+        covered.insert(&record.sample_id, ());
         if !universe.contains(&record.sample_id) && !target_missing.contains(&record.sample_id) {
             return Err(DagMlError::CampaignValidation(format!(
                 "relation `{}` references sample `{}` outside fold set",
@@ -164,32 +164,41 @@ fn admit(
         }
     }
 
-    let sample_to_target = relations.sample_targets();
     let sample_to_group = relations.sample_groups();
     let blocks = relations.blocks()?;
     validate_fold_set_groups(fold_set, relations, &sample_to_group, &blocks)?;
+    let related = match policy.forbid_origin_cross_fold {
+        true => related_rows(relations),
+        false => Vec::new(),
+    };
+    let sample_to_target = match policy.target_unit {
+        true => relations.sample_targets(),
+        false => BTreeMap::new(),
+    };
+    let targets = sample_to_target.iter().collect::<NameCells<_, _>>();
+    let (groups, blocks) = match policy.group_unit {
+        true => (sample_to_group.iter().collect(), blocks.iter().collect()),
+        false => <(NameCells<_, _>, NameCells<_, _>)>::default(),
+    };
 
     for fold in &fold_set.folds {
-        let partitions = fold
-            .train_sample_ids
-            .iter()
-            .map(|sample_id| (sample_id, FoldPartition::Train))
-            .chain(
-                fold.validation_sample_ids
-                    .iter()
-                    .map(|sample_id| (sample_id, FoldPartition::Validation)),
-            )
-            .collect::<NameMap<_, _>>();
-        if let Some(sample_id) = partitions.keys().filter(|id| !covered.contains(*id)).min() {
+        let learned = fold.train_sample_ids.iter();
+        let learned = learned.map(|sample_id| (sample_id, FoldPartition::Train));
+        let held = fold.validation_sample_ids.iter();
+        let held = held.map(|sample_id| (sample_id, FoldPartition::Validation));
+        let rows = || learned.clone().chain(held.clone());
+        let bare = rows().filter(|(sample_id, _)| !covered.contains(sample_id));
+        if let Some((sample_id, _)) = bare.min() {
             return Err(DagMlError::CampaignValidation(format!(
                 "fold `{}` sample `{sample_id}` has no relation record",
                 fold.fold_id
             )));
         }
 
-        if policy.forbid_origin_cross_fold {
+        if !related.is_empty() {
+            let partitions = rows().collect::<NameCells<_, _>>();
             let mut seen = HashMap::<(&str, &str), (&SampleId, FoldPartition)>::new();
-            for record in &relations.records {
+            for record in &related {
                 let Some(partition) = partitions.get(&record.sample_id) else {
                     continue;
                 };
@@ -207,28 +216,42 @@ fn admit(
             }
         }
 
+        let fold_id = fold.fold_id.as_str();
         if policy.target_unit {
-            validate_unit_partitions(
-                &fold.fold_id.to_string(),
-                "target",
-                &partitions,
-                &sample_to_target,
-            )?;
+            validate_unit_partitions(fold_id, "target", rows(), &targets)?;
         }
         if policy.group_unit {
-            let fold_id = fold.fold_id.to_string();
             // A sample without a group is separated by its block alone.
-            let grouped = partitions
-                .iter()
-                .filter(|(id, _)| blocks.is_empty() || sample_to_group.contains_key(**id))
-                .map(|(id, partition)| (*id, *partition))
-                .collect();
-            validate_unit_partitions(&fold_id, "group", &grouped, &sample_to_group)?;
+            let grouped = rows().filter(|(id, _)| blocks.is_empty() || groups.contains(id));
+            validate_unit_partitions(fold_id, "group", grouped, &groups)?;
             // Two samples may be related only through one this fold leaves out.
-            validate_unit_partitions(&fold_id, "block of related samples", &partitions, &blocks)?;
+            validate_unit_partitions(fold_id, "block of related samples", rows(), &blocks)?;
         }
     }
     Ok(())
+}
+
+/// The rows that can share a label with a row of another sample: those that have a label beside
+/// their own name, and those whose name is such a label.
+fn related_rows(relations: &Relations) -> Vec<&SampleRelation> {
+    let foreign = |record: &'_ SampleRelation| {
+        let own = record.sample_id.clone();
+        record
+            .hard_relations()
+            .filter(move |(_, label)| *label != own.as_str())
+            .map(|(_, label)| label.to_owned())
+            .collect::<Vec<_>>()
+    };
+    let named = relations.records.iter().flat_map(foreign);
+    let named = named.collect::<HashSet<_>>();
+    if named.is_empty() {
+        return Vec::new();
+    }
+    let joins = |record: &&SampleRelation| {
+        let mut labels = record.hard_relations();
+        labels.any(|(_, label)| named.contains(label))
+    };
+    relations.records.iter().filter(joins).collect()
 }
 
 /// `sample_groups` holds declared groups or the blocks they belong to. A label
@@ -280,26 +303,23 @@ fn validate_fold_set_groups(
     Ok(())
 }
 
-fn validate_unit_partitions<Unit: Ord + std::hash::Hash + std::fmt::Display>(
+fn validate_unit_partitions<'a, Unit: Named + Ord + std::fmt::Display + 'a>(
     fold_id: &str,
     label: &str,
-    partitions: &NameMap<&SampleId, FoldPartition>,
-    sample_units: &BTreeMap<SampleId, Unit>,
+    rows: impl Iterator<Item = (&'a SampleId, FoldPartition)> + Clone,
+    sample_units: &NameCells<SampleId, &'a Unit>,
 ) -> Result<()> {
-    let missing = partitions
-        .keys()
-        .filter(|id| !sample_units.contains_key(**id));
-    if let Some(sample_id) = missing.min() {
+    let missing = rows.clone().filter(|(id, _)| !sample_units.contains(id));
+    if let Some((sample_id, _)) = missing.min() {
         return Err(DagMlError::CampaignValidation(format!(
             "fold `{fold_id}` sample `{sample_id}` is missing {label} id"
         )));
     }
-    let mut unit_partitions = NameMap::<&Unit, FoldPartition>::default();
-    let units = partitions.iter();
-    let leaks = units.filter_map(|(sample_id, partition)| {
-        let unit = &sample_units[*sample_id];
-        let previous = unit_partitions.insert(unit, *partition)?;
-        (previous != *partition).then_some(unit)
+    let mut unit_partitions = NameCells::<Unit, FoldPartition>::default();
+    let leaks = rows.filter_map(|(sample_id, partition)| {
+        let unit = *sample_units.get(sample_id)?;
+        let previous = unit_partitions.insert(unit, partition)?;
+        (previous != partition).then_some(unit)
     });
     if let Some(unit) = leaks.min() {
         return Err(DagMlError::CampaignValidation(format!(
@@ -763,7 +783,7 @@ mod tests {
         // byte-identical to the default: existing fixtures/contracts unaffected.
         let mut explicit_empty = base.clone();
         explicit_empty.records[0].metadata = BTreeMap::new();
-        explicit_empty.records[0].tags = Vec::new();
+        explicit_empty.records[0].tags = Default::default();
         assert_eq!(
             base.fingerprint().unwrap(),
             explicit_empty.fingerprint().unwrap()
@@ -782,7 +802,7 @@ mod tests {
 
         // Same for tags (used by `by_tag` views).
         let mut with_tags = base.clone();
-        with_tags.records[0].tags = vec!["clean".to_string()];
+        with_tags.records[0].tags = vec!["clean".to_string()].into();
         assert_ne!(
             base.fingerprint().unwrap(),
             with_tags.fingerprint().unwrap()

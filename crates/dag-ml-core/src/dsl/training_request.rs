@@ -216,6 +216,22 @@ pub struct TrainingDataFacts {
     pub sample_classes: BTreeMap<SampleId, String>,
 }
 
+impl TrainingDataFacts {
+    /// The relations, which the envelope repeats, are named by their fingerprint.
+    fn fingerprint(&self) -> Result<String> {
+        let relations = [
+            Some(&self.relations),
+            self.envelope.coordinator_relations.as_ref(),
+        ];
+        let relations = relations.map(|set| set.map(Relations::fingerprint).transpose());
+        let [own, of_envelope] = relations;
+        let mut rest = self.clone();
+        rest.relations = Relations::default();
+        rest.envelope.coordinator_relations = None;
+        stable_json_fingerprint(&(own?, of_envelope?, rest))
+    }
+}
+
 fn is_full_train(scope: &RefitScope) -> bool {
     *scope == RefitScope::FullTrain
 }
@@ -809,11 +825,7 @@ pub fn compile_training_request_with_places(
         identity["tuning"] = whole_numbers(serde_json::to_value(tuning)?);
     }
     let recipe_hash = stable_json_fingerprint(&identity)?;
-    let suffix = format!(
-        "{}.{}",
-        &recipe_hash[..32],
-        &stable_json_fingerprint(data)?[..32]
-    );
+    let suffix = format!("{}.{}", &recipe_hash[..32], &data.fingerprint()?[..32]);
     let seed = spec.root_seed.unwrap_or(DEFAULT_ROOT_SEED);
     let mut campaign = compiled.campaign_template;
     campaign.id = spec
@@ -882,10 +894,10 @@ pub fn compile_training_request_with_places(
             .get_or_insert_with(|| feature_namespace(data).to_string());
     }
     identities.sort_by(|left, right| left.requirement_key.cmp(&right.requirement_key));
-    campaign.metadata.insert(
-        "input_sample_ids".into(),
-        serde_json::json!(data.input_sample_ids.as_ref().unwrap_or(&sample_ids)),
-    );
+    if let Some(rows) = &data.input_sample_ids {
+        let rows = serde_json::json!(rows);
+        campaign.metadata.insert("input_sample_ids".into(), rows);
+    }
     if !data.sample_classes.is_empty() {
         let classes = serde_json::to_value(&data.sample_classes)?;
         campaign.metadata.insert(SAMPLE_CLASSES.into(), classes);

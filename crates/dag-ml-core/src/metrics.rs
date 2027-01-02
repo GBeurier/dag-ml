@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// means of the target scores, which the suffixed components retain.
 pub const BINARY_TARGETS_PROFILE: &str = "classification_report.binary_targets.v1";
 
-use dag_ml_data_core::{NameHashSet, NameMap};
+use dag_ml_data_core::{same_names, NameCells, NameFlags};
 use serde::{Deserialize, Serialize};
 
 use crate::aggregation::{
@@ -331,7 +331,7 @@ impl RegressionTargetBlock {
                 self.level
             )));
         }
-        let unique = self.unit_ids.iter().collect::<NameHashSet<_>>();
+        let unique = self.unit_ids.iter().collect::<NameFlags<_>>();
         if unique.len() != self.unit_ids.len() {
             return Err(DagMlError::OofValidation(
                 "target block contains duplicate unit ids".to_string(),
@@ -387,6 +387,41 @@ impl RegressionTargetBlock {
             }
         }
         Ok(Cow::Owned(block))
+    }
+
+    /// The targets of these units, in this order. None when one has no row here.
+    pub(crate) fn of_units(&self, unit_ids: Vec<PredictionUnitId>) -> Option<Self> {
+        let mut rows = None;
+        if unit_ids.iter().any(|unit| unit.level() != self.level) {
+            return None;
+        }
+        if unit_ids != self.unit_ids {
+            let places = self.unit_ids.iter().enumerate();
+            let places = places.map(|(row, unit)| (unit, row));
+            let places = places.collect::<NameCells<_, _>>();
+            let found = unit_ids.iter().map(|unit| places.get(unit).copied());
+            rows = Some(found.collect::<Option<Vec<usize>>>()?);
+        }
+        let (values, validity_masks) = match (rows, &self.validity_masks) {
+            (None, masks) => (self.values.clone(), masks.clone()),
+            (Some(rows), masks) => {
+                let of_row = |masks: &Vec<Vec<bool>>| {
+                    let masks = rows.iter().map(|row| masks[*row].clone());
+                    masks.collect()
+                };
+                (
+                    self.values.at(rows.iter().copied()),
+                    masks.as_ref().map(of_row),
+                )
+            }
+        };
+        Some(Self {
+            validity_masks,
+            level: self.level,
+            values,
+            unit_ids,
+            target_names: self.target_names.clone(),
+        })
     }
 
     pub(crate) fn require_complete_targets(&self, operation: &str) -> Result<()> {
@@ -802,8 +837,7 @@ pub(crate) fn score_with_class_probabilities(
         || probabilities.producer_port != predictions.producer_port
         || probabilities.partition != predictions.partition
         || probabilities.fold_id != predictions.fold_id
-        || probabilities.sample_ids.iter().collect::<BTreeSet<_>>()
-            != predictions.sample_ids.iter().collect::<BTreeSet<_>>()
+        || !same_names(&probabilities.sample_ids, &predictions.sample_ids)
     {
         return Err(DagMlError::OofValidation(
             "classification probabilities do not match their prediction block".to_string(),
@@ -1126,7 +1160,7 @@ fn measured_cells<'a>(
     let places = targets.unit_ids.iter().enumerate();
     let places = places
         .map(|(row, unit)| (unit, row))
-        .collect::<NameMap<_, _>>();
+        .collect::<NameCells<_, _>>();
     let rows = unit_ids.iter().map(|unit| {
         places.get(unit).copied().ok_or_else(|| {
             DagMlError::OofValidation(format!(
@@ -1165,7 +1199,7 @@ fn probability_cells<'a>(
     }
     let places = samples.iter().enumerate();
     let places = places.map(|(row, sample)| (sample, row));
-    let places = places.collect::<BTreeMap<_, _>>();
+    let places = places.collect::<NameCells<_, _>>();
     let rows = own.iter().map(|sample| places.get((*sample)?).copied());
     let rows = rows.collect::<Option<Vec<usize>>>().unwrap_or_default();
     let cells = rows.iter().flat_map(|row| values[*row].iter().copied());
@@ -1371,7 +1405,7 @@ fn combine_partition_targets<Record: Borrow<RegressionTargetRecord>>(
     records: &[Record],
     partition: PredictionPartition,
 ) -> Result<RegressionTargetBlock> {
-    let mut places: NameMap<PredictionUnitId, usize> = NameMap::default();
+    let mut places = NameCells::<PredictionUnitId, usize>::default();
     let mut unit_ids = Vec::new();
     // The values of each unit, one after the other.
     let mut values = Vec::<f64>::new();
@@ -1405,7 +1439,7 @@ fn combine_partition_targets<Record: Borrow<RegressionTargetRecord>>(
                 masks.map_or_else(|| vec![true; width], |masks| masks[index].clone())
             });
             let Some(&place) = places.get(unit_id) else {
-                places.insert(unit_id.clone(), unit_ids.len());
+                places.insert(unit_id, unit_ids.len());
                 unit_ids.push(unit_id.clone());
                 values.extend_from_slice(row);
                 validity_masks.extend(mask);
@@ -1707,8 +1741,7 @@ fn fold_probabilities<'a>(
         }
         candidate.validate()?;
         if candidate.sample_ids != block.sample_ids
-            && candidate.sample_ids.iter().collect::<NameHashSet<_>>()
-                != block.sample_ids.iter().collect::<NameHashSet<_>>()
+            && !same_names(&candidate.sample_ids, &block.sample_ids)
         {
             return Err(DagMlError::OofValidation(
                 "classification probability sample identities differ from predictions".into(),
@@ -1831,7 +1864,7 @@ pub(crate) fn cross_fold_ensemble_reports(
             continue;
         }
         let whole = test && !partial(&producer);
-        let expected = whole.then(|| blocks[0].sample_ids.iter().collect::<NameHashSet<_>>());
+        let expected = whole.then(|| &blocks[0].sample_ids);
         let mut folds = BTreeSet::new();
         for block in &blocks {
             block.validate_content()?;
@@ -1841,10 +1874,7 @@ pub(crate) fn cross_fold_ensemble_reports(
                     "producer `{producer}` has duplicate {scope} fold `{fold}`"
                 )));
             }
-            let same = |expected: &NameHashSet<_>| {
-                let mut ids = block.sample_ids.iter();
-                expected.len() == block.sample_ids.len() && ids.all(|id| expected.contains(id))
-            };
+            let same = |expected: &&Vec<SampleId>| same_names(expected, &block.sample_ids);
             if !expected.as_ref().is_none_or(same) {
                 return Err(DagMlError::OofValidation(format!(
                     "producer `{producer}` has inconsistent test sample identities across CV folds"
@@ -2074,16 +2104,17 @@ fn reduce_classification_folds<Block: Borrow<PredictionBlock>>(
             .expect("validated class is in the union")
     };
     let mut ids = Vec::new();
-    let mut votes = NameMap::default();
+    let mut votes = NameCells::<_, Vec<(usize, usize)>>::default();
     for (fold_index, block) in blocks.iter().enumerate() {
         for (position, sample_id) in block.sample_ids.iter().enumerate() {
-            votes
-                .entry(sample_id)
-                .or_insert_with(|| {
+            let vote = (fold_index, position);
+            match votes.get_mut(sample_id) {
+                Some(given) => given.push(vote),
+                None => {
                     ids.push(sample_id.clone());
-                    Vec::new()
-                })
-                .push((fold_index, position));
+                    votes.insert(sample_id, vec![vote]);
+                }
+            }
         }
     }
     let probability_rows = probabilities
@@ -2093,7 +2124,7 @@ fn reduce_classification_folds<Block: Borrow<PredictionBlock>>(
                 p.sample_ids
                     .iter()
                     .zip(&p.values)
-                    .collect::<NameMap<_, _>>(),
+                    .collect::<NameCells<_, _>>(),
                 p.class_labels.iter().map(index).collect::<Vec<_>>(),
             )
         })
@@ -2119,7 +2150,7 @@ fn reduce_classification_folds<Block: Borrow<PredictionBlock>>(
     let mut distributions = Vec::new();
     let mut decided = Vec::new();
     for sample_id in &average.sample_ids {
-        let observations = &votes[sample_id];
+        let observations = votes.get(sample_id).expect("a row of a fold");
         if partition == PredictionPartition::Test && observations.len() != blocks.len() {
             return Err(DagMlError::OofValidation(
                 "classification test folds have inconsistent sample identities".into(),
@@ -2140,7 +2171,7 @@ fn reduce_classification_folds<Block: Borrow<PredictionBlock>>(
                 decisions[index(&blocks[fold_index].values[position][0])] += base_weight;
             }
             if let Some((rows, columns)) = probability_rows.get(fold_index) {
-                let row = rows[sample_id];
+                let row = *rows.get(sample_id).expect("checked with its predictions");
                 let confidence = if weights.is_some() {
                     row.iter().copied().fold(0.0, f64::max)
                 } else {
@@ -2262,26 +2293,8 @@ fn oof_average_block(
         values: average.values.clone(),
         target_names: average.target_names.clone(),
     };
-    let target_by_unit: NameMap<&PredictionUnitId, &[f64]> =
-        targets.unit_ids.iter().zip(&targets.values).collect();
-    let mask_by_unit = targets.validity_masks.as_ref().map(|masks| {
-        targets
-            .unit_ids
-            .iter()
-            .zip(masks)
-            .collect::<NameMap<_, _>>()
-    });
-    let y_true = RegressionTargetBlock {
-        validity_masks: mask_by_unit
-            .map(|masks| unit_ids.iter().map(|unit| masks[unit].clone()).collect()),
-        level: PredictionLevel::Sample,
-        unit_ids: unit_ids.clone(),
-        values: unit_ids
-            .iter()
-            .map(|unit_id| target_by_unit[unit_id])
-            .collect(),
-        target_names: targets.target_names.clone(),
-    };
+    let y_true = targets.of_units(unit_ids);
+    let y_true = y_true.expect("every averaged row was measured");
     OofAverageBlock {
         predictions,
         y_true,

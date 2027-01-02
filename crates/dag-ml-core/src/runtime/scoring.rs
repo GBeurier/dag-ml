@@ -903,7 +903,11 @@ pub(crate) fn sample_targets_match_block(
     {
         return false;
     }
-    let predicted: BTreeSet<&SampleId> = block.sample_ids.iter().collect();
+    let pairs = || targets.unit_ids.iter().zip(&block.sample_ids);
+    if pairs().all(|(unit, row)| matches!(unit, PredictionUnitId::Sample(id) if id == row)) {
+        return true;
+    }
+    let predicted = block.sample_ids.iter().collect::<NameFlags<_>>();
     targets.unit_ids.iter().all(|unit| match unit {
         PredictionUnitId::Sample(sample_id) => predicted.contains(sample_id),
         _ => false,
@@ -986,8 +990,7 @@ pub(crate) fn apply_result_scoring(
                         && candidate.producer_port == block.producer_port
                         && candidate.partition == block.partition
                         && candidate.fold_id == block.fold_id
-                        && candidate.sample_ids.iter().collect::<BTreeSet<_>>()
-                            == block.sample_ids.iter().collect::<BTreeSet<_>>()
+                        && same_names(&candidate.sample_ids, &block.sample_ids)
                 })
                 .collect::<Vec<_>>();
             if probability_blocks.len() > 1 {
@@ -1048,8 +1051,7 @@ pub(crate) fn apply_result_scoring(
                     && (block.target_names.is_empty()
                         || targets.target_names.is_empty()
                         || block.target_names == targets.target_names)
-                    && targets.unit_ids.iter().collect::<BTreeSet<_>>()
-                        == block.unit_ids.iter().collect::<BTreeSet<_>>()
+                    && same_names(&targets.unit_ids, &block.unit_ids)
             })
             .collect::<Vec<_>>();
         if let Some(targets) = matching_targets.first() {

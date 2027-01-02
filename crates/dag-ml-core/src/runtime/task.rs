@@ -2115,7 +2115,7 @@ pub(crate) fn validate_prediction_scope(
         // This report-only view can include both fit and validation rows, but
         // never an external test row. The two attested fold views define its
         // allowed population; it cannot be used as OOF training input.
-        let pool_ids: NameHashSet<_> = task
+        let pool_ids: NameFlags<_> = task
             .data_views
             .values()
             .filter(|view| {
@@ -2148,13 +2148,10 @@ pub(crate) fn validate_prediction_scope(
             )));
         }
         if !task.data_views.is_empty() {
-            let mut train_ids: BTreeSet<_> = task
-                .data_views
-                .values()
-                .filter(|view| view.partition == DataRequestPartition::FoldTrain)
-                .filter_map(|view| view.sample_ids.as_ref())
-                .flat_map(|ids| ids.iter().cloned())
-                .collect();
+            let views = task.data_views.values();
+            let views = views.filter(|view| view.partition == DataRequestPartition::FoldTrain);
+            let mut train_ids =
+                NameFlags::from_iter(views.flat_map(|view| &view.sample_ids).flatten());
             for view in task.data_views.values().filter(|view| {
                 view.partition == DataRequestPartition::FoldTrain
                     && view.extra.get("include_augmented_cv_train_predictions")
@@ -2177,7 +2174,9 @@ pub(crate) fn validate_prediction_scope(
                         task.node_plan.node_id
                     ))
                 })?;
-                train_ids.extend(children);
+                for child in &children {
+                    train_ids.insert(child, ());
+                }
             }
             if train_ids.is_empty()
                 || prediction
@@ -2200,13 +2199,9 @@ pub(crate) fn validate_prediction_scope(
                 task.node_plan.node_id, prediction.fold_id, task.fold_id
             )));
         }
-        let mut test_ids: BTreeSet<_> = task
-            .data_views
-            .values()
-            .filter(|view| view.partition == DataRequestPartition::Predict)
-            .filter_map(|view| view.sample_ids.as_ref())
-            .flat_map(|ids| ids.iter().cloned())
-            .collect();
+        let views = task.data_views.values();
+        let views = views.filter(|view| view.partition == DataRequestPartition::Predict);
+        let mut test_ids = NameFlags::from_iter(views.flat_map(|view| &view.sample_ids).flatten());
         // A prediction-only stacking learner has no raw data binding. Its
         // current-fold `:test` inputs were already attested against each
         // producer's external Test view; intersect their identities so the
@@ -2218,11 +2213,10 @@ pub(crate) fn validate_prediction_scope(
                     && spec.fold_id == task.fold_id
             });
             if let Some((_, first)) = fold_inputs.next() {
-                test_ids = first.sample_ids.iter().cloned().collect();
-                for (_, input) in fold_inputs {
-                    let given = input.sample_ids.iter().collect::<BTreeSet<_>>();
-                    test_ids.retain(|id| given.contains(id));
-                }
+                let others = fold_inputs.map(|(_, input)| input.sample_ids.iter());
+                let others = others.map(Iterator::collect).collect::<Vec<NameFlags<_>>>();
+                let shared = |id: &&SampleId| others.iter().all(|given| given.contains(id));
+                test_ids = first.sample_ids.iter().filter(shared).collect();
             }
         }
         if test_ids.is_empty()
@@ -2251,7 +2245,7 @@ pub(crate) fn validate_prediction_scope(
         && task.fold_id.is_some()
         && (!task.node_plan.data_bindings.is_empty() || !task.data_views.is_empty())
     {
-        let validation_sample_ids = validation_view_sample_ids(task).ok_or_else(|| {
+        let validation_sample_ids = held_rows(task).ok_or_else(|| {
             DagMlError::RuntimeValidation(format!(
                 "node `{}` emitted validation predictions without a fold-validation data view",
                 task.node_plan.node_id
@@ -2306,7 +2300,7 @@ pub(crate) fn validate_aggregated_prediction_scope(
         && task.fold_id.is_some()
         && (!task.node_plan.data_bindings.is_empty() || !task.data_views.is_empty())
     {
-        if let Some(validation_sample_ids) = validation_view_sample_ids(task) {
+        if let Some(validation_sample_ids) = held_rows(task) {
             for unit_id in &prediction.unit_ids {
                 if let PredictionUnitId::Sample(sample_id) = unit_id {
                     if !validation_sample_ids.contains(sample_id) {
@@ -2322,18 +2316,22 @@ pub(crate) fn validate_aggregated_prediction_scope(
     Ok(())
 }
 
+/// The rows that the views of a fold hold out.
+fn held_rows(task: &NodeTask) -> Option<NameFlags<SampleId>> {
+    let views = task.data_views.values();
+    let views = views.filter(|view| view.partition == DataRequestPartition::FoldValidation);
+    let rows = views.flat_map(|view| &view.sample_ids).flatten();
+    let rows = rows.collect::<NameFlags<_>>();
+    (!rows.is_empty()).then_some(rows)
+}
+
+/// As [`held_rows`], in the order of their names.
 pub(crate) fn validation_view_sample_ids(task: &NodeTask) -> Option<BTreeSet<SampleId>> {
-    let mut sample_ids = BTreeSet::new();
-    for view in task
-        .data_views
-        .values()
-        .filter(|view| view.partition == DataRequestPartition::FoldValidation)
-    {
-        if let Some(view_sample_ids) = &view.sample_ids {
-            sample_ids.extend(view_sample_ids.iter().cloned());
-        }
-    }
-    (!sample_ids.is_empty()).then_some(sample_ids)
+    let views = task.data_views.values();
+    let views = views.filter(|view| view.partition == DataRequestPartition::FoldValidation);
+    let rows = views.flat_map(|view| &view.sample_ids).flatten();
+    let rows = rows.cloned().collect::<BTreeSet<_>>();
+    (!rows.is_empty()).then_some(rows)
 }
 
 pub(crate) fn fit_influence_task_for_node(
