@@ -405,7 +405,7 @@ fn concat_merge_follows_the_declared_order_of_the_request() {
             .unwrap();
         assert_eq!(ctx.score_collector.last().unwrap().row_count, 4);
         let ids = block.sample_ids.iter().map(ToString::to_string);
-        ids.zip(block.values.clone()).collect::<Vec<_>>()
+        ids.zip(block.values.to_rows()).collect::<Vec<_>>()
     };
     let order = ["sample:4", "sample:1", "sample:3", "sample:2"];
     let (sorted, asked) = (merged(&[]), merged(&order));
@@ -460,11 +460,11 @@ fn concat_merge_final_and_test_uses_current_refit_cohorts() {
                 test.prediction_id = Some(format!("pred:{}:test", task.node_plan.node_id));
                 test.partition = PredictionPartition::Test;
                 test.sample_ids = vec![sample_id.clone()];
-                test.values = vec![vec![truth - 3.0]];
+                test.values = vec![vec![truth - 3.0]].into();
                 result.predictions.push(test);
                 let mut targets = result.regression_targets[0].clone();
                 targets.unit_ids = vec![crate::aggregation::PredictionUnitId::Sample(sample_id)];
-                targets.values = vec![vec![truth]];
+                targets.values = vec![vec![truth]].into();
                 result.regression_targets.push(targets);
             }
             Ok(result)
@@ -522,7 +522,7 @@ fn concat_merge_final_and_test_uses_current_refit_cohorts() {
                             .cloned()
                             .map(crate::aggregation::PredictionUnitId::Sample)
                             .collect(),
-                        values: vec![vec![-99.0]; sample_ids.len()],
+                        values: vec![vec![-99.0]; sample_ids.len()].into(),
                         target_names: vec!["y".into()],
                     },
                 });
@@ -533,7 +533,7 @@ fn concat_merge_final_and_test_uses_current_refit_cohorts() {
                     producer_port: None,
                     partition,
                     fold_id: None,
-                    values: vec![vec![999.0]; sample_ids.len()],
+                    values: vec![vec![999.0]; sample_ids.len()].into(),
                     sample_ids,
                     target_names: vec!["y".into()],
                 })
@@ -633,10 +633,7 @@ fn concat_merge_final_and_test_uses_current_refit_cohorts() {
                 ids
             );
             for (id, value) in ids.iter().zip(&block.values) {
-                assert_eq!(
-                    value.as_slice(),
-                    &[ScoringBranchController::y_true(id) + offset]
-                );
+                assert_eq!(value, &[ScoringBranchController::y_true(id) + offset]);
             }
         }
     }
@@ -816,13 +813,13 @@ fn fusion_merge_explicit_final_refit_uses_current_complete_branch_results() {
                     block.partition = PredictionPartition::Final;
                     if self.shorten_b && task.node_plan.node_id.as_str() == "model:dup__B" {
                         block.sample_ids.pop();
-                        block.values.pop();
+                        block.values = block.values.at(0..block.values.len() - 1);
                     }
                 }
                 if self.shorten_b && task.node_plan.node_id.as_str() == "model:dup__B" {
                     for block in &mut result.regression_targets {
                         block.unit_ids.pop();
-                        block.values.pop();
+                        block.values = block.values.at(0..block.values.len() - 1);
                     }
                 }
             }
@@ -857,7 +854,7 @@ fn fusion_merge_explicit_final_refit_uses_current_complete_branch_results() {
                 partition: PredictionPartition::Final,
                 fold_id: None,
                 sample_ids: vec![SampleId::new("sample:1").unwrap()],
-                values: vec![vec![99999.0]],
+                values: vec![vec![99999.0]].into(),
                 target_names: vec!["y".to_string()],
             })
             .unwrap();
@@ -1163,7 +1160,7 @@ fn refit_merge_consumes_only_test_partition_not_train_or_final() {
                 partition: PredictionPartition::Train,
                 fold_id: None,
                 sample_ids: vec![SampleId::new(site_sample).unwrap()],
-                values: vec![vec![999.0]],
+                values: vec![vec![999.0]].into(),
                 target_names: vec!["y".to_string()],
             })
             .unwrap();
@@ -1175,7 +1172,7 @@ fn refit_merge_consumes_only_test_partition_not_train_or_final() {
                 partition: PredictionPartition::Final,
                 fold_id: None,
                 sample_ids: vec![SampleId::new(site_sample).unwrap()],
-                values: vec![vec![-999.0]],
+                values: vec![vec![-999.0]].into(),
                 target_names: vec!["y".to_string()],
             })
             .unwrap();

@@ -40,6 +40,7 @@ use crate::runtime::{
 use crate::selection::{
     select_candidate, CandidateScore, SelectionDecision, SelectionMetric, SelectionPolicy,
 };
+use crate::Matrix;
 
 pub const NESTED_SELECTION_SCHEMA_VERSION: u32 = 1;
 
@@ -280,7 +281,7 @@ impl NestedSelectionOutcome {
                                 "branch OOF sample `{id}` belongs to the wrong validation fold"
                             )));
                         }
-                        Ok(vec![row.prediction])
+                        Ok(row.prediction)
                     })
                     .collect::<Result<Vec<_>>>()?;
                 let block = PredictionBlock {
@@ -290,7 +291,8 @@ impl NestedSelectionOutcome {
                     partition: PredictionPartition::Validation,
                     fold_id: Some(fold.fold_id.clone()),
                     sample_ids: fold.validation_sample_ids.clone(),
-                    values,
+                    values: Matrix::new(values, fold.validation_sample_ids.len())
+                        .ok_or_else(|| invalid("branch OOF rows are incomplete"))?,
                     target_names: vec![target_name.to_string()],
                 };
                 block.validate_content()?;
@@ -889,8 +891,8 @@ fn fit_cv(
                 }
                 if rows
                     .targets
-                    .insert(id.clone(), values.clone())
-                    .is_some_and(|old| &old != values)
+                    .insert(id.clone(), values.to_vec())
+                    .is_some_and(|old| old != values)
                 {
                     return Err(invalid(format!("sample `{id}` has contradictory targets")));
                 }
@@ -918,7 +920,7 @@ fn fit_cv(
                 }
                 if rows
                     .predictions
-                    .insert(id.clone(), (fold.clone(), values.clone()))
+                    .insert(id.clone(), (fold.clone(), values.to_vec()))
                     .is_some()
                 {
                     return Err(invalid(format!("sample `{id}` was validated twice")));

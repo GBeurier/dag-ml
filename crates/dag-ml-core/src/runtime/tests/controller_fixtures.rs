@@ -213,7 +213,7 @@ impl RuntimeController for DataViewProbeController {
                 partition: PredictionPartition::Validation,
                 fold_id: task.fold_id.clone(),
                 sample_ids: prediction_sample_ids.clone(),
-                values: vec![vec![1.0]; prediction_sample_ids.len()],
+                values: vec![vec![1.0]; prediction_sample_ids.len()].into(),
                 target_names: vec!["y".to_string()],
             }],
             observation_predictions: Vec::new(),
@@ -337,7 +337,7 @@ impl RuntimeController for MockController {
                 partition: PredictionPartition::Validation,
                 fold_id: task.fold_id.clone(),
                 sample_ids: prediction_sample_ids.clone(),
-                values: vec![vec![1.0]; prediction_sample_ids.len()],
+                values: vec![vec![1.0]; prediction_sample_ids.len()].into(),
                 target_names: vec!["y".to_string()],
             })
             .into_iter()
@@ -551,7 +551,7 @@ impl RuntimeController for ReplayMockController {
                 partition: PredictionPartition::Final,
                 fold_id: None,
                 sample_ids: vec![SampleId::new("sample:mock").unwrap()],
-                values: vec![vec![self.handle as f64]],
+                values: vec![vec![self.handle as f64]].into(),
                 target_names: vec!["y".to_string()],
             })
             .into_iter()

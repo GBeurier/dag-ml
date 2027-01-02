@@ -203,8 +203,7 @@ fn a_fold_without_one_class_is_averaged_with_the_others() {
         &[("a", [0.2, 0.3]), ("b", [0.7, 0.2])],
     );
     complete.class_labels.push(2.0);
-    complete.values[0].push(0.5);
-    complete.values[1].push(0.1);
+    complete.values = [[0.2, 0.3, 0.5], [0.7, 0.2, 0.1]].iter().collect();
     let partial = evidence(
         &blocks[1],
         [0.0, 1.0],

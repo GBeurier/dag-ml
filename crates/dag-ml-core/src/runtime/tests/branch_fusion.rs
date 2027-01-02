@@ -670,7 +670,7 @@ impl RuntimeController for LabelProbaBranchController {
             partition: PredictionPartition::Validation,
             fold_id: task.fold_id.clone(),
             sample_ids: samples.clone(),
-            values,
+            values: values.into(),
             target_names: names,
         };
         let mut predictions = Vec::new();
@@ -992,7 +992,7 @@ fn joined_groups_have_the_classes_of_all_groups() {
         fold_id: Some(FoldId::new("fold:0").unwrap()),
         sample_ids: vec![id(name)],
         class_labels: class_labels.to_vec(),
-        values: vec![vec![0.25, 0.75]],
+        values: vec![vec![0.25, 0.75]].into(),
         point_is_class_label: true,
     };
     let (a, b) = (block("s:1", [1.0, 2.0]), block("s:2", [0.0, 2.0]));

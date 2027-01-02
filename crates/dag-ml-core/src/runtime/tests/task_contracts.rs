@@ -485,7 +485,7 @@ fn classification_probability_result(
     let first = SampleId::new("sample:first").unwrap();
     let second = SampleId::new("sample:second").unwrap();
     point.sample_ids = vec![first.clone(), second.clone()];
-    point.values = vec![vec![1.0], vec![0.0]];
+    point.values = vec![vec![1.0], vec![0.0]].into();
     result
         .classification_probabilities
         .push(ClassificationProbabilityBlock {
@@ -495,7 +495,7 @@ fn classification_probability_result(
             fold_id: task.fold_id.clone(),
             sample_ids: vec![second, first],
             class_labels: vec![0.0, 1.0],
-            values: vec![vec![0.4, 0.6], vec![0.8, 0.2]],
+            values: vec![vec![0.4, 0.6], vec![0.8, 0.2]].into(),
             point_is_class_label: true,
         });
     (task, result)
@@ -544,7 +544,7 @@ fn probability_rows_may_miss_one_by_single_precision_rounding() {
         let (_, mut result) =
             classification_probability_result(Phase::FitCv, PredictionPartition::Validation);
         let mut block = result.classification_probabilities.remove(0);
-        block.values[0] = row.to_vec();
+        block.values[0].copy_from_slice(&row);
         block.validate()
     };
     // Gaussian naive Bayes on float32 spectra: off by about 2e-6.
@@ -1463,7 +1463,7 @@ fn fit_cv_test_predictions_require_attested_test_view_and_current_fold() {
         partition: PredictionPartition::Test,
         fold_id: task.fold_id.clone(),
         sample_ids: vec![test_id.clone()],
-        values: vec![vec![1.0]],
+        values: vec![vec![1.0]].into(),
         target_names: vec!["y".to_string()],
     };
     assert!(validate_prediction_scope(&prediction, &task).is_err());
@@ -2530,7 +2530,7 @@ fn node_result_validation_rejects_predictions_outside_validation_view() {
             partition: PredictionPartition::Validation,
             fold_id: Some(FoldId::new("fold:0").unwrap()),
             sample_ids: vec![SampleId::new("s2").unwrap()],
-            values: vec![vec![1.0]],
+            values: vec![vec![1.0]].into(),
             target_names: vec!["y".to_string()],
         }],
         observation_predictions: Vec::new(),
@@ -2654,7 +2654,7 @@ fn node_result_validation_rejects_aggregated_units_outside_validation_view() {
         fold_id: Some(FoldId::new("fold:0").unwrap()),
         level: PredictionLevel::Sample,
         unit_ids: vec![PredictionUnitId::Sample(SampleId::new(sample).unwrap())],
-        values: vec![vec![1.0]],
+        values: vec![vec![1.0]].into(),
         target_names: vec!["y".to_string()],
     };
     let mut result = NodeResult {
@@ -2826,7 +2826,7 @@ fn controller_emitted_aggregated_block_must_match_policy_level() {
             fold_id: None,
             level,
             unit_ids: vec![unit],
-            values: vec![vec![1.0]],
+            values: vec![vec![1.0]].into(),
             target_names: vec!["y".to_string()],
         };
     let lineage = LineageRecord {
@@ -2865,7 +2865,7 @@ fn controller_emitted_aggregated_block_must_match_policy_level() {
             partition: PredictionPartition::Final,
             fold_id: None,
             sample_ids: vec![SampleId::new("s1").unwrap()],
-            values: vec![vec![1.0]],
+            values: vec![vec![1.0]].into(),
             target_names: vec!["y".to_string()],
         }],
         observation_predictions: Vec::new(),

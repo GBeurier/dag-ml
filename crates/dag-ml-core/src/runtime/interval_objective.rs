@@ -169,8 +169,8 @@ impl HostHpoSearchRequest {
                 false => &mut scored,
             };
             part.units.push(unit(id));
-            part.points.push(point.clone());
-            part.truth.push((*truth).clone());
+            part.points.push(point.to_vec());
+            part.truth.push(truth.to_vec());
         }
         if calibration.units.len() != intervals.calibration_sample_ids.len() {
             return Err(refuse("a trial did not predict every calibration row"));

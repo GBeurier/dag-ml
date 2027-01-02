@@ -706,7 +706,7 @@ mod tests {
                 SampleId::new("S001").unwrap(),
                 SampleId::new("S002").unwrap(),
             ],
-            values: vec![vec![1.0, 2.0], vec![3.0, 4.0]],
+            values: vec![vec![1.0, 2.0], vec![3.0, 4.0]].into(),
             target_names: vec!["y0".to_string(), "y1".to_string()],
         }
     }
@@ -723,7 +723,7 @@ mod tests {
                 PredictionUnitId::Target(TargetId::new("target:a").unwrap()),
                 PredictionUnitId::Target(TargetId::new("target:b").unwrap()),
             ],
-            values: vec![vec![10.0], vec![20.0]],
+            values: vec![vec![10.0], vec![20.0]].into(),
             target_names: vec!["y0".to_string()],
         }
     }

@@ -3516,7 +3516,7 @@ mod tests {
             validity_masks: None,
             level: PredictionLevel::Sample,
             unit_ids: vec![PredictionUnitId::Sample(sample.clone())],
-            values: vec![vec![1.0]],
+            values: vec![vec![1.0]].into(),
             target_names: vec!["y".to_string()],
         };
         let report = RegressionMetricReport {
@@ -3620,7 +3620,7 @@ mod tests {
                     partition: PredictionPartition::Validation,
                     fold_id: Some(FoldId::new("fold:0").unwrap()),
                     sample_ids: vec![sample.clone()],
-                    values: vec![vec![1.25]],
+                    values: vec![vec![1.25]].into(),
                     target_names: vec!["y".to_string()],
                 }],
                 regression_targets: vec![target.clone()],
@@ -3633,7 +3633,7 @@ mod tests {
                         fold_id: Some(FoldId::new("avg").unwrap()),
                         level: PredictionLevel::Sample,
                         unit_ids: vec![PredictionUnitId::Sample(sample)],
-                        values: vec![vec![1.25]],
+                        values: vec![vec![1.25]].into(),
                         target_names: vec!["y".to_string()],
                     },
                     y_true: target,
@@ -3784,7 +3784,7 @@ mod tests {
                 partition: PredictionPartition::Validation,
                 fold_id: Some(FoldId::new("fold:0").unwrap()),
                 sample_ids: vec![SampleId::new(fold0_sample).unwrap()],
-                values: vec![vec![offset + 0.1]],
+                values: vec![vec![offset + 0.1]].into(),
                 target_names: vec!["y".to_string()],
             },
             PredictionBlock {
@@ -3794,7 +3794,7 @@ mod tests {
                 partition: PredictionPartition::Validation,
                 fold_id: Some(FoldId::new("fold:1").unwrap()),
                 sample_ids: vec![SampleId::new(fold1_sample).unwrap()],
-                values: vec![vec![offset + 0.2]],
+                values: vec![vec![offset + 0.2]].into(),
                 target_names: vec!["y".to_string()],
             },
         ]
@@ -3906,7 +3906,7 @@ mod tests {
                 partition: PredictionPartition::Validation,
                 fold_id: Some(FoldId::new("fold:0").unwrap()),
                 sample_ids: samples[0..2].to_vec(),
-                values: vec![vec![offset + 0.1], vec![offset + 0.2]],
+                values: vec![vec![offset + 0.1], vec![offset + 0.2]].into(),
                 target_names: vec!["y".to_string()],
             },
             PredictionBlock {
@@ -3916,7 +3916,7 @@ mod tests {
                 partition: PredictionPartition::Validation,
                 fold_id: Some(FoldId::new("fold:1").unwrap()),
                 sample_ids: samples[2..4].to_vec(),
-                values: vec![vec![offset + 0.3], vec![offset + 0.4]],
+                values: vec![vec![offset + 0.3], vec![offset + 0.4]].into(),
                 target_names: vec!["y".to_string()],
             },
         ]
@@ -4013,7 +4013,7 @@ mod tests {
                 fold_id: Some(fold_id.clone()),
                 level: PredictionLevel::Target,
                 unit_ids: labels_requirement.unit_ids.clone(),
-                values: vec![vec![1.0]],
+                values: vec![vec![1.0]].into(),
                 target_names: vec!["y".to_string()],
             })
             .collect::<Vec<_>>();
@@ -4021,7 +4021,7 @@ mod tests {
             .iter()
             .map(|block| AggregatedPredictionBlock {
                 producer_port: Some("proba".to_string()),
-                values: vec![vec![0.2, 0.8]],
+                values: vec![vec![0.2, 0.8]].into(),
                 target_names: vec!["0".to_string(), "1".to_string()],
                 ..block.clone()
             })
@@ -4281,7 +4281,7 @@ mod tests {
                 partition: PredictionPartition::Validation,
                 fold_id: Some(fold.clone()),
                 sample_ids: vec![sample.clone()],
-                values: vec![vec![index as f64]],
+                values: vec![vec![index as f64]].into(),
                 target_names: vec!["y".to_string()],
             })
             .collect::<Vec<_>>();
@@ -4321,7 +4321,7 @@ mod tests {
                 fold_id: Some(fold.clone()),
                 level: PredictionLevel::Target,
                 unit_ids: vec![unit.clone()],
-                values: vec![vec![index as f64]],
+                values: vec![vec![index as f64]].into(),
                 target_names: vec!["y".to_string()],
             })
             .collect::<Vec<_>>();
@@ -4776,7 +4776,7 @@ mod tests {
                 partition: PredictionPartition::Validation,
                 fold_id: Some(FoldId::new("fold:0").unwrap()),
                 sample_ids: vec![SampleId::new("sample:1").unwrap()],
-                values: vec![vec![0.1]],
+                values: vec![vec![0.1]].into(),
                 target_names: vec!["y".to_string()],
             }],
         )
@@ -4951,7 +4951,7 @@ mod tests {
                 partition: PredictionPartition::Validation,
                 fold_id: Some(fold0),
                 sample_ids: samples[0..2].to_vec(),
-                values: vec![vec![0.1], vec![0.2]],
+                values: vec![vec![0.1], vec![0.2]].into(),
                 target_names: vec!["y".to_string()],
             },
             PredictionBlock {
@@ -4961,7 +4961,7 @@ mod tests {
                 partition: PredictionPartition::Validation,
                 fold_id: Some(fold1),
                 sample_ids: samples[2..4].to_vec(),
-                values: vec![vec![0.3], vec![0.4]],
+                values: vec![vec![0.3], vec![0.4]].into(),
                 target_names: vec!["y".to_string()],
             },
             // Child OOF evidence from a nested stacking scope is valid while
@@ -4975,7 +4975,7 @@ mod tests {
                 partition: PredictionPartition::Validation,
                 fold_id: Some(FoldId::new("nested:fold:0").unwrap()),
                 sample_ids: samples[0..2].to_vec(),
-                values: vec![vec![9.1], vec![9.2]],
+                values: vec![vec![9.1], vec![9.2]].into(),
                 target_names: vec!["y".to_string()],
             },
         ];
@@ -5209,7 +5209,7 @@ mod tests {
                 fold_id: Some(fold0),
                 level: PredictionLevel::Target,
                 unit_ids: vec![target_a],
-                values: vec![vec![0.15]],
+                values: vec![vec![0.15]].into(),
                 target_names: vec!["y".to_string()],
             },
             AggregatedPredictionBlock {
@@ -5220,7 +5220,7 @@ mod tests {
                 fold_id: Some(fold1),
                 level: PredictionLevel::Target,
                 unit_ids: vec![target_b],
-                values: vec![vec![0.35]],
+                values: vec![vec![0.35]].into(),
                 target_names: vec!["y".to_string()],
             },
         ];
@@ -5392,7 +5392,7 @@ mod tests {
                 partition: PredictionPartition::Validation,
                 fold_id: Some(FoldId::new("fold:0").unwrap()),
                 sample_ids: vec![SampleId::new("sample:1").unwrap()],
-                values: vec![vec![1.0]],
+                values: vec![vec![1.0]].into(),
                 target_names: vec!["y".to_string()],
             };
             let blocks = vec![block];

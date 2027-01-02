@@ -99,7 +99,7 @@ fn sparse_input(
             .map(PredictionUnitId::Sample)
             .collect(),
         sample_ids: samples.to_vec(),
-        values,
+        values: values.into(),
         feature_validity_masks: None,
         source_presence: None,
         prediction_width: names.len(),
@@ -169,7 +169,7 @@ fn full_class_distributions_expand_by_id_without_padding_prediction_blocks() {
         "missing present prediction refuses"
     );
     let mut zero_distribution = original.clone();
-    zero_distribution.values[0] = vec![0.0, 0.0];
+    zero_distribution.values[0].copy_from_slice(&[0.0, 0.0]);
     assert!(
         expand_available_prediction_input(
             &signed,
@@ -248,7 +248,7 @@ fn entirely_absent_source_has_features_only_and_requires_paired_masks() {
     assert!(changed_presence.validate_feature_availability().is_err());
     let mut no_number = changed_presence.clone();
     no_number.feature_validity_masks.as_mut().unwrap()[0] = vec![true, true];
-    no_number.values[0] = vec![0.4, 0.6];
+    no_number.values[0].copy_from_slice(&[0.4, 0.6]);
     no_number.validate_feature_availability().unwrap();
     no_number.values[0][1] = f64::NAN;
     assert!(no_number.validate_feature_availability().is_err());
@@ -365,7 +365,7 @@ fn sparse_oof_keeps_exact_native_fold_sample_identity_and_refuses_foreign_or_dup
                 producer_port: Some(edge.source.port_name.clone()),
                 partition: PredictionPartition::Validation,
                 fold_id: Some(fold.fold_id.clone()),
-                values: vec![vec![9.0, 17.0]; ids.len()],
+                values: vec![vec![9.0, 17.0]; ids.len()].into(),
                 sample_ids: ids,
                 target_names: signed.target_names.clone(),
             });
@@ -767,7 +767,7 @@ fn new_rows_are_joined_by_their_own_units_and_a_row_without_one_is_refused() {
         };
         let input = read(&relations_of(None)).unwrap().unwrap().spec;
         let values = input.sample_ids.iter().zip(&input.values);
-        let values = values.map(|(id, row)| (id.as_str(), row.clone()));
+        let values = values.map(|(id, row)| (id.as_str(), row.to_vec()));
         assert_eq!(
             values.collect::<BTreeMap<_, _>>(),
             BTreeMap::from([

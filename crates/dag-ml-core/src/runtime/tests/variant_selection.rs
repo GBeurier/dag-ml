@@ -51,7 +51,7 @@ impl RuntimeController for VariantScoringController {
                 partition: PredictionPartition::Validation,
                 fold_id: task.fold_id.clone(),
                 sample_ids: vec![sample_id.clone()],
-                values: vec![vec![y_true + offset]],
+                values: vec![vec![y_true + offset]].into(),
                 target_names: vec!["y".to_string()],
             });
             if self.emit_targets {
@@ -59,7 +59,7 @@ impl RuntimeController for VariantScoringController {
                     validity_masks: None,
                     level: PredictionLevel::Sample,
                     unit_ids: vec![crate::aggregation::PredictionUnitId::Sample(sample_id)],
-                    values: vec![vec![y_true]],
+                    values: vec![vec![y_true]].into(),
                     target_names: vec!["y".to_string()],
                 });
             }
@@ -236,7 +236,7 @@ impl RuntimeController for MultiPortVariantScoringController {
                     partition: PredictionPartition::Validation,
                     fold_id: task.fold_id.clone(),
                     sample_ids: vec![sample_id.clone()],
-                    values: vec![vec![y_true + offset]],
+                    values: vec![vec![y_true + offset]].into(),
                     target_names: vec!["y".to_string()],
                 });
             }
@@ -244,7 +244,7 @@ impl RuntimeController for MultiPortVariantScoringController {
                 validity_masks: None,
                 level: PredictionLevel::Sample,
                 unit_ids: vec![crate::aggregation::PredictionUnitId::Sample(sample_id)],
-                values: vec![vec![y_true]],
+                values: vec![vec![y_true]].into(),
                 target_names: vec!["y".to_string()],
             });
         }

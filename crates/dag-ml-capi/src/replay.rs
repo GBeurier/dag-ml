@@ -1298,7 +1298,8 @@ impl RuntimeController for CapiMockController {
                 values: vec![
                     vec![stable_handle(task.node_plan.node_id.as_str()) as f64];
                     sample_ids.len()
-                ],
+                ]
+                .into(),
                 target_names: vec!["y".to_string()],
             }]
         } else {

@@ -25,12 +25,12 @@ impl RuntimeController for FoldDomainController {
             0.0
         };
         for block in &mut result.predictions {
-            for row in &mut block.values {
+            for row in block.values.iter_mut() {
                 row[0] = if row[0] == 0.0 { label } else { 1.0 - label };
             }
         }
         for block in &mut result.regression_targets {
-            for row in &mut block.values {
+            for row in block.values.iter_mut() {
                 row[0] = label;
             }
         }
@@ -614,7 +614,7 @@ impl RuntimeController for TrainingController {
             sibling.values = sibling
                 .values
                 .iter()
-                .map(|row| row.iter().map(|value| value + 100.0).collect())
+                .map(|row| row.iter().map(|value| value + 100.0).collect::<Vec<_>>())
                 .collect();
             predictions.push(sibling);
         }
@@ -645,7 +645,7 @@ impl RuntimeController for TrainingController {
                     )),
                     partition: PredictionPartition::Train,
                     sample_ids: train_sample_ids,
-                    values: train_values,
+                    values: train_values.into(),
                     ..validation.clone()
                 },
                 PredictionBlock {
@@ -3075,7 +3075,7 @@ fn native_calibration_refuses_training_cohort_reuse() {
         &fixture.relations,
         ConformalCalibrationTruth {
             sample_ids: point.sample_ids.clone(),
-            values: point.values.clone(),
+            values: point.values.to_rows(),
         },
         context,
         vec![0.5],
@@ -3563,7 +3563,7 @@ fn calibration_attachment_rejects_missing_ambiguous_and_forged_origin_authority(
         &ambiguous,
         ConformalCalibrationTruth {
             sample_ids: point.sample_ids.clone(),
-            values: point.values.clone(),
+            values: point.values.to_rows(),
         },
         context,
         vec![0.5],
@@ -3597,7 +3597,7 @@ fn calibration_attachment_rejects_missing_ambiguous_and_forged_origin_authority(
             &relations,
             ConformalCalibrationTruth {
                 sample_ids: point.sample_ids.clone(),
-                values: point.values.clone(),
+                values: point.values.to_rows(),
             },
             context,
             vec![0.5],
@@ -3618,7 +3618,7 @@ fn calibration_attachment_rejects_missing_ambiguous_and_forged_origin_authority(
         &relations,
         ConformalCalibrationTruth {
             sample_ids: point.sample_ids.clone(),
-            values: point.values.clone(),
+            values: point.values.to_rows(),
         },
         context,
         vec![0.5],
@@ -3638,7 +3638,7 @@ fn calibration_attachment_rejects_missing_ambiguous_and_forged_origin_authority(
         &relations,
         ConformalCalibrationTruth {
             sample_ids: point.sample_ids.clone(),
-            values: point.values.clone(),
+            values: point.values.to_rows(),
         },
         context,
         vec![0.5],
@@ -3706,7 +3706,7 @@ fn calibration_attachment_rejects_development_relation_authority_with_disjoint_e
         &fixture.relations,
         ConformalCalibrationTruth {
             sample_ids: point.sample_ids.clone(),
-            values: point.values.clone(),
+            values: point.values.to_rows(),
         },
         context,
         vec![0.5],
@@ -4004,7 +4004,7 @@ fn oof_refit_test_binding_revalidates_exact_disjoint_cohort_after_reload() {
     block.partition = PredictionPartition::Test;
     block.fold_id = None;
     block.sample_ids = cohort.physical_sample_ids.clone();
-    block.values = vec![vec![7.0]];
+    block.values = vec![vec![7.0]].into();
     output.predictions = vec![block];
     output.observation_predictions.clear();
     output.aggregated_predictions.clear();
@@ -4371,7 +4371,7 @@ fn outcome_rejects_selection_score_rank_and_producer_drift() {
             partition: source.partition,
             fold_id: source.fold_id,
             observation_ids: vec![ObservationId::new("observation:resigned").unwrap()],
-            values: vec![vec![0.0]],
+            values: vec![vec![0.0]].into(),
             weights: Vec::new(),
             target_names: source.target_names,
         });
@@ -5871,7 +5871,7 @@ fn native_mean_final_output_trains_packages_and_replays_upstream_fitted_artifact
                 6.0
             };
             for block in &mut result.predictions {
-                for row in &mut block.values {
+                for row in block.values.iter_mut() {
                     row[0] += offset;
                 }
             }
@@ -6082,7 +6082,7 @@ fn native_mean_final_output_trains_packages_and_replays_upstream_fitted_artifact
         assert!(output.predictions[0]
             .values
             .iter()
-            .all(|row| row.as_slice() == [expected]));
+            .all(|row| row == [expected]));
     }
     assert_eq!(
         before_fit,

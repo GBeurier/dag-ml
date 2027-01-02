@@ -16,6 +16,11 @@
 - A model can follow the mean of the branches, and learns from this mean.
 - The steps `exclusion_chart` (`color_by`, `n_components`, `partition`, `title`, `show_legend`), `augment_chart` and `augment_details_chart` (`max_samples`, `alpha_original`, `alpha_augmented`) take options. `DslChartStep` has them in `options`.
 
+### Changed
+
+- The values of a block of predictions, of targets or of class probabilities are one `Matrix`, shared between the steps
+  that read it, in place of a list for each row. The JSON form is the same, and refuses rows of different widths when it is read.
+
 ### Removed
 
 - The evidence of realizations and the capture of host searches: their types, schemas, fixtures and checks. No released

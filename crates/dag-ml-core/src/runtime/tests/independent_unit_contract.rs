@@ -258,7 +258,7 @@ fn meta_native_fit_excludes_all_masked_rows_without_shrinking_oof_inputs() {
             .map(PredictionUnitId::Sample)
             .collect(),
         sample_ids: samples.clone(),
-        values: vec![vec![1.0, 2.0]; samples.len()],
+        values: vec![vec![1.0, 2.0]; samples.len()].into(),
         feature_validity_masks: Some(vec![vec![true, true]; samples.len()]),
         source_presence: Some(vec![true; samples.len()]),
         prediction_width: 2,

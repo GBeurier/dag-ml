@@ -90,7 +90,7 @@ fn blocks(truth: &[Vec<f64>], predicted: &[Vec<f64>]) -> (PredictionBlock, Regre
         partition: PredictionPartition::Validation,
         fold_id: Some(FoldId::new("fold:0").unwrap()),
         sample_ids,
-        values: predicted.to_vec(),
+        values: predicted.to_vec().into(),
         target_names,
     };
     (predictions, targets)
@@ -167,7 +167,7 @@ fn decisions_from_probabilities_equal_scikit_learn_in_any_column_order() {
             fold_id: predictions.fold_id.clone(),
             sample_ids: predictions.sample_ids.clone(),
             class_labels: case.class_labels.clone(),
-            values: case.rows.clone(),
+            values: case.rows.clone().into(),
         };
         let report = score_prediction_with_class_probabilities(
             &predictions,
@@ -223,7 +223,7 @@ fn a_prediction_with_another_width_or_other_rows_is_not_scored() {
     let truth = vec![vec![1.0; 3]; 4];
     let (narrow, targets) = {
         let (mut predictions, targets) = blocks(&truth, &truth);
-        predictions.values = vec![vec![1.0]; 4];
+        predictions.values = vec![vec![1.0]; 4].into();
         predictions.target_names.truncate(1);
         (predictions, targets)
     };

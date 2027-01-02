@@ -175,7 +175,7 @@ unsafe extern "C" fn replay_controller_invoke_stub(
             partition: PredictionPartition::Final,
             fold_id: None,
             sample_ids: sample_ids.clone(),
-            values: vec![vec![0.7]; sample_ids.len()],
+            values: vec![vec![0.7]; sample_ids.len()].into(),
             target_names: vec!["y".to_string()],
         }]
     } else {
@@ -296,7 +296,7 @@ unsafe extern "C" fn phase_controller_invoke_stub(
                 None
             },
             sample_ids,
-            values: vec![vec![state.invocation_count as f64]],
+            values: vec![vec![state.invocation_count as f64]].into(),
             target_names: vec!["y".to_string()],
         }]
     } else {
@@ -1557,7 +1557,7 @@ fn c_abi_prediction_cache_store_loads_blocks_and_materializes_handles() {
         partition: PredictionPartition::Validation,
         fold_id: Some(FoldId::new("fold:0").unwrap()),
         sample_ids: requirement.sample_ids.clone(),
-        values: vec![vec![0.42]],
+        values: vec![vec![0.42]].into(),
         target_names: vec!["y".to_string()],
     }];
     let cache = build_prediction_cache_record(&requirement, &blocks).unwrap();
@@ -1628,7 +1628,7 @@ fn c_abi_prediction_cache_store_loads_aggregated_blocks() {
         fold_id: Some(FoldId::new("fold:0").unwrap()),
         level: PredictionLevel::Target,
         unit_ids: requirement.unit_ids.clone(),
-        values: vec![vec![0.42]],
+        values: vec![vec![0.42]].into(),
         target_names: vec!["y".to_string()],
     }];
     let cache = build_aggregated_prediction_cache_record(&requirement, &blocks).unwrap();
@@ -1699,7 +1699,7 @@ fn c_abi_prediction_cache_store_releases_materialized_handles_on_drop() {
         partition: PredictionPartition::Validation,
         fold_id: Some(FoldId::new("fold:0").unwrap()),
         sample_ids: requirement.sample_ids.clone(),
-        values: vec![vec![0.42]],
+        values: vec![vec![0.42]].into(),
         target_names: vec!["y".to_string()],
     }];
     let cache = build_prediction_cache_record(&requirement, &blocks).unwrap();
@@ -1758,7 +1758,7 @@ fn c_abi_prediction_cache_store_owned_vtable_destroys_user_data_after_handles() 
         partition: PredictionPartition::Validation,
         fold_id: Some(FoldId::new("fold:0").unwrap()),
         sample_ids: requirement.sample_ids.clone(),
-        values: vec![vec![0.42]],
+        values: vec![vec![0.42]].into(),
         target_names: vec!["y".to_string()],
     }];
     let cache = build_prediction_cache_record(&requirement, &blocks).unwrap();
@@ -4310,7 +4310,7 @@ fn prediction_cache_columnar_tensor_exports_multi_target_columns() {
                 SampleId::new("sample:1").unwrap(),
                 SampleId::new("sample:2").unwrap(),
             ],
-            values: vec![vec![1.0, 10.0], vec![2.0, 20.0]],
+            values: vec![vec![1.0, 10.0], vec![2.0, 20.0]].into(),
             target_names: requirement.target_names.clone(),
         },
         PredictionBlock {
@@ -4323,7 +4323,7 @@ fn prediction_cache_columnar_tensor_exports_multi_target_columns() {
                 SampleId::new("sample:3").unwrap(),
                 SampleId::new("sample:4").unwrap(),
             ],
-            values: vec![vec![3.0, 30.0], vec![4.0, 40.0]],
+            values: vec![vec![3.0, 30.0], vec![4.0, 40.0]].into(),
             target_names: requirement.target_names.clone(),
         },
     ];

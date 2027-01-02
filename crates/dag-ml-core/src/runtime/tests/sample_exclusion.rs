@@ -238,7 +238,7 @@ fn cv_augmented_train_predictions_are_fold_declared_and_never_oof() {
         partition: PredictionPartition::Train,
         fold_id: Some(fold_id),
         sample_ids: vec![origin, child],
-        values: vec![vec![1.0], vec![1.1]],
+        values: vec![vec![1.0], vec![1.1]].into(),
         target_names: vec!["y".to_string()],
     };
     validate_prediction_scope(&prediction, &task).unwrap();
@@ -748,7 +748,7 @@ impl RuntimeController for TargetMissingProbeController {
                     .into_iter()
                     .map(crate::aggregation::PredictionUnitId::Sample)
                     .collect(),
-                values: y_true,
+                values: y_true.into(),
                 target_names: vec!["y".to_string()],
             });
         }
@@ -760,7 +760,7 @@ impl RuntimeController for TargetMissingProbeController {
                 partition: PredictionPartition::Validation,
                 fold_id: task.fold_id.clone(),
                 sample_ids: vec![leak.clone()],
-                values: vec![vec![0.0]],
+                values: vec![vec![0.0]].into(),
                 target_names: vec!["y".to_string()],
             });
         }
@@ -1034,7 +1034,7 @@ fn target_missing_rows_in_a_controller_result_are_refused() {
             partition: PredictionPartition::Test,
             fold_id: None,
             sample_ids: vec![s2.clone()],
-            values: vec![vec![1.0]],
+            values: vec![vec![1.0]].into(),
             target_names: vec!["y".to_string()],
         }],
         observation_predictions: Vec::new(),
@@ -1064,7 +1064,7 @@ fn target_missing_rows_in_a_controller_result_are_refused() {
             validity_masks: None,
             level: PredictionLevel::Sample,
             unit_ids: vec![crate::aggregation::PredictionUnitId::Sample(s2)],
-            values: vec![vec![0.0]],
+            values: vec![vec![0.0]].into(),
             target_names: vec!["y".to_string()],
         });
     assert!(matches!(
@@ -1100,7 +1100,7 @@ fn target_missing_rows_in_a_controller_result_are_refused() {
         unit_ids: vec![crate::aggregation::PredictionUnitId::Group(
             GroupId::new(group).unwrap(),
         )],
-        values: vec![vec![1.0]],
+        values: vec![vec![1.0]].into(),
         target_names: vec!["y".to_string()],
     };
     result.aggregated_predictions = vec![group_block("g.mixed")];
@@ -1171,7 +1171,7 @@ fn target_missing_rows_in_a_controller_result_are_refused() {
             unit_ids: vec![crate::aggregation::PredictionUnitId::Group(
                 GroupId::new("unit.external").unwrap(),
             )],
-            values: vec![vec![1.0]],
+            values: vec![vec![1.0]].into(),
             target_names: vec!["y".to_string()],
         }];
         assert!(!result.target_missing_needs_relations());

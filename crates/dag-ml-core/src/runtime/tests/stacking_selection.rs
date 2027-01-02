@@ -140,7 +140,7 @@ fn stacking_best_selector_uses_validation_score_before_meta_fit() {
         fold_ids: vec![FoldId::new("fold:0").unwrap()],
         unit_ids: vec![PredictionUnitId::Sample(SampleId::new("s1").unwrap())],
         sample_ids: vec![SampleId::new("s1").unwrap()],
-        values: vec![vec![value]],
+        values: vec![vec![value]].into(),
         feature_validity_masks: None,
         source_presence: None,
         prediction_width: 1,
@@ -196,7 +196,7 @@ fn stacking_weights_need_the_score_of_every_model() {
             partition: PredictionPartition::Validation,
             fold_id: Some(fold.clone()),
             sample_ids: vec![SampleId::new("s1").unwrap()],
-            values: vec![vec![0.5]],
+            values: vec![vec![0.5]].into(),
             target_names: vec!["y".to_string()],
         })
         .collect::<Vec<_>>();
@@ -295,7 +295,7 @@ fn stacking_fold_candidate_top_k_uses_only_inner_validation_scores() {
         fold_ids: vec![FoldId::new("fold:inner").unwrap()],
         unit_ids: vec![PredictionUnitId::Sample(SampleId::new("s1").unwrap())],
         sample_ids: vec![SampleId::new("s1").unwrap()],
-        values: vec![vec![1.0]],
+        values: vec![vec![1.0]].into(),
         feature_validity_masks: None,
         source_presence: None,
         prediction_width: 1,
@@ -627,7 +627,7 @@ fn stacking_never_ranks_or_weights_by_the_r2_of_a_one_row_fold() {
                 partition: PredictionPartition::Validation,
                 fold_id: Some(FoldId::new("fold:0").unwrap()),
                 sample_ids: vec![SampleId::new("s1").unwrap()],
-                values: vec![vec![0.5]],
+                values: vec![vec![0.5]].into(),
                 target_names: vec!["y".to_string()],
             });
             check(

@@ -134,7 +134,7 @@ impl RuntimeController for TrainingController {
             sibling.values = sibling
                 .values
                 .iter()
-                .map(|row| row.iter().map(|value| value + 100.0).collect())
+                .map(|row| row.iter().map(|value| value + 100.0).collect::<Vec<_>>())
                 .collect();
             predictions.push(sibling);
         }

@@ -507,11 +507,10 @@ pub unsafe extern "C" fn dagml_prediction_block_f64_tensor_json(
             Ok(width) => width,
             Err(error) => return validation_error(error_out, error),
         };
-        let values = match flatten_f64_rows(
+        let values = match finite_values(
             "sample prediction block",
             predictions.producer_node.as_str(),
             &predictions.values,
-            width,
         ) {
             Ok(values) => values,
             Err(error) => return validation_error(error_out, error),
@@ -560,11 +559,10 @@ pub unsafe extern "C" fn dagml_aggregated_prediction_block_f64_tensor_json(
             Ok(width) => width,
             Err(error) => return validation_error(error_out, error),
         };
-        let values = match flatten_f64_rows(
+        let values = match finite_values(
             "aggregated prediction block",
             predictions.producer_node.as_str(),
             &predictions.values,
-            width,
         ) {
             Ok(values) => values,
             Err(error) => return validation_error(error_out, error),
@@ -615,11 +613,10 @@ pub unsafe extern "C" fn dagml_prediction_block_f32_tensor_json(
             Ok(width) => width,
             Err(error) => return validation_error(error_out, error),
         };
-        let values = match flatten_f64_rows(
+        let values = match finite_values(
             "sample prediction block",
             predictions.producer_node.as_str(),
             &predictions.values,
-            width,
         )
         .and_then(|values| {
             cast_f64_to_f32(
@@ -672,11 +669,10 @@ pub unsafe extern "C" fn dagml_aggregated_prediction_block_f32_tensor_json(
             Ok(width) => width,
             Err(error) => return validation_error(error_out, error),
         };
-        let values = match flatten_f64_rows(
+        let values = match finite_values(
             "aggregated prediction block",
             predictions.producer_node.as_str(),
             &predictions.values,
-            width,
         )
         .and_then(|values| {
             cast_f64_to_f32(

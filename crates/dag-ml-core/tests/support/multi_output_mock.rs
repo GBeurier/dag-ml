@@ -108,7 +108,7 @@ impl RuntimeController for Controller {
                 partition: PredictionPartition::Final,
                 fold_id: None,
                 sample_ids: self.samples.clone(),
-                values: vec![vec![0.0; names.len()]; self.samples.len()],
+                values: vec![vec![0.0; names.len()]; self.samples.len()].into(),
                 target_names: if self.bad {
                     (0..names.len()).map(|i| format!("wrong-{i}")).collect()
                 } else {

@@ -239,7 +239,7 @@ fn independent_terminal_meta_nodes_keep_distinct_report_grade_oof() {
                 partition: PredictionPartition::Validation,
                 fold_id: Some(fold.fold_id.clone()),
                 sample_ids: fold.validation_sample_ids.clone(),
-                values: vec![vec![1.0]; fold.validation_sample_ids.len()],
+                values: vec![vec![1.0]; fold.validation_sample_ids.len()].into(),
                 target_names: vec!["y".into()],
             }];
             result.regression_targets = vec![RegressionTargetBlock {
@@ -250,7 +250,7 @@ fn independent_terminal_meta_nodes_keep_distinct_report_grade_oof() {
                     .cloned()
                     .map(crate::aggregation::PredictionUnitId::Sample)
                     .collect(),
-                values: vec![vec![0.0]; fold.validation_sample_ids.len()],
+                values: vec![vec![0.0]; fold.validation_sample_ids.len()].into(),
                 validity_masks: None,
                 target_names: vec!["y".into()],
             }];
@@ -616,7 +616,7 @@ fn dependent_stacking_executes_parent_bound_oof_at_both_levels() {
                 partition: PredictionPartition::Validation,
                 fold_id: Some(fold.fold_id.clone()),
                 sample_ids: fold.validation_sample_ids.clone(),
-                values: vec![vec![1.0]; fold.validation_sample_ids.len()],
+                values: vec![vec![1.0]; fold.validation_sample_ids.len()].into(),
                 target_names: vec!["y".into()],
             }];
             result.regression_targets = vec![RegressionTargetBlock {
@@ -627,7 +627,7 @@ fn dependent_stacking_executes_parent_bound_oof_at_both_levels() {
                     .cloned()
                     .map(crate::aggregation::PredictionUnitId::Sample)
                     .collect(),
-                values: vec![vec![0.0]; fold.validation_sample_ids.len()],
+                values: vec![vec![0.0]; fold.validation_sample_ids.len()].into(),
                 validity_masks: None,
                 target_names: vec!["y".into()],
             }];
@@ -925,7 +925,7 @@ fn prediction_feature_specs_join_in_graph_order_by_sample_identity() {
         fold_ids: Vec::new(),
         unit_ids: Vec::new(),
         sample_ids: ids,
-        values,
+        values: values.into(),
         feature_validity_masks: None,
         source_presence: None,
         prediction_width: 1,
@@ -948,7 +948,7 @@ fn prediction_feature_specs_join_in_graph_order_by_sample_identity() {
     assert_eq!(matrix.values, vec![vec![10.0, 1.0], vec![20.0, 2.0]]);
 
     let mut short = a.clone();
-    short.values.pop();
+    short.values = short.values.at(0..short.values.len() - 1);
     assert!(
         join_prediction_feature_specs(&join_id, &[&short], &matrix.sample_ids)
             .unwrap_err()
@@ -965,7 +965,7 @@ fn prediction_feature_specs_join_in_graph_order_by_sample_identity() {
     );
     let mut incomplete = a;
     incomplete.sample_ids.pop();
-    incomplete.values.pop();
+    incomplete.values = incomplete.values.at(0..incomplete.values.len() - 1);
     assert!(
         join_prediction_feature_specs(&join_id, &[&incomplete], &matrix.sample_ids)
             .unwrap_err()
@@ -991,12 +991,12 @@ fn prediction_feature_views_keep_train_and_outer_validation_separate() {
     task.prediction_feature_matrix = Some(crate::oof::OofMatrix {
         sample_ids: train.clone(),
         columns: vec!["model:a.pred__y".to_string()],
-        values: vec![vec![1.0], vec![2.0]],
+        values: vec![vec![1.0], vec![2.0]].into(),
     });
     task.prediction_feature_off_fold_matrix = Some(crate::oof::OofMatrix {
         sample_ids: validation.clone(),
         columns: vec!["model:a.pred__y".to_string()],
-        values: vec![vec![3.0]],
+        values: vec![vec![3.0]].into(),
     });
     let primary = prediction_feature_data_view(&task, false).unwrap().unwrap();
     let outer = prediction_feature_data_view(&task, true).unwrap().unwrap();
@@ -1299,7 +1299,7 @@ fn nested_residual_prediction_feature_plan_separates_source_and_base_scopes() {
                 fold_ids: Vec::new(),
                 unit_ids: Vec::new(),
                 sample_ids: vec![final_sample.clone()],
-                values: vec![vec![value]],
+                values: vec![vec![value]].into(),
                 feature_validity_masks: None,
                 source_presence: None,
                 prediction_width: 1,
@@ -1355,7 +1355,7 @@ fn nested_residual_prediction_feature_plan_separates_source_and_base_scopes() {
                 partition: PredictionPartition::Validation,
                 fold_id: Some(fold.fold_id.clone()),
                 sample_ids: fold.validation_sample_ids.clone(),
-                values: vec![vec![1.0]; fold.validation_sample_ids.len()],
+                values: vec![vec![1.0]; fold.validation_sample_ids.len()].into(),
                 target_names: vec!["y".to_string()],
             })
             .unwrap();
@@ -1471,7 +1471,7 @@ fn nested_stacking_campaign_requires_explicit_marker_and_parent_bound_inner_oof(
                     partition: PredictionPartition::Validation,
                     fold_id: Some(inner_fold.fold_id.clone()),
                     sample_ids: inner_fold.validation_sample_ids.clone(),
-                    values: vec![vec![1.0]; inner_fold.validation_sample_ids.len()],
+                    values: vec![vec![1.0]; inner_fold.validation_sample_ids.len()].into(),
                     target_names: vec!["y".to_string()],
                 })
                 .unwrap();
@@ -1489,7 +1489,7 @@ fn nested_stacking_campaign_requires_explicit_marker_and_parent_bound_inner_oof(
                 partition: PredictionPartition::Validation,
                 fold_id: Some(parent.fold_id.clone()),
                 sample_ids: parent.validation_sample_ids.clone(),
-                values: vec![vec![2.0]; parent.validation_sample_ids.len()],
+                values: vec![vec![2.0]; parent.validation_sample_ids.len()].into(),
                 target_names: vec!["y".to_string()],
             })
             .unwrap();
@@ -1617,7 +1617,7 @@ fn nested_residual_campaign_delivers_only_parent_train_targets() {
                 partition: PredictionPartition::Validation,
                 fold_id: Some(fold.fold_id.clone()),
                 sample_ids: ids.clone(),
-                values: vec![vec![1.0]; ids.len()],
+                values: vec![vec![1.0]; ids.len()].into(),
                 target_names: vec!["y".to_string()],
             })
             .unwrap();
@@ -1753,7 +1753,7 @@ fn nested_stacking_resampled_refit_has_separate_exact_partitioned_oof() {
                     partition: PredictionPartition::Validation,
                     fold_id: Some(fold.fold_id.clone()),
                     sample_ids: fold.validation_sample_ids.clone(),
-                    values: vec![vec![value]; fold.validation_sample_ids.len()],
+                    values: vec![vec![value]; fold.validation_sample_ids.len()].into(),
                     target_names: vec!["y".to_string()],
                 })
                 .unwrap();
@@ -2061,7 +2061,7 @@ fn stacking_coordinates_align_every_delivery_without_repeating_values() {
                 fold_ids: Vec::new(),
                 unit_ids: Vec::new(),
                 sample_ids: rows,
-                values: vec![vec![1.0 / width as f64; width]; ids.len()],
+                values: vec![vec![1.0 / width as f64; width]; ids.len()].into(),
                 feature_validity_masks: None,
                 source_presence: None,
                 prediction_width: width,
@@ -2221,7 +2221,7 @@ fn dense_stacking_preserves_producer_order_and_sample_identity() {
                 .map(PredictionUnitId::Sample)
                 .collect(),
             sample_ids: sample_ids(),
-            values,
+            values: values.into(),
             feature_validity_masks: None,
             source_presence: None,
             prediction_width: 1,
@@ -2261,8 +2261,8 @@ fn dense_stacking_preserves_producer_order_and_sample_identity() {
             .map(PredictionUnitId::Sample)
             .collect();
     }
-    held_a.values = vec![vec![1.0], vec![2.0]];
-    held_z.values = vec![vec![4.0], vec![3.0]];
+    held_a.values = vec![vec![1.0], vec![2.0]].into();
+    held_z.values = vec![vec![4.0], vec![3.0]].into();
     held_z.sample_ids.reverse();
     held_z.unit_ids.reverse();
     let inputs = BTreeMap::from([
@@ -2283,7 +2283,7 @@ fn dense_stacking_preserves_producer_order_and_sample_identity() {
     assert!(matrix(&permuted).is_err());
     // A consistent permutation is valid and must preserve coefficients.
     permuted.unit_ids.reverse();
-    permuted.values.reverse();
+    permuted.values = permuted.values.at((0..permuted.values.len()).rev());
     assert_eq!(matrix(&permuted).unwrap(), aligned);
     permuted.sample_ids[1] = SampleId::new("foreign").unwrap();
     permuted.unit_ids[1] = PredictionUnitId::Sample(permuted.sample_ids[1].clone());

@@ -11,6 +11,7 @@ use crate::policy::{
     ReductionMethod, ReductionPlan,
 };
 use crate::relation::{EntityUnitLevel, Relations};
+use crate::Matrix;
 
 mod grouped_predictions;
 pub use grouped_predictions::{aggregate_prediction_groups, GroupedPredictions};
@@ -41,7 +42,7 @@ pub struct ObservationPredictionBlock {
     pub partition: PredictionPartition,
     pub fold_id: Option<FoldId>,
     pub observation_ids: Vec<ObservationId>,
-    pub values: Vec<Vec<f64>>,
+    pub values: Matrix,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub weights: Vec<f64>,
     #[serde(default)]
@@ -93,7 +94,7 @@ pub struct AggregatedPredictionBlock {
     pub fold_id: Option<FoldId>,
     pub level: PredictionLevel,
     pub unit_ids: Vec<PredictionUnitId>,
-    pub values: Vec<Vec<f64>>,
+    pub values: Matrix,
     #[serde(default)]
     pub target_names: Vec<String>,
 }
@@ -125,16 +126,10 @@ impl AggregatedPredictionBlock {
                 self.producer_node
             )));
         }
-        let width = self.values.first().map_or(0, Vec::len);
+        let width = self.values.width();
         if width == 0 {
             return Err(DagMlError::OofValidation(format!(
                 "producer `{}` emitted empty aggregated prediction rows",
-                self.producer_node
-            )));
-        }
-        if self.values.iter().any(|row| row.len() != width) {
-            return Err(DagMlError::OofValidation(format!(
-                "producer `{}` emitted ragged aggregated prediction rows",
                 self.producer_node
             )));
         }
@@ -166,16 +161,10 @@ impl ObservationPredictionBlock {
                 self.values.len()
             )));
         }
-        let width = self.values.first().map_or(0, Vec::len);
+        let width = self.values.width();
         if width == 0 {
             return Err(DagMlError::OofValidation(format!(
                 "producer `{}` emitted empty observation prediction rows",
-                self.producer_node
-            )));
-        }
-        if self.values.iter().any(|row| row.len() != width) {
-            return Err(DagMlError::OofValidation(format!(
-                "producer `{}` emitted ragged observation prediction rows",
                 self.producer_node
             )));
         }
@@ -840,7 +829,7 @@ pub fn aggregate_observation_predictions(
         partition: block.partition.clone(),
         fold_id: block.fold_id.clone(),
         sample_ids: requested_sample_order.to_vec(),
-        values,
+        values: values.into(),
         target_names: block.target_names.clone(),
     })
 }
@@ -885,7 +874,7 @@ pub fn aggregate_sample_predictions_by_unit(
         .sample_ids
         .iter()
         .cloned()
-        .zip(block.values.iter().cloned())
+        .zip(&block.values)
         .collect::<BTreeMap<_, _>>();
     if requested_level == PredictionLevel::Sample {
         let values = requested_unit_order
@@ -894,7 +883,7 @@ pub fn aggregate_sample_predictions_by_unit(
                 let PredictionUnitId::Sample(sample_id) = unit_id else {
                     unreachable!("requested unit level already validated");
                 };
-                by_sample.get(sample_id).cloned().ok_or_else(|| {
+                by_sample.get(sample_id).copied().ok_or_else(|| {
                     DagMlError::OofValidation(format!(
                         "sample prediction block for `{}` is missing requested sample `{sample_id}`",
                         block.producer_node
@@ -916,7 +905,7 @@ pub fn aggregate_sample_predictions_by_unit(
             fold_id: block.fold_id.clone(),
             level: PredictionLevel::Sample,
             unit_ids: requested_unit_order.to_vec(),
-            values,
+            values: values.into_iter().collect(),
             target_names: block.target_names.clone(),
         };
         aggregated.validate_shape()?;
@@ -1028,7 +1017,7 @@ pub fn aggregate_sample_predictions_by_unit(
         fold_id: block.fold_id.clone(),
         level: requested_level,
         unit_ids: requested_unit_order.to_vec(),
-        values,
+        values: values.into(),
         target_names: block.target_names.clone(),
     };
     aggregated.validate_shape()?;
@@ -1368,7 +1357,7 @@ pub fn reduce_predictions_across_folds(
             )));
         }
     }
-    let width = first.values.first().map_or(0, Vec::len);
+    let width = first.values.width();
     if width == 0 {
         return Err(DagMlError::OofValidation(
             "cross-fold reduction: first block has empty prediction rows".to_string(),
@@ -1412,7 +1401,7 @@ pub fn reduce_predictions_across_folds(
             weight_totals[slot] += weight;
         }
     }
-    let mut values = Vec::with_capacity(order.len());
+    let mut values = Vec::with_capacity(order.len() * width);
     for slot in 0..order.len() {
         let total = weight_totals[slot];
         if total <= 0.0 {
@@ -1420,7 +1409,7 @@ pub fn reduce_predictions_across_folds(
                 "cross-fold reduction: a sample had zero total weight".to_string(),
             ));
         }
-        values.push(weighted_sums[slot].iter().map(|sum| sum / total).collect());
+        values.extend(weighted_sums[slot].iter().map(|sum| sum / total));
     }
     Ok(PredictionBlock {
         prediction_id: None,
@@ -1428,8 +1417,8 @@ pub fn reduce_predictions_across_folds(
         producer_port: first.producer_port.clone(),
         partition: first.partition.clone(),
         fold_id: Some(FoldId::new(fold_label)?),
+        values: Matrix::new(values, order.len()).expect("one row of this width for each sample"),
         sample_ids: order,
-        values,
         target_names: first.target_names.clone(),
     })
 }
@@ -1584,7 +1573,7 @@ pub fn reduce_predictions_across_branches(
         partition: first.partition.clone(),
         fold_id: first.fold_id.clone(),
         sample_ids: order,
-        values,
+        values: values.into(),
         target_names: first.target_names.clone(),
     })
 }
@@ -1636,7 +1625,7 @@ pub fn reduce_proba_mean_across_branches(
     let fused = reduce_predictions_across_branches(branch_blocks, None, merge_node)?;
     let values = fused
         .values
-        .into_iter()
+        .iter()
         .map(|row| {
             let sum = row.iter().sum::<f64>();
             if sum <= 0.0 {
@@ -1647,7 +1636,10 @@ pub fn reduce_proba_mean_across_branches(
             Ok(row.iter().map(|value| value / sum).collect::<Vec<f64>>())
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(PredictionBlock { values, ..fused })
+    Ok(PredictionBlock {
+        values: values.into(),
+        ..fused
+    })
 }
 
 fn no_selected_model(reduction: &str) -> DagMlError {
@@ -1736,7 +1728,7 @@ pub fn reduce_proba_mean_within_branch(
     let expected = sample_ids.iter().collect::<BTreeSet<_>>();
     let (target_names, columns) = class_columns(
         model_blocks.iter().map(|block| {
-            let model_width = block.values.first().map_or(0, Vec::len);
+            let model_width = block.values.width();
             (
                 &block.producer_node,
                 model_width,
@@ -1767,7 +1759,7 @@ pub fn reduce_proba_mean_within_branch(
         partition: first.partition.clone(),
         fold_id: first.fold_id.clone(),
         sample_ids: sample_ids.clone(),
-        values: means.finish()?,
+        values: means.finish()?.into(),
         target_names: target_names.to_vec(),
     })
 }
@@ -2076,7 +2068,7 @@ mod tests {
                     partition: PredictionPartition::Validation,
                     fold_id: Some(FoldId::new("fold:0").unwrap()),
                     observation_ids: vec![oid("obs:1"), oid("obs:2"), oid("obs:3")],
-                    values: vec![vec![1.0, 2.0], vec![3.0, 4.0], vec![9.0, 10.0]],
+                    values: vec![vec![1.0, 2.0], vec![3.0, 4.0], vec![9.0, 10.0]].into(),
                     weights: Vec::new(),
                     target_names: vec!["moisture".to_string(), "protein".to_string()],
                 },
@@ -2104,7 +2096,7 @@ mod tests {
                     partition: PredictionPartition::Validation,
                     fold_id: Some(FoldId::new("fold:0").unwrap()),
                     sample_ids: vec![sid("sample:1"), sid("sample:2")],
-                    values: vec![vec![2.0, 3.0], vec![9.0, 10.0]],
+                    values: vec![vec![2.0, 3.0], vec![9.0, 10.0]].into(),
                     target_names: vec!["moisture".to_string(), "protein".to_string()],
                 },
             },
@@ -2137,7 +2129,7 @@ mod tests {
                     partition: PredictionPartition::Validation,
                     fold_id: None,
                     observation_ids: vec![oid("obs:1")],
-                    values: vec![vec![1.0]],
+                    values: vec![vec![1.0]].into(),
                     weights: Vec::new(),
                     target_names: vec!["y".to_string()],
                 },
@@ -2159,7 +2151,7 @@ mod tests {
                     partition: PredictionPartition::Validation,
                     fold_id: None,
                     sample_ids: vec![sid("sample:1")],
-                    values: vec![vec![1.0]],
+                    values: vec![vec![1.0]].into(),
                     target_names: vec!["y".to_string()],
                 },
             },
@@ -2186,7 +2178,7 @@ mod tests {
                     partition: PredictionPartition::Validation,
                     fold_id: None,
                     observation_ids: vec![oid("obs:1"), oid("obs:2")],
-                    values: vec![vec![1.0], vec![2.0]],
+                    values: vec![vec![1.0], vec![2.0]].into(),
                     weights: Vec::new(),
                     target_names: vec!["y".to_string()],
                 },
@@ -2208,7 +2200,7 @@ mod tests {
                     partition: PredictionPartition::Validation,
                     fold_id: None,
                     sample_ids: vec![sid("sample:2"), sid("sample:1")],
-                    values: vec![vec![2.0], vec![1.0]],
+                    values: vec![vec![2.0], vec![1.0]].into(),
                     target_names: vec!["y".to_string()],
                 },
             },
@@ -2234,7 +2226,7 @@ mod tests {
                     partition: PredictionPartition::Validation,
                     fold_id: Some(FoldId::new("fold:0").unwrap()),
                     sample_ids: vec![sid("sample:1"), sid("sample:2"), sid("sample:3")],
-                    values: vec![vec![1.0], vec![3.0], vec![10.0]],
+                    values: vec![vec![1.0], vec![3.0], vec![10.0]].into(),
                     target_names: vec!["y".to_string()],
                 },
                 relations: Relations::from(SampleRelationSet {
@@ -2268,7 +2260,7 @@ mod tests {
                         PredictionUnitId::Group(GroupId::new("group:left").unwrap()),
                         PredictionUnitId::Group(GroupId::new("group:right").unwrap()),
                     ],
-                    values: vec![vec![2.0], vec![10.0]],
+                    values: vec![vec![2.0], vec![10.0]].into(),
                     target_names: vec!["y".to_string()],
                 },
             },
@@ -2286,7 +2278,7 @@ mod tests {
             partition: PredictionPartition::Validation,
             fold_id: Some(FoldId::new("fold:0").unwrap()),
             observation_ids: vec![oid("obs:1a"), oid("obs:1b"), oid("obs:2a")],
-            values: vec![vec![1.0], vec![3.0], vec![10.0]],
+            values: vec![vec![1.0], vec![3.0], vec![10.0]].into(),
             weights: Vec::new(),
             target_names: vec!["y".to_string()],
         };
@@ -2332,7 +2324,7 @@ mod tests {
             partition: PredictionPartition::Validation,
             fold_id: Some(FoldId::new("fold:0").unwrap()),
             observation_ids: vec![oid("obs:s1.combo"), oid("obs:s2.combo")],
-            values: vec![vec![5.0], vec![9.0]],
+            values: vec![vec![5.0], vec![9.0]].into(),
             weights: Vec::new(),
             target_names: vec!["y".to_string()],
         };
@@ -2380,7 +2372,8 @@ mod tests {
                 vec![7.0],
                 vec![8.0],
                 vec![100.0],
-            ],
+            ]
+            .into(),
             weights: Vec::new(),
             target_names: vec!["y".to_string()],
         };
@@ -2412,7 +2405,7 @@ mod tests {
             partition: PredictionPartition::Validation,
             fold_id: None,
             observation_ids: vec![oid("obs:1")],
-            values: vec![vec![1.0]],
+            values: vec![vec![1.0]].into(),
             weights: Vec::new(),
             target_names: vec!["y".to_string()],
         };
@@ -2461,7 +2454,8 @@ mod tests {
                 vec![9.0, 1.0],
                 vec![10.0, 2.0],
                 vec![30.0, 3.0],
-            ],
+            ]
+            .into(),
             weights: Vec::new(),
             target_names: vec!["regression".to_string(), "class".to_string()],
         };
@@ -2521,7 +2515,7 @@ mod tests {
             partition: PredictionPartition::Validation,
             fold_id: None,
             observation_ids: vec![oid("obs:1a"), oid("obs:1b")],
-            values: vec![vec![1.0], vec![2.0]],
+            values: vec![vec![1.0], vec![2.0]].into(),
             weights: vec![1.0, 2.0],
             target_names: vec!["y".to_string()],
         };
@@ -2576,7 +2570,7 @@ mod tests {
             partition: PredictionPartition::Validation,
             fold_id: Some(FoldId::new("fold:0").unwrap()),
             sample_ids: vec![sid("sample:1"), sid("sample:2"), sid("sample:3")],
-            values: vec![vec![10.0], vec![4.0], vec![30.0]],
+            values: vec![vec![10.0], vec![4.0], vec![30.0]].into(),
             target_names: vec!["y".to_string()],
         };
 
@@ -2633,7 +2627,7 @@ mod tests {
                 partition: PredictionPartition::Validation,
                 fold_id: Some(FoldId::new("avg").unwrap()),
                 sample_ids: vec![sid("sample:1")],
-                values: vec![vec![4.0]],
+                values: vec![vec![4.0]].into(),
                 target_names: vec!["y".into()],
             };
             for unit in [
@@ -2669,7 +2663,7 @@ mod tests {
             partition: PredictionPartition::Validation,
             fold_id: None,
             sample_ids: vec![sid("sample:1")],
-            values: vec![vec![1.0]],
+            values: vec![vec![1.0]].into(),
             target_names: vec!["y".to_string()],
         };
 
@@ -2702,7 +2696,7 @@ mod tests {
             partition: PredictionPartition::Validation,
             fold_id: None,
             observation_ids: vec![oid("obs:missing")],
-            values: vec![vec![1.0]],
+            values: vec![vec![1.0]].into(),
             weights: Vec::new(),
             target_names: vec!["y".to_string()],
         };
@@ -2796,7 +2790,8 @@ mod tests {
                 vec![4.0],
                 vec![5.0],
                 vec![100.0],
-            ],
+            ]
+            .into(),
             weights: Vec::new(),
             target_names: vec!["y".to_string()],
         };
@@ -2831,7 +2826,7 @@ mod tests {
             partition: PredictionPartition::Validation,
             fold_id: None,
             observation_ids: vec![oid("obs:1a"), oid("obs:1b")],
-            values: vec![vec![1.0], vec![9.0]],
+            values: vec![vec![1.0], vec![9.0]].into(),
             weights: Vec::new(),
             target_names: vec!["y".to_string()],
         };
@@ -2865,7 +2860,7 @@ mod tests {
                 .iter()
                 .map(|observation| oid(observation))
                 .collect(),
-            values: vec![vec![7.0]; 5],
+            values: vec![vec![7.0]; 5].into(),
             weights: Vec::new(),
             target_names: vec!["y".to_string()],
         };
@@ -2907,7 +2902,7 @@ mod tests {
                 sid("sample:4"),
                 sid("sample:5"),
             ],
-            values: vec![vec![1.0], vec![2.0], vec![3.0], vec![100.0], vec![42.0]],
+            values: vec![vec![1.0], vec![2.0], vec![3.0], vec![100.0], vec![42.0]].into(),
             target_names: vec!["y".to_string()],
         };
 
@@ -3003,14 +2998,14 @@ mod tests {
             partition: PredictionPartition::Validation,
             fold_id: Some(FoldId::new("fold:0").unwrap()),
             sample_ids: vec![sid("sample:1")],
-            values: vec![vec![1.0]],
+            values: vec![vec![1.0]].into(),
             target_names: vec!["y".to_string()],
         };
         for fold_id in [Some(FoldId::new("fold:1").unwrap()), None] {
             let second = PredictionBlock {
                 producer_node: NodeId::new("model:second").unwrap(),
                 fold_id,
-                values: vec![vec![2.0]],
+                values: vec![vec![2.0]].into(),
                 ..first.clone()
             };
             let error = reduce_predictions_across_branches(&[first.clone(), second], None, &merge)
@@ -3242,7 +3237,7 @@ mod tests {
                 sample_ids: (0..values.len())
                     .map(|row| sid(&format!("sample:{}", 90 - row)))
                     .collect(),
-                values: values.clone(),
+                values: values.clone().into(),
                 target_names: target_names.get(model).cloned().unwrap_or_default(),
             })
             .collect::<Vec<_>>();
@@ -3250,7 +3245,7 @@ mod tests {
             "proba_mean" => reduce_proba_mean_within_branch(&blocks, &branch),
             _ => reduce_mean_within_branch(&blocks, weights, &branch),
         }
-        .map(|block| block.values)
+        .map(|block| block.values.to_rows())
     }
 
     #[test]
@@ -3316,11 +3311,6 @@ mod tests {
             (vec![], None, unnamed()),
             (vec![one(), vec![]], None, unnamed()),
             (vec![one(), vec![vec![]]], None, unnamed()),
-            (
-                vec![one(), vec![vec![1.0, 2.0], vec![3.0]]],
-                None,
-                unnamed(),
-            ),
             (vec![one(), vec![vec![f64::NAN]]], None, unnamed()),
             (vec![one(), vec![vec![1.0], vec![2.0]]], None, unnamed()),
             (vec![vec![vec![1.0], vec![2.0]], one()], None, unnamed()),

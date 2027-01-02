@@ -583,10 +583,14 @@ pub(crate) fn score_without_rows(
         let mut kept = kept.iter();
         rows.retain(|_| kept.next().copied().unwrap_or(true));
     }
+    let keep_rows = |rows: &mut Matrix| {
+        let chosen = (0..rows.len()).filter(|row| kept.get(*row).copied().unwrap_or(true));
+        *rows = rows.at(chosen);
+    };
     keep(&mut average.predictions.unit_ids, &kept);
-    keep(&mut average.predictions.values, &kept);
+    keep_rows(&mut average.predictions.values);
     keep(&mut average.y_true.unit_ids, &kept);
-    keep(&mut average.y_true.values, &kept);
+    keep_rows(&mut average.y_true.values);
     if let Some(masks) = &mut average.y_true.validity_masks {
         keep(masks, &kept);
     }
@@ -678,7 +682,7 @@ fn aggregate_oof_targets_by_unit(
             ));
         };
         if target_by_sample
-            .insert(sample_id.clone(), values.clone())
+            .insert(sample_id.clone(), values.to_vec())
             .is_some()
         {
             return Err(DagMlError::OofValidation(format!(
@@ -744,7 +748,11 @@ fn aggregate_oof_targets_by_unit(
         unit_ids: requested_unit_order.to_vec(),
         values: selected
             .iter()
-            .map(|row| row.iter().map(|value| value.unwrap_or(0.0)).collect())
+            .map(|row| {
+                row.iter()
+                    .map(|value| value.unwrap_or(0.0))
+                    .collect::<Vec<_>>()
+            })
             .collect(),
         target_names: sample_targets.target_names.clone(),
     })
@@ -819,9 +827,10 @@ pub(crate) fn leave_rows_out(
     probabilities: &mut Vec<ClassificationProbabilityBlock>,
     failed: &BTreeMap<SampleId, String>,
 ) {
-    let keep = |rows: &mut Vec<SampleId>, values: &mut Vec<Vec<f64>>| {
-        let mut names = rows.iter();
-        values.retain(|_| names.next().is_some_and(|row| !failed.contains_key(row)));
+    let keep = |rows: &mut Vec<SampleId>, values: &mut Matrix| {
+        let kept = rows.iter().enumerate();
+        let kept = kept.filter(|(_, row)| !failed.contains_key(*row));
+        *values = values.at(kept.map(|(row, _)| row));
         rows.retain(|row| !failed.contains_key(row));
         !rows.is_empty()
     };
@@ -1078,7 +1087,7 @@ pub(crate) fn add_ranking_scores(
                         && block.fold_id == report.fold_id
                 })
                 .map(|block| {
-                    let classes = (0..block.values.first().map_or(0, Vec::len)).map(|id| id as f64);
+                    let classes = (0..block.values.width()).map(|id| id as f64);
                     (classes.collect(), &block.sample_ids, &block.values)
                 })
         };
@@ -1093,7 +1102,7 @@ pub(crate) fn add_ranking_scores(
             }
             let masks = targets.validity_masks.as_ref();
             for (index, (unit, row)) in targets.unit_ids.iter().zip(&targets.values).enumerate() {
-                if let (PredictionUnitId::Sample(sample), [label]) = (unit, row.as_slice()) {
+                if let (PredictionUnitId::Sample(sample), [label]) = (unit, row) {
                     let known = masks.is_none_or(|masks| masks[index][0]);
                     observed.insert(sample, known.then_some(*label));
                 }
@@ -1104,7 +1113,7 @@ pub(crate) fn add_ranking_scores(
             .zip(values)
             .filter_map(|(sample, row)| match observed.get(sample) {
                 None => Some(None),
-                Some(label) => label.map(|label| Some((row.as_slice(), label))),
+                Some(label) => label.map(|label| Some((row, label))),
             })
             .collect::<Option<Vec<_>>>()
             .unwrap_or_default();
@@ -1693,9 +1702,9 @@ mod independent_unit_score_tests {
                 level: PredictionLevel::Sample,
                 unit_ids: ids.clone(),
                 values: if classification {
-                    vec![vec![0.0], vec![1.0], vec![0.0], vec![1.0]]
+                    vec![vec![0.0], vec![1.0], vec![0.0], vec![1.0]].into()
                 } else {
-                    vec![vec![1.0], vec![3.0], vec![5.0], vec![9.0]]
+                    vec![vec![1.0], vec![3.0], vec![5.0], vec![9.0]].into()
                 },
                 target_names: vec!["y".into()],
             },
@@ -1703,9 +1712,9 @@ mod independent_unit_score_tests {
                 level: PredictionLevel::Sample,
                 unit_ids: ids,
                 values: if classification {
-                    vec![vec![0.0], vec![0.0], vec![0.0], vec![1.0]]
+                    vec![vec![0.0], vec![0.0], vec![0.0], vec![1.0]].into()
                 } else {
-                    vec![vec![1.0], vec![1.0], vec![1.0], vec![9.0]]
+                    vec![vec![1.0], vec![1.0], vec![1.0], vec![9.0]].into()
                 },
                 validity_masks: None,
                 target_names: vec!["y".into()],
@@ -1778,7 +1787,8 @@ mod independent_unit_score_tests {
             vec![0.3, 0.7],
             vec![0.9, 0.1],
             vec![0.1, 0.9],
-        ];
+        ]
+        .into();
         probabilities.predictions.target_names = vec!["class:0".into(), "class:1".into()];
         let originals = vec![average, probabilities];
         let outcome = apply_global_oof_aggregation(
@@ -1834,14 +1844,16 @@ mod independent_unit_score_tests {
             vec![3.0, 4.0],
             vec![5.0, 6.0],
             vec![9.0, 8.0],
-        ];
+        ]
+        .into();
         average.y_true.target_names = vec!["y".into(), "z".into()];
         average.y_true.values = vec![
             vec![1.0, 0.0],
             vec![1.0, 2.0],
             vec![1.0, 2.0],
             vec![9.0, 0.0],
-        ];
+        ]
+        .into();
         average.y_true.validity_masks = Some(vec![
             vec![true, false],
             vec![true, true],
@@ -2004,7 +2016,7 @@ mod independent_unit_score_tests {
             partition: PredictionPartition::Final,
             fold_id: None,
             sample_ids: ["s4", "s2", "s1", "s3"].map(sid).to_vec(),
-            values: vec![vec![9.0], vec![3.0], vec![1.0], vec![5.0]],
+            values: vec![vec![9.0], vec![3.0], vec![1.0], vec![5.0]].into(),
             target_names: vec!["y".into()],
         };
         // Truth keeps s1..s4 row order. The masked s1 value would conflict if mixed in.
@@ -2053,7 +2065,7 @@ mod independent_unit_score_tests {
 
 fn validate_independent_class_predictions(
     spec: &GlobalOofAggregationSpec,
-    values: &[Vec<f64>],
+    values: &Matrix,
 ) -> Result<()> {
     if let Some(classes) = &spec.class_labels {
         if values
@@ -2313,7 +2325,7 @@ pub(super) fn unseen_classes(
 ) -> Result<Vec<UnseenValidationClass>> {
     let mut unseen = BTreeMap::<i64, Vec<SampleId>>::new();
     for (unit, row) in truth.unit_ids.iter().zip(&truth.values) {
-        let (PredictionUnitId::Sample(sample), [value]) = (unit, row.as_slice()) else {
+        let (PredictionUnitId::Sample(sample), [value]) = (unit, row) else {
             return Err(DagMlError::RuntimeValidation(
                 "classification evidence requires one sample-level class id per row".into(),
             ));

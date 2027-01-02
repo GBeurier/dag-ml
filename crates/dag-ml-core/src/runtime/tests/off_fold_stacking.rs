@@ -66,7 +66,7 @@ impl RuntimeController for StackingOffFoldController {
                         partition: PredictionPartition::Validation,
                         fold_id: task.fold_id.clone(),
                         sample_ids: samples.clone(),
-                        values: vec![vec![0.5]; samples.len()],
+                        values: vec![vec![0.5]; samples.len()].into(),
                         target_names: vec!["y".to_string()],
                     }]
                 }
@@ -79,7 +79,7 @@ impl RuntimeController for StackingOffFoldController {
                         partition: PredictionPartition::Test,
                         fold_id: None,
                         sample_ids: samples.clone(),
-                        values: vec![vec![0.9]; samples.len()],
+                        values: vec![vec![0.9]; samples.len()].into(),
                         target_names: vec!["y".to_string()],
                     }]
                 }
@@ -236,7 +236,7 @@ fn stacking_best_fold_refit_reads_selected_cv_test_block() {
                 partition: PredictionPartition::Test,
                 fold_id: Some(FoldId::new(fold).unwrap()),
                 sample_ids: vec![SampleId::new("test:0").unwrap()],
-                values: vec![vec![value]],
+                values: vec![vec![value]].into(),
                 target_names: vec!["y".to_string()],
             })
             .unwrap();
@@ -257,7 +257,7 @@ fn stacking_best_fold_refit_reads_selected_cv_test_block() {
             partition: PredictionPartition::Test,
             fold_id: None,
             sample_ids: vec![SampleId::new("test:0").unwrap()],
-            values: vec![vec![0.9]],
+            values: vec![vec![0.9]].into(),
             target_names: vec!["y".to_string()],
         })
         .unwrap();
@@ -356,7 +356,7 @@ fn stacking_cv_test_input_selects_only_current_fold_and_never_validation() {
                 partition,
                 fold_id: Some(FoldId::new(fold).unwrap()),
                 sample_ids: vec![SampleId::new("external:test").unwrap()],
-                values: vec![vec![value]],
+                values: vec![vec![value]].into(),
                 target_names: vec!["y".to_string()],
             })
             .unwrap();

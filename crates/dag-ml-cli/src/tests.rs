@@ -318,7 +318,7 @@ fn cv_refit_bundle_helpers_capture_aggregated_oof_units() {
             fold_id: Some(dag_ml_core::FoldId::new("fold:0").unwrap()),
             level: PredictionLevel::Group,
             unit_ids: vec![group_a.clone()],
-            values: vec![vec![0.2]],
+            values: vec![vec![0.2]].into(),
             target_names: vec!["y".to_string()],
         },
         AggregatedPredictionBlock {
@@ -329,7 +329,7 @@ fn cv_refit_bundle_helpers_capture_aggregated_oof_units() {
             fold_id: Some(dag_ml_core::FoldId::new("fold:1").unwrap()),
             level: PredictionLevel::Group,
             unit_ids: vec![group_b.clone()],
-            values: vec![vec![0.8]],
+            values: vec![vec![0.8]].into(),
             target_names: vec!["y".to_string()],
         },
     ];
@@ -366,7 +366,7 @@ fn oof_summary_keeps_prediction_ports_independent() {
             partition: PredictionPartition::Validation,
             fold_id: fold_id.clone(),
             sample_ids: vec![sample_id.clone()],
-            values: vec![vec![1.0]],
+            values: vec![vec![1.0]].into(),
             target_names: vec!["label".to_string()],
         },
         PredictionBlock {
@@ -376,7 +376,7 @@ fn oof_summary_keeps_prediction_ports_independent() {
             partition: PredictionPartition::Validation,
             fold_id,
             sample_ids: vec![sample_id],
-            values: vec![vec![0.2, 0.8]],
+            values: vec![vec![0.2, 0.8]].into(),
             target_names: vec!["class:0".to_string(), "class:1".to_string()],
         },
     ];
@@ -397,7 +397,7 @@ fn oof_summary_keeps_prediction_ports_independent() {
             fold_id: Some(dag_ml_core::FoldId::new("fold:0").unwrap()),
             level: PredictionLevel::Target,
             unit_ids: vec![target_id.clone()],
-            values: vec![vec![1.0]],
+            values: vec![vec![1.0]].into(),
             target_names: vec!["label".to_string()],
         },
         AggregatedPredictionBlock {
@@ -408,7 +408,7 @@ fn oof_summary_keeps_prediction_ports_independent() {
             fold_id: Some(dag_ml_core::FoldId::new("fold:0").unwrap()),
             level: PredictionLevel::Target,
             unit_ids: vec![target_id],
-            values: vec![vec![0.2, 0.8]],
+            values: vec![vec![0.2, 0.8]].into(),
             target_names: vec!["0".to_string(), "1".to_string()],
         },
     ];
@@ -598,14 +598,14 @@ impl RuntimeController for OperatorScoringCliController {
                         partition: PredictionPartition::Validation,
                         fold_id: task.fold_id.clone(),
                         sample_ids: vec![sample_id.clone()],
-                        values: vec![vec![y_true + offset]],
+                        values: vec![vec![y_true + offset]].into(),
                         target_names: vec!["y".to_string()],
                     });
                     regression_targets.push(RegressionTargetBlock {
                         validity_masks: None,
                         level: PredictionLevel::Sample,
                         unit_ids: vec![PredictionUnitId::Sample(sample_id)],
-                        values: vec![vec![y_true]],
+                        values: vec![vec![y_true]].into(),
                         target_names: vec!["y".to_string()],
                     });
                 }
@@ -617,7 +617,7 @@ impl RuntimeController for OperatorScoringCliController {
                     partition: prediction_partition_for_phase(task.phase),
                     fold_id: None,
                     sample_ids: vec![SampleId::new("s1").unwrap()],
-                    values: vec![vec![1.0]],
+                    values: vec![vec![1.0]].into(),
                     target_names: vec!["y".to_string()],
                 });
             }

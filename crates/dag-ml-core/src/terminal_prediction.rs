@@ -1080,7 +1080,7 @@ mod tests {
             partition: PredictionPartition::Final,
             fold_id: None,
             sample_ids: cohort.physical_sample_ids.clone(),
-            values: vec![vec![0.1], vec![0.2]],
+            values: vec![vec![0.1], vec![0.2]].into(),
             target_names: cohort.target_names.clone(),
         }
     }
@@ -1181,7 +1181,7 @@ mod tests {
                     partition: PredictionPartition::Final,
                     fold_id: None,
                     observation_ids,
-                    values: vec![vec![0.1]; cohort.len()],
+                    values: vec![vec![0.1]; cohort.len()].into(),
                     weights: Vec::new(),
                     target_names: vec!["protein".to_string()],
                 }],
@@ -1463,7 +1463,7 @@ mod tests {
             partition: PredictionPartition::Final,
             fold_id: None,
             observation_ids: Vec::new(),
-            values: Vec::new(),
+            values: Vec::new().into(),
             weights: Vec::new(),
             target_names: vec!["protein".to_string()],
         };

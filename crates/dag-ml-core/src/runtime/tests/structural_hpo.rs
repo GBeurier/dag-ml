@@ -117,7 +117,7 @@ impl RuntimeController for StructuralScoreController {
             .and_then(serde_json::Value::as_f64)
         {
             for block in &mut result.predictions {
-                for row in &mut block.values {
+                for row in block.values.iter_mut() {
                     row[0] += alpha;
                 }
             }

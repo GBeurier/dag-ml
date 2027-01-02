@@ -1,7 +1,7 @@
 // Auto-split from the former monolithic `runtime.rs` (pure refactor).
 use super::*;
 use crate::class_vocabulary::valid_probability_row;
-use crate::TrainingLossRoleReference;
+use crate::{Matrix, TrainingLossRoleReference};
 
 fn valid_sha256_fingerprint(value: &str) -> bool {
     value.len() == 64
@@ -29,7 +29,7 @@ pub struct PredictionInputSpec {
     /// (width == `prediction_width`). Sourced only from Validation OOF blocks
     /// so a host can build a stacking meta-feature matrix during FIT_CV/REFIT.
     #[serde(default)]
-    pub values: Vec<Vec<f64>>,
+    pub values: Matrix,
     /// Missing prediction features, distinct from target-label validity and
     /// authentic probability distributions. Both fields are absent on legacy
     /// complete inputs; false cells must contain explicit zero placeholders.
@@ -1177,7 +1177,7 @@ pub struct ClassificationProbabilityBlock {
     pub fold_id: Option<FoldId>,
     pub sample_ids: Vec<SampleId>,
     pub class_labels: Vec<f64>,
-    pub values: Vec<Vec<f64>>,
+    pub values: Matrix,
     /// The paired point is the controller's actual hard class decision.
     #[serde(default, skip_serializing_if = "is_false")]
     pub point_is_class_label: bool,

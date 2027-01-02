@@ -78,7 +78,7 @@ fn emit(candidate: &ExecutionPlan, ctx: &mut RunContext, value: f64) -> Result<(
         partition: PredictionPartition::Validation,
         fold_id: Some(fold.fold_id.clone()),
         sample_ids: fold.validation_sample_ids.clone(),
-        values: vec![vec![value]; fold.validation_sample_ids.len()],
+        values: vec![vec![value]; fold.validation_sample_ids.len()].into(),
         target_names: vec!["y".into()],
     };
     let truth = RegressionTargetBlock {
@@ -89,7 +89,7 @@ fn emit(candidate: &ExecutionPlan, ctx: &mut RunContext, value: f64) -> Result<(
             .cloned()
             .map(PredictionUnitId::Sample)
             .collect(),
-        values: vec![vec![0.0]; block.sample_ids.len()],
+        values: vec![vec![0.0]; block.sample_ids.len()].into(),
         validity_masks: None,
         target_names: vec!["y".into()],
     };
@@ -459,7 +459,7 @@ fn emit_labels(
     let targets = |ids: &[SampleId], value: f64| RegressionTargetBlock {
         level: PredictionLevel::Sample,
         unit_ids: ids.iter().cloned().map(PredictionUnitId::Sample).collect(),
-        values: vec![vec![value]; ids.len()],
+        values: vec![vec![value]; ids.len()].into(),
         validity_masks: None,
         target_names: vec!["y".into()],
     };
@@ -470,7 +470,7 @@ fn emit_labels(
         partition: PredictionPartition::Validation,
         fold_id: Some(fold.fold_id.clone()),
         sample_ids: fold.validation_sample_ids.clone(),
-        values: vec![vec![predicted]; fold.validation_sample_ids.len()],
+        values: vec![vec![predicted]; fold.validation_sample_ids.len()].into(),
         target_names: vec!["y".into()],
     };
     let truth = targets(&fold.validation_sample_ids, validation_truth);

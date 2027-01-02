@@ -90,7 +90,7 @@ impl RuntimeController for OofEdgeController {
                         partition,
                         fold_id,
                         sample_ids: sample_ids.clone(),
-                        values: vec![vec![0.5]; sample_ids.len()],
+                        values: vec![vec![0.5]; sample_ids.len()].into(),
                         target_names: vec!["y".to_string()],
                     }
                 })
@@ -193,7 +193,7 @@ impl RuntimeController for CaptureOofValuesController {
                 })?;
             self.captured.lock().unwrap().push((
                 spec.sample_ids.clone(),
-                spec.values.clone(),
+                spec.values.to_rows(),
                 spec.prediction_width,
             ));
         }
@@ -219,7 +219,7 @@ impl RuntimeController for CaptureOofValuesController {
                 partition: PredictionPartition::Validation,
                 fold_id: task.fold_id.clone(),
                 sample_ids,
-                values,
+                values: values.into(),
                 target_names: vec!["y".to_string()],
             }]
         } else {
@@ -450,7 +450,7 @@ impl RuntimeController for GroupAggregatedOofController {
                         partition: PredictionPartition::Validation,
                         fold_id: task.fold_id.clone(),
                         observation_ids,
-                        values,
+                        values: values.into(),
                         weights: Vec::new(),
                         target_names: vec!["y".to_string()],
                     }]
@@ -637,7 +637,7 @@ impl RuntimeController for CustomAggregationController {
                     by_sample
                         .entry(sample_id.clone())
                         .or_default()
-                        .push(row.clone());
+                        .push(row.to_vec());
                 }
                 let values = requested_sample_order
                     .iter()
@@ -668,7 +668,7 @@ impl RuntimeController for CustomAggregationController {
                             partition: block.partition.clone(),
                             fold_id: block.fold_id.clone(),
                             sample_ids: requested_sample_order.clone(),
-                            values,
+                            values: values.into(),
                             target_names: block.target_names.clone(),
                         },
                     },
@@ -691,7 +691,7 @@ impl RuntimeController for CustomAggregationController {
                                 "missing group relation for `{sample_id}`"
                             ))
                         })?;
-                    by_unit.entry(unit_id).or_default().push(row.clone());
+                    by_unit.entry(unit_id).or_default().push(row.to_vec());
                 }
                 let values = requested_unit_order
                     .iter()
@@ -721,7 +721,7 @@ impl RuntimeController for CustomAggregationController {
                             fold_id: block.fold_id.clone(),
                             level: PredictionLevel::Group,
                             unit_ids: requested_unit_order.clone(),
-                            values,
+                            values: values.into(),
                             target_names: block.target_names.clone(),
                         },
                     },
@@ -780,7 +780,7 @@ impl RuntimeController for ObservationPredictionRuntimeController {
                 partition: PredictionPartition::Validation,
                 fold_id: task.fold_id.clone(),
                 observation_ids,
-                values,
+                values: values.into(),
                 weights: Vec::new(),
                 target_names: vec!["y".to_string()],
             }],

@@ -71,6 +71,7 @@ pub(crate) use crate::selection::{
 };
 pub(crate) use crate::state_bytes::StateBytes;
 pub(crate) use crate::training::TrainingResourceLimits;
+pub(crate) use crate::Matrix;
 
 mod artifact;
 mod data_provider_bootstrap;
@@ -2307,8 +2308,8 @@ fn pooled_operator_candidate_score(
             unit_ids.push(PredictionUnitId::Sample(SampleId::new(format!(
                 "select:{branch_index}:{row_index}"
             ))?));
-            predictions.push(prediction.clone());
-            targets.push(target.clone());
+            predictions.push(prediction);
+            targets.push(target);
             let mask = truth
                 .validity_masks
                 .as_ref()
@@ -2326,13 +2327,13 @@ fn pooled_operator_candidate_score(
         fold_id: Some(FoldId::new("avg")?),
         level: PredictionLevel::Sample,
         unit_ids: unit_ids.clone(),
-        values: predictions,
+        values: predictions.into_iter().collect(),
         target_names: names.clone(),
     };
     let pooled_targets = RegressionTargetBlock {
         level: PredictionLevel::Sample,
         unit_ids,
-        values: targets,
+        values: targets.into_iter().collect(),
         validity_masks: has_missing.then_some(masks),
         target_names: names,
     };
@@ -2438,7 +2439,7 @@ fn target_block_aligned_to_samples(
     sample_ids: &[SampleId],
     targets: &RegressionTargetBlock,
 ) -> RegressionTargetBlock {
-    let value_by_sample: BTreeMap<&SampleId, &Vec<f64>> = targets
+    let value_by_sample: BTreeMap<&SampleId, &[f64]> = targets
         .unit_ids
         .iter()
         .zip(&targets.values)
@@ -2479,7 +2480,7 @@ fn target_block_aligned_to_samples(
             .collect(),
         values: sample_ids
             .iter()
-            .map(|sample_id| value_by_sample[sample_id].clone())
+            .map(|sample_id| value_by_sample[sample_id])
             .collect(),
         target_names: targets.target_names.clone(),
     }

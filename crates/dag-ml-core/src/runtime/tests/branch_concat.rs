@@ -200,7 +200,7 @@ impl RuntimeController for BranchScopeRecordingController {
                     .iter()
                     .map(|s| SampleId::new(s).unwrap())
                     .collect(),
-                values: vec![vec![1.0]; partition_ids.len()],
+                values: vec![vec![1.0]; partition_ids.len()].into(),
                 target_names: vec!["y".to_string()],
             }]
         } else {
@@ -305,7 +305,7 @@ impl RuntimeController for OverlapEmittingController {
                 partition: PredictionPartition::Validation,
                 fold_id: task.fold_id.clone(),
                 sample_ids: fold_validation_ids.clone(),
-                values: vec![vec![1.0]; fold_validation_ids.len()],
+                values: vec![vec![1.0]; fold_validation_ids.len()].into(),
                 target_names: vec!["y".to_string()],
             }]
         } else {

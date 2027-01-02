@@ -140,7 +140,7 @@ fn fuse_native_residual_blocks(
             .sample_ids
             .iter()
             .cloned()
-            .zip(block.values.iter().cloned())
+            .zip(block.values.iter().map(<[f64]>::to_vec))
             .collect()
     };
     let fused = crate::residual::fuse_residual_predictions(
@@ -332,7 +332,7 @@ fn attach_class_probabilities(
 pub(crate) fn join_class_rows(
     blocks: &[&ClassificationProbabilityBlock],
     sample_ids: &[SampleId],
-) -> Option<(Vec<f64>, Vec<Vec<f64>>)> {
+) -> Option<(Vec<f64>, Matrix)> {
     let labels = blocks.iter().flat_map(|block| &block.class_labels);
     let mut labels = labels.copied().collect::<Vec<_>>();
     labels.sort_by(f64::total_cmp);
@@ -350,7 +350,8 @@ pub(crate) fn join_class_rows(
         }
     }
     let rows = sample_ids.iter().map(|id| rows.remove(id));
-    Some((labels, rows.collect::<Option<_>>()?))
+    let rows = rows.collect::<Option<Vec<_>>>()?;
+    Some((labels, rows.into()))
 }
 
 /// The off-fold prediction partition a given non-FIT_CV phase consumes / produces:
@@ -557,10 +558,10 @@ fn keep_common_rows(blocks: &mut [PredictionBlock], node_id: &NodeId) -> Result<
         )));
     }
     for block in blocks {
-        let rows = std::mem::take(&mut block.sample_ids).into_iter();
-        let rows = rows.zip(std::mem::take(&mut block.values));
-        let rows = rows.filter(|(id, _)| common.contains(id));
-        (block.sample_ids, block.values) = rows.unzip();
+        let rows = block.sample_ids.iter().enumerate();
+        let rows = rows.filter(|(_, id)| common.contains(id));
+        block.values = block.values.at(rows.map(|(row, _)| row));
+        block.sample_ids.retain(|id| common.contains(id));
     }
     Ok(())
 }
@@ -708,7 +709,7 @@ fn merge_off_fold_partition(
                         "merged branches disagree on truth for sample `{sample_id}`"
                     )));
                 }
-                by_sample_target.insert(sample_id.clone(), row.clone());
+                by_sample_target.insert(sample_id.clone(), row.to_vec());
             }
             Ok(())
         };
@@ -788,14 +789,14 @@ fn merge_off_fold_partition(
     }
     let rank: BTreeMap<_, _> = ctx.request_order.iter().zip(0..).collect();
     sample_ids.sort_by_key(|sample_id| rank.get(sample_id).copied());
-    let by_sample: BTreeMap<&SampleId, &Vec<f64>> = reassembled
+    let by_sample: BTreeMap<&SampleId, &[f64]> = reassembled
         .sample_ids
         .iter()
         .zip(&reassembled.values)
         .collect();
-    let values: Vec<Vec<f64>> = sample_ids
+    let values: Matrix = sample_ids
         .iter()
-        .map(|sample_id| by_sample[sample_id].clone())
+        .map(|sample_id| by_sample[sample_id])
         .collect();
 
     let regression_targets: Vec<RegressionTargetBlock> = reassemble_merge_targets(
@@ -860,7 +861,7 @@ pub(crate) fn reassemble_off_fold_concat(
     } else {
         first.target_names.clone()
     };
-    let mut by_sample: BTreeMap<SampleId, Vec<f64>> = BTreeMap::new();
+    let mut by_sample: BTreeMap<SampleId, &[f64]> = BTreeMap::new();
     for block in branch_blocks {
         let block_width = block.validate_content()?;
         if block_width != width {
@@ -879,7 +880,7 @@ pub(crate) fn reassemble_off_fold_concat(
             )));
         }
         for (sample_id, row) in block.sample_ids.iter().zip(&block.values) {
-            if by_sample.insert(sample_id.clone(), row.clone()).is_some() {
+            if by_sample.insert(sample_id.clone(), row).is_some() {
                 return Err(DagMlError::OofValidation(format!(
                     "merge node `{merge_node}` received overlapping off-fold branch predictions: sample `{sample_id}` is covered by more than one partition"
                 )));
@@ -887,9 +888,9 @@ pub(crate) fn reassemble_off_fold_concat(
         }
     }
     let sample_ids: Vec<SampleId> = by_sample.keys().cloned().collect();
-    let values: Vec<Vec<f64>> = sample_ids
+    let values: Matrix = sample_ids
         .iter()
-        .map(|sample_id| by_sample[sample_id].clone())
+        .map(|sample_id| by_sample[sample_id])
         .collect();
     Ok(PredictionBlock {
         prediction_id: None,
@@ -1048,7 +1049,7 @@ pub(crate) fn reassemble_separation_merge(
                 )));
             }
             if by_sample
-                .insert(sample_id.clone(), values.clone())
+                .insert(sample_id.clone(), values.to_vec())
                 .is_some()
             {
                 return Err(DagMlError::OofValidation(format!(
@@ -1094,7 +1095,7 @@ pub(crate) fn reassemble_separation_merge(
                         "merged branches disagree on truth for sample `{sample_id}`"
                     )));
                 }
-                by_sample_target.insert(sample_id.clone(), row.clone());
+                by_sample_target.insert(sample_id.clone(), row.to_vec());
             }
         }
     }
@@ -1125,7 +1126,7 @@ pub(crate) fn reassemble_separation_merge(
     if sample_ids.is_empty() {
         return Ok(None);
     }
-    let values: Vec<Vec<f64>> = sample_ids
+    let values: Matrix = sample_ids
         .iter()
         .map(|sample_id| by_sample.remove(sample_id).expect("sample covered"))
         .collect();
@@ -1386,7 +1387,7 @@ pub(crate) fn reassemble_fusion_merge(
                         "merged branches disagree on truth for sample `{sample_id}`"
                     )));
                 }
-                by_sample_target.insert(sample_id.clone(), row.clone());
+                by_sample_target.insert(sample_id.clone(), row.to_vec());
             }
         }
     }
@@ -1425,12 +1426,12 @@ pub(crate) fn reassemble_fusion_merge(
 
     // Deterministic order: emit samples in the fold's declared validation order,
     // carrying the fused values for each.
-    let fused_by_sample: BTreeMap<&SampleId, &Vec<f64>> =
+    let fused_by_sample: BTreeMap<&SampleId, &[f64]> =
         fused.sample_ids.iter().zip(&fused.values).collect();
     let sample_ids: Vec<SampleId> = fold.validation_sample_ids.clone();
-    let values: Vec<Vec<f64>> = sample_ids
+    let values: Matrix = sample_ids
         .iter()
-        .map(|sample_id| fused_by_sample[sample_id].clone())
+        .map(|sample_id| fused_by_sample[sample_id])
         .collect();
     let target_names = fused.target_names.clone();
 
@@ -1595,7 +1596,7 @@ fn label_fusion_predictions(
         )));
     }
     let class_ids = class_ids_of_columns(&merged.target_names);
-    let class_id = |row: &Vec<f64>| {
+    let class_id = |row: &[f64]| {
         let column = class_id_of_distribution(row);
         vec![class_ids.as_ref().map_or(column as f64, |ids| ids[column])]
     };

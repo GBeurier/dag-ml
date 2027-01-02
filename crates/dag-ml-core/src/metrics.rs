@@ -37,6 +37,7 @@ use crate::oof::{validate_producer_oof_coverage, PredictionBlock, PredictionPart
 use crate::policy::PredictionLevel;
 use crate::runtime::ClassificationProbabilityBlock;
 use crate::selection::{CandidateScore, MetricObjective};
+use crate::Matrix;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -235,7 +236,7 @@ impl RegressionMetricKind {
 pub struct RegressionTargetBlock {
     pub level: PredictionLevel,
     pub unit_ids: Vec<PredictionUnitId>,
-    pub values: Vec<Vec<f64>>,
+    pub values: Matrix,
     /// Sample-major validity: true means observed; absent means every cell is observed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub validity_masks: Option<Vec<Vec<bool>>>,
@@ -247,8 +248,9 @@ impl RegressionTargetBlock {
     /// Take the targets of these samples out.
     pub(crate) fn leave_out(&mut self, samples: &BTreeMap<SampleId, String>) {
         let kept = |unit: &PredictionUnitId| !matches!(unit, PredictionUnitId::Sample(row) if samples.contains_key(row));
-        let mut units = self.unit_ids.iter();
-        self.values.retain(|_| units.next().is_some_and(kept));
+        let rows = self.unit_ids.iter().enumerate();
+        let rows = rows.filter(|(_, unit)| kept(unit)).map(|(row, _)| row);
+        self.values = self.values.at(rows);
         let mut units = self.unit_ids.iter();
         if let Some(masks) = &mut self.validity_masks {
             masks.retain(|_| units.next().is_some_and(kept));
@@ -280,15 +282,10 @@ impl RegressionTargetBlock {
                 "target block contains duplicate unit ids".to_string(),
             ));
         }
-        let width = self.values.first().map_or(0, Vec::len);
+        let width = self.values.width();
         if width == 0 {
             return Err(DagMlError::OofValidation(
                 "target block has empty target rows".to_string(),
-            ));
-        }
-        if self.values.iter().any(|row| row.len() != width) {
-            return Err(DagMlError::OofValidation(
-                "target block has ragged target rows".to_string(),
             ));
         }
         if let Some(masks) = &self.validity_masks {
@@ -392,7 +389,7 @@ pub fn reassemble_merge_targets(
             missing.join(", ")
         )));
     }
-    let values: Vec<Vec<f64>> = merge_sample_ids
+    let values = merge_sample_ids
         .iter()
         .map(|sample_id| {
             by_sample_target
@@ -821,7 +818,7 @@ fn add_probability_scores(
     let rows = probabilities.sample_ids.iter().zip(&probabilities.values);
     let rows = rows.filter_map(|(sample, row)| {
         let class = truth.get(&PredictionUnitId::Sample(sample.clone()))?;
-        Some((row.as_slice(), *class))
+        Some((row, *class))
     });
     let rows = rows.collect::<Vec<_>>();
     for metric in asked {
@@ -1109,10 +1106,16 @@ struct PredictionRows<'a> {
     classes: &'a [f64],
     level: PredictionLevel,
     unit_ids: &'a [PredictionUnitId],
-    values: &'a [Vec<f64>],
+    values: &'a Matrix,
     target_names: &'a [String],
     width: usize,
     origin: PredictionReportOrigin,
+}
+
+/// A matrix of one column.
+fn column_of(values: Vec<f64>) -> Matrix {
+    let rows = values.len();
+    Matrix::new(values, rows).expect("one value for each row")
 }
 
 fn score_regression_rows(
@@ -1161,7 +1164,7 @@ fn score_regression_rows(
     let target_by_unit = targets
         .unit_ids
         .iter()
-        .zip(targets.values.iter().map(Vec::as_slice))
+        .zip(&targets.values)
         .collect::<BTreeMap<_, _>>();
     let mut aligned_predictions = Vec::with_capacity(predictions.unit_ids.len());
     let mut aligned_targets = Vec::with_capacity(predictions.unit_ids.len());
@@ -1171,7 +1174,7 @@ fn score_regression_rows(
                 "prediction unit `{unit_id}` is missing from target block"
             ))
         })?;
-        aligned_predictions.push(prediction_row.as_slice());
+        aligned_predictions.push(prediction_row);
         aligned_targets.push(*target_row);
     }
     if aligned_predictions.len() != target_by_unit.len() {
@@ -1368,8 +1371,8 @@ fn score_masked_regression_rows_with_grouping(
             let row = target_rows[unit];
             if masks[row][column] {
                 unit_ids.push(unit.clone());
-                observed_predictions.push(vec![prediction[column]]);
-                observed_targets.push(vec![targets.values[row][column]]);
+                observed_predictions.push(prediction[column]);
+                observed_targets.push(targets.values[row][column]);
             }
         }
         if unit_ids.is_empty() {
@@ -1381,10 +1384,11 @@ fn score_masked_regression_rows_with_grouping(
         let observed = RegressionTargetBlock {
             level: predictions.level,
             unit_ids: unit_ids.clone(),
-            values: observed_targets,
+            values: column_of(observed_targets),
             validity_masks: None,
             target_names: Vec::new(),
         };
+        let observed_predictions = column_of(observed_predictions);
         let report = score_regression_rows(
             PredictionRows {
                 classes: predictions.classes,
@@ -1676,9 +1680,9 @@ fn combine_partition_targets(
                 .map_or_else(|| vec![true; row.len()], |masks| masks[index].clone());
             match seen.get(unit_id) {
                 None => {
-                    seen.insert(unit_id.clone(), (row.clone(), mask.clone()));
+                    seen.insert(unit_id.clone(), (row.to_vec(), mask.clone()));
                     unit_ids.push(unit_id.clone());
-                    values.push(row.clone());
+                    values.push(row.to_vec());
                     validity_masks.push(mask);
                 }
                 Some((existing, existing_mask)) if existing != row || existing_mask != &mask => {
@@ -1694,7 +1698,7 @@ fn combine_partition_targets(
         validity_masks: has_masks.then_some(validity_masks),
         level: PredictionLevel::Sample,
         unit_ids,
-        values,
+        values: values.into(),
         target_names,
     })
 }
@@ -2228,18 +2232,23 @@ fn vote_by_target(
     }
     let column = |target: usize| {
         let of = |block: &PredictionBlock| PredictionBlock {
-            values: block.values.iter().map(|row| vec![row[target]]).collect(),
+            values: column_of(block.values.iter().map(|row| row[target]).collect()),
             target_names: vec![names[target].clone()],
             ..block.clone()
         };
         vote(&blocks.iter().map(of).collect::<Vec<_>>())
     };
-    let mut voted = column(0)?;
-    for target in 1..width {
-        for (row, other) in voted.values.iter_mut().zip(column(target)?.values) {
-            row.extend(other);
-        }
-    }
+    let votes = (0..width).map(column).collect::<Result<Vec<_>>>()?;
+    let row = |row: usize| {
+        votes
+            .iter()
+            .map(|one| one.values[row][0])
+            .collect::<Vec<_>>()
+    };
+    let mut voted = PredictionBlock {
+        values: (0..votes[0].values.len()).map(row).collect(),
+        ..votes[0].clone()
+    };
     voted.target_names.clone_from(names);
     Ok((voted, None))
 }
@@ -2282,7 +2291,7 @@ fn reduce_classification_folds(
         // A weighted mean of 0/1 indicators is the share of votes for
         // label 1. A tie goes to the first label on the fixed [0, 1] axis.
         let mut vote = reduce_predictions_across_folds(blocks, weights, fold_label)?;
-        for value in vote.values.iter_mut().flatten() {
+        for value in vote.values.values_mut() {
             *value = if *value > 0.5 { 1.0 } else { 0.0 };
         }
         return Ok((vote, None));
@@ -2371,11 +2380,12 @@ fn reduce_classification_folds(
             },
             fold_id: Some(FoldId::new(fold_label)?),
             sample_ids: ids,
-            values: Vec::with_capacity(votes.len()),
+            values: Matrix::default(),
             target_names: first.target_names.clone(),
         }
     };
     let mut distributions = Vec::new();
+    let mut decided = Vec::new();
     for sample_id in &average.sample_ids {
         let observations = &votes[sample_id];
         if partition == PredictionPartition::Test && observations.len() != blocks.len() {
@@ -2426,11 +2436,14 @@ fn reduce_classification_folds(
         if !projected {
             let winner =
                 crate::runtime::class_id_of_distribution(if hard { &decisions } else { &scores });
-            average.values.push(vec![classes[winner]]);
+            decided.push(classes[winner]);
         }
         if !probability_rows.is_empty() {
             distributions.push(scores);
         }
+    }
+    if !projected {
+        average.values = column_of(decided);
     }
     let evidence = if probabilities.is_empty() {
         None
@@ -2451,7 +2464,7 @@ fn reduce_classification_folds(
             fold_id: average.fold_id.clone(),
             sample_ids: average.sample_ids.clone(),
             class_labels: classes,
-            values: distributions,
+            values: distributions.into(),
             point_is_class_label: !projected,
         };
         evidence.validate()?;
@@ -2517,7 +2530,7 @@ fn oof_average_block(
         values: average.values.clone(),
         target_names: average.target_names.clone(),
     };
-    let target_by_unit: BTreeMap<&PredictionUnitId, &Vec<f64>> =
+    let target_by_unit: BTreeMap<&PredictionUnitId, &[f64]> =
         targets.unit_ids.iter().zip(&targets.values).collect();
     let mask_by_unit = targets.validity_masks.as_ref().map(|masks| {
         targets
@@ -2533,7 +2546,7 @@ fn oof_average_block(
         unit_ids: unit_ids.clone(),
         values: unit_ids
             .iter()
-            .map(|unit_id| target_by_unit[unit_id].clone())
+            .map(|unit_id| target_by_unit[unit_id])
             .collect(),
         target_names: targets.target_names.clone(),
     };
@@ -2792,7 +2805,7 @@ mod tests {
             partition: PredictionPartition::Validation,
             fold_id: Some(FoldId::new("fold:0").unwrap()),
             sample_ids: sample_ids.clone(),
-            values: vec![vec![0.1], vec![0.2], vec![0.7]],
+            values: vec![vec![0.1], vec![0.2], vec![0.7]].into(),
             target_names: vec!["class".to_string()],
         };
         let probabilities = ClassificationProbabilityBlock {
@@ -2807,7 +2820,8 @@ mod tests {
                 vec![0.1, 0.8, 0.1],
                 vec![0.2, 0.1, 0.7],
                 vec![0.7, 0.2, 0.1],
-            ],
+            ]
+            .into(),
         };
         let targets = RegressionTargetBlock {
             validity_masks: None,
@@ -2817,7 +2831,7 @@ mod tests {
                 .cloned()
                 .map(PredictionUnitId::Sample)
                 .collect(),
-            values: vec![vec![1.0], vec![2.0], vec![0.0]],
+            values: vec![vec![1.0], vec![2.0], vec![0.0]].into(),
             target_names: vec!["class".to_string()],
         };
         let metrics = [
@@ -2863,7 +2877,7 @@ mod tests {
                 partition: PredictionPartition::Validation,
                 fold_id: fold_id.clone(),
                 sample_ids: vec![sid(sample)],
-                values: vec![vec![scalar]],
+                values: vec![vec![scalar]].into(),
                 target_names: vec!["class".to_string()],
             };
             let probabilities = ClassificationProbabilityBlock {
@@ -2874,7 +2888,7 @@ mod tests {
                 fold_id: fold_id.clone(),
                 sample_ids: vec![sid(sample)],
                 class_labels: vec![0.0, 1.0, 2.0],
-                values: vec![row.to_vec()],
+                values: vec![row.to_vec()].into(),
             };
             let record = RegressionTargetRecord {
                 producer_node: producer.clone(),
@@ -2886,7 +2900,7 @@ mod tests {
                     validity_masks: None,
                     level: PredictionLevel::Sample,
                     unit_ids: vec![sample_unit(sample)],
-                    values: vec![vec![label]],
+                    values: vec![vec![label]].into(),
                     target_names: vec!["class".to_string()],
                 },
             };
@@ -2939,7 +2953,7 @@ mod tests {
                 partition: PredictionPartition::Validation,
                 fold_id: fold_id.clone(),
                 sample_ids: sample_ids.clone(),
-                values: vec![vec![3.0]; 2],
+                values: vec![vec![3.0]; 2].into(),
                 target_names: vec!["class".into()],
             };
             // No row has the class 10.
@@ -2952,7 +2966,7 @@ mod tests {
                 fold_id: fold_id.clone(),
                 sample_ids,
                 class_labels: vec![3.0, 7.0, 10.0],
-                values: of_seven.map(row).to_vec(),
+                values: of_seven.map(row).to_vec().into(),
             };
             let targets = RegressionTargetRecord {
                 producer_node: node.clone(),
@@ -2964,7 +2978,7 @@ mod tests {
                     validity_masks: None,
                     level: PredictionLevel::Sample,
                     unit_ids: ids.iter().map(|id| sample_unit(id)).collect(),
-                    values: vec![vec![3.0], vec![7.0]],
+                    values: vec![vec![3.0], vec![7.0]].into(),
                     target_names: vec!["class".into()],
                 },
             };
@@ -2986,7 +3000,7 @@ mod tests {
         };
         for fold in &folds {
             let (_, probabilities, targets) = fold;
-            let rows = probabilities.values.iter().map(Vec::as_slice);
+            let rows = probabilities.values.iter();
             let rows = rows.zip(targets.block.values.iter().map(|value| value[0]));
             let rows = rows.collect::<Vec<_>>();
             let alone = probability_score("roc_auc", &probabilities.class_labels, &rows);
@@ -3088,7 +3102,7 @@ mod tests {
             validity_masks: None,
             level: PredictionLevel::Sample,
             unit_ids: vec![sample_unit("test:0"), sample_unit("test:1")],
-            values: vec![vec![1.0], vec![3.0]],
+            values: vec![vec![1.0], vec![3.0]].into(),
             target_names: vec!["y".to_string()],
         };
         let blocks = [("fold:0", [0.0, 2.0]), ("fold:1", [2.0, 4.0])].map(|(fold, values)| {
@@ -3155,7 +3169,7 @@ mod tests {
             validity_masks: None,
             level: PredictionLevel::Sample,
             unit_ids: vec![sample_unit("test:0"), sample_unit("test:1")],
-            values: vec![vec![1.0], vec![3.0]],
+            values: vec![vec![1.0], vec![3.0]].into(),
             target_names: vec!["y".to_string()],
         };
         let blocks: Vec<_> = [("fold:0", [0.0, 2.0]), ("fold:1", [2.0, 4.0])]
@@ -3250,7 +3264,7 @@ mod tests {
         assert_training_emission_family(&all_metrics.reports, PredictionKind::RegressionPoint);
         let mut incomplete = blocks.clone();
         incomplete[1].sample_ids.pop();
-        incomplete[1].values.pop();
+        incomplete[1].values = incomplete[1].values.at(0..incomplete[1].values.len() - 1);
         assert!(cross_fold_test_reports(
             &incomplete,
             &[],
@@ -3411,7 +3425,7 @@ mod tests {
                         partition: partition.clone(),
                         fold_id: fold_id.clone(),
                         sample_ids: vec![sid("s0")],
-                        values: vec![vec![value]],
+                        values: vec![vec![value]].into(),
                         target_names: vec!["y".into()],
                     });
                     targets.push(RegressionTargetRecord {
@@ -3424,7 +3438,7 @@ mod tests {
                             validity_masks: None,
                             level: PredictionLevel::Sample,
                             unit_ids: vec![sample_unit("s0")],
-                            values: vec![vec![0.0]],
+                            values: vec![vec![0.0]].into(),
                             target_names: vec!["y".into()],
                         },
                     });
@@ -3471,7 +3485,7 @@ mod tests {
             validity_masks: None,
             level: PredictionLevel::Sample,
             unit_ids: vec![sample_unit("test:0")],
-            values: vec![vec![0.0]],
+            values: vec![vec![0.0]].into(),
             target_names: vec!["y".to_string()],
         };
         let blocks = [("fold:0", 0.0), ("fold:1", 2.0)]
@@ -3483,7 +3497,7 @@ mod tests {
                 partition: PredictionPartition::Test,
                 fold_id: Some(FoldId::new(fold).unwrap()),
                 sample_ids: vec![sid("test:0")],
-                values: vec![vec![label]],
+                values: vec![vec![label]].into(),
                 target_names: vec!["y".to_string()],
             })
             .collect::<Vec<_>>();
@@ -3502,7 +3516,7 @@ mod tests {
                 fold_id: block.fold_id.clone(),
                 sample_ids: vec![sid("test:0")],
                 class_labels,
-                values: vec![values],
+                values: vec![values].into(),
             },
         )
         .collect::<Vec<_>>();
@@ -3569,7 +3583,7 @@ mod tests {
         .unwrap();
         assert_training_emission_family(&all_metrics.reports, PredictionKind::ClassLabel);
         let mut malformed = probabilities.clone();
-        malformed[1].values[0] = vec![0.7, 0.7];
+        malformed[1].values[0].copy_from_slice(&[0.7, 0.7]);
         assert!(cross_fold_test_reports(
             &blocks,
             &malformed,
@@ -3589,14 +3603,14 @@ mod tests {
             partition: PredictionPartition::Validation,
             fold_id: Some(FoldId::new("fold:0").unwrap()),
             sample_ids: vec![sid("s1"), sid("s2"), sid("s3")],
-            values: vec![vec![2.0, 12.0], vec![4.0, 18.0], vec![6.0, 100.0]],
+            values: vec![vec![2.0, 12.0], vec![4.0, 18.0], vec![6.0, 100.0]].into(),
             target_names: vec!["first".to_string(), "second".to_string()],
         };
         // Target order differs from prediction order; a different subset is observed per output.
         let targets = RegressionTargetBlock {
             level: PredictionLevel::Sample,
             unit_ids: vec![sample_unit("s3"), sample_unit("s1"), sample_unit("s2")],
-            values: vec![vec![5.0, 999.0], vec![1.0, 10.0], vec![-999.0, 20.0]],
+            values: vec![vec![5.0, 999.0], vec![1.0, 10.0], vec![-999.0, 20.0]].into(),
             validity_masks: Some(vec![vec![true, false], vec![true, true], vec![false, true]]),
             target_names: predictions.target_names.clone(),
         };
@@ -3916,14 +3930,14 @@ mod tests {
             partition: PredictionPartition::Validation,
             fold_id: None,
             sample_ids: vec![sid("sample:1"), sid("sample:2")],
-            values: vec![vec![2.0], vec![4.0]],
+            values: vec![vec![2.0], vec![4.0]].into(),
             target_names: vec!["y".to_string()],
         };
         let targets = RegressionTargetBlock {
             validity_masks: None,
             level: PredictionLevel::Sample,
             unit_ids: vec![sample_unit("sample:2"), sample_unit("sample:1")],
-            values: vec![vec![5.0], vec![1.0]],
+            values: vec![vec![5.0], vec![1.0]].into(),
             target_names: vec!["y".to_string()],
         };
 
@@ -3978,14 +3992,14 @@ mod tests {
             partition: PredictionPartition::Validation,
             fold_id: None,
             sample_ids: vec![sid("sample:1"), sid("sample:2")],
-            values: vec![vec![2.0], vec![4.0]],
+            values: vec![vec![2.0], vec![4.0]].into(),
             target_names: vec!["protein content".to_string()],
         };
         let targets = RegressionTargetBlock {
             validity_masks: None,
             level: PredictionLevel::Sample,
             unit_ids: vec![sample_unit("sample:1"), sample_unit("sample:2")],
-            values: vec![vec![1.0], vec![5.0]],
+            values: vec![vec![1.0], vec![5.0]].into(),
             target_names: vec!["protein content".to_string()],
         };
 
@@ -4025,14 +4039,14 @@ mod tests {
             fold_id: None,
             level: PredictionLevel::Target,
             unit_ids: vec![target_unit("target:a"), target_unit("target:b")],
-            values: vec![vec![1.0, 10.0], vec![3.0, 30.0]],
+            values: vec![vec![1.0, 10.0], vec![3.0, 30.0]].into(),
             target_names: vec!["y1".to_string(), "y2".to_string()],
         };
         let targets = RegressionTargetBlock {
             validity_masks: None,
             level: PredictionLevel::Target,
             unit_ids: vec![target_unit("target:b"), target_unit("target:a")],
-            values: vec![vec![2.0, 28.0], vec![2.0, 12.0]],
+            values: vec![vec![2.0, 28.0], vec![2.0, 12.0]].into(),
             target_names: vec!["y1".to_string(), "y2".to_string()],
         };
         let report = score_regression_aggregated_block(
@@ -4058,14 +4072,14 @@ mod tests {
             fold_id: None,
             level: PredictionLevel::Group,
             unit_ids: vec![group_unit("group:a")],
-            values: vec![vec![3.0]],
+            values: vec![vec![3.0]].into(),
             target_names: vec!["y".to_string()],
         };
         let group_targets = RegressionTargetBlock {
             validity_masks: None,
             level: PredictionLevel::Group,
             unit_ids: vec![group_unit("group:a")],
-            values: vec![vec![1.0]],
+            values: vec![vec![1.0]].into(),
             target_names: vec!["y".to_string()],
         };
         let group_report = score_regression_aggregated_block(
@@ -4100,14 +4114,14 @@ mod tests {
             fold_id: None,
             level: PredictionLevel::Target,
             unit_ids: vec![target_unit("target:a")],
-            values: vec![vec![1.0]],
+            values: vec![vec![1.0]].into(),
             target_names: vec!["y".to_string()],
         };
         let missing_target = RegressionTargetBlock {
             validity_masks: None,
             level: PredictionLevel::Target,
             unit_ids: vec![target_unit("target:b")],
-            values: vec![vec![1.0]],
+            values: vec![vec![1.0]].into(),
             target_names: vec!["y".to_string()],
         };
         assert!(score_regression_aggregated_block(
@@ -4121,7 +4135,7 @@ mod tests {
             validity_masks: None,
             level: PredictionLevel::Group,
             unit_ids: vec![group_unit("group:a")],
-            values: vec![vec![1.0]],
+            values: vec![vec![1.0]].into(),
             target_names: vec!["y".to_string()],
         };
         assert!(score_regression_aggregated_block(
@@ -4138,7 +4152,7 @@ mod tests {
                 validity_masks: None,
                 level: PredictionLevel::Target,
                 unit_ids: vec![target_unit("target:a")],
-                values: vec![vec![1.0]],
+                values: vec![vec![1.0]].into(),
                 target_names: vec!["other".to_string()],
             },
             &[RegressionMetricKind::Rmse],
@@ -4150,7 +4164,7 @@ mod tests {
                 validity_masks: None,
                 level: PredictionLevel::Target,
                 unit_ids: vec![target_unit("target:a")],
-                values: vec![vec![1.0]],
+                values: vec![vec![1.0]].into(),
                 target_names: vec!["y".to_string()],
             },
             &[RegressionMetricKind::Rmse, RegressionMetricKind::Rmse],
@@ -4164,7 +4178,7 @@ mod tests {
             validity_masks: None,
             level: PredictionLevel::Sample,
             unit_ids: vec![sample_unit("sample:1")],
-            values: vec![vec![1.0]],
+            values: vec![vec![1.0]].into(),
             target_names: vec!["y".to_string()],
         };
         let mut predictions = PredictionBlock {
@@ -4174,7 +4188,7 @@ mod tests {
             partition: PredictionPartition::Validation,
             fold_id: None,
             sample_ids: vec![sid("sample:1")],
-            values: vec![vec![f64::INFINITY]],
+            values: vec![vec![f64::INFINITY]].into(),
             target_names: vec!["y".to_string()],
         };
         assert!(score_regression_prediction_block(
@@ -4184,7 +4198,7 @@ mod tests {
         )
         .is_err());
 
-        predictions.values = vec![vec![1.0], vec![1.0]];
+        predictions.values = vec![vec![1.0], vec![1.0]].into();
         predictions.sample_ids = vec![sid("sample:1"), sid("sample:1")];
         assert!(score_regression_prediction_block(
             &predictions,
@@ -4200,7 +4214,7 @@ mod tests {
             validity_masks: None,
             level: PredictionLevel::Sample,
             unit_ids: vec![sample_unit("sample:1"), sample_unit("sample:2")],
-            values: vec![vec![2.0], vec![2.0]],
+            values: vec![vec![2.0], vec![2.0]].into(),
             target_names: vec!["y".to_string()],
         };
         let exact_predictions = PredictionBlock {
@@ -4210,7 +4224,7 @@ mod tests {
             partition: PredictionPartition::Validation,
             fold_id: None,
             sample_ids: vec![sid("sample:1"), sid("sample:2")],
-            values: vec![vec![2.0], vec![2.0]],
+            values: vec![vec![2.0], vec![2.0]].into(),
             target_names: vec!["y".to_string()],
         };
         let exact_report = score_regression_prediction_block(
@@ -4222,7 +4236,7 @@ mod tests {
         assert_close(exact_report.metrics["r2"], 1.0);
 
         let off_predictions = PredictionBlock {
-            values: vec![vec![2.0], vec![3.0]],
+            values: vec![vec![2.0], vec![3.0]].into(),
             ..exact_predictions
         };
         let off_report = score_regression_prediction_block(
@@ -4381,7 +4395,7 @@ mod tests {
             partition: PredictionPartition::Validation,
             fold_id: Some(FoldId::new("fold:0").unwrap()),
             sample_ids: vec![sid("u"), sid("v"), sid("w"), sid("x")],
-            values: vec![vec![0.0, 1.0]; 4],
+            values: vec![vec![0.0, 1.0]; 4].into(),
             target_names: names.clone(),
         };
         let mut targets = RegressionTargetBlock {
@@ -4393,7 +4407,8 @@ mod tests {
                 vec![0.0, 1.0],
                 vec![0.0, 1.0],
                 vec![0.0, 1.0],
-            ],
+            ]
+            .into(),
             target_names: names,
         };
         let metrics = &[
@@ -4425,7 +4440,7 @@ mod tests {
         // Selection ranks a candidate by the same score.
         let candidate = report.into_candidate_score("candidate:binary").unwrap();
         assert_close(candidate.metrics["balanced_accuracy"], 0.5);
-        predictions.values[3] = vec![1.0, 0.0];
+        predictions.values[3].copy_from_slice(&[1.0, 0.0]);
         let perfect = score_sample_block(&predictions, &targets, metrics, true, None).unwrap();
         assert_close(perfect.metrics["balanced_accuracy"], 1.0);
         targets.target_names.swap(0, 1);
@@ -4453,7 +4468,7 @@ mod tests {
                 partition: PredictionPartition::Validation,
                 fold_id: Some(FoldId::new("fold:0").unwrap()),
                 sample_ids: ids.clone().collect(),
-                values,
+                values: values.into(),
                 target_names: names.clone(),
             };
             let targets = RegressionTargetBlock {
@@ -4490,7 +4505,7 @@ mod tests {
             partition: PredictionPartition::Test,
             fold_id: Some(FoldId::new(fold).unwrap()),
             sample_ids: ["u", "v"].map(sid).to_vec(),
-            values: values.map(|row| row.to_vec()).to_vec(),
+            values: values.map(|row| row.to_vec()).to_vec().into(),
             target_names: vec!["a".to_owned(), "b".to_owned()],
         };
         let blocks = [
@@ -4518,8 +4533,16 @@ mod tests {
             target_names: vec!["a".to_owned(), "b".to_owned()],
         };
         let mut blocks = [
-            block("fold:0", ["u", "v"], vec![vec![1.0, 0.0], vec![0.0, 1.0]]),
-            block("fold:1", ["v", "u"], vec![vec![1.0, 1.0], vec![1.0, 1.0]]),
+            block(
+                "fold:0",
+                ["u", "v"],
+                vec![vec![1.0, 0.0], vec![0.0, 1.0]].into(),
+            ),
+            block(
+                "fold:1",
+                ["v", "u"],
+                vec![vec![1.0, 1.0], vec![1.0, 1.0]].into(),
+            ),
         ];
         let vote = |blocks: &[PredictionBlock], weights: Option<&[f64]>| {
             reduce_classification_folds(
@@ -4573,7 +4596,8 @@ mod tests {
                 vec![0.0],
                 vec![0.0],
                 vec![0.0],
-            ],
+            ]
+            .into(),
             target_names: vec!["y".to_string()],
         };
         let targets = RegressionTargetBlock {
@@ -4591,7 +4615,8 @@ mod tests {
                 vec![1.0],
                 vec![2.0],
                 vec![2.0],
-            ],
+            ]
+            .into(),
             target_names: vec!["y".to_string()],
         };
 

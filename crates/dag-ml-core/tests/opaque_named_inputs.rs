@@ -416,7 +416,8 @@ impl RuntimeController for InspectingController {
                     1.0
                 } else {
                     2.0
-                }]],
+                }]]
+                .into(),
                 validity_masks: None,
                 target_names: vec!["y".into()],
             }]

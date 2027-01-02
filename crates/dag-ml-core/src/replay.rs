@@ -3910,7 +3910,7 @@ mod contextual_row_units {
             unit_ids: vec![PredictionUnitId::Group(
                 crate::GroupId::new("group:raw").unwrap(),
             )],
-            values: vec![vec![0.0]],
+            values: vec![vec![0.0]].into(),
             target_names: vec!["protein".into()],
         };
         o[0].aggregated_predictions = vec![block.clone()];
@@ -3986,7 +3986,7 @@ mod contextual_row_units {
         b.relation_fingerprint = Some(rel.fingerprint().unwrap());
         b.coordinator_relations = Some(rel);
         o[1].predictions[0].sample_ids = vec![SampleId::new("sample:99").unwrap()];
-        o[1].predictions[0].values = vec![vec![0.0]];
+        o[1].predictions[0].values = vec![vec![0.0]].into();
         check(&p, &r, &e, &o).unwrap();
         o[0].predictions[0].sample_ids[0] = SampleId::new("sample:99").unwrap();
         assert!(check(&p, &r, &e, &o).is_err());
@@ -4067,7 +4067,9 @@ mod contextual_row_units {
             .to_string()
             .contains("duplicate observation"));
         output.observation_predictions[0].observation_ids.pop();
-        output.observation_predictions[0].values.pop();
+        output.observation_predictions[0].values = output.observation_predictions[0]
+            .values
+            .at(0..output.observation_predictions[0].values.len() - 1);
         output
             .observation_predictions
             .push(output.observation_predictions[0].clone());
@@ -4084,7 +4086,7 @@ mod contextual_row_units {
             fold_id: None,
             level: PredictionLevel::Sample,
             unit_ids: vec![PredictionUnitId::Sample(SampleId::new("sample:11").unwrap()); 2],
-            values: vec![vec![0.0]; 2],
+            values: vec![vec![0.0]; 2].into(),
             target_names: vec!["protein".into()],
         }];
         assert!(validate_replay_bound_output_blocks(&output)

@@ -370,7 +370,7 @@ impl AggregationUnits {
         let truth = RegressionTargetBlock {
             level: PredictionLevel::Sample,
             unit_ids: units.collect(),
-            values: truth.to_vec(),
+            values: truth.to_vec().into(),
             validity_masks,
             target_names: row.target_names.clone(),
         };
@@ -381,7 +381,7 @@ impl AggregationUnits {
             partition: link.partition.clone(),
             fold_id: link.fold_id.clone(),
             sample_ids,
-            values: predicted.to_vec(),
+            values: predicted.to_vec().into(),
             target_names: row.target_names.clone(),
         };
         let mut report = score_regression_prediction_block(&block, &truth, &metrics)?;

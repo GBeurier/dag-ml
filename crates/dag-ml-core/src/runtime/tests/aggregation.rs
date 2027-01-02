@@ -34,7 +34,7 @@ fn runtime_dispatches_custom_observation_aggregation_controller() {
                 ObservationId::new("obs:s1:b").unwrap(),
                 ObservationId::new("obs:s2:a").unwrap(),
             ],
-            values: vec![vec![1.0], vec![5.0], vec![10.0]],
+            values: vec![vec![1.0], vec![5.0], vec![10.0]].into(),
             weights: Vec::new(),
             target_names: vec!["y".to_string()],
         },
@@ -91,7 +91,7 @@ fn runtime_dispatches_custom_sample_to_group_aggregation_controller() {
                 SampleId::new("s2").unwrap(),
                 SampleId::new("s3").unwrap(),
             ],
-            values: vec![vec![1.0], vec![8.0], vec![3.0]],
+            values: vec![vec![1.0], vec![8.0], vec![3.0]].into(),
             target_names: vec!["y".to_string()],
         },
         relations,
@@ -130,7 +130,7 @@ fn custom_aggregation_dispatch_requires_controller_capability() {
             partition: PredictionPartition::Validation,
             fold_id: Some(FoldId::new("fold:0").unwrap()),
             observation_ids: vec![ObservationId::new("obs:s1:a").unwrap()],
-            values: vec![vec![1.0]],
+            values: vec![vec![1.0]].into(),
             weights: Vec::new(),
             target_names: vec!["y".to_string()],
         },
@@ -215,7 +215,7 @@ fn scheduler_aggregates_observation_predictions_with_custom_controller() {
     assert_eq!(
         blocks
             .iter()
-            .flat_map(|block| block.values.iter().cloned())
+            .flat_map(|block| block.values.to_rows())
             .collect::<Vec<_>>(),
         vec![vec![4.0], vec![10.0]]
     );

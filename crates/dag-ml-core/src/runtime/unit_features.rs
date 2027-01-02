@@ -46,14 +46,14 @@ pub(crate) fn one_prediction_per_unit<'a>(
         )));
     }
     let unit = |id| names[id];
-    let mut rows = BTreeMap::<_, Vec<&Vec<f64>>>::new();
+    let mut rows = BTreeMap::<_, Vec<&[f64]>>::new();
     for ((id, row), present) in input.sample_ids.iter().zip(&input.values).zip(presence) {
         let of_unit = rows.entry(unit(id)).or_default();
         of_unit.extend(present.then_some(row));
     }
     let probabilities = matches!(input.source_port.as_str(), "proba" | "probabilities");
     let votes = units.class_labels().is_some() && !probabilities;
-    let joined = |rows: &Vec<&Vec<f64>>| match rows.len() {
+    let joined = |rows: &Vec<&[f64]>| match rows.len() {
         0 => vec![0.0; input.prediction_width],
         _ if votes => most_frequent(rows),
         count => (0..input.prediction_width)
@@ -73,22 +73,22 @@ pub(crate) fn one_prediction_per_unit<'a>(
             .collect(),
     );
     input.source_presence = Some(presence);
-    input.values = values;
+    input.values = values.into();
     input.validate_feature_availability()?;
     Ok(input)
 }
 
 /// The most frequent row, and the smallest one among equals.
-fn most_frequent(rows: &[&Vec<f64>]) -> Vec<f64> {
-    let count = |row: &Vec<f64>| rows.iter().filter(|other| **other == row).count();
-    let order = |a: &Vec<f64>, b: &Vec<f64>| {
+fn most_frequent(rows: &[&[f64]]) -> Vec<f64> {
+    let count = |row: &[f64]| rows.iter().filter(|other| **other == row).count();
+    let order = |a: &[f64], b: &[f64]| {
         let cells = a.iter().zip(b).map(|(a, b)| a.total_cmp(b));
         cells.fold(std::cmp::Ordering::Equal, std::cmp::Ordering::then)
     };
     let best = rows
         .iter()
         .max_by(|a, b| count(a).cmp(&count(b)).then_with(|| order(b, a)));
-    best.map(|row| (*row).clone()).unwrap_or_default()
+    best.map(|row| row.to_vec()).unwrap_or_default()
 }
 
 #[cfg(test)]

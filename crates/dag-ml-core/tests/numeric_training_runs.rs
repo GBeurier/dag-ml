@@ -421,7 +421,7 @@ impl Operator {
                 partition,
                 fold_id: task.fold_id.clone(),
                 sample_ids: ids.clone(),
-                values,
+                values: values.into(),
                 target_names: vec!["y".into()],
             });
             result.regression_targets.push(RegressionTargetBlock {

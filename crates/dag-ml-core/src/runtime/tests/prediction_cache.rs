@@ -197,7 +197,7 @@ fn prediction_cache_stores_load_and_materialize_aggregated_payloads() {
             fold_id: Some(FoldId::new("fold:0").unwrap()),
             level: PredictionLevel::Target,
             unit_ids: vec![target_a],
-            values: vec![vec![0.5]],
+            values: vec![vec![0.5]].into(),
             target_names: vec!["y".to_string()],
         },
         AggregatedPredictionBlock {
@@ -208,7 +208,7 @@ fn prediction_cache_stores_load_and_materialize_aggregated_payloads() {
             fold_id: Some(FoldId::new("fold:1").unwrap()),
             level: PredictionLevel::Target,
             unit_ids: vec![target_b],
-            values: vec![vec![0.7]],
+            values: vec![vec![0.7]].into(),
             target_names: vec!["y".to_string()],
         },
     ];
@@ -302,7 +302,7 @@ fn columnar_prediction_cache_block_round_trips_multi_target_rows() {
         partition: PredictionPartition::Validation,
         fold_id: Some(FoldId::new("fold:0").unwrap()),
         sample_ids: vec![SampleId::new("s1").unwrap(), SampleId::new("s2").unwrap()],
-        values: vec![vec![1.0, 10.0], vec![2.0, 20.0]],
+        values: vec![vec![1.0, 10.0], vec![2.0, 20.0]].into(),
         target_names: vec!["y0".to_string(), "y1".to_string()],
     };
 
@@ -327,7 +327,7 @@ fn columnar_prediction_cache_block_round_trips_aggregated_units() {
             PredictionUnitId::Target(TargetId::new("target:a").unwrap()),
             PredictionUnitId::Target(TargetId::new("target:b").unwrap()),
         ],
-        values: vec![vec![1.0, 10.0], vec![2.0, 20.0]],
+        values: vec![vec![1.0, 10.0], vec![2.0, 20.0]].into(),
         target_names: vec!["y0".to_string(), "y1".to_string()],
     };
 

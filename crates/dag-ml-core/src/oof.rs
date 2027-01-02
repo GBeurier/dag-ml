@@ -7,6 +7,7 @@ use crate::campaign::stable_json_fingerprint;
 use crate::error::{DagMlError, OofLeakageReport, OofLeakageViolation, Result};
 use crate::fold::{FoldAssignment, FoldPartitionMode, FoldSet};
 use crate::ids::{FoldId, NodeId, SampleId};
+use crate::Matrix;
 
 pub const STACKING_OOF_REFIT_CONTRACT_METADATA_KEY: &str = "stacking_oof_refit_contract";
 pub const STACKING_OOF_COVERAGE_CONTRACT_METADATA_KEY: &str = "stacking_oof_coverage_contract";
@@ -91,7 +92,7 @@ pub struct PredictionBlock {
     pub partition: PredictionPartition,
     pub fold_id: Option<FoldId>,
     pub sample_ids: Vec<SampleId>,
-    pub values: Vec<Vec<f64>>,
+    pub values: Matrix,
     #[serde(default)]
     pub target_names: Vec<String>,
 }
@@ -106,16 +107,10 @@ impl PredictionBlock {
                 self.values.len()
             )));
         }
-        let width = self.values.first().map_or(0, Vec::len);
+        let width = self.values.width();
         if width == 0 {
             return Err(DagMlError::OofValidation(format!(
                 "producer `{}` emitted empty prediction rows",
-                self.producer_node
-            )));
-        }
-        if self.values.iter().any(|row| row.len() != width) {
-            return Err(DagMlError::OofValidation(format!(
-                "producer `{}` emitted ragged prediction rows",
                 self.producer_node
             )));
         }
@@ -566,7 +561,7 @@ fn stacking_refit_contract_error(
 pub struct OofMatrix {
     pub sample_ids: Vec<SampleId>,
     pub columns: Vec<String>,
-    pub values: Vec<Vec<f64>>,
+    pub values: Matrix,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -721,7 +716,7 @@ pub fn join_oof_campaign_features(
             }
             if producer
                 .by_sample
-                .insert(sample_id.clone(), values.clone())
+                .insert(sample_id.clone(), values.to_vec())
                 .is_some()
             {
                 return Err(DagMlError::OofValidation(format!(
@@ -779,7 +774,7 @@ pub fn join_oof_campaign_features(
     Ok(OofMatrix {
         sample_ids: required_samples.to_vec(),
         columns,
-        values,
+        values: values.into(),
     })
 }
 
@@ -997,7 +992,7 @@ mod tests {
             partition,
             fold_id: Some(FoldId::new("fold0").unwrap()),
             sample_ids: vec![sid("s2"), sid("s1")],
-            values: vec![vec![20.0], vec![10.0]],
+            values: vec![vec![20.0], vec![10.0]].into(),
             target_names: vec!["y".to_string()],
         }
     }
@@ -1169,7 +1164,7 @@ mod tests {
     fn validate_content_rejects_non_finite_values() {
         for poison in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let mut tainted = block(PredictionPartition::Validation);
-            tainted.values = vec![vec![poison], vec![10.0]];
+            tainted.values = vec![vec![poison], vec![10.0]].into();
             // validate_shape still accepts it (dimensions only); validate_content must reject it.
             assert!(tainted.validate_shape().is_ok());
             let err = tainted.validate_content().unwrap_err();
@@ -1429,13 +1424,13 @@ mod tests {
     #[test]
     fn joins_fold_blocks_by_producer_for_campaigns() {
         let mut b1_fold0 = campaign_block("branch:b1.model:rf", "fold0", &["s4", "s1"]);
-        b1_fold0.values = vec![vec![40.0], vec![10.0]];
+        b1_fold0.values = vec![vec![40.0], vec![10.0]].into();
         let mut b1_fold1 = campaign_block("branch:b1.model:rf", "fold1", &["s2", "s3"]);
-        b1_fold1.values = vec![vec![20.0], vec![30.0]];
+        b1_fold1.values = vec![vec![20.0], vec![30.0]].into();
         let mut b0_fold0 = campaign_block("branch:b0.model:pls", "fold0", &["s4", "s1"]);
-        b0_fold0.values = vec![vec![4.0], vec![1.0]];
+        b0_fold0.values = vec![vec![4.0], vec![1.0]].into();
         let mut b0_fold1 = campaign_block("branch:b0.model:pls", "fold1", &["s2", "s3"]);
-        b0_fold1.values = vec![vec![2.0], vec![3.0]];
+        b0_fold1.values = vec![vec![2.0], vec![3.0]].into();
 
         let joined = join_oof_campaign_features(
             &PredictionJoinPolicy {
@@ -1542,7 +1537,7 @@ mod tests {
                     partition: PredictionPartition::Validation,
                     fold_id: Some(FoldId::new(format!("fold:{fold_idx}")).unwrap()),
                     sample_ids,
-                    values,
+                    values: values.into(),
                     target_names: vec!["score".to_string(), "rank".to_string()],
                 });
             }

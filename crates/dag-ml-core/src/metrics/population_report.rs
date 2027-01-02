@@ -309,7 +309,7 @@ mod tests {
             }
             let mut shuffled = truth.clone();
             shuffled.unit_ids.reverse();
-            shuffled.values.reverse();
+            shuffled.values = shuffled.values.at((0..shuffled.values.len()).rev());
             assert_eq!(
                 report,
                 score_regression_prediction_block_with_profile(
@@ -507,7 +507,8 @@ mod tests {
                     vec![11.0, 290.0],
                     vec![15.0, 230.0],
                     vec![15.0, 370.0],
-                ],
+                ]
+                .into(),
                 target_names: vec!["protein".into(), "moisture".into()],
             },
             RegressionTargetBlock {
@@ -593,10 +594,10 @@ mod tests {
         assert_ne!(native.metrics["rmse"], ((4.0 + 2000.0) / 8.0f64).sqrt());
         // A rescaled target (g/kg -> mg/kg) never changes another target's report.
         let mut rescaled = (block.clone(), truth.clone());
-        for row in &mut rescaled.0.values {
+        for row in rescaled.0.values.iter_mut() {
             row[1] *= 1000.0;
         }
-        for row in &mut rescaled.1.values {
+        for row in rescaled.1.values.iter_mut() {
             row[1] *= 1000.0;
         }
         let rescaled_reports =
@@ -675,7 +676,7 @@ mod tests {
         swapped.target_names.reverse();
         refused(&block, &swapped, "target names differ");
         let mut narrow = truth.clone();
-        narrow.values.iter_mut().for_each(|row| row.truncate(1));
+        narrow.values = narrow.values.iter().map(|row| [row[0]]).collect();
         narrow.target_names.truncate(1);
         refused(&block, &narrow, "prediction width");
         let mut masked = truth.clone();

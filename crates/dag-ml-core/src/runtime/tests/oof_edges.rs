@@ -432,7 +432,7 @@ fn refit_oof_accepts_grouped_repeated_aggregation_and_refuses_origin_leakage() {
                 ObservationId::new("obs:s1:b").unwrap(),
                 ObservationId::new("obs:s1rep:a").unwrap(),
             ],
-            values: vec![vec![1.0], vec![3.0], vec![4.0]],
+            values: vec![vec![1.0], vec![3.0], vec![4.0]].into(),
             weights: Vec::new(),
             target_names: vec!["y".to_string()],
         },
@@ -458,7 +458,7 @@ fn refit_oof_accepts_grouped_repeated_aggregation_and_refuses_origin_leakage() {
                 ObservationId::new("obs:s2:a").unwrap(),
                 ObservationId::new("obs:s2:b").unwrap(),
             ],
-            values: vec![vec![10.0], vec![14.0]],
+            values: vec![vec![10.0], vec![14.0]].into(),
             weights: Vec::new(),
             target_names: vec!["y".to_string()],
         },
@@ -478,7 +478,7 @@ fn refit_oof_accepts_grouped_repeated_aggregation_and_refuses_origin_leakage() {
             partition: PredictionPartition::Validation,
             fold_id: Some(FoldId::new("fold:2").unwrap()),
             observation_ids: vec![ObservationId::new("obs:s3:a").unwrap()],
-            values: vec![vec![20.0]],
+            values: vec![vec![20.0]].into(),
             weights: Vec::new(),
             target_names: vec!["y".to_string()],
         },
@@ -540,7 +540,7 @@ fn requires_oof_prediction_edge_refit_rejects_incomplete_oof_coverage() {
             partition: PredictionPartition::Validation,
             fold_id: Some(FoldId::new("fold:0").unwrap()),
             sample_ids: vec![SampleId::new("s1").unwrap()],
-            values: vec![vec![0.5]],
+            values: vec![vec![0.5]].into(),
             target_names: vec!["y".to_string()],
         })
         .unwrap();
@@ -576,7 +576,7 @@ fn requires_oof_prediction_edge_refit_skips_incomplete_oof_when_explicit() {
             partition: PredictionPartition::Validation,
             fold_id: Some(FoldId::new("fold:0").unwrap()),
             sample_ids: vec![SampleId::new("s1").unwrap()],
-            values: vec![vec![0.5]],
+            values: vec![vec![0.5]].into(),
             target_names: vec!["y".to_string()],
         })
         .unwrap();
@@ -740,8 +740,8 @@ fn refit_oof_cover_is_partition_mode_aware() {
         val_block("fold:0", &["s1", "s2"]),
         val_block("fold:1", &["s1", "s3"]),
     ];
-    resampled_blocks[0].values[0] = vec![0.25];
-    resampled_blocks[1].values[0] = vec![0.75];
+    resampled_blocks[0].values[0].copy_from_slice(&[0.25]);
+    resampled_blocks[1].values[0].copy_from_slice(&[0.75]);
     let resampled_refs = resampled_blocks.iter().collect::<Vec<_>>();
     validate_oof_blocks_cover_fold_set(&edge, &resampled, &resampled_refs)
         .expect("Resampled multiply-validated sample must pass refit OOF coverage");
@@ -920,7 +920,7 @@ fn collect_input_handles_masks_only_the_exact_oof_source_port_in_training() {
                 partition: PredictionPartition::Validation,
                 fold_id: Some(FoldId::new(fold_id).unwrap()),
                 sample_ids: vec![SampleId::new(sample_id).unwrap()],
-                values: vec![vec![value]],
+                values: vec![vec![value]].into(),
                 target_names: vec!["y".to_string()],
             })
             .unwrap();
@@ -1013,7 +1013,7 @@ fn collect_input_handles_predict_uses_only_the_suffixed_off_fold_port() {
             partition: PredictionPartition::Final,
             fold_id: None,
             sample_ids: sample_ids.clone(),
-            values: values.clone(),
+            values: values.clone().into(),
             target_names: vec!["y".to_string()],
         })
         .unwrap();
@@ -1124,7 +1124,7 @@ fn ambiguous_prediction_source_port_error(
             producer_port: producer_port.map(str::to_string),
             partition,
             fold_id: fold_id.clone(),
-            values: vec![vec![0.5]; sample_ids.len()],
+            values: vec![vec![0.5]; sample_ids.len()].into(),
             sample_ids,
             target_names: vec!["y".to_string()],
         })
@@ -1233,7 +1233,7 @@ fn predict_routes_both_explicit_prediction_ports_from_one_producer() {
                 } else {
                     vec!["y".to_string()]
                 },
-                values,
+                values: values.into(),
             })
             .unwrap();
     }

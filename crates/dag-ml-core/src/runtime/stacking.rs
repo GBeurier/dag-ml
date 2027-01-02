@@ -1086,8 +1086,8 @@ pub(crate) fn nested_residual_targets(
                     "residual target derivation requires sample-level targets".to_string(),
                 ));
             };
-            if let Some(previous) = observed.insert(sample.clone(), values.clone()) {
-                if previous != *values {
+            if let Some(previous) = observed.insert(sample.clone(), values.to_vec()) {
+                if previous != values {
                     return Err(DagMlError::OofValidation(format!(
                         "residual target disagrees across folds for sample `{sample}`"
                     )));
@@ -1133,7 +1133,7 @@ pub(crate) fn residual_learner_oof(
             )));
         }
         for (sample, value) in block.sample_ids.iter().zip(&block.values) {
-            if oof.insert(sample.clone(), value.clone()).is_some() {
+            if oof.insert(sample.clone(), value.to_vec()).is_some() {
                 return Err(DagMlError::OofValidation(
                     "automatic residual gate learner OOF repeats a sample".to_string(),
                 ));

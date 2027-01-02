@@ -254,7 +254,7 @@ fn task(case: &Case, metric: RegressionMetricKind) -> MetricEvaluationTask {
             .into_iter()
             .map(MetricUnitId::Sample)
             .collect(),
-        predictions.values,
+        predictions.values.to_rows(),
         case.y_true
             .chunks(case.n_outputs)
             .map(<[_]>::to_vec)
@@ -405,11 +405,11 @@ fn metric_shared_fixture_class_identity_and_probability_column_order() {
                     labels
                         .iter()
                         .map(|label| if label == pred { 0.8 } else { 0.1 })
-                        .collect()
+                        .collect::<Vec<_>>()
                 })
                 .collect(),
         };
-        predictions.values.fill(vec![0.1]); // Projected feature is not the class label.
+        predictions.values.values_mut().fill(0.1); // Projected feature is not the class label.
         for _ in 0..2 {
             let report = score_prediction_with_class_probabilities(
                 &predictions,
@@ -427,11 +427,13 @@ fn metric_shared_fixture_class_identity_and_probability_column_order() {
                 );
             }
             probabilities.class_labels.reverse();
-            for row in &mut probabilities.values {
+            for row in probabilities.values.iter_mut() {
                 row.reverse();
             }
             probabilities.sample_ids.reverse();
-            probabilities.values.reverse();
+            probabilities.values = probabilities
+                .values
+                .at((0..probabilities.values.len()).rev());
         }
     }
 }

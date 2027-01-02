@@ -55,14 +55,14 @@ impl RuntimeController for OperatorScoringController {
                 partition: PredictionPartition::Validation,
                 fold_id: task.fold_id.clone(),
                 sample_ids: vec![sample_id.clone()],
-                values: vec![vec![y_true + offset]],
+                values: vec![vec![y_true + offset]].into(),
                 target_names: vec!["y".to_string()],
             });
             regression_targets.push(crate::metrics::RegressionTargetBlock {
                 validity_masks: None,
                 level: PredictionLevel::Sample,
                 unit_ids: vec![crate::aggregation::PredictionUnitId::Sample(sample_id)],
-                values: vec![vec![y_true]],
+                values: vec![vec![y_true]].into(),
                 target_names: vec!["y".to_string()],
             });
         }
@@ -930,7 +930,7 @@ fn captured_validation_y_true_is_realigned_to_prediction_sample_order() {
             PredictionUnitId::Sample(SampleId::new("s1").unwrap()),
             PredictionUnitId::Sample(SampleId::new("s2").unwrap()),
         ],
-        values: vec![vec![30.0], vec![10.0], vec![20.0]],
+        values: vec![vec![30.0], vec![10.0], vec![20.0]].into(),
         target_names: vec!["y".to_string()],
     };
 
@@ -983,7 +983,7 @@ fn capture_variant_validation_predictions_realigns_shuffled_fold_targets() {
                 SampleId::new("s2").unwrap(),
                 SampleId::new("s3").unwrap(),
             ],
-            values: vec![vec![110.0], vec![120.0], vec![130.0]],
+            values: vec![vec![110.0], vec![120.0], vec![130.0]].into(),
             target_names: vec!["y".to_string()],
         })
         .unwrap();
@@ -1002,7 +1002,7 @@ fn capture_variant_validation_predictions_realigns_shuffled_fold_targets() {
                 PredictionUnitId::Sample(SampleId::new("s1").unwrap()),
                 PredictionUnitId::Sample(SampleId::new("s2").unwrap()),
             ],
-            values: vec![vec![30.0], vec![10.0], vec![20.0]],
+            values: vec![vec![30.0], vec![10.0], vec![20.0]].into(),
             target_names: vec!["y".to_string()],
         },
     });
@@ -1160,7 +1160,7 @@ fn multi_operator_select_pools_oof_rows_with_branch_scoped_ids() {
             y_true: RegressionTargetBlock {
                 level: PredictionLevel::Sample,
                 unit_ids: units.clone(),
-                values: vec![vec![0.0]; units.len()],
+                values: vec![vec![0.0]; units.len()].into(),
                 validity_masks: None,
                 target_names: Vec::new(),
             },
@@ -1311,13 +1311,13 @@ fn multi_operator_select_scores_each_pruned_combination_and_refits_winner() {
                     fold_id: Some(FoldId::new("avg").unwrap()),
                     level: PredictionLevel::Sample,
                     unit_ids: unit_ids.clone(),
-                    values: vec![vec![offset]; count],
+                    values: vec![vec![offset]; count].into(),
                     target_names: Vec::new(),
                 };
                 let truth = RegressionTargetBlock {
                     level: PredictionLevel::Sample,
                     unit_ids,
-                    values: vec![vec![0.0]; count],
+                    values: vec![vec![0.0]; count].into(),
                     validity_masks: None,
                     target_names: Vec::new(),
                 };

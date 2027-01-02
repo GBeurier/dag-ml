@@ -143,7 +143,7 @@ fn classifier_oof_join_rejects_permuted_columns_and_invalid_distributions() {
         partition: crate::PredictionPartition::Validation,
         fold_id: Some(crate::FoldId::new("outer0").unwrap()),
         sample_ids: vec![crate::SampleId::new("s0").unwrap()],
-        values: vec![vec![0.8, 0.2]],
+        values: vec![vec![0.8, 0.2]].into(),
         target_names: vec!["class:0".into(), "class:1".into()],
     };
     validate_classification_block(&plan, &block).unwrap();
@@ -151,7 +151,7 @@ fn classifier_oof_join_rejects_permuted_columns_and_invalid_distributions() {
     permutation.target_names.reverse();
     assert!(validate_classification_block(&plan, &permutation).is_err());
     let mut invalid = block;
-    invalid.values[0] = vec![0.8, 0.3];
+    invalid.values[0].copy_from_slice(&[0.8, 0.3]);
     assert!(validate_classification_block(&plan, &invalid).is_err());
 }
 #[test]
@@ -315,7 +315,7 @@ fn signed_hard_labels_require_exact_probability_evidence_and_round_trip() {
                 "fold" => evidence.fold_id = Some(crate::FoldId::new("other").unwrap()),
                 "samples" => evidence.sample_ids.reverse(),
                 "classes" => evidence.class_labels.reverse(),
-                "values" => evidence.values[0] = vec![0.4, 0.6],
+                "values" => evidence.values[0].copy_from_slice(&[0.4, 0.6]),
                 _ => unreachable!(),
             }
             assert!(
@@ -325,10 +325,13 @@ fn signed_hard_labels_require_exact_probability_evidence_and_round_trip() {
         }
 
         let mut legacy = result;
-        legacy.predictions[0].values = vec![vec![1.0], vec![0.0]];
+        legacy.predictions[0].values = vec![vec![1.0], vec![0.0]].into();
         legacy.classification_probabilities[0].point_is_class_label = false;
         let mut mismatched = legacy.clone();
-        mismatched.classification_probabilities[0].values.reverse();
+        mismatched.classification_probabilities[0].values = mismatched.classification_probabilities
+            [0]
+        .values
+        .at((0..mismatched.classification_probabilities[0].values.len()).rev());
         assert!(validate_classification_result(&plan, &task, &mismatched).is_err());
         if phase == "FIT_CV" {
             let mut normalized = legacy.clone();

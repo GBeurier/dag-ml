@@ -15,7 +15,7 @@ fn native_scoring_collects_reports_and_builds_score_set() {
         partition: PredictionPartition::Validation,
         fold_id: None,
         sample_ids: vec![SampleId::new("s1").unwrap(), SampleId::new("s2").unwrap()],
-        values: vec![vec![2.0], vec![4.0]],
+        values: vec![vec![2.0], vec![4.0]].into(),
         target_names: vec!["y".to_string()],
     };
     let targets = RegressionTargetBlock {
@@ -25,7 +25,7 @@ fn native_scoring_collects_reports_and_builds_score_set() {
             PredictionUnitId::Sample(SampleId::new("s1").unwrap()),
             PredictionUnitId::Sample(SampleId::new("s2").unwrap()),
         ],
-        values: vec![vec![2.0], vec![4.0]],
+        values: vec![vec![2.0], vec![4.0]].into(),
         target_names: vec!["y".to_string()],
     };
     let make = |regression_targets: Vec<RegressionTargetBlock>| NodeResult {
@@ -73,7 +73,7 @@ fn native_scoring_collects_reports_and_builds_score_set() {
 
     // A constant truth has no variance to explain: the fold reports its errors without an R2.
     let mut constant = targets.clone();
-    constant.values = vec![vec![2.0], vec![2.0]];
+    constant.values = vec![vec![2.0], vec![2.0]].into();
     for (truth, defined) in [(&targets, true), (&constant, false)] {
         let mut reports = Vec::new();
         apply_result_scoring(
@@ -235,12 +235,12 @@ fn auxiliary_prediction_port_matches_primary_cohort_and_does_not_score() {
         partition: PredictionPartition::Validation,
         fold_id: Some(FoldId::new("fold:0").unwrap()),
         sample_ids: ids.clone(),
-        values: vec![vec![0.0], vec![1.0]],
+        values: vec![vec![0.0], vec![1.0]].into(),
         target_names: vec!["y".to_string()],
     };
     let auxiliary = PredictionBlock {
         producer_port: Some("proba".to_string()),
-        values: vec![vec![0.8, 0.2], vec![0.1, 0.9]],
+        values: vec![vec![0.8, 0.2], vec![0.1, 0.9]].into(),
         target_names: vec!["0".to_string(), "1".to_string()],
         ..primary.clone()
     };
@@ -261,7 +261,7 @@ fn auxiliary_prediction_port_matches_primary_cohort_and_does_not_score() {
         regression_targets: vec![RegressionTargetBlock {
             level: PredictionLevel::Sample,
             unit_ids: ids.into_iter().map(PredictionUnitId::Sample).collect(),
-            values: vec![vec![0.0], vec![1.0]],
+            values: vec![vec![0.0], vec![1.0]].into(),
             target_names: vec!["y".to_string()],
             validity_masks: None,
         }],
@@ -317,7 +317,7 @@ fn auxiliary_prediction_port_matches_primary_cohort_and_does_not_score() {
     for block in &mut tested.predictions {
         block.partition = PredictionPartition::Test;
     }
-    tested.predictions[0].values = vec![vec![0.5], vec![9.0]];
+    tested.predictions[0].values = vec![vec![0.5], vec![9.0]].into();
     let failed = SampleId::new("s2").unwrap();
     tested.rows_without_prediction = BTreeMap::from([(failed.clone(), "a logarithm".to_string())]);
     let mut ctx = RunContext::new(task.run_id.clone(), None);
@@ -357,7 +357,7 @@ fn auxiliary_prediction_port_matches_primary_cohort_and_does_not_score() {
             fold_id: task.fold_id.clone(),
             level: PredictionLevel::Target,
             unit_ids: vec![target_id.clone()],
-            values: vec![vec![1.0]],
+            values: vec![vec![1.0]].into(),
             target_names: vec!["y".to_string()],
         },
         crate::aggregation::AggregatedPredictionBlock {
@@ -368,14 +368,14 @@ fn auxiliary_prediction_port_matches_primary_cohort_and_does_not_score() {
             fold_id: task.fold_id.clone(),
             level: PredictionLevel::Target,
             unit_ids: vec![target_id.clone()],
-            values: vec![vec![0.2, 0.8]],
+            values: vec![vec![0.2, 0.8]].into(),
             target_names: vec!["0".to_string(), "1".to_string()],
         },
     ];
     result.regression_targets = vec![RegressionTargetBlock {
         level: PredictionLevel::Target,
         unit_ids: vec![target_id],
-        values: vec![vec![1.0]],
+        values: vec![vec![1.0]].into(),
         target_names: vec!["y".to_string()],
         validity_masks: None,
     }];
@@ -580,7 +580,7 @@ impl RuntimeController for IndicatorRefitController {
         let target_names = vec!["a".to_string(), "b".to_string()];
         let block = &mut result.predictions[0];
         block.sample_ids = ["s1", "s2"].map(|id| SampleId::new(id).unwrap()).to_vec();
-        block.values = vec![vec![0.0, 1.0], vec![0.0, 1.0]];
+        block.values = vec![vec![0.0, 1.0], vec![0.0, 1.0]].into();
         block.target_names = target_names.clone();
         result.regression_targets = vec![crate::metrics::RegressionTargetBlock {
             level: PredictionLevel::Sample,
@@ -590,7 +590,7 @@ impl RuntimeController for IndicatorRefitController {
                 .cloned()
                 .map(crate::aggregation::PredictionUnitId::Sample)
                 .collect(),
-            values: vec![vec![0.0, 1.0], vec![1.0, 1.0]],
+            values: vec![vec![0.0, 1.0], vec![1.0, 1.0]].into(),
             target_names,
             validity_masks: None,
         }];
@@ -684,7 +684,7 @@ fn a_declared_regression_reports_no_class_metric() {
                 partition: PredictionPartition::Validation,
                 fold_id: None,
                 sample_ids: samples.to_vec(),
-                values: vec![vec![1.0], vec![2.0], vec![2.0]],
+                values: vec![vec![1.0], vec![2.0], vec![2.0]].into(),
                 target_names: vec!["y".to_string()],
             },
             &crate::metrics::RegressionTargetBlock {
@@ -695,7 +695,7 @@ fn a_declared_regression_reports_no_class_metric() {
                     .cloned()
                     .map(crate::aggregation::PredictionUnitId::Sample)
                     .collect(),
-                values: vec![vec![1.0], vec![2.0], vec![4.0]],
+                values: vec![vec![1.0], vec![2.0], vec![4.0]].into(),
                 target_names: vec!["y".to_string()],
             },
             SCORE_METRICS,

@@ -964,34 +964,17 @@ unsafe fn write_f64_columnar_tensor(
     DagMlStatusCode::OK
 }
 
-fn flatten_f64_rows(
+fn finite_values(
     label: &str,
     producer_node: &str,
-    rows: &[Vec<f64>],
-    width: usize,
+    rows: &dag_ml_core::Matrix,
 ) -> dag_ml_core::Result<Vec<f64>> {
-    let expected_len = rows.len().checked_mul(width).ok_or_else(|| {
-        DagMlError::RuntimeValidation(format!(
-            "{label} for producer `{producer_node}` shape overflows usize"
-        ))
-    })?;
-    let mut values = Vec::with_capacity(expected_len);
-    for row in rows {
-        if row.len() != width {
-            return Err(DagMlError::RuntimeValidation(format!(
-                "{label} for producer `{producer_node}` has ragged rows"
-            )));
-        }
-        for value in row {
-            if !value.is_finite() {
-                return Err(DagMlError::RuntimeValidation(format!(
-                    "{label} for producer `{producer_node}` contains non-finite value"
-                )));
-            }
-            values.push(*value);
-        }
+    if rows.values().iter().any(|value| !value.is_finite()) {
+        return Err(DagMlError::RuntimeValidation(format!(
+            "{label} for producer `{producer_node}` contains non-finite value"
+        )));
     }
-    Ok(values)
+    Ok(rows.values().to_vec())
 }
 
 unsafe fn write_f32_tensor(
@@ -1230,11 +1213,10 @@ fn sample_prediction_cache_payload_to_f64_tensor(
             block_width,
             &block.target_names,
         )?;
-        let flattened = flatten_f64_rows(
+        let flattened = finite_values(
             "prediction cache sample block",
             block.producer_node.as_str(),
             &block.values,
-            block_width,
         )?;
         values.extend(flattened);
         let row_count = block.sample_ids.len();
@@ -1271,11 +1253,10 @@ fn aggregated_prediction_cache_payload_to_f64_tensor(
             block_width,
             &block.target_names,
         )?;
-        let flattened = flatten_f64_rows(
+        let flattened = finite_values(
             "prediction cache aggregated block",
             block.producer_node.as_str(),
             &block.values,
-            block_width,
         )?;
         values.extend(flattened);
         let row_count = block.unit_ids.len();

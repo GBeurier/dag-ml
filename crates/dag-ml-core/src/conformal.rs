@@ -434,8 +434,8 @@ fn calibrated_radius(value: Option<f64>) -> ConformalRadius {
 /// decimal midpoint or width after a second arithmetic operation.  A finite
 /// non-zero radius is rejected only when both canonical endpoint conversions
 /// collapse to the same binary64 value.
-pub fn apply_split_absolute_residual(
-    point_predictions: &[Vec<f64>],
+pub fn apply_split_absolute_residual<R: AsRef<[f64]>>(
+    point_predictions: &[R],
     quantiles: &[SplitConformalQuantile],
     multi_target_policy: ConformalMultiTargetPolicy,
 ) -> Result<Vec<RegressionConformalInterval>, ConformalError> {
@@ -447,7 +447,7 @@ pub fn apply_split_absolute_residual(
         let mut cells = Vec::with_capacity(point_predictions.len());
         for (row_index, row) in point_predictions.iter().enumerate() {
             let mut interval_row = Vec::with_capacity(target_count);
-            for (target, point) in row.iter().copied().enumerate() {
+            for (target, point) in row.as_ref().iter().copied().enumerate() {
                 let radius = quantile.radii[match multi_target_policy {
                     ConformalMultiTargetPolicy::Marginal => target,
                     ConformalMultiTargetPolicy::JointMax => 0,
@@ -999,22 +999,22 @@ fn checked_power_of_ten(power: u32) -> Result<u128, ConformalError> {
     Ok(value)
 }
 
-pub(crate) fn validate_finite_matrix(
-    matrix: &[Vec<f64>],
+pub(crate) fn validate_finite_matrix<R: AsRef<[f64]>>(
+    matrix: &[R],
     name: &'static str,
     non_negative: bool,
 ) -> Result<usize, ConformalError> {
     if matrix.is_empty() {
         return Err(ConformalError::EmptyMatrix { matrix: name });
     }
-    let expected = matrix[0].len();
+    let expected = matrix[0].as_ref().len();
     if expected == 0 {
         return Err(ConformalError::EmptyMatrixRow {
             matrix: name,
             row: 0,
         });
     }
-    for (row_index, row) in matrix.iter().enumerate() {
+    for (row_index, row) in matrix.iter().map(AsRef::as_ref).enumerate() {
         if row.len() != expected {
             return Err(ConformalError::RaggedMatrix {
                 matrix: name,

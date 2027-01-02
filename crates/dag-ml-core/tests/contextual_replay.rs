@@ -75,11 +75,11 @@ impl RuntimeController for Controller {
                 "old" => b.sample_ids[0] = SampleId::new("sample:1").unwrap(),
                 "partial" => {
                     b.sample_ids.truncate(1);
-                    b.values.truncate(1);
+                    b.values = b.values.at([0]);
                 }
                 "reordered" => {
                     b.sample_ids.reverse();
-                    b.values.reverse();
+                    b.values = b.values.at((0..b.values.len()).rev());
                 }
                 "duplicate" => {
                     b.sample_ids[1] = b.sample_ids[0].clone();

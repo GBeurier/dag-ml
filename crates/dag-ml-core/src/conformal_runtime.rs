@@ -442,7 +442,7 @@ impl ConformalPresentationV2 {
             ));
         }
         let expected_intervals = apply_split_absolute_residual(
-            &self.point_prediction.values,
+            &self.point_prediction.values.iter().collect::<Vec<_>>(),
             &self.guarantee.quantiles,
             self.guarantee.multi_target_policy,
         )
@@ -992,7 +992,7 @@ impl ConformalCalibration {
             ));
         }
         let intervals = apply_split_absolute_residual(
-            &predictions.values,
+            &predictions.values.iter().collect::<Vec<_>>(),
             &self.quantiles,
             self.multi_target_policy,
         )
@@ -1500,7 +1500,7 @@ mod tests {
                 SampleId::new("sample:two").unwrap(),
                 SampleId::new("sample:one").unwrap(),
             ],
-            values: vec![vec![10.0, 100.0], vec![20.0, 200.0]],
+            values: vec![vec![10.0, 100.0], vec![20.0, 200.0]].into(),
             target_names: vec!["protein".to_string(), "moisture".to_string()],
         };
         let quantiles = vec![SplitConformalQuantile {
@@ -1509,7 +1509,7 @@ mod tests {
             radii: vec![ConformalRadius::Finite(1.0), ConformalRadius::Finite(2.0)],
         }];
         let intervals = apply_split_absolute_residual(
-            &point_prediction.values,
+            &point_prediction.values.to_rows(),
             &quantiles,
             ConformalMultiTargetPolicy::Marginal,
         )

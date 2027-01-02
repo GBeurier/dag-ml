@@ -377,14 +377,15 @@ pub(crate) fn expand_available_prediction_input(
             "present probability features are not authentic distributions".into(),
         ));
     }
+    let absent = vec![0.0; width];
     input.values = requested
         .iter()
         .zip(presence)
         .map(|(sample, present)| {
             if *present {
-                (*by_id.get(sample).expect("exact presence checked")).clone()
+                by_id[sample]
             } else {
-                vec![0.0; width]
+                absent.as_slice()
             }
         })
         .collect();
@@ -647,7 +648,7 @@ pub(crate) fn collect_available_off_fold_prediction_input(
                 fold_ids: Vec::new(),
                 unit_ids: Vec::new(),
                 sample_ids: Vec::new(),
-                values: Vec::new(),
+                values: Matrix::default(),
                 feature_validity_masks: None,
                 source_presence: None,
                 prediction_width: 0,
@@ -869,7 +870,7 @@ fn join_prediction_feature_specs_for_partition(
     Ok(crate::oof::OofMatrix {
         sample_ids: required_samples.to_vec(),
         columns,
-        values: rows,
+        values: rows.into(),
     })
 }
 
@@ -1464,7 +1465,7 @@ pub(crate) fn apply_stacking_prediction_aggregations(
             spec.target_port = format!("{branch}_oof");
             spec.sample_ids = aggregate.sample_ids;
             spec.values = aggregate.values;
-            spec.prediction_width = spec.values.first().map_or(0, Vec::len);
+            spec.prediction_width = spec.values.width();
             spec.target_names = aggregate.target_names;
             spec.unit_ids = spec
                 .sample_ids
@@ -3111,7 +3112,7 @@ pub(crate) fn prediction_input_spec(
                     edge.target.port_name
                 )));
             }
-            rows.push(row.as_slice());
+            rows.push(row);
         }
         let block_target_names = if block.target_names.is_empty() {
             (0..width)
@@ -3179,7 +3180,7 @@ pub(crate) fn prediction_input_spec(
             .map(PredictionUnitId::Sample)
             .collect(),
         sample_ids,
-        values,
+        values: values.into(),
         feature_validity_masks: None,
         source_presence: None,
         prediction_width: prediction_width.unwrap_or_default(),
@@ -3265,7 +3266,7 @@ pub(crate) fn aggregated_prediction_input_spec(
         unit_ids,
         sample_ids: Vec::new(),
         // Aggregated (unit-level) OOF crosses as opaque handle, not per-sample rows.
-        values: Vec::new(),
+        values: Matrix::default(),
         feature_validity_masks: None,
         source_presence: None,
         prediction_width: prediction_width.unwrap_or_default(),
@@ -3290,7 +3291,7 @@ pub(crate) fn prediction_input_spec_from_requirement(
         sample_ids: requirement.sample_ids.clone(),
         // Replay-cache requirement: OOF rows are materialized by the host via the
         // prediction-cache handle, not carried inline in the spec.
-        values: Vec::new(),
+        values: Matrix::default(),
         feature_validity_masks: None,
         source_presence: None,
         prediction_width: requirement.prediction_width,

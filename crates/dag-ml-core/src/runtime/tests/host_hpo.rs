@@ -1642,7 +1642,7 @@ fn captured_masked_targets_realign_masks_with_sample_ids() {
             .cloned()
             .map(crate::aggregation::PredictionUnitId::Sample)
             .collect(),
-        values: vec![vec![0.0, 2.0], vec![1.0, 0.0]],
+        values: vec![vec![0.0, 2.0], vec![1.0, 0.0]].into(),
         validity_masks: Some(vec![vec![false, true], vec![true, false]]),
         target_names: vec!["a".into(), "b".into()],
     };
@@ -2306,7 +2306,7 @@ fn host_hpo_bindings_route_nested_stacking_and_resume_without_replaying() {
                 partition: PredictionPartition::Validation,
                 fold_id: Some(fold.fold_id.clone()),
                 sample_ids: fold.validation_sample_ids.clone(),
-                values: vec![vec![alpha]; fold.validation_sample_ids.len()],
+                values: vec![vec![alpha]; fold.validation_sample_ids.len()].into(),
                 target_names: vec!["y".into()],
             }];
             result.regression_targets = vec![RegressionTargetBlock {
@@ -2317,7 +2317,7 @@ fn host_hpo_bindings_route_nested_stacking_and_resume_without_replaying() {
                     .cloned()
                     .map(crate::aggregation::PredictionUnitId::Sample)
                     .collect(),
-                values: vec![vec![0.0]; fold.validation_sample_ids.len()],
+                values: vec![vec![0.0]; fold.validation_sample_ids.len()].into(),
                 validity_masks: None,
                 target_names: vec!["y".into()],
             }];
