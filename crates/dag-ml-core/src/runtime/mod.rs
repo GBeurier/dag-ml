@@ -1726,7 +1726,7 @@ fn generated_steps<'a>(
 
 /// The choices of a variant for a reader. A step that several branches repeat comes once, with
 /// the names of these branches.
-fn describe_variant(
+pub(crate) fn describe_variant(
     variant: &VariantPlan,
     plan: &ExecutionPlan,
     models: &[OperatorVariantModel],
@@ -2167,7 +2167,13 @@ where
             variant_label,
         ));
         if let Some(fits) = retained.as_deref_mut() {
-            fits.consider(candidate.as_ref(), selection_metric, ctx, results)?;
+            fits.consider(
+                candidate.as_ref(),
+                selection_metric,
+                score_target,
+                ctx,
+                results,
+            )?;
         }
         candidates.extend(candidate);
     }

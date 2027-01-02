@@ -66,6 +66,18 @@ impl CompatDslLowerer {
             false => ("by_tag", "values"),
         };
         refuse_unread_keys(branch, &[by, option, "steps"], &format!("{at}.branch"), by)?;
+        let written = &branch["steps"];
+        let ends = |chain: &serde_json::Value| {
+            let last = chain.as_array().and_then(|steps| steps.last());
+            is_compat_model_value(last.unwrap_or(chain))
+        };
+        if ends(written)
+            || written
+                .as_object()
+                .is_some_and(|all| all.values().any(ends))
+        {
+            return Err(invalid("a branch by filter or by tag holds X transforms and no model. For a model that does not learn from the flagged rows, write {\"exclude\": <filter>} before the model"));
+        }
         let names = branch_names(branch).ok_or_else(|| {
             invalid("names must list two different names, the kept rows first; values must give one name to false (row not flagged) and one to true")
         })?;

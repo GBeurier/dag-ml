@@ -1138,9 +1138,9 @@ impl RuntimeController for FailingOperator {
     }
 }
 
-/// Only a fold of a cross-validation can be left out of a comparison.
+/// A fold can be left out of a comparison, and a refit can fail alone. Nothing else can.
 #[test]
-fn an_operator_failure_keeps_its_kind_in_the_folds_only() {
+fn an_operator_failure_keeps_its_kind_in_a_training_only() {
     let mut manifests = crate::controller::ControllerRegistry::new();
     let mut controllers = RuntimeControllerRegistry::new();
     for (id, kind) in [
@@ -1177,14 +1177,14 @@ fn an_operator_failure_keeps_its_kind_in_the_folds_only() {
         let error = run(true, Phase::FitCv, parallel);
         assert_eq!(error.context()["error"], "ValueError: no fit, fold 0");
         // A refit, a refit without a splitter, a prediction and a full train.
-        for (folds, phase) in [
-            (true, Phase::Refit),
-            (false, Phase::Refit),
-            (false, Phase::Predict),
-            (false, Phase::FitCv),
+        for (folds, phase, code) in [
+            (true, Phase::Refit, "operator_failure"),
+            (false, Phase::Refit, "operator_failure"),
+            (false, Phase::Predict, "runtime_validation"),
+            (false, Phase::FitCv, "runtime_validation"),
         ] {
             let error = run(folds, phase, parallel);
-            assert_eq!(error.code(), "runtime_validation", "{phase:?}");
+            assert_eq!(error.code(), code, "{phase:?}");
             assert_eq!(error.to_string(), "runtime validation failed: no fit");
         }
     }

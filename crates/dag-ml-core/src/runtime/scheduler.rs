@@ -35,7 +35,7 @@ pub(crate) struct PhaseScope {
 }
 
 impl PhaseScope {
-    /// Name the fold in the failure of an operator, or stop outside cross-validation.
+    /// Name the fold in the failure of an operator. Only the steps of a training can fail alone.
     fn operator_error(&self, error: DagMlError) -> DagMlError {
         match (error, &self.fold_id) {
             (
@@ -54,6 +54,7 @@ impl PhaseScope {
                     pruned,
                 }
             }
+            (error, _) if self.phase == Phase::Refit => error,
             (error, _) => error.outside_cross_validation(),
         }
     }
@@ -1608,10 +1609,12 @@ impl SequentialScheduler {
         }
         let mut results = Vec::new();
         if phase == Phase::Refit {
-            results.extend(
-                self.execute_stacking_refit_oof(plan, controllers, data_provider, ctx)
-                    .map_err(DagMlError::outside_cross_validation)?,
-            );
+            results.extend(self.execute_stacking_refit_oof(
+                plan,
+                controllers,
+                data_provider,
+                ctx,
+            )?);
         }
         let fold_ids = if phase == Phase::FitCv {
             plan.fold_set
@@ -1715,10 +1718,12 @@ impl SequentialScheduler {
         }
         let mut results = Vec::new();
         if phase == Phase::Refit {
-            results.extend(
-                self.execute_stacking_refit_oof(plan, controllers, data_provider, ctx)
-                    .map_err(DagMlError::outside_cross_validation)?,
-            );
+            results.extend(self.execute_stacking_refit_oof(
+                plan,
+                controllers,
+                data_provider,
+                ctx,
+            )?);
         }
         let fold_ids = if phase == Phase::FitCv {
             plan.fold_set

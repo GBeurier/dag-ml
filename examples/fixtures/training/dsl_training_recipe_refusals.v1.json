@@ -108,18 +108,6 @@
   ],
   "compile_refusals": [
     {
-      "name": "steps_without_a_model",
-      "recipe": {
-        "schema": "dag-ml.pipeline-dsl.v1",
-        "dsl": [
-          "toy:scale"
-        ]
-      },
-      "code": "training_recipe_refused",
-      "path": "dsl",
-      "key": "steps"
-    },
-    {
       "name": "unseeded_draw_without_entropy",
       "recipe": {
         "schema": "dag-ml.pipeline-dsl.v1",

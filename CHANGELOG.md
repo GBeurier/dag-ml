@@ -10,6 +10,10 @@
 ### Added
 
 - `DslListedFolds::of_samples` places the folds of a file that names its samples.
+- `refit` of a recipe takes a list of criteria, each with `top_k`, `ranking` (`rmsecv` or `mean_val`) and `metric`. A final
+  fit that fails leaves the cross-validation and the other final models.
+- A recipe without a model compiles without targets: its last transformation is the output.
+- A model can follow the mean of the branches, and learns from this mean.
 
 ## [0.13.1] - 2026-12-31
 

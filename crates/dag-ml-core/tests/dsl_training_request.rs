@@ -4,6 +4,7 @@
 //! expected prediction is recomputed here from the declared folds, without the
 //! runtime, so fold membership, fit scope and selection are checked by value.
 
+use dag_ml_core::cv_refit::{RefitCriterion, RefitRanking};
 use dag_ml_core::generation::template::{OrderedTemplate, TemplateSpec};
 use dag_ml_core::Relations;
 use dag_ml_core::*;
@@ -595,6 +596,10 @@ impl RuntimeController for Operator {
                 let error = "ValueError: alpha is negative";
                 return Err(DagMlError::operator_failure("the model failed", error));
             }
+            if params.contains_key("refit_fails") && task.phase == Phase::Refit {
+                let error = "ValueError: too many rows";
+                return Err(DagMlError::operator_failure("the refit failed", error));
+            }
             let mut line = Line::fit_weighted(
                 &rows,
                 &fit,
@@ -893,7 +898,7 @@ fn try_train_with(
     changed: &[usize],
     optimizer: Option<&ScopeOptimizer<'_>>,
 ) -> Result<Run> {
-    try_train_ranks(request, facts, changed, optimizer, 1).map(|(run, _)| run)
+    try_train_ranks(request, facts, changed, optimizer, &[]).map(|(run, _)| run)
 }
 
 fn try_train_ranks(
@@ -901,10 +906,10 @@ fn try_train_ranks(
     facts: &TrainingDataFacts,
     changed: &[usize],
     optimizer: Option<&ScopeOptimizer<'_>>,
-    top_k: usize,
+    refit: &[RefitCriterion],
 ) -> Result<(Run, Vec<RankedTraining>)> {
     let train = |request: TrainingRequest, support: TrainingSupport<'_>| {
-        try_train_supported(request, facts, changed, optimizer, top_k, support)
+        try_train_supported(request, facts, changed, optimizer, refit, support)
     };
     let trained = train(request.clone(), TrainingSupport::default());
     run_units::assert_units_agree(&trained, train, &request);
@@ -916,7 +921,7 @@ fn try_train_supported(
     facts: &TrainingDataFacts,
     changed: &[usize],
     optimizer: Option<&ScopeOptimizer<'_>>,
-    top_k: usize,
+    refit: &[RefitCriterion],
     support: TrainingSupport<'_>,
 ) -> Result<(Run, Vec<RankedTraining>)> {
     // The toy controllers keep their fitted state in memory.
@@ -946,7 +951,7 @@ fn try_train_supported(
         warnings: Vec::new(),
         diagnostics: BTreeMap::new(),
     };
-    let outcome = execute_ranked_training(input, optimizer, top_k, support);
+    let outcome = execute_ranked_training(input, optimizer, refit, support);
     if matches!(outcome, Err(DagMlError::TrainingRecipeRefused(_))) {
         let fits = lab.fits.lock().unwrap();
         assert!(fits.is_empty(), "a refusal comes before any fit");
@@ -1972,7 +1977,14 @@ fn a_requested_rank_refits_that_ordinal() {
 #[test]
 fn one_cross_validation_refits_the_best_pipelines() {
     let facts = facts();
-    let (run, others) = try_train_ranks(compile(SWEEP).unwrap(), &facts, &[], None, 3).unwrap();
+    let (run, others) = try_train_ranks(
+        compile(SWEEP).unwrap(),
+        &facts,
+        &[],
+        None,
+        &[RefitCriterion::best(3)],
+    )
+    .unwrap();
     let one = train(compile(SWEEP).unwrap(), &facts);
     assert_eq!(run.outcome, one.outcome);
     let cv_fits = |run: &Run| {
@@ -2012,7 +2024,8 @@ fn each_written_model_has_a_refit_of_its_best_variant() {
     let ridge = |feature: usize, alpha: f64| json!({"model": {"class": "toy:ridge", "params": {"feature": feature, "alpha": alpha}}});
     let refitted = |dsl: Value, top_k: usize| {
         let request = compile(&dsl.to_string()).unwrap();
-        let (run, others) = try_train_ranks(request, &facts(), &[], None, top_k).unwrap();
+        let (run, others) =
+            try_train_ranks(request, &facts(), &[], None, &[RefitCriterion::best(top_k)]).unwrap();
         let ordinal = |chosen: &VariantId| {
             let variants = run.variants();
             variants.iter().position(|one| one == chosen).unwrap()
@@ -2056,9 +2069,129 @@ fn each_written_model_has_a_refit_of_its_best_variant() {
     assert_eq!(refitted(json!([alphas(0)]), 1).0.len(), 1);
 }
 
+/// The first criterion gives the winner, and each criterion gets its own refits.
+#[test]
+fn a_refit_ranks_by_its_own_score() {
+    let mean = |ranking, metric, top_k| RefitCriterion {
+        top_k,
+        ranking,
+        metric: Some(metric),
+    };
+    let (folds, pooled) = (RefitRanking::FoldMean, RefitRanking::Pooled);
+    let mae = RegressionMetricKind::Mae;
+    let r2 = RegressionMetricKind::R2;
+    let mut winners = BTreeSet::new();
+    for criteria in [
+        vec![mean(folds, mae, 1)],
+        vec![mean(folds, r2, 1)],
+        vec![mean(pooled, mae, 2)],
+        vec![
+            mean(folds, r2, 1),
+            RefitCriterion::best(2),
+            mean(pooled, mae, 1),
+        ],
+    ] {
+        let request = compile(SWEEP).unwrap();
+        let (run, others) = try_train_ranks(request, &facts(), &[], None, &criteria).unwrap();
+        let reports = &run.outcome.score_set.reports;
+        let mut expected = Vec::new();
+        for criterion in &criteria {
+            let metric = criterion.metric.unwrap_or(RegressionMetricKind::Rmse);
+            let score = |variant: &VariantId| {
+                let own = reports.iter().filter(|report| {
+                    let fold = report.fold_id.as_ref().unwrap().as_str();
+                    report.variant_id.as_ref() == Some(variant)
+                        && report.partition == PredictionPartition::Validation
+                        && (fold == "avg") == (criterion.ranking == pooled)
+                        && fold != "w_avg"
+                });
+                let own = own.map(|report| report.metrics[metric.name()]);
+                let own = own.collect::<Vec<_>>();
+                let score = own.iter().sum::<f64>() / own.len() as f64;
+                if metric == r2 {
+                    -score
+                } else {
+                    score
+                }
+            };
+            let mut order = run.variants();
+            order.sort_by(|left, right| score(left).total_cmp(&score(right)));
+            for variant in order.into_iter().take(criterion.top_k) {
+                if !expected.contains(&variant) {
+                    expected.push(variant);
+                }
+            }
+        }
+        assert_eq!(run.outcome.selected_variant_id, expected[0]);
+        let refitted = others.iter().map(|member| &member.outcome);
+        let refitted = std::iter::once(&run.outcome).chain(refitted);
+        let refitted = refitted.map(|one| one.selected_variant_id.clone());
+        assert_eq!(
+            refitted.collect::<BTreeSet<_>>(),
+            BTreeSet::from_iter(expected),
+            "{criteria:?}"
+        );
+        winners.insert(run.selected_ordinal());
+    }
+    assert!(!winners.is_empty());
+}
+
+/// The cross-validation of a campaign is not lost with one final model.
+#[test]
+fn a_failed_refit_keeps_the_cross_validation() {
+    let ridge = |alpha: f64, fails: bool| {
+        let mut params = json!({"feature": 0, "alpha": alpha});
+        if fails {
+            params["refit_fails"] = true.into();
+        }
+        json!({"model": {"class": "toy:ridge", "params": params}})
+    };
+    let recipe = |fails| json!([{"_or_": [ridge(90.0, fails), ridge(0.5, false)]}]).to_string();
+    let top = [RefitCriterion::best(2)];
+    let fit = |fails| {
+        let request = compile(&recipe(fails)).unwrap();
+        try_train_ranks(request, &facts(), &[], None, &top).unwrap()
+    };
+    let ((run, others), (sound, _)) = (fit(true), fit(false));
+    assert_eq!(run.selected_ordinal(), 0);
+    assert_eq!(run.outcome.refit.status, TrainingRefitStatus::Skipped);
+    assert!(run.outcome.execution_bundle.refit_artifacts.is_empty());
+    assert!(run
+        .outcome
+        .warnings
+        .iter()
+        .any(|told| { told.contains("has no final model") && told.contains("the refit failed") }));
+    let scores = |run: &Run| {
+        run.scores()
+            .into_values()
+            .map(f64::to_bits)
+            .collect::<BTreeSet<_>>()
+    };
+    assert_eq!(scores(&run), scores(&sound));
+    // The other pipeline has its final model.
+    assert_eq!(
+        others[0].outcome.refit.status,
+        TrainingRefitStatus::Completed
+    );
+    // One pipeline alone has nothing else to keep: its error is the answer.
+    let request = compile(&json!([ridge(0.5, true)]).to_string()).unwrap();
+    let error = try_train(request, &facts()).err().unwrap();
+    assert!(
+        matches!(error, DagMlError::OperatorFailure { .. }),
+        "{error}"
+    );
+}
+
 #[test]
 fn a_refit_of_more_pipelines_than_the_recipe_has_takes_them_all() {
-    let (run, others) = try_train_ranks(compile(SWEEP).unwrap(), &facts(), &[], None, 9).unwrap();
+    let (run, others) = try_train_ranks(
+        compile(SWEEP).unwrap(),
+        &facts(),
+        &[],
+        None,
+        &[RefitCriterion::best(9)],
+    )
+    .unwrap();
     assert_eq!(others.len(), 5);
     let warnings = &run.outcome.warnings;
     assert!(warnings
@@ -4199,6 +4332,20 @@ fn an_average_competes_with_a_single_model() {
 }
 
 #[test]
+fn a_model_after_an_average_reads_the_average() {
+    let two = mean_of_two(json!("mean"))[0].clone();
+    let last = json!({"model": "toy:stack_mean"});
+    let oof = |merge: serde_json::Value| {
+        let dsl = json!([two, {"merge": merge}, last]).to_string();
+        train(compile_sites(&dsl, &facts()).unwrap(), &facts()).oof(0)
+    };
+    let expected = oof(json!({"predictions": [{"aggregate": "mean"}]}));
+    assert_same_oof(&oof(json!("mean")), &expected);
+    let written = json!({"predictions": "all", "aggregate": "mean"});
+    assert_same_oof(&oof(written), &expected);
+}
+
+#[test]
 fn averages_that_cannot_run_are_refused() {
     let ridge = || json!({"model": "toy:ridge"});
     let mean = || json!({"merge": "mean"});
@@ -4209,7 +4356,6 @@ fn averages_that_cannot_run_are_refused() {
     let last = json!({"model": "toy:stack_mean"});
     let by_site: serde_json::Value = serde_json::from_str(&by_site(r#"["toy:ridge"]"#)).unwrap();
     for (dsl, reason) in [
-        (json!([two(), mean(), last]), ends),
         (json!([two(), mean(), "toy:scale", last]), ends),
         (
             json!([{"branch": [[two(), mean()], [ridge()]]}, {"merge": "predictions"}, last]),
@@ -4508,7 +4654,6 @@ fn cohorts_with_other_rows_are_refused() {
 fn unrepresentable_recipes_are_refused_with_their_location() {
     let ridge = r#"{"model": "toy:ridge"}"#;
     let refused = [
-        (r#"["toy:scale"]"#.into(), "dsl", "steps"),
         // A seed or a split cannot differ between survivors.
         (
             format!(r#"{{"root_seed": {{"_or_": [1, 2]}}, "pipeline": [{ridge}]}}"#),
@@ -5637,7 +5782,7 @@ fn a_row_branch_that_cannot_route_new_rows_is_refused() {
         (filter(&format!(r#""values": {{"a": true, "b": false}}, {steps}"#)), merge, "`values`"),
         (filter(r#""steps": {"passing": ["toy:scale"]}"#), merge, "the branches `passing` and `failing`"),
         (filter(r#""steps": {"passing": ["toy:scale"], "failing": []}"#), merge, chain),
-        (filter(r#""steps": [{"model": "toy:ridge"}]"#), merge, chain),
+        (filter(r#""steps": [{"model": "toy:ridge"}]"#), merge, "holds X transforms and no model"),
         (filter(steps), r#""predictions""#, "needs {\"merge\""),
         (filter(steps), r#"{"features": [0]}"#, "needs {\"merge\""),
         (branch(&format!(r#""by_tag": "height", {steps}"#)), merge, "needs the step of its tag"),
@@ -9651,5 +9796,24 @@ fn unread_step_options_are_refused_by_name() {
     refused(
         json!([{"branch": branch}, {"merge": "features", "foo": 1}, model]),
         "foo",
+    );
+}
+
+/// Steps without a model compile on the spectra alone. A model needs its targets.
+#[test]
+fn steps_without_a_model_need_no_target() {
+    let mut facts = facts();
+    facts.targets.clear();
+    let compile = |dsl: &str| {
+        let recipe = recipe(dsl, r#""seed":null"#);
+        compile_training_request(&recipe, &manifests(), &facts)
+    };
+    let request = compile(r#"["toy:scale", "toy:scale"]"#).unwrap();
+    assert!(!dag_ml_core::dsl::has_model(&request.graph));
+    assert!(request.campaign.split_invocation.is_none());
+    let error = compile(r#"["toy:scale", {"model": "toy:ridge"}]"#).unwrap_err();
+    assert!(
+        error.to_string().contains("a model needs targets"),
+        "{error}"
     );
 }

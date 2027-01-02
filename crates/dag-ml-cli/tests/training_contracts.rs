@@ -165,7 +165,7 @@ fn cli_compiles_a_dsl_recipe_to_a_training_request() {
     let refused = temp_path("refused_recipe");
     std::fs::write(
         &refused,
-        r#"{"schema":"dag-ml.pipeline-dsl.v1","dsl":["toy:scale"]}"#,
+        r#"{"schema":"dag-ml.pipeline-dsl.v1","dsl":["toy:scale",{"split":"toy:blocks"},{"model":"toy:ridge"}]}"#,
     )
     .unwrap();
     let error = run(&refused);

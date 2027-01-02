@@ -1418,7 +1418,7 @@ fn compat_merge_branch(
         })
 }
 /// Selectors of a `predictions` value; empty means every prediction.
-fn compat_prediction_selectors(
+pub(crate) fn compat_prediction_selectors(
     value: &serde_json::Value,
     before: &[PipelineDslStep],
     branch: Option<&PipelineDslBranchStep>,

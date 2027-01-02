@@ -155,7 +155,7 @@ fn attempt(
 ) -> Trained {
     let mut request = declared(dsl, facts).unwrap();
     edit(&mut request);
-    try_train_supported(request, facts, &[], None, 1, support)
+    try_train_supported(request, facts, &[], None, &[], support)
 }
 
 fn from_file(file: &RunCheckpoint) -> TrainingSupport<'_> {

@@ -153,7 +153,8 @@ Schema: `coordinator_data_plan_envelope.v2.schema.json`
 
 V2 is additive and closed at the envelope root. It preserves the V1 CV relation
 authority and requires a separately fingerprinted `predict_cohort` for the
-top-level `PREDICT` phase. `external_test` requires target-content identity and
+top-level `PREDICT` phase. `external_test` requires target-content identity
+(only rows without any target name, for steps without a model, go without it) and
 is disjoint from the CV physical/origin closure; `inference` has no target
 content. V1 writers remain V1 and a V1 document containing the V2 member is
 refused by the runtime contract.

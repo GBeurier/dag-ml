@@ -22,6 +22,7 @@ use crate::campaign::stable_json_fingerprint;
 use crate::canonical::parse_typed_json;
 use crate::conformal_runtime::ConformalCalibration;
 use crate::controller::ControllerCapability;
+use crate::cv_refit::{RefitCriterion, RefitRanking};
 use crate::data::data_binding_requirement_key;
 use crate::error::{DagMlError, Result};
 use crate::fold::fold_set_fingerprint;

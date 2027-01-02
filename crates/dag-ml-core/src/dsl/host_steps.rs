@@ -302,6 +302,23 @@ fn averages_models(merge: &&serde_json::Value) -> bool {
     mode.is_some_and(|mode| ["mean", "average", "proba_mean"].contains(&mode))
 }
 
+/// Whether a model reads the mean of branches.
+fn models_a_mean(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Array(steps) => {
+            let steps = steps.iter().filter(|step| !step.is_null());
+            let steps = steps.collect::<Vec<_>>();
+            let mean =
+                |step: &serde_json::Value| step.get("merge").is_some_and(|m| averages_models(&m));
+            let read =
+                |pair: &[&serde_json::Value]| mean(pair[0]) && is_compat_model_value(pair[1]);
+            steps.windows(2).any(read) || steps.into_iter().any(models_a_mean)
+        }
+        serde_json::Value::Object(fields) => fields.values().any(models_a_mean),
+        _ => false,
+    }
+}
+
 impl DslTrainingRecipe {
     /// What the host has to know or to apply. See `applied_steps` of [`TrainingDataFacts`].
     pub fn host_needs(&self) -> Result<DslHostNeeds> {
@@ -360,7 +377,7 @@ impl DslTrainingRecipe {
                     merge.get("mode").unwrap_or(merge).as_str(),
                     Some("all" | "mixed")
                 ) || reads_predictions(merge)
-            }),
+            }) || models_a_mean(&dsl),
             averages: written(&dsl, "merge").iter().any(averages_models),
             residual: !written(&dsl, "residual").is_empty(),
         })

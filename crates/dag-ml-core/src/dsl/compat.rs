@@ -937,7 +937,22 @@ impl CompatDslLowerer {
     ) -> Result<(Vec<PipelineDslStep>, usize)> {
         let current_path = format!("{path}[{index}]");
         let next = next_step_index(values, index);
-        let merge = compat_merge(object, before, next.is_some(), &current_path)?;
+        let mut merge = compat_merge(object, before, next.is_some(), &current_path)?;
+        let mean = match merge.mode.as_str() {
+            "fusion" => Some("mean"),
+            "fusion_proba_mean" => Some("proba_mean"),
+            _ => None,
+        };
+        if let Some(mean) =
+            mean.filter(|_| next.is_some_and(|at| is_compat_model_value(&values[at])))
+        {
+            // The model reads the mean of the branches as its feature.
+            let every = serde_json::json!([{ "aggregate": mean }]);
+            let at = format!("{current_path}.merge");
+            merge.selectors = compat_prediction_selectors(&every, before, None, &at)?;
+            merge.mode = "predictions".into();
+            merge.output_as = PipelineDslMergeOutput::Features;
+        }
         let next_model = next.filter(|next| {
             (matches!(
                 merge.mode.as_str(),

@@ -11,6 +11,9 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
+/// The key of the diagnostics of an outcome with the error of its refit, which has no final model.
+pub const REFIT_FAILURE: &str = "refit_failure";
+
 /// The resolved REFIT target plus the non-selected variants' VALIDATION (OOF) reports, so the host
 /// bundle can surface each variant's CV scores exactly once. The winning reports
 /// stay with the selected FIT_CV context.
@@ -141,6 +144,43 @@ struct FitCv {
     context: RunContext,
     results: Vec<NodeResult>,
     group: CandidateGroup,
+    /// Its score in each criterion after the first one.
+    scores: Vec<f64>,
+}
+
+/// How a refit ranks the variants of a cross-validation.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum RefitRanking {
+    /// The score over the validation rows of all the folds together.
+    #[default]
+    Pooled,
+    /// The mean of the scores of the folds.
+    FoldMean,
+}
+
+/// Refit the `top_k` best variants of one ranking.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RefitCriterion {
+    pub top_k: usize,
+    pub ranking: RefitRanking,
+    /// Absent: the metric that selects.
+    pub metric: Option<RegressionMetricKind>,
+}
+
+impl RefitCriterion {
+    /// The `top_k` best variants in the order of the selection.
+    pub fn best(top_k: usize) -> Self {
+        Self {
+            top_k,
+            ranking: RefitRanking::Pooled,
+            metric: None,
+        }
+    }
+
+    /// Whether it ranks as the selection by `metric` does.
+    pub(crate) fn follows(&self, metric: RegressionMetricKind) -> bool {
+        self.ranking == RefitRanking::Pooled && self.metric.is_none_or(|own| own == metric)
+    }
 }
 
 /// What the scores of a candidate can be compared with.
@@ -156,9 +196,11 @@ pub(crate) struct CandidateGroup {
 /// Keep only the best K live contexts as candidates arrive, and with
 /// `each_written_model` the best one of each final model of the recipe. The shared
 /// comparison includes the same deterministic tie break as select_candidate.
+/// The first criterion orders the contexts. Each other one keeps its own best ones.
 #[derive(Default)]
 pub(crate) struct RetainedCv {
     limit: usize,
+    criteria: Vec<RefitCriterion>,
     retain_ranked_results: bool,
     each_written_model: bool,
     /// The group of the candidates that come next.
@@ -182,6 +224,61 @@ impl RetainedCv {
         }
     }
 
+    /// Keep what `criteria` refit. Without one, the first `limit` contexts of the selection stay.
+    pub(crate) fn by(mut self, criteria: &[RefitCriterion]) -> Self {
+        self.limit = criteria
+            .iter()
+            .take(1)
+            .map(|first| first.top_k)
+            .fold(self.limit, usize::max);
+        self.criteria = criteria.to_vec();
+        self
+    }
+
+    /// The candidates to refit, the best one of the first criterion first. `ranked` tells
+    /// whether the selection compared a candidate.
+    pub(crate) fn chosen(
+        &self,
+        metric: RegressionMetricKind,
+        ranked: impl Fn(&str) -> bool,
+    ) -> Vec<String> {
+        let compared = |place: &usize| ranked(&self.fits[*place].0 .0);
+        let places = (0..self.fits.len()).filter(compared).collect::<Vec<_>>();
+        let first = places.iter().enumerate();
+        let first =
+            first.filter(|(rank, place)| *rank < self.limit || self.leads_its_model(**place));
+        let mut chosen = first.map(|(_, place)| *place).collect::<Vec<_>>();
+        for place in (1..self.criteria.len()).flat_map(|at| self.best_of(at, metric, &places)) {
+            if !chosen.contains(&place) {
+                chosen.push(place);
+            }
+        }
+        chosen
+            .into_iter()
+            .map(|place| self.fits[place].0 .0.clone())
+            .collect()
+    }
+
+    /// The places of the best contexts of the criterion `at`, after the first one.
+    fn best_of(&self, at: usize, metric: RegressionMetricKind, places: &[usize]) -> Vec<usize> {
+        let criterion = self.criteria[at];
+        let objective = criterion.metric.unwrap_or(metric).objective();
+        let mut places = places.to_vec();
+        places.sort_by(|left, right| {
+            let (left, right) = (&self.fits[*left].1, &self.fits[*right].1);
+            let groups = left.group.left_out.cmp(&right.group.left_out);
+            groups.then_with(|| {
+                crate::selection::compare_score_values(
+                    objective,
+                    left.scores[at - 1],
+                    right.scores[at - 1],
+                )
+            })
+        });
+        places.truncate(criterion.top_k);
+        places
+    }
+
     /// Also keep the best candidate of each final model that the recipe writes.
     pub(crate) fn keep_each_written_model(&mut self) {
         self.each_written_model = true;
@@ -189,10 +286,6 @@ impl RetainedCv {
 
     pub(crate) fn next_group(&mut self, group: CandidateGroup) {
         self.group = group;
-    }
-
-    pub(crate) fn holds(&self, candidate_id: &str) -> bool {
-        self.fits.iter().any(|((id, _), _)| id == candidate_id)
     }
 
     /// Whether the candidate at `index` is the best one of its final model so far.
@@ -229,6 +322,7 @@ impl RetainedCv {
         &mut self,
         candidate: Option<&CandidateScore>,
         metric: RegressionMetricKind,
+        target: Option<crate::runtime::ScoreTarget<'_>>,
         context: RunContext,
         mut results: Vec<NodeResult>,
     ) -> crate::Result<()> {
@@ -239,21 +333,38 @@ impl RetainedCv {
                     context,
                     results,
                     group: self.group,
+                    scores: Vec::new(),
                 }));
             }
             return Ok(());
         };
-        let score = candidate.metrics.get(metric.name()).ok_or_else(|| {
-            DagMlError::RuntimeValidation(format!("missing selection metric `{}`", metric.name()))
-        })?;
-        let key = (candidate.candidate_id.clone(), *score);
+        let score = |criterion: &RefitCriterion| {
+            let metric = criterion.metric.unwrap_or(metric);
+            match criterion.ranking {
+                RefitRanking::Pooled => candidate.metrics.get(metric.name()).copied(),
+                RefitRanking::FoldMean => {
+                    target.and_then(|target| context.mean_of_folds(metric, target))
+                }
+            }
+            .filter(|score| score.is_finite())
+            .ok_or_else(|| {
+                let name = metric.name();
+                DagMlError::RuntimeValidation(format!("missing selection metric `{name}`"))
+            })
+        };
+        let first = self.criteria.first().copied();
+        let first = first.unwrap_or(RefitCriterion::best(1));
+        let objective = first.metric.unwrap_or(metric).objective();
+        let others = self.criteria.iter().skip(1).map(score);
+        let scores = others.collect::<crate::Result<Vec<_>>>()?;
+        let key = (candidate.candidate_id.clone(), score(&first)?);
         let index = self.fits.partition_point(|(other, fit)| {
             if fit.group.left_out != self.group.left_out {
                 fit.group.left_out < self.group.left_out
             } else if self.declaration_order {
-                crate::selection::compare_score_values(metric.objective(), other.1, key.1).is_le()
+                crate::selection::compare_score_values(objective, other.1, key.1).is_le()
             } else {
-                crate::selection::compare_scores(metric.objective(), other, &key).is_lt()
+                crate::selection::compare_scores(objective, other, &key).is_lt()
             }
         });
         let model = self.group.written_model;
@@ -261,7 +372,7 @@ impl RetainedCv {
         let leads = self.each_written_model
             && model.is_some()
             && better.all(|(_, fit)| fit.group.written_model != model);
-        if index < self.limit || leads {
+        if index < self.limit || leads || self.criteria.len() > 1 {
             if !self.retain_ranked_results {
                 // In a top-k run only the winner contributes full node results.
                 // Other refits use their context and separately captured OOF rows.
@@ -275,10 +386,14 @@ impl RetainedCv {
                 context,
                 results,
                 group: self.group,
+                scores,
             };
             self.fits.insert(index, (key, Box::new(fit)));
+            let places = (0..self.fits.len()).collect::<Vec<_>>();
+            let others = (1..self.criteria.len()).flat_map(|at| self.best_of(at, metric, &places));
+            let others = others.collect::<std::collections::BTreeSet<_>>();
             for index in (self.limit..self.fits.len()).rev() {
-                if !self.leads_its_model(index) {
+                if !self.leads_its_model(index) && !others.contains(&index) {
                     self.fits.remove(index);
                 }
             }

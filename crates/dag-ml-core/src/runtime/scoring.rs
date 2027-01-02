@@ -81,12 +81,42 @@ pub(crate) struct TrainingScoreKinds {
     pub(crate) further: BTreeSet<RegressionMetricKind>,
 }
 
+impl RunContext {
+    /// The mean over the folds of the validation scores of `target`.
+    pub(crate) fn mean_of_folds(
+        &self,
+        metric: RegressionMetricKind,
+        target: super::ScoreTarget<'_>,
+    ) -> Option<f64> {
+        let reports = self.score_collector.iter().filter(|report| {
+            report.partition == PredictionPartition::Validation
+                && &report.producer_node == target.node
+                && target
+                    .port
+                    .is_none_or(|port| report.producer_port.as_deref() == Some(port))
+                && report.level == target.level
+                && report
+                    .fold_id
+                    .as_ref()
+                    .is_some_and(|fold| !matches!(fold.as_str(), "avg" | "w_avg" | "macro"))
+        });
+        let scores = reports.map(|report| report.metrics.get(metric.name()).copied());
+        let scores = scores.collect::<Option<Vec<_>>>()?;
+        (!scores.is_empty()).then(|| scores.iter().sum::<f64>() / scores.len() as f64)
+    }
+}
+
 impl TrainingScoreKinds {
     /// Score each report by this metric too.
     pub(crate) fn selecting(mut self, metric: Option<RegressionMetricKind>) -> Self {
         let further = metric.filter(|metric| !metric.is_always_scored());
         self.further.extend(further);
         self
+    }
+
+    /// Score each report by these metrics too.
+    pub(crate) fn selecting_all(self, metrics: impl Iterator<Item = RegressionMetricKind>) -> Self {
+        metrics.fold(self, |kinds, metric| kinds.selecting(Some(metric)))
     }
 
     /// What the output of a report predicts, when the graph says it.

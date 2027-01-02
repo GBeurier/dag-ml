@@ -21,6 +21,7 @@ use super::tuning::MODEL_PATH_PREFIX;
 use super::tuning_names::with_score_rows;
 use super::written_steps::{mark_pipeline, remove_marks, text_without_names};
 use super::*;
+use crate::cv_refit::RefitCriterion;
 use crate::fold_rules::{bind_fold_rule, seed_fold_rule, FOLD_RULES};
 
 use crate::campaign::stable_json_fingerprint;
@@ -291,7 +292,7 @@ impl DslTrainingRecipe {
     fn template(&self) -> Result<OrderedTemplate> {
         let options = &self.generation;
         let mut template = self.dsl.clone();
-        keep_branch_steps_together(&mut template);
+        keep_branch_steps_together(&mut template)?;
         OrderedTemplate::compile_recipe(TemplateSpec {
             profile: options.profile.clone(),
             template,
@@ -729,6 +730,20 @@ pub fn compile_training_request_with_places(
         compiled = compile_pipeline_dsl_with_generation_and_controller_registry(&spec, &registry)?;
     }
     refuse_unroutable_filters(&compiled.graph, &registry)?;
+    let alone = !sweep && count <= 1 && !has_model(&compiled.graph);
+    if !alone && data.targets.is_empty() {
+        return Err(invalid(
+            "a model needs targets, and the dataset has none: give `y` with the data, or the name of its column. \
+             Without a model, the steps of one recipe run on the spectra alone",
+        ));
+    }
+    if alone && recipe.tuning.is_some() {
+        return Err(refuse(
+            "dsl",
+            "tuning",
+            "a search needs the scores of a model, and this recipe has none",
+        ));
+    }
     let output = if sweep {
         let source = PipelineDslSpec {
             campaign_id: None,
@@ -751,7 +766,10 @@ pub fn compile_training_request_with_places(
             .find(|node| node.metadata.get("source_index") == Some(&serde_json::json!(0)))
             .ok_or_else(|| invalid("the survivor graph lost its terminal models"))?
     } else {
-        terminal_model(&compiled.graph, "dsl")?
+        match alone {
+            true => last_step(&compiled.graph)?,
+            false => terminal_model(&compiled.graph, "dsl")?,
+        }
     };
     let output_port = &output.ports.outputs[0].name;
     let output = (output.id.clone(), output_port.clone());
@@ -808,14 +826,20 @@ pub fn compile_training_request_with_places(
         split.refit_scope = crate::plan::RefitScope::HoldoutTrain;
     }
     refuse_unsearchable_folds(&compiled.graph, campaign.split_invocation.as_ref())?;
+    if alone && campaign.split_invocation.take().is_some() && spec.split_invocation.is_some() {
+        notices.push("the recipe has no model, so its steps learn once from the training rows and the folds are not used".into());
+    }
     let mut identities = Vec::new();
     for node in &compiled.graph.nodes {
         for port in raw_inputs(&compiled.graph, node) {
             let binding = raw_binding(node, port, &spec.input.representation, data)?;
-            identities.push(TrainingDataIdentity::from_binding_envelope(
-                &binding,
-                &data.envelope,
-            )?);
+            // The identity of a training names its targets. Steps on the spectra alone have none.
+            if !data.targets.is_empty() {
+                identities.push(TrainingDataIdentity::from_binding_envelope(
+                    &binding,
+                    &data.envelope,
+                )?);
+            }
             campaign
                 .data_bindings
                 .entry(node.id.clone())
@@ -894,7 +918,7 @@ pub fn compile_training_request_with_places(
         request_fingerprint: "0".repeat(64),
     };
     request.request_fingerprint = request.compute_fingerprint()?;
-    if recipe.refit.top_k() > 0 {
+    if recipe.refit.refits() {
         // A split controller has not run yet, so only the plan can be checked.
         // `materialize_training_split` validates the request with its folds.
         let plan = crate::plan::build_execution_plan(
@@ -1042,10 +1066,8 @@ fn admit_data(data: &TrainingDataFacts) -> Result<Vec<SampleId>> {
             "training relations differ from the relations of the data envelope",
         ));
     }
-    if data.source_ids.is_empty() || data.targets.is_empty() {
-        return Err(invalid(
-            "training needs at least one feature source and one target",
-        ));
+    if data.source_ids.is_empty() {
+        return Err(invalid("training needs at least one feature source"));
     }
     let joined = &data.joined_sources;
     let names = joined.iter().filter(|name| !name.trim().is_empty());
@@ -2018,6 +2040,24 @@ pub(super) fn two_inner_folds(data: &TrainingDataFacts) -> Result<NestedCvSpec> 
     })?)
 }
 
+/// Whether a graph has a model. Without one, its steps only prepare the rows.
+pub fn has_model(graph: &GraphSpec) -> bool {
+    graph.nodes.iter().any(|node| node.kind == NodeKind::Model)
+}
+
+/// The step that ends a recipe without a model. It gives the prepared rows.
+fn last_step(graph: &GraphSpec) -> Result<&NodeSpec> {
+    let read = graph.edges.iter().map(|edge| &edge.source.node_id);
+    let read = read.collect::<BTreeSet<_>>();
+    let mut ends = graph.nodes.iter().filter(|node| !read.contains(&node.id));
+    match (ends.next(), ends.next()) {
+        (Some(node), None) if node.kind != NodeKind::YTransform => Ok(node),
+        (Some(_), None) => Err(refuse("dsl", "y_processing", "no model follows this step, and it prepares no spectra; write a model after it")),
+        (Some(_), Some(_)) => Err(unsupported("dsl", "steps", "a recipe without a model gives one table: join its branches with `{\"merge\": \"features\"}`")),
+        (None, _) => Err(unsupported("dsl", "steps", "the recipe has no step: write a transformation or a model")),
+    }
+}
+
 /// The one model, fusion of a residual model or join of the models of the groups
 /// that ends the graph. Every node feeds a sink, so a single sink also proves that
 /// no step is left out of the predictor.
@@ -2059,6 +2099,13 @@ fn terminal_model<'a>(graph: &'a GraphSpec, path: &str) -> Result<&'a NodeSpec> 
     });
     match sinks.as_slice() {
         [node] if crate::training::is_terminal_kind(node) && !inner_residual => Ok(node),
+        _ if !has_model(graph) => Err(unsupported(
+            path,
+            "steps",
+            "several pipelines without a model have no score to choose one: run each of them, as \
+             `expand_recipe` gives them, or end the recipe with a model"
+                .to_string(),
+        )),
         _ => Err(unsupported(
             path,
             "steps",
@@ -2552,10 +2599,11 @@ fn ranking_metric(
     });
     let selection = selection.transpose()?;
     let default = selection.unwrap_or(default);
+    let criteria = recipe.refit.criteria()?;
     let Some(tuning) = &recipe.tuning else {
         return Ok(default);
     };
-    if recipe.refit.top_k() > 1 {
+    if criteria.len() > 1 || criteria.iter().any(|one| *one != RefitCriterion::best(1)) {
         let detail = "`tuning` gives one pipeline, its winner; write `refit: true`";
         return Err(refuse("refit", "top_k", detail));
     }
@@ -2585,7 +2633,7 @@ fn training_options(
         TrainingTask::Classification => "class_label",
     };
     let targets = &data.targets;
-    let refit = recipe.refit.top_k() > 0;
+    let refit = recipe.refit.refits();
     Ok(serde_json::from_value(serde_json::json!({
         "refit": refit,
         "refit_strategy": refit.then_some("refit_one"),

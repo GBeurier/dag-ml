@@ -1247,6 +1247,6 @@ fn a_run_stops_when_nothing_is_left_to_compare_or_a_refit_fails() {
     let (_, text) = stop(&[fails(1, "fold1")]);
     assert!(text.contains("no fit"), "{text}");
     let (code, text) = stop(&[fails(1, "full"), fails(2, "full")]);
-    assert_eq!(code, "runtime_validation");
+    assert_eq!(code, "operator_failure");
     assert_eq!(text, "runtime validation failed: no fit\n  at line 3");
 }

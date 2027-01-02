@@ -124,7 +124,6 @@
         },
         "target_names": {
           "type": "array",
-          "minItems": 1,
           "uniqueItems": true,
           "items": { "$ref": "#/$defs/id" }
         },
@@ -137,8 +136,15 @@
       "allOf": [
         {
           "if": { "properties": { "role": { "const": "external_test" } }, "required": ["role"] },
-          "then": { "required": ["target_content_fingerprint"] },
-          "else": { "not": { "required": ["target_content_fingerprint"] } }
+          "then": {
+            "if": { "properties": { "target_names": { "maxItems": 0 } } },
+            "then": { "not": { "required": ["target_content_fingerprint"] } },
+            "else": { "required": ["target_content_fingerprint"] }
+          },
+          "else": {
+            "properties": { "target_names": { "minItems": 1 } },
+            "not": { "required": ["target_content_fingerprint"] }
+          }
         }
       ],
       "additionalProperties": false
