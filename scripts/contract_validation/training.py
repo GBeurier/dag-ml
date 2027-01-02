@@ -1881,13 +1881,19 @@ def validate_training_outcome(value: Any, label: str) -> dict[str, Any]:
         in SELECTION_METRICS.get(selection_binding["prediction_kind"], set()),
         f"{label} selection metric is incompatible with prediction kind",
     )
+    # Folds that hold a row out several times rank by the score of each prediction.
+    folds = (plan.get("fold_set") or {}).get("folds", [])
+    held_out = [row for fold in folds for row in fold["validation_sample_ids"]]
+    ranking_fold = "cv" if len(set(held_out)) < len(held_out) else "avg"
+    if plan["graph_plan"]["graph"].get("metadata", {}).get("target_domain_policy"):
+        ranking_fold = "macro"
     average_reports: dict[str, dict[str, Any]] = {}
     for report in reports:
         if (
             report["producer_node"] == selection_binding["node_id"]
             and report["partition"] == "validation"
             and report["level"] == selection_binding["prediction_level"]
-            and report.get("fold_id") == ("macro" if plan["graph_plan"]["graph"].get("metadata", {}).get("target_domain_policy") else "avg")
+            and report.get("fold_id") == ranking_fold
         ):
             variant_id = report.get("variant_id")
             require_identifier(variant_id, f"{label} selection report variant_id")

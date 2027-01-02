@@ -298,8 +298,9 @@ pub struct RegressionTargetBlock {
 
 impl RegressionTargetBlock {
     /// Take the targets of these samples out.
-    pub(crate) fn leave_out(&mut self, samples: &BTreeMap<SampleId, String>) {
-        let kept = |unit: &PredictionUnitId| !matches!(unit, PredictionUnitId::Sample(row) if samples.contains_key(row));
+    pub(crate) fn leave_out(&mut self, gone: impl Fn(&SampleId) -> bool) {
+        let kept =
+            |unit: &PredictionUnitId| !matches!(unit, PredictionUnitId::Sample(row) if gone(row));
         let rows = self.unit_ids.iter().enumerate();
         let rows = rows.filter(|(_, unit)| kept(unit)).map(|(row, _)| row);
         self.values = self.values.at(rows);

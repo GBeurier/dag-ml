@@ -44,11 +44,11 @@ use crate::replay::{replay_request_from_outcome, TrainingReplayOutcome};
 use crate::runtime::{
     capture_scored_predictions, fold_artifact_records, fold_model_params,
     is_nested_stacking_meta_node, nested_campaigns, nested_stacking_campaign_plan,
-    nodes_kept_by_fold, plan_oof_partition_mode, select_best_variant_outcome_by_cv_for_target,
-    stack_choices, with_units, FoldModels, FoldSearches, InMemoryArtifactStore, LineageRecord,
-    NodeResult, Observer, RunContext, RuntimeControllerRegistry, RuntimeDataProvider,
-    ScopeOptimizer, SequentialScheduler, TrainingSupport, UnitMaker, VariantExecutionSpec,
-    VariantSelection, VariantSelectionOutcome, FOLD_PARAMS, SCORE_METRICS, STACK_CHOICES,
+    nodes_kept_by_fold, select_best_variant_outcome_by_cv_for_target, stack_choices, with_units,
+    FoldModels, FoldSearches, InMemoryArtifactStore, LineageRecord, NodeResult, Observer,
+    RunContext, RuntimeControllerRegistry, RuntimeDataProvider, ScopeOptimizer,
+    SequentialScheduler, TrainingSupport, UnitMaker, VariantExecutionSpec, VariantSelection,
+    VariantSelectionOutcome, FOLD_PARAMS, SCORE_METRICS, STACK_CHOICES,
 };
 use crate::runtime::{RuntimeHpoExecutionContext, RuntimeHpoProvenance, RuntimeHpoSelectionTarget};
 use crate::selection::{

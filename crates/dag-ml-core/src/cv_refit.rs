@@ -3,12 +3,12 @@ use crate::selection::{MetricObjective, SelectionMetric};
 use crate::{
     build_execution_plan, compile_operator_variant_models,
     compile_pipeline_dsl_with_generation_and_controller_registry, enumerate_operator_variants,
-    fan_out_data_aware_branches, parse_pipeline_dsl_json, plan_oof_partition_mode,
-    pruned_plan_for_operator_models, CandidateScore, ControllerRegistry, DagMlError, ExecutionPlan,
-    ExternalDataPlanEnvelope, InMemoryArtifactStore, NodeResult, OperatorVariantModel, Phase,
-    RegressionMetricKind, RegressionMetricReport, RunContext, RunId, RuntimeControllerRegistry,
-    RuntimeDataProvider, SequentialScheduler, TrainingResourceLimits, VariantId,
-    VariantSelectionOutcome, VariantValidationPredictions,
+    fan_out_data_aware_branches, parse_pipeline_dsl_json, pruned_plan_for_operator_models,
+    CandidateScore, ControllerRegistry, DagMlError, ExecutionPlan, ExternalDataPlanEnvelope,
+    InMemoryArtifactStore, NodeResult, OperatorVariantModel, Phase, RegressionMetricKind,
+    RegressionMetricReport, RunContext, RunId, RuntimeControllerRegistry, RuntimeDataProvider,
+    SequentialScheduler, TrainingResourceLimits, VariantId, VariantSelectionOutcome,
+    VariantValidationPredictions,
 };
 use std::collections::BTreeMap;
 
@@ -603,11 +603,7 @@ where
         let mut context = RunContext::new(run_id.clone(), Some(root_seed));
         context.variant_id = Some(resolved.variant_id.clone());
         let results = run_fit_cv(plan, &mut context)?;
-        context.collect_cross_fold_validation_scores_for_target(
-            plan_oof_partition_mode(plan),
-            &metric.into(),
-            None,
-        )?;
+        context.collect_cross_fold_validation_scores_for_target(plan, &metric.into(), None)?;
         return Ok(PreparedRefit {
             resolved,
             context,

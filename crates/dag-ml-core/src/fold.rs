@@ -1170,6 +1170,38 @@ impl FoldSet {
         self.folds.iter().map(|fold| fold.fold_id.clone()).collect()
     }
 
+    /// Whether several folds hold out the same row.
+    pub(crate) fn repeats_rows(&self) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut rows = self
+            .folds
+            .iter()
+            .flat_map(|fold| &fold.validation_sample_ids);
+        self.partition_mode == FoldPartitionMode::Resampled && !rows.all(|row| seen.insert(row))
+    }
+
+    /// The number of the cross-validation that each fold is a part of, from 0. A cross-validation
+    /// ends when its folds held out every row once. Folds that do not, such as those of random
+    /// splits, are all parts of one.
+    pub fn repetitions(&self) -> Vec<u32> {
+        let mut repetitions = Vec::with_capacity(self.folds.len());
+        let (mut repetition, mut covered) = (0, BTreeSet::new());
+        for fold in &self.folds {
+            repetitions.push(repetition);
+            let mut rows = fold.validation_sample_ids.iter();
+            if !rows.all(|row| covered.insert(row)) {
+                return vec![0; self.folds.len()];
+            }
+            if covered.len() == self.sample_ids.len() {
+                (repetition, covered) = (repetition + 1, BTreeSet::new());
+            }
+        }
+        match covered.is_empty() {
+            true => repetitions,
+            false => vec![0; self.folds.len()],
+        }
+    }
+
     /// Name the folds of the search in `scope`: an outer fold or the refit.
     pub(crate) fn name_inner_folds(&mut self, scope: &str) -> Result<()> {
         self.id = format!("{}:{scope}", self.id);
@@ -1354,6 +1386,48 @@ mod tests {
 
     fn gid(value: &str) -> GroupId {
         GroupId::new(value).unwrap()
+    }
+
+    #[test]
+    fn a_cross_validation_ends_when_each_row_was_held_out_once() {
+        let numbers = |partition_mode, folds: &[&[&str]]| {
+            let rows = ["a", "b", "c"].map(sid).to_vec();
+            let assignments = folds.iter().enumerate().map(|(place, held)| {
+                let held = held.iter().copied().map(sid).collect::<Vec<_>>();
+                let train = rows.iter().filter(|row| !held.contains(row)).cloned();
+                FoldAssignment {
+                    fold_id: FoldId::new(format!("fold:{place}")).unwrap(),
+                    train_sample_ids: train.collect(),
+                    validation_sample_ids: held,
+                    metadata: BTreeMap::new(),
+                }
+            });
+            let set = FoldSet {
+                id: "folds".into(),
+                folds: assignments.collect(),
+                sample_ids: rows.clone(),
+                sample_groups: BTreeMap::new(),
+                partition_mode,
+                train_exclusion: FoldTrainExclusion::Relations,
+                target_missing_sample_ids: Vec::new(),
+            };
+            (set.repeats_rows(), set.repetitions())
+        };
+        let (once, several) = (FoldPartitionMode::Partition, FoldPartitionMode::Resampled);
+        assert_eq!(numbers(once, &[&["a"], &["b", "c"]]), (false, vec![0, 0]));
+        // Two cross-validations with other folds.
+        let repeated: &[&[&str]] = &[&["a"], &["b", "c"], &["c", "a"], &["b"]];
+        assert_eq!(numbers(several, repeated), (true, vec![0, 0, 1, 1]));
+        // Random splits: the last ones leave a row out, or hold one out again too early.
+        assert_eq!(
+            numbers(several, &[&["a"], &["b", "c"], &["c"]]),
+            (true, vec![0, 0, 0])
+        );
+        assert_eq!(
+            numbers(several, &[&["a", "b"], &["b", "c"]]),
+            (true, vec![0, 0])
+        );
+        assert_eq!(numbers(several, &[&["a", "b"]]), (false, vec![0]));
     }
 
     #[test]

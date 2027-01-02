@@ -1441,8 +1441,10 @@ fn declared_folds_may_validate_a_row_several_times_or_never() {
     let scores = run.scores();
     for (ordinal, config) in sweep_configs().iter().enumerate() {
         let mut visits = BTreeMap::<SampleId, Vec<f64>>::new();
+        let mut squares = Vec::new();
         for fold in &folds {
             for (id, value) in expected_oof(config, &vec![fold.clone()]) {
+                squares.push((value - targets()[&id]).powi(2));
                 visits.entry(id).or_default().push(value);
             }
         }
@@ -1451,7 +1453,72 @@ fn declared_folds_may_validate_a_row_several_times_or_never() {
             .map(|(id, values)| (id, values.iter().sum::<f64>() / values.len() as f64))
             .collect();
         assert_same_oof(&run.oof(ordinal), &average);
-        assert_close(scores[run.variants()[ordinal].as_str()], rmse(&average));
+        // Each of the nine predictions counts once in the score.
+        let pooled = (squares.iter().sum::<f64>() / 9.0).sqrt();
+        assert_eq!(squares.len(), 9);
+        assert_close(scores[run.variants()[ordinal].as_str()], pooled);
+    }
+}
+
+/// Two halves, then two others. The mean of the two predictions of a row is best with the steep
+/// line, and the models themselves are best with the almost flat one.
+#[test]
+fn repeated_folds_choose_the_model_by_the_score_of_each_repetition() {
+    let facts = declaring(&[
+        (&[1, 3, 4, 5], &[0, 2, 6, 7]),
+        (&[0, 2, 6, 7], &[1, 3, 4, 5]),
+        (&[2, 5, 6, 7], &[0, 1, 3, 4]),
+        (&[0, 1, 3, 4], &[2, 5, 6, 7]),
+    ]);
+    let ridge = |alpha: f64| json!({"model": {"class": "toy:ridge", "params": {"feature": 0, "alpha": alpha}}});
+    let dsl = json!([{"_or_": [ridge(0.0), ridge(300.0)]}]).to_string();
+    let by = |metric: RegressionMetricKind| RefitCriterion {
+        metric: Some(Criterion::from(metric).selection().unwrap()),
+        ..RefitCriterion::best(1)
+    };
+    for (criterion, metric, cv, average) in [
+        (
+            RefitCriterion::best(1),
+            "rmse",
+            [5.826305717603457, 5.7643493562723],
+            [5.654970776655588, 5.704591893165239],
+        ),
+        (
+            by(RegressionMetricKind::Mae),
+            "mae",
+            [5.061550572519084, 4.889856970051515],
+            [4.7721755725190835, 4.829050518438612],
+        ),
+        (
+            by(RegressionMetricKind::R2),
+            "r2",
+            [-0.6749100446448325, -0.6528335218089978],
+            [-0.5450627322565824, -0.572296863821792],
+        ),
+    ] {
+        let request = declared(&dsl, &facts).unwrap();
+        let (run, _) = try_train_ranks(request, &facts, &[], None, &[criterion]).unwrap();
+        assert_eq!(run.selected_ordinal(), 1, "{metric}");
+        for (ordinal, variant) in run.variants().iter().enumerate() {
+            for (fold, expected) in [("cv", cv), ("avg", average)] {
+                let mut reports = run.outcome.score_set.reports.iter();
+                let report = reports.find(|report| {
+                    report.variant_id.as_ref() == Some(variant)
+                        && report.partition == PredictionPartition::Validation
+                        && report.fold_id.as_ref().unwrap().as_str() == fold
+                });
+                assert_close(report.unwrap().metrics[metric], expected[ordinal]);
+            }
+        }
+        // A score `cv` that the folds do not give is refused.
+        let mut other = run.outcome.clone();
+        let mut reports = other.score_set.reports.iter_mut();
+        let report = reports.find(|report| report.fold_id.as_ref().unwrap().as_str() == "cv");
+        *report.unwrap().metrics.get_mut("mse").unwrap() += 0.1;
+        other.execution_bundle.scores = Some(other.score_set.clone());
+        other.outcome_fingerprint = other.compute_fingerprint().unwrap();
+        let refused = other.validate().unwrap_err().to_string();
+        assert!(refused.contains("scores of its folds"), "{refused}");
     }
 }
 

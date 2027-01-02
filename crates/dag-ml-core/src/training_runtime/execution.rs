@@ -700,7 +700,7 @@ fn complete_rank(
             )?
         };
         ctx.collect_cross_fold_validation_scores_for_target(
-            plan_oof_partition_mode(&effective_plan),
+            &effective_plan,
             &selection_metric,
             Some(&selection_producer),
         )?;

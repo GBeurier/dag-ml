@@ -73,6 +73,7 @@ pub(crate) use crate::training::TrainingResourceLimits;
 pub(crate) use crate::Matrix;
 
 mod artifact;
+mod cv_score;
 mod data_provider_bootstrap;
 mod dataview;
 mod experimental_units;
@@ -99,6 +100,8 @@ mod task;
 mod unit_features;
 
 pub use artifact::*;
+pub use cv_score::CV_SCORE;
+pub(crate) use cv_score::*;
 pub use data_provider_bootstrap::*;
 pub use dataview::*;
 pub use experimental_units::equal_unit_weights;
@@ -379,6 +382,8 @@ pub struct RunContext {
     /// A `holdout_train` REFIT scope and a training request of one fold score
     /// that fold as the validation score; every other plan needs two folds.
     pub(crate) holdout_scoring: bool,
+    /// The cross-validation that each fold is a part of, when folds hold a row out several times.
+    pub(crate) cv_repetitions: BTreeMap<FoldId, u32>,
     /// Wall-clock controller call durations, in execution order. Never part of
     /// a fingerprint, lineage or content digest.
     pub(crate) node_timings: Vec<NodeTiming>,
@@ -672,6 +677,7 @@ impl RunContext {
             global_oof_aggregation: BTreeMap::new(),
             validation_scoring_fold_ids: None,
             holdout_scoring: false,
+            cv_repetitions: BTreeMap::new(),
             node_timings: Vec::new(),
             rows_without_prediction: BTreeMap::new(),
             unpredicted: Default::default(),
@@ -716,6 +722,7 @@ impl RunContext {
             .split_invocation
             .as_ref()
             .is_some_and(|split| split.refit_scope == crate::plan::RefitScope::HoldoutTrain);
+        self.read_repetitions(plan);
         Ok(())
     }
 
@@ -728,8 +735,8 @@ impl RunContext {
         partition_mode: FoldPartitionMode,
         selection_metric: RegressionMetricKind,
     ) -> Result<()> {
-        let criterion = selection_metric.into();
-        self.collect_cross_fold_validation_scores_for_target(partition_mode, &criterion, None)?;
+        let nodes = self.class_producers(&selection_metric.into(), None);
+        self.collect_cross_fold_validation_scores_scoped(partition_mode, &nodes)?;
         self.collect_refit_scores(selection_metric)
     }
 
@@ -744,7 +751,8 @@ impl RunContext {
     /// additively — the per-sample OOF average block + `y_true` each report was computed from to
     /// [`oof_average_blocks`](Self::oof_average_blocks) (so the host can fill the `(validation, avg)`
     /// row's per-sample y_pred). Call after FIT_CV; a no-op when nothing was scored or no producer has
-    /// more than one fold.
+    /// more than one fold. When folds hold a row out several times, the report `fold_id = "cv"` of
+    /// each producer has the score that ranks models.
     ///
     /// `partition_mode` is the campaign's [`FoldPartitionMode`]: `Partition` (KFold) requires a unique
     /// per-producer OOF set, while `Resampled` (ShuffleSplit / repeated CV) permits a sample to be
@@ -759,12 +767,19 @@ impl RunContext {
 
     pub(crate) fn collect_cross_fold_validation_scores_for_target(
         &mut self,
-        partition_mode: FoldPartitionMode,
+        plan: &ExecutionPlan,
         metric: &Criterion,
         producer: Option<&NodeId>,
     ) -> Result<()> {
+        self.read_repetitions(plan);
+        let nodes = self.class_producers(metric, producer);
+        self.collect_cross_fold_validation_scores_scoped(plan_oof_partition_mode(plan), &nodes)
+    }
+
+    /// The nodes that predict classes, when the metric scores classes.
+    fn class_producers(&self, metric: &Criterion, producer: Option<&NodeId>) -> BTreeSet<NodeId> {
         let classification = metric.native().is_some_and(|own| !own.is_regression());
-        let nodes = if classification {
+        if classification {
             match producer {
                 Some(node) => BTreeSet::from([node.clone()]),
                 None => self
@@ -776,8 +791,7 @@ impl RunContext {
             }
         } else {
             BTreeSet::new()
-        };
-        self.collect_cross_fold_validation_scores_scoped(partition_mode, &nodes)
+        }
     }
 
     fn collect_cross_fold_validation_scores_scoped(
@@ -896,6 +910,10 @@ impl RunContext {
         self.score_collector.extend(weighted_reports);
         self.oof_average_blocks.extend(outcome.oof_averages);
         self.oof_average_blocks.extend(weighted_blocks);
+        if !self.cv_repetitions.is_empty() {
+            let reports = self.cv_reports(&BTreeSet::new(), classification_producers)?;
+            self.score_collector.extend(reports);
+        }
         Ok(())
     }
 
@@ -944,7 +962,7 @@ impl RunContext {
                 failed,
             );
             for targets in &mut result.regression_targets {
-                targets.leave_out(failed);
+                targets.leave_out(|row| failed.contains_key(row));
             }
             let of_result = |node: &NodeId, partition: &PredictionPartition, fold: &Option<_>| {
                 (node, partition, fold) == (&result.node_id, &test, &result.lineage.fold_id)
@@ -2095,7 +2113,7 @@ where
         operator_variants = enumerate_operator_variants(models, root_seed)?;
         &operator_variants
     };
-    let partition_mode = plan_oof_partition_mode(plan);
+    let ranking_fold = ranking_fold(plan);
     if variants.is_empty() {
         return Err(DagMlError::RuntimeValidation(
             "cannot select a variant for a plan with no variants".to_string(),
@@ -2146,7 +2164,7 @@ where
             continue;
         };
         ctx.collect_cross_fold_validation_scores_for_target(
-            partition_mode,
+            plan,
             selection_metric,
             score_target.map(|target| target.node),
         )?;
@@ -2189,17 +2207,28 @@ where
                                 || report.grouping_key
                                     == variant_plan.campaign.aggregation_policy.grouping_key)
                     })
-                    && report.fold_id.as_ref().is_some_and(|fold| {
-                        fold.as_str()
-                            == if ctx.target_domain_policy.is_some() {
-                                "macro"
-                            } else {
-                                "avg"
-                            }
-                    })
+                    && report
+                        .fold_id
+                        .as_ref()
+                        .is_some_and(|fold| fold.as_str() == ranking_fold)
             })
             .collect::<Vec<_>>();
+        let missing = || {
+            DagMlError::OofValidation(format!(
+                "variant `{}` has no prediction to compare on the common rows",
+                variant.variant_id
+            ))
+        };
         let on_common_rows = match (score_target, avg_reports.as_slice()) {
+            (Some(target), [report])
+                if !target.uncompared.is_empty() && ranking_fold == CV_SCORE =>
+            {
+                let nodes = ctx.class_producers(selection_metric, Some(target.node));
+                let reports = ctx.cv_reports(target.uncompared, &nodes)?;
+                let mut reports = reports.into_iter();
+                let own = reports.find(|own| own.key() == report.key());
+                Some(own.ok_or_else(missing)?)
+            }
             (Some(target), [report]) if !target.uncompared.is_empty() => {
                 let mut average = ctx.oof_average_blocks.iter().filter(|average| {
                     let own = &average.predictions;
@@ -2208,12 +2237,7 @@ where
                         && own.producer_port == report.producer_port
                         && own.fold_id == report.fold_id
                 });
-                let average = average.next().ok_or_else(|| {
-                    DagMlError::OofValidation(format!(
-                        "variant `{}` has no prediction to compare on the common rows",
-                        variant.variant_id
-                    ))
-                })?;
+                let average = average.next().ok_or_else(missing)?;
                 // The other criteria of a refit read these rows too.
                 let mut asked = ctx.training_score_kinds.further.clone();
                 asked.add(selection_metric);
@@ -2321,7 +2345,33 @@ fn pooled_operator_candidate_score(
     ctx: &RunContext,
     metric: &Criterion,
 ) -> Result<CandidateScore> {
-    let averages = &ctx.oof_average_blocks;
+    let mut asked = ctx.training_score_kinds.further.clone();
+    asked.add(metric);
+    let report = if ctx.cv_repetitions.is_empty() {
+        pooled_operator_report(variant, models, &ctx.oof_average_blocks, &asked)?
+    } else {
+        let nodes = ctx.class_producers(metric, None);
+        let repetitions = ctx.scored_repetitions(&BTreeSet::new(), &nodes)?;
+        let pooled = repetitions
+            .iter()
+            .map(|one| pooled_operator_report(variant, models, &one.oof_averages, &asked));
+        let pooled = pooled.collect::<Result<Vec<_>>>()?;
+        mean_of_repetitions(&pooled.iter().map(Some).collect::<Vec<_>>())?
+    };
+    let mut candidate = report.into_candidate_score(variant.variant_id.as_str())?;
+    candidate.metadata.insert(
+        "operator_branch_count".to_string(),
+        serde_json::json!(models.len()),
+    );
+    Ok(candidate)
+}
+
+fn pooled_operator_report(
+    variant: &VariantPlan,
+    models: &[OperatorVariantModel],
+    averages: &[OofAverageBlock],
+    asked: &Scoring,
+) -> Result<RegressionMetricReport> {
     let mut unit_ids = Vec::new();
     let mut predictions = Vec::new();
     let mut targets = Vec::new();
@@ -2416,16 +2466,8 @@ fn pooled_operator_candidate_score(
         validity_masks: has_missing.then_some(masks),
         target_names: names,
     };
-    let mut asked = ctx.training_score_kinds.further.clone();
-    asked.add(metric);
     let (blocks, truth) = (&pooled_predictions, &pooled_targets);
-    let report = crate::metrics::score_aggregate_block(blocks, truth, &asked, false, None)?;
-    let mut candidate = report.into_candidate_score(variant.variant_id.as_str())?;
-    candidate.metadata.insert(
-        "operator_branch_count".to_string(),
-        serde_json::json!(models.len()),
-    );
-    Ok(candidate)
+    crate::metrics::score_aggregate_block(blocks, truth, asked, false, None)
 }
 
 /// Capture one variant's per-fold VALIDATION (OOF) predictions (paired with id-matched y_true) and

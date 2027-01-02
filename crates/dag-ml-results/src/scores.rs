@@ -5,9 +5,10 @@
 //! - Mean, weighted, min, max: of the scores of the folds. The weights are the rows of each fold.
 //! - Average, weighted average: the score of the mean prediction of the folds.
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use dag_ml_core::metrics::ScoredRows;
-use dag_ml_core::{RegressionMetricKind, Undefined};
+use dag_ml_core::{HostMetric, RegressionMetricKind, Undefined};
 
 use crate::names::ScoreName;
 use crate::read::{Cells, Missing, Of, Part, Reader, Scans, Shape, Wanted, Who};
@@ -62,16 +63,25 @@ impl RunStore {
     /// Order the store, fill `scores` with the metrics of the task, then drop what
     /// `keep_predictions` does not keep. Scores of a metric of the user that are there stay.
     pub fn seal(&mut self) {
+        self.seal_with(&[]);
+    }
+
+    /// [`seal`](Self::seal), with the scores of these metrics of the user too.
+    pub fn seal_with(&mut self, own: &[Arc<dyn HostMetric>]) {
         self.fits
             .sort_by_key(|fit| (fit.model, fit.fold.is_none(), fit.fold));
         self.evaluations
             .sort_by_key(|one| (one.model, one.output, one.partition, one.predictor));
         let mut scores = std::mem::take(&mut self.scores);
-        scores.retain(|score| matches!(score.metric, Metric::Custom(_)));
+        scores.retain(|score| match &score.metric {
+            Metric::Native(_) => false,
+            Metric::Custom(name) => own.iter().all(|metric| metric.name() != name),
+        });
         for unit in [Unit::Scan, Unit::Sample] {
             if unit == Unit::Scan || self.unit() == Unit::Sample {
                 // Without the names of the samples, each question says why it has no score.
-                if let Ok(reader) = self.reader(&self.scans(unit)) {
+                if let Ok(mut reader) = self.reader(&self.scans(unit)) {
+                    reader.own = own.to_vec();
                     seal_unit(&reader, unit, &mut scores);
                 }
             }
@@ -130,9 +140,10 @@ impl Reader<'_> {
         target: Option<u32>,
     ) -> Score {
         let question = Question::new(self.store, wanted, basis, target);
-        let stored = match self.keep {
-            Some(_) => None,
-            None => question.stored(self.store, metric),
+        // The metric that a question brings counts, and not a former one of the same name.
+        let stored = match (&self.keep, &self.own[..]) {
+            (Some(_), _) | (_, [_, ..]) => None,
+            _ => question.stored(self.store, metric),
         };
         stored.unwrap_or_else(|| question.compute(self, metric))
     }
@@ -209,7 +220,12 @@ impl Reader<'_> {
                     let of_kind = &mut made[usize::from(kind.needs_probabilities())];
                     of_kind.next().expect("one score for each question")
                 }
-                Metric::Custom(name) => Err(not_computed(name, classes.is_some())),
+                Metric::Custom(name) => match self.own.iter().find(|own| own.name() == name) {
+                    Some(own) => {
+                        decisions.score_by(own.as_ref(), target.map(|target| target as usize))
+                    }
+                    None => Err(not_computed(name, classes.is_some())),
+                },
             };
             (value, count)
         });
@@ -523,9 +539,16 @@ fn seal_unit(reader: &Reader<'_>, unit: Unit, scores: &mut Vec<Score>) {
             let metrics = RegressionMetricKind::for_task(shape.classes.is_some())
                 .filter(|kind| *kind != RegressionMetricKind::RmseScaled || width > 1 && has_scales)
                 .map(|kind| (kind, Metric::Native(kind)))
-                .filter(|(kind, metric)| all || !SORTS.contains(kind) || criteria.contains(metric));
+                .filter(|(kind, metric)| all || !SORTS.contains(kind) || criteria.contains(metric))
+                .map(|(_, metric)| metric)
+                .chain(
+                    reader
+                        .own
+                        .iter()
+                        .map(|own| Metric::Custom(own.name().into())),
+                );
             let each = (width > 1).then_some(0..width as u32);
-            let asked = metrics.flat_map(|(_, metric)| {
+            let asked = metrics.flat_map(|metric| {
                 let each = each.clone().into_iter().flatten().map(Some);
                 let targets = std::iter::once(None).chain(each);
                 targets.map(move |target| (metric.clone(), target))

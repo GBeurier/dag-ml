@@ -60,6 +60,7 @@ mod artifacts;
 mod branch_concat;
 mod branch_fusion;
 mod controller_fixtures;
+mod cv_score;
 mod data_views;
 mod host_hpo;
 mod lineage;
@@ -134,8 +135,8 @@ use self::structural_hpo::{
 };
 use self::task_contracts::fit_influence_validation_task;
 use self::variant_selection::{
-    single_fold_variant_scoring_campaign, variant_scoring_campaign, variant_scoring_controllers,
-    VariantScoringController,
+    independent_unit_plan, single_fold_variant_scoring_campaign, variant_scoring_campaign,
+    variant_scoring_controllers, VariantScoringController,
 };
 
 // The shared DAG/DMD conformance pack references these exact test paths.

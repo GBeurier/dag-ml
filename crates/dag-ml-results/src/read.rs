@@ -10,11 +10,11 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
-use dag_ml_core::{aggregate_prediction_groups, Matrix};
+use dag_ml_core::{aggregate_prediction_groups, HostMetric, Matrix};
 
 use crate::store::{
     Column, Evaluation, Fit, FitState, Interval, Kept, Labels, Partition, Places, Predicted,
-    Predictor, Probabilities, RowRole, RunStore, ScanMethod, Task, Unit,
+    Predictor, Probabilities, RowRole, RunStore, Samples, ScanMethod, Task, Unit,
 };
 
 /// Which predictions.
@@ -47,6 +47,8 @@ pub struct Joining {
     /// Leave out the scans that are far from the others of their sample at this level. Classes
     /// have no distance, so they ignore it.
     pub outlier_level: Option<f64>,
+    /// The column of the metadata that says how much each scan counts in a mean.
+    pub weights: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -54,8 +56,8 @@ pub enum JoinBy {
     /// What the run declares.
     #[default]
     Sample,
-    /// The rows with the same value in this column of the metadata.
-    Metadata(String),
+    /// The rows with the same values in these columns of the metadata.
+    Metadata(Vec<String>),
 }
 
 /// Predictions ready for a score, a table or a chart, in the order of the dataset. One line for
@@ -185,6 +187,7 @@ impl RunStore {
                 by: JoinBy::Sample,
                 method: rule.map(|rule| rule.method).unwrap_or_default(),
                 outlier_level: rule.and_then(|rule| rule.outlier_level),
+                weights: None,
             }),
         }
     }
@@ -204,6 +207,7 @@ impl RunStore {
             resampled: joined.is_some() && self.is_resampled(),
             joined,
             keep: None,
+            own: Vec::new(),
         })
     }
 
@@ -305,7 +309,8 @@ impl RunStore {
         })
     }
 
-    fn block(&self, evaluation: usize) -> Result<Arc<Predicted>, Missing> {
+    /// The predictions of an evaluation, from the file when they are there.
+    pub fn block(&self, evaluation: usize) -> Result<Arc<Predicted>, Missing> {
         match &self.evaluations[evaluation].predicted {
             Kept::Here(predicted) => Ok(predicted.clone()),
             Kept::InFile(number) => {
@@ -319,11 +324,37 @@ impl RunStore {
     }
 }
 
+impl JoinBy {
+    /// The name of the sample of each scan.
+    pub fn names<'a>(&self, samples: &'a Samples) -> Result<Cow<'a, Labels>, Missing> {
+        Ok(match self {
+            JoinBy::Sample => Cow::Borrowed(samples.sample.as_ref().ok_or_else(|| {
+                Missing::NotJoined(
+                    "the run does not say which scans are of one sample: name the column of the \
+                     metadata that does, `average_scans(by=...)`"
+                        .into(),
+                )
+            })?),
+            JoinBy::Metadata(names) => match &names[..] {
+                [name] => labels(metadata(samples, name)?),
+                _ => {
+                    let columns = names
+                        .iter()
+                        .map(|name| Ok(labels(metadata(samples, name)?)));
+                    Cow::Owned(together(&columns.collect::<Result<Vec<_>, Missing>>()?))
+                }
+            },
+        })
+    }
+}
+
 /// The samples that the scans of a dataset make. A sample is a line, in the order of its first
 /// scan.
 struct Joined {
     method: ScanMethod,
     outlier_level: Option<f64>,
+    /// How much each row of the dataset counts.
+    weights: Option<Vec<f64>>,
     /// The line of each row of the dataset.
     of_row: Vec<u32>,
     first: Vec<u32>,
@@ -337,26 +368,30 @@ struct Joined {
 impl Joined {
     fn new(store: &RunStore, joining: &Joining) -> Result<Self, Missing> {
         let samples = &store.samples;
-        let labels = match &joining.by {
-            JoinBy::Sample => Cow::Borrowed(samples.sample.as_ref().ok_or_else(|| {
-                Missing::NotJoined(
-                    "the run does not say which scans are of one sample: name the column of the \
-                     metadata that does, `average_scans(by=...)`"
-                        .into(),
-                )
-            })?),
-            JoinBy::Metadata(name) => {
-                let found = samples.metadata.iter().find(|(column, _)| column == name);
-                let (_, column) = found.ok_or_else(|| {
-                    let known = samples.metadata.iter().map(|(name, _)| name.as_str());
-                    let known = known.collect::<Vec<_>>().join("`, `");
-                    Missing::NotJoined(format!(
-                        "the metadata has no column `{name}`; its columns are `{known}`"
-                    ))
-                })?;
-                labels(column)
+        let labels = joining.by.names(samples)?;
+        let weights = joining.weights.as_ref().map(|name| {
+            let cells = match metadata(samples, name)? {
+                Column::Number(cells) => cells.to_vec(),
+                Column::Integer(cells) => {
+                    let cells = cells.iter();
+                    cells
+                        .map(|cell| cell.map_or(f64::NAN, |cell| cell as f64))
+                        .collect()
+                }
+                _ => {
+                    return Err(Missing::NotJoined(format!(
+                        "the weights `{name}` are no numbers"
+                    )))
+                }
+            };
+            match cells.iter().all(|cell| cell.is_finite() && *cell >= 0.0) {
+                true => Ok(cells),
+                false => Err(Missing::NotJoined(format!(
+                    "the weights `{name}` need a number for each scan, zero or more"
+                ))),
             }
-        };
+        });
+        let weights = weights.transpose()?;
         let mut line_of = vec![Labels::NONE; labels.values.len()];
         let mut of_row = Vec::with_capacity(labels.codes.len());
         let (mut first, mut names) = (Vec::new(), Vec::new());
@@ -380,6 +415,7 @@ impl Joined {
         let mut joined = Self {
             method: joining.method,
             outlier_level: joining.outlier_level,
+            weights,
             of_row,
             first,
             names,
@@ -439,6 +475,40 @@ impl Joined {
         self.measured = matrix(values, lines);
         self.mask = mask;
         self.disagreeing = differ.into_iter().filter(|differs| *differs).count();
+    }
+}
+
+fn metadata<'a>(samples: &'a Samples, name: &str) -> Result<&'a Column, Missing> {
+    let found = samples.metadata.iter().find(|(column, _)| column == name);
+    found.map(|(_, column)| column).ok_or_else(|| {
+        let known = samples.metadata.iter().map(|(name, _)| name.as_str());
+        let known = known.collect::<Vec<_>>().join("`, `");
+        Missing::NotJoined(format!(
+            "the metadata has no column `{name}`; its columns are `{known}`"
+        ))
+    })
+}
+
+/// Samples that several columns name together. A scan without one of them has no name.
+fn together(columns: &[Cow<'_, Labels>]) -> Labels {
+    let rows = columns.first().map_or(0, |one| one.codes.len());
+    let (mut values, mut known) = (Vec::new(), BTreeMap::new());
+    let codes = (0..rows).map(|row| {
+        let codes = columns.iter().map(|one| one.codes[row]).collect::<Vec<_>>();
+        if codes.contains(&Labels::NONE) {
+            return Labels::NONE;
+        }
+        *known.entry(codes).or_insert_with_key(|codes| {
+            let words = columns.iter().zip(codes);
+            let words = words.map(|(one, code)| one.values[*code as usize].as_str());
+            values.push(words.collect::<Vec<_>>().join(" / "));
+            values.len() as u32 - 1
+        })
+    });
+    let codes = codes.collect::<Places>();
+    Labels {
+        values: values.into(),
+        codes,
     }
 }
 
@@ -553,9 +623,16 @@ pub struct Reader<'a> {
     resampled: bool,
     /// The lines that count. All of them when absent.
     pub(crate) keep: Option<Vec<bool>>,
+    /// The metrics of the user that can be computed here.
+    pub(crate) own: Vec<Arc<dyn HostMetric>>,
 }
 
 impl Reader<'_> {
+    /// Compute the scores of this name with a metric of the user.
+    pub fn measure_with(&mut self, metric: Arc<dyn HostMetric>) {
+        self.own = vec![metric];
+    }
+
     /// Keep the lines with these names alone: scans, or samples when the scans are joined.
     pub fn keep(&mut self, names: &BTreeSet<&str>) {
         let lines = 0..self.len() as u32;
@@ -1168,6 +1245,11 @@ fn join(joined: &Joined, shape: &Shape<'_>, part: &Part) -> Result<Part, Missing
             "classes have no median: join the scans with `mean` or `vote`".into(),
         ));
     }
+    if joined.weights.is_some() && (classes || joined.method != ScanMethod::Mean) {
+        return Err(Missing::NotJoined(
+            "`weights` count in the mean of measured quantities only".into(),
+        ));
+    }
     let to = part.lines.iter().map(|row| joined.of_row[*row as usize]);
     let lines = Lines::new(joined.first.len(), to);
     let source = Source {
@@ -1185,12 +1267,18 @@ fn join(joined: &Joined, shape: &Shape<'_>, part: &Part) -> Result<Part, Missing
         });
         matrix(vote(count, width, ballots), count)
     });
-    let simple = joined.method == ScanMethod::Mean && joined.outlier_level.is_none();
+    let weights = joined.weights.as_ref().map(|weights| {
+        let rows = part.lines.iter();
+        rows.map(|row| weights[*row as usize]).collect::<Vec<_>>()
+    });
+    let simple =
+        joined.method == ScanMethod::Mean && joined.outlier_level.is_none() && weights.is_none();
     let predicted = if classes || simple {
         let vote_only = joined.method == ScanMethod::Vote;
         mean(shape, &lines, &[source], false, vote_only)
     } else {
         let method = match joined.method {
+            ScanMethod::Mean if weights.is_some() => "weighted_mean",
             ScanMethod::Mean => "mean",
             ScanMethod::Median => "median",
             ScanMethod::Vote => "vote",
@@ -1211,7 +1299,7 @@ fn join(joined: &Joined, shape: &Shape<'_>, part: &Part) -> Result<Part, Missing
                 method,
                 Some(false),
                 level,
-                None,
+                weights.as_deref(),
             );
             let reduced = reduced.map_err(|error| Missing::NotJoined(error.to_string()))?;
             for (slot, value) in reduced.predictions.iter().enumerate() {
@@ -1763,7 +1851,7 @@ mod tests {
         store.predict(model, Test, Refit, &[0, 1, 2], &[1.0, 2.0, 3.0]);
         let by = |name: &str| Wanted {
             scans: Scans::Joined(Joining {
-                by: JoinBy::Metadata(name.into()),
+                by: JoinBy::Metadata(vec![name.into()]),
                 ..Joining::default()
             }),
             ..wanted(Test, None)
@@ -1777,6 +1865,41 @@ mod tests {
         assert!(error.contains("`site`") && error.contains("`lot`"));
         let none = store.rows(&by_sample(&store, Test, None));
         assert!(matches!(none, Err(Missing::NotJoined(_))));
+    }
+
+    #[test]
+    fn several_columns_name_samples_whose_scans_have_weights() {
+        let mut store = regression(&[1.0, 3.0, 5.0]);
+        let lots = Column::Number([7.0, 7.0, 7.0].into());
+        let sites = Column::Text(Labels {
+            values: ["north".to_string(), "south".to_string()].into(),
+            codes: [0, 0, 1].into_iter().collect(),
+        });
+        let masses = Column::Integer([1, 3, 1].map(Some).into());
+        store.samples.metadata = vec![
+            ("lot".into(), lots),
+            ("site".into(), sites),
+            ("mass".into(), masses),
+        ];
+        let model = store.add_model();
+        store.predict(model, Test, Refit, &[0, 1, 2], &[1.0, 2.0, 3.0]);
+        let by = |weights: Option<&str>| Wanted {
+            scans: Scans::Joined(Joining {
+                by: JoinBy::Metadata(vec!["lot".into(), "site".into()]),
+                weights: weights.map(str::to_owned),
+                ..Joining::default()
+            }),
+            ..wanted(Test, None)
+        };
+        let rows = store.rows(&by(None)).unwrap();
+        assert_eq!(rows.names, ["7 / north", "7 / south"]);
+        assert_eq!(rows.predicted.values(), [1.5, 3.0]);
+        // (1 x 1 + 2 x 3) / 4. The weights do not change the measured value.
+        let rows = store.rows(&by(Some("mass"))).unwrap();
+        assert_eq!(rows.predicted.values(), [1.75, 3.0]);
+        assert_eq!(rows.measured.values(), [2.0, 5.0]);
+        let error = store.rows(&by(Some("site"))).unwrap_err().to_string();
+        assert!(error.contains("no numbers"), "{error}");
     }
 
     #[test]

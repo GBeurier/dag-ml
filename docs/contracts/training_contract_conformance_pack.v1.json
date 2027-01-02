@@ -311,7 +311,7 @@
     },
     {
       "path": "parity/training/oracle.py",
-      "sha256": "4c0ede1c12c93a81c44270fb04f70028ddb608d1adbe3d705cb620a5f1ce6fa2",
+      "sha256": "872b724393b0f602a579c19b6194bd444c2c5b86cb2fd24b3d1e4ea59b99cc59",
       "kind": "test_oracle"
     },
     {
@@ -389,5 +389,5 @@
     "d2_no_refit_without_refit_support",
     "d2_no_refit_missing_portable_oof_payload"
   ],
-  "pack_checksum": "945d653c2c1ac68039dd1d337705363bd9744f53540a63da721b4d39fa2af60d"
+  "pack_checksum": "6597acd98411c1831e7ba76d6f3fa797f5bd07742c16cd0587061642e5846f29"
 }

@@ -670,10 +670,76 @@ fn select_best_variant_for_target_ignores_better_sibling_port() {
     );
 }
 
+/// One model whose units count once, and its data. A row has a name, a unit and a measured value.
+pub(super) fn independent_unit_plan(
+    mut campaign: CampaignSpec,
+    rows: &[(&str, &str, f64)],
+) -> (ExecutionPlan, ExcludedRelationProvider) {
+    let node = NodeId::new("model:pls").unwrap();
+    let records = rows.iter().map(|(row, unit, _)| {
+        let mut relation = SampleRelation::new(
+            ObservationId::new(format!("obs:{row}")).unwrap(),
+            SampleId::new(*row).unwrap(),
+        );
+        let unit = json!(unit);
+        relation.metadata.insert("independent_unit_id".into(), unit);
+        relation
+    });
+    let relations = Relations::from(SampleRelationSet {
+        records: records.collect(),
+    });
+    campaign.aggregation_policy = AggregationPolicy {
+        aggregation_level: PredictionLevel::Group,
+        selection_metric_level: PredictionLevel::Group,
+        grouping_key: Some(crate::policy::AggregationGroupingKey::RelationMetadata {
+            key: "independent_unit_id".into(),
+        }),
+        method: AggregationMethod::Mean,
+        ..Default::default()
+    };
+    let mut graph = simple_graph();
+    graph.nodes.retain(|node| node.kind == NodeKind::Model);
+    graph.edges.clear();
+    graph.metadata.insert(
+        "experimental_unit".into(),
+        json!({
+            "schema_version": 1,
+            "sample_ids": rows.iter().map(|row| row.0).collect::<Vec<_>>(),
+            "independent_unit_ids": rows.iter().map(|row| row.1).collect::<Vec<_>>(),
+            "fit_influence_policy": "equal_sample_influence", "task_type": "regression",
+            "target_names": ["y"],
+            "target_values": rows.iter().map(|row| [row.2]).collect::<Vec<_>>()
+        }),
+    );
+    let mut weighted_manifests = ControllerRegistry::new();
+    for mut manifest in manifests().manifests().cloned() {
+        if manifest.operator_kind == NodeKind::Model {
+            manifest
+                .capabilities
+                .insert(ControllerCapability::SupportsSampleWeights);
+        }
+        weighted_manifests.register(manifest).unwrap();
+    }
+    let mut binding = data_binding(&node);
+    binding.relation_fingerprint =
+        Some(crate::relation::relation_set_fingerprint(&relations).unwrap());
+    campaign.data_bindings.insert(node, vec![binding]);
+    let plan = build_execution_plan(
+        "plan:group.select.port",
+        graph,
+        campaign,
+        &weighted_manifests,
+    )
+    .unwrap();
+    let provider = ExcludedRelationProvider {
+        owner: ControllerId::new("controller:data.excluded").unwrap(),
+        relations,
+    };
+    (plan, provider)
+}
+
 #[test]
 fn independent_unit_group_select_preserves_the_declared_port_and_refuses_another_port() {
-    use crate::policy::{AggregationGroupingKey, AggregationMethod};
-
     struct ExplicitPredictionPort(VariantScoringController);
     impl RuntimeController for ExplicitPredictionPort {
         fn controller_id(&self) -> &ControllerId {
@@ -691,63 +757,10 @@ fn independent_unit_group_select_preserves_the_declared_port_and_refuses_another
         }
     }
     let node = NodeId::new("model:pls").unwrap();
-    let relations = Relations::from(crate::relation::SampleRelationSet {
-        records: ["s1", "s2"]
-            .into_iter()
-            .map(|id| {
-                let mut relation = crate::relation::SampleRelation::new(
-                    crate::ids::ObservationId::new(format!("obs:{id}")).unwrap(),
-                    SampleId::new(id).unwrap(),
-                );
-                relation
-                    .metadata
-                    .insert("independent_unit_id".into(), json!(format!("unit:{id}")));
-                relation
-            })
-            .collect(),
-    });
-    let mut campaign = variant_scoring_campaign(vec![("accurate", 0.0), ("biased", 1.0)]);
-    campaign.aggregation_policy = crate::policy::AggregationPolicy {
-        aggregation_level: PredictionLevel::Group,
-        selection_metric_level: PredictionLevel::Group,
-        grouping_key: Some(AggregationGroupingKey::RelationMetadata {
-            key: "independent_unit_id".into(),
-        }),
-        method: AggregationMethod::Mean,
-        ..Default::default()
-    };
-    let mut graph = simple_graph();
-    graph.nodes.retain(|node| node.kind == NodeKind::Model);
-    graph.edges.clear();
-    graph.metadata.insert(
-        "experimental_unit".into(),
-        json!({
-            "schema_version": 1, "sample_ids": ["s1", "s2"],
-            "independent_unit_ids": ["unit:s1", "unit:s2"],
-            "fit_influence_policy": "equal_sample_influence", "task_type": "regression",
-            "target_names": ["y"], "target_values": [[1.0], [2.0]]
-        }),
+    let (plan, provider) = independent_unit_plan(
+        variant_scoring_campaign(vec![("accurate", 0.0), ("biased", 1.0)]),
+        &[("s1", "unit:s1", 1.0), ("s2", "unit:s2", 2.0)],
     );
-    let mut weighted_manifests = ControllerRegistry::new();
-    for mut manifest in manifests().manifests().cloned() {
-        if manifest.operator_kind == NodeKind::Model {
-            manifest
-                .capabilities
-                .insert(ControllerCapability::SupportsSampleWeights);
-        }
-        weighted_manifests.register(manifest).unwrap();
-    }
-    let mut binding = data_binding(&node);
-    binding.relation_fingerprint =
-        Some(crate::relation::relation_set_fingerprint(&relations).unwrap());
-    campaign.data_bindings.insert(node.clone(), vec![binding]);
-    let plan = build_execution_plan(
-        "plan:group.select.port",
-        graph,
-        campaign,
-        &weighted_manifests,
-    )
-    .unwrap();
     let mut controllers = RuntimeControllerRegistry::new();
     controllers
         .register(Box::new(MockController {
@@ -763,10 +776,6 @@ fn independent_unit_group_select_preserves_the_declared_port_and_refuses_another
             emit_targets: true,
         })))
         .unwrap();
-    let provider = ExcludedRelationProvider {
-        owner: ControllerId::new("controller:data.excluded").unwrap(),
-        relations,
-    };
     let mut run_cv = |variant_plan: &ExecutionPlan, ctx: &mut RunContext| {
         SequentialScheduler
             .execute_campaign_phase_with_data_provider(

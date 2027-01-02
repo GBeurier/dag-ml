@@ -314,6 +314,15 @@ ranking from exactly one `fold_id: "avg"` validation report per plan variant for
 the selected producer, then verifies candidate order, ranks, selected score,
 metric, objective, level and `oof` evaluation scope.
 
+When folds hold a row out several times, the ranking reads the validation report
+`fold_id: "cv"` of each variant. Each held-out prediction counts once in it.
+Repeated cross-validations have the mean of the scores of their repetitions. By
+independent unit, each fold gives one prediction for each of its units. The
+report `avg` keeps the score of the mean prediction of each row, and never ranks.
+The outcome computes `mse`, `rmse`, `mae` and `accuracy` of `cv` again from the
+reports of the folds, when every row has a measured value. The other metrics need
+each prediction, which an outcome does not store, so they are not computed again.
+
 ### Optional validity masks for sample regression
 
 `RegressionTargetBlock.validity_masks` is an optional sample-major matrix of

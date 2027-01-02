@@ -466,7 +466,7 @@ impl<'a> SourceChains<'a> {
                 let steps = first;
                 branches.push(PipelineDslBranch {
                     id: self.suffixes[source].clone(),
-                    selector: None,
+                    selector: Some(serde_json::json!({ "source": self.names[source] })),
                     metadata: BTreeMap::new(),
                     steps,
                 });

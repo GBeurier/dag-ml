@@ -32,6 +32,14 @@ pub struct RunStore {
     pub source: Option<Arc<dyn PredictionSource>>,
 }
 
+impl RunStore {
+    /// Whether these are predictions of a program outside nirs4all, which has no fitted model.
+    pub fn is_given(&self) -> bool {
+        let given = |model: &Model| model.node.is_empty();
+        self.fits.is_empty() && !self.models.is_empty() && self.models.iter().all(given)
+    }
+}
+
 /// What reads the predictions that are [`Kept::InFile`].
 pub trait PredictionSource: std::fmt::Debug + Send + Sync {
     fn read(&self, number: u32) -> Result<Predicted, String>;

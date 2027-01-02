@@ -241,7 +241,7 @@ pub fn evaluate_host_hpo_worker_task(
         Phase::FitCv,
     )?;
     context.collect_cross_fold_validation_scores_for_target(
-        plan_oof_partition_mode(&task.candidate_plan),
+        &task.candidate_plan,
         &metric,
         Some(&request.target_node),
     )?;

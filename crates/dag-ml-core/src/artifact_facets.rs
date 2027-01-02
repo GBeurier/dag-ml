@@ -1724,19 +1724,6 @@ fn training_proofs(
     })
 }
 
-impl TrainingOutcome {
-    /// Export the package and retain both validation proofs for a writer in this process.
-    pub fn into_predictor_proofs(
-        self,
-        package_id: String,
-        mode: crate::FittedArtifactMode,
-        load: ArtifactLoadMode,
-    ) -> crate::Result<(ValidatedOwnerArtifact, ValidatedOwnerArtifact)> {
-        let package = self.to_portable_predictor_package(package_id, mode, load)?;
-        training_proofs(self, package)
-    }
-}
-
 /// Read the signed parts of a structured run record once and retain their owner proofs.
 pub fn training_proofs_from_record(
     outcome: &serde_json::Value,

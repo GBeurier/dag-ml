@@ -339,7 +339,7 @@ impl SequentialScheduler {
                     )?;
                 }
                 context.collect_cross_fold_validation_scores_for_target(
-                    plan_oof_partition_mode(plan),
+                    plan,
                     &metric,
                     Some(&request.target_node),
                 )?;
@@ -863,7 +863,7 @@ impl SequentialScheduler {
                                 self.execute_validated_campaign_phase(&candidate_plan,
                                     &controllers, provider.as_ref(), &mut context, Phase::FitCv)?;
                             }
-                            context.collect_cross_fold_validation_scores_for_target(plan_oof_partition_mode(plan), metric, Some(&request.target_node))?;
+                            context.collect_cross_fold_validation_scores_for_target(plan, metric, Some(&request.target_node))?;
                             let scores = context.build_score_set(plan.id.clone(), None)
                                 .ok_or_else(|| DagMlError::RuntimeValidation(
                                     "host HPO lost native score evidence".into()))?;

@@ -755,7 +755,7 @@ impl SequentialScheduler {
                 continue;
             }
             if let Err(error) = candidate_ctx.collect_cross_fold_validation_scores_for_target(
-                plan_oof_partition_mode(&candidate_plan),
+                &candidate_plan,
                 &hpo.selection.metric.into(),
                 Some(&hpo.selection.producer_node),
             ) {

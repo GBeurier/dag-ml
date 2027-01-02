@@ -534,8 +534,47 @@ impl TrainingOutcome {
         let union = crate::training::training_operator_union_plan(&self.effective_plan)?;
         let plan = union.as_ref().map_or(&self.effective_plan, |(plan, _)| plan);
         let score_kinds = self.validation_score_kinds(&plan.graph_plan.graph)?;
-        self.validate_oof_averages(&score_kinds, &self.score_set.validated_reports()?)?;
+        let reports = self.score_set.validated_reports()?;
+        self.validate_oof_averages(&score_kinds, &reports)?;
+        self.validate_cv_scores(&reports)?;
         self.validate_ensemble_averages(&score_kinds)
+    }
+
+    /// Compute again, from the scores of the folds, the scores of folds that hold rows out several
+    /// times. The averages of an outcome have one prediction for each row, and not each of them.
+    fn validate_cv_scores(
+        &self,
+        reports: &BTreeMap<crate::metrics::ScoreReportKey, &RegressionMetricReport>,
+    ) -> Result<()> {
+        let Some(folds) = self.effective_plan.fold_set.as_deref() else {
+            return Ok(());
+        };
+        let mut averages = BTreeMap::from([(&self.selected_variant_id, &self.oof_averages)]);
+        for other in &self.variant_oof_averages {
+            averages.insert(&other.variant_id, &other.oof_averages);
+        }
+        for (key, report) in reports {
+            if key.partition != PredictionPartition::Validation
+                || key.fold_id.as_ref().map(FoldId::as_str) != Some(crate::runtime::CV_SCORE)
+            {
+                continue;
+            }
+            let own = key.variant_id.as_ref().and_then(|id| averages.get(id));
+            let own = own.into_iter().copied().flatten().filter(|average| {
+                average.predictions.producer_node == key.producer_node
+                    && average.predictions.producer_port == key.producer_port
+            });
+            let own = own.map(|average| average.y_true.has_missing_values());
+            // The report of a fold does not say how many of its rows have a measured value: the
+            // measured values of the averages say that none is missing.
+            let measured = own.reduce(|one, other| one || other) == Some(false);
+            if measured && !crate::runtime::follows_from_folds(report, folds, reports) {
+                return contract_error(
+                    "training outcome cross-validation score disagrees with the scores of its folds",
+                );
+            }
+        }
+        Ok(())
     }
 
     fn validate_structure(&self) -> Result<()> {
@@ -1052,6 +1091,7 @@ impl TrainingOutcome {
         }
         let scoring_plan = operator_union
             .map_or(&self.effective_plan, |(union, _)| union);
+        let ranking_fold = crate::runtime::ranking_fold(&self.effective_plan);
         let mut reports_by_variant = BTreeMap::<VariantId, _>::new();
         for report in self.score_set.reports.iter().filter(|report| {
             let output = if source_producers.is_empty() {
@@ -1078,20 +1118,7 @@ impl TrainingOutcome {
                 && (report.level != PredictionLevel::Group
                     || report.grouping_key
                         == self.effective_plan.campaign.aggregation_policy.grouping_key)
-                && report.fold_id.as_ref().is_some_and(|fold| {
-                    fold.as_str()
-                        == if self
-                            .effective_plan
-                            .graph_plan
-                            .graph
-                            .metadata
-                            .contains_key(crate::target_domain::TARGET_DOMAIN_POLICY_KEY)
-                        {
-                            "macro"
-                        } else {
-                            "avg"
-                        }
-                })
+                && report.fold_id.as_ref().is_some_and(|fold| fold.as_str() == ranking_fold)
         }) {
             let variant_id = report.variant_id.clone().ok_or_else(|| {
                 DagMlError::CampaignValidation(
@@ -1185,9 +1212,9 @@ impl TrainingOutcome {
     }
 
     /// The score that ranks a variant when the comparison leaves the rows `left` out. A score by
-    /// independent unit needs the relations of the data, `rmse_scaled` needs the scales and a
-    /// metric of the host needs the host. An outcome holds none of them: the score is the one of
-    /// the decision.
+    /// independent unit needs the relations of the data, `rmse_scaled` needs the scales, a metric
+    /// of the host needs the host, and folds that hold a row out several times need each of its
+    /// predictions. An outcome holds none of them: the score is the one of the decision.
     fn compared_report(
         decision: &SelectionDecision,
         mut report: RegressionMetricReport,
@@ -1198,7 +1225,9 @@ impl TrainingOutcome {
     ) -> Result<RegressionMetricReport> {
         let metric = RegressionMetricKind::from_name(&decision.metric_name);
         let metric = metric.filter(|metric| *metric != RegressionMetricKind::RmseScaled);
-        let Some(metric) = metric.filter(|_| report.level == PredictionLevel::Sample) else {
+        let averaged = report.level == PredictionLevel::Sample
+            && report.fold_id.as_ref().is_some_and(|fold| fold.as_str() == "avg");
+        let Some(metric) = metric.filter(|_| averaged) else {
             if let Some(value) = score {
                 report.undefined_metrics.remove(&decision.metric_name);
                 report.metrics.insert(decision.metric_name.clone(), value);

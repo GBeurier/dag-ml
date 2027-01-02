@@ -85,10 +85,9 @@ impl RunContext {
                     .port
                     .is_none_or(|port| report.producer_port.as_deref() == Some(port))
                 && report.level == target.level
-                && report
-                    .fold_id
-                    .as_ref()
-                    .is_some_and(|fold| !matches!(fold.as_str(), "avg" | "w_avg" | "macro"))
+                && report.fold_id.as_ref().is_some_and(|fold| {
+                    !matches!(fold.as_str(), "avg" | "w_avg" | "macro" | CV_SCORE)
+                })
         });
         let scores = reports.map(|report| report.metrics.get(metric).copied());
         let scores = scores.collect::<Option<Vec<_>>>()?;
@@ -565,28 +564,30 @@ pub(crate) fn apply_global_oof_aggregation(
             &spec.relations,
             &spec.policy,
         )?;
-        let report = if let Some(key) = &spec.policy.grouping_key {
-            crate::metrics::score_independent_unit_block(
-                &scored.predictions,
-                &scored.y_true,
-                &unit_scoring(spec),
-                key,
-            )?
-        } else {
-            crate::metrics::score_aggregate_block(
-                &scored.predictions,
-                &scored.y_true,
-                &spec.further.after(SCORE_METRICS),
-                false,
-                None,
-            )?
-        };
+        let report = score_units(spec, &scored)?;
         outcome.reports.push(report);
         if spec.policy.grouping_key.is_none() {
             outcome.oof_averages.push(scored);
         }
     }
     Ok(outcome)
+}
+
+/// The score of independent units, or of the groups or targets of a policy.
+pub(crate) fn score_units(
+    spec: &GlobalOofAggregationSpec,
+    units: &OofAverageBlock,
+) -> Result<RegressionMetricReport> {
+    let (predicted, truth) = (&units.predictions, &units.y_true);
+    match &spec.policy.grouping_key {
+        Some(key) => {
+            crate::metrics::score_independent_unit_block(predicted, truth, &unit_scoring(spec), key)
+        }
+        None => {
+            let scoring = spec.further.after(SCORE_METRICS);
+            crate::metrics::score_aggregate_block(predicted, truth, &scoring, false, None)
+        }
+    }
 }
 
 /// The score of the rows of `average` that are not in `left`, by independent unit when `units`
@@ -846,24 +847,33 @@ pub(crate) fn has_failed_test_row(
     block.partition == PredictionPartition::Test && rows.any(|row| failed.contains_key(row))
 }
 
+/// Take rows out of a block. Whether others stay.
+pub(crate) fn keep_rows(
+    rows: &mut Vec<SampleId>,
+    values: &mut Matrix,
+    gone: impl Fn(&SampleId) -> bool,
+) -> bool {
+    let kept = rows.iter().enumerate();
+    let kept = kept.filter(|(_, row)| !gone(row));
+    *values = values.at(kept.map(|(row, _)| row));
+    rows.retain(|row| !gone(row));
+    !rows.is_empty()
+}
+
 /// Take these rows out of the test predictions.
 pub(crate) fn leave_rows_out(
     predictions: &mut Vec<PredictionBlock>,
     probabilities: &mut Vec<ClassificationProbabilityBlock>,
     failed: &BTreeMap<SampleId, String>,
 ) {
-    let keep = |rows: &mut Vec<SampleId>, values: &mut Matrix| {
-        let kept = rows.iter().enumerate();
-        let kept = kept.filter(|(_, row)| !failed.contains_key(*row));
-        *values = values.at(kept.map(|(row, _)| row));
-        rows.retain(|row| !failed.contains_key(row));
-        !rows.is_empty()
-    };
+    let gone = |row: &SampleId| failed.contains_key(row);
     let test = PredictionPartition::Test;
-    predictions
-        .retain_mut(|one| one.partition != test || keep(&mut one.sample_ids, &mut one.values));
-    probabilities
-        .retain_mut(|one| one.partition != test || keep(&mut one.sample_ids, &mut one.values));
+    predictions.retain_mut(|one| {
+        one.partition != test || keep_rows(&mut one.sample_ids, &mut one.values, gone)
+    });
+    probabilities.retain_mut(|one| {
+        one.partition != test || keep_rows(&mut one.sample_ids, &mut one.values, gone)
+    });
 }
 
 /// Score a result's prediction blocks against the host-supplied `regression_targets` and push the
@@ -1645,48 +1655,56 @@ pub(crate) fn apply_independent_unit_scope_reports(
         let Some(spec) = specs.get(&block.producer_node) else {
             continue;
         };
-        let Some(key) = &spec.policy.grouping_key else {
+        if spec.policy.grouping_key.is_none() {
             continue;
-        };
-        if matches!(
-            block.producer_port.as_deref(),
-            Some("proba" | "probabilities")
-        ) {
-            continue;
-        }
-        validate_independent_class_predictions(spec, &block.values)?;
-        let records = targets
-            .iter()
-            .filter(|record| {
-                record.producer_node == block.producer_node
-                    && record.partition == block.partition
-                    && record.fold_id == block.fold_id
-                    && (record.producer_port.is_none()
-                        || record.producer_port == block.producer_port)
-            })
-            .collect::<Vec<_>>();
-        let Some(record) = records.first() else {
-            continue;
-        }; // target-free PREDICT is never scored
-        if records.iter().any(|other| other.block != record.block) {
-            return Err(DagMlError::OofValidation(
-                "ambiguous independent-unit target provenance".into(),
-            ));
         }
         // `grouping_key` validates only with Group aggregation, so the shared
         // helper reduces at exactly the Group level used here before.
-        let scored =
-            aggregate_scored_sample_block(block, &record.block, &spec.relations, &spec.policy)?;
-        let mut report = crate::metrics::score_independent_unit_block(
-            &scored.predictions,
-            &scored.y_true,
-            &unit_scoring(spec),
-            key,
-        )?;
+        let Some((units, record)) = units_of_block(spec, block, targets)? else {
+            continue;
+        };
+        let mut report = score_units(spec, &units)?;
         report.variant_id = record.variant_id.clone();
         outcome.reports.push(report);
     }
     Ok(outcome)
+}
+
+/// One prediction and one measured value for each unit of a block, with the record of its
+/// targets. None for a block that is not scored by unit or has no target.
+pub(crate) fn units_of_block<'a>(
+    spec: &GlobalOofAggregationSpec,
+    block: &PredictionBlock,
+    targets: &'a [RegressionTargetRecord],
+) -> Result<Option<(OofAverageBlock, &'a RegressionTargetRecord)>> {
+    if spec.policy.grouping_key.is_some()
+        && matches!(
+            block.producer_port.as_deref(),
+            Some("proba" | "probabilities")
+        )
+    {
+        return Ok(None);
+    }
+    validate_independent_class_predictions(spec, &block.values)?;
+    let records = targets
+        .iter()
+        .filter(|record| {
+            record.producer_node == block.producer_node
+                && record.partition == block.partition
+                && record.fold_id == block.fold_id
+                && (record.producer_port.is_none() || record.producer_port == block.producer_port)
+        })
+        .collect::<Vec<_>>();
+    let Some(record) = records.first() else {
+        return Ok(None);
+    }; // target-free PREDICT is never scored
+    if records.iter().any(|other| other.block != record.block) {
+        return Err(DagMlError::OofValidation(
+            "ambiguous independent-unit target provenance".into(),
+        ));
+    }
+    let units = aggregate_scored_sample_block(block, &record.block, &spec.relations, &spec.policy)?;
+    Ok(Some((units, record)))
 }
 
 #[cfg(test)]

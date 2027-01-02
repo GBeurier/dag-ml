@@ -42,6 +42,11 @@
   `{"metric": {"class": "python:lab.cost", "name": "cost", "params": {}}, "direction": "minimize"}`, and
   `DslTrainingRecipe::host_metrics` lists them.
 - The test rows without a measured value have the weighted mean of the folds too.
+- Repeated folds can choose another model. With a repeated cross-validation, random splits or folds of the user that hold
+  a row out several times, each held-out prediction counts once in the score that ranks the variants, the refits and the
+  trials, and repetitions have the mean of their scores. It is the validation report `cv`, and the score that the results
+  show. The score of the mean prediction of each row is still in the report `avg`, and no longer chooses. Folds that hold
+  each row out once give the same scores as before.
 
 ### Removed
 

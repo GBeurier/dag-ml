@@ -6,6 +6,7 @@ fn host_hpo_score(
 ) -> Result<(f64, BTreeMap<String, f64>, crate::selection::CandidateScore)> {
     let target_node = request.target_for_plan(plan)?;
     let folds = plan.fold_set.as_ref().expect("validated host HPO FoldSet");
+    let ranking_fold = ranking_fold(plan);
     let reports = scores
         .reports
         .iter()
@@ -17,7 +18,7 @@ fn host_hpo_score(
                     if request.fold_score_reduction.is_some() {
                         folds.folds.iter().any(|item| &item.fold_id == fold)
                     } else {
-                        fold.as_str() == "avg"
+                        fold.as_str() == ranking_fold
                             || (folds.folds.len() == 1 && fold == &folds.folds[0].fold_id)
                     }
                 })
