@@ -82,7 +82,9 @@ mod written_steps;
 // `PipelineDsl*` types, the `compile_*`/`parse_*`/`lower_*`/`resolve_*` entry
 // points, `fan_out_data_aware_branches`, and the schema/metadata constants) and
 // are re-exported publicly so `pub use dsl::*` in `lib.rs` resolves identically.
-pub use chart_steps::{DslChartPlace, DslChartRenderer, DslChartStep};
+pub use chart_steps::{
+    DslChartColor, DslChartOptions, DslChartPlace, DslChartRenderer, DslChartRows, DslChartStep,
+};
 pub use compat_augmentation::*;
 pub use compat_branch::{ROW_MARK_FLAGGED, ROW_MARK_KEPT};
 pub use compat_exclude::*;

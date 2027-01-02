@@ -14,6 +14,7 @@
   fit that fails leaves the cross-validation and the other final models.
 - A recipe without a model compiles without targets: its last transformation is the output.
 - A model can follow the mean of the branches, and learns from this mean.
+- The steps `exclusion_chart` (`color_by`, `n_components`, `partition`, `title`, `show_legend`), `augment_chart` and `augment_details_chart` (`max_samples`, `alpha_original`, `alpha_augmented`) take options. `DslChartStep` has them in `options`.
 
 ### Removed
 

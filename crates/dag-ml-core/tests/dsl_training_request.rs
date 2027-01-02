@@ -687,7 +687,7 @@ impl RuntimeController for Operator {
             },
             fold_id: task.fold_id.clone(),
             sample_ids: predicted_ids.clone(),
-            values,
+            values: values.into(),
             target_names: vec!["protein".into()],
         });
         if task.phase == Phase::FitCv {
@@ -1479,6 +1479,26 @@ fn the_charts_of_a_recipe_leave_its_training() {
             json!([{"fold_chart": {"include_excluded": true}}]),
             "no option",
         ),
+        (
+            json!([{"exclude": "toy:tall"}, {"exclusion_chart": {"color_by": "site"}}]),
+            "`color_by` takes `status`, `y` or `reason`",
+        ),
+        (
+            json!([{"exclude": "toy:tall"}, {"exclusion_chart": {"partition": "test"}}]),
+            "`partition` takes `train` or `all`",
+        ),
+        (
+            json!([{"exclude": "toy:tall"}, {"exclusion_chart": {"max_samples": 5}}]),
+            "no option `max_samples`",
+        ),
+        (
+            json!([{"augment_chart": {"max_samples": 0}}]),
+            "`max_samples` takes a whole number from 1",
+        ),
+        (
+            json!([{"augment_chart": {"alpha_original": 2}}]),
+            "`alpha_original` takes a number from 0 to 1",
+        ),
         (json!(["exclusion_chart"]), "there is none before it"),
         (
             json!([{"branch": {"a": ["toy:scale", "chart_2d"], "b": ["toy:scale"]}}]),
@@ -1513,6 +1533,28 @@ fn the_charts_of_a_recipe_leave_its_training() {
         json!([{"exclude": "toy:tall"}, "toy:scale", {"y_chart": {"highlight_excluded": true}}]);
     let charts = recipe(&after.to_string(), r#""seed":null"#).charts();
     assert!(charts.unwrap()[0].highlight_excluded);
+}
+
+#[test]
+fn a_chart_keeps_the_options_of_its_step() {
+    let steps = json!([
+        {"exclude": "toy:tall"},
+        {"exclusion_chart": {"color_by": "y", "n_components": 3, "partition": "all", "title": "Out", "show_legend": false}},
+        {"augment_details_chart": {"max_samples": 10, "alpha_original": 1, "alpha_augmented": 0.4}},
+        "augment_chart"
+    ]);
+    let charts = recipe(&steps.to_string(), r#""seed":null"#)
+        .charts()
+        .unwrap();
+    let options = charts.iter().map(|chart| json!(chart.options));
+    assert_eq!(
+        options.collect::<Vec<_>>(),
+        [
+            steps[1]["exclusion_chart"].clone(),
+            json!({"max_samples": 10, "alpha_original": 1.0, "alpha_augmented": 0.4}),
+            json!({}),
+        ]
+    );
 }
 
 /// The nodes that each chart shows, for each pipeline, with the short names of a sweep.

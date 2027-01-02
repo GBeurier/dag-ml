@@ -23,10 +23,10 @@ pub(super) const CHARTS: [(&str, &str); 17] = [
     ("spectral_distribution", "spectral_distribution"),
     ("spectra_dist", "spectral_distribution"),
     ("spectra_envelope", "spectral_distribution"),
-    ("augment_chart", "augment_chart"),
-    ("augmentation_chart", "augment_chart"),
-    ("augment_details_chart", "augment_details_chart"),
-    ("augmentation_details_chart", "augment_details_chart"),
+    ("augment_chart", AUGMENTATION),
+    ("augmentation_chart", AUGMENTATION),
+    ("augment_details_chart", AUGMENTATION_DETAILS),
+    ("augmentation_details_chart", AUGMENTATION_DETAILS),
     ("exclusion_chart", EXCLUSION),
     ("chart_exclusion", EXCLUSION),
 ];
@@ -34,6 +34,8 @@ const SPECTRA: &str = "spectra";
 const FOLDS: &str = "folds";
 const TARGETS: &str = "targets";
 const EXCLUSION: &str = "exclusion_chart";
+const AUGMENTATION: &str = "augment_chart";
+const AUGMENTATION_DETAILS: &str = "augment_details_chart";
 /// `fold_<column>`: the folds, with the colours of a metadata column.
 const BY_COLUMN: &str = "fold_";
 /// The options of a chart: whether it shows the rows that `exclude` removed, and in a colour of
@@ -75,8 +77,115 @@ impl DslChartRenderer {
     }
 }
 
+/// What gives the points of `exclusion_chart` their colours.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DslChartColor {
+    /// Whether the row was removed.
+    Status,
+    /// The target.
+    Y,
+    /// The filter that removed the row.
+    Reason,
+}
+
+/// The rows that `exclusion_chart` shows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DslChartRows {
+    Train,
+    /// The test rows too.
+    All,
+}
+
+/// The options of `exclusion_chart`, then those of the charts of the copies. The host chooses a
+/// value for each one that the recipe does not give.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct DslChartOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_by: Option<DslChartColor>,
+    /// 2 or 3 principal components.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub n_components: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub partition: Option<DslChartRows>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_legend: Option<bool>,
+    /// The largest number of originals, and of copies, in one panel.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_samples: Option<usize>,
+    /// The opacity of the lines, from 0 to 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alpha_original: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alpha_augmented: Option<f64>,
+}
+
+/// A value of the recipe, when it has this type and `fits`.
+fn given<T: serde::de::DeserializeOwned>(
+    value: &serde_json::Value,
+    fits: impl Fn(&T) -> bool,
+) -> Option<T> {
+    T::deserialize(value).ok().filter(fits)
+}
+
+impl DslChartOptions {
+    /// Read the option `name` of `chart`, or give the values that it takes. `None`: the chart
+    /// has no such option.
+    fn read(
+        &mut self,
+        chart: &str,
+        name: &str,
+        value: &serde_json::Value,
+    ) -> Option<std::result::Result<(), &'static str>> {
+        let copies = [AUGMENTATION, AUGMENTATION_DETAILS].contains(&chart);
+        let share = |share: &f64| (0.0..=1.0).contains(share);
+        let (known, takes) = match name {
+            "color_by" if chart == EXCLUSION => {
+                self.color_by = given(value, |_| true);
+                (self.color_by.is_some(), "`status`, `y` or `reason`")
+            }
+            "n_components" if chart == EXCLUSION => {
+                self.n_components = given(value, |count| [2, 3].contains(count));
+                (self.n_components.is_some(), "2 or 3")
+            }
+            "partition" if chart == EXCLUSION => {
+                self.partition = given(value, |_| true);
+                (
+                    self.partition.is_some(),
+                    "`train` or `all` (with the test rows)",
+                )
+            }
+            "title" if chart == EXCLUSION => {
+                self.title = given(value, |_| true);
+                (self.title.is_some(), "a text")
+            }
+            "show_legend" if chart == EXCLUSION => {
+                self.show_legend = given(value, |_| true);
+                (self.show_legend.is_some(), "true or false")
+            }
+            "max_samples" if copies => {
+                self.max_samples = given(value, |count| *count > 0);
+                (self.max_samples.is_some(), "a whole number from 1")
+            }
+            "alpha_original" if copies => {
+                self.alpha_original = given(value, share);
+                (self.alpha_original.is_some(), "a number from 0 to 1")
+            }
+            "alpha_augmented" if copies => {
+                self.alpha_augmented = given(value, share);
+                (self.alpha_augmented.is_some(), "a number from 0 to 1")
+            }
+            _ => return None,
+        };
+        Some(known.then_some(()).ok_or(takes))
+    }
+}
+
 /// What one chart step draws.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct DslChartStep {
     /// The word of the recipe.
     pub keyword: String,
@@ -93,6 +202,8 @@ pub struct DslChartStep {
     /// Gives these rows a colour of their own.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub highlight_excluded: bool,
+    #[serde(flatten)]
+    pub options: DslChartOptions,
     /// The number of steps before it that are no chart.
     #[serde(skip)]
     pub before: usize,
@@ -182,6 +293,7 @@ impl DslTrainingRecipe {
                 _ => &[],
             };
             let mut renderer = None;
+            let mut own = DslChartOptions::default();
             let mut asked = [false; 2];
             for (name, value) in options.as_object().into_iter().flatten() {
                 if name == "renderer" {
@@ -189,6 +301,12 @@ impl DslTrainingRecipe {
                         DslChartRenderer::deserialize(value)
                             .map_err(|_| refuse("give `renderer` the name of a host operator"))?,
                     );
+                    continue;
+                }
+                if let Some(read) = own.read(chart, name, value) {
+                    read.map_err(|takes| {
+                        refuse(&format!("`{name}` takes {takes}, and not {value}"))
+                    })?;
                     continue;
                 }
                 let place = allowed.iter().position(|option| option == name);
@@ -219,6 +337,7 @@ impl DslTrainingRecipe {
                 column: column.map(String::from),
                 include_excluded,
                 highlight_excluded,
+                options: own,
                 before: before.len(),
             });
         }
