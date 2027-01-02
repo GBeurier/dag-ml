@@ -270,6 +270,27 @@ pub(crate) fn nodes_with_fold_models(
     }
 }
 
+/// Whether an answer needs the names of the folds: it reads their models, or a stack ranks or weighs
+/// its models by the scores of these folds alone.
+pub(crate) fn names_folds(plan: &ExecutionPlan, bundle: Option<&ExecutionBundle>) -> Result<bool> {
+    let kept = match bundle {
+        Some(bundle) => nodes_with_fold_models(plan, bundle)?,
+        None => nodes_kept_by_fold(plan)?,
+    };
+    if !kept.is_empty() {
+        return Ok(true);
+    }
+    for node in &plan.graph_plan.graph.nodes {
+        let selectors = node.metadata.get("selectors");
+        let selectors = selectors.map(Vec::<crate::dsl::PipelineDslMergeSelector>::deserialize);
+        let selectors = selectors.transpose()?.unwrap_or_default();
+        if selectors.iter().any(|selector| selector.reads_scores()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The key, in the metadata of a bundle, of the parameters of the fold models that differ from
 /// those of the final models: each search, and `refit_params`, give a fold its own.
 pub(crate) const FOLD_PARAMS: &str = "fold_model_params";
@@ -397,6 +418,13 @@ pub(crate) fn choose_stacked_models(
         folds.as_ref(),
         variant,
     )?;
+    // The report has the scores of the inner folds too, which are of other fits.
+    if scope.phase == Phase::Predict && selection.reads_scores && folds.is_none() {
+        return Err(DagMlError::RuntimeValidation(format!(
+            "`{}` chose its models by the scores of the folds, and the predictor does not name them",
+            node.node_id
+        )));
+    }
     if let (true, true, Some(folds)) = (scope.phase.is_training(), selection.reads_scores, folds) {
         let fit = (
             scope.variant_id.clone(),

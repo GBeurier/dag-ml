@@ -7,7 +7,8 @@
 
 use super::declared_validation::folds_under_a_splitter;
 use super::finetune::{admit_searches, attach, refuse_unsearchable_folds, search_of};
-use super::group_choices::{choose_in_each_group, many_variants, GeneratedBranches};
+use super::group_choices::{groups_that_choose, many_variants, GeneratedBranches, GroupNames};
+use super::host_changes::HostSteps;
 use super::shared_steps::SHARED_STEP;
 use super::source_chains::{own_source, SourceChains};
 use super::source_presence::{mark_models_of_sources, sign_presence};
@@ -57,6 +58,11 @@ pub const DSL_TRAINING_RECIPE_SCHEMA: &str = "dag-ml.pipeline-dsl.v1";
 /// Campaign metadata key holding the expansion record and the choices of every
 /// survivor. Survivor `i` is variant `i` of the training plan.
 pub const DSL_SURVIVORS_METADATA_KEY: &str = "dsl_survivors";
+/// In this record, the names of the groups whose choices are combined: the recipe gives the same
+/// pipelines with them alone.
+pub(super) const GROUP_NAMES: &str = "groups";
+/// In this record, the [`HostSteps`] of the recipe.
+pub(super) const HOST_STEPS: &str = "host_steps";
 /// Campaign metadata key holding the recipe itself, as
 /// [`DslTrainingRecipe::signed_value`] writes it.
 pub const DSL_TRAINING_RECIPE_METADATA_KEY: &str = "dsl_training_recipe";
@@ -97,6 +103,9 @@ pub struct DslTrainingRecipe {
     /// steps keep their places. They are no part of the recipe, and change no request.
     #[serde(skip)]
     pub charts: Vec<DslChartStep>,
+    /// What [`Self::with_transfer_steps`] replaced. The request records it.
+    #[serde(skip)]
+    pub(super) transfer: Option<HostSteps>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -294,7 +303,7 @@ impl DslTrainingRecipe {
     }
 
     /// The pipelines of the recipe, and whether one of its generators draws without a seed.
-    fn template(&self) -> Result<(OrderedTemplate, bool)> {
+    pub(super) fn template(&self) -> Result<(OrderedTemplate, bool)> {
         let mut template = self.dsl.clone();
         let mut branches = GeneratedBranches::new(&self.generation);
         branches.write(&mut template)?;
@@ -658,6 +667,8 @@ struct LoweredRecipe {
     page: TemplatePage,
     /// The choices of each pipeline.
     choices: Vec<serde_json::Value>,
+    /// The groups that choose for themselves.
+    groups: Option<GroupNames>,
     notices: Vec<String>,
     /// The pipelines are the choices of one generator.
     sweep: bool,
@@ -715,7 +726,7 @@ pub fn compile_training_request_with_places(
         ));
     }
     let written = recipe;
-    let left = written.clone().without_steps(&data.applied_steps)?;
+    let (left, host_steps) = written.clone().without_steps(&data.applied_steps)?;
     let mut recipe = left.with_searched_steps()?;
     if let Some(tuning) = &recipe.tuning {
         tuning.admit()?;
@@ -732,6 +743,7 @@ pub fn compile_training_request_with_places(
         places,
         page,
         choices,
+        groups,
         mut notices,
         sweep,
     } = lower_recipe(&mut recipe, &registry, data, admit)?;
@@ -893,6 +905,12 @@ pub fn compile_training_request_with_places(
         "total_count": count,
         "choices": choices,
     });
+    if !host_steps.is_empty() {
+        survivors[HOST_STEPS] = serde_json::to_value(host_steps)?;
+    }
+    if let Some(groups) = groups {
+        survivors[GROUP_NAMES] = serde_json::to_value(groups)?;
+    }
     let mut warnings = unmatched_constraint_members(&recipe.dsl);
     warnings.extend(recipe.tuning.iter().flat_map(|one| one.interval_warnings()));
     warnings.extend(notices);
@@ -972,7 +990,7 @@ fn lower_recipe(
     data: &TrainingDataFacts,
     admit: &mut AdmitOperator<'_>,
 ) -> Result<LoweredRecipe> {
-    let in_groups = choose_in_each_group(&mut recipe.dsl, data, "dsl")?;
+    let groups = groups_that_choose(&mut recipe.dsl, data)?;
     let recipe = &*recipe;
     let metric = ranking_metric(recipe, default_metric(data))?;
     let page = expand(recipe)?;
@@ -1043,7 +1061,7 @@ fn lower_recipe(
         return Err(refuse("dsl", "generation", detail));
     }
     let count = survivors.len();
-    notices.extend(many_variants(count).filter(|_| in_groups));
+    notices.extend(many_variants(count).filter(|_| groups.is_some()));
     let mut read_alone = BTreeSet::new();
     for (index, (_, spec)) in survivors.iter_mut().enumerate() {
         let path = format!("survivor[{index}]");
@@ -1064,6 +1082,7 @@ fn lower_recipe(
         places: DslPlaces { charts, steps },
         page,
         choices,
+        groups,
         notices,
         sweep,
     })

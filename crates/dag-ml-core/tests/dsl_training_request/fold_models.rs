@@ -61,7 +61,7 @@ fn keep_all(mut request: TrainingRequest) -> TrainingRequest {
     request
 }
 
-fn package(run: &TrainingOutcome) -> PortablePredictorPackage {
+pub(super) fn package(run: &TrainingOutcome) -> PortablePredictorPackage {
     let (mode, load) = (
         FittedArtifactMode::AllowHostSidecar,
         ArtifactLoadMode::HostSidecar,
@@ -111,6 +111,35 @@ fn the_model_without_its_folds_is_that_of_an_ordinary_run() {
         let (alone, ordinary) = (complete.without_fold_models().unwrap(), of_file(&ordinary));
         assert_eq!(alone.execution_bundle, ordinary.execution_bundle);
         assert_eq!(alone.effective_plan, ordinary.effective_plan);
+    }
+}
+
+/// The scores of a file are those of the inner folds too, and only the names of the folds tell them
+/// apart when a stack chooses its models for new rows.
+#[test]
+fn a_stack_that_reads_scores_keeps_the_names_of_the_folds() {
+    for (options, named) in [
+        (r#""select": "best", "metric": "rmse""#, true),
+        (r#""aggregate": "weighted_mean", "metric": "rmse""#, true),
+        (r#""select": "all""#, false),
+    ] {
+        let run = |keep: fn(TrainingRequest) -> TrainingRequest| {
+            let merge = format!(r#"{{"predictions": [{{"branch": 0, {options}}}]}}"#);
+            package(&train(keep(compile(&stack(&merge)).unwrap()), &facts()).outcome)
+        };
+        let of_file = |package: PortablePredictorPackage| {
+            package.without_samples(HostRecord::default()).unwrap()
+        };
+        let complete = of_file(run(keep_all)).without_fold_models().unwrap();
+        for file in [of_file(run(|request| request)), complete] {
+            let folds = file.effective_plan.fold_set.as_ref();
+            assert_eq!(folds.is_some(), named, "{options}");
+            if let Some(folds) = folds {
+                assert_eq!(folds.folds.len(), alternating().len());
+                let mut folds = folds.folds.iter();
+                assert!(folds.all(|fold| fold.train_sample_ids.is_empty()));
+            }
+        }
     }
 }
 

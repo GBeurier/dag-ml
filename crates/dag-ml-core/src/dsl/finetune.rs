@@ -134,6 +134,32 @@ fn sort_params(
     Ok(())
 }
 
+/// The names of the parameters that the `finetune_params` of a step give to its model: the
+/// searched ones and those with one value. A training parameter of the step keeps its value.
+pub(super) fn chosen_params(
+    search: &serde_json::Value,
+    of_step: Option<&serde_json::Value>,
+) -> Result<Vec<String>> {
+    let (mut space, mut fixed) = (serde_json::Map::new(), BTreeMap::new());
+    for key in ["model_params", "train_params"] {
+        let params = search.get(key).and_then(serde_json::Value::as_object);
+        let mut params = params.cloned().unwrap_or_default();
+        if key == "train_params" {
+            // The others serve the trials.
+            params.retain(|_, value| value.is_array() || value.is_object());
+            params.retain(|_, value| {
+                let keys = value.as_object();
+                keys.is_none_or(|keys| VALUE_KEYS.iter().any(|key| keys.contains_key(*key)))
+            });
+            params.retain(|name, _| of_step.is_none_or(|own| own.get(name).is_none()));
+        }
+        let twice = |name| refuse_finetune("dsl", format!("`{name}` is written twice"));
+        sort_params("", params, &mut space, &mut fixed).map_err(twice)?;
+    }
+    let searched = space.keys().map(|path| searched_name(path).to_owned());
+    Ok(searched.chain(fixed.into_keys()).collect())
+}
+
 impl DslFinetuneOptions {
     /// The seed of the held out rows, for one fold in place of the inner folds.
     pub(crate) fn holdout(&self) -> Option<u32> {

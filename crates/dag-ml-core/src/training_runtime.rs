@@ -731,8 +731,7 @@ mod tests {
             "nested".to_string(),
             serde_json::json!({"runtime_handle": "process-local"}),
         );
-        outcome.outcome_fingerprint = outcome.compute_fingerprint().unwrap();
-        let error = outcome.validate().unwrap_err();
+        let error = outcome.compute_fingerprint().unwrap_err();
         assert!(error.to_string().contains("runtime handles"), "{error}");
     }
 

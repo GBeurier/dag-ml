@@ -55,6 +55,11 @@ declared folds. They hold no feature or target value, with one exception:
    constraints without effect, if there are any, and
    `campaign.metadata.dsl_training_recipe` the recipe. In both records a whole
    number is written as an integer.
+   When the groups of a branch choose for themselves, `dsl_survivors.groups` has
+   their names, and `dsl_survivors.host_steps` has the places of the steps that the
+   host applied or replaced. `DslTrainingRecipe::of_trained_model` reads them: it
+   gives the recipe of one trained model, with the chosen values in its steps, no
+   generator and no search.
 4. A tied score goes to the first survivor.
 5. `compile_training_request_with` submits each operator, with its kind and its
    parameters, to the owner of the operators before the request is signed. The

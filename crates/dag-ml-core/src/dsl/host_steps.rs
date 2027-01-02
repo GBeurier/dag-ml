@@ -1,6 +1,7 @@
 //! What a recipe needs from its host. DAG-ML reads the recipe and names the steps; the
 //! host brings a file of folds, or changes its data, and names back what it applied.
 use super::chart_steps::chart_word;
+use super::host_changes::HostSteps;
 use super::training_request::refuse;
 use super::tuning_steps::steps_mut;
 use super::*;
@@ -11,7 +12,7 @@ use crate::template::TemplateValue;
 /// The key of a step on the target.
 const TARGET_STEP: &str = "y_processing";
 /// The key of the step that the host replaces by the steps that it chooses.
-const TRANSFER_STEP: &str = "auto_transfer_preproc";
+pub(super) const TRANSFER_STEP: &str = "auto_transfer_preproc";
 
 /// The parts of a recipe that a host reads before it describes its training data.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -158,7 +159,7 @@ fn views(
 }
 
 /// Whether `key` is written somewhere in `value`.
-fn holds(value: &serde_json::Value, key: &str) -> bool {
+pub(super) fn holds(value: &serde_json::Value, key: &str) -> bool {
     match value {
         serde_json::Value::Object(fields) => {
             fields.contains_key(key) || fields.values().any(|value| holds(value, key))
@@ -428,6 +429,7 @@ impl DslTrainingRecipe {
             let detail = "the recipe has no such step to replace";
             return Err(refuse("dsl", TRANSFER_STEP, detail));
         };
+        self.transfer = Some(HostSteps::new(place, chosen.to_vec()));
         let chosen = chosen.iter().map(TemplateValue::deserialize);
         let chosen = chosen.collect::<std::result::Result<Vec<_>, _>>()?;
         let added = chosen.len();
@@ -438,9 +440,13 @@ impl DslTrainingRecipe {
         Ok(self)
     }
 
-    /// The recipe without the steps that the host applied. An empty step keeps the place of
-    /// the others.
-    pub(super) fn without_steps(mut self, applied: &[serde_json::Value]) -> Result<Self> {
+    /// The recipe without the steps that the host applied, and what the host changed in it. An
+    /// empty step keeps the place of the others.
+    pub(super) fn without_steps(
+        mut self,
+        applied: &[serde_json::Value],
+    ) -> Result<(Self, Vec<HostSteps>)> {
+        let mut changes = Vec::from_iter(self.transfer.clone());
         for step in applied {
             let written = |one: &TemplateValue| serde_json::to_value(one).ok();
             let steps = steps_mut(&mut self.dsl).map_or(&mut [][..], Vec::as_mut_slice);
@@ -466,7 +472,10 @@ impl DslTrainingRecipe {
                 }
             }
             steps[at] = TemplateValue::Null;
+            let transfer = self.transfer.as_ref();
+            let at = transfer.map_or(at, |transfer| transfer.place_before(at));
+            changes.push(HostSteps::new(at, Vec::new()));
         }
-        Ok(self)
+        Ok((self, changes))
     }
 }

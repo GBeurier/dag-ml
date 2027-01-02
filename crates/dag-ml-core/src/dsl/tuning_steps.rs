@@ -7,7 +7,7 @@ use super::*;
 use crate::template::TemplateValue;
 
 /// Node metadata key: the place of this operator in the choices of its step.
-const CHOICE_METADATA_KEY: &str = "dsl_searched_choice";
+pub(super) const CHOICE_METADATA_KEY: &str = "dsl_searched_choice";
 
 /// No step. The Python SDK writes it as text or as an object.
 fn is_passthrough(choice: &serde_json::Value) -> bool {

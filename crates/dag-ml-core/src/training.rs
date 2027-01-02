@@ -5868,9 +5868,8 @@ mod tests {
             package.training_outcome.execution_bundle_fingerprint =
                 signature(&package.execution_bundle, &[], "runtime-handle test bundle").unwrap();
             package.package_fingerprint = zero_fingerprint();
-            package.package_fingerprint = package.compute_fingerprint().unwrap();
             assert!(package
-                .validate()
+                .compute_fingerprint()
                 .unwrap_err()
                 .to_string()
                 .contains("runtime handles"));

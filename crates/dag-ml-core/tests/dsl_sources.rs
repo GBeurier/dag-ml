@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "dsl_sources/columns.rs"]
 mod columns;
+#[path = "dsl_sources/trained_recipe.rs"]
+mod trained_recipe;
 
 fn fixture(name: &str) -> String {
     std::fs::read_to_string(format!("../../examples/fixtures/training/{name}")).unwrap()

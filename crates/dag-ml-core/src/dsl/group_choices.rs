@@ -15,11 +15,56 @@ use indexmap::IndexMap;
 /// More variants than this come with a notice.
 const MANY_VARIANTS: usize = 100;
 
-/// Write the shared list of each branch whose groups choose once for each group.
-/// Tells whether a list was written so.
-pub(super) fn choose_in_each_group(
-    value: &mut TemplateValue,
+/// The groups that choose for themselves: the values of each metadata column, and the sources.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(super) struct GroupNames {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    by_metadata: BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    by_source: Vec<String>,
+}
+
+impl GroupNames {
+    /// Write the lists of these groups in the recipe that they come from.
+    pub(super) fn write(&self, recipe: &mut TemplateValue) -> Result<()> {
+        let mut names = |column: Option<&str>| {
+            Ok(match column {
+                Some(column) => self.by_metadata.get(column).cloned().unwrap_or_default(),
+                None => self.by_source.clone(),
+            })
+        };
+        choose_in_each_group(recipe, &mut names, "dsl").map(drop)
+    }
+}
+
+/// Write the shared list of each branch whose groups choose once for each group. Gives the names
+/// of these groups, if a list was written so.
+pub(super) fn groups_that_choose(
+    recipe: &mut TemplateValue,
     data: &TrainingDataFacts,
+) -> Result<Option<GroupNames>> {
+    let mut found = GroupNames::default();
+    let mut names = |column: Option<&str>| {
+        let Some(column) = column else {
+            found.by_source = data.joined_sources.clone();
+            return Ok(found.by_source.clone());
+        };
+        let groups = metadata_groups(column, &data.relations)?;
+        let names = groups.iter().filter_map(CellText::cell_text);
+        let names = Vec::from_iter(names.collect::<BTreeSet<_>>());
+        found.by_metadata.insert(column.into(), names.clone());
+        Ok(names)
+    };
+    let written = choose_in_each_group(recipe, &mut names, "dsl")?;
+    Ok(written.then_some(found))
+}
+
+/// The names of the groups of a metadata column, or of the sources.
+type Names<'a> = dyn FnMut(Option<&str>) -> Result<Vec<String>> + 'a;
+
+fn choose_in_each_group(
+    value: &mut TemplateValue,
+    names: &mut Names<'_>,
     path: &str,
 ) -> Result<bool> {
     let mut found = false;
@@ -35,10 +80,10 @@ pub(super) fn choose_in_each_group(
                 if let TemplateValue::Object(fields) = &mut items[index] {
                     if let Some(branch) = fields.get_mut("branch") {
                         let at = format!("{path}.branch");
-                        found |= write_for_each_group(branch, data, &at, last)?;
+                        found |= write_for_each_group(branch, names, &at, last)?;
                     }
                 }
-                found |= choose_in_each_group(&mut items[index], data, &path)?;
+                found |= choose_in_each_group(&mut items[index], names, &path)?;
             }
         }
         TemplateValue::Object(fields) => {
@@ -50,7 +95,7 @@ pub(super) fn choose_in_each_group(
                 }
             }
             for (key, item) in fields.iter_mut() {
-                found |= choose_in_each_group(item, data, &format!("{path}.{key}"))?;
+                found |= choose_in_each_group(item, names, &format!("{path}.{key}"))?;
             }
         }
         _ => {}
@@ -66,7 +111,7 @@ pub(super) fn many_variants(count: usize) -> Option<String> {
 }
 
 /// A merge that leaves the models of the sources apart, when it is the last step.
-fn ends_in_candidates(step: &TemplateValue) -> bool {
+pub(super) fn ends_in_candidates(step: &TemplateValue) -> bool {
     let TemplateValue::Object(fields) = step else {
         return false;
     };
@@ -86,7 +131,7 @@ fn ends_in_candidates(step: &TemplateValue) -> bool {
 
 fn write_for_each_group(
     branch: &mut TemplateValue,
-    data: &TrainingDataFacts,
+    names: &mut Names<'_>,
     path: &str,
     last: bool,
 ) -> Result<bool> {
@@ -103,19 +148,12 @@ fn write_for_each_group(
         return Ok(false);
     }
     let names = match (by("by_metadata"), by("by_source")) {
-        (Some(TemplateValue::String(column)), _) => {
-            let groups = metadata_groups(column, &data.relations)?;
-            let names = groups.iter().filter_map(CellText::cell_text);
-            names
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect::<Vec<_>>()
-        }
+        (Some(TemplateValue::String(column)), _) => names(Some(column))?,
         (Some(_), _) => {
             return Err(unsupported(path, key, "the column of the branch is a choice too, so its groups are not known; choose between complete branches"));
         }
         // Without a join, a choice of one source gives models of this source only.
-        (None, Some(_)) if !last => data.joined_sources.clone(),
+        (None, Some(_)) if !last => names(None)?,
         _ => return Ok(false),
     };
     if names.len() < 2 {

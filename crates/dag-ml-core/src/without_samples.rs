@@ -9,11 +9,14 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::bundle::ExecutionBundle;
-use crate::dsl::{DslTrainingRecipe, DSL_SURVIVORS_METADATA_KEY, DSL_TRAINING_RECIPE_METADATA_KEY};
+use crate::dsl::{
+    host_changes::HostSteps, DslTrainingRecipe, DSL_SURVIVORS_METADATA_KEY,
+    DSL_TRAINING_RECIPE_METADATA_KEY,
+};
 use crate::error::{DagMlError, Result};
 use crate::fold::FoldSet;
 use crate::plan::{CampaignSpec, ExecutionPlan};
-use crate::runtime::{nodes_kept_by_fold, nodes_with_fold_models, HOST_HPO_SELECTION_METADATA_KEY};
+use crate::runtime::{names_folds, HOST_HPO_SELECTION_METADATA_KEY};
 use crate::training::TrainingDataIdentity;
 use crate::Shared;
 
@@ -140,13 +143,8 @@ pub(crate) fn without_samples(
     }
     plan.campaign.metadata = campaign_metadata(&plan.campaign, host)?;
     plan.campaign.split_invocation = None;
-    // The models of the folds still need their names.
-    let by_fold = !match &bundle {
-        Some(bundle) => nodes_with_fold_models(&plan, bundle)?,
-        None => nodes_kept_by_fold(&plan)?,
-    }
-    .is_empty();
-    plan.fold_set = plan.fold_set.take().filter(|_| by_fold).map(names_of_folds);
+    let named = names_folds(&plan, bundle.as_ref())?;
+    plan.fold_set = plan.fold_set.take().filter(|_| named).map(names_of_folds);
     leave_out_training_rows(&mut plan);
     plan.id = crate::dsl::id_without_data(&plan.id).into();
     plan.campaign.id = crate::dsl::id_without_data(&plan.campaign.id).into();
@@ -188,12 +186,12 @@ pub(crate) fn leave_out_content(identities: &mut [TrainingDataIdentity]) -> Resu
     Ok(())
 }
 
-/// A plan without samples has the names of its folds only when the bundle has their models.
+/// A plan without samples has the names of its folds only when an answer needs them.
 pub(crate) fn leave_out_unread_folds(
     plan: &mut ExecutionPlan,
     bundle: &mut ExecutionBundle,
 ) -> Result<()> {
-    if !plan.campaign.is_without_samples() || !nodes_with_fold_models(plan, bundle)?.is_empty() {
+    if !plan.campaign.is_without_samples() || names_folds(plan, Some(bundle))? {
         return Ok(());
     }
     plan.fold_set = None;
@@ -255,6 +253,8 @@ fn campaign_metadata(
     let recipe = match host.recipe {
         Some((recipe, told)) => {
             notes.extend_from_slice(told);
+            // The signed recipe of the run has the steps of the host, and the file has those of the user.
+            HostSteps::record(old, recipe, &mut metadata)?;
             Some(recipe.signed_value()?)
         }
         None => match old.get(DSL_TRAINING_RECIPE_METADATA_KEY) {

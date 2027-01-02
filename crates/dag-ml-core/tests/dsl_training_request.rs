@@ -20,6 +20,8 @@ mod fold_models;
 mod fold_words;
 #[path = "dsl_training_request/run_units.rs"]
 mod run_units;
+#[path = "dsl_training_request/trained_recipe.rs"]
+mod trained_recipe;
 #[path = "dsl_training_request/unit_weights.rs"]
 mod unit_weights;
 
