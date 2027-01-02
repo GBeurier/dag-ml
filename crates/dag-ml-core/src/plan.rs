@@ -272,7 +272,7 @@ impl CampaignSpec {
         let Some(fold_set) = &split.fold_set else {
             return Ok(());
         };
-        crate::relation::admit_fold_set(fold_set, Some(relations), &self.leakage_policies())?;
+        crate::relation::admit_folds(fold_set, Some(relations), &self.leakage_policies())?;
         if let Some(predict_cohort) = &envelope.predict_cohort {
             crate::data::validate_cohort_against_folds(predict_cohort, fold_set)?;
             predict_cohort.validate_disjoint(relations)?;

@@ -1028,7 +1028,7 @@ pub(crate) fn apply_result_scoring(
                 variant_id: result.lineage.variant_id.clone(),
                 partition: block.partition.clone(),
                 fold_id: block.fold_id.clone(),
-                block: targets.canonicalized()?,
+                block: targets.canonicalized()?.into_owned(),
             });
         }
     }

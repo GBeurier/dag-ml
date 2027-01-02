@@ -302,7 +302,7 @@ fn admit_calibration<'a>(
     if let Some(id) = rows.iter().find(|id| !known.contains(*id)) {
         return refuse(format!("`{id}` is not a training row of the dataset"));
     }
-    let blocks = data.relations.split_blocks()?;
+    let blocks = data.relations.blocks()?;
     let block = |id: &SampleId| blocks.get(id).map(|block| block.as_str().to_owned());
     let unit = |id: &SampleId| block(id).unwrap_or_else(|| id.to_string());
     let units = rows.iter().map(|id| unit(id)).collect::<BTreeSet<_>>();

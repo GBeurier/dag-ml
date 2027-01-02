@@ -23,13 +23,14 @@ pub(crate) use scores::target_classes;
 pub(crate) use scores::{mean_of_targets, Scorer};
 pub use scores::{reason, target_scales, ScoredRows, Undefined};
 
-use std::borrow::Cow;
+use std::borrow::{Borrow, Cow};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A decision for each binary target of a sample. Aggregate scores are the
 /// means of the target scores, which the suffixed components retain.
 pub const BINARY_TARGETS_PROFILE: &str = "classification_report.binary_targets.v1";
 
+use dag_ml_data_core::{NameHashSet, NameMap};
 use serde::{Deserialize, Serialize};
 
 use crate::aggregation::{
@@ -330,7 +331,7 @@ impl RegressionTargetBlock {
                 self.level
             )));
         }
-        let unique = self.unit_ids.iter().collect::<BTreeSet<_>>();
+        let unique = self.unit_ids.iter().collect::<NameHashSet<_>>();
         if unique.len() != self.unit_ids.len() {
             return Err(DagMlError::OofValidation(
                 "target block contains duplicate unit ids".to_string(),
@@ -372,19 +373,20 @@ impl RegressionTargetBlock {
     }
 
     /// Canonical finite transport for hidden labels, without changing identity or row coverage.
-    pub(crate) fn canonicalized(&self) -> Result<Self> {
+    pub(crate) fn canonicalized(&self) -> Result<Cow<'_, Self>> {
         self.validate_shape()?;
+        let Some(masks) = &self.validity_masks else {
+            return Ok(Cow::Borrowed(self));
+        };
         let mut block = self.clone();
-        if let Some(masks) = &block.validity_masks {
-            for (row, mask) in block.values.iter_mut().zip(masks) {
-                for (value, observed) in row.iter_mut().zip(mask) {
-                    if !observed {
-                        *value = 0.0;
-                    }
+        for (row, mask) in block.values.iter_mut().zip(masks) {
+            for (value, observed) in row.iter_mut().zip(mask) {
+                if !observed {
+                    *value = 0.0;
                 }
             }
         }
-        Ok(block)
+        Ok(Cow::Owned(block))
     }
 
     pub(crate) fn require_complete_targets(&self, operation: &str) -> Result<()> {
@@ -1124,7 +1126,7 @@ fn measured_cells<'a>(
     let places = targets.unit_ids.iter().enumerate();
     let places = places
         .map(|(row, unit)| (unit, row))
-        .collect::<BTreeMap<_, _>>();
+        .collect::<NameMap<_, _>>();
     let rows = unit_ids.iter().map(|unit| {
         places.get(unit).copied().ok_or_else(|| {
             DagMlError::OofValidation(format!(
@@ -1363,19 +1365,20 @@ pub struct RegressionTargetRecord {
 /// carry the SAME `y_true`. If two records (e.g. from two variants sharing one context) disagree on a
 /// unit's target, the ground truth has been mixed and the combined block would silently score against
 /// a corrupted reference — that is refused rather than keeping whichever value happened to be first.
-fn combine_partition_targets(
+fn combine_partition_targets<Record: Borrow<RegressionTargetRecord>>(
     producer: &NodeId,
     producer_port: &Option<String>,
-    records: &[RegressionTargetRecord],
+    records: &[Record],
     partition: PredictionPartition,
 ) -> Result<RegressionTargetBlock> {
-    let mut seen: BTreeMap<PredictionUnitId, (Vec<f64>, Vec<bool>)> = BTreeMap::new();
+    let mut places: NameMap<PredictionUnitId, usize> = NameMap::default();
     let mut unit_ids = Vec::new();
-    let mut values = Vec::new();
+    // The values of each unit, one after the other.
+    let mut values = Vec::<f64>::new();
     let mut validity_masks = Vec::new();
     let mut has_masks = false;
     let mut target_names = Vec::new();
-    for record in records {
+    for record in records.iter().map(Borrow::borrow) {
         if &record.producer_node != producer
             || &record.producer_port != producer_port
             || record.partition != partition
@@ -1386,33 +1389,42 @@ fn combine_partition_targets(
             target_names = record.block.target_names.clone();
         }
         let block = record.block.canonicalized()?;
-        has_masks |= block.validity_masks.is_some();
+        let width = block.values.width();
+        if values.len() != unit_ids.len() * width {
+            return Err(DagMlError::OofValidation(format!(
+                "producer `{producer}` has targets of different widths across partition records"
+            )));
+        }
+        if block.validity_masks.is_some() && !has_masks {
+            has_masks = true;
+            validity_masks = vec![vec![true; width]; unit_ids.len()];
+        }
         for (index, (unit_id, row)) in block.unit_ids.iter().zip(&block.values).enumerate() {
-            let mask = block
-                .validity_masks
-                .as_ref()
-                .map_or_else(|| vec![true; row.len()], |masks| masks[index].clone());
-            match seen.get(unit_id) {
-                None => {
-                    seen.insert(unit_id.clone(), (row.to_vec(), mask.clone()));
-                    unit_ids.push(unit_id.clone());
-                    values.push(row.to_vec());
-                    validity_masks.push(mask);
-                }
-                Some((existing, existing_mask)) if existing != row || existing_mask != &mask => {
-                    return Err(DagMlError::OofValidation(format!(
-                        "producer `{producer}` has conflicting ground truth for unit `{unit_id:?}` across partition records — the y_true reference is mixed (e.g. several variants in one context); refusing to score against a corrupted reference"
-                    )));
-                }
-                Some(_) => {}
+            let mask = has_masks.then(|| {
+                let masks = block.validity_masks.as_ref();
+                masks.map_or_else(|| vec![true; width], |masks| masks[index].clone())
+            });
+            let Some(&place) = places.get(unit_id) else {
+                places.insert(unit_id.clone(), unit_ids.len());
+                unit_ids.push(unit_id.clone());
+                values.extend_from_slice(row);
+                validity_masks.extend(mask);
+                continue;
+            };
+            let same = values[place * width..][..width] == *row
+                && mask.is_none_or(|mask| validity_masks[place] == mask);
+            if !same {
+                return Err(DagMlError::OofValidation(format!(
+                    "producer `{producer}` has conflicting ground truth for unit `{unit_id:?}` across partition records — the y_true reference is mixed (e.g. several variants in one context); refusing to score against a corrupted reference"
+                )));
             }
         }
     }
     Ok(RegressionTargetBlock {
         validity_masks: has_masks.then_some(validity_masks),
         level: PredictionLevel::Sample,
+        values: Matrix::new(values, unit_ids.len()).expect("one row of this width for each unit"),
         unit_ids,
-        values: values.into(),
         target_names,
     })
 }
@@ -1588,7 +1600,8 @@ pub(crate) fn cross_fold_validation_reports_min_folds(
     classification_producers: &BTreeSet<NodeId>,
 ) -> Result<CrossFoldValidation> {
     let mut producers: Vec<(NodeId, Option<String>)> = Vec::new();
-    let mut by_producer: BTreeMap<(NodeId, Option<String>), Vec<PredictionBlock>> = BTreeMap::new();
+    let mut by_producer: BTreeMap<(NodeId, Option<String>), Vec<&PredictionBlock>> =
+        BTreeMap::new();
     for block in prediction_blocks {
         if block.partition != PredictionPartition::Validation {
             continue;
@@ -1597,7 +1610,7 @@ pub(crate) fn cross_fold_validation_reports_min_folds(
         if !by_producer.contains_key(&key) {
             producers.push(key.clone());
         }
-        by_producer.entry(key).or_default().push(block.clone());
+        by_producer.entry(key).or_default().push(block);
     }
     let mut reports = Vec::new();
     let mut oof_averages = Vec::new();
@@ -1615,8 +1628,7 @@ pub(crate) fn cross_fold_validation_reports_min_folds(
         // sample is legitimately validated in several folds and its predictions are averaged by
         // `reduce_predictions_across_folds` below, so across-fold multiplicity is allowed; the per-block
         // within-fold uniqueness still holds via `validate_content`.
-        let block_refs = blocks.iter().collect::<Vec<_>>();
-        validate_producer_oof_coverage(producer, &block_refs, partition_mode, None)?;
+        validate_producer_oof_coverage(producer, blocks, partition_mode, None)?;
         let targets = combine_partition_targets(
             producer,
             producer_port,
@@ -1674,7 +1686,7 @@ pub(crate) fn cross_fold_validation_reports_min_folds(
 /// When one fold has class decisions only, all folds vote: the mean of the other
 /// distributions would leave this fold out of the ensemble.
 fn fold_probabilities<'a>(
-    blocks: &[PredictionBlock],
+    blocks: &[&PredictionBlock],
     probability_blocks: &'a [ClassificationProbabilityBlock],
 ) -> Result<Vec<&'a ClassificationProbabilityBlock>> {
     let mut matched = Vec::new();
@@ -1694,8 +1706,9 @@ fn fold_probabilities<'a>(
             ));
         }
         candidate.validate()?;
-        if candidate.sample_ids.iter().collect::<BTreeSet<_>>()
-            != block.sample_ids.iter().collect::<BTreeSet<_>>()
+        if candidate.sample_ids != block.sample_ids
+            && candidate.sample_ids.iter().collect::<NameHashSet<_>>()
+                != block.sample_ids.iter().collect::<NameHashSet<_>>()
         {
             return Err(DagMlError::OofValidation(
                 "classification probability sample identities differ from predictions".into(),
@@ -1743,9 +1756,9 @@ pub fn cross_fold_test_reports(
 ) -> Result<CrossFoldValidation> {
     cross_fold_ensemble_reports(
         PredictionPartition::Test,
-        prediction_blocks,
+        &Vec::from_iter(prediction_blocks),
         probability_blocks,
-        target_records,
+        &Vec::from_iter(target_records),
         validation_reports,
         &selection_metric.into(),
         crate::runtime::ScoreMetrics::Requested(metrics),
@@ -1767,9 +1780,9 @@ pub fn cross_fold_train_reports(
 ) -> Result<CrossFoldValidation> {
     cross_fold_ensemble_reports(
         PredictionPartition::TrainPool,
-        prediction_blocks,
+        &Vec::from_iter(prediction_blocks),
         probability_blocks,
-        target_records,
+        &Vec::from_iter(target_records),
         validation_reports,
         &selection_metric.into(),
         crate::runtime::ScoreMetrics::Requested(metrics),
@@ -1782,9 +1795,9 @@ pub fn cross_fold_train_reports(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn cross_fold_ensemble_reports(
     partition: PredictionPartition,
-    prediction_blocks: &[PredictionBlock],
+    prediction_blocks: &[&PredictionBlock],
     probability_blocks: &[ClassificationProbabilityBlock],
-    target_records: &[RegressionTargetRecord],
+    target_records: &[&RegressionTargetRecord],
     validation_reports: &[RegressionMetricReport],
     selection_metric: &Criterion,
     scoring: crate::runtime::ScoreMetrics<'_>,
@@ -1795,7 +1808,8 @@ pub(crate) fn cross_fold_ensemble_reports(
     // A metric of the host has no family of its own.
     let native = selection_metric.native();
     let default_classification = native.map(|metric| !metric.is_regression());
-    let mut by_producer: BTreeMap<(NodeId, Option<String>), Vec<PredictionBlock>> = BTreeMap::new();
+    let mut by_producer: BTreeMap<(NodeId, Option<String>), Vec<&PredictionBlock>> =
+        BTreeMap::new();
     for block in prediction_blocks
         .iter()
         .filter(|block| block.partition == partition && block.fold_id.is_some())
@@ -1803,7 +1817,7 @@ pub(crate) fn cross_fold_ensemble_reports(
         by_producer
             .entry((block.producer_node.clone(), block.producer_port.clone()))
             .or_default()
-            .push(block.clone());
+            .push(block);
     }
     let mut output = CrossFoldValidation::default();
     // A fold weighs by the score that selects: that of the independent units, when they count.
@@ -1816,7 +1830,8 @@ pub(crate) fn cross_fold_ensemble_reports(
         if blocks.len() < 2 {
             continue;
         }
-        let expected: BTreeSet<_> = blocks[0].sample_ids.iter().cloned().collect();
+        let whole = test && !partial(&producer);
+        let expected = whole.then(|| blocks[0].sample_ids.iter().collect::<NameHashSet<_>>());
         let mut folds = BTreeSet::new();
         for block in &blocks {
             block.validate_content()?;
@@ -1826,8 +1841,11 @@ pub(crate) fn cross_fold_ensemble_reports(
                     "producer `{producer}` has duplicate {scope} fold `{fold}`"
                 )));
             }
-            let whole = test && !partial(&producer);
-            if whole && block.sample_ids.iter().cloned().collect::<BTreeSet<_>>() != expected {
+            let same = |expected: &NameHashSet<_>| {
+                let mut ids = block.sample_ids.iter();
+                expected.len() == block.sample_ids.len() && ids.all(|id| expected.contains(id))
+            };
+            if !expected.as_ref().is_none_or(same) {
                 return Err(DagMlError::OofValidation(format!(
                     "producer `{producer}` has inconsistent test sample identities across CV folds"
                 )));
@@ -1930,12 +1948,12 @@ pub(crate) fn cross_fold_ensemble_reports(
 
 /// Each target has its own classes, so each one has its own vote.
 fn vote_by_target(
-    blocks: &[PredictionBlock],
+    blocks: &[&PredictionBlock],
     width: usize,
     vote: impl Fn(&[PredictionBlock]) -> Result<PredictionBlock>,
 ) -> Result<(PredictionBlock, Option<ClassificationProbabilityBlock>)> {
     let names = &blocks[0].target_names;
-    let aligned = |block: &PredictionBlock| {
+    let aligned = |block: &&PredictionBlock| {
         block.target_names == *names && block.values.iter().all(|row| row.len() == width)
     };
     if !blocks.iter().all(aligned) {
@@ -1944,10 +1962,10 @@ fn vote_by_target(
         ));
     }
     let column = |target: usize| {
-        let of = |block: &PredictionBlock| PredictionBlock {
+        let of = |block: &&PredictionBlock| PredictionBlock {
             values: column_of(block.values.iter().map(|row| row[target]).collect()),
             target_names: vec![names[target].clone()],
-            ..block.clone()
+            ..(*block).clone()
         };
         vote(&blocks.iter().map(of).collect::<Vec<_>>())
     };
@@ -1979,15 +1997,16 @@ fn common_order<'a, T: PartialEq + 'a>(
 /// A sample that several folds predict gets the best class of its mean distribution, or the most
 /// frequent decision when no distribution is supplied. A class that a fold lacks counts as zero.
 /// A sample validated once keeps its decision. Weights include the confidence of each row.
-fn reduce_classification_folds(
-    blocks: &[PredictionBlock],
+fn reduce_classification_folds<Block: Borrow<PredictionBlock>>(
+    blocks: &[Block],
     probability_blocks: &[ClassificationProbabilityBlock],
     weights: Option<&[f64]>,
     fold_label: &str,
     partition: PredictionPartition,
     binary_targets: bool,
 ) -> Result<(PredictionBlock, Option<ClassificationProbabilityBlock>)> {
-    let first = &blocks[0];
+    let blocks = &blocks.iter().map(Borrow::borrow).collect::<Vec<_>>()[..];
+    let first = blocks[0];
     let probabilities = fold_probabilities(blocks, probability_blocks)?;
     if binary_targets {
         if !probabilities.is_empty()
@@ -2055,7 +2074,7 @@ fn reduce_classification_folds(
             .expect("validated class is in the union")
     };
     let mut ids = Vec::new();
-    let mut votes = BTreeMap::new();
+    let mut votes = NameMap::default();
     for (fold_index, block) in blocks.iter().enumerate() {
         for (position, sample_id) in block.sample_ids.iter().enumerate() {
             votes
@@ -2074,7 +2093,7 @@ fn reduce_classification_folds(
                 p.sample_ids
                     .iter()
                     .zip(&p.values)
-                    .collect::<BTreeMap<_, _>>(),
+                    .collect::<NameMap<_, _>>(),
                 p.class_labels.iter().map(index).collect::<Vec<_>>(),
             )
         })
@@ -2243,14 +2262,14 @@ fn oof_average_block(
         values: average.values.clone(),
         target_names: average.target_names.clone(),
     };
-    let target_by_unit: BTreeMap<&PredictionUnitId, &[f64]> =
+    let target_by_unit: NameMap<&PredictionUnitId, &[f64]> =
         targets.unit_ids.iter().zip(&targets.values).collect();
     let mask_by_unit = targets.validity_masks.as_ref().map(|masks| {
         targets
             .unit_ids
             .iter()
             .zip(masks)
-            .collect::<BTreeMap<_, _>>()
+            .collect::<NameMap<_, _>>()
     });
     let y_true = RegressionTargetBlock {
         validity_masks: mask_by_unit
@@ -3164,9 +3183,9 @@ mod tests {
             } else {
                 cross_fold_ensemble_reports(
                     partition,
-                    &blocks,
+                    &Vec::from_iter(&blocks),
                     &[],
-                    &targets,
+                    &Vec::from_iter(&targets),
                     &[],
                     &RegressionMetricKind::Accuracy.into(),
                     scoring,

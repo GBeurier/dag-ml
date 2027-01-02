@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use dag_ml_data_core::{Check, Shared};
+use dag_ml_data_core::{Check, NameHashSet, NameMap, Shared};
 use serde::{Deserialize, Serialize};
 
 use crate::campaign::stable_json_fingerprint;
@@ -166,13 +166,9 @@ impl FoldSet {
         }
         let mut fold_ids = BTreeSet::new();
         let repeated = self.folds.iter().any(|fold| fold.repetition() > 0);
-        let mut held_out = BTreeSet::new();
-        let mut validation_counts = self
-            .sample_ids
-            .iter()
-            .cloned()
-            .map(|sample_id| (sample_id, 0usize))
-            .collect::<BTreeMap<_, _>>();
+        let mut held_out = NameHashSet::default();
+        let counts = self.sample_ids.iter().map(|sample_id| (sample_id, 0usize));
+        let mut validation_counts = counts.collect::<NameMap<_, _>>();
 
         for fold in &self.folds {
             crate::campaign::refuse_retired_wire_keys(&fold.metadata, "fold metadata")?;
@@ -204,34 +200,33 @@ impl FoldSet {
                     fold.fold_id
                 )));
             }
-            for sample_id in train.union(&validation) {
-                if !universe.contains(sample_id) {
-                    return Err(DagMlError::OofValidation(format!(
-                        "fold `{}` references unknown sample `{}`",
-                        fold.fold_id, sample_id
-                    )));
-                }
-            }
-            let overlap = train.intersection(&validation).collect::<Vec<_>>();
-            if !overlap.is_empty() {
+            let (learned, held) = (&fold.train_sample_ids, &fold.validation_sample_ids);
+            let rows = learned.iter().chain(held);
+            if let Some(sample_id) = rows.filter(|id| !universe.contains(id)).min() {
                 return Err(DagMlError::OofValidation(format!(
-                    "fold `{}` has train/validation overlap at sample `{}`",
-                    fold.fold_id, overlap[0]
+                    "fold `{}` references unknown sample `{sample_id}`",
+                    fold.fold_id
                 )));
             }
-            let mut rows = validation.iter().filter(|_| repeated);
-            if let Some(row) = rows.find(|row| !held_out.insert((fold.repetition(), **row))) {
+            if let Some(sample_id) = held.iter().filter(|id| train.contains(id)).min() {
+                return Err(DagMlError::OofValidation(format!(
+                    "fold `{}` has train/validation overlap at sample `{sample_id}`",
+                    fold.fold_id
+                )));
+            }
+            let mut rows = held.iter().filter(|_| repeated);
+            if let Some(row) = rows.find(|row| !held_out.insert((fold.repetition(), *row))) {
                 return Err(DagMlError::OofValidation(format!(
                     "two folds of the repetition {} hold out the sample `{row}`",
                     fold.repetition()
                 )));
             }
-            for sample_id in validation {
+            for sample_id in held {
                 *validation_counts
                     .get_mut(sample_id)
                     .expect("validation sample is in universe") += 1;
             }
-            self.validate_group_boundary(fold, &train)?;
+            self.validate_group_boundary(fold)?;
         }
 
         // OOF completeness: a clean Partition requires every sample validated exactly once. The
@@ -239,12 +234,13 @@ impl FoldSet {
         // number of times — while the per-fold train/validation disjointness (the leakage guard,
         // enforced above) still holds for every fold.
         if self.partition_mode == FoldPartitionMode::Partition {
-            for (sample_id, count) in validation_counts {
-                if count != 1 {
-                    return Err(DagMlError::OofValidation(format!(
-                        "sample `{sample_id}` appears in validation {count} time(s), expected exactly once"
-                    )));
-                }
+            let wrong = validation_counts
+                .into_iter()
+                .filter(|(_, count)| *count != 1);
+            if let Some((sample_id, count)) = wrong.min() {
+                return Err(DagMlError::OofValidation(format!(
+                    "sample `{sample_id}` appears in validation {count} time(s), expected exactly once"
+                )));
             }
         }
 
@@ -425,18 +421,14 @@ impl FoldSet {
         used.flatten().collect()
     }
 
-    fn validate_group_boundary(
-        &self,
-        fold: &FoldAssignment,
-        train: &BTreeSet<&SampleId>,
-    ) -> Result<()> {
+    fn validate_group_boundary(&self, fold: &FoldAssignment) -> Result<()> {
         if self.sample_groups.is_empty() {
             return Ok(());
         }
+        let train = fold.train_sample_ids.iter();
         let train_groups = train
-            .iter()
-            .filter_map(|sample_id| self.sample_groups.get(*sample_id))
-            .collect::<BTreeSet<_>>();
+            .filter_map(|sample_id| self.sample_groups.get(sample_id))
+            .collect::<NameHashSet<_>>();
         for sample_id in &fold.validation_sample_ids {
             let Some(group_id) = self.sample_groups.get(sample_id) else {
                 continue;
@@ -1363,8 +1355,9 @@ fn declare_target_missing(
     Ok(fold_set)
 }
 
-fn unique_samples<'a>(label: &str, samples: &'a [SampleId]) -> Result<BTreeSet<&'a SampleId>> {
-    let mut seen = BTreeSet::new();
+fn unique_samples<'a>(label: &str, samples: &'a [SampleId]) -> Result<NameHashSet<&'a SampleId>> {
+    let mut seen = NameHashSet::default();
+    seen.reserve(samples.len());
     for sample_id in samples {
         if !seen.insert(sample_id) {
             return Err(DagMlError::OofValidation(format!(

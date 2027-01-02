@@ -269,7 +269,8 @@ fn folds_of(
         rule,
         FoldRule::GroupKFold { .. } | FoldRule::LeaveOneGroupOut {}
     );
-    let elements = Elements::of(samples, &relations.split_blocks()?, grouped)?;
+    let blocks = relations.blocks()?;
+    let elements = Elements::of(samples, &blocks, grouped)?;
     let count = elements.members.len();
     // Only these two words repeat a cross-validation. The draws of `shuffle_split` are all in one.
     let per_repetition = match rule {

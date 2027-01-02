@@ -452,6 +452,7 @@ where
                 },
             }),
             Some(retained),
+            union.variants.len(),
             &mut fit,
         );
         let Some(mut result) = comparison.record(result, clock, variant, &candidate, models)? else {

@@ -22,7 +22,7 @@ use crate::{
     data_binding_requirement_key, fold_set_fingerprint, validate_inner_fold_set_within_outer,
     ControllerId, DagMlError, DataBinding, FoldAssignment, FoldId, FoldPartitionMode, FoldSet,
     GroupId, KFoldSpec, LeakageUnitPolicy, Relations, Result, RuntimeControllerRegistry,
-    RuntimeDataProvider, SampleId, SplitInvocation, TrainingDataIdentity, TrainingRequest,
+    RuntimeDataProvider, SampleId, Shared, SplitInvocation, TrainingDataIdentity, TrainingRequest,
 };
 
 /// Schema tag of a split controller task.
@@ -121,7 +121,7 @@ pub fn fold_set_from_split_result(
     relations: &Relations,
     campaign_policy: &LeakageUnitPolicy,
     invocation: &SplitInvocation,
-) -> Result<FoldSet> {
+) -> Result<Shared<FoldSet>> {
     if result.schema != SPLIT_CONTROLLER_RESULT_SCHEMA || result.folds.is_empty() {
         return Err(invalid(format!(
             "split controller `{}` returned no `{SPLIT_CONTROLLER_RESULT_SCHEMA}` folds",
@@ -162,11 +162,14 @@ pub fn fold_set_from_split_result(
         };
         folds.push(assignment.of_repetition(fold.repetition));
     }
-    let mut fold_set = FoldSet {
+    let blocks = relations.blocks()?;
+    let ids = task.sample_ids.iter();
+    let blocks = ids.filter_map(|id| blocks.get(id).map(|block| (id.clone(), block.clone())));
+    let fold_set = Shared::from(FoldSet {
         id: task.split_id.clone(),
         sample_ids: task.sample_ids.clone(),
         folds,
-        sample_groups: BTreeMap::new(),
+        sample_groups: blocks.collect(),
         partition_mode: if validation_counts.iter().all(|count| *count == 1) {
             FoldPartitionMode::Partition
         } else {
@@ -174,23 +177,19 @@ pub fn fold_set_from_split_result(
         },
         train_exclusion: Default::default(),
         target_missing_sample_ids: Vec::new(),
-    };
+    });
     // The declared-fold-set checks under the campaign and split policies:
     // duplicates, overlap, groups, origins, repetitions and relation coverage,
-    // whatever the controller returned. The blocks come after them, so that a
-    // refusal names the declared relation and not the label of its block.
-    crate::admit_fold_set(
-        &fold_set,
-        Some(relations),
-        &[campaign_policy, &invocation.leakage_policy],
-    )?;
-    let blocks = relations.split_blocks()?;
-    fold_set.sample_groups = task
-        .sample_ids
-        .iter()
-        .filter_map(|id| blocks.get(id).map(|block| (id.clone(), block.clone())))
-        .collect();
-    fold_set.validate()?;
+    // whatever the controller returned.
+    let policies = [campaign_policy, &invocation.leakage_policy];
+    if let Err(refusal) = crate::relation::admit_folds(&fold_set, Some(relations), &policies) {
+        // Without the blocks, the refusal names the declared relation and not the label of its
+        // block.
+        let mut folds = fold_set.into_value();
+        folds.sample_groups.clear();
+        crate::admit_fold_set(&folds, Some(relations), &policies)?;
+        return Err(refusal);
+    }
     Ok(fold_set)
 }
 
@@ -251,7 +250,6 @@ pub fn materialize_training_split(
         return Ok(request.clone());
     }
     let (task, fold_set) = controller_folds(request, relations, None, data_provider, controllers)?;
-    let fold_set = crate::Shared::from(fold_set);
     let mut materialized = request.clone();
     let split = materialized
         .campaign
@@ -274,7 +272,6 @@ pub fn materialize_training_split(
     }
     split.fold_set = Some(fold_set);
     materialized.request_fingerprint = materialized.compute_fingerprint()?;
-    materialized.validate()?;
     Ok(materialized)
 }
 
@@ -286,7 +283,7 @@ fn controller_folds(
     rows: Option<&[SampleId]>,
     data_provider: &dyn RuntimeDataProvider,
     controllers: &RuntimeControllerRegistry,
-) -> Result<(SplitControllerTask, FoldSet)> {
+) -> Result<(SplitControllerTask, Shared<FoldSet>)> {
     let split = request.campaign.split_invocation.as_ref();
     let (invocation, controller_id) = split
         .and_then(|split| Some((split, split.controller_id.as_ref()?)))
@@ -431,7 +428,7 @@ pub(crate) fn given_scope_folds(folds: &FoldSet, outer: &FoldAssignment) -> Resu
 /// random_state=seed)` in scikit-learn. Rows of one group, unit or origin are drawn
 /// together, so the share is then one of the groups.
 fn holdout_folds(relations: &Relations, rows: &[SampleId], seed: u32) -> Result<FoldSet> {
-    let blocks = relations.of_samples(rows).split_blocks()?;
+    let blocks = relations.of_samples(rows).blocks()?;
     // A row without a block is alone.
     let block = |row| (blocks.get(row), (!blocks.contains_key(row)).then_some(row));
     let of_rows = rows.iter().map(block).collect::<Vec<_>>();
@@ -494,6 +491,7 @@ pub(crate) fn scope_folds(
             ))
         })?
         .1
+        .into_value()
     } else if split
         .fold_set
         .as_ref()
@@ -767,8 +765,12 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("leaks independent unit `leaf`"), "{error}");
-        let labels = split(result(&[(&[0, 1], &[2, 3])])).unwrap().sample_groups;
-        let labels = labels.values().map(|l| l.as_str()).collect::<Vec<_>>();
+        let folds = split(result(&[(&[0, 1], &[2, 3])])).unwrap();
+        let labels = folds
+            .sample_groups
+            .values()
+            .map(|l| l.as_str())
+            .collect::<Vec<_>>();
         assert_eq!(labels, ["a", "a", "c", "d"]);
         let plain = relations(&["", "", "", ""]);
         let task_plain = task(&plain);

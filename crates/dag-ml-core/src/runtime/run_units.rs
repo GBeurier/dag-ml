@@ -30,6 +30,9 @@ pub struct TrainingSupport<'a> {
     /// Versions of the libraries of the host that compute. A training does not go on from a
     /// checkpoint with others, because the scores could differ.
     pub versions: Option<&'a BTreeMap<String, String>>,
+    /// What [`crate::TrainingRequest::project`] gave for the request of this training, when the
+    /// host has it. Absent: the training makes it.
+    pub projection: Option<&'a crate::TrainingContractProjection>,
     /// Called on each worker thread. Without it the workers use the controllers as they are.
     pub worker: Option<&'a WorkerSetup<'a>>,
 }

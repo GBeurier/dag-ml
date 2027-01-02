@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use dag_ml_data_core::NameHashSet;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -141,7 +142,8 @@ impl PredictionBlock {
                 self.producer_node
             )));
         }
-        let mut seen = BTreeSet::new();
+        let mut seen = NameHashSet::default();
+        seen.reserve(self.sample_ids.len());
         for sample_id in &self.sample_ids {
             if !seen.insert(sample_id) {
                 return Err(DagMlError::OofValidation(format!(

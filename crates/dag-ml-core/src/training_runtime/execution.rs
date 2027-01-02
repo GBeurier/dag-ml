@@ -32,7 +32,7 @@ fn consume_native_hpo_resume_transport(plan: &mut ExecutionPlan) -> Result<()> {
 ///
 /// A recipe with `finetune_params` needs [`execute_training_with_search`].
 pub fn execute_training(input: TrainingExecutionInput<'_>) -> Result<TrainingOutcome> {
-    execute_ranks(input, None, &[], false, TrainingSupport::default()).map(|run| run.0)
+    execute_ranks(input, None, &[], false, TrainingSupport::default())?.0.signed()
 }
 
 /// [`execute_training`] of a host that has an optimiser for `finetune_params`. Each
@@ -41,7 +41,7 @@ pub fn execute_training_with_search(
     input: TrainingExecutionInput<'_>,
     optimizer: &ScopeOptimizer<'_>,
 ) -> Result<TrainingOutcome> {
-    execute_ranks(input, Some(optimizer), &[], false, TrainingSupport::default()).map(|run| run.0)
+    execute_ranks(input, Some(optimizer), &[], false, TrainingSupport::default())?.0.signed()
 }
 
 /// A pipeline that a run refitted beside its winner. It is what [`execute_training`]
@@ -63,6 +63,9 @@ pub struct RankedTraining {
 ///
 /// `support` has the workers of the cross-validation and its checkpoint. They change
 /// no score, no selection and no lineage.
+///
+/// The outcomes are not signed: the caller can still write in them, and then calls
+/// [`TrainingOutcome::sign`].
 pub fn execute_ranked_training(
     input: TrainingExecutionInput<'_>,
     optimizer: Option<&ScopeOptimizer<'_>>,
@@ -145,7 +148,9 @@ fn execute_ranks(
     input.request.campaign.require_materialized_split()?;
     let unpredicted = crate::dsl::UnpredictedRows::of(input.request, input.relations)?;
     let unpredicted = std::sync::Arc::new(unpredicted);
-    let mut projection = input.request.project()?;
+    let of_host = support.projection.cloned();
+    let of_host = of_host.filter(|one| one.request_fingerprint == input.request.request_fingerprint);
+    let mut projection = of_host.map_or_else(|| input.request.project(), Ok)?;
     crate::dsl::refuse_unstackable_folds(&projection.plan)?;
     projection.plan = materialize_request_parameter_patches(projection.plan, input.request, input.controllers)?;
     projection.validate()?;
@@ -1181,7 +1186,7 @@ fn complete_rank(
         let key = crate::metrics::FOLD_WEIGHTS.to_string();
         outcome.diagnostics.insert(key, weights);
     }
-    outcome = outcome.signed()?;
+    outcome.validate_structure()?;
     let selected = &outcome.selected_variant_id;
     let mut fold_predictions = selection.selection.variant_validation_predictions;
     fold_predictions.retain(|variant| variant.variant_id != *selected);

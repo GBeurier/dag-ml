@@ -1,6 +1,8 @@
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use dag_ml_data_core::NameMap;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{DagMlError, Result};
@@ -49,7 +51,7 @@ pub struct ObservationPredictionBlock {
     pub target_names: Vec<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(
     rename_all = "snake_case",
     tag = "level",
@@ -1340,14 +1342,15 @@ fn default_aggregation_controller_result_schema_version() -> u32 {
 /// sample predicted by several folds (the shared train/test case) is (weighted) averaged. `avg` =
 /// no weights; `w_avg` = per-fold weights (e.g. `1/shifted_val_rmse`). First-seen sample order is
 /// preserved; the join is identity-keyed, never positional.
-pub fn reduce_predictions_across_folds(
-    blocks: &[PredictionBlock],
+pub fn reduce_predictions_across_folds<Block: Borrow<PredictionBlock>>(
+    blocks: &[Block],
     weights: Option<&[f64]>,
     fold_label: &str,
 ) -> Result<PredictionBlock> {
     let first = blocks.first().ok_or_else(|| {
         DagMlError::OofValidation("cross-fold reduction needs at least one block".to_string())
     })?;
+    let first = first.borrow();
     if let Some(weights) = weights {
         if weights.len() != blocks.len() {
             return Err(DagMlError::OofValidation(format!(
@@ -1364,10 +1367,11 @@ pub fn reduce_predictions_across_folds(
         ));
     }
     let mut order: Vec<SampleId> = Vec::new();
-    let mut index: BTreeMap<SampleId, usize> = BTreeMap::new();
-    let mut weighted_sums: Vec<Vec<f64>> = Vec::new();
+    let mut index: NameMap<&SampleId, usize> = NameMap::default();
+    // The sums of each sample, one after the other.
+    let mut weighted_sums: Vec<f64> = Vec::new();
     let mut weight_totals: Vec<f64> = Vec::new();
-    for (position, block) in blocks.iter().enumerate() {
+    for (position, block) in blocks.iter().map(Borrow::borrow).enumerate() {
         if block.producer_node != first.producer_node || block.partition != first.partition {
             return Err(DagMlError::OofValidation(
                 "cross-fold reduction: blocks differ in producer or partition".to_string(),
@@ -1389,27 +1393,26 @@ pub fn reduce_predictions_across_folds(
                     "cross-fold reduction: ragged prediction width".to_string(),
                 ));
             }
-            let slot = *index.entry(sample_id.clone()).or_insert_with(|| {
+            let slot = *index.entry(sample_id).or_insert_with(|| {
                 order.push(sample_id.clone());
-                weighted_sums.push(vec![0.0; width]);
+                weighted_sums.resize(weighted_sums.len() + width, 0.0);
                 weight_totals.push(0.0);
                 order.len() - 1
             });
-            for (acc, value) in weighted_sums[slot].iter_mut().zip(row) {
+            for (acc, value) in weighted_sums[slot * width..].iter_mut().zip(row) {
                 *acc += value * weight;
             }
             weight_totals[slot] += weight;
         }
     }
-    let mut values = Vec::with_capacity(order.len() * width);
-    for slot in 0..order.len() {
-        let total = weight_totals[slot];
+    let mut values = weighted_sums;
+    for (row, total) in values.chunks_exact_mut(width).zip(weight_totals) {
         if total <= 0.0 {
             return Err(DagMlError::OofValidation(
                 "cross-fold reduction: a sample had zero total weight".to_string(),
             ));
         }
-        values.extend(weighted_sums[slot].iter().map(|sum| sum / total));
+        row.iter_mut().for_each(|sum| *sum /= total);
     }
     Ok(PredictionBlock {
         prediction_id: None,

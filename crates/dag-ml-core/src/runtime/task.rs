@@ -2115,7 +2115,7 @@ pub(crate) fn validate_prediction_scope(
         // This report-only view can include both fit and validation rows, but
         // never an external test row. The two attested fold views define its
         // allowed population; it cannot be used as OOF training input.
-        let pool_ids: BTreeSet<_> = task
+        let pool_ids: NameHashSet<_> = task
             .data_views
             .values()
             .filter(|view| {
@@ -2125,7 +2125,7 @@ pub(crate) fn validate_prediction_scope(
                 )
             })
             .filter_map(|view| view.sample_ids.as_ref())
-            .flat_map(|ids| ids.iter().cloned())
+            .flatten()
             .collect();
         if pool_ids.is_empty()
             || prediction

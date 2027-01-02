@@ -825,7 +825,7 @@ pub fn compile_training_request_with_places(
         campaign.leakage_policy.split_unit = SplitUnit::Sample;
     }
     // Samples joined by a group, a unit or an origin must stay together.
-    let blocks = data.relations.split_blocks()?;
+    let blocks = data.relations.blocks()?;
     let dependent = blocks.values().collect::<BTreeSet<_>>().len() < blocks.len();
     if dependent {
         keep_blocks_together(&mut campaign.leakage_policy, &data.relations);
@@ -2073,7 +2073,7 @@ fn prepares_only(steps: &[PipelineDslStep]) -> bool {
 /// of each class are dealt in turn, the classes in the order of their first rows: other
 /// names of the classes give the same folds.
 pub(super) fn two_inner_folds(data: &TrainingDataFacts) -> Result<NestedCvSpec> {
-    let blocks = data.relations.split_blocks()?;
+    let blocks = data.relations.blocks()?;
     let dependent = blocks.values().collect::<BTreeSet<_>>().len() < blocks.len();
     Ok(serde_json::from_value(if dependent {
         serde_json::json!({"kind": "group_kfold", "n_splits": 2})
@@ -2333,8 +2333,8 @@ fn split_invocation(
             .map(|record| record.sample_id.clone())
             .collect::<Vec<_>>();
         let blocks = match dependent {
-            true => data.relations.split_blocks()?,
-            false => BTreeMap::new(),
+            true => data.relations.blocks()?,
+            false => Default::default(),
         };
         let folds = alternating_folds(&relation_order, &blocks);
         (ALTERNATING_SPLIT_ID, folds?)

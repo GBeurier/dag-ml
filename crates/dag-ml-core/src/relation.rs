@@ -1,5 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Mutex, PoisonError};
 
+use dag_ml_data_core::{NameHashSet, NameMap};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{DagMlError, Result};
@@ -31,6 +33,7 @@ pub fn relation_set_fingerprint(relations: &Relations) -> Result<String> {
 
 /// The strictest combination of the declared leakage policies. Target and
 /// group units are not nested, so each declared unit is enforced.
+#[derive(Clone, Copy, Eq, PartialEq)]
 struct MergedLeakagePolicy {
     target_unit: bool,
     group_unit: bool,
@@ -64,6 +67,35 @@ impl MergedLeakagePolicy {
     }
 }
 
+/// The rows and the policies that admitted a fold set.
+type Admitted = Mutex<Vec<(Option<Relations>, MergedLeakagePolicy)>>;
+
+/// As [`admit_fold_set`], once for these rows and these policies.
+pub fn admit_folds(
+    fold_set: &Shared<FoldSet>,
+    relations: Option<&Relations>,
+    policies: &[&LeakageUnitPolicy],
+) -> Result<()> {
+    let policy = MergedLeakagePolicy::merge(policies)?;
+    let admitted = fold_set.derived(|_| Ok::<_, DagMlError>(Admitted::default()))?;
+    let known = |(rows, own): &(Option<Relations>, MergedLeakagePolicy)| {
+        let same = match (rows, relations) {
+            (Some(rows), Some(relations)) => rows.same(relations),
+            (None, None) => true,
+            _ => false,
+        };
+        same && *own == policy
+    };
+    let lock = || admitted.lock().unwrap_or_else(PoisonError::into_inner);
+    if lock().iter().any(known) {
+        return Ok(());
+    }
+    fold_set.validate()?;
+    admit(fold_set, relations, policy)?;
+    lock().push((relations.cloned(), policy));
+    Ok(())
+}
+
 /// Admit one materialized, supplied or derived FoldSet before any fit.
 ///
 /// `policies` are the campaign policy and, when present, the split policy;
@@ -78,19 +110,26 @@ pub fn admit_fold_set(
     policies: &[&LeakageUnitPolicy],
 ) -> Result<()> {
     fold_set.validate()?;
-    let policy = MergedLeakagePolicy::merge(policies)?;
+    admit(fold_set, relations, MergedLeakagePolicy::merge(policies)?)
+}
+
+fn admit(
+    fold_set: &FoldSet,
+    relations: Option<&Relations>,
+    policy: MergedLeakagePolicy,
+) -> Result<()> {
     let Some(relations) = relations else {
         return Ok(());
     };
     relations.validate()?;
 
-    let universe = fold_set.sample_ids.iter().collect::<BTreeSet<_>>();
+    let universe = fold_set.sample_ids.iter().collect::<NameHashSet<_>>();
     // Declared target-missing samples sit outside the CV universe by construction.
     let target_missing = fold_set
         .target_missing_sample_ids
         .iter()
-        .collect::<BTreeSet<_>>();
-    let mut covered = BTreeSet::new();
+        .collect::<NameHashSet<_>>();
+    let mut covered = NameHashSet::default();
     for record in &relations.records {
         covered.insert(&record.sample_id);
         if !universe.contains(&record.sample_id) && !target_missing.contains(&record.sample_id) {
@@ -127,7 +166,7 @@ pub fn admit_fold_set(
 
     let sample_to_target = relations.sample_targets();
     let sample_to_group = relations.sample_groups();
-    let blocks = relations.split_blocks()?;
+    let blocks = relations.blocks()?;
     validate_fold_set_groups(fold_set, relations, &sample_to_group, &blocks)?;
 
     for fold in &fold_set.folds {
@@ -140,8 +179,8 @@ pub fn admit_fold_set(
                     .iter()
                     .map(|sample_id| (sample_id, FoldPartition::Validation)),
             )
-            .collect::<BTreeMap<_, _>>();
-        if let Some(sample_id) = partitions.keys().find(|id| !covered.contains(*id)) {
+            .collect::<NameMap<_, _>>();
+        if let Some(sample_id) = partitions.keys().filter(|id| !covered.contains(*id)).min() {
             return Err(DagMlError::CampaignValidation(format!(
                 "fold `{}` sample `{sample_id}` has no relation record",
                 fold.fold_id
@@ -149,7 +188,7 @@ pub fn admit_fold_set(
         }
 
         if policy.forbid_origin_cross_fold {
-            let mut seen = BTreeMap::<(&str, &str), (&SampleId, FoldPartition)>::new();
+            let mut seen = HashMap::<(&str, &str), (&SampleId, FoldPartition)>::new();
             for record in &relations.records {
                 let Some(partition) = partitions.get(&record.sample_id) else {
                     continue;
@@ -241,26 +280,31 @@ fn validate_fold_set_groups(
     Ok(())
 }
 
-fn validate_unit_partitions<Unit: Ord + std::fmt::Display>(
+fn validate_unit_partitions<Unit: Ord + std::hash::Hash + std::fmt::Display>(
     fold_id: &str,
     label: &str,
-    partitions: &BTreeMap<&SampleId, FoldPartition>,
+    partitions: &NameMap<&SampleId, FoldPartition>,
     sample_units: &BTreeMap<SampleId, Unit>,
 ) -> Result<()> {
-    let mut unit_partitions = BTreeMap::<&Unit, FoldPartition>::new();
-    for (sample_id, partition) in partitions {
-        let Some(unit) = sample_units.get(*sample_id) else {
-            return Err(DagMlError::CampaignValidation(format!(
-                "fold `{fold_id}` sample `{sample_id}` is missing {label} id"
-            )));
-        };
-        if let Some(previous) = unit_partitions.insert(unit, *partition) {
-            if previous != *partition {
-                return Err(DagMlError::CampaignValidation(format!(
-                    "fold `{fold_id}` leaks {label} `{unit}` across train/validation"
-                )));
-            }
-        }
+    let missing = partitions
+        .keys()
+        .filter(|id| !sample_units.contains_key(**id));
+    if let Some(sample_id) = missing.min() {
+        return Err(DagMlError::CampaignValidation(format!(
+            "fold `{fold_id}` sample `{sample_id}` is missing {label} id"
+        )));
+    }
+    let mut unit_partitions = NameMap::<&Unit, FoldPartition>::default();
+    let units = partitions.iter();
+    let leaks = units.filter_map(|(sample_id, partition)| {
+        let unit = &sample_units[*sample_id];
+        let previous = unit_partitions.insert(unit, *partition)?;
+        (previous != *partition).then_some(unit)
+    });
+    if let Some(unit) = leaks.min() {
+        return Err(DagMlError::CampaignValidation(format!(
+            "fold `{fold_id}` leaks {label} `{unit}` across train/validation"
+        )));
     }
     Ok(())
 }

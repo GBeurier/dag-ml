@@ -323,9 +323,26 @@ impl TrainingOutcome {
 
     /// The outcome with the signature of its content, once it is checked.
     pub(crate) fn signed(mut self) -> Result<Self> {
-        self.outcome_fingerprint = self.compute_fingerprint()?;
         self.validate_structure()?;
+        self.sign()?;
         Ok(self)
+    }
+
+    /// Write the signature of the content, which nobody changes after that.
+    pub fn sign(&mut self) -> Result<()> {
+        self.outcome_fingerprint = self.compute_fingerprint()?;
+        Ok(())
+    }
+
+    /// [`Self::sign`], then [`Self::to_portable_predictor_package`].
+    pub fn sign_with_package(
+        &mut self,
+        package_id: impl Into<String>,
+        fitted_artifact_mode: FittedArtifactMode,
+        artifact_load_mode: ArtifactLoadMode,
+    ) -> Result<PortablePredictorPackage> {
+        self.sign()?;
+        self.package(package_id.into(), fitted_artifact_mode, artifact_load_mode)
     }
 
     pub fn data_identities_fingerprint(&self) -> Result<String> {
@@ -467,6 +484,15 @@ impl TrainingOutcome {
         artifact_load_mode: ArtifactLoadMode,
     ) -> Result<PortablePredictorPackage> {
         self.verify_signature()?;
+        self.package(package_id.into(), fitted_artifact_mode, artifact_load_mode)
+    }
+
+    fn package(
+        &self,
+        package_id: String,
+        fitted_artifact_mode: FittedArtifactMode,
+        artifact_load_mode: ArtifactLoadMode,
+    ) -> Result<PortablePredictorPackage> {
         let template = PredictorTemplate::of_plan(&self.effective_plan)?;
         let output_bindings = self
             .outputs
@@ -493,7 +519,7 @@ impl TrainingOutcome {
         artifact_bindings.sort_by(|left, right| left.artifact_id.cmp(&right.artifact_id));
         let mut package = PortablePredictorPackage {
             schema_version: PORTABLE_PREDICTOR_PACKAGE_SCHEMA_VERSION,
-            package_id: package_id.into(),
+            package_id,
             template,
             training_request_fingerprint: self.training_request_fingerprint.clone(),
             training_outcome: self.validated_reference()?,

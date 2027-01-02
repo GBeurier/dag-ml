@@ -1001,7 +1001,11 @@ fn try_train_supported(
         let fits = lab.fits.lock().unwrap();
         assert!(fits.is_empty(), "a refusal comes before any fit");
     }
-    let (outcome, others) = outcome?;
+    let (mut outcome, mut others) = outcome?;
+    outcome.sign()?;
+    for other in &mut others {
+        other.outcome.sign()?;
+    }
     // The saved outcome validates again, including the ranking and its ties.
     TrainingOutcome::from_json(&serde_json::to_string(&outcome).unwrap()).unwrap();
     let run = Run {

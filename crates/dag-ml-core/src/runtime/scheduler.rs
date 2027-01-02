@@ -372,7 +372,10 @@ pub(crate) fn normalize_result_prediction_ports(
     result: &mut NodeResult,
 ) -> Result<()> {
     for targets in &mut result.regression_targets {
-        *targets = targets.canonicalized()?;
+        let canonical = targets.canonicalized()?;
+        if let std::borrow::Cow::Owned(canonical) = canonical {
+            *targets = canonical;
+        }
         // Legacy prediction consumers require complete targets. Partial labels
         // require the independently signed availability admission below.
         if plan.graph_plan.graph.edges.iter().any(|edge| {
@@ -5606,11 +5609,18 @@ pub(crate) fn admit_plan_fold_set(
         }
     }
     if relation_sets.is_empty() {
-        return crate::admit_fold_set(folds, None, &policies);
+        return crate::relation::admit_folds(folds, None, &policies);
     }
-    relation_sets
-        .iter()
-        .try_for_each(|relations| admit_scoped_fold_set(relations, folds, &policies))
+    let universe = || {
+        folds
+            .sample_ids
+            .iter()
+            .chain(&folds.target_missing_sample_ids)
+    };
+    relation_sets.iter().try_for_each(|relations| {
+        let scoped = relations.of_samples(universe());
+        crate::relation::admit_folds(folds, Some(&scoped), &policies)
+    })
 }
 
 pub(crate) fn collect_input_handles(

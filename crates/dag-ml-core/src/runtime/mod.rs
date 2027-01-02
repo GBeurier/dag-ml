@@ -12,6 +12,7 @@ pub(crate) use std::fs;
 pub(crate) use std::io::Read;
 pub(crate) use std::path::{Path, PathBuf};
 
+pub(crate) use dag_ml_data_core::{NameHashSet, NameMap};
 pub(crate) use serde::{Deserialize, Serialize};
 pub(crate) use sha2::{Digest, Sha256};
 
@@ -1018,13 +1019,11 @@ impl RunContext {
             .blocks()
             .iter()
             .filter(|block| allowed(&block.fold_id))
-            .cloned()
             .collect::<Vec<_>>();
         let targets = self
             .regression_target_records
             .iter()
             .filter(|record| allowed(&record.fold_id))
-            .cloned()
             .collect::<Vec<_>>();
         let reports = self
             .score_collector
@@ -1077,10 +1076,10 @@ impl RunContext {
         };
         let blocks = self.prediction_store.blocks().iter();
         let blocks = blocks.filter(|block| allowed(&block.fold_id));
-        let blocks = blocks.cloned().collect::<Vec<_>>();
+        let blocks = blocks.collect::<Vec<_>>();
         let targets = self.regression_target_records.iter();
         let targets = targets.filter(|record| allowed(&record.fold_id));
-        let targets = targets.cloned().collect::<Vec<_>>();
+        let targets = targets.collect::<Vec<_>>();
         self.validate_ensemble_variant_scope()?;
         let outcome = cross_fold_ensemble_reports(
             PredictionPartition::TrainPool,
@@ -2031,6 +2030,7 @@ where
         selection_metric,
         score_target,
         retained,
+        plan.variants.len(),
         run_single_variant_fit_cv,
     )?;
     let candidates = scored.candidates;
@@ -2084,7 +2084,8 @@ where
 }
 
 /// Score each variant on its own plan. Selection-only callers discard the live
-/// contexts. Execution retains at most the requested refit quota while scoring.
+/// contexts. Execution retains at most the requested refit quota while scoring. `compared` counts
+/// the variants of the whole selection, when this plan holds one of them.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn score_cv_plans<F>(
     plan: &ExecutionPlan,
@@ -2094,6 +2095,7 @@ pub(crate) fn score_cv_plans<F>(
     selection_metric: &Criterion,
     score_target: Option<ScoreTarget<'_>>,
     mut retained: Option<&mut crate::cv_refit::RetainedCv>,
+    compared: usize,
     run_single_variant_fit_cv: &mut F,
 ) -> Result<ScoredVariants>
 where
@@ -2298,13 +2300,16 @@ where
         if let Some(policy) = &ctx.target_domain_policy {
             crate::target_domain::validate_candidate_domains(&variant_validation_reports, policy)?;
         }
-        measured.push(ctx.measured(
-            variant_plan,
-            &mut results,
-            selection_metric,
-            &variant.variant_id,
-            variant_label,
-        ));
+        // These scores are kept of the variants that are not chosen.
+        if variants.len().max(compared) > 1 {
+            measured.push(ctx.measured(
+                variant_plan,
+                &mut results,
+                selection_metric,
+                &variant.variant_id,
+                variant_label,
+            ));
+        }
         if let Some(fits) = retained.as_deref_mut() {
             fits.record_calls(ctx.node_timings());
         }
@@ -2563,7 +2568,7 @@ fn target_block_aligned_to_samples(
     sample_ids: &[SampleId],
     targets: &RegressionTargetBlock,
 ) -> RegressionTargetBlock {
-    let value_by_sample: BTreeMap<&SampleId, &[f64]> = targets
+    let value_by_sample: NameMap<&SampleId, &[f64]> = targets
         .unit_ids
         .iter()
         .zip(&targets.values)
@@ -2587,7 +2592,7 @@ fn target_block_aligned_to_samples(
                 PredictionUnitId::Sample(sample) => Some((sample, mask)),
                 _ => None,
             })
-            .collect::<BTreeMap<_, _>>()
+            .collect::<NameMap<_, _>>()
     });
     RegressionTargetBlock {
         validity_masks: mask_by_sample.map(|masks| {
