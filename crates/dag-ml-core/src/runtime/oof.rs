@@ -662,7 +662,7 @@ pub(crate) fn collect_available_off_fold_prediction_input(
         _ => provider.cv_test_cohort(binding)?,
     };
     let relations = match cohort {
-        Some(cohort) => Some(cohort.relations),
+        Some(cohort) => Some(cohort.into_fields().relations),
         // Without a cohort beside them, the relations are the rows to predict.
         None if scope.phase == Phase::Predict => {
             Some(provider.coordinator_relations(binding)?.unwrap_or_default())

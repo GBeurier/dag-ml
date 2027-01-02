@@ -13,11 +13,25 @@ pub struct Common {
     pub left_out: Vec<(usize, String)>,
 }
 
+/// Whether two runs have the same dataset. `None` when a file left out its identity.
+pub fn same_dataset(a: &RunStore, b: &RunStore) -> Option<bool> {
+    if a.run.id == b.run.id {
+        return Some(true);
+    }
+    let known = [a, b].iter().all(|one| !one.run.dataset_id.is_empty());
+    known.then(|| a.run.dataset_id == b.run.dataset_id)
+}
+
 /// Whether two models answer the same question: the same dataset, targets, unit and partition.
 pub fn comparable(a: (&RunStore, &Wanted), b: (&RunStore, &Wanted)) -> Result<(), String> {
     let datasets = [a, b].map(|(store, _)| &store.run);
-    if datasets[0].dataset_id != datasets[1].dataset_id {
+    let same = same_dataset(a.0, b.0);
+    if same != Some(true) {
         return Err(match datasets.map(|run| &run.dataset) {
+            [one, other] if one == other && same.is_none() => format!(
+                "one of the files does not say which content its dataset `{one}` has: export it \
+                 again with the part `identity`"
+            ),
             [one, other] if one == other => {
                 format!("the dataset `{one}` does not have the same content in the two runs")
             }
@@ -259,6 +273,7 @@ mod tests {
     #[test]
     fn models_of_other_data_targets_units_or_partitions_do_not_compare() {
         let mut store = regression(&[1.0, 2.0]);
+        store.run.dataset_id = "one".into();
         store.add_model();
         let mut other = store.clone();
         let wanted = cv(0);
@@ -278,7 +293,16 @@ mod tests {
         assert!(check(&other, &joined).contains("unit"));
         other.samples.targets[0].name = "fat".into();
         assert!(check(&other, &wanted).contains("`fat`"));
+        other.run.id = "other run".into();
         other.run.dataset_id = "another".into();
-        assert!(check(&other, &wanted).contains("content"));
+        assert!(check(&other, &wanted).contains("does not have the same content"));
+        // Two files without the identity of their dataset can be about two datasets of one name.
+        for id in ["", "another"] {
+            other.run.dataset_id = id.into();
+            let mut file = store.clone();
+            file.run.dataset_id.clear();
+            let found = comparable((&file, &wanted), (&other, &wanted)).unwrap_err();
+            assert!(found.contains("`identity`"), "{found}");
+        }
     }
 }

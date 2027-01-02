@@ -1370,14 +1370,17 @@ impl TrainingOutcome {
     }
 
     fn validate_artifacts(&self, closure: &BTreeSet<NodeId>) -> Result<()> {
-        if !self.refit.requested {
+        if self.execution_bundle.has_final_model() != self.refit.requested {
+            return contract_error(
+                "a training outcome has the artifacts of a final model exactly when it is refitted",
+            );
+        }
+        let by_fold = self.execution_bundle.all_fold_models()?.is_some();
+        if !self.refit.requested && !by_fold {
             if !self.execution_bundle.refit_artifacts.is_empty() {
                 return contract_error("no-refit training outcome contains refit artifacts");
             }
             return Ok(());
-        }
-        if self.execution_bundle.refit_artifacts.is_empty() {
-            return contract_error("completed refit requires at least one artifact");
         }
         let expected_artifact_nodes = closure
             .iter()

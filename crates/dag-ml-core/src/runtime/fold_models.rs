@@ -1,7 +1,10 @@
-//! The models of the folds in a stack. With `test_aggregation` in its merge, a stack reads for
-//! new rows the predictions of the fold models of its base models, and not those of the final
-//! base models. The cross-validation then keeps these models, and the bundle has them.
+//! The fitted models of the folds in a bundle. With `test_aggregation` in its merge, a stack reads
+//! for new rows the predictions of the fold models of its base models, and not those of the final
+//! base models. The cross-validation then keeps these models. With
+//! [`CvArtifactRetention::Retain`](crate::training::CvArtifactRetention::Retain) it keeps those of
+//! every step, and the predictor can answer with one fold.
 use super::*;
+use crate::metrics::FoldWeights;
 use std::borrow::Cow;
 
 /// The key of the rule in the metadata of the model that reads the predictions.
@@ -40,6 +43,8 @@ pub(crate) enum FoldModels {
     Dropped,
     /// The training keeps those that a stack reads.
     Kept,
+    /// The training keeps those of every step.
+    All,
     /// The context predicts with the models of one fold.
     Applied,
 }
@@ -154,6 +159,117 @@ pub(crate) fn folds_to_apply(
     Ok(found)
 }
 
+/// The folds whose models the bundle of a training has, each with its nodes.
+pub(crate) type KeptFolds = BTreeMap<FoldId, BTreeSet<NodeId>>;
+
+/// The fold models that a training keeps in its bundle: those that a stack reads, or all of them.
+pub(crate) fn folds_to_keep(
+    plan: &ExecutionPlan,
+    models: FoldModels,
+    reports: &[RegressionMetricReport],
+    variant: &VariantId,
+) -> Result<KeptFolds> {
+    match models {
+        FoldModels::Kept => folds_to_apply(plan, reports, Some(variant)),
+        FoldModels::All => {
+            let nodes = plan.node_plans.keys().cloned().collect::<BTreeSet<_>>();
+            let folds = plan.fold_set.iter().flat_map(|set| &set.folds);
+            Ok(folds
+                .map(|fold| (fold.fold_id.clone(), nodes.clone()))
+                .collect())
+        }
+        FoldModels::Dropped | FoldModels::Applied => Ok(KeptFolds::new()),
+    }
+}
+
+/// The key, in the metadata of a bundle that has the models of every step in every fold, of the
+/// weights of these folds: those of the weighted mean of the test rows.
+pub const ALL_FOLD_MODELS: &str = "all_fold_models";
+
+impl ExecutionBundle {
+    /// The weights of the folds for each model, when the bundle has the models of every step in
+    /// every fold. A model whose folds do not all have a score has none.
+    pub fn all_fold_models(&self) -> Result<Option<Vec<FoldWeights>>> {
+        let weights = self.metadata.get(ALL_FOLD_MODELS);
+        Ok(weights.map(Deserialize::deserialize).transpose()?)
+    }
+
+    pub(crate) fn name_all_fold_models(&mut self, weights: &[FoldWeights]) -> Result<()> {
+        let of = |partition| {
+            let own = weights.iter().filter(move |own| own.partition == partition);
+            own.collect::<Vec<_>>()
+        };
+        // They come from the validation scores: a run without test rows has the same.
+        let mut own = of(PredictionPartition::Test);
+        if own.is_empty() {
+            own = of(PredictionPartition::TrainPool);
+        }
+        let own = serde_json::to_value(own)?;
+        self.metadata.insert(ALL_FOLD_MODELS.into(), own);
+        Ok(())
+    }
+
+    /// Whether the bundle has a final model.
+    pub fn has_final_model(&self) -> bool {
+        let mut states = self.refit_artifacts.iter();
+        states.any(|state| state.fold_id.is_none())
+    }
+
+    /// Leave out the models of the folds that no stack of `plan` reads.
+    pub(crate) fn leave_out_fold_models(&mut self, plan: &ExecutionPlan) -> Result<()> {
+        self.metadata.remove(ALL_FOLD_MODELS);
+        let reports = self.scores.as_ref().map_or(&[][..], |own| &own.reports);
+        let read = folds_to_apply(plan, reports, self.selected_variant_id.as_ref())?;
+        let reads = |fold: &FoldId, node: &NodeId| {
+            let nodes = read.get(fold);
+            nodes.is_some_and(|nodes| nodes.contains(node))
+        };
+        self.refit_artifacts.retain(|state| {
+            let fold = state.fold_id.as_ref();
+            fold.is_none_or(|fold| reads(fold, &state.node_id))
+        });
+        let kept = self.refit_artifacts.iter().map(|state| &state.artifact.id);
+        let kept = kept.collect::<BTreeSet<_>>();
+        self.raw_artifact_payloads.retain(|id, _| kept.contains(id));
+        if let Some(params) = self.metadata.remove(FOLD_PARAMS) {
+            let mut params = FoldParams::deserialize(params)?;
+            for (fold, nodes) in &mut params {
+                nodes.retain(|node, _| reads(fold, node));
+            }
+            params.retain(|_, nodes| !nodes.is_empty());
+            self.write_unless_empty(FOLD_PARAMS, &params, params.is_empty())?;
+        }
+        if let Some(choices) = self.metadata.remove(STACK_CHOICES) {
+            let mut choices = Vec::<StackChoice>::deserialize(choices)?;
+            choices.retain(|choice| {
+                let fold = choice.fold_id.as_ref();
+                fold.is_none_or(|fold| reads(fold, &choice.node_id))
+            });
+            self.write_unless_empty(STACK_CHOICES, &choices, choices.is_empty())?;
+        }
+        Ok(())
+    }
+
+    fn write_unless_empty(&mut self, key: &str, value: &impl Serialize, empty: bool) -> Result<()> {
+        if !empty {
+            self.metadata
+                .insert(key.into(), serde_json::to_value(value)?);
+        }
+        Ok(())
+    }
+}
+
+/// The nodes whose fold models `bundle` can have.
+pub(crate) fn nodes_with_fold_models(
+    plan: &ExecutionPlan,
+    bundle: &ExecutionBundle,
+) -> Result<BTreeSet<NodeId>> {
+    match bundle.metadata.contains_key(ALL_FOLD_MODELS) {
+        true => Ok(plan.node_plans.keys().cloned().collect()),
+        false => nodes_kept_by_fold(plan),
+    }
+}
+
 /// The key, in the metadata of a bundle, of the parameters of the fold models that differ from
 /// those of the final models: each search, and `refit_params`, give a fold its own.
 pub(crate) const FOLD_PARAMS: &str = "fold_model_params";
@@ -162,17 +278,18 @@ pub(crate) type FoldParams =
 
 pub(crate) fn fold_model_params(
     plan: &ExecutionPlan,
-    reports: &[RegressionMetricReport],
+    kept: &KeptFolds,
     variant: &VariantId,
     searches: &[FoldSearch],
 ) -> Result<FoldParams> {
     let mut found = FoldParams::new();
-    for (fold, nodes) in folds_to_apply(plan, reports, Some(variant))? {
+    for (fold, nodes) in kept {
         for id in nodes {
-            let node = &plan.node_plans[&id];
-            let params = crate::dsl::fold_params(plan, variant, node, Some(&fold), searches)?;
+            let node = &plan.node_plans[id];
+            let params = crate::dsl::fold_params(plan, variant, node, Some(fold), searches)?;
             if params != node.params {
-                found.entry(fold.clone()).or_default().insert(id, params);
+                let own = found.entry(fold.clone()).or_default();
+                own.insert(id.clone(), params);
             }
         }
     }
@@ -194,19 +311,18 @@ pub(crate) struct StackChoice {
     scores: Vec<RegressionMetricReport>,
 }
 
-/// The choices of the fold models that `folds_to_apply` names, and those of the final models on
-/// other folds than the outer ones, whose scores the bundle has.
+/// The choices of the `kept` fold models, and those of the final models on other folds than the
+/// outer ones, whose scores the bundle has.
 pub(crate) fn stack_choices(
     plan: &ExecutionPlan,
     ctx: &RunContext,
-    reports: &[RegressionMetricReport],
+    kept: &KeptFolds,
     variant: &VariantId,
-) -> Result<Vec<StackChoice>> {
-    let applied = folds_to_apply(plan, reports, Some(variant))?;
+) -> Vec<StackChoice> {
     let outer = plan.fold_set.as_deref().map(FoldSet::fold_ids);
     let fits = ctx.ranking_folds.iter().filter(|((own, node, fold), on)| {
         let needed = match fold {
-            Some(fold) => applied.get(fold).is_some_and(|nodes| nodes.contains(node)),
+            Some(fold) => kept.get(fold).is_some_and(|nodes| nodes.contains(node)),
             None => outer.as_ref() != Some(on),
         };
         needed && own.as_ref().is_none_or(|own| own == variant)
@@ -238,7 +354,7 @@ pub(crate) fn stack_choices(
             scores: scores.collect(),
         }
     });
-    Ok(choices.collect())
+    choices.collect()
 }
 
 /// Choose and weigh the models that a stack reads: in a fit by the scores of the run, and in a
@@ -292,89 +408,154 @@ pub(crate) fn choose_stacked_models(
     Ok(selection)
 }
 
-/// Predict with the models of the folds before the final models run. `run` predicts with the given
-/// plan, nodes and models in its own context.
-pub(crate) fn predict_folds(
+/// The states that an answer of these `folds` needs, or without one an answer of the final model.
+pub(crate) fn models_to_load<'a>(
     plan: &ExecutionPlan,
-    bundle: &ExecutionBundle,
-    models: &BTreeMap<FoldId, NodeArtifacts>,
-    ctx: &mut RunContext,
-    run: impl Fn(
-        &mut RunContext,
-        &ExecutionPlan,
-        &BTreeSet<NodeId>,
-        &NodeArtifacts,
-    ) -> Result<Vec<NodeResult>>,
-) -> Result<()> {
-    if models.is_empty() {
-        return Ok(());
-    }
-    let variant = bundle.selected_variant_id.as_ref();
-    let folds = folds_to_apply(plan, &ctx.stacking_weight_scores, variant)?;
-    let params = bundle.metadata.get(FOLD_PARAMS).cloned();
-    let params: FoldParams = params
-        .map(serde_json::from_value)
-        .transpose()?
-        .unwrap_or_default();
-    for (fold, nodes) in &folds {
-        if let Some(models) = models.get(fold) {
-            let mut plan = Cow::Borrowed(plan);
-            for (id, params) in params.get(fold).into_iter().flatten() {
-                if let Some(node) = plan.to_mut().node_plans.get_mut(id) {
-                    node.params = params.clone();
-                    node.params_fingerprint = stable_json_fingerprint(params)?;
-                }
-            }
-            let mut own = ctx.of_fold();
-            own.import_choices(bundle, Some(fold))?;
-            run(&mut own, &plan, nodes, models)?;
-            ctx.take_fold(fold, own)?;
+    bundle: &'a ExecutionBundle,
+    folds: &'a [FoldId],
+) -> Result<impl Iterator<Item = &'a RefitArtifactRecord>> {
+    let read = match folds {
+        [] => {
+            let reports = bundle.scores.as_ref().map_or(&[][..], |own| &own.reports);
+            folds_to_apply(plan, reports, bundle.selected_variant_id.as_ref())?
         }
-    }
-    Ok(())
+        _ => KeptFolds::new(),
+    };
+    Ok(bundle.refit_artifacts.iter().filter(move |state| {
+        let Some(fold) = &state.fold_id else {
+            return folds.is_empty();
+        };
+        let reads = |nodes: &BTreeSet<NodeId>| nodes.contains(&state.node_id);
+        folds.contains(fold) || read.get(fold).is_some_and(reads)
+    }))
 }
 
-/// The records of the fold models that `folds_to_apply` names, from the results of the
-/// cross-validation. Each one is the record of the final model with the state of the fold.
+/// Predicts with a plan, some of its nodes and their models, in a context.
+type RunNodes<'a> = &'a dyn Fn(
+    &mut RunContext,
+    &ExecutionPlan,
+    Option<&BTreeSet<NodeId>>,
+    &NodeArtifacts,
+) -> Result<Vec<NodeResult>>;
+
+/// The fold models of a bundle, which predict each in a context of their own.
+pub(crate) struct FoldReplay<'a> {
+    pub(crate) plan: &'a ExecutionPlan,
+    pub(crate) bundle: &'a ExecutionBundle,
+    pub(crate) models: &'a BTreeMap<FoldId, NodeArtifacts>,
+}
+
+impl FoldReplay<'_> {
+    /// Predict with the models that a stack reads, before the final models run.
+    pub(crate) fn predict_read(&self, ctx: &mut RunContext, run: RunNodes<'_>) -> Result<()> {
+        if self.models.is_empty() {
+            return Ok(());
+        }
+        let variant = self.bundle.selected_variant_id.as_ref();
+        for (fold, nodes) in folds_to_apply(self.plan, &ctx.stacking_weight_scores, variant)? {
+            if let Some(models) = self.models.get(&fold) {
+                let mut own = ctx.of_fold(&fold);
+                self.predict(&fold, Some(&nodes), models, &mut own, run)?;
+                ctx.take_fold(&fold, own)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The answer of the models of one fold, in place of the final models.
+    pub(crate) fn answer(
+        &self,
+        fold: &FoldId,
+        nodes: Option<&BTreeSet<NodeId>>,
+        ctx: &mut RunContext,
+        run: RunNodes<'_>,
+    ) -> Result<Vec<NodeResult>> {
+        let models = self.models.get(fold).ok_or_else(|| {
+            DagMlError::RuntimeValidation(format!("the predictor has no models of fold `{fold}`"))
+        })?;
+        *ctx = ctx.of_fold(fold);
+        self.predict(fold, nodes, models, ctx, run)
+    }
+
+    fn predict(
+        &self,
+        fold: &FoldId,
+        nodes: Option<&BTreeSet<NodeId>>,
+        models: &NodeArtifacts,
+        ctx: &mut RunContext,
+        run: RunNodes<'_>,
+    ) -> Result<Vec<NodeResult>> {
+        let params = self.bundle.metadata.get(FOLD_PARAMS);
+        let params = params.map(FoldParams::deserialize).transpose()?;
+        let mut params = params.unwrap_or_default();
+        let mut plan = Cow::Borrowed(self.plan);
+        for (id, params) in params.remove(fold).into_iter().flatten() {
+            if let Some(node) = plan.to_mut().node_plans.get_mut(&id) {
+                node.params_fingerprint = stable_json_fingerprint(&params)?;
+                node.params = params;
+            }
+        }
+        ctx.import_choices(self.bundle, Some(fold))?;
+        run(ctx, &plan, nodes, models)
+    }
+}
+
+/// The records of the `kept` fold models, from the results of the cross-validation. Each one is
+/// the record of the final model with the state of the fold. Without a final model, `requirements`
+/// has the predictions that the steps read.
 pub(crate) fn fold_artifact_records(
     plan: &ExecutionPlan,
-    reports: &[RegressionMetricReport],
+    kept: &KeptFolds,
     variant: &VariantId,
     results: &[NodeResult],
     refitted: &[RefitArtifactRecord],
+    requirements: &[crate::bundle::BundlePredictionRequirement],
 ) -> Result<Vec<RefitArtifactRecord>> {
     let mut records = Vec::new();
-    for (fold, nodes) in folds_to_apply(plan, reports, Some(variant))? {
+    for (fold, nodes) in kept {
         for node in nodes {
-            let own = refitted.iter().filter(|record| record.node_id == node);
+            let own = refitted.iter().filter(|record| record.node_id == *node);
             let own = own.collect::<Vec<_>>();
             let results = results.iter().filter(|result| {
                 let lineage = &result.lineage;
-                result.node_id == node
-                    && lineage.fold_id.as_ref() == Some(&fold)
+                result.node_id == *node
+                    && lineage.fold_id.as_ref() == Some(fold)
                     && lineage.variant_id.as_ref().is_none_or(|own| own == variant)
             });
             let mut states = results.map(|result| &result.artifacts);
             let states = states.find(|states| !states.is_empty());
             let states = states.map_or(&[][..], Vec::as_slice);
-            if states.len() != own.len() {
+            let node_plan = &plan.node_plans[node];
+            let missing = match refitted.is_empty() {
+                true => {
+                    let emits = crate::controller::ControllerCapability::EmitsArtifacts;
+                    states.is_empty() && node_plan.controller_capabilities.contains(&emits)
+                }
+                false => states.len() != own.len(),
+            };
+            if missing {
                 return Err(DagMlError::RuntimeValidation(format!(
-                    "`test_aggregation` needs the model of `{node}` in fold `{fold}`, and its \
-                     controller kept {} of {} states: leave `test_aggregation` out",
+                    "the model of `{node}` in fold `{fold}` is to be kept, and its controller gave \
+                     {} states for {} of the final model: leave `test_aggregation` out, and keep \
+                     the models of the refits only",
                     states.len(),
                     own.len()
                 )));
             }
-            records.extend(
-                states
-                    .iter()
-                    .zip(own)
-                    .map(|(state, own)| RefitArtifactRecord {
-                        artifact: state.clone(),
-                        fold_id: Some(fold.clone()),
-                        ..own.clone()
-                    }),
-            );
+            for (place, state) in states.iter().enumerate() {
+                let mut record = match own.get(place) {
+                    Some(own) => RefitArtifactRecord::clone(own),
+                    None => {
+                        let read = requirements.iter();
+                        let read = read.filter(|read| read.consumer_node == *node);
+                        let read = read.map(|read| read.key()).collect();
+                        RefitArtifactRecord::of_node(node_plan, state, read)?
+                    }
+                };
+                record.artifact = state.clone();
+                record.fold_id = Some(fold.clone());
+                records.push(record);
+            }
         }
     }
     Ok(records)
@@ -405,7 +586,8 @@ impl RunContext {
         node: &NodeId,
         scope: &PhaseScope,
     ) -> Result<bool> {
-        if self.fold_models != FoldModels::Kept || scope.phase != Phase::FitCv {
+        let keeps = matches!(self.fold_models, FoldModels::Kept | FoldModels::All);
+        if !keeps || scope.phase != Phase::FitCv {
             return Ok(false);
         }
         let Some(fold) = &scope.fold_id else {
@@ -417,12 +599,21 @@ impl RunContext {
             (None, Some(set)) => set.folds.iter().any(|own| own.fold_id == *fold),
             (None, None) => false,
         };
-        Ok(outer && nodes_kept_by_fold(plan)?.contains(node))
+        let all = self.fold_models == FoldModels::All;
+        Ok(outer && (all || nodes_kept_by_fold(plan)?.contains(node)))
     }
 
     /// A context that predicts with the models of one fold.
-    fn of_fold(&self) -> Self {
+    fn of_fold(&self, fold: &FoldId) -> Self {
+        // The gate of a residual model is that of its fold.
+        let mut residual_gates = self.residual_gates.clone();
+        for ((variant, own), gate) in &self.residual_gates {
+            if own.as_ref() == Some(fold) {
+                residual_gates.insert((variant.clone(), None), *gate);
+            }
+        }
         Self {
+            residual_gates,
             fold_models: FoldModels::Applied,
             prediction_store: InMemoryPredictionStore::new(),
             aggregated_prediction_store: InMemoryAggregatedPredictionStore::new(),

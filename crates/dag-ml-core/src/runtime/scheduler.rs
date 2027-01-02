@@ -84,7 +84,7 @@ pub(crate) struct ReplayPredictionCacheContract {
 pub(crate) struct MaterializedReplayArtifacts {
     /// The final models.
     pub(crate) refitted: NodeArtifacts,
-    /// The models of the folds that a stack reads.
+    /// The models of the folds that a stack reads, or that answer.
     pub(crate) folds: BTreeMap<FoldId, NodeArtifacts>,
 }
 
@@ -102,6 +102,8 @@ pub(crate) struct BundleBatch<'a> {
     pub(crate) phase: Phase,
     /// The nodes to run. All of them by default.
     pub(crate) nodes: Option<&'a BTreeSet<NodeId>>,
+    /// The fold whose models answer, in place of the final ones.
+    pub(crate) fold: Option<&'a FoldId>,
     pub(crate) prediction_cache_store: Option<&'a dyn RuntimePredictionCacheStore>,
     pub(crate) controllers: &'a RuntimeControllerRegistry,
     pub(crate) data_provider: &'a dyn RuntimeDataProvider,
@@ -2724,6 +2726,7 @@ impl SequentialScheduler {
             replay.bundle,
             replay.replay_request.phase,
             replay.artifact_store,
+            &[],
             &ctx.run_id,
         )?;
         self.execute_bundle_batch(
@@ -2732,6 +2735,7 @@ impl SequentialScheduler {
                 bundle: replay.bundle,
                 phase: replay.replay_request.phase,
                 nodes: None,
+                fold: None,
                 prediction_cache_store: replay.prediction_cache_store,
                 controllers: replay.controllers,
                 data_provider: replay.data_provider,
@@ -2794,36 +2798,41 @@ impl SequentialScheduler {
             .or(ctx.root_seed);
 
         if replay.phase == Phase::Predict {
-            let folds = &replay.artifacts.folds;
-            predict_folds(
-                replay.plan,
-                replay.bundle,
-                folds,
-                ctx,
-                |ctx, plan, nodes, artifacts| {
-                    self.execute_phase_scope(
-                        plan,
-                        replay.controllers,
-                        ctx,
-                        PhaseScope {
-                            phase: Phase::Predict,
-                            variant_id: replay.bundle.selected_variant_id.clone(),
-                            variant: selected_variant.clone(),
-                            fold_id: None,
-                            seed_root,
-                        },
-                        PhaseScopeResources {
-                            data_provider: Some(replay.data_provider),
-                            node_filter: Some(nodes),
-                            replay_artifact_handles: Some(&artifacts.handles),
-                            replay_artifact_inputs: Some(&artifacts.inputs),
-                            replay_bundle_id: Some(&replay.bundle.bundle_id),
-                            data_envelopes: Some(replay.data_envelopes),
-                            ..Default::default()
-                        },
-                    )
-                },
-            )?;
+            let run = |ctx: &mut RunContext,
+                       plan: &ExecutionPlan,
+                       nodes: Option<&BTreeSet<NodeId>>,
+                       artifacts: &NodeArtifacts| {
+                self.execute_phase_scope(
+                    plan,
+                    replay.controllers,
+                    ctx,
+                    PhaseScope {
+                        phase: Phase::Predict,
+                        variant_id: replay.bundle.selected_variant_id.clone(),
+                        variant: selected_variant.clone(),
+                        fold_id: None,
+                        seed_root,
+                    },
+                    PhaseScopeResources {
+                        data_provider: Some(replay.data_provider),
+                        node_filter: nodes,
+                        replay_artifact_handles: Some(&artifacts.handles),
+                        replay_artifact_inputs: Some(&artifacts.inputs),
+                        replay_bundle_id: Some(&replay.bundle.bundle_id),
+                        data_envelopes: Some(replay.data_envelopes),
+                        ..Default::default()
+                    },
+                )
+            };
+            let folds = FoldReplay {
+                plan: replay.plan,
+                bundle: replay.bundle,
+                models: &replay.artifacts.folds,
+            };
+            if let Some(fold) = replay.fold {
+                return folds.answer(fold, replay.nodes, ctx, &run);
+            }
+            folds.predict_read(ctx, &run)?;
         }
 
         self.execute_phase_scope(
@@ -3607,6 +3616,7 @@ impl ParallelScheduler {
             replay.bundle,
             replay.replay_request.phase,
             replay.artifact_store,
+            &[],
             &ctx.run_id,
         )?;
         let selected_variant = replay
@@ -3634,36 +3644,38 @@ impl ParallelScheduler {
             .or(ctx.root_seed);
 
         if replay.replay_request.phase == Phase::Predict {
-            let folds = &replay_artifacts.folds;
-            predict_folds(
-                replay.plan,
-                replay.bundle,
-                folds,
-                ctx,
-                |ctx, plan, nodes, artifacts| {
-                    self.execute_phase_scope(
-                        plan,
-                        replay.controllers,
-                        ctx,
-                        PhaseScope {
-                            phase: Phase::Predict,
-                            variant_id: replay.bundle.selected_variant_id.clone(),
-                            variant: selected_variant.clone(),
-                            fold_id: None,
-                            seed_root,
-                        },
-                        PhaseScopeResources {
-                            data_provider: Some(replay.data_provider),
-                            node_filter: Some(nodes),
-                            replay_artifact_handles: Some(&artifacts.handles),
-                            replay_artifact_inputs: Some(&artifacts.inputs),
-                            replay_bundle_id: Some(&replay.bundle.bundle_id),
-                            data_envelopes: Some(replay.data_envelopes),
-                            ..Default::default()
-                        },
-                    )
-                },
-            )?;
+            let run = |ctx: &mut RunContext,
+                       plan: &ExecutionPlan,
+                       nodes: Option<&BTreeSet<NodeId>>,
+                       artifacts: &NodeArtifacts| {
+                self.execute_phase_scope(
+                    plan,
+                    replay.controllers,
+                    ctx,
+                    PhaseScope {
+                        phase: Phase::Predict,
+                        variant_id: replay.bundle.selected_variant_id.clone(),
+                        variant: selected_variant.clone(),
+                        fold_id: None,
+                        seed_root,
+                    },
+                    PhaseScopeResources {
+                        data_provider: Some(replay.data_provider),
+                        node_filter: nodes,
+                        replay_artifact_handles: Some(&artifacts.handles),
+                        replay_artifact_inputs: Some(&artifacts.inputs),
+                        replay_bundle_id: Some(&replay.bundle.bundle_id),
+                        data_envelopes: Some(replay.data_envelopes),
+                        ..Default::default()
+                    },
+                )
+            };
+            let folds = FoldReplay {
+                plan: replay.plan,
+                bundle: replay.bundle,
+                models: &replay_artifacts.folds,
+            };
+            folds.predict_read(ctx, &run)?;
         }
 
         self.execute_phase_scope(
@@ -6379,15 +6391,17 @@ pub(crate) fn replay_prediction_cache_contracts(
     Ok(contracts)
 }
 
+/// The models of these `folds`, or without one the final models and those that a stack reads.
 pub(crate) fn materialize_replay_artifact_handles(
     plan: &ExecutionPlan,
     bundle: &ExecutionBundle,
     phase: Phase,
     artifact_store: &dyn RuntimeArtifactStore,
+    folds: &[FoldId],
     run_id: &RunId,
 ) -> Result<MaterializedReplayArtifacts> {
     let mut materialized = MaterializedReplayArtifacts::default();
-    for artifact in &bundle.refit_artifacts {
+    for artifact in models_to_load(plan, bundle, folds)? {
         artifact.validate()?;
         let node_plan = plan.node_plans.get(&artifact.node_id).ok_or_else(|| {
             DagMlError::RuntimeValidation(format!(

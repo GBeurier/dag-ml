@@ -257,6 +257,7 @@ impl RuntimeDataProvider for Provider {
     ) -> Result<Option<TrainingTargets>> {
         let y = self.lab.targets();
         Ok(Some(TrainingTargets {
+            sample_ids: samples.to_vec(),
             values: samples.iter().map(|id| y[id]).collect(),
             mask: None,
             names: vec!["protein".into()],
@@ -737,6 +738,7 @@ impl RuntimeController for Operator {
             let folds = groups.into_iter().map(|group| SplitFoldIndices {
                 train: rows(&|code| code != group),
                 validation: rows(&|code| code == group),
+                repetition: 0,
             });
             return Ok(SplitControllerResult {
                 schema: SPLIT_CONTROLLER_RESULT_SCHEMA.into(),
@@ -756,6 +758,7 @@ impl RuntimeController for Operator {
                     SplitFoldIndices {
                         train: (unused..count).filter(|row| !held(row)).collect(),
                         validation: (unused..count).filter(held).collect(),
+                        repetition: 0,
                     }
                 })
                 .collect(),
@@ -1358,10 +1361,12 @@ fn declared_folds_index_the_declared_sample_order() {
         SplitFoldIndices {
             train: vec![0, 1, 2, 3, 4],
             validation: vec![5, 6, 7],
+            repetition: 0,
         },
         SplitFoldIndices {
             train: vec![5, 6, 7],
             validation: vec![0, 1, 2, 3, 4],
+            repetition: 0,
         },
     ];
     let pick = |range: std::ops::Range<usize>| range.map(|i| sample(order[i])).collect::<Vec<_>>();
@@ -1397,6 +1402,7 @@ fn declaring(folds: &[FoldRows]) -> TrainingDataFacts {
     let folds = folds.iter().map(|(train, validation)| SplitFoldIndices {
         train: train.to_vec(),
         validation: validation.to_vec(),
+        repetition: 0,
     });
     facts.declared_folds = folds.collect();
     facts
@@ -1464,12 +1470,15 @@ fn declared_folds_may_validate_a_row_several_times_or_never() {
 /// line, and the models themselves are best with the almost flat one.
 #[test]
 fn repeated_folds_choose_the_model_by_the_score_of_each_repetition() {
-    let facts = declaring(&[
+    let mut facts = declaring(&[
         (&[1, 3, 4, 5], &[0, 2, 6, 7]),
         (&[0, 2, 6, 7], &[1, 3, 4, 5]),
         (&[2, 5, 6, 7], &[0, 1, 3, 4]),
         (&[0, 1, 3, 4], &[2, 5, 6, 7]),
     ]);
+    for fold in &mut facts.declared_folds[2..] {
+        fold.repetition = 1;
+    }
     let ridge = |alpha: f64| json!({"model": {"class": "toy:ridge", "params": {"feature": 0, "alpha": alpha}}});
     let dsl = json!([{"_or_": [ridge(0.0), ridge(300.0)]}]).to_string();
     let by = |metric: RegressionMetricKind| RefitCriterion {
@@ -3380,10 +3389,13 @@ fn a_refit_without_one_prediction_for_each_row_makes_two_inner_folds() {
         let run = train(request.clone(), &facts());
         let folds = materialized_folds(&run.request);
         assert_same_oof(&run.oof(0), &stack.oof(&folds));
-        let rows = match scope {
-            RefitScope::FullTrain => &everyone,
-            _ => &folds[0].0,
+        let (rows, score) = match scope {
+            RefitScope::FullTrain => (&everyone, "cv.rmse"),
+            _ => (&folds[0].0, "validation.rmse"),
         };
+        let selection = run.outcome.selection.as_ref().unwrap();
+        assert_eq!(selection.score, score);
+        assert_eq!(selection.refits[0].selected_by, score);
         let (line, refit_folds) = StackByHand::refit(&run);
         assert_eq!(refit_folds, 2);
         assert_same_line(line, stack.line(&ByHand::halves(rows)));
@@ -4812,6 +4824,7 @@ fn grouped_samples_need_folds_that_keep_the_groups_together() {
     let fold = |train: [usize; 4], validation: [usize; 4]| SplitFoldIndices {
         train: train.to_vec(),
         validation: validation.to_vec(),
+        repetition: 0,
     };
     // Samples 0 and 1 are one group.
     facts.declared_folds = vec![
@@ -4858,6 +4871,7 @@ fn repeated_units_stay_together_with_or_without_groups() {
         let split = |validation: [usize; 4]| SplitFoldIndices {
             train: (0..8).filter(|row| !validation.contains(row)).collect(),
             validation: validation.to_vec(),
+            repetition: 0,
         };
         facts.declared_folds = vec![split([0, 2, 4, 6]), split([1, 3, 5, 7])];
         assert!(build(&facts).is_err(), "the unit crosses the folds");

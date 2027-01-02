@@ -55,10 +55,12 @@ struct ClosureReplayFacts {
 /// node supports the phase and every state-retaining closure node has a retained
 /// refit artifact. A skipped refit exposes REFIT only when every closure node
 /// supports REFIT and every closure OOF dependency is backed by an exact bundle
-/// requirement, a retained cache record and a portable payload. An empty result
-/// is a valid, honest "no replay mode" answer.
+/// requirement, a retained cache record and a portable payload. With `answers_by_fold`, the
+/// bundle has the models of every step in every fold, and they predict without a refit. An empty
+/// result is a valid, honest "no replay mode" answer.
 fn derive_replayable_phases_from_facts(
     completed_refit: bool,
+    answers_by_fold: bool,
     facts: &ClosureReplayFacts,
 ) -> Vec<Phase> {
     let all_support = |phase: Phase| {
@@ -83,8 +85,13 @@ fn derive_replayable_phases_from_facts(
         if all_support(Phase::Explain) && inference_state_present {
             phases.push(Phase::Explain);
         }
-    } else if all_support(Phase::Refit) && oof_self_contained {
-        phases.push(Phase::Refit);
+    } else {
+        if all_support(Phase::Refit) && oof_self_contained {
+            phases.push(Phase::Refit);
+        }
+        if answers_by_fold && all_support(Phase::Predict) && inference_state_present {
+            phases.push(Phase::Predict);
+        }
     }
     phases
 }
@@ -195,6 +202,7 @@ fn derive_replayable_phases(
     let facts = closure_replay_facts(plan, closure, execution_bundle, portable_prediction_caches)?;
     Ok(derive_replayable_phases_from_facts(
         matches!(refit.status, TrainingRefitStatus::Completed),
+        execution_bundle.all_fold_models()?.is_some(),
         &facts,
     ))
 }
@@ -212,7 +220,7 @@ pub(crate) fn closure_predict_replayable(
     execution_bundle: &ExecutionBundle,
 ) -> Result<bool> {
     let facts = closure_replay_facts(plan, closure, execution_bundle, None)?;
-    Ok(derive_replayable_phases_from_facts(true, &facts).contains(&Phase::Predict))
+    Ok(derive_replayable_phases_from_facts(true, false, &facts).contains(&Phase::Predict))
 }
 
 fn validate_influence_against_closure(
@@ -486,7 +494,7 @@ fn validate_lineage_coordinates(
 }
 
 /// A final fit names its states in the bundle. The fit of a fold names none, or those that a
-/// stack reads for new rows.
+/// stack reads for new rows, or all of them.
 fn check_artifact_refs(outcome: &TrainingOutcome, record: &LineageRecord) -> Result<()> {
     let states = outcome.execution_bundle.refit_artifacts.iter();
     let mut expected = states

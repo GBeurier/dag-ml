@@ -106,6 +106,7 @@ pub use data_provider_bootstrap::*;
 pub use dataview::*;
 pub use experimental_units::equal_unit_weights;
 pub(crate) use experimental_units::*;
+pub use fold_models::ALL_FOLD_MODELS;
 pub(crate) use fold_models::*;
 pub(crate) use fold_search::{only_variant, FoldSearcher, FoldSearches};
 pub use fold_search::{FoldSearch, KeptTrials, ScopeHost, ScopeOptimizer};

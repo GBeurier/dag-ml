@@ -2393,12 +2393,13 @@ fn declared_fold_set(
                 )));
             }
             let name = data.declared_fold_ids.get(index).cloned();
-            Ok(FoldAssignment {
+            let assignment = FoldAssignment {
                 fold_id: name.map_or_else(|| FoldId::new(format!("fold:declared:{index}")), Ok)?,
                 train_sample_ids: select(&fold.train)?,
                 validation_sample_ids: select(&fold.validation)?,
                 metadata: BTreeMap::new(),
-            })
+            };
+            Ok(assignment.of_repetition(fold.repetition))
         })
         .collect::<Result<Vec<_>>>()?;
     let sample_groups = if dependent {
@@ -2748,4 +2749,14 @@ fn training_options(
             "fitted_artifacts": "portable_required"
         }
     }))?)
+}
+
+/// The id of a campaign or of a plan of a recipe, without the digest of the data at its end.
+pub(crate) fn id_without_data(id: &str) -> &str {
+    let suffix = id.split_once(":dsl:").map(|(_, suffix)| suffix);
+    let digests = suffix.and_then(|suffix| suffix.split_once('.'));
+    match digests {
+        Some((recipe, data)) if recipe.len() == 32 && data.len() == 32 => &id[..id.len() - 33],
+        _ => id,
+    }
 }

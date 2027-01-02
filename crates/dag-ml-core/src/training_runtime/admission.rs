@@ -9,11 +9,6 @@ fn validate_native_training_options(request: &TrainingRequest) -> Result<()> {
                 .to_string(),
         ));
     }
-    if request.options.artifacts.cv_artifacts != CvArtifactRetention::Discard {
-        return Err(DagMlError::RuntimeValidation(
-            "native training V1 supports only artifacts.cv_artifacts=discard".to_string(),
-        ));
-    }
     if !matches!(
         request.options.artifacts.fitted_artifacts,
         FittedArtifactMode::AllowHostSidecar | FittedArtifactMode::PortableRequired

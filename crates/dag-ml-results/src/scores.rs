@@ -141,8 +141,8 @@ impl Reader<'_> {
     ) -> Score {
         let question = Question::new(self.store, wanted, basis, target);
         // The metric that a question brings counts, and not a former one of the same name.
-        let stored = match (&self.keep, &self.own[..]) {
-            (Some(_), _) | (_, [_, ..]) => None,
+        let stored = match (&self.keep[..], &self.own[..]) {
+            ([_, ..], _) | (_, [_, ..]) => None,
             _ => question.stored(self.store, metric),
         };
         stored.unwrap_or_else(|| question.compute(self, metric))
@@ -164,8 +164,6 @@ impl Reader<'_> {
             of_output.collect::<Vec<_>>()
         });
         let classes = shape.classes;
-        let declared = 0..classes.unwrap_or_default();
-        let declared = declared.map(|class| class as f64).collect::<Vec<_>>();
         let columns = cells.columns.iter().map(|class| f64::from(*class));
         let columns = columns.collect::<Vec<_>>();
         let hides = cells.hides();
@@ -174,7 +172,8 @@ impl Reader<'_> {
             mask: hides.then_some(&cells.mask[..]),
             predicted: &cells.predicted,
             width: shape.targets.len(),
-            class_labels: classes.map(|_| &declared[..]),
+            classes: (!shape.learned.is_empty()).then_some(&shape.learned[..]),
+            class_labels: None,
             probabilities: &[],
             scales: scales.as_deref(),
         };
@@ -241,10 +240,25 @@ impl Reader<'_> {
         asked: &[Asked],
         cells: &mut Cells,
     ) -> Vec<Measure> {
+        self.over_repetitions(of, shape, folds, asked.len(), &mut |parts| {
+            self.measure(shape, parts, asked, cells)
+        })
+    }
+
+    /// The mean over the repetitions of the cross-validation of `count` numbers that `measure`
+    /// reads in the folds of one.
+    fn over_repetitions(
+        &self,
+        of: Of,
+        shape: &Shape<'_>,
+        folds: &[Part],
+        count: usize,
+        measure: &mut dyn FnMut(&[&Part]) -> Vec<Measure>,
+    ) -> Vec<Measure> {
         if self.own_classes(of, shape, folds) {
             let why = "each fold learned its own classes, so only the mean of the scores of the \
                        folds has a meaning";
-            return vec![(Err(Undefined(why.into())), 0); asked.len()];
+            return vec![(Err(Undefined(why.into())), 0); count];
         }
         let repetitions = self.repetitions(of, shape, folds);
         let (names, mut scores): (Vec<_>, Vec<_>) = repetitions
@@ -252,14 +266,84 @@ impl Reader<'_> {
             .map(|(repetition, parts)| {
                 let parts = parts.iter().map(|part| &**part).collect::<Vec<_>>();
                 let name = format!("repetition {}", repetition + 1);
-                (name, self.measure(shape, &parts, asked, cells))
+                (name, measure(&parts))
             })
             .unzip();
         if scores.len() == 1 {
             return scores.remove(0);
         }
-        let reduced = (0..asked.len()).map(|at| reduce(&scores, &names, at, Basis::Mean));
+        let reduced = (0..count).map(|at| reduce(&scores, &names, at, Basis::Mean));
         reduced.collect()
+    }
+
+    /// The precision, the recall and the F1 of each class of a target of the output, each one with
+    /// the rows that it counts: those predicted in the class, or those measured in it. They follow
+    /// the rules of [`Basis::Pooled`].
+    pub fn class_scores(&self, wanted: &Wanted, target: u32) -> Vec<[Measure; 3]> {
+        let question = Question::new(self.store, wanted, Basis::Pooled, Some(target));
+        let shape = self.store.shape(wanted.model, wanted.output);
+        let Ok(shape) = shape else {
+            return Vec::new();
+        };
+        let declared = &self.store.samples.targets[shape.targets[target as usize] as usize];
+        let classes = declared.classes.as_ref().map_or(0, Vec::len);
+        let (width, cells) = (shape.targets.len(), &mut Cells::default());
+        let mut counted = vec![[0; 3]; classes];
+        let mut measure = |parts: &[&Part]| {
+            cells.fill(self, &shape, parts);
+            // The rows predicted in the class, those measured in it, and those that are both.
+            let mut counts = vec![[0_u32; 3]; classes];
+            for at in (target as usize..cells.mask.len()).step_by(width) {
+                if !cells.mask[at] {
+                    continue;
+                }
+                let (is, said) = (cells.measured[at] as usize, cells.predicted[at] as usize);
+                let of_said = counts.get_mut(said);
+                of_said.into_iter().for_each(|count| count[0] += 1);
+                if let Some([_, real, hits]) = counts.get_mut(is) {
+                    *real += 1;
+                    *hits += u32::from(is == said);
+                }
+            }
+            let rows = cells.known[target as usize];
+            let scores = counts
+                .iter()
+                .enumerate()
+                .flat_map(|(class, [given, real, hits])| {
+                    let (all, hits) = (given + real, f64::from(*hits));
+                    let share = |part: f64, of: u32, why: &str| match of {
+                        0 => Err(Undefined(why.into())),
+                        _ => Ok(part / f64::from(of)),
+                    };
+                    let total = counted[class].iter_mut().zip([given, real, real]);
+                    total.for_each(|(total, rows)| *total += rows);
+                    [
+                        (
+                            share(hits, *given, "no sample is predicted in this class"),
+                            rows,
+                        ),
+                        (
+                            share(hits, *real, "no sample is measured in this class"),
+                            rows,
+                        ),
+                        (
+                            share(
+                                2.0 * hits,
+                                all,
+                                "no sample is measured or predicted in this class",
+                            ),
+                            rows,
+                        ),
+                    ]
+                });
+            scores.collect::<Vec<_>>()
+        };
+        let scores = question.pooled(self, &shape, 3 * classes, &mut measure);
+        let scores = scores.unwrap_or_else(|why| vec![(Err(why), 0); 3 * classes]);
+        let scores = scores.chunks(3).zip(counted);
+        let scores =
+            scores.map(|(scores, counted)| [0, 1, 2].map(|at| (scores[at].0.clone(), counted[at])));
+        scores.collect()
     }
 
     fn fold_names(&self, folds: &[Part]) -> Vec<String> {
@@ -386,29 +470,56 @@ impl Question {
         self.score(metric, measure.unwrap_or_else(|why| (Err(why), 0)))
     }
 
-    fn measure(&self, reader: &Reader<'_>, metric: &Metric) -> Result<Measure, Undefined> {
-        let (store, of, key) = (reader.store, self.of(), self.key);
-        let shape = store.shape(of.model, of.output).map_err(why)?;
+    /// Whether the model has what the question reads.
+    fn admit(&self, store: &RunStore) -> Result<(), Undefined> {
+        let of = self.of();
         if store.models[of.model as usize].role == ModelRole::Part {
             return Err(Undefined(
                 "this part of a model predicts something else than the target".into(),
             ));
         }
-        let needs_folds = key.basis != Basis::Pooled || self.who == Who::Folds;
+        let needs_folds = self.key.basis != Basis::Pooled || self.who == Who::Folds;
         if needs_folds {
             if let Some((_, why)) = store.missing_folds(of).next() {
                 return Err(Undefined(why));
             }
         }
-        let asked = self.asked(metric, shape.targets.len());
-        let cells = &mut Cells::default();
-        if let (Basis::Pooled, Who::One(predictor)) = (key.basis, self.who) {
-            let part = reader.one(of, &shape, predictor).map_err(why)?;
-            return Ok(reader.measure(&shape, &[&part], &asked, cells).remove(0));
+        Ok(())
+    }
+
+    /// `count` numbers that `measure` reads in the predictions together.
+    fn pooled(
+        &self,
+        reader: &Reader<'_>,
+        shape: &Shape<'_>,
+        count: usize,
+        measure: &mut dyn FnMut(&[&Part]) -> Vec<Measure>,
+    ) -> Result<Vec<Measure>, Undefined> {
+        self.admit(reader.store)?;
+        let of = self.of();
+        if let Who::One(predictor) = self.who {
+            let part = reader.one(of, shape, predictor).map_err(why)?;
+            return Ok(measure(&[&part]));
         }
         let folds = reader.folds(of).map_err(why)?;
+        Ok(reader.over_repetitions(of, shape, &folds, count, measure))
+    }
+
+    fn measure(&self, reader: &Reader<'_>, metric: &Metric) -> Result<Measure, Undefined> {
+        let (store, of, key) = (reader.store, self.of(), self.key);
+        let shape = store.shape(of.model, of.output).map_err(why)?;
+        let asked = self.asked(metric, shape.targets.len());
+        let cells = &mut Cells::default();
+        if key.basis == Basis::Pooled {
+            let scores = self.pooled(reader, &shape, asked.len(), &mut |parts| {
+                reader.measure(&shape, parts, &asked, cells)
+            });
+            return Ok(scores?.remove(0));
+        }
+        self.admit(store)?;
+        let folds = reader.folds(of).map_err(why)?;
         Ok(match key.basis {
-            Basis::Pooled => reader.pooled(of, &shape, &folds, &asked, cells).remove(0),
+            Basis::Pooled => unreachable!("it has its own rule"),
             Basis::Average | Basis::WeightedAverage => {
                 let weighted = key.basis == Basis::WeightedAverage;
                 let part = reader.average(of, &shape, &folds, weighted).map_err(why)?;
@@ -656,9 +767,9 @@ mod tests {
     use super::*;
     use crate::read::synthetic::{classification, labels, regression, Maker};
     use crate::store::Partition::{Cv, Test, Train};
-    use crate::store::{ScanMethod, ScanRule, Selection};
+    use crate::store::{RowRole, ScanMethod, ScanRule, Selection};
     use dag_ml_core::RegressionMetricKind::{
-        Accuracy, LogLoss, Mae, MedianAe, Rmse, RmseScaled, Rpiq, R2,
+        Accuracy, LogLoss, Mae, MedianAe, Rmse, RmseScaled, Rpiq, Specificity, R2,
     };
 
     fn of(model: u32, partition: Partition) -> Wanted {
@@ -752,6 +863,109 @@ mod tests {
         let rmse = Metric::Native(Rmse);
         let one = store.score(&of(0, Cv), Basis::Mean, &rmse, None, Some(&only));
         assert_eq!((one.value, one.count), (Ok(5.0), 1));
+    }
+
+    /// The training rows have two classes. The third one is in the test only.
+    #[test]
+    fn a_class_of_the_test_alone_changes_no_score_of_the_cross_validation() {
+        let mut store = classification(&[0.0, 0.0, 1.0, 1.0, 2.0], &["no", "yes", "maybe"]);
+        store.samples.role[4] = RowRole::Test;
+        let fold = store.add_fold(0, &[0, 1, 2, 3]);
+        for answers in [[0.0; 4], [0.0, 1.0, 1.0, 1.0]] {
+            let model = store.add_model();
+            store.predict(model, Cv, Predictor::Fold(fold), &[0, 1, 2, 3], &answers);
+            store.predict(model, Test, Predictor::Refit, &[4], &[1.0]);
+        }
+        let score =
+            |model, partition, kind| ask(&store, &of(model, partition), Basis::Pooled, kind);
+        // With the third class, they would be 0.5 and 0.75: the other model would win.
+        near(score(0, Cv, Specificity), 1.0);
+        near(score(1, Cv, Specificity), 0.5);
+        near(score(0, Test, Accuracy), 0.0);
+        assert!(score(0, Test, Specificity)
+            .unwrap_err()
+            .contains("negative class"));
+    }
+
+    /// One column is the probability of the second of the two classes of the training rows.
+    #[test]
+    fn one_probability_stands_for_two_classes_beside_a_class_of_the_test() {
+        let mut store = classification(&[0.0, 1.0, 2.0], &["no", "yes", "maybe"]);
+        store.samples.role[2] = RowRole::Test;
+        let fold = store.add_fold(0, &[0, 1]);
+        let model = store.add_model();
+        let at = (Cv, Predictor::Fold(fold));
+        store.predict_classes(model, at, &[0, 1], &[0.0, 1.0], (&[1], &[0.2, 0.9]));
+        let loss = -(0.8_f64.ln() + 0.9_f64.ln()) / 2.0;
+        near(ask(&store, &of(0, Cv), Basis::Pooled, LogLoss), loss);
+    }
+
+    /// The measured classes are A, B, B. The first repetition is exact, the second one says A.
+    #[test]
+    fn the_scores_of_a_class_are_the_mean_of_the_repetitions() {
+        let mut store = classification(&[0.0, 1.0, 1.0], &["A", "B"]);
+        let model = store.add_model();
+        for (repetition, answers) in [[0.0, 1.0, 1.0], [0.0; 3]].iter().enumerate() {
+            let fold = store.add_fold(repetition as u32, &[0, 1, 2]);
+            store.predict(model, Cv, Predictor::Fold(fold), &[0, 1, 2], answers);
+        }
+        let reader = store.reader(&Scans::Apart).unwrap();
+        let [[precision, recall, f1], [none, half, mean]] = &reader.class_scores(&of(0, Cv), 0)[..]
+        else {
+            panic!("two classes")
+        };
+        // The rows of the two repetitions together have a precision of 2 / 4.
+        near(
+            precision.0.clone().map_err(|why| why.0),
+            (1.0 + 1.0 / 3.0) / 2.0,
+        );
+        near(recall.0.clone().map_err(|why| why.0), 1.0);
+        near(f1.0.clone().map_err(|why| why.0), (1.0 + 0.5) / 2.0);
+        assert_eq!((precision.1, recall.1, f1.1), (4, 2, 2));
+        // The second repetition predicts no B: it has no precision of this class to count.
+        let why = &none.0.as_ref().unwrap_err().0;
+        assert!(
+            why.starts_with("repetition 2: no sample is predicted"),
+            "{why}"
+        );
+        near(half.0.clone().map_err(|why| why.0), 0.5);
+        near(mean.0.clone().map_err(|why| why.0), 0.5);
+
+        // A model without all its folds has no score of a class either.
+        store.evaluations.pop();
+        store.fitted(model, Some(1)).state = FitState::Failed("singular".into());
+        let reader = store.reader(&Scans::Apart).unwrap();
+        let scores = reader.class_scores(&of(0, Cv), 0);
+        assert!(scores[0][1].0.as_ref().unwrap_err().0.contains("singular"));
+    }
+
+    /// The errors of the first model are (0, 10) on a fold and (10, 0) on the other one. The worst
+    /// fold has the error 5, and the same is true when each target keeps its own rows.
+    #[test]
+    fn targets_with_their_own_rows_are_joined_as_in_the_usual_score() {
+        let mut store = regression(&[0.0; 6]);
+        store.several_targets(2);
+        let model = store.add_model();
+        for (row, answers) in [(0, [0.0, 10.0]), (1, [10.0, 0.0])] {
+            let fold = store.add_fold(0, &[row]);
+            store.predict(model, Cv, Predictor::Fold(fold), &[row], &answers);
+        }
+        let usual = |basis| ask(&store, &of(0, Cv), basis, Rmse);
+        near(usual(Basis::Max), 5.0);
+        let mut reader = store.reader(&Scans::Apart).unwrap();
+        reader.keep_for(Some(0), &BTreeSet::from(["r0", "r1"]));
+        reader.keep_for(Some(1), &BTreeSet::from(["r0", "r1", "r2"]));
+        let rmse = Metric::Native(Rmse);
+        for basis in [Basis::Max, Basis::Min, Basis::Mean, Basis::Pooled] {
+            let score = reader.score(&of(0, Cv), basis, &rmse, None);
+            near(score.value.map_err(|why| why.0), usual(basis).unwrap());
+        }
+        // The second target alone loses a row.
+        let mut reader = store.reader(&Scans::Apart).unwrap();
+        reader.keep_for(Some(1), &BTreeSet::from(["r1"]));
+        let score = |target| reader.score(&of(0, Cv), Basis::Pooled, &rmse, target);
+        near(score(Some(0)).value.map_err(|why| why.0), 50_f64.sqrt());
+        assert_eq!((score(Some(1)).value, score(Some(1)).count), (Ok(0.0), 1));
     }
 
     #[test]

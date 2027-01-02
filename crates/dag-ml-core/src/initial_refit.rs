@@ -1558,6 +1558,23 @@ impl InitialFullRefitPackage {
         package.training_sample_ids.clear();
         package.training_relations = Relations::default();
         package.training_envelope.coordinator_relations = None;
+        let none = crate::without_samples::digest_of_no_rows()?;
+        crate::without_samples::leave_out_content(&mut package.data_identities)?;
+        for one in &mut package.input_data_identities {
+            one.relation_fingerprint.clone_from(&none);
+            one.data_content_fingerprint.clone_from(&none);
+            let target = one.target_content_fingerprint.iter_mut();
+            target.for_each(|digest| digest.clone_from(&none));
+            one.identity_fingerprint = one.compute_fingerprint()?;
+        }
+        let envelope = &mut package.training_envelope;
+        let digests = [
+            &mut envelope.relation_fingerprint,
+            &mut envelope.data_content_fingerprint,
+            &mut envelope.target_content_fingerprint,
+        ];
+        let digests = digests.into_iter().flatten();
+        digests.for_each(|digest| digest.clone_from(&none));
         package.package_fingerprint = package.compute_fingerprint()?;
         package.validate()?;
         Ok(package)

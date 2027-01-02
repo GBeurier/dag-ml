@@ -1346,7 +1346,7 @@ fn predict_uses_attested_cohort_without_resolving_cv_relations() {
         )],
     });
     let relation_fingerprint = relations.fingerprint().unwrap();
-    let mut cohort = PredictCohort {
+    let mut cohort = PredictCohort::from(dag_ml_data_core::PredictCohortFields {
         role: PredictCohortRole::ExternalTest,
         physical_sample_ids: vec![held_out.clone()],
         origin_sample_ids: vec![held_out.clone()],
@@ -1356,7 +1356,7 @@ fn predict_uses_attested_cohort_without_resolving_cv_relations() {
         data_content_fingerprint: "a".repeat(64),
         target_content_fingerprint: Some("b".repeat(64)),
         cohort_fingerprint: String::new(),
-    };
+    });
     cohort.cohort_fingerprint = cohort.fingerprint().unwrap();
 
     let model_id = NodeId::new("model:pls").unwrap();
@@ -1543,7 +1543,7 @@ fn refit_issues_an_attested_external_test_companion_view() {
             test_id.clone(),
         )],
     });
-    let mut cohort = PredictCohort {
+    let mut cohort = PredictCohort::from(dag_ml_data_core::PredictCohortFields {
         role: PredictCohortRole::ExternalTest,
         physical_sample_ids: vec![test_id.clone()],
         origin_sample_ids: vec![test_id.clone()],
@@ -1553,7 +1553,7 @@ fn refit_issues_an_attested_external_test_companion_view() {
         data_content_fingerprint: "c".repeat(64),
         target_content_fingerprint: Some("d".repeat(64)),
         cohort_fingerprint: String::new(),
-    };
+    });
     cohort.cohort_fingerprint = cohort.fingerprint().unwrap();
     crate::data::validate_cohort_against_folds(&cohort, plan.fold_set.as_ref().unwrap()).unwrap();
     let provider = RefitTestProvider {

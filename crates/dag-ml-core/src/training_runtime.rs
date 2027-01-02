@@ -42,7 +42,7 @@ use crate::policy::PredictionLevel;
 use crate::replay::native_hpo_resume_state_from_package_json;
 use crate::replay::{replay_request_from_outcome, TrainingReplayOutcome};
 use crate::runtime::{
-    capture_scored_predictions, fold_artifact_records, fold_model_params,
+    capture_scored_predictions, fold_artifact_records, fold_model_params, folds_to_keep,
     is_nested_stacking_meta_node, nested_campaigns, nested_stacking_campaign_plan,
     nodes_kept_by_fold, select_best_variant_outcome_by_cv_for_target, stack_choices, with_units,
     FoldModels, FoldSearches, InMemoryArtifactStore, LineageRecord, NodeResult, Observer,
@@ -129,7 +129,8 @@ pub struct VariantOofAverages {
 /// of one run has the same record. The variant of an outcome is its `selected_variant_id`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SelectionRecord {
-    /// The score that ranks the variants, as in `cv.rmse`.
+    /// The score that ranks the variants, as in `cv.rmse`, or `validation.rmse` when rows that the
+    /// dataset keeps for the validation decide.
     pub score: String,
     pub objective: MetricObjective,
     /// The divisor of each target, when a score of the run is `rmse_scaled`.
@@ -168,6 +169,7 @@ impl SelectionRecord {
     /// `common_rows` counts the rows that the choice of a variant read.
     fn of(
         outcome: &VariantSelectionOutcome,
+        held_out: bool,
         scales: Option<&[f64]>,
         common_rows: impl Fn(&VariantId) -> usize,
     ) -> Self {
@@ -181,7 +183,7 @@ impl SelectionRecord {
             reason: one.error.clone(),
         });
         Self {
-            score: format!("cv.{}", decision.metric_name),
+            score: score_name(format!("cv.{}", decision.metric_name), held_out),
             objective: decision.objective,
             scales: scales.map(<[f64]>::to_vec),
             common_rows: common_rows(&selection.selected_variant_id),
@@ -189,6 +191,15 @@ impl SelectionRecord {
             excluded: excluded.collect(),
             refits: Vec::new(),
         }
+    }
+}
+
+/// The name of a score of the folds. With `held_out`, the only fold is the rows that the dataset
+/// keeps for the validation.
+fn score_name(name: String, held_out: bool) -> String {
+    match name.split_once('.') {
+        Some(("cv" | "cv_mean", metric)) if held_out => format!("validation.{metric}"),
+        _ => name,
     }
 }
 
@@ -425,7 +436,7 @@ mod replay_phase_tests {
             oof_edges: vec![],
         };
         assert_eq!(
-            derive_replayable_phases_from_facts(true, &facts),
+            derive_replayable_phases_from_facts(true, false, &facts),
             vec![Phase::Predict, Phase::Explain]
         );
     }
@@ -444,7 +455,7 @@ mod replay_phase_tests {
             oof_edges: vec![],
         };
         assert_eq!(
-            derive_replayable_phases_from_facts(true, &facts),
+            derive_replayable_phases_from_facts(true, false, &facts),
             vec![Phase::Predict]
         );
     }
@@ -467,7 +478,7 @@ mod replay_phase_tests {
             oof_edges: vec![],
         };
         assert_eq!(
-            derive_replayable_phases_from_facts(true, &facts),
+            derive_replayable_phases_from_facts(true, false, &facts),
             Vec::<Phase>::new()
         );
     }
@@ -486,7 +497,7 @@ mod replay_phase_tests {
             oof_edges: vec![],
         };
         assert_eq!(
-            derive_replayable_phases_from_facts(true, &facts),
+            derive_replayable_phases_from_facts(true, false, &facts),
             Vec::<Phase>::new()
         );
     }
@@ -502,7 +513,7 @@ mod replay_phase_tests {
             oof_edges: vec![oof(true, true, true)],
         };
         assert_eq!(
-            derive_replayable_phases_from_facts(false, &backed),
+            derive_replayable_phases_from_facts(false, false, &backed),
             vec![Phase::Refit]
         );
 
@@ -512,7 +523,7 @@ mod replay_phase_tests {
             oof_edges: vec![oof(true, true, false)],
         };
         assert_eq!(
-            derive_replayable_phases_from_facts(false, &missing_payload),
+            derive_replayable_phases_from_facts(false, false, &missing_payload),
             Vec::<Phase>::new()
         );
 
@@ -522,7 +533,7 @@ mod replay_phase_tests {
             oof_edges: vec![oof(true, false, true)],
         };
         assert_eq!(
-            derive_replayable_phases_from_facts(false, &missing_record),
+            derive_replayable_phases_from_facts(false, false, &missing_record),
             Vec::<Phase>::new()
         );
     }
@@ -540,7 +551,7 @@ mod replay_phase_tests {
             oof_edges: vec![],
         };
         assert_eq!(
-            derive_replayable_phases_from_facts(false, &facts),
+            derive_replayable_phases_from_facts(false, false, &facts),
             vec![Phase::Refit]
         );
     }
@@ -556,7 +567,7 @@ mod replay_phase_tests {
             oof_edges: vec![],
         };
         assert_eq!(
-            derive_replayable_phases_from_facts(false, &facts),
+            derive_replayable_phases_from_facts(false, false, &facts),
             Vec::<Phase>::new()
         );
     }
@@ -576,7 +587,7 @@ mod replay_phase_tests {
             oof_edges: vec![],
         };
         assert_eq!(
-            derive_replayable_phases_from_facts(true, &facts),
+            derive_replayable_phases_from_facts(true, false, &facts),
             vec![Phase::Predict]
         );
     }
@@ -594,7 +605,7 @@ mod replay_phase_tests {
             oof_edges: vec![],
         };
         assert_eq!(
-            derive_replayable_phases_from_facts(true, &facts),
+            derive_replayable_phases_from_facts(true, false, &facts),
             Vec::<Phase>::new()
         );
     }

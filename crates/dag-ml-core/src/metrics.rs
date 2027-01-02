@@ -20,6 +20,7 @@ mod scores;
 pub use population_report::*;
 pub(crate) use probability::probability_score;
 pub(crate) use scores::{mean_of_targets, Scorer};
+pub(crate) use scores::target_classes;
 pub use scores::{reason, target_scales, ScoredRows, Undefined};
 
 use std::borrow::Cow;
@@ -852,7 +853,7 @@ pub(crate) fn score_with_class_probabilities(
     let numeric = Scoring {
         metrics: numeric,
         host: Vec::new(),
-        scales: scoring.scales.clone(),
+        ..scoring.clone()
     };
     let mut report = score_sample_block(predictions, targets, &numeric, false, None)?;
     if !(classes.metrics.is_empty() && classes.host.is_empty()) {
@@ -1257,12 +1258,13 @@ fn score_rows(
     let cells = probabilities
         .filter(|_| asks_probabilities)
         .map(|probabilities| probability_cells(predictions.unit_ids, probabilities));
-    let scales = scoring.scales.as_deref();
+    let (classes, scales) = (scoring.classes.as_deref(), scoring.scales.as_deref());
     let scorer = Scorer::new(ScoredRows {
         truth: &truth,
         mask: mask.as_deref(),
         predicted: predictions.values.values(),
         width,
+        classes: classes.filter(|classes| classes.len() == width),
         class_labels: probabilities.map(|block| block.class_labels.as_slice()),
         probabilities: cells.as_deref().unwrap_or_default(),
         // Another output of the same run can have other targets.
@@ -2290,6 +2292,7 @@ mod tests {
             mask: None,
             predicted: predictions.as_flattened(),
             width: 2,
+            classes: None,
             class_labels: None,
             probabilities: &[],
             scales: None,
@@ -2482,6 +2485,7 @@ mod tests {
             mask: None,
             predicted: &[0.0, 0.0, 1.0, 1.0, 2.0, 2.0],
             width: 1,
+            classes: None,
             class_labels: None,
             probabilities: &[],
             scales: None,

@@ -275,6 +275,7 @@ fn evaluate(task: &MetricEvaluationTask, metric: RegressionMetricKind) -> Result
         mask: None,
         predicted: &task.predictions.concat(),
         width: task.output_ids.len(),
+        classes: None,
         class_labels: None,
         probabilities: &[],
         scales: None,

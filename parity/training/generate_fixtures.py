@@ -235,7 +235,7 @@ def training_request(*, refit: bool) -> dict[str, Any]:
                 "wall_time_ms": 10000,
             },
             "artifacts": {
-                "cv_artifacts": "metadata_only",
+                "cv_artifacts": "discard",
                 "prediction_caches": "retain",
                 "fitted_artifacts": "allow_host_sidecar",
             },
@@ -598,7 +598,7 @@ def package_training_request() -> dict[str, Any]:
                 "wall_time_ms": 10000,
             },
             "artifacts": {
-                "cv_artifacts": "metadata_only",
+                "cv_artifacts": "discard",
                 "prediction_caches": "retain",
                 "fitted_artifacts": "allow_host_sidecar",
             },

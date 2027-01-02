@@ -17,6 +17,28 @@ pub struct FoldAssignment {
     pub metadata: BTreeMap<String, serde_json::Value>,
 }
 
+/// The number, in the metadata of a fold, of the cross-validation that the fold is a part of.
+/// The first one is 0 and is not written.
+const REPETITION: &str = "repetition";
+
+impl FoldAssignment {
+    /// The number of the cross-validation that this fold is a part of.
+    pub fn repetition(&self) -> u32 {
+        let number = self.metadata.get(REPETITION);
+        let number = number.and_then(serde_json::Value::as_u64);
+        number.map_or(0, |number| number as u32)
+    }
+
+    /// This fold as a part of the cross-validation `number`.
+    pub fn of_repetition(mut self, number: u32) -> Self {
+        self.metadata.remove(REPETITION);
+        if number > 0 {
+            self.metadata.insert(REPETITION.into(), number.into());
+        }
+        self
+    }
+}
+
 /// How validation membership is distributed across a fold set.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -143,6 +165,8 @@ impl FoldSet {
             ));
         }
         let mut fold_ids = BTreeSet::new();
+        let repeated = self.folds.iter().any(|fold| fold.repetition() > 0);
+        let mut held_out = BTreeSet::new();
         let mut validation_counts = self
             .sample_ids
             .iter()
@@ -152,6 +176,14 @@ impl FoldSet {
 
         for fold in &self.folds {
             crate::campaign::refuse_retired_wire_keys(&fold.metadata, "fold metadata")?;
+            if let Some(number) = fold.metadata.get(REPETITION) {
+                if !number.as_u64().is_some_and(|number| number <= 1 << 31) {
+                    return Err(DagMlError::OofValidation(format!(
+                        "the `{REPETITION}` of the fold `{}` is a whole number from 0, not {number}",
+                        fold.fold_id
+                    )));
+                }
+            }
             if !fold_ids.insert(&fold.fold_id) {
                 return Err(DagMlError::OofValidation(format!(
                     "duplicate fold id `{}`",
@@ -185,6 +217,13 @@ impl FoldSet {
                 return Err(DagMlError::OofValidation(format!(
                     "fold `{}` has train/validation overlap at sample `{}`",
                     fold.fold_id, overlap[0]
+                )));
+            }
+            let mut rows = validation.iter().filter(|_| repeated);
+            if let Some(row) = rows.find(|row| !held_out.insert((fold.repetition(), **row))) {
+                return Err(DagMlError::OofValidation(format!(
+                    "two folds of the repetition {} hold out the sample `{row}`",
+                    fold.repetition()
                 )));
             }
             for sample_id in validation {
@@ -1180,26 +1219,10 @@ impl FoldSet {
         self.partition_mode == FoldPartitionMode::Resampled && !rows.all(|row| seen.insert(row))
     }
 
-    /// The number of the cross-validation that each fold is a part of, from 0. A cross-validation
-    /// ends when its folds held out every row once. Folds that do not, such as those of random
-    /// splits, are all parts of one.
+    /// The number of the cross-validation that each fold is a part of, from 0, as the splitter
+    /// wrote it. The folds of random splits, and folds that a user lists, are all parts of one.
     pub fn repetitions(&self) -> Vec<u32> {
-        let mut repetitions = Vec::with_capacity(self.folds.len());
-        let (mut repetition, mut covered) = (0, BTreeSet::new());
-        for fold in &self.folds {
-            repetitions.push(repetition);
-            let mut rows = fold.validation_sample_ids.iter();
-            if !rows.all(|row| covered.insert(row)) {
-                return vec![0; self.folds.len()];
-            }
-            if covered.len() == self.sample_ids.len() {
-                (repetition, covered) = (repetition + 1, BTreeSet::new());
-            }
-        }
-        match covered.is_empty() {
-            true => repetitions,
-            false => vec![0; self.folds.len()],
-        }
+        self.folds.iter().map(FoldAssignment::repetition).collect()
     }
 
     /// Name the folds of the search in `scope`: an outer fold or the refit.
@@ -1389,20 +1412,21 @@ mod tests {
     }
 
     #[test]
-    fn a_cross_validation_ends_when_each_row_was_held_out_once() {
-        let numbers = |partition_mode, folds: &[&[&str]]| {
-            let rows = ["a", "b", "c"].map(sid).to_vec();
-            let assignments = folds.iter().enumerate().map(|(place, held)| {
+    fn a_fold_is_a_part_of_the_cross_validation_that_its_splitter_wrote() {
+        let set = |partition_mode, folds: &[(&[&str], u32)]| {
+            let rows = ["a", "b", "c", "d"].map(sid).to_vec();
+            let assignments = folds.iter().enumerate().map(|(place, (held, repetition))| {
                 let held = held.iter().copied().map(sid).collect::<Vec<_>>();
                 let train = rows.iter().filter(|row| !held.contains(row)).cloned();
-                FoldAssignment {
+                let fold = FoldAssignment {
                     fold_id: FoldId::new(format!("fold:{place}")).unwrap(),
                     train_sample_ids: train.collect(),
                     validation_sample_ids: held,
                     metadata: BTreeMap::new(),
-                }
+                };
+                fold.of_repetition(*repetition)
             });
-            let set = FoldSet {
+            FoldSet {
                 id: "folds".into(),
                 folds: assignments.collect(),
                 sample_ids: rows.clone(),
@@ -1410,24 +1434,30 @@ mod tests {
                 partition_mode,
                 train_exclusion: FoldTrainExclusion::Relations,
                 target_missing_sample_ids: Vec::new(),
-            };
-            (set.repeats_rows(), set.repetitions())
+            }
         };
         let (once, several) = (FoldPartitionMode::Partition, FoldPartitionMode::Resampled);
-        assert_eq!(numbers(once, &[&["a"], &["b", "c"]]), (false, vec![0, 0]));
-        // Two cross-validations with other folds.
-        let repeated: &[&[&str]] = &[&["a"], &["b", "c"], &["c", "a"], &["b"]];
-        assert_eq!(numbers(several, repeated), (true, vec![0, 0, 1, 1]));
-        // Random splits: the last ones leave a row out, or hold one out again too early.
-        assert_eq!(
-            numbers(several, &[&["a"], &["b", "c"], &["c"]]),
-            (true, vec![0, 0, 0])
+        let one = set(once, &[(&["a"], 0), (&["b", "c", "d"], 0)]);
+        assert!(!one.repeats_rows() && one.validate().is_ok());
+        assert_eq!(one.repetitions(), [0, 0]);
+        let halves: [&[&str]; 4] = [&["a", "b"], &["c", "d"], &["a", "c"], &["b", "d"]];
+        // Four random halves hold out every row twice, and are still no cross-validations.
+        let draws = set(several, &halves.map(|held| (held, 0)));
+        assert!(draws.repeats_rows() && draws.validate().is_ok());
+        assert_eq!(draws.repetitions(), [0; 4]);
+        let [a, b, c, d] = halves;
+        let repeated = set(several, &[(a, 0), (b, 0), (c, 1), (d, 1)]);
+        repeated.validate().unwrap();
+        assert_eq!(repeated.repetitions(), [0, 0, 1, 1]);
+        let written = serde_json::to_value(&repeated.folds).unwrap();
+        assert_eq!(written[1]["metadata"], serde_json::json!({}));
+        assert_eq!(written[2]["metadata"], serde_json::json!({"repetition": 1}));
+        let wrong = set(several, &[(a, 0), (c, 0), (b, 1), (d, 1)]);
+        let error = wrong.validate().unwrap_err().to_string();
+        assert!(
+            error.contains("repetition 0 hold out the sample `a`"),
+            "{error}"
         );
-        assert_eq!(
-            numbers(several, &[&["a", "b"], &["b", "c"]]),
-            (true, vec![0, 0])
-        );
-        assert_eq!(numbers(several, &[&["a", "b"]]), (false, vec![0]));
     }
 
     #[test]

@@ -13,7 +13,8 @@ use crate::dsl::{DslTrainingRecipe, DSL_SURVIVORS_METADATA_KEY, DSL_TRAINING_REC
 use crate::error::{DagMlError, Result};
 use crate::fold::FoldSet;
 use crate::plan::{CampaignSpec, ExecutionPlan};
-use crate::runtime::{nodes_kept_by_fold, HOST_HPO_SELECTION_METADATA_KEY};
+use crate::runtime::{nodes_kept_by_fold, nodes_with_fold_models, HOST_HPO_SELECTION_METADATA_KEY};
+use crate::training::TrainingDataIdentity;
 use crate::Shared;
 
 /// The campaign metadata of a plan without samples: what its recipe lost with them, in words.
@@ -139,15 +140,65 @@ pub(crate) fn without_samples(
     }
     plan.campaign.metadata = campaign_metadata(&plan.campaign, host)?;
     plan.campaign.split_invocation = None;
-    // A stack that asks the models of the folds still needs their names.
-    let by_fold = !nodes_kept_by_fold(&plan)?.is_empty();
+    // The models of the folds still need their names.
+    let by_fold = !match &bundle {
+        Some(bundle) => nodes_with_fold_models(&plan, bundle)?,
+        None => nodes_kept_by_fold(&plan)?,
+    }
+    .is_empty();
     plan.fold_set = plan.fold_set.take().filter(|_| by_fold).map(names_of_folds);
     leave_out_training_rows(&mut plan);
+    plan.id = crate::dsl::id_without_data(&plan.id).into();
+    plan.campaign.id = crate::dsl::id_without_data(&plan.campaign.id).into();
+    let none = digest_of_no_rows()?;
+    let of_nodes = plan.node_plans.values_mut();
+    let of_nodes = of_nodes.flat_map(|node| &mut node.data_bindings);
+    let bindings = plan.campaign.data_bindings.values_mut().flatten();
+    let requirements = bundle.iter_mut().flat_map(|one| &mut one.data_requirements);
+    let bound = bindings.chain(of_nodes);
+    let bound = bound.map(|one| &mut one.relation_fingerprint);
+    let bound = bound.chain(requirements.map(|one| &mut one.relation_fingerprint));
+    bound.flatten().for_each(|digest| digest.clone_from(&none));
     crate::replay::sign_plan(&mut plan)?;
     if let Some(bundle) = &mut bundle {
+        bundle.plan_id.clone_from(&plan.id);
+        if let Some(scores) = &mut bundle.scores {
+            scores.plan_id.clone_from(&plan.id);
+        }
         crate::replay::bind_bundle(bundle, &plan)?;
     }
     Ok((plan, bundle))
+}
+
+/// The digest of the rows that a model without samples has. Those of the training rows and of their
+/// values would confirm a guess of them.
+pub(crate) fn digest_of_no_rows() -> Result<String> {
+    crate::stable_json_fingerprint(&[(); 0])
+}
+
+/// The data of a model without samples: their schema and their plan.
+pub(crate) fn leave_out_content(identities: &mut [TrainingDataIdentity]) -> Result<()> {
+    let none = digest_of_no_rows()?;
+    for one in identities {
+        one.relation_fingerprint.clone_from(&none);
+        one.data_content_fingerprint.clone_from(&none);
+        one.target_content_fingerprint.clone_from(&none);
+        one.identity_fingerprint = one.compute_fingerprint()?;
+    }
+    Ok(())
+}
+
+/// A plan without samples has the names of its folds only when the bundle has their models.
+pub(crate) fn leave_out_unread_folds(
+    plan: &mut ExecutionPlan,
+    bundle: &mut ExecutionBundle,
+) -> Result<()> {
+    if !plan.campaign.is_without_samples() || !nodes_with_fold_models(plan, bundle)?.is_empty() {
+        return Ok(());
+    }
+    plan.fold_set = None;
+    crate::replay::sign_plan(plan)?;
+    crate::replay::bind_bundle(bundle, plan)
 }
 
 fn names_of_folds(folds: Shared<FoldSet>) -> Shared<FoldSet> {
